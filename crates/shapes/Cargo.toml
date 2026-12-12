@@ -39,13 +39,9 @@ purrdf-sparql-eval = { workspace = true }
 # stratifier and ordered schedule. purrdf-datalog depends only on purrdf-core, so the
 # edge adds no cycle, and it is on the workspace wasm gate.
 purrdf-datalog = { workspace = true }
-# sh:pattern regex constraint.
-regex = { workspace = true }
-# The one shared XSD/XPath `regExp` → `regex`-crate translation
-# (`purrdf_core::xsd_regex::compile`): `sh:pattern`/`sh:flags` delegate to it
-# rather than reimplementing the `i s m x q` flag mapping and construct
-# translation a second time (ETHOS §O). Previously reached only transitively
-# via `purrdf-sparql-eval`/`purrdf`; now a direct dependency of this crate.
+# SHACL templates use the regular grammar.
+purrdf-regex.workspace = true
+# sh:pattern and sh:flags use the shared XSD and XPath translator.
 purrdf-core = { workspace = true }
 # The workspace root: the class-catalog and schema-compilation-key preimages open
 # under registered `purrdf_hash::Domain` constants.

@@ -721,7 +721,7 @@ mod tests {
 
     use purrdf_xsd::datatype::XSD_NS as XSD;
 
-    fn compiled(patterns: &[String]) -> Vec<regex::Regex> {
+    fn compiled(patterns: &[String]) -> Vec<purrdf_regex::Regex> {
         patterns
             .iter()
             .map(|pattern| {
@@ -731,9 +731,8 @@ mod tests {
                     pattern.len(),
                     &pattern[..pattern.len().min(200)]
                 );
-                regex::RegexBuilder::new(pattern)
+                purrdf_regex::RegexBuilder::new(pattern)
                     .size_limit(1 << 30)
-                    .dfa_size_limit(1 << 30)
                     .build()
                     .expect("pattern compiles")
             })

@@ -837,7 +837,7 @@ mod tests {
             purrdf_core::xsd_regex::ecma_262_rust_compatible(pattern),
             "{pattern}"
         );
-        regex::Regex::new(pattern)
+        purrdf_regex::Regex::new(pattern)
             .expect("pattern compiles")
             .is_match(input)
     }

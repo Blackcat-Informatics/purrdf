@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The construct-by-construct XSD/XPath `regExp` -> `regex`-crate translator
+//! The construct-by-construct XSD/XPath `regExp` -> `purrdf-regex` translator
 //! (see [`super`]'s module doc for the full construct inventory this implements).
 //!
 //! [`translate`] is a single fold over [`Scanner`]'s token stream. It owns no
@@ -15,26 +15,19 @@
 //! Every multi-character-escape rewrite below (`\i \I \c \C \s \S \w \W`, and
 //! block escapes `\p{Is…}`/`\P{Is…}`) is emitted as a **self-contained bracket
 //! expression** (`[...]`/`[^...]`) rather than a bare, un-bracketed splice:
-//! `regex-syntax` supports nested character-class union (`[a[b-c]d]` is valid
-//! and means the same as `[abcd]` restricted to `[b-c]`'s member codepoints),
-//! so a self-contained bracket expression composes correctly by ordinary set
-//! union whether it stands alone as its own atom or is nested inside an
-//! already-open class -- one rewrite rule for both contexts, rather than two
-//! (verified directly against the locked `regex` 1.12.4: `Regex::new("[a[b-c]d]")`,
-//! `Regex::new("[[^\\u{370}-\\u{3ff}]a]")` and similar nested-negation forms
-//! all compile and match as expected).
+//! `purrdf-regex` treats nested bracket expressions as union. Thus
+//! `[a[b-c]d]` and `[abcd]` denote the same set.
 
 use super::MAX_FOLDED_CLASS_ESCAPES;
 use super::blocks;
 use super::classes::{
-    NOT_SPACE_CLASS, NOT_WORD_CLASS, SPACE_CLASS, WORD_CLASS, folded_name_char_class_body,
-    folded_name_start_class_body, is_surrogate_range, name_char_class_body, name_start_class_body,
-    push_hex_range,
+    NOT_SPACE_CLASS, NOT_WORD_CLASS, SPACE_CLASS, WORD_CLASS, is_surrogate_range, push_hex_range,
+    push_name_class,
 };
 use super::error::XsdRegexError;
 use super::scan::{Scanner, Token};
 
-/// Translate an XSD/XPath `regExp` pattern body into `regex`-crate syntax.
+/// Translate an XSD/XPath `regExp` pattern body into `purrdf-regex` syntax.
 ///
 /// `dot_all` is the caller's `s` flag: when set, an unescaped `.` outside a
 /// character class is left untouched (the caller applies
@@ -45,14 +38,9 @@ use super::scan::{Scanner, Token};
 /// `case_insensitive` is the caller's `i` flag. The caller still sets
 /// `RegexBuilder::case_insensitive(true)`; the flag is threaded here only so
 /// the `\i`/`\I`/`\c`/`\C` escapes can be emitted PRE-FOLDED inside a
-/// `(?-i:…)` scope. That scope is what stops `regex-syntax` from re-walking
-/// the ~917k-codepoint astral name range once per occurrence at
-/// Hir-translation time (see [`folded_name_start_class_body`]); the matched
-/// language is unchanged because the emitted set is the exact simple-case-fold
-/// closure `regex-syntax` would have produced. A name escape that appears
-/// INSIDE a character class cannot carry that scope (a group is not a class
-/// member), so in-class occurrences are counted and the pass refuses past
-/// [`super::MAX_FOLDED_CLASS_ESCAPES`] under `i` instead.
+/// `(?-i:…)` scope. Standalone escapes reuse the simple fold closure.
+/// Class members take part in the surrounding set algebra and count toward
+/// [`super::MAX_FOLDED_CLASS_ESCAPES`].
 ///
 /// Must be called AFTER [`super::xflag::strip_x_flag_whitespace`] when the
 /// `x` flag is set — the two operate on the same raw pattern text, and `x`'s
@@ -117,33 +105,25 @@ struct VariantFrame {
 /// Insert, at the head of `frame`'s members, the class of the case variants of
 /// the characters its normal members match.
 ///
-/// The insertion follows any leading run of unescaped `-`: `regex-syntax`
+/// The insertion follows any leading run of unescaped `-`: `purrdf-regex`
 /// reads those as literal members only at the head of a class, so inserting
 /// before them would turn `--` into its difference operator. A nested class is
 /// never a range endpoint, so no following member changes meaning.
 fn insert_class_variants(out: &mut String, frame: &mut VariantFrame) {
     frame.open = false;
-    let Ok(hir) = regex_syntax::ParserBuilder::new()
-        .build()
-        .parse(&format!("[{}]", frame.normal))
-    else {
+    let Ok(hir) = purrdf_regex::Parser::default().parse(&format!("[{}]", frame.normal)) else {
         // The class does not parse: the whole translation fails when the
         // engine parses it, so there is nothing to extend.
         return;
     };
-    let ranges: Vec<(char, char)> = match hir.kind() {
-        regex_syntax::hir::HirKind::Class(regex_syntax::hir::Class::Unicode(class)) => class
-            .ranges()
-            .iter()
-            .map(|range| (range.start(), range.end()))
-            .collect(),
-        regex_syntax::hir::HirKind::Literal(literal) => std::str::from_utf8(&literal.0)
-            .map_or_default(|text| text.chars().map(|c| (c, c)).collect()),
-        _ => Vec::new(),
+    let member = |c: char| match hir.kind() {
+        purrdf_regex::hir::HirKind::Class(class) => class.contains(c),
+        purrdf_regex::hir::HirKind::Literal(text) => text.contains(c),
+        _ => false,
     };
     let mut variants: Vec<char> = super::case_variants::table()
         .iter()
-        .filter(|(c, _)| ranges.iter().any(|&(lo, hi)| lo <= *c && *c <= hi))
+        .filter(|(c, _)| member(*c))
         .flat_map(|(_, variants)| variants.iter().copied())
         .collect();
     if variants.is_empty() {
@@ -231,7 +211,7 @@ pub(super) fn translate_with(
             }
             Token::Literal(c) => out.push(c),
             // `&` and `~` are ordinary members of an XSD character class
-            // (`XmlCharIncDash ::= [^\#x5B#x5D]`), but `regex-syntax` reads an
+            // (`XmlCharIncDash ::= [^\#x5B#x5D]`), but `purrdf-regex` reads an
             // unescaped `&&` as set INTERSECTION and `~~` as SYMMETRIC
             // DIFFERENCE. Escaping each one preserves the XSD language
             // exactly: `[a&&b]` stays the three members a, &, b.
@@ -241,7 +221,7 @@ pub(super) fn translate_with(
             }
             Token::Escape(c) => {
                 // `\d`/`\D` already default to `\p{Nd}`/its complement in
-                // `regex-syntax`, exactly XSD's definition — confirmed by
+                // `purrdf-regex`, exactly XSD's definition — confirmed by
                 // direct testing (`Regex::new(r"^\d$").unwrap().is_match("\u{0660}")`,
                 // U+0660 ARABIC-INDIC DIGIT ZERO, is `true`). No rewrite is
                 // needed; every other escape that reaches this arm is in the
@@ -256,44 +236,18 @@ pub(super) fn translate_with(
                 if case_insensitive && class_depth > 0 {
                     folded_class_escapes += 1;
                 }
-                // Under `i` the canonical, pre-folded set is a process-wide
-                // constant; without it the raw body is (re)built per
-                // occurrence, exactly as before this change.
-                let raw_body;
-                let body: &str = if case_insensitive {
-                    if chars {
-                        folded_name_char_class_body()
-                    } else {
-                        folded_name_start_class_body()
-                    }
-                } else {
-                    raw_body = if chars {
-                        name_char_class_body()
-                    } else {
-                        name_start_class_body()
-                    };
-                    &raw_body
-                };
-                // Standalone (depth 0): scope `i` off so the pre-folded set is
-                // not walked again by `regex-syntax`; the set is already the
-                // exact closure, so the language is identical to today's.
-                // Inside a class: splices as a nested class, where the outer
-                // `i` re-folds the closed set to itself; those occurrences are
-                // bounded above by `MAX_FOLDED_CLASS_ESCAPES`.
-                if case_insensitive && class_depth == 0 {
-                    out.push_str("(?-i:[");
-                    if negated {
-                        out.push('^');
-                    }
-                    out.push_str(body);
-                    out.push_str("])");
-                } else {
-                    out.push('[');
-                    if negated {
-                        out.push('^');
-                    }
-                    out.push_str(body);
-                    out.push(']');
+                let scoped = case_insensitive && class_depth == 0;
+                if scoped {
+                    out.push_str("(?-i:");
+                }
+                out.push('[');
+                if negated {
+                    out.push('^');
+                }
+                push_name_class(&mut out, chars, case_insensitive);
+                out.push(']');
+                if scoped {
+                    out.push(')');
                 }
             }
             Token::SpaceEscape { negated } => {
@@ -371,7 +325,7 @@ pub(super) fn translate_with(
             }
             // XML Schema Part 2 Appendix G (as amended by XPath F&O 3.1
             // §5.6.1.3) decides in [`Scanner`] whether a `(` is capturing; the
-            // emitted `regex` spelling is the only thing left here.
+            // emitted `purrdf-regex` spelling is the only thing left here.
             Token::GroupOpen { capturing } => {
                 out.push_str(if capturing { "(" } else { "(?:" });
             }
@@ -398,7 +352,7 @@ pub(super) fn translate_with(
     })
 }
 
-/// A translated pattern: the `regex`-crate source, and what the pass saw of
+/// A translated pattern: the `purrdf-regex` source, and what the pass saw of
 /// its [`Shape`].
 pub(super) struct Translated {
     pub(super) source: String,
@@ -673,12 +627,9 @@ fn mirror_normal_member(normal: &mut String, token: &Token<'_>) {
 /// Others      ::= 'C' | 'Cc' | 'Cf' | 'Co' | 'Cn'
 /// ```
 ///
-/// This is ONE place by design: the alternative — letting `regex-syntax`
-/// resolve anything else — is what silently accepted the Unicode *script*
-/// `\p{Greek}` (a different set from the block `\p{IsGreekandCoptic}`),
-/// `\p{sc=Greek}`, `\p{Age:6.0}` and the regex-crate pseudo-property
-/// `\p{any}`. `regex-syntax` implements looser name matching than the
-/// grammar, so only an exact membership test expresses the dialect.
+/// The engine also understands scripts and binary properties. Only an exact
+/// membership test keeps `\p{Greek}` distinct from the XSD block escape
+/// `\p{IsGreekandCoptic}`.
 ///
 /// `Cs` (surrogate) is deliberately absent: the specification's own note on
 /// these productions says they "exclude the Cs property", because surrogates
@@ -693,13 +644,13 @@ const IS_CATEGORY_NAMES: [&str; 36] = [
 /// spelling.
 ///
 /// The `Is`-prefixed block form is resolved against the generated
-/// `super::blocks` table, never left to `regex-syntax`'s own (silently
+/// `super::blocks` table, never left to `purrdf-regex`'s own (silently
 /// different) resolution. The non-`Is` form is admitted only when it is
 /// exactly one of [`IS_CATEGORY_NAMES`]; a general-category escape is shared
 /// syntax between the two dialects and is passed through, while every other
 /// non-`Is` name — a script, a keyed property, a pseudo-property, an arbitrary
 /// identifier — is [`XsdRegexError::UnknownCategory`]. Before that check the
-/// name was forwarded to `regex-syntax`, so `\p{Greek}` silently compiled as
+/// name was forwarded to `purrdf-regex`, so `\p{Greek}` silently compiled as
 /// the SCRIPT while `\p{IsGreek}` hard-errored: the module refused an unknown
 /// block but accepted an arbitrary script.
 fn emit_unicode_property(out: &mut String, negated: bool, name: &str) -> Result<(), XsdRegexError> {
@@ -716,7 +667,7 @@ fn emit_unicode_property(out: &mut String, negated: bool, name: &str) -> Result<
             // "Matches nothing" is therefore the EXACT answer over the domain,
             // not a degraded approximation of one, and `\P{Is…}` of such a
             // block matches every representable character for the same reason.
-            // Emitting the range literally is what does not work: `regex`
+            // Emitting the range literally is what does not work: `purrdf-regex`
             // refuses `\u{d800}` outright, so the caller got an opaque
             // "hexadecimal literal is not a Unicode scalar value" parse error
             // naming neither the block nor the reason.
@@ -738,7 +689,7 @@ fn emit_unicode_property(out: &mut String, negated: bool, name: &str) -> Result<
         }
     } else if IS_CATEGORY_NAMES.contains(&name) {
         // A general-category escape (`\p{L}`, `\p{Nd}`, ...) is legitimately
-        // shared syntax between XSD and `regex-syntax` — never intercepted.
+        // shared syntax between XSD and `purrdf-regex` — never intercepted.
         // It is emitted verbatim because the two resolve the exact Appendix G
         // enumeration identically.
         out.push('\\');
@@ -749,8 +700,8 @@ fn emit_unicode_property(out: &mut String, negated: bool, name: &str) -> Result<
     } else {
         // Neither an `Is`-prefixed block nor an Appendix G general category:
         // a script name, a `key=value`/`key:value` property key, a
-        // regex-crate pseudo-property, or an arbitrary identifier. Refused by
-        // name rather than forwarded, because `regex-syntax` implements
+        // engine pseudo-property, or an arbitrary identifier. Refused by
+        // name rather than forwarded, because `purrdf-regex` implements
         // UAX44-LM3 loose matching and would resolve several of these to a
         // silently different set.
         return Err(XsdRegexError::UnknownCategory(name.to_owned()));
@@ -762,9 +713,9 @@ fn emit_unicode_property(out: &mut String, negated: bool, name: &str) -> Result<
 mod tests {
     use super::*;
 
-    fn translated_regex(pattern: &str, dot_all: bool) -> regex::Regex {
+    fn translated_regex(pattern: &str, dot_all: bool) -> purrdf_regex::Regex {
         let source = translate(pattern, dot_all, false).expect("translate");
-        regex::Regex::new(&source).unwrap_or_else(|e| panic!("compile {source:?}: {e}"))
+        purrdf_regex::Regex::new(&source).unwrap_or_else(|e| panic!("compile {source:?}: {e}"))
     }
 
     #[test]
@@ -870,7 +821,7 @@ mod tests {
     }
 
     /// `&` and `~` are ordinary XSD class members, so the emitter escapes
-    /// them away from `regex-syntax`'s set operators. Without this,
+    /// them away from `purrdf-regex`'s set operators. Without this,
     /// `[^&&<>]` -- the "no ampersand or angle brackets" anti-injection
     /// shape -- emitted `[[^&&<>]]`, whose inner `&&` was an INTERSECTION,
     /// and matched `<script>&` at exit zero with no diagnostic.
@@ -905,7 +856,7 @@ mod tests {
     /// XML Schema Part 2 Appendix G defines no `(?` construct other than the
     /// non-capturing group `(?:`, so the translator refuses every inline-flag,
     /// lookaround, comment and named-group spelling by name -- never by
-    /// letting `regex-syntax` apply ITS own meaning (`(?i)` its `i`, `(?x)` its
+    /// letting `purrdf-regex` apply ITS own meaning (`(?i)` its `i`, `(?x)` its
     /// verbose mode, `(?<n>…)` a named capture).
     #[test]
     fn parenthesized_dialect_constructs_are_refused_by_name() {
@@ -934,11 +885,7 @@ mod tests {
         assert!(!re.is_match("aba"));
     }
 
-    /// Every escape outside the closed `SingleCharEsc` enumeration is refused
-    /// for what it IS. Before this, `\a` was forwarded to `regex-syntax` (a
-    /// BEL that a reader would take for a letter) and `\x41`/`\u{41}` compiled
-    /// as Rust codepoint escapes, so acceptance was decided by the engine's
-    /// escape table rather than by the governing grammar.
+    /// Reject engine-specific escapes outside the closed XSD grammar.
     #[test]
     fn non_xsd_escapes_are_refused_by_name() {
         for pattern in [
@@ -1013,7 +960,7 @@ mod tests {
     /// complete: the cardinality is the sum of the seven group productions,
     /// the group letters account for every entry, and no name is repeated.
     /// Every name also translates and compiles in both spellings, so the
-    /// allowlist and `regex-syntax` agree on the whole set.
+    /// allowlist and `purrdf-regex` agree on the whole set.
     #[test]
     fn category_allowlist_is_the_complete_appendix_g_set() {
         // Letters 6 + Marks 4 + Numbers 4 + Punctuation 8 + Separators 4 +
@@ -1048,7 +995,7 @@ mod tests {
             );
         }
 
-        // Every allowlisted category is a name `regex-syntax` resolves to the
+        // Every allowlisted category is a name `purrdf-regex` resolves to the
         // same set, in both the positive and the negated spelling.
         for name in IS_CATEGORY_NAMES {
             translated_regex(&format!(r"^\p{{{name}}}$"), false);
@@ -1057,7 +1004,7 @@ mod tests {
     }
 
     /// A non-`Is` name that is not an Appendix G general category is refused
-    /// by name instead of being forwarded to `regex-syntax`, whose loose name
+    /// by name instead of being forwarded to `purrdf-regex`, whose loose name
     /// matching silently accepted scripts (`Greek`), keyed properties
     /// (`sc=Greek`, `Age:6.0`) and pseudo-properties (`any`). The message must
     /// name what was found AND tell the reader the grammar's block spelling is
@@ -1219,11 +1166,7 @@ mod tests {
         assert_eq!(re.captures_len(), 3);
     }
 
-    /// The `i` flag switches the name escapes to the PRE-FOLDED body inside a
-    /// `(?-i:…)` scope; without `i` the raw body is emitted, exactly as before
-    /// this rewrite. This is the observable contract the CPU fix rests on:
-    /// the scope is what stops `regex-syntax` from re-walking the astral name
-    /// range once per occurrence.
+    /// Only `i` needs the scoped, precomputed fold of a name escape.
     #[test]
     fn name_escapes_are_pre_folded_under_i_only() {
         let with_i = translate(r"^\c$", false, true).expect("translate under i");
@@ -1238,7 +1181,7 @@ mod tests {
         );
         // ...and the scoped form survives the surrounding `(?i)` applied by the
         // builder, because that is exactly what the caller does.
-        let scoped = regex::Regex::new(&format!("(?i){with_i}")).expect("compile scoped");
+        let scoped = purrdf_regex::Regex::new(&format!("(?i){with_i}")).expect("compile scoped");
         assert!(scoped.is_match("A"));
         assert!(scoped.is_match("a"));
     }

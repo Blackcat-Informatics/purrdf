@@ -964,7 +964,7 @@ fn compatibility_parity(source: &str, flags: &str, inputs: &[&str]) {
             for capture in 0..actual.len() {
                 assert_eq!(
                     actual.get(capture),
-                    expected.get(capture).map(|span| span.range()),
+                    expected.get(capture).map(purrdf_regex::Match::range),
                     "{source:?}, {flags:?}, {input:?}, capture {capture}"
                 );
             }

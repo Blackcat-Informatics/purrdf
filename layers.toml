@@ -87,7 +87,7 @@ deps = []
 
 [[crate]]
 name = "helper-census"
-deps = ["purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-testkit", "purrdf-toml"]
+deps = ["purrdf-regex", "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-testkit", "purrdf-toml"]
 
 [[crate]]
 name = "purrdf-deflate"
@@ -123,6 +123,11 @@ deps = ["purrdf-hash"]
 external = []
 
 [[crate]]
+name = "purrdf-regex"
+deps = ["purrdf-hash"]
+external = []
+
+[[crate]]
 name = "purrdf-iri"
 deps = [
     "purrdf-lex",
@@ -132,10 +137,8 @@ external = []
 
 [[crate]]
 name = "purrdf-testkit"
-deps = ["purrdf-hash"]
-# The string generators walk regex-syntax's IR; SHA-256 seals frozen vectors;
-# wasm-bindgen reaches Node's argv, env, console and clock on wasm32.
-external = ["regex-syntax", "wasm-bindgen"]
+deps = ["purrdf-hash", "purrdf-regex"]
+external = ["wasm-bindgen"]
 
 [[crate]]
 name = "purrdf-xsd"
@@ -178,6 +181,7 @@ deps = ["purrdf-hash", "purrdf-testkit"]
 [[crate]]
 name = "purrdf-jsonschema"
 deps = [
+    "purrdf-regex",
     "purrdf-hash",
     "purrdf-iri",
     "purrdf-xsd",
@@ -187,6 +191,7 @@ deps = [
 [[crate]]
 name = "purrdf-core"
 deps = [
+    "purrdf-regex",
     "purrdf-cdt",
     "purrdf-deflate",
     "purrdf-events",
@@ -309,6 +314,7 @@ deps = [
 [[crate]]
 name = "purrdf-rdf"
 deps = [
+    "purrdf-regex",
     "purrdf-core",
     "purrdf-ed25519",
     "purrdf-events",
@@ -348,6 +354,7 @@ deps = [
 [[crate]]
 name = "purrdf-slice"
 deps = [
+    "purrdf-regex",
     "purrdf-core",
     "purrdf-gts",
     "purrdf-hash",
@@ -361,6 +368,7 @@ deps = [
 [[crate]]
 name = "purrdf-shapes"
 deps = [
+    "purrdf-regex",
     "purrdf-core",
     "purrdf-datalog",
     "purrdf-deflate",
@@ -434,6 +442,7 @@ deps = [
     "purrdf-toml",
     "purrdf-yaml",
     "purrdf-glob",
+    "purrdf-regex",
     "purrdf-validate",
     "purrdf-xsd",
 ]

@@ -40,7 +40,7 @@ name = "purrdf_jsonschema"
 
 [dependencies]
 # The engine every translated ECMA-262 `pattern` runs on.
-regex = { workspace = true }
+purrdf-regex.workspace = true
 # `$id`/`$ref`/`$dynamicRef` resolution: the workspace's single RFC 3986 §5
 # resolver, never a second one.
 purrdf-iri = { workspace = true }

@@ -66,8 +66,8 @@ native facilities.
   Strategies (ranges, `any::<T>()`, `prop::collection::{vec, btree_set,
   btree_map}`, `prop::option::of`, `prop::sample::select`, `prop_oneof!`,
   `Just`, `prop_map`/`prop_filter`/`prop_flat_map`/`prop_recursive`, and
-  `prop::string::regex`, which walks the `regex-syntax` IR so a pattern means
-  what it means to `regex`) draw bounded integers from a recorded choice
+  `prop::string::regex`, which walks the same resolved expression
+  as `purrdf-regex`) draw bounded integers from a recorded choice
   sequence. A failing input is shrunk by editing that sequence and replaying
   it, so a shrunk value always satisfies its generator; the failure prints the
   value and the sequence in hex, and `prop::replay(&strategy, hex)` turns it
