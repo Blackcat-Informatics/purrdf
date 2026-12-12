@@ -147,7 +147,7 @@ Project commitments:
   outside-diff comments. A green `stagectl preflight` shows that dispositions
   exist, not that the feedback was read or that each disposition is right.
   Check each finding against the head being merged, record its disposition
-  with the evidence, and resolve its thread. Reply to and resolve a declined
+  with the evidence. Resolve its thread when one exists. Reply to a declined
   finding before merge. This applies to every pull request merged, one by one,
   never to a sampled few.
 * What a sub-agent reports is a claim. Read the evidence before you repeat it
