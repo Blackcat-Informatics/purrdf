@@ -206,13 +206,23 @@ impl<'out, S: Sink + ?Sized> Writer<'out, S> {
     }
 
     fn key(&mut self, path: &ModelPath<'_>, name: &str, map_key: bool) -> Result<(), ModelError> {
+        // A map key may sit inside newtype wrappers that `awaiting_map_key`
+        // already filled; a field name must be the innermost frame.
+        let frame = if map_key {
+            self.frames
+                .iter_mut()
+                .rev()
+                .find(|frame| !matches!(frame, Frame::Wrapped { .. }))
+        } else {
+            self.frames.last_mut()
+        };
         let Some(Frame::Table {
             key,
             map,
             members,
             seen,
             ..
-        }) = self.frames.last_mut()
+        }) = frame
         else {
             return Err(ModelError::mismatch(path, "TOML table field"));
         };
@@ -233,15 +243,39 @@ impl<'out, S: Sink + ?Sized> Writer<'out, S> {
         Ok(())
     }
 
-    fn scalar(&mut self, path: &ModelPath<'_>, scalar: EventScalar<'_>) -> Result<(), ModelError> {
-        if matches!(
-            self.frames.last(),
-            Some(Frame::Table {
+    /// Whether the next scalar is a map key: the innermost frame that is not a
+    /// fresh newtype wrapper is a map table with no pending key. Consuming the
+    /// key marks every wrapper in between as filled.
+    fn awaiting_map_key(&mut self) -> bool {
+        let depth = self
+            .frames
+            .iter()
+            .rev()
+            .take_while(|frame| matches!(frame, Frame::Wrapped { has_child: false }))
+            .count();
+        let Some(index) = self.frames.len().checked_sub(depth + 1) else {
+            return false;
+        };
+        if !matches!(
+            self.frames[index],
+            Frame::Table {
                 map: true,
                 key: None,
                 ..
-            })
+            }
         ) {
+            return false;
+        }
+        for frame in &mut self.frames[index + 1..] {
+            if let Frame::Wrapped { has_child } = frame {
+                *has_child = true;
+            }
+        }
+        true
+    }
+
+    fn scalar(&mut self, path: &ModelPath<'_>, scalar: EventScalar<'_>) -> Result<(), ModelError> {
+        if self.awaiting_map_key() {
             return match scalar {
                 EventScalar::Text(text) => self.key(path, &text, true),
                 EventScalar::Char(ch) => self.key(path, ch.encode_utf8(&mut [0; 4]), true),

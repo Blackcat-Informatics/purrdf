@@ -464,3 +464,42 @@ fn a_written_table_page_is_never_stranded_by_the_reader_bounds() {
     }
     assert!(written > 0 && refused > 0);
 }
+
+#[test]
+fn a_newtype_wrapped_text_map_key_is_placed_as_the_key() {
+    struct Entry;
+    impl Encode for Entry {
+        fn encode(
+            &self,
+            path: &ModelPath<'_>,
+            writer: &mut dyn ValueWriter,
+        ) -> Result<(), ModelError> {
+            writer.write(
+                path,
+                Event::Begin {
+                    kind: Compound::Map,
+                    members: Some(1),
+                },
+            )?;
+            let key = path.key("a");
+            writer.write(
+                &key,
+                Event::Begin {
+                    kind: Compound::Newtype,
+                    members: Some(1),
+                },
+            )?;
+            "a".encode(&key, writer)?;
+            writer.write(&key, Event::End)?;
+            7_u8.encode(&key, writer)?;
+            writer.write(path, Event::End)
+        }
+    }
+    let codec = Toml::default();
+    let mut bytes = Vec::new();
+    encode(&codec, &Entry, &mut bytes).unwrap();
+    assert_eq!(
+        decode::<OptionField>(&codec, &bytes, LIMITS).unwrap().a,
+        Some(7)
+    );
+}

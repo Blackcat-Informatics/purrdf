@@ -40,7 +40,13 @@ pub(crate) fn path_len(parent: usize, key: Option<&str>, ordinal: usize) -> usiz
                 .checked_ilog10()
                 .map_or(1, |digits| digits as usize + 1)
         },
-        |key| purrdf_lex::json_pointer::escape_token(key).len(),
+        |key| {
+            key.len()
+                + key
+                    .bytes()
+                    .filter(|byte| matches!(byte, b'~' | b'/'))
+                    .count()
+        },
     );
     parent + 1 + token
 }

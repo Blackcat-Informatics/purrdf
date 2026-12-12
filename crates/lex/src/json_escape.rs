@@ -127,11 +127,10 @@ impl JsonEscapes {
 /// six-byte piece, so a sink is called once per escape.
 #[inline]
 fn emit_u_escape<E>(unit: u16, emit: &mut impl FnMut(&str) -> Result<(), E>) -> Result<(), E> {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut piece = *b"\\u0000";
-    for (slot, shift) in piece[2..].iter_mut().zip([12_u16, 8, 4, 0]) {
-        *slot = DIGITS[usize::from(unit >> shift & 0xF)];
-    }
+    // Proof: two bytes encode to exactly the four digits of the slot.
+    purrdf_hash::hex::encode_to_slice(&unit.to_be_bytes(), &mut piece[2..])
+        .unwrap_or_else(|_| unreachable!("four digit slot"));
     // Proof: every byte is ASCII (`\`, `u` and lowercase hex digits).
     let text = core::str::from_utf8(&piece).unwrap_or_else(|_| unreachable!("ASCII escape"));
     emit(text)
