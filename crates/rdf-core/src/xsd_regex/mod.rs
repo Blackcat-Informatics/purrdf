@@ -681,7 +681,11 @@ mod tests {
     fn known_divergence_m_flag_trailing_newline() {
         for (source, actual) in [("^", vec![0, 2]), ("$", vec![1, 2])] {
             let re = compile(source, "m").expect("compile");
-            let positions: Vec<usize> = re.as_regex().find_iter("a\n").map(|m| m.start()).collect();
+            let positions: Vec<usize> = re
+                .as_regex()
+                .find_iter("a\n")
+                .map(purrdf_regex::Match::start)
+                .collect();
             assert_eq!(positions, actual);
         }
     }

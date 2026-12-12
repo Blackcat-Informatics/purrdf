@@ -2240,7 +2240,7 @@ fn category_spans_from(text: &str) -> BTreeMap<String, Spans> {
         .collect()
 }
 
-/// UAX #24 assigns a primary script and, where specified, an overriding
+/// UAX 24 assigns a primary script and, where specified, an overriding
 /// set of script extensions. Both expression dialects use their own UCD.
 fn script_ranges(
     properties: &mut BTreeMap<String, Spans>,
@@ -2587,7 +2587,7 @@ fn xpath_categories(mut categories: BTreeMap<String, Spans>) -> BTreeMap<String,
     categories
 }
 
-/// UAX #44 loose matching ignores case, spacing, underscores and hyphens.
+/// UAX 44 loose matching ignores case, spacing, underscores and hyphens.
 fn property_key(name: &str) -> String {
     name.bytes()
         .filter(|&b| !matches!(b, b'_' | b'-' | b' '))
@@ -2628,7 +2628,7 @@ fn regex_enumerated_properties(
             sets.entry(row[1]).or_default().push(range(row[0]));
         }
         if domain == "age" {
-            // UTS #18 age queries include earlier releases. Order numerically
+            // UTS 18 age queries include earlier releases. Order numerically
             // so that 10.0 follows 9.0 even when the file uses a different order.
             let mut versions: Vec<_> = sets.iter_mut().collect();
             versions.sort_by_key(|(version, _)| {
@@ -2752,7 +2752,7 @@ fn regex_properties(out: &mut String, data: &str, categories: &BTreeMap<String, 
             }
         }
     }
-    // UTS #18 Annex C. Resolve once so both word boundaries and character
+    // UTS 18 Annex C. Resolve once so both word boundaries and character
     // classes can borrow a single sorted table without lazy initialization.
     let word = merge(
         [

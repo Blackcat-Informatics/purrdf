@@ -396,7 +396,7 @@ fn bench_native_xpath_large(c: &mut Bench) {
             compatibility
                 .as_regex()
                 .find(input)
-                .map(|span| span.range()),
+                .map(purrdf_regex::Match::range),
             "{label}"
         );
         group.throughput(Throughput::Bytes(input.len() as u64));

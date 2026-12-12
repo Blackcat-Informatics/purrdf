@@ -109,7 +109,7 @@ pub(crate) fn resolve_property(name: &str) -> Option<&'static [(u32, u32)]> {
     {
         return Some(ranges);
     }
-    // UAX #44 loose property matching ignores White_Space.
+    // UAX 44 loose property matching ignores White_Space.
     let key: String = name
         .chars()
         .filter(|&c| !matches!(c, '_' | '-') && !contains(SPACE, c as u32))

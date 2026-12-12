@@ -2655,7 +2655,7 @@ mod tests {
         let regex = compiled.as_regex();
         regex.captures(input).map(|found| {
             (0..regex.captures_len())
-                .map(|group| found.get(group).map(|span| span.range()))
+                .map(|group| found.get(group).map(purrdf_regex::Match::range))
                 .collect()
         })
     }
@@ -3317,7 +3317,10 @@ mod tests {
                                     && let Ok(compiled) = crate::xsd_regex::compile(&source, "")
                                 {
                                     assert_eq!(
-                                        compiled.as_regex().find(&input).map(|span| span.range()),
+                                        compiled
+                                            .as_regex()
+                                            .find(&input)
+                                            .map(purrdf_regex::Match::range),
                                         expected.as_ref().and_then(|captures| captures.get(0)),
                                         "compatibility {source:?} {input:?}"
                                     );
