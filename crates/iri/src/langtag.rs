@@ -783,15 +783,12 @@ impl Sections {
 ///
 /// # Identity
 ///
-/// [`PartialEq`] is structural over the whole decomposition, but [`Ord`] and
-/// [`Hash`] key on the tag string alone. Those agree, and the agreement is a
-/// property of the parser rather than a convention: a `LanguageTag` can only be
-/// produced by [`parse_with`], and for one input string every profile that
-/// accepts it yields the *same* record (the wider profiles only ever lift a
-/// bound, and the terminal profiles return the narrower profile's reading
-/// verbatim whenever one exists). So equal strings imply equal records,
-/// which is exactly what makes the [`Borrow<str>`] impl below lawful — a
-/// `HashMap` or `BTreeMap` keyed by a tag can be probed with a plain `&str`.
+/// [`PartialEq`], [`Ord`] and [`Hash`] all key on the tag string alone, so a
+/// `HashMap` or `BTreeMap` keyed by a tag can be probed with a plain `&str`
+/// ([`Borrow<str>`]). The decomposition is not part of the identity: the same
+/// string read by [`parse`] and by [`parse_langtag`] can differ in
+/// [`form`](Self::form) (`art-lojban` is both a grandfathered tag and a
+/// `langtag`), and those records are equal and share one key.
 ///
 /// # Examples
 ///
@@ -815,7 +812,7 @@ impl Sections {
 /// assert_eq!(mixed.region(), Some("us"));
 /// # Ok::<(), purrdf_iri::langtag::LanguageTagError>(())
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct LanguageTag<'a> {
     /// The input, exactly as supplied.
     tag: &'a str,
@@ -1302,6 +1299,14 @@ impl Borrow<str> for LanguageTag<'_> {
     }
 }
 
+impl PartialEq for LanguageTag<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.tag == other.tag
+    }
+}
+
+impl Eq for LanguageTag<'_> {}
+
 impl Hash for LanguageTag<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.tag.hash(state);
@@ -1436,8 +1441,8 @@ impl AsRef<str> for Extension<'_> {
 /// tag to own them. This is that form: the same decomposition over a `String`,
 /// with the trait set a map key or a sort key needs.
 ///
-/// Its identity rules are [`LanguageTag`]'s, for the same reason: structural
-/// equality, string-keyed [`Ord`] and [`Hash`], and therefore a lawful
+/// Its identity rules are [`LanguageTag`]'s, for the same reason: string-keyed
+/// [`PartialEq`], [`Ord`] and [`Hash`], and therefore a lawful
 /// [`Borrow<str>`] that lets `HashMap<LanguageTagBuf, _>` be probed with `&str`.
 ///
 /// # Examples
@@ -1465,7 +1470,7 @@ impl AsRef<str> for Extension<'_> {
 /// assert!("de-DE".parse::<LanguageTagBuf>().is_ok());
 /// # Ok::<(), purrdf_iri::langtag::LanguageTagError>(())
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct LanguageTagBuf {
     /// The tag exactly as supplied.
     tag: String,
@@ -1711,6 +1716,14 @@ impl Borrow<str> for LanguageTagBuf {
         &self.tag
     }
 }
+
+impl PartialEq for LanguageTagBuf {
+    fn eq(&self, other: &Self) -> bool {
+        self.tag == other.tag
+    }
+}
+
+impl Eq for LanguageTagBuf {}
 
 impl Hash for LanguageTagBuf {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -2768,8 +2781,33 @@ mod tests {
     use super::{
         Extension, GRANDFATHERED, LanguageTagBuf, LanguageTagError, Profile, TagForm,
         canonical_case, canonical_case_with, identity_fold, is_identity_folded, is_well_formed,
-        is_well_formed_with, parse, parse_with,
+        is_well_formed_with, parse, parse_langtag, parse_with,
     };
+
+    /// Equality agrees with `Ord`, `Hash` and `Borrow<str>`, so a tag read by
+    /// `parse` and the same string read by `parse_langtag` are one collection
+    /// key even where the two productions decompose it differently
+    /// (`art-lojban` is grandfathered and also a `langtag`), while an
+    /// ordinary tag keeps its decomposition.
+    #[test]
+    fn equality_follows_the_tag_string_across_productions() {
+        use std::collections::{BTreeSet, HashSet};
+        let grandfathered = parse("art-lojban").expect("grandfathered");
+        let langtag = parse_langtag("art-lojban").expect("langtag");
+        assert_eq!(grandfathered.form(), TagForm::Grandfathered);
+        assert_eq!(langtag.form(), TagForm::Langtag);
+        assert_eq!(grandfathered, langtag);
+        assert_eq!(grandfathered.cmp(&langtag), core::cmp::Ordering::Equal);
+        assert_eq!(grandfathered.to_owned_tag(), langtag.to_owned_tag(),);
+        let hashed: HashSet<_> = [grandfathered, langtag].into_iter().collect();
+        let ordered: BTreeSet<_> = [grandfathered, langtag].into_iter().collect();
+        assert_eq!((hashed.len(), ordered.len()), (1, 1));
+
+        let ordinary = parse("en-US").expect("ordinary");
+        assert_eq!(ordinary, parse_langtag("en-US").expect("ordinary langtag"));
+        assert_eq!(ordinary.region(), Some("US"));
+        assert_ne!(ordinary, parse("en-GB").expect("neighbour"));
+    }
 
     /// The identity fold agrees with Unicode lowercasing on every well-formed
     /// tag, is idempotent, and is what `is_identity_folded` tests.
