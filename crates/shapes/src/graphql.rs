@@ -644,8 +644,8 @@ impl<'a> Planner<'a> {
             self.definition_type_names.insert(base);
         }
         // A generated field definition has no name of its own to keep, so it
-        // takes the first free spelling, and a collision with the caller's
-        // fallback scalar or an authored definition stays an error.
+        // takes the first free spelling. Only authored definitions and the
+        // caller's fallback scalar can collide, and that stays an error.
         for key in self.definitions.keys().filter(|key| fields.contains(*key)) {
             let base = self.free_nested_name(&graphql_type_name(key, "SchemaType"));
             self.definition_type_names.insert(format!("{base}Input"));

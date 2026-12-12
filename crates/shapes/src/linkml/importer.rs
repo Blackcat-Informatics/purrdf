@@ -372,7 +372,7 @@ fn class_slots<'a>(root: &'a Object, class: &'a Object) -> impl Iterator<Item = 
         .get("attributes")
         .and_then(Value::as_object)
         .into_iter()
-        .flat_map(|attributes| attributes.values());
+        .flat_map(Object::values);
     let global = class
         .get("slots")
         .and_then(Value::as_array)
@@ -2522,6 +2522,49 @@ mod tests {
         let mut bad_diagnostic = skipped;
         bad_diagnostic.slot_diagnostics[0].detail.push_str(" drift");
         assert!(import_package(&bad_diagnostic, &config()).is_err());
+    }
+
+    /// A renamed field shared through one global slot still verifies against
+    /// its slot report and reads back as the source predicate in every class
+    /// that lists the slot.
+    #[test]
+    fn renamed_shared_global_slot_verifies_and_reconstructs_the_source_predicate() {
+        let carrier = json!({
+            "type": "object",
+            "properties": {"ex:a/b": {"$ref": "#/$defs/Target"}}
+        });
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"First": carrier, "Second": carrier, "Target": {"type": "object"}}
+        });
+        let compiled = CompiledSchema {
+            schema_json: format!("{}\n", crate::json_model::write_pretty(&schema)),
+            openapi_json: "{}\n".to_owned(),
+            losses: LossLedger::new(),
+        };
+        let package = emit_linkml(&compiled, &linkml_config()).expect("renamed shared package");
+        let root = package.document.as_value();
+        assert!(root["slots"]["ex:a_b"].is_object(), "one global slot");
+        for class in ["First", "Second"] {
+            assert_eq!(
+                root["classes"][class]["slots"],
+                json!(["ex:a_b"]),
+                "{class}"
+            );
+        }
+
+        let imported = import_package(&package, &config()).expect("verified reverse import");
+        let paths = imported
+            .shapes
+            .node_shapes
+            .iter()
+            .flat_map(|shape| &shape.property_shapes)
+            .filter_map(|property| match &property.path {
+                Path::Predicate(predicate) => Some(predicate.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["https://example.org/a/b"; 2]);
     }
 
     #[test]

@@ -1818,9 +1818,7 @@ fn test_not_structural_property_preserved() {
 
 #[test]
 fn test_not_property_maxcount_records_loss() {
-    // F1 (the vacuous-total false-reject, reintroduced via the property
-    // path): a `sh:not`
-    // property inner whose ONLY constraint is `sh:maxCount` is NOT faithfully
+    // A `sh:not` property inner whose ONLY constraint is `sh:maxCount` is NOT faithfully
     // negatable — `compile_property` widens a bare maxCount to the permissive
     // base, so emitting a `not` would reject EVERY node of the target class (a
     // vacuous-total false-reject). It must route to a recorded loss instead.

@@ -3760,6 +3760,39 @@ mod tests {
         assert_eq!(nested["slot_uri"], "ex:nested/value");
     }
 
+    /// A field whose rendering installs a global slot of its own name for a
+    /// different definition keeps its own range as a class attribute, and the
+    /// definition that owns the global slot keeps listing it.
+    #[test]
+    fn a_field_stays_a_class_attribute_when_rendering_installs_an_incompatible_global_slot() {
+        let reference = |target: &str| json!({"$ref": format!("#/$defs/{target}")});
+        let carrier =
+            |target: &str| json!({"type": "object", "properties": {"ex:p": reference(target)}});
+        let schema = json!({"$defs": {
+            "A": carrier("X"),
+            "B": carrier("X"),
+            "C": carrier("Y"),
+            "D": carrier("Y"),
+            "X": {"anyOf": [carrier("Y"), {"type": "string"}]},
+            "Y": {"type": "object"}
+        }});
+        let emitted = emit(&compiled(&schema), &config()).expect("emit conflicting shares");
+        let root = emitted.document.as_value();
+        assert_eq!(root["slots"]["ex:p"]["range"], "Y");
+        for class in ["A", "B"] {
+            let attribute = &root["classes"][class]["attributes"]["ex:p"];
+            assert!(attribute["any_of"].is_array(), "{class}: {attribute:?}");
+            assert!(root["classes"][class].get("slots").is_none(), "{class}");
+        }
+        for class in ["C", "D"] {
+            assert_eq!(root["classes"][class]["slots"], json!(["ex:p"]), "{class}");
+            assert!(
+                root["classes"][class].get("attributes").is_none(),
+                "{class}"
+            );
+        }
+    }
+
     #[test]
     fn every_slot_resource_limit_fails_before_unbounded_work() {
         let oversized_key = "x".repeat(MAX_LINKML_SOURCE_KEY_BYTES + 1);

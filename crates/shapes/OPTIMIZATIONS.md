@@ -173,16 +173,16 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
 
   | API | Allocations | Requested bytes | Retained bytes | Peak bytes |
   |---|---:|---:|---:|---:|
-  | `compile_schema` | 1,990,913 | 214,702,716 | 42,632,346 | 81,574,002 |
-  | `compile_schema_relation` | 1,847,413 | 204,123,532 | 33,554,496 | 72,496,152 |
+  | `compile_schema` | 1,993,070 | 214,755,684 | 42,632,346 | 81,574,002 |
+  | `compile_schema_relation` | 1,849,570 | 204,176,596 | 33,554,496 | 72,496,152 |
 
   At this scale the recorded inline compilation peak is 330,276,417 bytes.
   With shared definitions the dense relation requires 30,680,930 bytes and
   the emission estimate adds 70,596,294 bytes. At the combined limit,
   101,277,224 bytes, compilation succeeds at the same peak as an unlimited
   request. A one MiB limit refuses before cell allocation, with a peak of
-  4,383,443 bytes. The relation limit alone refuses emission with a peak of
-  25,655,707 bytes.
+  3,008,566 bytes. The relation limit alone refuses emission with a peak of
+  24,285,342 bytes.
 
   The relation count against the bytes the built relation retains, by form (the retained
   bytes are measured around the build; the count is made before it):
