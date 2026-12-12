@@ -736,7 +736,11 @@ impl MutableDataset {
     /// which could not have been constructed carrying a relative IRI. Only the delta
     /// mint below can introduce a new one, and it is checked there.
     fn resolve_value(&mut self, value: &TermValue) -> Result<MutTermId, IriReadError> {
-        if let Some(id) = self.base.term_id_by_value(value) {
+        if let Some(id) = self
+            .base
+            .try_term_id_by_value(value)
+            .map_err(|_| StorageError::AllocationFailed)?
+        {
             return Ok(MutTermId::Base(id));
         }
         Ok(MutTermId::Delta(self.delta.intern(value)?))
@@ -1764,6 +1768,17 @@ impl<'a> DeltaAdmission<'a> {
     }
 }
 
+/// The table hash of a term, with fallible traversal scratch. It is the same
+/// value as `crate::hash::hash_of`.
+fn try_hash_of(value: &TermValue) -> Result<u64, StorageError> {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut hasher = crate::hash::FastHasher::new().build_hasher();
+    value
+        .try_hash(&mut hasher)
+        .map_err(|_| StorageError::AllocationFailed)?;
+    Ok(hasher.finish())
+}
+
 /// Enforce the IR-boundary absoluteness invariant over every IRI a [`TermValue`]
 /// carries: the value itself, a literal's datatype, and — at any depth — the
 /// components of a triple term, which the delta interns WHOLE rather than
@@ -1785,17 +1800,6 @@ impl<'a> DeltaAdmission<'a> {
 /// The IRIs are checked in [`TermValue::visit_terms`]'s pre-order — a triple term's
 /// subject fully before its predicate, before its object — and the first one refused
 /// is the error.
-/// The table hash of a term, with fallible traversal scratch. It is the same
-/// value as `crate::hash::hash_of`.
-fn try_hash_of(value: &TermValue) -> Result<u64, StorageError> {
-    use std::hash::{BuildHasher as _, Hasher as _};
-    let mut hasher = crate::hash::FastHasher::new().build_hasher();
-    value
-        .try_hash(&mut hasher)
-        .map_err(|_| StorageError::AllocationFailed)?;
-    Ok(hasher.finish())
-}
-
 fn check_value_absolute(value: &TermValue) -> Result<(), IriError> {
     let checked = value.visit_terms(|term| {
         let checked = match term {

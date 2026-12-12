@@ -1,11 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use std::{
-    borrow::Cow,
-    collections::{TryReserveError, hash_map::Entry},
-    ops::ControlFlow,
-};
+use std::{borrow::Cow, collections::TryReserveError, ops::ControlFlow};
 
 use purrdf_iri::IriReadError;
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
@@ -27,7 +23,6 @@ struct PreparedPatch {
 // The graph is common to the complete batch. Only an object may contain
 // language tags, because physical record validation requires native resource
 // subjects and IRI predicates.
-#[derive(PartialEq, Eq, Hash)]
 struct PatchFact<'a> {
     kind: RecordKind,
     subject: &'a TermValue,
@@ -43,6 +38,25 @@ impl<'a> PatchFact<'a> {
             predicate: &record.quad.p,
             object: record.quad.o.language_identity()?,
         })
+    }
+
+    /// Table hash of this fact through fallible traversal scratch.
+    fn try_hash(&self) -> Result<u64, StorageError> {
+        Ok(crate::hash::hash_of(&(
+            self.kind as u8,
+            super::try_hash_of(self.subject)?,
+            super::try_hash_of(self.predicate)?,
+            super::try_hash_of(&self.object)?,
+        )))
+    }
+
+    fn try_eq(&self, other: &Self) -> Result<bool, StorageError> {
+        let same =
+            |a: &TermValue, b: &TermValue| a.try_eq(b).map_err(|_| StorageError::AllocationFailed);
+        Ok(self.kind == other.kind
+            && same(self.subject, other.subject)?
+            && same(self.predicate, other.predicate)?
+            && same(&self.object, &other.object)?)
     }
 
     fn key(
@@ -64,7 +78,75 @@ impl<'a> PatchFact<'a> {
     }
 }
 
-type DeltaAliases = FastMap<TermValue, Vec<DeltaTermId>>;
+/// Distinct physical facts of one patch side, keyed by a fallible hash and
+/// compared through fallible equality.
+#[derive(Default)]
+struct FactSet<'a>(FastMap<u64, Vec<PatchFact<'a>>>);
+
+impl<'a> FactSet<'a> {
+    fn with_capacity(facts: usize) -> Result<Self, StorageError> {
+        let mut buckets = FastMap::default();
+        buckets.try_reserve(facts).map_err(allocation)?;
+        Ok(Self(buckets))
+    }
+
+    fn contains(&self, fact: &PatchFact<'_>) -> Result<bool, StorageError> {
+        let Some(bucket) = self.0.get(&fact.try_hash()?) else {
+            return Ok(false);
+        };
+        for known in bucket {
+            if known.try_eq(fact)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn insert(&mut self, fact: PatchFact<'a>) -> Result<(), StorageError> {
+        let bucket = self.0.entry(fact.try_hash()?).or_default();
+        bucket.try_reserve(1).map_err(allocation)?;
+        bucket.push(fact);
+        Ok(())
+    }
+}
+
+/// Delta terms whose frozen identity folds to another term, found by
+/// fallible equality. Only older value-based insertions create them.
+#[derive(Default)]
+struct DeltaAliases(Vec<(TermValue, Vec<DeltaTermId>)>);
+
+impl DeltaAliases {
+    fn add(&mut self, identity: TermValue, id: DeltaTermId) -> Result<(), StorageError> {
+        for (known, ids) in &mut self.0 {
+            if known
+                .try_eq(&identity)
+                .map_err(|_| StorageError::AllocationFailed)?
+            {
+                ids.try_reserve(1).map_err(allocation)?;
+                ids.push(id);
+                return Ok(());
+            }
+        }
+        let mut ids = Vec::new();
+        ids.try_reserve(1).map_err(allocation)?;
+        ids.push(id);
+        self.0.try_reserve(1).map_err(allocation)?;
+        self.0.push((identity, ids));
+        Ok(())
+    }
+
+    fn get(&self, identity: &TermValue) -> Result<&[DeltaTermId], StorageError> {
+        for (known, ids) in &self.0 {
+            if known
+                .try_eq(identity)
+                .map_err(|_| StorageError::AllocationFailed)?
+            {
+                return Ok(ids);
+            }
+        }
+        Ok(&[])
+    }
+}
 
 impl MutableDataset {
     /// Apply a batch of explicit physical removals and insertions in one
@@ -141,18 +223,16 @@ impl MutableDataset {
         let mut removed = Vec::new();
         let mut inserted = Vec::new();
         inserted.try_reserve(insert.len()).map_err(allocation)?;
-        let mut removals = FastMap::default();
-        let mut additions = FastMap::default();
-        removals.try_reserve(remove.len()).map_err(allocation)?;
-        additions.try_reserve(insert.len()).map_err(allocation)?;
+        let mut removals = FactSet::with_capacity(remove.len())?;
+        let mut additions = FactSet::with_capacity(insert.len())?;
         for record in insert {
             check_record_graph(record, graph)?;
-            let Entry::Vacant(entry) = additions.entry(PatchFact::new(record)?) else {
+            let fact = PatchFact::new(record)?;
+            if additions.contains(&fact)? {
                 continue;
-            };
-            let fact = entry.key();
+            }
             if !self
-                .patch_existing_keys(fact, &aliases, graph_id)?
+                .patch_existing_keys(&fact, &aliases, graph_id)?
                 .any(|key| self.contains_record_key(key))
             {
                 let quad = self
@@ -163,26 +243,26 @@ impl MutableDataset {
                     quad,
                 });
             }
-            entry.insert(());
+            additions.insert(fact)?;
         }
         for record in remove {
             check_record_graph(record, graph)?;
             let fact = PatchFact::new(record)?;
-            if additions.contains_key(&fact) {
+            if additions.contains(&fact)? {
                 return Err(RdfDiagnostic::error(
                     "rdf-ir-patch-overlap",
                     "the same physical record is both removed and inserted",
                 )
                 .into());
             }
-            if let Entry::Vacant(entry) = removals.entry(fact) {
-                for key in self.patch_existing_keys(entry.key(), &aliases, graph_id)? {
+            if !removals.contains(&fact)? {
+                for key in self.patch_existing_keys(&fact, &aliases, graph_id)? {
                     if self.contains_record_key(key) {
                         removed.try_reserve(1).map_err(allocation)?;
                         removed.push(key);
                     }
                 }
-                entry.insert(());
+                removals.insert(fact)?;
             }
         }
         let graph_rows = graph_id
@@ -284,10 +364,7 @@ impl MutableDataset {
         for (index, term) in self.delta.values.iter().enumerate() {
             if let Cow::Owned(identity) = term.language_identity()? {
                 let id = DeltaTermId(u32::try_from(index).map_err(|_| StorageError::SizeOverflow)?);
-                aliases.try_reserve(1).map_err(allocation)?;
-                let equivalents = aliases.entry(identity).or_default();
-                equivalents.try_reserve(1).map_err(allocation)?;
-                equivalents.push(id);
+                aliases.add(identity, id)?;
             }
         }
         Ok(aliases)
@@ -307,9 +384,8 @@ impl MutableDataset {
         };
         let canonical = self.try_find_value(&fact.object)?;
         let aliases = aliases
-            .get(fact.object.as_ref())
-            .into_iter()
-            .flatten()
+            .get(fact.object.as_ref())?
+            .iter()
             .copied()
             .map(MutTermId::Delta);
         Ok(canonical
@@ -397,7 +473,12 @@ fn check_record_graph(
     record: &RecordValues,
     graph: Option<&TermValue>,
 ) -> Result<(), NativeBuildError> {
-    if record.quad.g.as_ref() != graph {
+    let same_graph = match (record.quad.g.as_ref(), graph) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.try_eq(b).map_err(|_| StorageError::AllocationFailed)?,
+        _ => false,
+    };
+    if !same_graph {
         return Err(RdfDiagnostic::error(
             "rdf-ir-patch-graph",
             "a patch record names a different graph",

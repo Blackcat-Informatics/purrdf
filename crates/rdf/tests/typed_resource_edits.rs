@@ -681,6 +681,28 @@ ex:g {
         .unwrap()
         .apply(&mut dataset, &[])
         .unwrap();
+
+    // Removing an edge the terminator already carries repairs it and is valid.
+    let broken = parse(
+        r"
+ex:g { rdf:nil a ex:Book ; rdf:first ex:stray ; ex:source ex:old . }
+",
+    );
+    let mut edit = open_resource_edit(broken.as_ref(), &mapping, &nil)
+        .unwrap()
+        .unwrap();
+    assert_eq!(edit.value.first, Some(iri("https://example.org/stray")));
+    edit.value.first = None;
+    let mut repaired = MutableDataset::new(Arc::clone(&broken));
+    edit.plan(|_, _| unreachable!())
+        .unwrap()
+        .apply(&mut repaired, &[])
+        .unwrap();
+    assert!(
+        !records(&repaired)
+            .iter()
+            .any(|record| record.quad.p == iri(rdf::FIRST))
+    );
 }
 
 #[test]

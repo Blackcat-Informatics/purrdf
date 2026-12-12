@@ -164,24 +164,24 @@ impl<'a, T: ResourceModel> ResourceEdit<'a, T> {
             .iter()
             .zip(self.original.iter().zip(&self.encoded).zip(updated))
         {
-            if matches!(field.predicate, rdf::FIRST | rdf::REST)
+            if is_list_edge(field.predicate)
                 && !fields_equal(initial.as_deref(), updated.as_deref())?
-                && match updated.as_deref() {
-                    Some(values) => changes_assertions(field, original, values)?,
-                    None => false,
-                }
+                && let Some(values) = updated.as_deref()
+                && changes_assertions(field, original, values)?
             {
-                conflict = Some(field);
+                conflict = Some((field, values));
                 break;
             }
         }
-        let Some(field) = conflict else {
+        let Some((field, values)) = conflict else {
             return Ok(());
         };
         let subject = self.reference.subject();
-        // The terminator ends every list in the graph, so it can never gain a
-        // first or rest edge, whatever this mapping declares.
-        let is_terminator = matches!(subject, TermValue::Iri(iri) if iri == rdf::NIL);
+        // The terminator ends every list in the graph, so it can never end an
+        // edit carrying a first or rest edge, whatever this mapping declares.
+        // Removing such an edge repairs it and stays valid.
+        let is_terminator =
+            matches!(subject, TermValue::Iri(iri) if iri == rdf::NIL) && !values.is_empty();
         let mut is_cell = false;
         for cell in self.original.iter().flat_map(|field| &field.cells) {
             if cell.identity.try_eq(subject)? {
@@ -199,6 +199,11 @@ impl<'a, T: ResourceModel> ResourceEdit<'a, T> {
         }
         Ok(())
     }
+}
+
+/// Whether a predicate is one of the two edges of a list cell.
+fn is_list_edge(predicate: &str) -> bool {
+    matches!(predicate, rdf::FIRST | rdf::REST)
 }
 
 /// Equality of two normalized encodings through the fallible term comparison.
@@ -224,20 +229,9 @@ fn terms_equal(a: &[TermValue], b: &[TermValue]) -> Result<bool, Fault> {
 
 /// Sort and deduplicate terms, returning the first comparison storage refusal.
 pub(super) fn sort_terms(values: &mut Vec<TermValue>) -> Result<(), Fault> {
-    let mut refusal = None;
-    values.sort_unstable_by(|a, b| {
-        a.try_cmp(b).unwrap_or_else(|error| {
-            refusal.get_or_insert(error);
-            std::cmp::Ordering::Equal
-        })
-    });
-    values.dedup_by(|a, b| {
-        a.try_eq(b).unwrap_or_else(|error| {
-            refusal.get_or_insert(error);
-            false
-        })
-    });
-    refusal.map_or(Ok(()), |error| Err(error.into()))
+    purrdf_lex::walk::try_sort_unstable_by(values, TermValue::try_cmp)?;
+    purrdf_lex::walk::try_dedup_by(values, TermValue::try_eq)?;
+    Ok(())
 }
 
 /// Membership in a term slice ordered by [`sort_terms`].
