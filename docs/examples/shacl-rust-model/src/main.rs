@@ -1,0 +1,242 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+use std::sync::Arc;
+
+use purrdf::{
+    NativeRdfFormat, RdfDataset, SerializeGraph, TermValue,
+    dataset_view::GraphSelector,
+    iri::vocab::sh,
+    parse_dataset,
+    resource::{
+        Cardinality, Fault, Field, Mapping, ResourceRef, ValueKind, read_resource, write_resource,
+    },
+    serialize_dataset,
+    shapes::{
+        engine::parse_shapes,
+        rust_model::{ResourceShapeBinding, emit_resource_shapes, validate_resource_graph},
+        shapes::{Constraint, NodeKindValue, Path, from_dataset},
+        term::{NamedNode, Term},
+    },
+    xsd::XsdDatatype,
+};
+
+pub mod generated {
+    include!(concat!(env!("OUT_DIR"), "/resource_models.rs"));
+}
+
+const BOOK: &str = "https://example.org/Book";
+const BOOK_ID: &str = "https://example.org/book";
+const PERSON: &str = "https://example.org/Person";
+const PERSON_ID: &str = "https://example.org/person";
+const RANK: &str = "https://example.org/rank";
+const LIMIT: &str = "https://example.org/limit";
+const OFFSET: &str = "https://example.org/offset";
+const AUTHOR: &str = "https://example.org/author";
+const SELECTED: &str = "https://example.org/selected";
+const OTHER: &str = "https://example.org/other";
+const RANK_SHAPE: &str = "https://example.org/RankShape";
+const TRIG: NativeRdfFormat = NativeRdfFormat::TriG;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let input = parse_dataset(include_bytes!("../data.trig"), TRIG.media_type(), None)?;
+    let selected = GraphSelector::Named(TermValue::iri(SELECTED));
+    let other = GraphSelector::Named(TermValue::iri(OTHER));
+    let wrong_class = GraphSelector::Named(TermValue::iri("https://example.org/wrongAuthorClass"));
+    let original = parse_shapes(include_str!("../shapes.ttl"), None)?;
+    let fields = [
+        Field::literal::<i128>("rank", RANK, Cardinality::Scalar, XsdDatatype::Integer),
+        Field::literal::<i128>("limit", LIMIT, Cardinality::Scalar, XsdDatatype::Integer),
+        Field::literal::<i128>(
+            "offset",
+            OFFSET,
+            Cardinality::Optional,
+            XsdDatatype::NegativeInteger,
+        ),
+        Field {
+            name: "author",
+            predicate: AUTHOR,
+            cardinality: Cardinality::Scalar,
+            value: ValueKind::Reference { class: PERSON },
+        },
+        Field {
+            name: "context",
+            predicate: "https://example.org/context",
+            cardinality: Cardinality::Set,
+            value: ValueKind::Native,
+        },
+        Field {
+            name: "muted",
+            predicate: "https://example.org/muted",
+            cardinality: Cardinality::Set,
+            value: ValueKind::Native,
+        },
+        Field {
+            name: "label_one",
+            predicate: "https://example.org/note-label",
+            cardinality: Cardinality::Optional,
+            value: ValueKind::Native,
+        },
+        Field {
+            name: "label_two",
+            predicate: "https://example.org/note_label",
+            cardinality: Cardinality::Set,
+            value: ValueKind::Native,
+        },
+    ];
+    let mapping = Mapping::new(BOOK, &fields)?;
+    let ValueKind::Literal { datatype, describe } = mapping.fields()[0].value else {
+        return Err("expected the declared literal model".into());
+    };
+    assert_eq!(datatype, XsdDatatype::Integer);
+    println!("Declared rank model: {:?}", describe().shape);
+    let ordering = Constraint::LessThan(Path::Predicate(NamedNode::new_unchecked(LIMIT)));
+    let author_constraints = [
+        Constraint::Class(vec![NamedNode::new_unchecked(PERSON)]),
+        Constraint::NodeKind(vec![NodeKindValue::Iri]),
+    ];
+    let bindings = [
+        ResourceShapeBinding {
+            field: "rank",
+            shape: RANK_SHAPE,
+            constraints: &[ordering],
+        },
+        ResourceShapeBinding {
+            field: "limit",
+            shape: "https://example.org/LimitShape",
+            constraints: &[],
+        },
+        ResourceShapeBinding {
+            field: "offset",
+            shape: "https://example.org/OffsetShape",
+            constraints: &[],
+        },
+        ResourceShapeBinding {
+            field: "author",
+            shape: "https://example.org/AuthorShape",
+            constraints: &author_constraints,
+        },
+        ResourceShapeBinding {
+            field: "context",
+            shape: "https://example.org/ContextShape",
+            constraints: &[],
+        },
+        ResourceShapeBinding {
+            field: "muted",
+            shape: "https://example.org/MutedShape",
+            constraints: &[],
+        },
+        ResourceShapeBinding {
+            field: "label_one",
+            shape: "https://example.org/LabelOne",
+            constraints: &[],
+        },
+        ResourceShapeBinding {
+            field: "label_two",
+            shape: "https://example.org/LabelTwo",
+            constraints: &[Constraint::MaxCount(2)],
+        },
+    ];
+    let book_shape = emit_resource_shapes(&mapping, "https://example.org/BookShape", &bindings)?;
+    let person_fields = [Field::literal::<String>(
+        "name",
+        "https://example.org/name",
+        Cardinality::Optional,
+        XsdDatatype::String,
+    )];
+    let person_shape = emit_resource_shapes(
+        &Mapping::new(PERSON, &person_fields)?,
+        "https://example.org/PersonShape",
+        &[ResourceShapeBinding {
+            field: "name",
+            shape: "https://example.org/NameShape",
+            constraints: &[],
+        }],
+    )?;
+    let shapes = RdfDataset::union(&[&book_shape, &person_shape])?;
+    let from_rust = from_dataset(&Arc::new(shapes))?;
+    for shapes in [&original, &from_rust] {
+        assert!(validate_resource_graph(&input, &selected, shapes)?.conforms);
+        let class_report = validate_resource_graph(&input, &wrong_class, shapes)?;
+        assert!(!class_report.conforms);
+        assert!(class_report.results.iter().any(|result| {
+            matches!(&result.source_shape, Term::NamedNode(iri) if iri.as_str() == "https://example.org/AuthorShape")
+                && result.source_constraint_component.as_str() == sh::CLASS_CONSTRAINT_COMPONENT
+        }));
+        let report = validate_resource_graph(&input, &other, shapes)?;
+        assert!(!report.conforms);
+        assert!(report.results.iter().any(|result| {
+            matches!(&result.source_shape, Term::NamedNode(iri) if iri.as_str() == RANK_SHAPE)
+                && matches!(&result.result_path, Some(Term::NamedNode(iri)) if iri.as_str() == RANK)
+                && matches!(&result.focus_node, Term::NamedNode(iri) if iri.as_str() == BOOK_ID)
+                && result.source_constraint_component.as_str() == sh::LESS_THAN_CONSTRAINT_COMPONENT
+        }));
+        assert!(report.results.iter().any(|result| {
+            matches!(&result.source_shape, Term::NamedNode(iri) if iri.as_str() == "https://example.org/LabelTwo")
+                && result.source_constraint_component.as_str() == sh::MAX_COUNT_CONSTRAINT_COMPONENT
+        }));
+    }
+
+    let book_map = generated::ModelBook::mapping()?;
+    let person_map = generated::ModelPerson::mapping()?;
+    let reference =
+        ResourceRef::<generated::ModelBook>::new(TermValue::iri(BOOK_ID), selected.clone())?;
+    let book = read_resource(input.as_ref(), &book_map, &reference)?.ok_or("missing book")?;
+    assert_eq!(book.value.field_rank.0, 2);
+    assert_eq!(
+        book.value.field_offset.as_ref().map(|value| value.0),
+        Some(-1)
+    );
+    assert_eq!(book.value.field_note_label_2.len(), 2);
+    assert_eq!(book.value.field_context.len(), 1);
+    assert_eq!(
+        book.value.field_author.subject(),
+        &TermValue::iri(PERSON_ID)
+    );
+    let person = book
+        .value
+        .field_author
+        .follow(input.as_ref(), &person_map)?
+        .ok_or("missing shared author")?;
+    assert_eq!(
+        person
+            .value
+            .field_name
+            .as_ref()
+            .map(|literal| literal.0.as_str()),
+        Some("Ada")
+    );
+    let no_list = |_: &Field<'_>, _| Err(Fault::Mapping("this model declares no list"));
+    let written_book = write_resource(
+        &book_map,
+        &reference,
+        &book.value,
+        &book.statements,
+        no_list,
+    )?;
+    let written_author = write_resource(
+        &person_map,
+        &book.value.field_author,
+        &person.value,
+        &person.statements,
+        no_list,
+    )?;
+    let written = RdfDataset::union(&[&written_book, &written_author])?;
+    let bytes = serialize_dataset(&written, TRIG.media_type(), SerializeGraph::Dataset)?;
+    let restored = parse_dataset(&bytes, TRIG.media_type(), None)?;
+    assert!(validate_resource_graph(&restored, &selected, &original)?.conforms);
+    let read =
+        read_resource(restored.as_ref(), &book_map, &reference)?.ok_or("missing restored book")?;
+    assert_eq!(read.value.field_rank.0, 2);
+    assert_eq!(
+        read.value.field_offset.as_ref().map(|value| value.0),
+        Some(-1)
+    );
+    assert_eq!(
+        read.value.field_author.subject(),
+        &TermValue::iri(PERSON_ID)
+    );
+    assert_eq!(read.value.field_author.graph(), &selected);
+    assert_eq!(read.value.field_context, book.value.field_context);
+    Ok(())
+}

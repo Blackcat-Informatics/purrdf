@@ -3857,6 +3857,21 @@ fn shape_class_info(
     shapes: &crate::shapes::Shapes,
 ) -> Result<BTreeMap<String, ShapeClassInfo>, SchemaCompileError> {
     let mut classes = BTreeMap::new();
+    visit_class_shape_roots(shapes, |class, shape, model, _| {
+        merge_shape_info(
+            classes.entry(class.to_owned()).or_default(),
+            shape,
+            class,
+            model,
+        )
+    })?;
+    Ok(classes)
+}
+
+pub(crate) fn visit_class_shape_roots<'a, E: From<SchemaCompileError>>(
+    shapes: &'a crate::shapes::Shapes,
+    mut visit: impl FnMut(&'a str, &'a Shape, &'a crate::shapes::ModelOwner, bool) -> Result<(), E>,
+) -> Result<(), E> {
     for shape in &shapes.node_shapes {
         if shape.deactivated {
             continue;
@@ -3875,16 +3890,11 @@ fn shape_class_info(
                 _ => None,
             };
             if let Some(class) = class {
-                merge_shape_info(
-                    classes.entry(class.to_owned()).or_default(),
-                    body,
-                    class,
-                    model,
-                )?;
+                visit(class, body, model, shape.deactivated_when.is_empty())?;
             }
         }
     }
-    Ok(classes)
+    Ok(())
 }
 
 fn merge_shape_info(
@@ -3893,26 +3903,90 @@ fn merge_shape_info(
     class: &str,
     model: &crate::shapes::ModelOwner,
 ) -> Result<(), SchemaCompileError> {
+    visit_shape_bodies(shape, model, true, |body| {
+        if body.first_visit {
+            merge_shape_body_info(info, body.shape, class, body.model)?;
+        }
+        Ok(())
+    })
+}
+
+pub(crate) struct ShapeBody<'a> {
+    pub(crate) shape: &'a Shape,
+    pub(crate) model: &'a crate::shapes::ModelOwner,
+    pub(crate) unconditional: bool,
+    first_visit: bool,
+}
+
+pub(crate) fn constraint_is_unconditional(
+    annotations: &[crate::shapes::ConstraintAnnotation],
+    index: usize,
+) -> bool {
+    crate::shapes::annotation_for(
+        annotations,
+        crate::shapes::AnnotatedConstraint::Constraint(index),
+    )
+    .is_none_or(|annotation| annotation.deactivated_when.is_empty())
+}
+
+pub(crate) fn visit_shape_bodies<'a, E: From<SchemaCompileError>>(
+    shape: &'a Shape,
+    model: &'a crate::shapes::ModelOwner,
+    unconditional: bool,
+    mut visit: impl FnMut(ShapeBody<'a>) -> Result<(), E>,
+) -> Result<(), E> {
     let mut pending = purrdf_lex::walk::WorkList::<_, 16>::new();
-    let mut seen = purrdf_core::SmallVec::<[(usize, usize); 16]>::new();
-    pending.push((shape, model));
-    while let Some((shape, model)) = pending.pop() {
+    let mut seen = purrdf_core::SmallVec::<[((usize, usize), bool); 16]>::new();
+    let mut resident = purrdf_lex::allocation::Resident;
+    let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+    let storage = |error| {
+        SchemaCompileError::Materialization(crate::PreparationRefusal::Storage(error).into())
+    };
+    pending
+        .try_push_admitted((shape, model, unconditional), &mut memory)
+        .map_err(storage)?;
+    while let Some((shape, model, unconditional)) = pending.pop() {
+        if shape.deactivated {
+            continue;
+        }
         let model = shape.owner.as_deref().unwrap_or(model);
         let identity = (
             std::ptr::from_ref(model).addr(),
             std::ptr::from_ref(shape).addr(),
         );
-        if shape.deactivated || seen.contains(&identity) {
-            continue;
-        }
-        seen.push(identity);
-        merge_shape_body_info(info, shape, class, model)?;
-        for constraint in shape.constraints.iter().rev() {
+        let unconditional = unconditional
+            && shape.deactivated_when.is_empty()
+            && model.shape_conditions(shape).is_empty();
+        let first_visit = if let Some((_, was_unconditional)) =
+            seen.iter_mut().find(|(seen, _)| *seen == identity)
+        {
+            if *was_unconditional || !unconditional {
+                continue;
+            }
+            // A later unconditional path can strengthen storage inference.
+            *was_unconditional = true;
+            false
+        } else {
+            seen.push_with_memory((identity, unconditional), &mut memory)
+                .map_err(storage)?;
+            true
+        };
+        visit(ShapeBody {
+            shape,
+            model,
+            unconditional,
+            first_visit,
+        })?;
+        for (index, constraint) in shape.constraints.iter().enumerate().rev() {
             if let Constraint::Reference(target) = constraint {
                 let definition = model
                     .definition_required(target)
                     .map_err(|error| SchemaCompileError::Materialization(error.into()))?;
-                pending.push((definition, model));
+                let unconditional = unconditional
+                    && constraint_is_unconditional(&shape.constraint_annotations, index);
+                pending
+                    .try_push_admitted((definition, model, unconditional), &mut memory)
+                    .map_err(storage)?;
             }
         }
     }
