@@ -117,6 +117,8 @@ pub enum FieldFault {
     ListCell,
     /// Written values do not match the retained native list spine.
     ListIdentity,
+    /// The ordinary field or list spine changed after it was opened for editing.
+    Conflict,
     /// The selected value was not representable.
     Value(ValueError),
 }
@@ -133,6 +135,7 @@ impl fmt::Display for FieldFault {
             Self::List(kind) => write!(f, "malformed RDF list: {kind:?}"),
             Self::ListCell => f.write_str("RDF list cell must be a fresh resource identity"),
             Self::ListIdentity => f.write_str("RDF list values do not match the retained spine"),
+            Self::Conflict => f.write_str("the RDF field changed after it was opened"),
             Self::Value(error) => error.fmt(f),
         }
     }
@@ -150,6 +153,7 @@ impl StructuredError for FieldFault {
         List(kind) => "rdf-resource-list" { "cause" => Cause(kind) },
         ListCell => "rdf-resource-list-cell" {},
         ListIdentity => "rdf-resource-list-identity" {},
+        Conflict => "rdf-resource-edit-conflict" {},
         Value(error) => "rdf-resource-field-value" { "cause" => Cause(error) },
     }
 }

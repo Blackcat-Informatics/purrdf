@@ -192,6 +192,26 @@ impl TermValue {
         )
     }
 
+    /// [`Self::try_fold`] whose traversal scratch is allocated fallibly: a
+    /// refusal is returned through `storage` instead of panicking.
+    pub(crate) fn try_fold_storage<T, E>(
+        &self,
+        mut leaf: impl FnMut(&Self) -> Result<T, E>,
+        mut triple: impl FnMut(T, T, T) -> Result<T, E>,
+        storage: impl FnMut(std::collections::TryReserveError) -> E,
+    ) -> Result<T, E> {
+        try_fold_nested_with_storage(
+            self,
+            &mut (),
+            |(), term| match term {
+                Self::Triple { s, p, o } => Ok(Nested::Triple(&**s, &**p, &**o)),
+                term => leaf(term).map(Nested::Leaf),
+            },
+            |(), _, s, p, o| triple(s, p, o),
+            storage,
+        )
+    }
+
     /// [`Self::try_fold`] for a fold that cannot fail.
     pub fn fold<T>(
         &self,
@@ -280,6 +300,75 @@ impl TermValue {
         memory.release_vec(steps)?;
         memory.release_vec(answers)?;
         Ok(answer)
+    }
+
+    /// Canonicalize language tags for native term identity, including inside
+    /// triple terms. All other bytes remain unchanged. A term that already
+    /// uses the native spelling is borrowed.
+    ///
+    /// # Errors
+    /// Returns native storage refusal during traversal or construction.
+    pub fn language_identity(
+        &self,
+    ) -> Result<std::borrow::Cow<'_, Self>, purrdf_lex::allocation::StorageError> {
+        use purrdf_lex::allocation::{Memory, Resident, StorageError};
+        use std::borrow::Cow;
+
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let needs_fold = self
+            .visit_terms_with_memory(
+                |term, _| {
+                    Ok(match term {
+                        Self::Literal {
+                            language: Some(tag),
+                            ..
+                        } if !purrdf_iri::langtag::is_identity_folded(tag) => {
+                            ControlFlow::Break(())
+                        }
+                        _ => ControlFlow::Continue(()),
+                    })
+                },
+                &mut memory,
+            )?
+            .is_break();
+        if !needs_fold {
+            return Ok(Cow::Borrowed(self));
+        }
+        // One borrowed pass builds each leaf and each triple's boxes once.
+        try_fold_nested_with_memory(
+            self,
+            &mut (),
+            |(), term, memory| match term {
+                Self::Triple { s, p, o } => Ok(Nested::Triple(&**s, &**p, &**o)),
+                leaf => {
+                    let mut leaf = leaf
+                        .try_clone()
+                        .map_err(|_| StorageError::AllocationFailed)?;
+                    if let Self::Literal {
+                        language: Some(tag),
+                        ..
+                    } = &mut leaf
+                        && let Cow::Owned(folded) =
+                            super::term::interned_language_with_memory(tag, memory)?
+                    {
+                        *tag = folded;
+                    }
+                    Ok(Nested::Leaf(leaf))
+                }
+            },
+            |(), _, s, p, o, memory| {
+                Ok(Self::Triple {
+                    s: memory.boxed(s)?.into(),
+                    p: memory.boxed(p)?.into(),
+                    o: memory.boxed(o)?.into(),
+                })
+            },
+            |(), answer, _| drop(answer),
+            |error, _| error,
+            &mut memory,
+        )
+        .map(Cow::Owned)
     }
 
     /// Visit every term of this one in pre-order — a triple term first, then its
