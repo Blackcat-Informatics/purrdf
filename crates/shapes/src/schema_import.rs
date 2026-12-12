@@ -40,14 +40,6 @@ const JSON_SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema"
 type CardinalitySplit = (Value, Option<u64>, Option<u64>, Vec<Value>);
 const JSON_SCHEMA_SOURCE: &str = "json-schema";
 const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
-/// The fewest schema nodes the uses of generated shared property definitions
-/// may expand to.
-const MIN_SHARED_EXPANSION_NODES: usize = 1 << 22;
-/// The schema nodes the uses of generated shared property definitions may
-/// expand to for each node of the input document, above the minimum. An inline
-/// artifact holds every expansion in its own bytes, so a compact artifact that
-/// shares a body is charged what the inline form would have been.
-const SHARED_EXPANSION_NODES_PER_INPUT_NODE: usize = 64;
 
 /// Caller-owned RDF datatypes used when a scalar schema has no original RDF
 /// literal attached to it.
@@ -147,6 +139,7 @@ impl SchemaDatatypeMap {
 pub struct SchemaImportConfig {
     namespaces: Namespaces,
     datatypes: SchemaDatatypeMap,
+    shared_expansion_limit: Option<usize>,
 }
 
 impl SchemaImportConfig {
@@ -157,7 +150,26 @@ impl SchemaImportConfig {
         Self {
             namespaces,
             datatypes,
+            shared_expansion_limit: None,
         }
+    }
+
+    /// Bound the schema nodes that the uses of generated shared property
+    /// definitions expand to. Each use reads its definition's whole body, so a
+    /// compact artifact can expand far past its own size. An import whose uses
+    /// would read more than `nodes` fails with a [`SchemaImportError`] naming
+    /// the use. A configuration without a limit, the default, reads every use,
+    /// as it reads the inline form.
+    #[must_use]
+    pub const fn with_shared_expansion_limit(mut self, nodes: usize) -> Self {
+        self.shared_expansion_limit = Some(nodes);
+        self
+    }
+
+    /// The limit set by [`Self::with_shared_expansion_limit`], if any.
+    #[must_use]
+    pub const fn shared_expansion_limit(&self) -> Option<usize> {
+        self.shared_expansion_limit
     }
 
     /// Namespace table used for every class, property, datatype, and value IRI.
@@ -270,10 +282,11 @@ impl purrdf_lex::error::StructuredError for SchemaImportError {
 /// dialect, open or dangling references, invalid/ambiguous identities,
 /// inconsistent cardinality wrappers, or nesting deeper than
 /// [`MAX_SCHEMA_DEPTH`], a string over 16 MiB, or shared definition uses that
-/// expand past the budget stated below. The number of definitions
-/// and of properties is bounded only by the input's own size, and the uses of
-/// a generated shared property definition expand to at most
-/// 64 nodes per input node, and at least 4,194,304 nodes in all.
+/// expand past the configured limit. The number of definitions
+/// and of properties is bounded only by the input's own size. A generated
+/// shared property definition is read at each use, so a compact artifact can
+/// expand past its own size; [`SchemaImportConfig::with_shared_expansion_limit`]
+/// bounds the schema nodes those uses read, and the default imposes no bound.
 pub fn import_json_schema(
     input: &str,
     config: &SchemaImportConfig,
@@ -377,10 +390,10 @@ pub(crate) fn import_schema_value_with_fields(
                     .insert(key.clone(), Term::blank(format!("schema-catalog-{key}")));
             }
         }
-        context.set_fields(generated_field_keys(definitions), nodes)?;
     }
+    context.set_fields(generated_field_keys(definitions))?;
     if !fields.is_empty() {
-        context.set_fields(fields.clone(), nodes)?;
+        context.set_fields(fields.clone())?;
     }
     context.audit_root(root, generated_envelope)?;
     let mut model = SchemaImportModel::default();
@@ -470,13 +483,9 @@ impl<'a> ImportContext<'a> {
         }
     }
 
-    /// Read `keys` as generated shared property definitions, and set the
-    /// expansion budget from the `input_nodes` of the document.
-    fn set_fields(
-        &mut self,
-        keys: BTreeSet<String>,
-        input_nodes: usize,
-    ) -> Result<(), SchemaImportError> {
+    /// Read `keys` as generated shared property definitions and start the
+    /// expansion count from the caller's limit.
+    fn set_fields(&mut self, keys: BTreeSet<String>) -> Result<(), SchemaImportError> {
         for key in keys {
             let body = self.definitions.get(key.as_str()).ok_or_else(|| {
                 SchemaImportError::new(format!("shared definition {key:?} is not in #/$defs"))
@@ -485,9 +494,7 @@ impl<'a> ImportContext<'a> {
             validate_value_limits(body, 0, &mut nodes, &definition_path(&key))?;
             self.fields.insert(key, nodes);
         }
-        self.expansion_left = input_nodes
-            .saturating_mul(SHARED_EXPANSION_NODES_PER_INPUT_NODE)
-            .max(MIN_SHARED_EXPANSION_NODES);
+        self.expansion_left = self.config.shared_expansion_limit.unwrap_or(usize::MAX);
         Ok(())
     }
 
@@ -1104,7 +1111,8 @@ impl<'a> ImportContext<'a> {
         };
         self.expansion_left = self.expansion_left.checked_sub(nodes).ok_or_else(|| {
             SchemaImportError::new(format!(
-                "{path} uses of shared definition {key:?} expand past the import budget of {SHARED_EXPANSION_NODES_PER_INPUT_NODE} schema nodes per input node"
+                "{path} use of shared definition {key:?} ({nodes} schema nodes) expands past the configured limit of {} schema nodes",
+                self.config.shared_expansion_limit.unwrap_or(usize::MAX)
             ))
         })?;
         Ok(self.definitions.get(key.as_str()).copied())

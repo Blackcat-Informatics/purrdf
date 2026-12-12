@@ -3201,7 +3201,7 @@ fn value_vocab_standalone_enum_def_even_when_unreferenced() {
 
 #[test]
 fn value_vocab_enum_is_load_bearing_with_parallel_metadata_arrays() {
-    // E1/E2: the `enum` keyword is ALWAYS present (never oneOf/const); member
+    // The `enum` keyword is ALWAYS present (never oneOf/const); member
     // symbol names ride `x-enum-varnames` and docs ride `x-enum-descriptions`,
     // aligned index-for-index to the sorted `enum` (rdfs:comment wins over label).
     let schema = schema_of(&compile_vocab(

@@ -2542,11 +2542,11 @@ fn linkml_shared_field_definitions_import_as_property_schemas_not_classes() {
     }
 }
 
-/// Import reads a shared property definition at every use, so the schema nodes
-/// those uses expand to are bounded by the input and refuse beyond it, while the
-/// same definition used less is read.
+/// Import reads a shared property definition at every use. A caller's limit on
+/// the schema nodes those uses read refuses an artifact that expands past it,
+/// and reads the same definition used less.
 #[test]
-fn shared_definition_expansion_is_bounded_by_the_import_budget() {
+fn shared_definition_expansion_is_bounded_by_the_configured_limit() {
     let (compilation, _) = compile_both(
         "ex:Target a sh:NodeShape ; sh:targetClass ex:Target .",
         "ex:A a owl:Class . ex:B a owl:Class . ex:Target a owl:Class .
@@ -2567,6 +2567,7 @@ fn shared_definition_expansion_is_bounded_by_the_import_budget() {
     let body = purrdf_lex::json::read(&format!("{{\"enum\":[{members}]}}")).expect("body");
     let reference =
         purrdf_lex::json::read(&format!("{{\"$ref\":\"#/$defs/{key}\"}}")).expect("reference");
+    let limited = import_config().with_shared_expansion_limit(1_000_000);
     let import = |uses: usize| {
         let mut document = base.clone();
         document["$defs"][key.as_str()] = body.clone();
@@ -2575,11 +2576,105 @@ fn shared_definition_expansion_is_bounded_by_the_import_budget() {
                 reference.clone();
         }
         let text = purrdf_lex::json::write_compact(&document);
-        purrdf_shapes::import_json_schema(&text, &import_config())
+        purrdf_shapes::import_json_schema(&text, &limited)
     };
-    let refused = import(2100).expect_err("4.4 million expanded nodes exceed the budget");
-    assert!(refused.to_string().contains("import budget"), "{refused}");
-    import(100).expect("210 thousand expanded nodes fit the budget");
+    let refused = import(2100).expect_err("4.4 million expanded nodes exceed the limit");
+    assert!(
+        refused.to_string().contains("configured limit of 1000000"),
+        "{refused}"
+    );
+    import(100).expect("210 thousand expanded nodes fit the limit");
+}
+
+/// The compiler's own output for a many-class ontology imports under the default
+/// configuration: 28 domainless non-functional string properties on each of a
+/// thousand classes share one definition that expands about 4.3 million nodes.
+#[test]
+fn a_many_class_ontology_imports_with_its_shared_fields_expanded() {
+    let classes = (0..1000)
+        .map(|index| format!("ex:C{index} a owl:Class ."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let properties = (0..28)
+        .map(|index| format!("ex:p{index} a owl:DatatypeProperty ; rdfs:range xsd:string ."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (compilation, _) = compile_both(
+        "",
+        &format!("{classes}\n{properties}"),
+        SchemaSurfaceMode::OntologyComplete,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    );
+    let schema = purrdf_lex::json::read(&compilation.compiled.schema_json).expect("schema");
+    assert!(
+        schema["$defs"]["C0"]["properties"]["ex:p0"]["$ref"]
+            .as_str()
+            .is_some(),
+        "the properties are shared"
+    );
+    let imported = purrdf_shapes::import_compiled_schema(&compilation.compiled, &import_config())
+        .expect("the compiler's output imports");
+    let uses: usize = imported
+        .shapes
+        .node_shapes
+        .iter()
+        .map(|shape| shape.property_shapes.len())
+        .sum();
+    assert!(uses >= 28_000, "{uses}");
+}
+
+/// A caller whose primary namespace differs from the compiling one still reads
+/// a shared multivalued field as its property schema: no class, no single-value
+/// cardinality.
+#[test]
+fn shared_fields_import_under_a_different_primary_namespace() {
+    let (compilation, _) = compile_both(
+        "ex:Target a sh:NodeShape ; sh:targetClass ex:Target .",
+        "ex:A a owl:Class . ex:B a owl:Class . ex:Target a owl:Class .
+         ex:tag a owl:ObjectProperty ; rdfs:range ex:Target .",
+        SchemaSurfaceMode::OntologyComplete,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    );
+    let schema = purrdf_lex::json::read(&compilation.compiled.schema_json).expect("schema");
+    assert!(
+        schema["$defs"]["A"]["properties"]["ex:tag"]["$ref"]
+            .as_str()
+            .is_some()
+    );
+    let other = Namespaces::new(
+        "ex",
+        &[("ex".to_owned(), "https://example.org/other/".to_owned())],
+    )
+    .expect("namespace config");
+    let xsd = |local: &str| format!("http://www.w3.org/2001/XMLSchema#{local}");
+    let config = purrdf_shapes::SchemaImportConfig::new(
+        other,
+        purrdf_shapes::SchemaDatatypeMap::new(
+            xsd("string"),
+            xsd("boolean"),
+            xsd("integer"),
+            xsd("decimal"),
+            xsd("dateTime"),
+            xsd("date"),
+            xsd("time"),
+            xsd("anyURI"),
+        )
+        .expect("datatype map"),
+    );
+    let imported =
+        purrdf_shapes::import_compiled_schema(&compilation.compiled, &config).expect("import");
+    for shape in &imported.shapes.node_shapes {
+        assert!(
+            !shape.id.to_string().contains("OntologyField"),
+            "{}",
+            shape.id
+        );
+        for property in &shape.property_shapes {
+            let constraints = format!("{:?}", property.constraints);
+            assert!(!constraints.contains("MaxCount"), "{constraints}");
+            assert!(!constraints.contains("OntologyField"), "{constraints}");
+        }
+    }
 }
 
 fn import_config() -> purrdf_shapes::SchemaImportConfig {

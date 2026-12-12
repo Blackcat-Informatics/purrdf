@@ -2603,6 +2603,52 @@ mod tests {
         assert_eq!(paths, ["https://example.org/a/b"; 2]);
     }
 
+    /// The package's generated field set is checked against the retained
+    /// emitted set, and each member must be an emitted element. A set that
+    /// names an emitted element is accepted.
+    #[test]
+    fn generated_field_set_tampering_is_refused() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"Carrier": {"type": "object", "properties": {"ex:a": {"type": "string"}}}}
+        });
+        let compiled = CompiledSchema {
+            schema_json: format!("{}\n", crate::json_model::write_pretty(&schema)),
+            openapi_json: "{}\n".to_owned(),
+            losses: LossLedger::new(),
+        };
+        let package = emit_linkml(&compiled, &linkml_config()).expect("package");
+        import_package(&package, &config()).expect("the emitted set imports");
+
+        let mut changed = package.clone();
+        changed.generated_fields.insert("Carrier".to_owned());
+        assert!(
+            import_package(&changed, &config())
+                .expect_err("a changed generated field set is rejected")
+                .detail()
+                .contains("differs from its retained emitted set")
+        );
+
+        let mut missing = package.clone();
+        missing.generated_fields.insert("Absent".to_owned());
+        missing
+            .canonical_generated_fields
+            .insert("Absent".to_owned());
+        assert!(
+            import_package(&missing, &config())
+                .expect_err("a generated field that is no emitted element is rejected")
+                .detail()
+                .contains("is not an emitted element")
+        );
+
+        let mut named = package;
+        named.generated_fields.insert("Carrier".to_owned());
+        named
+            .canonical_generated_fields
+            .insert("Carrier".to_owned());
+        import_package(&named, &config()).expect("an emitted element is accepted");
+    }
+
     #[test]
     fn has_member_on_a_list_is_contains_and_on_a_single_value_is_recorded() {
         let tags_has_value = |document: &LinkmlDocument| {
