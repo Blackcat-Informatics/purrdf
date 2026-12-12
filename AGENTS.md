@@ -226,12 +226,6 @@ refuses them on every edge.
 
 ## 2. Hard constraints (violating these fails CI or review)
 
-* **Preserve the v4 compatibility baseline.** Follow
-  [Compatibility after 4.0](./docs/MIGRATION-4.0.md#compatibility-after-40):
-  existing signatures, variant payloads, ownership, trait requirements, host
-  behavior and valid v4 artifact readers stay. Non-exhaustiveness permits
-  additions, not replacement. New semantic and identity laws carry explicit
-  versions. Fixed C layouts grow by additive handles and entry points.
 * **No semantic Cargo features, ever.** The sole exception is the empty
   `purrdf-capi:capi = []` marker that `cargo-c` requires; it gates no code and
   never appears in `cfg(feature = ...)` (`helper-census --no-features`). No
