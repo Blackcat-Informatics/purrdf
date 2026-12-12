@@ -21,6 +21,10 @@ below or a release plan.
   other axes.
 * **MAXIMAL:** support the broadest functionality possible after the other
   choices are made.
+* **OPTIMALITY over SEMVER:** solutions that are OPTIMAL are always preferred
+  over keeping APIs. If an API MUST be kept, the reason must be deeply
+  justified and the future work fully specified as issues that correct the
+  SEMVER suboptimality.
 
 Project commitments:
 
@@ -201,6 +205,7 @@ holds the detail):
 | `purrdf-validate` | The string boundary every language binding and host routes through |
 | `purrdf-hash` | The zero-dependency root: digests, the fixed-key table hasher, shared small kernels, error inspection |
 | `purrdf-lex` | Lexical layer: terminals, scanners, JSON, YAML, CBOR, XML, escapers, Unicode normalization |
+| `purrdf-regex` | Unicode regular expressions, Boolean search, ordered captures and replacement |
 | `purrdf-iri`, `purrdf-xsd`, `purrdf-events`, `purrdf-cdt` | IRIs and W3C vocabulary terms; XSD values and exact arithmetic; the event protocol; composite datatypes |
 | `purrdf-deflate`, `purrdf-zstd`, `purrdf-ed25519`, `purrdf-aes` | Native DEFLATE and gzip; Zstandard; Ed25519; AES-256-GCM and AES-256-GCM-SIV |
 | `purrdf-stack` | Remaining stack and running a computation on a stack of a stated size |
@@ -222,12 +227,6 @@ refuses them on every edge.
 
 ## 2. Hard constraints (violating these fails CI or review)
 
-* **Preserve the v4 compatibility baseline.** Follow
-  [Compatibility after 4.0](./docs/MIGRATION-4.0.md#compatibility-after-40):
-  existing signatures, variant payloads, ownership, trait requirements, host
-  behavior and valid v4 artifact readers stay. Non-exhaustiveness permits
-  additions, not replacement. New semantic and identity laws carry explicit
-  versions. Fixed C layouts grow by additive handles and entry points.
 * **No semantic Cargo features, ever.** The sole exception is the empty
   `purrdf-capi:capi = []` marker that `cargo-c` requires; it gates no code and
   never appears in `cfg(feature = ...)` (`helper-census --no-features`). No

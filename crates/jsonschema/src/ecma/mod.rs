@@ -3,7 +3,7 @@
 
 //! ECMA-262 regular expressions, as JSON Schema's `pattern`,
 //! `patternProperties` and `format: "regex"` define them. Regular patterns
-//! use `regex`; lookaround, backreferences and scoped modifiers use a
+//! use `purrdf-regex`. Lookaround, backreferences and scoped modifiers use a
 //! bounded, explicit-stack matcher.
 //!
 //! JSON Schema 2020-12 (Validation §4.3, Core §6.4) says a pattern is an
@@ -16,7 +16,7 @@
 //!
 //! * `\d`, `\w` and `\s` are the ECMA-262 sets written out code point by code
 //!   point — `[0-9]`, `[0-9A-Za-z_]`, and the WhiteSpace ∪ LineTerminator list
-//!   of §12.2/§12.3 — never `regex`'s Unicode classes of the same spelling,
+//!   of §12.2/§12.3 — never `purrdf-regex`'s Unicode classes of the same spelling,
 //!   which are far larger.
 //! * `.` excludes exactly the four LineTerminators; `^` and `$` anchor to the
 //!   whole input (`$` does not match before a final newline); `\b` is the
@@ -25,12 +25,12 @@
 //!   `General_Category` and `Script` alias of the Unicode 17.0.0
 //!   `PropertyValueAliases.txt`, and ECMA-262's closed table of binary
 //!   properties — and executes the vendored Unicode 17.0.0 ranges rather than
-//!   the `regex` crate's Unicode version.
+//!   the Rust expression grammar's Unicode version.
 //! * A `\u` escape naming a lone surrogate can never match a Rust string, and
 //!   is emitted as a set that matches nothing; a surrogate-pair escape is the
 //!   one code point it spells.
 //!
-//! [`translate`] refuses constructs that cannot be represented by `regex`.
+//! [`translate`] refuses constructs that cannot be represented by `purrdf-regex`.
 //! [`compile`] executes them through the VM. Invalid grammar is a
 //! [`PatternError::Syntax`]; exhausted resources are a
 //! [`PatternError::Resource`], never a negative match verdict.
@@ -41,12 +41,12 @@ mod property_tables;
 mod refusal;
 mod unicode_ranges;
 mod vm;
+pub use purrdf_regex::MatchLimits;
 pub use refusal::{PatternLimit, SyntaxRefusal};
-pub use vm::MatchLimits;
 
 use std::fmt;
 
-use regex::Regex;
+use purrdf_regex::Regex;
 
 /// Why a pattern could not be translated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +75,19 @@ pub enum PatternError {
         /// The original boundary and quantities at refusal.
         reason: PatternLimit,
     },
+}
+
+impl From<purrdf_regex::MatchLimit> for PatternError {
+    fn from(limit: purrdf_regex::MatchLimit) -> Self {
+        Self::Resource {
+            offset: 0,
+            reason: PatternLimit::Matcher {
+                steps: limit.steps,
+                active_states: limit.active_states,
+                maximum_states: limit.maximum_states,
+            },
+        }
+    }
 }
 
 impl purrdf_hash::error::StructuredError for PatternError {
@@ -121,7 +134,7 @@ pub fn is_valid_syntax(pattern: &str) -> Result<bool, PatternError> {
     }
 }
 
-/// Translate `pattern` into `regex` crate syntax with the same meaning.
+/// Translate `pattern` into Rust regular expression syntax with the same meaning.
 pub fn translate(pattern: &str) -> Result<String, PatternError> {
     let ast = parse(pattern)?;
     emit::emit(&ast)
@@ -130,8 +143,7 @@ pub fn translate(pattern: &str) -> Result<String, PatternError> {
 /// Compile `pattern`. Matching searches (it is not anchored), as
 /// ECMA-262 `RegExp.prototype.test` does.
 pub fn compile(pattern: &str) -> Result<CompiledPattern, PatternError> {
-    let ast = parse(pattern)?;
-    let captures = census(&pattern.chars().collect::<Vec<_>>()).groups as usize;
+    let (ast, captures) = parse_with_groups(pattern)?;
     match emit::emit(&ast) {
         Ok(source) => {
             if let Ok(regex) = Regex::new(&source) {
@@ -139,7 +151,7 @@ pub fn compile(pattern: &str) -> Result<CompiledPattern, PatternError> {
                     backend: Backend::Regex(regex),
                 });
             }
-            // A valid regular pattern may exceed `regex`'s automaton-size
+            // A valid regular pattern may exceed the regular engine's program
             // limit. The VM can execute it under the caller's budget.
         }
         Err(PatternError::Unsupported { .. }) => {}
@@ -167,7 +179,9 @@ impl CompiledPattern {
     /// Search `input`, consuming the caller's shared resource budget.
     pub fn is_match(&self, input: &str, limits: &mut MatchLimits) -> Result<bool, PatternError> {
         match &self.backend {
-            Backend::Regex(regex) => Ok(regex.is_match(input)),
+            Backend::Regex(regex) => regex
+                .try_is_match(input, limits)
+                .map_err(PatternError::from),
             Backend::Vm(ast, captures) => vm::is_match(ast, input, limits, *captures),
         }
     }
@@ -236,7 +250,7 @@ pub(crate) enum ClassItem {
     Word(bool),
     /// `\s` / `\S`.
     Space(bool),
-    /// `\p{…}` / `\P{…}` — the `regex` spelling of the property, and whether
+    /// `\p{…}` / `\P{…}` — the `purrdf-regex` spelling of the property, and whether
     /// it is negated.
     Property(Property, bool),
 }
@@ -250,7 +264,7 @@ pub(crate) enum Property {
     Ascii,
     /// Every assigned code point (`General_Category ≠ Cn`).
     Assigned,
-    /// A `regex` property body, e.g. `gc=Lu`, `Script=Latin`, `Alphabetic`.
+    /// A `purrdf-regex` property body, e.g. `gc=Lu`, `Script=Latin`, `Alphabetic`.
     Named(String),
 }
 
@@ -270,6 +284,10 @@ fn syntax<T>(offset: usize, reason: SyntaxRefusal) -> Result<T, PatternError> {
 pub const MAX_GROUP_NESTING: usize = 250;
 
 pub(crate) fn parse(pattern: &str) -> Result<Ast, PatternError> {
+    parse_with_groups(pattern).map(|(ast, _)| ast)
+}
+
+fn parse_with_groups(pattern: &str) -> Result<(Ast, usize), PatternError> {
     let chars: Vec<char> = pattern.chars().collect();
     let census = census(&chars);
     let mut parser = Parser {
@@ -289,7 +307,7 @@ pub(crate) fn parse(pattern: &str) -> Result<Ast, PatternError> {
         return syntax(parser.pos, SyntaxRefusal::UnmatchedParenthesis);
     }
     parser.check_duplicate_names()?;
-    Ok(ast)
+    Ok((ast, census.groups as usize))
 }
 
 /// The capturing groups a pattern declares, counted before parsing because a

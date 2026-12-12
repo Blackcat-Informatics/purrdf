@@ -127,8 +127,8 @@ mod tests {
     use super::*;
 
     /// `x`'s exact four specification examples (XPath F&O 3.1 §5.6.2).
-    fn compiles(source: &str) -> regex::Regex {
-        regex::Regex::new(source).unwrap_or_else(|e| panic!("compile {source:?}: {e}"))
+    fn compiles(source: &str) -> purrdf_regex::Regex {
+        purrdf_regex::Regex::new(source).unwrap_or_else(|e| panic!("compile {source:?}: {e}"))
     }
 
     #[test]

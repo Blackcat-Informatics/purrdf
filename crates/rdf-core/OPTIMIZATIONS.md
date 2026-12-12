@@ -9,6 +9,16 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 
 ## Automatic
 
+- **Pattern searches.** The compatibility translator and `purrdf-regex`
+  share a single parse for the matcher and the byte filter. XML name classes
+  write their ranges directly into the translation and reuse the folded
+  spelling under `i`. ECMA-to-XSD emission reuses the parsed expression
+  that establishes grammar compatibility. Metered XPath tests recognize short literals,
+  anchored prefixes and full-input runs with at most one variable count
+  without building a search frontier. These scans use one cursor slot and
+  hold no pending alternatives. Capture and replacement order still
+  comes from the ordered machines.
+
 - **Interning.** `RdfDatasetBuilder` stores every term once in a string arena;
   quad rows are copyable `TermId`s (four-byte ids, sixteen-byte quad rows).
   Duplicate rows are not stored twice.

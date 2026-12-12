@@ -137,7 +137,7 @@ pub const VALUE_VAR: &str = "value";
 /// (see [`NodeExpr::sequence_contract`]).
 ///
 /// Not `PartialEq`: it embeds [`Shape`] / [`Path`], which are not comparable
-/// (a `Shape`'s `sh:pattern` constraint holds a compiled `regex::Regex`).
+/// (a `Shape`'s `sh:pattern` constraint holds a compiled `purrdf_regex::Regex`).
 #[derive(Debug, Clone)]
 pub enum NodeExpr {
     /// A constant term (`sh:this` aside — an RDF term used literally).

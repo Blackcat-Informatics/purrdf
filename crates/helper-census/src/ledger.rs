@@ -37,7 +37,7 @@ pub(crate) struct Forbidden {
     /// `body:…`, `shim:…` or `table:…` fingerprint ids.
     pub(crate) fingerprints: Vec<String>,
     /// Regular expressions over function names.
-    pub(crate) names: Vec<regex::Regex>,
+    pub(crate) names: Vec<purrdf_regex::Regex>,
 }
 
 /// One job: a piece of functionality with exactly one home.
@@ -361,7 +361,7 @@ fn forbidden_table(table: &BTreeMap<String, Value>) -> Result<Forbidden, String>
     let names = strings(table, "names")?
         .iter()
         .map(|pattern| {
-            regex::Regex::new(pattern)
+            purrdf_regex::Regex::new(pattern)
                 .map_err(|error| format!("forbidden name `{pattern}`: {error}"))
         })
         .collect::<Result<_, _>>()?;

@@ -17,9 +17,8 @@
 //!   compile it **once** and every row must then only *match*. If this row's
 //!   cost scales with pattern complexity rather than row count, the cache is
 //!   not being hit.
-//! * `replace_constant` — the same shape for `REPLACE`, whose replacement now
-//!   goes through `CompiledPattern::replace_all` and the XPath F&O §5.6.2
-//!   replacement parser rather than the `regex` crate's own `$N` syntax.
+//! * `replace_constant` — the same shape for `REPLACE`, with the XPath
+//!   F&O §5.6.2 template rules from `CompiledPattern::replace_all`.
 //! * `regex_dynamic_unique` — a pattern argument that differs per row, so
 //!   every row is a cache **miss** and pays a full compile. Laid beside
 //!   `regex_constant`, it is the control that shows the hit path is real.
