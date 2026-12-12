@@ -21,6 +21,10 @@ below or a release plan.
   other axes.
 * **MAXIMAL:** support the broadest functionality possible after the other
   choices are made.
+* **OPTIMALITY over SEMVER:** solutions that are OPTIMAL are always preferred
+  over keeping APIs. If an API MUST be kept, the reason must be deeply
+  justified and the future work fully specified as issues that correct the
+  SEMVER suboptimality.
 
 Project commitments:
 
