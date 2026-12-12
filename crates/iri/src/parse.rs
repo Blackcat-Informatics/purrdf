@@ -330,11 +330,7 @@ pub(crate) enum IriForm {
 /// same errors — [`scan`] is the single body both entry points run.
 pub(crate) fn classify(s: &str) -> Result<IriForm> {
     let spans = scan(s, Mode::Iri)?;
-    Ok(if spans.scheme.is_some() {
-        IriForm::Absolute
-    } else {
-        IriForm::Relative
-    })
+    Ok(Scanned { text: s, spans }.form())
 }
 
 /// The same scanner's allocation-free absolute/relative/invalid verdict.
@@ -367,13 +363,54 @@ pub struct Components<'a> {
 /// `None` is an invalid IRI reference; no normalization or decoding occurs.
 pub fn components(s: &str) -> Option<Components<'_>> {
     let spans = scan_with(s, Mode::Iri, Diagnostics::Verdict).ok()?;
-    Some(Components {
-        scheme: spans.scheme.map(|range| &s[range]),
-        authority: spans.authority.map(|range| &s[range]),
-        path: &s[spans.path],
-        query: spans.query.map(|range| &s[range]),
-        fragment: spans.fragment.map(|range| &s[range]),
-    })
+    Some(Scanned { text: s, spans }.components())
+}
+
+/// Keep validated spans paired with their input until a caller needs owned text.
+pub(crate) struct Scanned<'a> {
+    text: &'a str,
+    spans: Spans,
+}
+
+impl<'a> Scanned<'a> {
+    pub(crate) fn parse<S: purrdf_lex::allocation::Admission + ?Sized>(
+        text: &'a str,
+        memory: &mut purrdf_lex::allocation::Memory<'_, S>,
+    ) -> core::result::Result<Self, IriReadError> {
+        Ok(Self {
+            text,
+            spans: scan_admitted(text, memory)?,
+        })
+    }
+
+    pub(crate) const fn form(&self) -> IriForm {
+        if self.spans.scheme.is_some() {
+            IriForm::Absolute
+        } else {
+            IriForm::Relative
+        }
+    }
+
+    pub(crate) fn components(self) -> Components<'a> {
+        let Self { text, spans } = self;
+        Components {
+            scheme: spans.scheme.map(|range| &text[range]),
+            authority: spans.authority.map(|range| &text[range]),
+            path: &text[spans.path],
+            query: spans.query.map(|range| &text[range]),
+            fragment: spans.fragment.map(|range| &text[range]),
+        }
+    }
+
+    pub(crate) fn into_iri<S: purrdf_lex::allocation::Admission + ?Sized>(
+        self,
+        memory: &mut purrdf_lex::allocation::Memory<'_, S>,
+    ) -> core::result::Result<Iri, IriReadError> {
+        Ok(iri_from_spans(
+            memory.string_with_progress(self.text)?,
+            self.spans,
+        ))
+    }
 }
 
 /// A native lexical error or a physical diagnostic-storage refusal.
@@ -487,8 +524,7 @@ pub fn parse_with_memory<S: purrdf_lex::allocation::Admission + ?Sized>(
     s: &str,
     memory: &mut purrdf_lex::allocation::Memory<'_, S>,
 ) -> core::result::Result<Iri, IriReadError> {
-    let spans = scan_admitted(s, memory)?;
-    Ok(iri_from_spans(memory.string_with_progress(s)?, spans))
+    Scanned::parse(s, memory)?.into_iri(memory)
 }
 
 pub(crate) fn parse_owned_with_memory<S: purrdf_lex::allocation::Admission + ?Sized>(
