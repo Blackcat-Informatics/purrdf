@@ -27,7 +27,8 @@ use std::sync::Arc;
 
 use purrdf_core::{RdfDataset, TermValue};
 use purrdf_iri::{BaseIri, BaseOrigin, BaseScope};
-use purrdf_lex::xml::{Document, Dtd, Node, Options};
+use purrdf_lex::walk::WorkList;
+use purrdf_lex::xml::{DEFAULT_MAX_DEPTH, Document, Dtd, Node, Options};
 
 use crate::{
     Atom, EntailError, Fact, Materialization, Regime, RifTerm, RifVariableError, Rule, RuleSet,
@@ -66,6 +67,8 @@ pub struct ParsedRifDocument {
 ///
 /// An unquantified frame implication must be ground. An empty `And` premise
 /// in such an implication asserts its head frames as facts.
+/// Nested groups contribute their sentences in document order, with each
+/// group's XML base applying to its subtree.
 ///
 /// `base` is the caller-supplied base IRI (RFC-3986 §5.1.2) — the document's own
 /// retrieval IRI when the caller read it from somewhere, and `None` for a rule document
@@ -217,11 +220,30 @@ fn parse_payload(
     base: &BaseScope,
 ) -> Result<(), RifXmlError> {
     let group = only_element(payload, "Group")?;
-    let base = enter(&group, base)?;
-    for child in group.element_children() {
-        let base = enter(&child, &base)?;
+    // Each nested group adds both a sentence and a Group element to the XML
+    // path. The XML reader's depth limit bounds the number of live group cursors.
+    let mut groups = WorkList::<_, { DEFAULT_MAX_DEPTH / 2 }>::with((
+        group.element_children(),
+        enter(&group, base)?,
+    ));
+    while let Some((children, base)) = groups.top_mut() {
+        let Some(child) = children.next() else {
+            groups.pop();
+            continue;
+        };
+        let base = enter(&child, base)?;
         match local_name(&child)? {
-            "sentence" => parse_sentence(&child, ruleset, &base)?,
+            "sentence" => {
+                let sentence = single_element(&child, "sentence")?;
+                let base = enter(&sentence, &base)?;
+                match local_name(&sentence)? {
+                    "Group" => {
+                        let nested = (sentence.element_children(), Cow::Owned(base.into_owned()));
+                        groups.push(nested);
+                    }
+                    name => parse_statement(&sentence, name, ruleset, &base)?,
+                }
+            }
             "meta" | "id" | "behavior" => {}
             other => {
                 return Err(RifXmlError::UnexpectedChild {
@@ -234,25 +256,24 @@ fn parse_payload(
     Ok(())
 }
 
-fn parse_sentence(
+fn parse_statement(
     sentence: &Node<'_, '_>,
+    name: &str,
     ruleset: &mut RuleSet,
     base: &BaseScope,
 ) -> Result<(), RifXmlError> {
-    let inner = single_element(sentence, "sentence")?;
-    let base = enter(&inner, base)?;
-    match local_name(&inner)? {
+    match name {
         "Frame" => {
-            for atom in parse_frame(&inner, &base)? {
+            for atom in parse_frame(sentence, base)? {
                 ruleset.push_fact(ground_fact(atom)?);
             }
             Ok(())
         }
         "Forall" => {
-            ruleset.push_rule(parse_forall(&inner, &base)?);
+            ruleset.push_rule(parse_forall(sentence, base)?);
             Ok(())
         }
-        "Implies" => push_ground_implication(parse_implies(&inner, &base)?, ruleset),
+        "Implies" => push_ground_implication(parse_implies(sentence, base)?, ruleset),
         other => Err(RifXmlError::UnexpectedNode {
             position: "sentence body",
             element: other.to_owned(),
@@ -724,17 +745,18 @@ mod tests {
     }
 
     #[test]
-    fn an_inner_xml_base_scopes_only_its_own_subtree() {
-        // The `xml:base` on the FIRST sentence must not leak into the second.
+    fn a_nested_group_keeps_sentence_order_and_its_own_xml_base() {
         let text = r#"<Document xmlns="http://www.w3.org/2007/rif#" xml:base="https://example.org/a/">
   <payload><Group>
-    <sentence xml:base="https://example.org/b/"><Frame>
-      <object><Const type="http://www.w3.org/2007/rif#iri">s</Const></object>
-      <slot><Const type="http://www.w3.org/2007/rif#iri">p</Const><Const type="http://www.w3.org/2007/rif#iri">o</Const></slot>
-    </Frame></sentence>
+    <sentence xml:base="https://example.org/b/"><Group xml:base="nested/">
+      <sentence><Frame>
+        <object><Const type="http://www.w3.org/2007/rif#iri">s</Const></object>
+        <slot ordered="yes"><Const type="http://www.w3.org/2007/rif#iri">p</Const><Const type="http://www.w3.org/2007/rif#iri">o</Const></slot>
+      </Frame></sentence>
+    </Group></sentence>
     <sentence><Frame>
       <object><Const type="http://www.w3.org/2007/rif#iri">s</Const></object>
-      <slot><Const type="http://www.w3.org/2007/rif#iri">p</Const><Const type="http://www.w3.org/2007/rif#iri">o</Const></slot>
+      <slot ordered="yes"><Const type="http://www.w3.org/2007/rif#iri">p</Const><Const type="http://www.w3.org/2007/rif#iri">o</Const></slot>
     </Frame></sentence>
   </Group></payload>
 </Document>"#;
@@ -742,7 +764,7 @@ mod tests {
         assert_eq!(parsed.ruleset.facts.len(), 2);
         assert_eq!(
             parsed.ruleset.facts[0].0,
-            TermValue::iri("https://example.org/b/s")
+            TermValue::iri("https://example.org/b/nested/s")
         );
         assert_eq!(
             parsed.ruleset.facts[1].0,
