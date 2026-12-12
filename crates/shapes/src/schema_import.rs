@@ -140,7 +140,12 @@ pub struct SchemaImportConfig {
     namespaces: Namespaces,
     datatypes: SchemaDatatypeMap,
     shared_expansion_limit: Option<usize>,
+    enumeration_expansion_limit: usize,
 }
+
+/// The enumeration members that the references of one import may copy in
+/// total when a configuration sets no limit of its own.
+pub const DEFAULT_ENUMERATION_EXPANSION_LIMIT: usize = 1 << 22;
 
 impl SchemaImportConfig {
     /// Construct a schema importer configuration from caller-owned namespaces
@@ -151,6 +156,7 @@ impl SchemaImportConfig {
             namespaces,
             datatypes,
             shared_expansion_limit: None,
+            enumeration_expansion_limit: DEFAULT_ENUMERATION_EXPANSION_LIMIT,
         }
     }
 
@@ -164,6 +170,24 @@ impl SchemaImportConfig {
     pub const fn with_shared_expansion_limit(mut self, nodes: usize) -> Self {
         self.shared_expansion_limit = Some(nodes);
         self
+    }
+
+    /// Bound the enumeration members that references copy. A `$ref` to an
+    /// `enum` definition becomes an `sh:in` list at each use, so `u` uses of an
+    /// `m`-member enumeration produce `u * m` terms from input of size about
+    /// `u + m`. An import whose uses would copy more than `members` terms in
+    /// total fails with a [`SchemaImportError`] naming the use. The default is
+    /// [`DEFAULT_ENUMERATION_EXPANSION_LIMIT`].
+    #[must_use]
+    pub const fn with_enumeration_expansion_limit(mut self, members: usize) -> Self {
+        self.enumeration_expansion_limit = members;
+        self
+    }
+
+    /// The limit set by [`Self::with_enumeration_expansion_limit`].
+    #[must_use]
+    pub const fn enumeration_expansion_limit(&self) -> usize {
+        self.enumeration_expansion_limit
     }
 
     /// The limit set by [`Self::with_shared_expansion_limit`], if any.
@@ -318,7 +342,7 @@ pub(crate) fn import_json_schema_from(
     // expansions. A generated shared property definition is read at each use,
     // which a caller bounds with `with_shared_expansion_limit`. The members of
     // an `enum` definition are expanded at each `$ref` to it (`import_reference`),
-    // which nothing bounds. No fixed byte or node ceiling is set:
+    // which `with_enumeration_expansion_limit` bounds. No fixed byte or node ceiling is set:
     // one would refuse the schema of a large legitimate ontology (QUDT's is
     // 55 MB) while bounding nothing the input does not bound already.
     // Numbers keep their lexemes; a repeated member name is refused rather than
@@ -463,6 +487,8 @@ struct ImportContext<'a> {
     fields: BTreeMap<String, usize>,
     /// The schema nodes the uses of shared definitions may still expand to.
     expansion_left: usize,
+    /// The enumeration members that references may still copy.
+    enumeration_left: usize,
 }
 
 impl<'a> ImportContext<'a> {
@@ -483,6 +509,7 @@ impl<'a> ImportContext<'a> {
             catalog: BTreeMap::new(),
             fields: BTreeMap::new(),
             expansion_left: 0,
+            enumeration_left: config.enumeration_expansion_limit,
         }
     }
 
@@ -1781,6 +1808,16 @@ impl<'a> ImportContext<'a> {
             .and_then(|object| object.get("enum"))
             .and_then(Value::as_array)
         {
+            self.enumeration_left = self
+                .enumeration_left
+                .checked_sub(values.len())
+                .ok_or_else(|| {
+                    SchemaImportError::new(format!(
+                        "{path} use of enumeration {key:?} ({} members) takes the members copied so far past the configured limit of {}",
+                        values.len(),
+                        self.config.enumeration_expansion_limit
+                    ))
+                })?;
             let mut terms = Vec::new();
             for (index, value) in values.iter().enumerate() {
                 if let Some(term) = self.import_term(
