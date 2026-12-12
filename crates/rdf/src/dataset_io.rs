@@ -25,6 +25,23 @@ use crate::{NativeRdfFormat, RdfDataset, parse_dataset};
 /// and a reifier subject's other triples become annotations (matching the GTS
 /// producer's `add_rdf12` pass structure).
 ///
+/// For RDF/XML, select [`NativeRdfFormat::RdfXml`]. This constructs an RDF
+/// dataset, not an XML application record.
+///
+/// ```
+/// use purrdf_rdf::{NativeRdfFormat, dataset_from_bytes};
+///
+/// let input = br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+///                          xmlns:ex="https://example.org/">
+///   <rdf:Description rdf:about="https://example.org/item">
+///     <ex:label>cat</ex:label>
+///   </rdf:Description>
+/// </rdf:RDF>"#;
+/// let dataset = dataset_from_bytes(input, NativeRdfFormat::RdfXml)?;
+/// assert_eq!(dataset.quad_count(), 1);
+/// # Ok::<(), purrdf_rdf::RdfDiagnostic>(())
+/// ```
+///
 /// # Errors
 /// Returns the original native codec diagnostic, including its code, location,
 /// storage classification and retained native cause.

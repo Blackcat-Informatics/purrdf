@@ -10,7 +10,7 @@
 use core::fmt;
 use std::borrow::Cow;
 
-use purrdf_iri::terminals::{find_first_xml_special, is_xml_char};
+use crate::terminals::{find_first_xml_special, is_xml_char};
 
 /// The XML context containing an escaped value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

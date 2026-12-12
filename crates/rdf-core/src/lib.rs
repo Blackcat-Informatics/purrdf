@@ -41,7 +41,7 @@ pub mod cdt_blank;
 // Which scalars an `IRIREF` writer must escape, and the emission: the lexical
 // layer's one implementation, re-exported at its long-standing path.
 pub use purrdf_lex::iri_escape;
-pub mod xml_escape;
+pub use purrdf_lex::xml::escape as xml_escape;
 // The arity-generic binding-pattern adornment lattice shared by the Datalog
 // evaluator's demand keying and the SPARQL property-function access-pattern
 // feasibility check.

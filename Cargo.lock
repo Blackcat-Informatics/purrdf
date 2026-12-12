@@ -529,6 +529,7 @@ dependencies = [
  "purrdf-hash",
  "purrdf-lex",
  "purrdf-model-derive",
+ "purrdf-testkit",
 ]
 
 [[package]]

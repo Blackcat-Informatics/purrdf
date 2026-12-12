@@ -88,6 +88,7 @@
 mod decode;
 mod dom;
 mod error;
+pub mod escape;
 mod reader;
 
 pub use decode::decode;
