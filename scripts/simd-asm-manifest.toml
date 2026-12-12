@@ -3647,8 +3647,8 @@ summary = "`xml_escape::push_into` behind the SPARQL XML results writer's `xml_e
   [[site.measure]]
   label = "push_into"
   configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
-  crate = "purrdf_core"
-  symbol = "purrdf_core::xml_escape::push_into::<purrdf_core::sink::TextSink>"
+  crate = "purrdf_lex"
+  symbol = "purrdf_lex::xml::escape::push_into::<purrdf_core::sink::TextSink>"
   min_vector_ops = 0
   max_fma = 0
   forbid_relaxed = true

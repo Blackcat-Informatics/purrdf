@@ -116,10 +116,11 @@ Project commitments:
 
 ### Builds, waiting and evidence
 
-* Cargo runs through the managed wrapper; do not work around it. Serialize
-  every heavy command (cargo, a test suite, a gate, a commit whose hook
-  builds) through one lock, `flock .stage/build.lock`, so that one runs at a
-  time across all agents of a session.
+* Cargo runs through the managed wrapper; do not work around it. Ordinary
+  managed Cargo builds and tests, commits whose hook builds, and `ghprsq` run
+  without a shared build lock, because cargo serializes its own build
+  directory. Serialize only the merge, shared-output and measurement steps,
+  each through its named lock. Keep every lock file, hook and gate as it is.
 * Do not watch. No `tail -f`, `sleep`, process listing or polling loop to
   learn that something finished. Run the command in the foreground with a
   timeout that fits it, or in the background and act on its completion notice.
