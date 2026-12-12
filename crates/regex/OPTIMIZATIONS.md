@@ -74,6 +74,30 @@
   initialization and each visited instruction. It admits each new path
   before pushing it.
 
+## Maximum throughput
+
+Compile once and share the program across workers. Use `is_match` when the
+caller needs only a verdict. For repeated group extraction, give each worker
+its own `CaptureLocations` and use `captures_read`. Read the offsets before the
+next call overwrites them. Use `find_iter` to scan successive spans without
+collecting groups.
+
+## Minimum memory
+
+Use `find` for a single span. Use noncapturing groups for parentheses that
+only set precedence. For occasional group extraction, drop the result of
+`captures` after use. Release reusable locations after an unusually large
+search if the next batch needs little scratch space.
+
+## Trade-offs
+
+Reusing locations saves allocation work across searches and retains the
+capacity of the offset and search buffers between calls. Each concurrent
+worker pays that storage cost. For wide ordered captures, the engine
+automatically replays the input for each block with saved offsets. Replay
+limits the registers held by active paths at the cost of additional passes.
+The final result still needs space for all group offsets.
+
 ## Measurement
 
 Run `cargo bench -p purrdf-core --bench regex_counts -- --counts` on Linux with
