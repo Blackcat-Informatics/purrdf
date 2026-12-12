@@ -20,6 +20,7 @@
 //!   emitting the ShapeMap specification's result shape map;
 //! * `describe` — extract the Symmetric Concise Bounded Description of one or more
 //!   resources;
+//! * `shape` — print aggregate figures about a dataset as one JSON document;
 //! * `project` — materialize a deterministic graph/tabular carrier archive;
 //! * `lift` — reconstruct RDF from a strict bidirectional carrier;
 //! * `pack` — operate on the binary pack container directly; its `verify` verb runs
@@ -120,6 +121,8 @@ mod rdf_imports;
 mod reason;
 mod report;
 mod shacl;
+mod shape;
+mod shape_suppress;
 mod shapes_source;
 mod shapes_tools;
 mod shex;
@@ -253,6 +256,9 @@ const fn cli_materialize_limits(
 }
 
 fn dispatch(cli: &Cli) -> Result<CliOutcome, CliError> {
+    if matches!(cli.cmd, Command::Shape(_)) {
+        refuse_shape_outputs(cli)?;
+    }
     let mut canonical = canonical::Request::new(
         cli.canonical_search.as_deref(),
         cli.canonicalization_receipts.as_deref(),
@@ -265,6 +271,23 @@ fn dispatch(cli: &Cli) -> Result<CliOutcome, CliError> {
     canonical.protect(&cli.canonical_paths())?;
     let result = dispatch_with_request(cli, &mut canonical);
     canonical.finish(result)
+}
+
+fn refuse_shape_outputs(cli: &Cli) -> Result<(), CliError> {
+    if cli.canonical_search.is_some()
+        || cli.canonicalization_receipts.is_some()
+        || cli.loss_ledger.is_some()
+        || cli.jsonld_options.is_some()
+        || !cli.gts_trusted_key.is_empty()
+        || cli.gts_expected_head.is_some()
+        || cli.gts_signature_policy.is_some()
+        || cli.gts_authentication_evidence
+    {
+        return Err(CliError::Usage(
+            "shape accepts no receipt, loss ledger, JSON-LD or GTS authentication controls".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
@@ -597,6 +620,10 @@ fn dispatch_with_request(
                 "fingerprint presents a digest and accepts no JSON-LD options",
             )?;
             fingerprint::run(digest, *symbols, *max_bytes, *max_work)?;
+            Ok(CliOutcome::Complete)
+        }
+        Command::Shape(args) => {
+            shape::run(args, canonical.gts_read_limits())?;
             Ok(CliOutcome::Complete)
         }
         Command::GlobRdf(args) => {
