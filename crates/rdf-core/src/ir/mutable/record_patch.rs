@@ -503,7 +503,7 @@ mod tests {
             text: u32::MAX,
             rows: u32::MAX,
         };
-        let patch = [new.clone(), another];
+        let patch = [new, another];
         let error = dataset
             .apply_record_patch(Some(&graph), std::slice::from_ref(&old), &patch, &[])
             .unwrap_err();
@@ -513,7 +513,7 @@ mod tests {
         assert_eq!(capacity.space, CapacitySpace::DeltaTerms);
         assert_eq!(capacity.attempted(), 2);
         assert_eq!(dataset.work_stats(), before);
-        assert!(dataset.delta.values.is_empty());
+        assert_eq!(dataset.delta.values.len(), 0);
         assert!(dataset.delta.index.is_empty());
         assert_eq!(dataset.added_len(), 0);
         assert_eq!(dataset.suppressed_len(), 0);
@@ -521,7 +521,7 @@ mod tests {
             dataset
                 .records_for_pattern(None, None, None, GraphMatchValue::Named(&graph))
                 .unwrap(),
-            [old.clone()]
+            std::slice::from_ref(&old)
         );
 
         dataset.delta.capacity = LocalCapacity::Reduced {
@@ -587,7 +587,7 @@ mod tests {
                 },
             }];
             let error = dataset
-                .apply_record_patch(Some(&graph), &[], &patch, &[candidate.clone()])
+                .apply_record_patch(Some(&graph), &[], &patch, std::slice::from_ref(&candidate))
                 .unwrap_err();
             assert!(
                 matches!(error, NativeBuildError::Diagnostic(diag) if diag.code == "rdf-ir-patch-identity-in-use")
@@ -682,7 +682,7 @@ mod tests {
         ));
         assert!(empty.has_named_graph(&graph));
         assert_eq!(empty.effective_count(), 0);
-        assert!(empty.delta.values.is_empty());
+        assert_eq!(empty.delta.values.len(), 0);
 
         for mode in [
             GraphExistenceMode::Implicit,
