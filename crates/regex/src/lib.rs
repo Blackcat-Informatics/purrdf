@@ -151,7 +151,12 @@ impl MatchLimits {
             self.admit((start + at + needle.len()) as u64, 1)?;
             return Ok(true);
         }
-        self.admit(input.len() as u64, 1)?;
+        // The searched prefix is spent even if the next scalar cannot fit.
+        // Keep any partial scalar's allowance available to the caller.
+        self.admit(prefix.len() as u64, 1)?;
+        if prefix.len() < input.len() {
+            self.admit((input.len() - prefix.len()) as u64, 1)?;
+        }
         Ok(false)
     }
 }

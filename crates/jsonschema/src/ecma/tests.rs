@@ -143,6 +143,22 @@ fn regular_searches_share_the_evaluation_budget() {
             "{source}"
         );
     }
+    // A truncated miss still spends the steps for complete scalars searched.
+    let absent = compile("z").unwrap();
+    for (input, remaining) in [("aaaaaa", 0), ("aaaé", 1)] {
+        let mut limits = MatchLimits {
+            steps: 5,
+            states: 1,
+        };
+        assert!(matches!(
+            absent.is_match(input, &mut limits),
+            Err(PatternError::Resource { .. })
+        ));
+        assert_eq!(limits.steps, remaining);
+        limits.steps = input.len() as u64 + 1;
+        assert_eq!(absent.is_match(input, &mut limits), Ok(false));
+        assert_eq!(limits.steps, 0);
+    }
     for source in ["^ab$", r"\babc\b"] {
         let pattern = compile(source).unwrap();
         let mut limits = MatchLimits {

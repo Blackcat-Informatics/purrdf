@@ -158,6 +158,7 @@ fn mandatory_suffix_bounds_the_search_without_changing_captures() {
         states: 1,
     };
     assert!(re.try_is_match(&input, &mut limits).is_err());
+    assert_eq!(limits.steps, 0);
     limits.steps = input.len() as u64 + 1;
     assert_eq!(re.try_is_match(&input, &mut limits), Ok(true));
     limits.steps = prefix.len() as u64 + 1;

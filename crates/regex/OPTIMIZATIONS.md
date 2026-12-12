@@ -62,7 +62,8 @@
   one state and an entry step, then the literal search extent, class
   predicates or candidate bitset transitions. A literal or a minimum witness
   searches only the admitted prefix and charges through the first match.
-  An incomplete miss reports exhaustion. Anchored literals only charge
+  An incomplete miss charges the searched prefix through its last complete
+  scalar and reports exhaustion. Anchored literals only charge
   the relevant affix. The ordered machine charges entry, visited table
   initialization and each visited instruction. It admits each new path
   before pushing it.
