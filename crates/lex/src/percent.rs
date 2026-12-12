@@ -35,7 +35,7 @@
 
 use std::borrow::Cow;
 
-use crate::scan::{ByteClass, byte_run_count};
+use crate::scan::{ByteClass, byte_run_count, find_byte, find_byte2};
 
 /// A percent-encoding set: the offset of the first byte of its input the set
 /// encodes, or `None`.
@@ -303,17 +303,33 @@ impl core::fmt::Display for PercentError {
 
 impl std::error::Error for PercentError {}
 
-/// Decode `text`, with `+` as a space when `plus_is_space`.
-fn decode_with(text: &str, plus_is_space: bool) -> Result<Cow<'_, str>, PercentError> {
-    let bytes = text.as_bytes();
-    if !bytes
-        .iter()
-        .any(|&b| b == b'%' || (plus_is_space && b == b'+'))
-    {
-        return Ok(Cow::Borrowed(text));
+/// Short runs between escapes are common in encoded UTF-8. Only start a
+/// chunked search once the first few bytes are clean.
+#[inline]
+fn next_escape<const FORM: bool>(bytes: &[u8]) -> Option<usize> {
+    const PREFIX: usize = 8;
+    let is_escape = |&b: &u8| b == b'%' || (FORM && b == b'+');
+    let Some((head, tail)) = bytes.split_at_checked(PREFIX) else {
+        return bytes.iter().position(is_escape);
+    };
+    if let Some(at) = head.iter().position(is_escape) {
+        return Some(at);
     }
+    let next = if FORM {
+        find_byte2(tail, b'%', b'+')
+    } else {
+        find_byte(tail, b'%')
+    };
+    next.map(|at| PREFIX + at)
+}
+
+fn decode_with<const FORM: bool>(text: &str) -> Result<Cow<'_, str>, PercentError> {
+    let bytes = text.as_bytes();
+    let Some(first) = next_escape::<FORM>(bytes) else {
+        return Ok(Cow::Borrowed(text));
+    };
     let mut out = bytes.to_vec();
-    let length = decode_bytes(&mut out, plus_is_space)?;
+    let length = decode_bytes::<FORM>(&mut out, first)?;
     out.truncate(length);
     String::from_utf8(out)
         .map(Cow::Owned)
@@ -330,7 +346,10 @@ fn decode_with(text: &str, plus_is_space: bool) -> Result<Cow<'_, str>, PercentE
 /// Returns malformed triplets or invalid decoded UTF-8. On refusal the buffer
 /// may already contain a decoded prefix and must not be treated as valid text.
 pub fn decode_in_place(bytes: &mut [u8]) -> Result<usize, PercentError> {
-    let written = decode_bytes(bytes, false)?;
+    let written = match next_escape::<false>(bytes) {
+        Some(first) => decode_bytes::<false>(bytes, first)?,
+        None => bytes.len(),
+    };
     core::str::from_utf8(&bytes[..written])
         .map(|_| written)
         .map_err(|error| PercentError::NotUtf8 {
@@ -338,32 +357,39 @@ pub fn decode_in_place(bytes: &mut [u8]) -> Result<usize, PercentError> {
         })
 }
 
-fn decode_bytes(bytes: &mut [u8], plus_is_space: bool) -> Result<usize, PercentError> {
-    let mut at = 0;
-    let mut written = 0;
+#[inline]
+fn decode_bytes<const FORM: bool>(bytes: &mut [u8], first: usize) -> Result<usize, PercentError> {
+    let mut at = first;
+    let mut written = first;
     while at < bytes.len() {
-        let byte = match bytes[at] {
-            b'%' => {
-                let digit = |k: usize| {
-                    bytes
-                        .get(at + k)
-                        .copied()
-                        .and_then(purrdf_hash::hex::nibble)
-                };
-                let (Some(high), Some(low)) = (digit(1), digit(2)) else {
-                    return Err(PercentError::Malformed { offset: at });
-                };
-                at += 3;
-                (high << 4) | low
+        let byte = if bytes[at] == b'%' {
+            let [_, high, low, ..] = bytes[at..] else {
+                return Err(PercentError::Malformed { offset: at });
+            };
+            let (Some(high), Some(low)) = (
+                purrdf_hash::hex::nibble(high),
+                purrdf_hash::hex::nibble(low),
+            ) else {
+                return Err(PercentError::Malformed { offset: at });
+            };
+            at += 3;
+            (high << 4) | low
+        } else if FORM && bytes[at] == b'+' {
+            at += 1;
+            b' '
+        } else if bytes.len() - at >= 16 {
+            let tail = &bytes[at..];
+            let run = next_escape::<FORM>(tail).unwrap_or(tail.len());
+            if written != at {
+                bytes.copy_within(at..at + run, written);
             }
-            b'+' if plus_is_space => {
-                at += 1;
-                b' '
-            }
-            byte => {
-                at += 1;
-                byte
-            }
+            written += run;
+            at += run;
+            continue;
+        } else {
+            let plain = bytes[at];
+            at += 1;
+            plain
         };
         bytes[written] = byte;
         written += 1;
@@ -390,7 +416,7 @@ fn decode_bytes(bytes: &mut [u8], plus_is_space: bool) -> Result<usize, PercentE
 /// assert_eq!(decode("a%FF"), Err(PercentError::NotUtf8 { valid_up_to: 1 }));
 /// ```
 pub fn decode(text: &str) -> Result<Cow<'_, str>, PercentError> {
-    decode_with(text, false)
+    decode_with::<false>(text)
 }
 
 /// [`decode`] for an `application/x-www-form-urlencoded` name or value
@@ -407,7 +433,7 @@ pub fn decode(text: &str) -> Result<Cow<'_, str>, PercentError> {
 /// assert_eq!(decode_form("a%2Bb").unwrap(), "a+b");
 /// ```
 pub fn decode_form(text: &str) -> Result<Cow<'_, str>, PercentError> {
-    decode_with(text, true)
+    decode_with::<true>(text)
 }
 
 /// RFC 3986 §6.2.2 percent-encoding normalization: a triplet whose octet is
@@ -424,16 +450,14 @@ pub fn decode_form(text: &str) -> Result<Cow<'_, str>, PercentError> {
 #[must_use]
 pub fn normalize(text: &str) -> Cow<'_, str> {
     let bytes = text.as_bytes();
-    let Some(first) = bytes.iter().position(|&b| b == b'%') else {
+    let Some(first) = next_escape::<false>(bytes) else {
         return Cow::Borrowed(text);
     };
     let mut out = String::with_capacity(text.len());
-    out.push_str(&text[..first]);
-    let mut copied = first;
+    let mut copied = 0;
     let mut at = first;
-    while at < bytes.len() {
-        if bytes[at] == b'%'
-            && let (Some(&high), Some(&low)) = (bytes.get(at + 1), bytes.get(at + 2))
+    loop {
+        if let (Some(&high), Some(&low)) = (bytes.get(at + 1), bytes.get(at + 2))
             && let (Some(h), Some(l)) = (
                 purrdf_hash::hex::nibble(high),
                 purrdf_hash::hex::nibble(low),
@@ -451,6 +475,10 @@ pub fn normalize(text: &str) -> Cow<'_, str> {
         } else {
             at += 1;
         }
+        let Some(offset) = next_escape::<false>(&bytes[at..]) else {
+            break;
+        };
+        at += offset;
     }
     // Every stop is an ASCII `%` or the end of an ASCII triplet, so each slice
     // starts and ends on a `char` boundary.
@@ -615,6 +643,37 @@ mod tests {
             decode_form("plain").unwrap(),
             Cow::Borrowed("plain")
         ));
+    }
+
+    #[test]
+    fn percent_decoding_keeps_absolute_offsets_across_copied_runs() {
+        for width in [0, 15, 16, 63, 64, 65, 127] {
+            let prefix = "a".repeat(width);
+            let suffix = "é+".repeat(31);
+            let valid = format!("{prefix}%2B{suffix}%c3%a9");
+            let expected = format!("{prefix}+{suffix}é");
+            assert_eq!(decode(&valid).unwrap(), expected);
+            assert_eq!(
+                decode_form(&valid).unwrap(),
+                format!("{prefix}+{}é", suffix.replace('+', " "))
+            );
+            let mut in_place = valid.into_bytes();
+            let end = super::decode_in_place(&mut in_place).unwrap();
+            assert_eq!(&in_place[..end], expected.as_bytes());
+
+            let invalid = format!("{prefix}%ff{suffix}");
+            let mut in_place = invalid.as_bytes().to_vec();
+            let error = PercentError::NotUtf8 { valid_up_to: width };
+            assert_eq!(decode(&invalid), Err(error));
+            assert_eq!(super::decode_in_place(&mut in_place), Err(error));
+            let malformed = format!("{invalid}%4");
+            assert_eq!(
+                decode(&malformed),
+                Err(PercentError::Malformed {
+                    offset: invalid.len()
+                })
+            );
+        }
     }
 
     #[test]

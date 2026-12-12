@@ -1023,6 +1023,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/json/benches/ordered_json_alloc.rs` | json.parser-string |
 | `crates/json/benches/ordered_json_corpus.rs` | json.parser-string, json.parser-whitespace |
 | `crates/jsonschema/benches/validate.rs` | jsonschema.compile-validate |
+| `crates/lex/benches/codec_counts.rs` | json.parser-string |
 | `crates/lex/benches/scan.rs` | lex.scan-trivia, lex.scan-iri-body, lex.scan-json-string, lex.scan-xml, lex.json-escape-controls, lex.json-escape-ascii |
 | `crates/markdown/benches/slicer.rs` | markdown.lines |
 | `crates/purrdf/benches/multimodal_on_demand_read.rs` | facade.multimodal-read, retrieval.fusion-frontier, retrieval.rrf, text.bm25f, hnsw.search-build, hnsw.distance-cache, distance.exact.dot, distance.exact.sqeuclid |

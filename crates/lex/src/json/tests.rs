@@ -383,6 +383,12 @@ fn unique_members_refuses_a_decoded_repeat_and_accepts_distinct_names() {
         read_with(r#"{"a":1,"\u0061":2}"#, limits).unwrap_err(),
         Error::new(ErrorKind::DuplicateMember, 7)
     );
+    let nested = r#"{"\u0061":[{"a":1},{"a":2}],"b":3,"a":4}"#;
+    let offset = nested.rfind("\"a\"").unwrap();
+    assert_eq!(
+        read_with(nested, limits).unwrap_err(),
+        Error::new(ErrorKind::DuplicateMember, offset)
+    );
     assert_eq!(
         read_with(r#"{"a":{"a":1},"b":[{"a":2}]}"#, limits)
             .unwrap()
@@ -628,12 +634,40 @@ fn checking_a_value_refuses_what_reading_it_refuses_and_skipping_it_does_not() {
     assert_eq!(&text[span], r#"[1, "\n"]"#);
     assert_eq!(reader.next_key().unwrap().map(|name| name.raw()), Some("b"));
     // Misuse between members, or at a close, is a typed error.
-    let mut between = Reader::new(r#"{"a":1}"#, Limits::DEFAULT);
-    between.begin_object().unwrap();
-    assert!(between.check_value().is_err());
-    let mut close = Reader::new("[]", Limits::DEFAULT);
-    close.begin_array().unwrap();
-    assert!(close.check_value().is_err());
+    for text in [r#"{"a":1}"#, "{}", "[]"] {
+        let mut check = Reader::new(text, unique);
+        let mut read = Reader::new(text, unique);
+        check.next_event().unwrap();
+        read.next_event().unwrap();
+        let expected = Error::new(ErrorKind::Expected("a JSON value"), 1);
+        assert_eq!(check.check_value(), Err(expected));
+        assert_eq!(read.read_value(), Err(expected));
+        assert!(Reader::new(text, unique).read_value().is_ok());
+    }
+}
+
+#[test]
+fn checking_escaped_values_respects_decoded_size_without_requesting_storage() {
+    use crate::allocation::{Ceiling, Memory};
+
+    let mut allowance = Ceiling(0);
+    let mut memory = Memory::new(&mut allowance);
+    let limits = Limits {
+        max_string_bytes: 4,
+        ..Limits::DEFAULT
+    };
+    let valid = r#""\ud83d\ude00""#;
+    let mut reader = Reader::new(valid, limits);
+    assert_eq!(
+        reader.check_value_with_memory(&mut memory),
+        Ok(0..valid.len())
+    );
+    for invalid in [r#""x\ud83d\ude00""#, r#""\ud83d""#] {
+        let expected = Reader::new(invalid, limits).read_value().unwrap_err();
+        let actual = Reader::new(invalid, limits).check_value_with_memory(&mut memory);
+        assert_eq!(actual, Err(expected));
+    }
+    assert_eq!(memory.admitted_bytes(), 0);
 }
 
 /// `peek_kind` names the value at the cursor from its first byte and reads
