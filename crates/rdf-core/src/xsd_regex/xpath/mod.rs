@@ -12,7 +12,7 @@ use std::fmt;
 
 mod cache;
 mod compatibility;
-mod compatibility_tables;
+use purrdf_regex::unicode as compatibility_tables;
 mod compile;
 mod dated_blocks;
 mod dated_names;

@@ -1,18 +1,6 @@
 {
   "components": [
     {
-      "id": "aho-corasick-1.1.5",
-      "license": "Unlicense OR MIT",
-      "notices": [
-        "dependencies/aho-corasick-1.1.5/COPYING",
-        "dependencies/aho-corasick-1.1.5/LICENSE-MIT"
-      ],
-      "repository": "https://github.com/BurntSushi/aho-corasick",
-      "scope": "resolved normal/build input, including target-specific alternatives",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
-    },
-    {
       "id": "cfg-if-1.0.5",
       "license": "MIT OR Apache-2.0",
       "notices": [
@@ -229,18 +217,6 @@
       "source": "https://github.com/dtolnay/unsafe-libyaml/tree/0.2.11"
     },
     {
-      "id": "memchr-2.8.3",
-      "license": "Unlicense OR MIT",
-      "notices": [
-        "dependencies/memchr-2.8.3/COPYING",
-        "dependencies/memchr-2.8.3/LICENSE-MIT"
-      ],
-      "repository": "https://github.com/BurntSushi/memchr",
-      "scope": "resolved normal/build input, including target-specific alternatives",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
-    },
-    {
       "id": "obographs",
       "license": "BSD-3-Clause",
       "notices": [
@@ -427,43 +403,6 @@
       "source": "https://github.com/RDFLib/rdflib/tree/7.6.0"
     },
     {
-      "id": "regex-1.13.1",
-      "license": "MIT OR Apache-2.0",
-      "notices": [
-        "dependencies/regex-1.13.1/LICENSE-APACHE",
-        "dependencies/regex-1.13.1/LICENSE-MIT"
-      ],
-      "repository": "https://github.com/rust-lang/regex",
-      "scope": "resolved normal/build input, including target-specific alternatives",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
-    },
-    {
-      "id": "regex-automata-0.4.18",
-      "license": "MIT OR Apache-2.0",
-      "notices": [
-        "dependencies/regex-automata-0.4.18/LICENSE-APACHE",
-        "dependencies/regex-automata-0.4.18/LICENSE-MIT"
-      ],
-      "repository": "https://github.com/rust-lang/regex",
-      "scope": "resolved normal/build input, including target-specific alternatives",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2"
-    },
-    {
-      "id": "regex-syntax-0.8.11",
-      "license": "MIT OR Apache-2.0",
-      "notices": [
-        "dependencies/regex-syntax-0.8.11/LICENSE-APACHE",
-        "dependencies/regex-syntax-0.8.11/LICENSE-MIT",
-        "dependencies/regex-syntax-0.8.11/src/unicode_tables/LICENSE-UNICODE"
-      ],
-      "repository": "https://github.com/rust-lang/regex",
-      "scope": "resolved normal/build input, including target-specific alternatives",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_checksum": "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
-    },
-    {
       "id": "shacl",
       "license": "W3C-20150513",
       "notices": [
@@ -642,14 +581,11 @@
         "crates/lex/src/unicode/case_tables.rs",
         "crates/lex/src/unicode/fold_tables.rs",
         "crates/iri/src/idna_tables.rs",
-        "crates/rdf-core/src/xsd_regex/blocks.rs",
         "crates/rdf-core/src/xsd_regex/xpath/unicode_tables.rs",
-        "crates/rdf-core/src/xsd_regex/xpath/compatibility_tables.rs",
         "crates/text/src/unicode_tables.rs",
         "crates/jsonschema/src/ecma/property_tables.rs",
         "crates/jsonschema/src/ecma/unicode_ranges.rs",
-        "crates/iri/unicode/**",
-        "crates/rdf-core/vendor/unicode/**"
+        "crates/iri/unicode/17.0.0/**"
       ],
       "provenance": [
         "crates/iri/unicode/PROVENANCE.md",
@@ -657,6 +593,25 @@
       ],
       "scope": "generated and vendored Unicode data; terms apply in addition to the first-party grant",
       "source": "https://www.unicode.org/Public/17.0.0/ucd/"
+    },
+    {
+      "id": "unicode-16",
+      "license": "Unicode-3.0",
+      "notices": [
+        "third-party/unicode-16/0-Unicode-3.0.txt"
+      ],
+      "paths": [
+        "crates/regex/src/blocks.rs",
+        "crates/regex/src/unicode/tables.rs",
+        "crates/iri/unicode/16.0.0/**",
+        "crates/rdf-core/vendor/unicode/**"
+      ],
+      "provenance": [
+        "crates/iri/unicode/PROVENANCE.md",
+        "LICENSING.md"
+      ],
+      "scope": "Unicode 16 character properties, blocks and simple folds for regular expressions",
+      "source": "https://www.unicode.org/Public/16.0.0/ucd/"
     },
     {
       "id": "unicode-ident-1.0.27",
@@ -877,9 +832,7 @@
     "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",
     "LICENSE-MULAN": "eb7a1d713eb919b146787629e22e4c975cb701f529a65d4d7e0fcd417558bf1c",
-    "NOTICE.txt": "3b03180952df9db652d5c612a0ae15ce31f1298e8d34c86feb4b5079f2e808c1",
-    "dependencies/aho-corasick-1.1.5/COPYING": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
-    "dependencies/aho-corasick-1.1.5/LICENSE-MIT": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+    "NOTICE.txt": "de2f2f9a5079c9be91e2c8052683fc8ab2323e0ff5b8fcea80ee8dd79bb67b82",
     "dependencies/cfg-if-1.0.5/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
     "dependencies/cfg-if-1.0.5/LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
     "dependencies/getrandom-0.4.3/LICENSE-APACHE": "aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf",
@@ -888,8 +841,6 @@
     "dependencies/heck-0.5.0/LICENSE-MIT": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0",
     "dependencies/libc-0.2.191/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
     "dependencies/libc-0.2.191/LICENSE-MIT": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e",
-    "dependencies/memchr-2.8.3/COPYING": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
-    "dependencies/memchr-2.8.3/LICENSE-MIT": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
     "dependencies/once_cell-1.21.4/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
     "dependencies/once_cell-1.21.4/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
     "dependencies/portable-atomic-1.15.0/LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
@@ -911,13 +862,6 @@
     "dependencies/quote-1.0.47/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
     "dependencies/quote-1.0.47/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
     "dependencies/r-efi-6.0.0/AUTHORS": "d027e91dbc9cdbb2f1190068e498bd6b61cff022b6a032b191021ba658d96111",
-    "dependencies/regex-1.13.1/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-    "dependencies/regex-1.13.1/LICENSE-MIT": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
-    "dependencies/regex-automata-0.4.18/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-    "dependencies/regex-automata-0.4.18/LICENSE-MIT": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
-    "dependencies/regex-syntax-0.8.11/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-    "dependencies/regex-syntax-0.8.11/LICENSE-MIT": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
-    "dependencies/regex-syntax-0.8.11/src/unicode_tables/LICENSE-UNICODE": "74db5baf44a41b1000312c673544b3374e4198af5605c7f9080a402cec42cfa3",
     "dependencies/syn-3.0.9/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
     "dependencies/syn-3.0.9/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
     "dependencies/target-lexicon-0.13.5/LICENSE": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
@@ -971,6 +915,7 @@
     "third-party/structured-zstd-native/0-LICENSE": "5150a07aead61dc34bc33bca091dd91a7fbe1c6c0458da14a4d72030abe30b00",
     "third-party/structured-zstd-native/1-NOTICE": "ba21bda21a598fe47ef2348a601ef7480566bae8fd5f02e67989a162b77dbdcd",
     "third-party/toml-test/0-MIT.txt": "01ef58ee6449fa01a284c10808e27800d66bfea271bc29281125ff8e5642b86f",
+    "third-party/unicode-16/0-Unicode-3.0.txt": "8fa201617d2c10c64205a88903dfac046417e6b95748e36b492026fbc38c5b94",
     "third-party/unicode/0-Unicode-3.0.txt": "8fa201617d2c10c64205a88903dfac046417e6b95748e36b492026fbc38c5b94",
     "third-party/visual-hashing-native/0-LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",
     "third-party/visual-hashing-native/1-LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",

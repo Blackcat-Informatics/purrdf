@@ -3,27 +3,12 @@
 
 //! Translation of an XPath F&O 3.1 §5.6.2 `fn:replace` replacement string.
 //!
-//! [`CompiledPattern::replace_all`](super::CompiledPattern::replace_all) must
-//! speak XPath's replacement language, not the `regex` crate's. The two agree
-//! on `$N` in the common case but diverge everywhere else:
-//!
-//! * XPath writes a literal `$` as `\$` and a literal `\` as `\\`; the
-//!   `regex` crate treats both backslashes as ordinary characters, so copying
-//!   an XPath replacement straight through yields the two-character text
-//!   `\$`/`\\` instead of the one character meant.
-//! * XPath resolves `$N` against the pattern's *own* capture-group count with
-//!   a documented carve-out (`N > S` and `N > 9`: the last digit is literal
-//!   text and the rest of the number is re-resolved), where the `regex` crate
-//!   treats a too-large `$N` as a reference to a (non-existent) group and
-//!   substitutes nothing.
-//! * XPath makes a malformed replacement a dynamic error `err:FORX0004`,
-//!   where the `regex` crate substitutes the offending text literally.
-//!
-//! This module parses the replacement string **once per `replace_all` call**
-//! into literal runs and group references, applying the `$N` rules against the
-//! pattern's capture-group count, and renders each match through the parsed
-//! template. Under the `q` flag none of this runs: the replacement is used as
-//! is (F&O §5.6.2), which is `regex::NoExpand`'s semantics.
+//! XPath replacement text has its own grammar. Under the literal flag the
+//! replacement passes through unchanged. Otherwise the cursor recognizes
+//! escaped dollars and backslashes and resolves group numbers against the
+//! pattern's capture count. A malformed replacement is a dynamic error
+//! even when the pattern never matches. The compatibility template appends
+//! directly into the shared output for every occurrence.
 
 use super::error::ReplacementError;
 
@@ -182,8 +167,7 @@ impl Template {
     /// A group that did not participate in the match (including the
     /// out-of-range references the spec maps to the empty string) expands to
     /// nothing, which is exactly `Captures::get`'s `None`.
-    pub(super) fn expand(&self, caps: &regex::Captures<'_>) -> String {
-        let mut out = String::new();
+    pub(super) fn expand(&self, caps: &purrdf_regex::Captures<'_>, out: &mut String) {
         for piece in &self.pieces {
             match piece {
                 Piece::Literal(s) => out.push_str(s),
@@ -194,7 +178,6 @@ impl Template {
                 }
             }
         }
-        out
     }
 }
 

@@ -4,7 +4,7 @@
 # First-party XSD/XPath `regExp` conformance corpus
 
 Grades `purrdf_core::xsd_regex::compile` — the one shared translation from the
-XSD/XPath regular-expression dialect onto the `regex` crate that `sh:pattern`,
+XSD/XPath regular-expression dialect onto the `purrdf-regex` that `sh:pattern`,
 SPARQL `REGEX`/`REPLACE` and ShEx `PATTERN` all route through.
 
 The cases are **hand-derived** from the two normative texts, cited per file:

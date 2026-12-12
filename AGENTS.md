@@ -190,6 +190,7 @@ holds the detail):
 | `purrdf-validate` | The string boundary every language binding and host routes through |
 | `purrdf-hash` | The zero-dependency root: digests, the fixed-key table hasher, shared small kernels, error inspection |
 | `purrdf-lex` | Lexical layer: terminals, scanners, JSON, YAML, CBOR, XML, escapers, Unicode normalization |
+| `purrdf-regex` | Unicode regular expressions, Boolean search, ordered captures and replacement |
 | `purrdf-iri`, `purrdf-xsd`, `purrdf-events`, `purrdf-cdt` | IRIs and W3C vocabulary terms; XSD values and exact arithmetic; the event protocol; composite datatypes |
 | `purrdf-deflate`, `purrdf-zstd`, `purrdf-ed25519`, `purrdf-aes` | Native DEFLATE and gzip; Zstandard; Ed25519; AES-256-GCM and AES-256-GCM-SIV |
 | `purrdf-stack` | Remaining stack and running a computation on a stack of a stated size |

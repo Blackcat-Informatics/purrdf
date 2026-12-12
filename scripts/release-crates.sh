@@ -44,6 +44,7 @@
 PURRDF_RELEASE_CRATES=(
   purrdf-alloc-probe
   purrdf-hash
+  purrdf-regex
   purrdf-testkit
   purrdf-stack
   purrdf-par
@@ -111,6 +112,7 @@ PURRDF_RELEASE_CRATES=(
 
 # shellcheck disable=SC2034  # consumed by the sourcing script.
 PURRDF_UNBOOTSTRAPPED_CRATES=(
+  purrdf-regex
   purrdf-model-derive
   purrdf-model
   purrdf-capnp

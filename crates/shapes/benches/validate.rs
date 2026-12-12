@@ -66,16 +66,8 @@
 //! conforming half would be satisfied by a validator that had stopped validating,
 //! so the violating half asserts its result count.
 //!
-//! Its conforming probe reads flat up to 512 focus nodes and then steps at 4,096.
-//! That step is not a growth term and it is not this crate: 4,096 is above
-//! `crate::parallel::PARALLEL_MIN_FOCUS_NODES`, and the shape carries
-//! `sh:pattern`, whose `regex::Regex::is_match` borrows a scratch cache from a
-//! thread-sharded pool inside the `regex` crate — a worker that finds its shard
-//! empty builds one. `crates/shapes/tests/change_path_alloc.rs` traced that
-//! residual allocation by allocation and holds `sh:pattern` out of its two exact
-//! equality assertions for exactly this reason, while
-//! `pattern_change_path_allocation_has_no_growth_term_below_the_parallel_threshold`
-//! measures the same shape below the threshold and pins a slope of exactly zero.
+//! The pattern case shares a compiled program across workers. The allocation
+//! tests compare conforming populations below and above parallel dispatch.
 //!
 //! `shacl_shapes_graph_imports` is a shapes graph's `owl:imports` rule at load, over
 //! `n` node shapes in three documents: `no_imports`, the control, which interns no

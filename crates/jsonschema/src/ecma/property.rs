@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! The property names and values an ECMA-262 `\p{…}` / `\P{…}` escape may
-//! spell, and the `regex` property each one denotes.
+//! spell, and the `purrdf-regex` property each one denotes.
 //!
 //! ECMA-262 (§22.2.2.9, `UnicodeMatchProperty` and `UnicodeMatchPropertyValue`)
 //! accepts a name only when it is spelled *exactly* as one of the aliases its
-//! tables list — case, underscores and all. `regex` matches property names
+//! tables list — case, underscores and all. `purrdf-regex` matches property names
 //! loosely (`\p{letter}`, `\p{Is_Latin}`), so handing it the escape verbatim
 //! would accept patterns every ECMA-262 engine rejects. Every alias is
 //! therefore checked against the tables first, and only the canonical name is

@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Regenerates every Unicode table in the workspace from the one Unicode
-//! Character Database vendored under `crates/iri/unicode/`, at one version,
-//! [`UNICODE_VERSION`].
+//! Generate Unicode tables from the pinned releases under `crates/iri/unicode/`.
 //!
 //! ```text
 //! cargo run -p purrdf-lex --example gen_unicode_tables --locked -- <table set>
@@ -19,7 +17,7 @@
 //! | `ecma-properties` | `crates/jsonschema/src/ecma/property_tables.rs` | the property names and values an ECMA-262 `\p{…}` escape may spell |
 //! | `ecma-ranges` | `crates/jsonschema/src/ecma/unicode_ranges.rs` | the code point ranges of each of those properties, and simple case folding |
 //! | `xpath` | `crates/rdf-core/src/xsd_regex/xpath/unicode_tables.rs` | XPath categories, blocks and the direct full-case-variant relation |
-//! | `xpath-compatibility` | `crates/rdf-core/src/xsd_regex/xpath/compatibility_tables.rs` | frozen Unicode 16 categories and simple folds for the unselected evaluator law |
+//! | `xpath-compatibility` | `crates/regex/src/unicode/tables.rs` | Unicode 16 properties and simple folds for regular expressions |
 //! | `xpath-dated-names` | `crates/rdf-core/src/xsd_regex/xpath/dated_names.rs` | the XML 1.0 Second Edition name classes behind both dated XPath laws' `\i` and `\c` |
 //! | `xpath-dated-blocks` | `crates/rdf-core/src/xsd_regex/xpath/dated_blocks.rs` | the XML Schema Part 2 Second Edition block-name table both dated XPath laws recognize |
 //!
@@ -27,15 +25,11 @@
 //! read the W3C Recommendations vendored verbatim under `vectors/w3c-recs/`
 //! (see its `PROVENANCE.md`), held byte-frozen like the database.
 //!
-//! Every UCD file read names its release in its header, and the generator
-//! refuses to run unless each names [`UNICODE_VERSION`]. The `normalization`
-//! set carries that version as `purrdf_lex::unicode::UNICODE_VERSION`; every
-//! other set asserts at compile time that it is the version it was generated
-//! from, so no table in the workspace can trail another. (The XSD block-escape
-//! table and native unselected compatibility categories/folds are deliberate
-//! exceptions: they are pinned to the
-//! Unicode version of the locked `regex-syntax`, and
-//! `scripts/check-generated.sh` holds that pin.)
+//! The normalization tables define `purrdf_lex::unicode::UNICODE_VERSION`.
+//! The other Unicode 17 tables check that version at compile time.
+//! The regular expression tables use Unicode 16. The generator checks their
+//! source digests and `scripts/check-generated.sh` verifies the matching XSD
+//! block release.
 //!
 //! File formats per UAX 44. Output goes to stdout;
 //! `scripts/check-generated.sh` pipes it through `rustfmt` and compares it
@@ -47,7 +41,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The Unicode version every table is generated from.
+/// Unicode release for the normalization tables and their consumers.
 const UNICODE_VERSION: (u8, u8, u8) = (17, 0, 0);
 
 /// One past the last code point.
@@ -437,8 +431,7 @@ fn emit_version_assertion_for(out: &mut String, root: &str) {
     let (major, minor, patch) = UNICODE_VERSION;
     let _ = write!(
         out,
-        "// Generated from Unicode {major}.{minor}.{patch}, the version of every Unicode table in the\n\
-         // workspace: `purrdf_lex::unicode::UNICODE_VERSION`.\n\
+        "// Generated from Unicode {major}.{minor}.{patch}. Keep this table aligned with normalization.\n\
          const _: () = assert!(\n    \
              matches!({root}::unicode::UNICODE_VERSION, ({major}, {minor}, {patch})),\n    \
              \"generated from another Unicode version than purrdf_lex::unicode::UNICODE_VERSION\"\n\
@@ -2131,7 +2124,11 @@ type Spans = Vec<(u32, u32)>;
 
 /// Every data line of a UAX 44 range file: `(low, high, remaining fields)`.
 fn records(name: &str) -> Vec<(u32, u32, Vec<String>)> {
-    data_lines(&read(name))
+    records_from(&read(name))
+}
+
+fn records_from(text: &str) -> Vec<(u32, u32, Vec<String>)> {
+    data_lines(text)
         .map(|f| {
             let (low, high) = range(f[0]);
             (low, high, f[1..].iter().map(|s| (*s).to_owned()).collect())
@@ -2243,6 +2240,58 @@ fn category_spans_from(text: &str) -> BTreeMap<String, Spans> {
         .collect()
 }
 
+/// UAX #24 assigns a primary script and, where specified, an overriding
+/// set of script extensions. Both expression dialects use their own UCD.
+fn script_ranges(
+    properties: &mut BTreeMap<String, Spans>,
+    aliases: &BTreeMap<String, String>,
+    scripts_text: &str,
+    extensions: &str,
+) {
+    let mut scripts: BTreeMap<String, Spans> = BTreeMap::new();
+    for (low, high, fields) in records_from(scripts_text) {
+        scripts
+            .entry(fields[0].clone())
+            .or_default()
+            .push((low, high));
+    }
+    let assigned_script = merge(scripts.values().flatten().copied());
+    scripts.insert("Unknown".to_owned(), complement(&assigned_script));
+    let scripts: BTreeMap<String, Spans> = scripts
+        .into_iter()
+        .map(|(name, spans)| (name, merge(spans)))
+        .collect();
+    let script_names = canonical_values(aliases);
+    for name in &script_names {
+        properties.insert(
+            format!("Script={name}"),
+            scripts.get(name).cloned().unwrap_or_default(),
+        );
+    }
+    // Every listed extension overrides Script for its range. Unlisted points
+    // retain Script, per the UCD @missing declaration.
+    let extension_rows = records_from(extensions);
+    let overrides = merge(extension_rows.iter().map(|&(low, high, _)| (low, high)));
+    for name in &script_names {
+        let base = subtract(scripts.get(name).map_or(&[][..], Vec::as_slice), &overrides);
+        let added = extension_rows.iter().filter_map(|(low, high, fields)| {
+            fields[0]
+                .split_whitespace()
+                .any(|alias| {
+                    aliases
+                        .get(alias)
+                        .unwrap_or_else(|| panic!("unknown script alias {alias}"))
+                        == name
+                })
+                .then_some((*low, *high))
+        });
+        properties.insert(
+            format!("Script_Extensions={name}"),
+            merge(base.into_iter().chain(added)),
+        );
+    }
+}
+
 fn ecma_ranges() -> String {
     let aliases = ecma_aliases();
     let category_ranges = category_spans();
@@ -2267,62 +2316,12 @@ fn ecma_ranges() -> String {
         properties.insert(format!("gc={name}"), spans);
     }
 
-    let mut scripts: BTreeMap<String, Spans> = BTreeMap::new();
-    for (low, high, fields) in records("Scripts.txt") {
-        scripts
-            .entry(fields[0].clone())
-            .or_default()
-            .push((low, high));
-    }
-    let assigned_script = merge(scripts.values().flatten().copied());
-    scripts.insert("Unknown".to_owned(), complement(&assigned_script));
-    let scripts: BTreeMap<String, Spans> = scripts
-        .into_iter()
-        .map(|(name, spans)| (name, merge(spans)))
-        .collect();
-    let script_names = canonical_values(&aliases.script);
-    for name in &script_names {
-        properties.insert(
-            format!("Script={name}"),
-            scripts.get(name).cloned().unwrap_or_default(),
-        );
-    }
-    // Every listed extension overrides Script for its range. Unlisted points
-    // retain Script, per the UCD @missing declaration.
-    let value_text = read("PropertyValueAliases.txt");
-    let short_to_long: BTreeMap<&str, &str> = value_text
-        .lines()
-        .filter_map(|raw| {
-            let f: Vec<&str> = raw
-                .split('#')
-                .next()
-                .unwrap_or("")
-                .split(';')
-                .map(str::trim)
-                .collect();
-            (f.len() >= 3 && f[0] == "sc").then(|| (f[1], f[2]))
-        })
-        .collect();
-    let extension_rows = records("ScriptExtensions.txt");
-    let overrides = merge(extension_rows.iter().map(|&(low, high, _)| (low, high)));
-    for name in &script_names {
-        let base = subtract(scripts.get(name).map_or(&[][..], Vec::as_slice), &overrides);
-        let added = extension_rows.iter().filter_map(|(low, high, fields)| {
-            fields[0]
-                .split_whitespace()
-                .any(|alias| {
-                    short_to_long
-                        .get(alias)
-                        .unwrap_or_else(|| panic!("unknown script alias {alias}"))
-                        == name
-                })
-                .then_some((*low, *high))
-        });
-        properties.insert(
-            format!("Script_Extensions={name}"),
-            merge(base.into_iter().chain(added)),
-        );
-    }
+    script_ranges(
+        &mut properties,
+        &aliases.script,
+        &read("Scripts.txt"),
+        &read("ScriptExtensions.txt"),
+    );
 
     let mut binaries: BTreeMap<String, Spans> = BTreeMap::new();
     for file in [
@@ -2588,6 +2587,206 @@ fn xpath_categories(mut categories: BTreeMap<String, Spans>) -> BTreeMap<String,
     categories
 }
 
+/// UAX #44 loose matching ignores case, spacing, underscores and hyphens.
+fn property_key(name: &str) -> String {
+    name.bytes()
+        .filter(|&b| !matches!(b, b'_' | b'-' | b' '))
+        .map(|b| char::from(b.to_ascii_lowercase()))
+        .collect()
+}
+
+fn regex_enumerated_properties(
+    rows: &[Vec<&str>],
+    properties: &mut BTreeMap<String, Spans>,
+    aliases: &mut BTreeMap<String, String>,
+) {
+    for (domain, file, digest) in [
+        (
+            "age",
+            "DerivedAge.txt",
+            "789624363dfdbd29d0a9ae2136e8181b29ff35c571c762a9393094d2e9550f82",
+        ),
+        (
+            "GCB",
+            "GraphemeBreakProperty.txt",
+            "de773f3da4bb0601e663405b85c534b4e913ffeedc4e7ec235a9f9bd1343f5c9",
+        ),
+        (
+            "SB",
+            "SentenceBreakProperty.txt",
+            "e90cb6c46421538c8cb6d290d293a9473d00189ea4fddec922e288dfb3bb7e8d",
+        ),
+        (
+            "WB",
+            "WordBreakProperty.txt",
+            "fa5ea24bbf401d2881f7062099bb9e610dc0147bd1c2b33a4fe07fc158d3fe98",
+        ),
+    ] {
+        let text = compatibility_read(file, digest);
+        let mut sets = BTreeMap::<&str, Spans>::new();
+        for row in data_lines(&text) {
+            sets.entry(row[1]).or_default().push(range(row[0]));
+        }
+        if domain == "age" {
+            // UTS #18 age queries include earlier releases. Order numerically
+            // so that 10.0 follows 9.0 even when the file uses a different order.
+            let mut versions: Vec<_> = sets.iter_mut().collect();
+            versions.sort_by_key(|(version, _)| {
+                let (major, minor) = version.split_once('.').expect("UCD version");
+                (major.parse::<u8>().unwrap(), minor.parse::<u8>().unwrap())
+            });
+            let mut cumulative = Vec::new();
+            for (_, spans) in versions {
+                cumulative = merge(cumulative.into_iter().chain(spans.iter().copied()));
+                spans.clone_from(&cumulative);
+            }
+        } else {
+            // Each break property assigns Other to every omitted code point.
+            let other = complement(&sets.values().flatten().copied().collect::<Spans>());
+            assert!(sets.insert("Other", other).is_none());
+        }
+        let prefix = property_key(domain);
+        for (key, name) in value_aliases(rows, domain, if domain == "age" { 1 } else { 2 }) {
+            if sets.contains_key(name.as_str()) {
+                insert_alias(
+                    aliases,
+                    &format!("{prefix}={}", property_key(&key)),
+                    &format!("{domain}={name}"),
+                    domain,
+                );
+            }
+        }
+        for (value, spans) in sets {
+            properties.insert(format!("{domain}={value}"), spans);
+        }
+    }
+}
+
+fn regex_properties(out: &mut String, data: &str, categories: &BTreeMap<String, Spans>) {
+    let values = compatibility_read(
+        "PropertyValueAliases.txt",
+        "0b450330b738c91046a46bb70741623b83147d41699bc6ff6d65388cacd555db",
+    );
+    let rows: Vec<_> = data_lines(&values).collect();
+    let scripts = value_aliases(&rows, "sc", 2);
+    let mut properties = BTreeMap::new();
+    script_ranges(
+        &mut properties,
+        &scripts,
+        &compatibility_read(
+            "Scripts.txt",
+            "b036820f49b5284f9a84489b19f3c4da6dc3ec18d32146178e1b7f1dcd6a06eb",
+        ),
+        &compatibility_read(
+            "ScriptExtensions.txt",
+            "dba885c1700b52e6d54dcbd58fd0d035650482f9b34fcb86395455b95b6ca9a8",
+        ),
+    );
+    let mut aliases = BTreeMap::new();
+    regex_enumerated_properties(&rows, &mut properties, &mut aliases);
+    for (key, name) in scripts {
+        insert_alias(
+            &mut aliases,
+            &format!("sc={}", property_key(&key)),
+            &format!("Script={name}"),
+            "script",
+        );
+        insert_alias(
+            &mut aliases,
+            &format!("scx={}", property_key(&key)),
+            &format!("Script_Extensions={name}"),
+            "script extension",
+        );
+    }
+    for (key, name) in value_aliases(&rows, "gc", 1) {
+        insert_alias(
+            &mut aliases,
+            &format!("gc={}", property_key(&key)),
+            &name,
+            "category",
+        );
+    }
+    for text in [
+        compatibility_read(
+            "DerivedCoreProperties.txt",
+            "3344540ee72860076ccdc53ce285f4f28b8b496fd550df75342e36f86169880f",
+        ),
+        compatibility_read(
+            "PropList.txt",
+            "5a4ac2d3eeba3efd87ce8173b14d2d95e3f827076ed1b1c7c372bfb4d80aa4c0",
+        ),
+        compatibility_read(
+            "emoji-data.txt",
+            "2158222cc5747f2e6f44f338a7d061d686df72f0d1a62de88ac16e35884ec4e7",
+        ),
+    ] {
+        for row in data_lines(&text) {
+            if row.len() == 2 {
+                properties
+                    .entry(row[1].to_owned())
+                    .or_default()
+                    .push(range(row[0]));
+            }
+        }
+    }
+    for row in data_lines(data).filter(|row| row[9] == "Y") {
+        let point = hex(row[0]);
+        properties
+            .entry("Bidi_Mirrored".into())
+            .or_default()
+            .push((point, point));
+    }
+    let names = compatibility_read(
+        "PropertyAliases.txt",
+        "deb69c97fd635eedbf897ff8170c4132d4d0b11f708ea3899ec5eb5119d629e0",
+    );
+    for row in data_lines(&names) {
+        if properties.contains_key(row[1]) {
+            for &alias in &row {
+                insert_alias(
+                    &mut aliases,
+                    &property_key(alias),
+                    row[1],
+                    "binary property",
+                );
+            }
+        }
+    }
+    // UTS #18 Annex C. Resolve once so both word boundaries and character
+    // classes can borrow a single sorted table without lazy initialization.
+    let word = merge(
+        [
+            &properties["Alphabetic"],
+            &properties["Join_Control"],
+            &categories["M"],
+            &categories["Nd"],
+            &categories["Pc"],
+        ]
+        .into_iter()
+        .flatten()
+        .copied(),
+    );
+    properties.insert("Word".to_owned(), word);
+    properties.insert(
+        "LC".to_owned(),
+        merge(
+            ["Lu", "Ll", "Lt"]
+                .into_iter()
+                .flat_map(|tag| categories[tag].iter().copied()),
+        ),
+    );
+    for ranges in properties.values_mut() {
+        *ranges = subtract(&merge(ranges.iter().copied()), &[(0xD800, 0xDFFF)]);
+    }
+    emit_alias_table(
+        out,
+        "Normalized Unicode property aliases.",
+        "ALIASES",
+        &aliases,
+    );
+    emit_named_spans(out, "PROPERTIES", &properties);
+}
+
 fn xpath_compatibility() -> String {
     let data = compatibility_read(
         "UnicodeData.txt",
@@ -2598,7 +2797,8 @@ fn xpath_compatibility() -> String {
         "a9e649104f7da0ed7263e3b62543711a279ed4762409abc7bbe221a2afca4d5a",
     );
     assert!(folding.starts_with("# CaseFolding-16.0.0.txt\n"));
-    let categories = xpath_categories(category_spans_from(&data));
+    let mut categories = xpath_categories(category_spans_from(&data));
+    categories.insert("C".into(), subtract(&categories["C"], &[(0xD800, 0xDFFF)]));
     let mut simple = BTreeMap::new();
     for fields in data_lines(&folding) {
         if matches!(fields[1], "C" | "S") {
@@ -2622,9 +2822,10 @@ fn xpath_compatibility() -> String {
         "xpath-compatibility",
         &[
             "Frozen Unicode 16 categories and simple-fold equivalence classes.",
-            "The evaluator's unselected law matches regex-syntax 0.8.11; it is",
+            "The regular expression engine uses the compatibility law,",
             "distinct from the dated XPath laws' Unicode 17 full-case relation.",
-            "Inputs: crates/iri/unicode/16.0.0/{UnicodeData,CaseFolding}.txt.",
+            "Scripts, age, break properties and binary properties use the same release.",
+            "Inputs under crates/iri/unicode/16.0.0/.",
             "The generator checks each original input's exact BLAKE3 identity.",
         ],
     );
@@ -2633,6 +2834,7 @@ fn xpath_compatibility() -> String {
     );
     out.push_str("    \"compatibility categories/folding and block tables differ\");\n\n");
     emit_named_spans(&mut out, "CATEGORIES", &categories);
+    regex_properties(&mut out, &data, &categories);
     out.push_str("pub(super) const CASE_VARIANTS: &[(u32, &[u32])] = &[\n");
     for (point, neighbors) in variants {
         let _ = write!(out, "    ({}, &[", grouped_hex(point));

@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use purrdf_core::csv::{CsvErrorKind, Dialect, Encoding, LineTerminators, Trim, read_table};
 use purrdf_iri::langtag::identity_fold;
 use purrdf_iri::terminals::{self, is_ws, is_xml_name_char, is_xml_name_start_char};
+use purrdf_regex::Regex;
 use purrdf_xsd::{XsdDatatype, parse as parse_xsd, value_cmp};
-use regex::Regex;
 
 use super::super::ProjectionError;
 use super::config::CsvwConfig;
@@ -104,6 +104,11 @@ fn parse_table(
         .iter()
         .filter(|column| !column.virtual_column)
         .count();
+    // A column's format is constant across rows and list components.
+    // Keep a refused compilation too, so every affected cell still warns.
+    let formats: Vec<ColumnFormat> = std::iter::repeat_with(std::cell::OnceCell::new)
+        .take(table.schema.columns.len())
+        .collect();
     for (row_index, (source_number, mut fields)) in data.into_iter().enumerate() {
         if fields.len() > source_columns {
             warnings.push(CsvwWarning::new(
@@ -119,18 +124,17 @@ fn parse_table(
         }
         fields.resize(source_columns, String::new());
         let mut cells = Vec::with_capacity(table.schema.columns.len());
-        let mut source_index = 0usize;
-        for column in &table.schema.columns {
+        let mut fields = fields.into_iter();
+        for (column, format) in table.schema.columns.iter().zip(&formats) {
             let raw = if column.virtual_column {
                 String::new()
             } else {
-                let value = fields[source_index].clone();
-                source_index += 1;
-                value
+                fields.next().expect("one resized field per source column")
             };
             cells.push(parse_cell(
                 raw,
                 column,
+                format,
                 &table.url,
                 source_number,
                 config,
@@ -407,9 +411,12 @@ fn row_titles(names: &[String], columns: &[CsvwColumn], cells: &[CsvwCell]) -> V
         .collect()
 }
 
+type ColumnFormat = std::cell::OnceCell<Result<Regex, purrdf_regex::Error>>;
+
 fn parse_cell(
     raw: String,
     column: &CsvwColumn,
+    format: &ColumnFormat,
     table_url: &str,
     source_number: usize,
     config: &CsvwConfig,
@@ -460,6 +467,7 @@ fn parse_cell(
             parse_component(
                 component,
                 &inherited.datatype,
+                format,
                 inherited.language.as_deref(),
                 inherited.text_direction,
                 table_url,
@@ -481,6 +489,7 @@ fn parse_cell(
 fn parse_component(
     source: String,
     datatype: &CsvwDatatype,
+    format: &ColumnFormat,
     language: Option<&str>,
     direction: Option<CsvwTextDirection>,
     table_url: &str,
@@ -488,7 +497,7 @@ fn parse_component(
     config: &CsvwConfig,
     warnings: &mut Vec<CsvwWarning>,
 ) -> CsvwValue {
-    let normalized = normalize_lexical(&source, datatype, config);
+    let normalized = normalize_lexical(&source, datatype, format, config);
     let lexical = match normalized
         .and_then(|lexical| validate_lexical(&lexical, datatype, config).map(|()| lexical))
     {
@@ -524,6 +533,7 @@ fn parse_component(
 fn normalize_lexical(
     source: &str,
     datatype: &CsvwDatatype,
+    format: &ColumnFormat,
     config: &CsvwConfig,
 ) -> Result<String, String> {
     let local = datatype
@@ -568,7 +578,9 @@ fn normalize_lexical(
             if !XsdDatatype::from_local(local).is_some_and(XsdDatatype::is_numeric)
                 && !temporal_datatype(local) =>
         {
-            let regex = Regex::new(&format!("^(?:{pattern})$"))
+            let regex = format
+                .get_or_init(|| Regex::new(&format!("^(?:{pattern})$")))
+                .as_ref()
                 .map_err(|_| "invalid CSVW regular-expression format".to_owned())?;
             if regex.is_match(source) {
                 Ok(source.to_owned())

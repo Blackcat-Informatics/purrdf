@@ -170,7 +170,7 @@ pub mod turtle_render;
 // XSD/XPath regular-expression dialect translation shared by `sh:pattern`
 // (SHACL), SPARQL `REGEX`/`REPLACE`, and ShEx `PATTERN`:
 // `xsd_regex::compile` translates the `regExp` grammar of XML Schema Part 2
-// Appendix G into `regex`-crate syntax. `pub` because its consumers
+// Appendix G into the syntax of `purrdf-regex`. `pub` because its consumers
 // (`purrdf-shapes`, `purrdf-sparql-eval`, `purrdf-shex`) are other crates,
 // not `purrdf-core` internals.
 pub mod xsd_regex;

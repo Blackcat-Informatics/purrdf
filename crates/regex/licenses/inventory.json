@@ -1,0 +1,35 @@
+{
+  "components": [
+    {
+      "id": "unicode-16",
+      "license": "Unicode-3.0",
+      "notices": [
+        "third-party/unicode-16/0-Unicode-3.0.txt"
+      ],
+      "paths": [
+        "crates/regex/src/blocks.rs",
+        "crates/regex/src/unicode/tables.rs",
+        "crates/iri/unicode/16.0.0/**",
+        "crates/rdf-core/vendor/unicode/**"
+      ],
+      "provenance": [
+        "crates/iri/unicode/PROVENANCE.md",
+        "LICENSING.md"
+      ],
+      "scope": "Unicode 16 character properties, blocks and simple folds for regular expressions",
+      "source": "https://www.unicode.org/Public/16.0.0/ucd/"
+    }
+  ],
+  "files": {
+    "CC-BY-4.0.txt": "d557539df68e771cc1eedcc91d13f70fca930e508d11eedcafa4b15db49e3744",
+    "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",
+    "LICENSE-MULAN": "eb7a1d713eb919b146787629e22e4c975cb701f529a65d4d7e0fcd417558bf1c",
+    "NOTICE.txt": "164a170faee04a9b3730bddf3a3eafed5b3e5e3f6873c4a30f83d11a50e3e5d4",
+    "third-party/unicode-16/0-Unicode-3.0.txt": "8fa201617d2c10c64205a88903dfac046417e6b95748e36b492026fbc38c5b94"
+  },
+  "first_party_license": "MIT OR Apache-2.0 OR MulanPSL-2.0",
+  "package_license": "(MIT OR Apache-2.0 OR MulanPSL-2.0) AND Unicode-3.0",
+  "profile": "purrdf-regex",
+  "schema": 1
+}

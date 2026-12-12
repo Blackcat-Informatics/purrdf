@@ -30,7 +30,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use regex::Regex;
+use purrdf_regex::Regex;
 
 use crate::diagnostics::ProjectionDiagnostic;
 use crate::error::SliceError;

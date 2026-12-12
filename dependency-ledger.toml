@@ -173,13 +173,6 @@ csv = [
 #                       the graph; required when no workspace member depends on
 #                       it directly, refused when one does.
 
-[packages.aho-corasick]
-category = "transitive:regex"
-reason = "locked, never built: regex is built without perf-literal, and Cargo keeps the optional dependencies its weak `?` feature references in Cargo.lock (no build resolves or compiles it; `cargo tree --workspace -i aho-corasick` prints nothing)"
-distinct = "internal to regex's literal prefilter, which the workspace does not enable; PurRDF has no multi-pattern literal search"
-holder = "regex"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
 [packages.arbitrary]
 category = "transitive:libfuzzer-sys"
 reason = "typed fuzz input generation in libfuzzer-sys"
@@ -273,13 +266,6 @@ reason = "fuzz runtime for the excluded and unpublished GTS fuzz workspace"
 distinct = "the instrumented fuzz runtime is external development tooling, not shipped container code"
 metrics = { direct = true, exclusive_closure = 9, release = false, wasm = false, build_script = true, proc_macro = false }
 
-[packages.memchr]
-category = "transitive:regex"
-reason = "locked, never built: regex is built without perf-literal, and Cargo keeps the optional dependencies its weak `?` feature references in Cargo.lock (no build resolves or compiles it; `cargo tree --workspace -i memchr` prints nothing); no workspace member names it"
-duplicates_native = "purrdf_lex::scan::find_byte"
-holder = "regex"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
 [packages.once_cell]
 category = "transitive:pyo3"
 reason = "lazy statics for pyo3"
@@ -347,25 +333,6 @@ reason = "UEFI bindings for getrandom"
 distinct = "internal to getrandom's operating-system entropy bindings; PurRDF has no entropy source of its own"
 holder = "getrandom"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = false, build_script = false, proc_macro = false }
-
-[packages.regex]
-category = "runtime"
-reason = "regex engine for legacy XSD patterns, SHACL/ShEx pattern constraints and JSON Schema regular expressions"
-distinct = "the regular matching backend for existing XSD and constraint APIs; SPARQL REGEX/REPLACE execute through the native owned XPath matcher"
-metrics = { direct = true, exclusive_closure = 4, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.regex-automata]
-category = "transitive:regex"
-reason = "regex matching engines"
-distinct = "the matching engines inside regex, which PurRDF's pattern dialects compile to"
-holder = "regex"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.regex-syntax]
-category = "runtime"
-reason = "regex IR for ECMA-262 pattern emission, the compiled-pattern literal prefilter and testkit string generators"
-distinct = "the pattern IR purrdf_core::xsd_regex reads to emit ECMA-262 and to find the byte window its prefilter searches with purrdf_lex::scan, and the testkit string generators walk; PurRDF has no regex IR of its own"
-metrics = { direct = true, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
 [packages.rustversion]
 category = "transitive:wasm-bindgen"

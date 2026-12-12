@@ -8,6 +8,10 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
 
 ## Automatic
 
+- **Pattern validation.** Short regular expressions share an immutable
+  program across parallel workers. Boolean bitset searches use no per-worker
+  cache. Message substitutions write captures directly to the output.
+
 - **Shared catalogs and borrowed reads.** A `PreparedValidator` shares the class-reference
   catalog and its input dataset. `bind_shared_dataset`, `bind_view` and
   `bind_delta_with_shapes_graph` read the original dictionaries and indexes through one SHACL

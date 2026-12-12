@@ -8,7 +8,7 @@
 //! XQuery Functions and Operators* `fn:matches`/`fn:replace`, with the edition
 //! selected by their governing specifications. These functions reuse the
 //! `regExp` grammar of XML Schema Part 2 Appendix G.
-//! That grammar is a distinct dialect from the `regex` crate's own syntax:
+//! That grammar is a distinct dialect from the regular engine's own syntax:
 //! [`compile`] is the one shared translation between the two, so `sh:pattern`,
 //! `REGEX`/`REPLACE`, and `PATTERN` all carry the same accept set and the
 //! same semantics instead of three independently-maintained copies (ETHOS
@@ -23,7 +23,7 @@
 //! XPath F&O 3.1 §5.6.1.4 adds `backReference ::= "\" [1-9][0-9]*` to the
 //! `fn:matches` grammar, so backreferences ARE part of the governing
 //! dialect. The compatibility [`compile`] rejects them with
-//! [`XsdRegexError::Backreference`], because its public `regex::Regex`
+//! [`XsdRegexError::Backreference`], because its public `purrdf_regex::Regex`
 //! representation cannot execute them. The additive [`xpath::compile`]
 //! instead recognizes an explicitly dated law and executes its flat native
 //! program, including backreferences, ordered captures and replacement.
@@ -33,13 +33,12 @@
 //! # Compatibility translation
 //!
 //! Every other construct in the grammar (see `emit`'s module doc for
-//! the full construct-by-construct table) is translated into `regex`-crate
+//! the full construct-by-construct table) is translated into Rust regular expression
 //! syntax at compile time: character-class subtraction, the `\i \I \c \C`
 //! XML-name multi-character escapes, the `\s \S \w \W` classes (XSD defines
 //! these more narrowly than Rust's Unicode defaults), `\p{IsX}`/`\P{IsX}`
 //! Unicode block escapes (resolved against the generated block table in
-//! this module's private `blocks` submodule, never left to `regex-syntax`'s
-//! own — silently different — resolution),
+//! `purrdf_regex::unicode`),
 //! the `.` wildcard's `#xA`/`#xD` exclusion, and the `i s m x q` flags.
 //!
 //! The Rust validator has two documented semantic differences from XPath:
@@ -52,10 +51,8 @@
 //!
 //! # A recognizer, not a pass-through
 //!
-//! [`compile`] recognizes the grammar; it does not hand the source text to the
-//! `regex` crate and accept whatever that crate accepts. A construct outside
-//! the grammar is a named [`XsdRegexError`], never silently compiled with Rust
-//! `regex` semantics. The families refused by name:
+//! The XSD grammar determines which constructs reach the Rust expression
+//! engine. The following families have named errors.
 //!
 //! * **Group constructs** — every `(?…` spelling other than the non-capturing
 //!   group `(?:` ([`XsdRegexError::UnsupportedGroupConstruct`]): inline flags
@@ -76,13 +73,13 @@
 //!   not the operand of a `-[` subtraction, a `]` at the head of a class, an
 //!   unescaped `[`/`]` where the grammar has no production, and any content
 //!   after a subtraction operand has closed (the operand is the group's last
-//!   element). `&`/`~` are ordinary class members here, not the `regex`
-//!   crate's set operators.
+//!   element). `&`/`~` are ordinary class members here. The translator
+//!   escapes them to keep the engine from reading them as set operators.
 //! * **Unicode scripts and other property keys**
 //!   ([`XsdRegexError::UnknownCategory`]) — `\p{…}` admits only Appendix G's
 //!   closed general-category list and `Is`-prefixed Unicode block names
 //!   ([`XsdRegexError::UnknownBlock`]); a script name (`Greek`), a
-//!   `key=value`/`key:value` property key and a `regex`-crate pseudo-property
+//!   `key=value`/`key:value` property key and a Rust regular expression pseudo-property
 //!   are refused by name.
 //!
 //! # Resource bounds
@@ -92,10 +89,7 @@
 //! [`MAX_SOURCE_BYTES`] (64 KiB, bounding the source before the scan and the
 //! name-escape expansion), [`MAX_TRANSLATED_BYTES`] (1 MiB, checked after
 //! translation and before the engine), and [`MAX_FOLDED_CLASS_ESCAPES`] (32,
-//! the number of *in-class* `\i`/`\I`/`\c`/`\C` escapes under `i`, each of
-//! which makes `regex-syntax` case-fold a ~917k-codepoint set at
-//! Hir-translation time — before its own size limit applies). See those
-//! constants for each bound's derivation.
+//! the number of *in-class* `\i`/`\I`/`\c`/`\C` escapes under `i`).
 //!
 //! # Liberal edges
 //!
@@ -117,7 +111,7 @@
 //! additionally checks empty-match patterns (`err:FORX0003`) under the selected
 //! dated law; the check itself preserves an operational resource refusal.
 
-mod blocks;
+use purrdf_regex::unicode as blocks;
 mod case_variants;
 mod classes;
 mod ecma;
@@ -150,9 +144,9 @@ use std::sync::OnceLock;
 /// bracket class, so an unbounded source is an unbounded amplifier.
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
 
-/// Maximum size, in bytes, of the translated `regex`-crate source accepted by
+/// Maximum size, in bytes, of the translated Rust regular expression source accepted by
 /// [`compile`], checked after translation and before the string is handed to
-/// [`regex::RegexBuilder`].
+/// [`purrdf_regex::RegexBuilder`].
 ///
 /// The translation is where amplification actually happens: each `\i`/`\c`
 /// (2 source bytes) becomes a ~300-byte bracket class, so a 64 KiB source of
@@ -162,75 +156,33 @@ pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
 /// expansion — a class-splice `\i` amplifies about 111×, and real patterns are
 /// tiny — but far below what a hostile repetition of name escapes produces.
 ///
-/// `regex-syntax` folds case-insensitively at Hir-translation time, before its
-/// own `size_limit` is consulted, so this byte bound — together with the
-/// in-class name-escape count bound in [`MAX_FOLDED_CLASS_ESCAPES`] — is what
-/// stops the translated cost before the engine is entered.
+/// The limit applies before parsing the expanded character classes.
 pub const MAX_TRANSLATED_BYTES: usize = 1024 * 1024;
 
 /// Maximum number of `\i`/`\I`/`\c`/`\C` name escapes permitted **inside a
 /// character class** while the `i` flag is in force, per [`compile`] call.
 ///
-/// Each of those escapes expands to a bracket-class body containing
-/// `\u{10000}-\u{effff}` — 917,504 code points. Standalone, the escape is
-/// emitted pre-folded inside a `(?-i:…)` scope (see `emit::translate`), so the
-/// enclosing `(?i)` no longer re-walks the set. A group is not a
-/// character-class member, however, so an escape *inside* a class cannot carry
-/// that scope: it splices as a nested class and `regex-syntax` case-folds the
-/// ~917k-codepoint set once per occurrence at Hir-translation time, **before**
-/// its own `size_limit` is consulted. Repetition is therefore CPU
-/// amplification, and no engine-side bound can stop it, because the fold
-/// happens before the engine is entered.
-///
-/// The bound is a *count* of in-class name escapes, enforced only under `i`:
-/// without `i` there is no folding and no amplification, so a pattern far over
-/// the limit compiles unchanged, and standalone escapes stay unlimited.
-///
-/// # Derivation
-///
-/// The budget is ~250 ms of case-folding work for one `compile`. Measured on
-/// the development machine (2026 floating nightly, unoptimized `cargo test`
-/// build, constants already initialized): `[\c]` repeated 32 times compiled
-/// in 146 ms, 64 times in 250–305 ms across runs, and 128 or more times is
-/// refused at once — a marginal ~4.5 ms per in-class occurrence. The budget
-/// therefore admits roughly 55 occurrences; it is rounded DOWN to the clean
-/// power of two 32, whose measured worst-case compile (146 ms) sits
-/// comfortably inside it. Rounding up to 64 was rejected because it straddles
-/// the budget (measured 250 ms in one run and 305 ms in another), and a limit
-/// that only sometimes meets its own budget is not a bound.
-///
-/// A census of every pattern this repository ships — the
-/// `corpus/xsd-regex/*.cases` files, `sh:pattern`/ShEx `PATTERN`/SPARQL
-/// `REGEX` fixtures, and the built-in tests — found a maximum of **one**
-/// in-class name escape (in `class-subtraction.cases`), and none under `i`,
-/// so the limit is more than 32× above real usage.
+/// Standalone name escapes reuse a precomputed fold in a local mode group.
+/// Inside a class, the parser must close each nested set over the simple
+/// fold relation before applying negation or subtraction. This separate
+/// compatibility limit bounds that work before program compilation.
 pub const MAX_FOLDED_CLASS_ESCAPES: usize = 32;
 
 /// A `sh:pattern`/`REGEX`/`PATTERN` pattern compiled by [`compile`].
 ///
-/// This is the one type the three facets hold, and it exposes **one** accessor
-/// to the underlying [`regex::Regex`], [`as_regex`](Self::as_regex). It
-/// deliberately does not [`Deref`](std::ops::Deref) to `regex::Regex`: the two
-/// have different semantics for `fn:replace` (see
-/// [`replace_all`](Self::replace_all)), and a `Deref` would let
-/// `compiled.replace_all(…)` silently resolve to the `regex` crate's method
-/// with the `q` flag and XPath replacement syntax dropped.
+/// Use [`Self::is_match`] for Boolean search, [`Self::as_regex`] for ordered
+/// captures, and [`Self::replace_all`] for the XPath replacement grammar.
 #[derive(Debug, Clone)]
 pub struct CompiledPattern {
     /// The engine: built by [`compile`], except for a pattern that is literal
     /// text, whose matches the plan finds without it; that one is built from
     /// `deferred` the first time a caller needs it.
-    regex: OnceLock<regex::Regex>,
+    regex: OnceLock<purrdf_regex::Regex>,
     /// The engine source of a pattern whose engine was not built at compile.
     deferred: Option<Box<str>>,
     is_literal: bool,
-    /// How [`is_match`](Self::is_match) answers: decided at [`compile`] when
-    /// the translation pass already knows it (a literal, or a pattern with no
-    /// plan beyond the engine), and otherwise read from the engine's source
-    /// when a match first needs it, so compiling never parses the source a
-    /// second time.
-    plan: OnceLock<prefilter::Plan>,
-    /// The engine's modes, for reading the plan from [`regex::Regex::as_str`].
+    /// Derived from the same HIR as the matcher.
+    plan: prefilter::Plan,
     modes: Modes,
 }
 
@@ -243,16 +195,16 @@ struct Modes {
 }
 
 impl CompiledPattern {
-    /// The compiled [`regex::Regex`], for the callers that need more than a
+    /// The compiled [`purrdf_regex::Regex`], for the callers that need more than a
     /// yes/no answer (`find`, `captures`, …).
     ///
     /// This is the *only* way to reach the underlying engine: a caller that
     /// needs replacement uses [`replace_all`](Self::replace_all), which
-    /// carries the semantics the raw [`regex::Regex`] does not, and a caller
+    /// carries the semantics the raw [`purrdf_regex::Regex`] does not, and a caller
     /// that asks whether the pattern matches uses [`is_match`](Self::is_match),
     /// which runs the required-literal prefilter in front of the engine.
     #[must_use]
-    pub fn as_regex(&self) -> &regex::Regex {
+    pub fn as_regex(&self) -> &purrdf_regex::Regex {
         self.regex.get_or_init(|| {
             // Only a literal of at most `MAX_SOURCE_BYTES` is deferred, and
             // the longest one is pinned to build by
@@ -263,11 +215,10 @@ impl CompiledPattern {
     }
 
     /// `fn:matches` semantics: whether this pattern matches anywhere in
-    /// `haystack` — the answer [`regex::Regex::is_match`] gives, for every
+    /// `haystack` — the answer [`purrdf_regex::Regex::is_match`] gives, for every
     /// pattern and haystack.
     ///
-    /// The `regex` crate is built without its literal prefilter, so this is
-    /// where one runs: when every match of the pattern contains a window of
+    /// When every match of the pattern contains a window of
     /// single-byte positions (`needle`, the `-` of `\d{4}-\d{2}`, the
     /// `@example.org` of `[a-z]+@example\.org`, either case of each letter
     /// under `i`), the haystack is searched for that window with
@@ -294,23 +245,8 @@ impl CompiledPattern {
         self.plan().is_match(|| self.as_regex(), haystack)
     }
 
-    /// The match plan, read from the engine's source the first time it is
-    /// asked for when [`compile`] did not decide it.
-    fn plan(&self) -> &prefilter::Plan {
-        self.plan.get_or_init(|| {
-            // The prefilter reads the syntax the engine compiled, parsed with
-            // the same modes, so its window is the engine's language (case
-            // folding included) rather than a second reading of the XSD
-            // source. The engine accepted the source, so the parse cannot
-            // fail; if it did, the pattern simply runs on the engine alone.
-            regex_syntax::ParserBuilder::new()
-                .case_insensitive(self.modes.case_insensitive)
-                .dot_matches_new_line(self.modes.dot_all)
-                .multi_line(self.modes.multi_line)
-                .build()
-                .parse(self.as_regex().as_str())
-                .map_or(prefilter::Plan::Engine, |hir| prefilter::Plan::build(&hir))
-        })
+    const fn plan(&self) -> &prefilter::Plan {
+        &self.plan
     }
 
     /// `fn:replace` semantics: replace every match of this pattern in
@@ -321,7 +257,7 @@ impl CompiledPattern {
     /// `q` bit cannot be forgotten at a call site:
     ///
     /// * Under `q`, the replacement is used as is — F&O §5.6.2 says so
-    ///   explicitly, and the `regex` crate's [`NoExpand`](regex::NoExpand) is
+    ///   explicitly, and the regular engine's [`replace_literal`](purrdf_regex::Regex::replace_literal) is
     ///   exactly that. No error is possible.
     /// * Otherwise the replacement is XPath's own language: `$N` references
     ///   the Nth capture group (with F&O's full out-of-range rule), a literal
@@ -349,10 +285,8 @@ impl CompiledPattern {
             }
             // `q`: "the replacement string is used as is" (F&O §5.6.2). With
             // `q`, `$` and `\` in the replacement are ordinary characters,
-            // exactly `NoExpand`'s contract, and [err:FORX0004] cannot apply.
-            return Ok(self
-                .as_regex()
-                .replace_all(haystack, regex::NoExpand(replacement)));
+            // exactly `replace_literal`'s contract, and [err:FORX0004] cannot apply.
+            return Ok(self.as_regex().replace_literal(haystack, replacement));
         }
         // `captures_len` counts group 0 (the whole match); F&O's `S` is the
         // explicit capture-group count, so subtract it once, here.
@@ -365,7 +299,7 @@ impl CompiledPattern {
         }
         Ok(self
             .as_regex()
-            .replace_all(haystack, |caps: &regex::Captures<'_>| template.expand(caps)))
+            .replace_with(haystack, |caps, out| template.expand(caps, out)))
     }
 }
 
@@ -463,7 +397,7 @@ impl fmt::Display for Ecma262Divergence {
 /// block name, pattern malformation (see [`XsdRegexError`]'s variants), or an
 /// over-limit source/translated size ([`XsdRegexError::TooLarge`]) or in-class
 /// name-escape count ([`XsdRegexError::TooManyFoldedClassEscapes`]) that caused
-/// translation or the underlying `regex` compile to fail.
+/// translation or the underlying `purrdf-regex` compile to fail.
 pub fn compile(pattern: &str, flags: &str) -> Result<CompiledPattern, XsdRegexError> {
     let prepared = prepare(pattern, flags)?;
     let modes = Modes {
@@ -472,28 +406,19 @@ pub fn compile(pattern: &str, flags: &str) -> Result<CompiledPattern, XsdRegexEr
         multi_line: prepared.multi_line,
     };
     let is_literal = prepared.mode == PatternMode::Literal;
-    // The translation pass decides the plan of a literal (whose syntax is the
-    // literal itself, built without a parse) and of a pattern with no plan
-    // beyond the engine; any other is read from the engine's source when a
-    // match first needs it. A literal's engine is built only when a caller
-    // needs it: its matches are the literal's occurrences, which the plan
-    // finds without it.
     let (regex, deferred, plan) = match prepared.shape {
         emit::Shape::Literal(text) => (
             OnceLock::new(),
             Some(prepared.source.into_boxed_str()),
-            OnceLock::from(prefilter::Plan::build(&regex_syntax::hir::Hir::literal(
-                text.into_bytes(),
-            ))),
+            prefilter::Plan::build(&purrdf_regex::hir::Hir::literal(text)),
         ),
-        shape => (
-            OnceLock::from(engine(&prepared.source, modes)?),
-            None,
-            match shape {
-                emit::Shape::Engine => OnceLock::from(prefilter::Plan::Engine),
-                _ => OnceLock::new(),
-            },
-        ),
+        shape => {
+            let (regex, plan) = builder(&prepared.source, modes).build_with(|hir| match shape {
+                emit::Shape::Engine => prefilter::Plan::Engine,
+                _ => prefilter::Plan::build(hir),
+            })?;
+            (OnceLock::from(regex), None, plan)
+        }
     };
     Ok(CompiledPattern {
         regex,
@@ -505,12 +430,17 @@ pub fn compile(pattern: &str, flags: &str) -> Result<CompiledPattern, XsdRegexEr
 }
 
 /// Build the engine for a translated `source` under `modes`.
-fn engine(source: &str, modes: Modes) -> Result<regex::Regex, regex::Error> {
-    regex::RegexBuilder::new(source)
+fn engine(source: &str, modes: Modes) -> Result<purrdf_regex::Regex, purrdf_regex::Error> {
+    builder(source, modes).build()
+}
+
+fn builder(source: &str, modes: Modes) -> purrdf_regex::RegexBuilder<'_> {
+    let mut builder = purrdf_regex::RegexBuilder::new(source);
+    builder
         .case_insensitive(modes.case_insensitive)
         .dot_matches_new_line(modes.dot_all)
-        .multi_line(modes.multi_line)
-        .build()
+        .multi_line(modes.multi_line);
+    builder
 }
 
 struct PreparedPattern {
@@ -571,8 +501,8 @@ fn prepare_with(
         // above (so a genuinely unknown flag letter still errors under `q`),
         // but `m`/`s`/`x` are silently ignored here rather than applied —
         // in particular `x`'s whitespace stripping must NOT run over a
-        // `regex::escape`d literal: `regex::escape` does not escape spaces
-        // (confirmed: `regex::escape("a b#c")` == `"a b\\#c"`), so applying
+        // `purrdf_regex::escape`d literal: `purrdf_regex::escape` does not escape spaces
+        // (confirmed: `purrdf_regex::escape("a b#c")` == `"a b\\#c"`), so applying
         // `x` afterward would delete literal spaces from the pattern, which
         // is exactly the bug this module does not repeat.
         let escaped = if xpath_case && case_insensitive {
@@ -588,12 +518,12 @@ fn prepare_with(
                     }
                     source.push(']');
                 } else {
-                    source.push_str(&regex::escape(c.encode_utf8(&mut [0; 4])));
+                    purrdf_regex::escape_into(c.encode_utf8(&mut [0; 4]), &mut source);
                 }
             }
             source
         } else {
-            regex::escape(pattern)
+            purrdf_regex::escape(pattern)
         };
         if escaped.len() > MAX_TRANSLATED_BYTES {
             return Err(XsdRegexError::TooLarge {
@@ -672,50 +602,6 @@ pub fn ecma_262_divergences(pattern: &str, flags: &str) -> Vec<Ecma262Divergence
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The translation pass decides the plan of the common shapes, so neither
-    /// compiling nor the first match parses the source a second time; the rest
-    /// are read from the parse on first use.
-    #[test]
-    fn common_shapes_are_planned_without_a_parse() {
-        let decided = |source: &str, flags: &str| {
-            compile(source, flags)
-                .expect("compiles")
-                .plan
-                .get()
-                .map(|plan| format!("{plan:?}"))
-        };
-        let engine = Some(format!("{:?}", prefilter::Plan::Engine));
-        for (source, flags) in [
-            (r"^[a-z0-9]+$", ""),
-            (r"^\i\c*$", ""),
-            (r"^\i\c*$", "i"),
-            (r"^\p{L}+$", ""),
-            (r"^[a-z-[aeiou]]+$", ""),
-            (r"\w+\d", ""),
-            (r"^(ab)*$", ""),
-            (r"^\d{4}", ""),
-        ] {
-            assert_eq!(decided(source, flags), engine, "/{source}/{flags}");
-        }
-        for (source, flags) in [("needle", ""), ("a b", "x"), ("a.c", "q")] {
-            assert!(
-                decided(source, flags).is_some_and(|plan| plan.starts_with("Literal")),
-                "/{source}/{flags}"
-            );
-        }
-        // Read from the parse: a position next to an anchor, a window, an
-        // anchor that `m` makes a line end, and a top-level alternation.
-        for (source, flags) in [
-            (r"^http://example\.org/", ""),
-            (r"[0-9]{3}$", ""),
-            (r"[a-z]+@example\.org", ""),
-            (r"^[a-z0-9]+$", "m"),
-            (r"^a+|b$", ""),
-        ] {
-            assert_eq!(decided(source, flags), None, "/{source}/{flags}");
-        }
-    }
 
     /// A literal pattern's engine is built on first use, never at compile, so
     /// compile's answer for it cannot depend on the engine: every literal up
@@ -842,7 +728,7 @@ mod tests {
 
     /// The exact bug this module must not repeat (see `xflag.rs`'s
     /// `xpath_x_flag_matches_the_specifications_examples` for the `x`-only
-    /// case): `regex::escape` does not escape a literal space, so applying
+    /// case): `purrdf_regex::escape` does not escape a literal space, so applying
     /// `x`'s whitespace stripping AFTER escaping a `q`-literal pattern would
     /// silently delete the space. Under `q`, `x` must have zero effect.
     #[test]
@@ -961,7 +847,7 @@ mod tests {
     fn compiled_pattern_exposes_the_regex_through_one_accessor() {
         let compiled = compile("^ab$", "").expect("compile");
         // `.is_match` goes through the explicit `as_regex()` accessor: the
-        // type no longer `Deref`s, so a `regex`-crate method cannot be reached
+        // type no longer `Deref`s, so a Rust regular expression method cannot be reached
         // by accident with different replacement semantics.
         assert!(compiled.as_regex().is_match("ab"));
         assert_eq!(compiled.as_regex().as_str(), "^ab$");
@@ -970,7 +856,7 @@ mod tests {
     // ── fn:replace replacement syntax (XPath F&O 3.1 §5.6.2) ─────────────────
 
     /// XPath writes a literal `$` as `\$` and a literal `\` as `\\`; the
-    /// `regex` crate treats a backslash as an ordinary character, so copying
+    /// `purrdf-regex` treats a backslash as an ordinary character, so copying
     /// its replacement syntax through produced the two characters `\$`/`\\`
     /// instead of the one meant.
     #[test]
@@ -983,7 +869,7 @@ mod tests {
         assert_eq!(groups.replace_all("ab", r"$2\$1").expect("valid"), r"b$1");
     }
 
-    /// `$N` keeps the `regex` crate's in-range behaviour (`$1` still expands)
+    /// `$N` keeps the regular engine's in-range behaviour (`$1` still expands)
     /// but gains F&O's out-of-range rule: `$0` is the whole match, `S < N <= 9`
     /// is empty, and `N > S` with `N > 9` peels the last digit off as literal
     /// text.
@@ -1067,10 +953,7 @@ mod tests {
 
     /// The pathological amplification this module must stop: enough `\c`
     /// escapes that the translated source exceeds the bound. It must be a
-    /// named `TooLarge` returned promptly — the pre-folded emission means the
-    /// translation is a linear string build, never a per-occurrence
-    /// `regex-syntax` fold walk, so the rejection cannot consume seconds of CPU
-    /// or gigabytes of RSS.
+    /// named `TooLarge` before parsing the expanded expression.
     #[test]
     fn translated_over_the_limit_is_refused_promptly() {
         let pattern = r"\c".repeat(4000);

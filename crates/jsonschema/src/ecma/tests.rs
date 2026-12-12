@@ -123,6 +123,52 @@ fn valid_pattern_exceeding_regular_engine_size_uses_bounded_vm() {
 }
 
 #[test]
+fn regular_searches_share_the_evaluation_budget() {
+    for (source, input, steps) in [
+        ("^a", "abc", 2),
+        ("a", "ab", 2),
+        ("é", "aé tail", 4),
+        ("(ab){1,100}c", "xxabc tail", 6),
+    ] {
+        let re = compile(source).unwrap();
+        let mut limits = MatchLimits { steps, states: 1 };
+        assert_eq!(re.is_match(input, &mut limits), Ok(true), "{source}");
+        assert_eq!(limits.steps, 0);
+        limits.steps = steps - 1;
+        assert!(
+            matches!(
+                re.is_match(input, &mut limits),
+                Err(PatternError::Resource { .. })
+            ),
+            "{source}"
+        );
+    }
+    for source in ["^ab$", r"\babc\b"] {
+        let pattern = compile(source).unwrap();
+        let mut limits = MatchLimits {
+            steps: 100,
+            states: 4,
+        };
+        let input = if source == "^ab$" { "ab" } else { "abc" };
+        assert_eq!(pattern.is_match(input, &mut limits), Ok(true));
+        let used = 100 - limits.steps;
+        assert!(used > 0);
+        limits.steps = used;
+        assert_eq!(pattern.is_match(input, &mut limits), Ok(true));
+        assert!(matches!(
+            pattern.is_match(input, &mut limits),
+            Err(PatternError::Resource { .. })
+        ));
+        limits.steps = 100;
+        limits.states = 0;
+        assert!(matches!(
+            pattern.is_match(input, &mut limits),
+            Err(PatternError::Resource { .. })
+        ));
+    }
+}
+
+#[test]
 fn vm_limits_count_nested_assertions_and_pending_alternatives() {
     let pattern = compile(r"(?=a)(a|aa)*b").expect("valid pattern");
     assert!(matches!(

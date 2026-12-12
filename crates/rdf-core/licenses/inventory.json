@@ -29,14 +29,11 @@
         "crates/lex/src/unicode/case_tables.rs",
         "crates/lex/src/unicode/fold_tables.rs",
         "crates/iri/src/idna_tables.rs",
-        "crates/rdf-core/src/xsd_regex/blocks.rs",
         "crates/rdf-core/src/xsd_regex/xpath/unicode_tables.rs",
-        "crates/rdf-core/src/xsd_regex/xpath/compatibility_tables.rs",
         "crates/text/src/unicode_tables.rs",
         "crates/jsonschema/src/ecma/property_tables.rs",
         "crates/jsonschema/src/ecma/unicode_ranges.rs",
-        "crates/iri/unicode/**",
-        "crates/rdf-core/vendor/unicode/**"
+        "crates/iri/unicode/17.0.0/**"
       ],
       "provenance": [
         "crates/iri/unicode/PROVENANCE.md",
@@ -44,6 +41,25 @@
       ],
       "scope": "generated and vendored Unicode data; terms apply in addition to the first-party grant",
       "source": "https://www.unicode.org/Public/17.0.0/ucd/"
+    },
+    {
+      "id": "unicode-16",
+      "license": "Unicode-3.0",
+      "notices": [
+        "third-party/unicode-16/0-Unicode-3.0.txt"
+      ],
+      "paths": [
+        "crates/regex/src/blocks.rs",
+        "crates/regex/src/unicode/tables.rs",
+        "crates/iri/unicode/16.0.0/**",
+        "crates/rdf-core/vendor/unicode/**"
+      ],
+      "provenance": [
+        "crates/iri/unicode/PROVENANCE.md",
+        "LICENSING.md"
+      ],
+      "scope": "Unicode 16 character properties, blocks and simple folds for regular expressions",
+      "source": "https://www.unicode.org/Public/16.0.0/ucd/"
     }
   ],
   "files": {
@@ -51,10 +67,11 @@
     "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",
     "LICENSE-MULAN": "eb7a1d713eb919b146787629e22e4c975cb701f529a65d4d7e0fcd417558bf1c",
-    "NOTICE.txt": "bbff9b1ec2932fa0a8489cc1c1c8fe051d1046faa06d62d89dbff09587b8bfb0",
+    "NOTICE.txt": "0ac7ce41824b41b376100a8435949b898f4cb260d68873e392ca6d8e94da7ddc",
     "third-party/hashbrown-native-table/0-MIT.txt": "ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2",
     "third-party/hashbrown-native-table/1-Apache-2.0.txt": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
     "third-party/hashbrown-native-table/2-NOTICE": "1523147a6efc4f8c0a660994a10465c2918c3b2c2dd243b3403f6b860b136a4d",
+    "third-party/unicode-16/0-Unicode-3.0.txt": "8fa201617d2c10c64205a88903dfac046417e6b95748e36b492026fbc38c5b94",
     "third-party/unicode/0-Unicode-3.0.txt": "8fa201617d2c10c64205a88903dfac046417e6b95748e36b492026fbc38c5b94"
   },
   "first_party_license": "MIT OR Apache-2.0 OR MulanPSL-2.0",

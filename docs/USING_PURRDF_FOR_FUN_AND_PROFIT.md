@@ -170,6 +170,26 @@ application type. A crate-path setting supports a renamed runtime dependency.
 
 **Performance page.** [OPTIMIZATIONS](../crates/lex/OPTIMIZATIONS.md)
 
+### `purrdf-regex`
+
+**What it is.** A Unicode regular expression engine for UTF-8 strings.
+
+**Why use it.** Share a compiled program across workers, test for a match,
+or read ordered captures as byte spans of the original string.
+
+**Its job inside PurRDF.** The XSD and JSON Schema translators target this
+engine. CSVW formats, SHACL templates and the prefix lint also use it.
+Testkit builds its string generators from the same parsed patterns.
+
+**Outside PurRDF.** Compile a pattern with `Regex::new`, check a string with
+`is_match` or append replacement text from groups with `replace_with`.
+The umbrella exposes the same types through `purrdf::regex`.
+
+**Pairs with.** [`purrdf-core`](#purrdf-core) for XPath dialects and
+[`purrdf-jsonschema`](#purrdf-jsonschema) for Unicode ECMA patterns.
+
+**Performance page.** [OPTIMIZATIONS](../crates/regex/OPTIMIZATIONS.md)
+
 ### `purrdf-stack`
 
 **What it is.** A measurement of how much stack the running thread has left, and a way to run a computation on a stack of a stated size.

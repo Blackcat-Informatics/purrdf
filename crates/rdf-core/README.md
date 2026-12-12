@@ -116,8 +116,8 @@ kernel small and its invariants enforceable at the crate boundary.
 `xsd_regex::xpath` compiles an explicitly selected XPath F&O 2.0 Second Edition
 (2010-12-14) or 3.1 (2017-03-21) law. Its flat native program supports ordered
 captures, backreferences and replacement. Non-capturing groups and the `q` flag
-belong to the 3.1 law. The existing `xsd_regex::compile` compatibility API and
-its `regex::Regex` representation retain their behavior.
+belong to the 3.1 law. `xsd_regex::compile` targets `purrdf_regex::Regex` for the
+compatibility grammar, with ordered captures and XPath replacement templates.
 
 ```rust
 use purrdf_core::xsd_regex::xpath::{compile, Error, Limits, Profile, Resource};

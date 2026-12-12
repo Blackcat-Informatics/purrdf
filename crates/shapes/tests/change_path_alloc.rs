@@ -54,36 +54,7 @@
 //! input. Measured on this revision, the conforming change path allocates the
 //! SAME figure for 2,048 and for 4,096 conforming focus nodes — six or seven
 //! allocations for the whole validation, for every constraint kind and path form
-//! in [`CASES`] but one — where it allocated 6,171 and 12,320 before. Binding the
-//! seam dataset costs 59 either way, where it cost 94 against 97.
-//!
-//! One residual remains, inside a third-party crate, and it is not a per-focus-node
-//! term. It was located by tracing the backtrace of every allocation inside the
-//! window rather than by inference, and it is quantified below because "it is
-//! probably the runtime" is the sentence a real growth term hides behind.
-//!
-//! ## The `regex` crate's cache pool, in the `pattern` case only
-//!
-//! `regex::Regex::is_match` borrows a scratch `Cache` from a pool inside the
-//! `regex` crate, sharded by thread. A worker that finds its shard empty builds a
-//! fresh one, which costs 43 allocations, and 32 pool workers hammering eight
-//! shards do that constantly. Measured over 200 windows at 2,048 conforming
-//! `pattern` focus nodes the count takes 36 distinct values from 6 to 3,618 in
-//! steps of 43; at 4,096 it takes 72 distinct values from 264 to 4,865 and never
-//! once reaches the floor the smaller size reaches. That is not a residual a
-//! repetition can floor out, so `pattern` is named in
-//! [`ALLOCATION_EXCLUSIONS`] and held out of the two exact-equality assertions —
-//! and ONLY out of those; it still runs, still has to conform, still has to
-//! produce its violations, and is still pinned byte for byte by the golden.
-//!
-//! The exclusion is not taken on trust.
-//! [`pattern_change_path_allocation_has_no_growth_term_below_the_parallel_threshold`]
-//! drives the same `sh:pattern` shape below [`PARALLEL_MIN_FOCUS_NODES`], where
-//! the validation stays on one thread and the pool is never contended, and
-//! asserts a slope of exactly zero. Measured there, 512 and 1,024 conforming
-//! focus nodes both cost 5 allocations in 200 out of 200 windows each. The
-//! change path under `sh:pattern` is therefore clean, and what the exclusion
-//! excludes is the contended pool and nothing else.
+//! in [`CASES`]. The parallel pattern case uses a shared immutable program.
 //!
 //! # NO-REBLESSING RULE
 //!
@@ -122,7 +93,7 @@
 //! Plenty of first-touch work in this stack allocates exactly once and would
 //! otherwise be charged to whichever measurement happened to run first: the pool
 //! starts its default worker threads lazily on the first parallel validation, the
-//! regex cache and the class-membership index are populated on first use, the
+//! class-membership index is populated on first use, the
 //! SPARQL plan cache fills on first evaluation, and the allocator's own arenas
 //! grow. Every measured region below is therefore executed once, with the same
 //! arguments, BEFORE the window opens. That is why the warm-up calls look
@@ -150,12 +121,7 @@
 //! cargo test -p purrdf-shapes --test change_path_alloc
 //! ```
 //!
-//! Nothing here is `#[ignore]`d any more, and no assertion carries a tolerance.
-//! Weakening one of them to make it pass would remove the only statement of the
-//! contract this file exists for; the residual named above is a property of the
-//! `regex` crate's cache pool, not of the change path, and it is answered by
-//! holding the one case out of the two exact-equality assertions — never by
-//! widening what counts as equal.
+//! Every case participates in the exact allocation comparisons.
 
 use purrdf_core::FastSet;
 use std::fmt::Write as _;
@@ -1330,65 +1296,6 @@ const CASES: &[ConstraintCase] = &[
     },
 ];
 
-/// Cases held out of the EXACT-EQUALITY allocation assertions, each with the
-/// third-party cause that puts it there.
-///
-/// An exclusion list is a hole unless three things are true of it, and all three
-/// are checked rather than asserted in prose:
-///
-/// * the cause is third-party and named — see the second half of this module's
-///   documentation for the measurements behind the entry below;
-/// * the exclusion is narrow. An excluded case still builds, still validates,
-///   still has to conform on its conforming branch and produce exactly its
-///   violations on its violating one, and is still pinned byte for byte by
-///   [`change_path_report_bytes_match_pinned_golden`]. Only the two
-///   `allocations(N) == allocations(2N)` comparisons skip it;
-/// * the change path itself is still known clean under that constraint, proved by
-///   a companion test that reaches the same constraint by a route the third-party
-///   cause cannot be on. For `sh:pattern` that companion is
-///   [`pattern_change_path_allocation_has_no_growth_term_below_the_parallel_threshold`].
-///
-/// [`every_allocation_exclusion_names_a_real_case`] keeps the list from
-/// silently disabling an assertion for a case that no longer exists or never did.
-const ALLOCATION_EXCLUSIONS: &[(&str, &str)] = &[(
-    "pattern",
-    "`regex::Regex::is_match` borrows a scratch `Cache` from a thread-sharded pool inside the \
-     `regex` crate, and a worker that finds its shard empty builds a fresh one for 43 \
-     allocations. With 32 pool workers over eight shards that happens constantly and \
-     nondeterministically: measured over 200 windows, 2,048 conforming pattern focus nodes take \
-     36 distinct counts from 6 to 3,618 and 4,096 take 72 distinct counts from 264 to 4,865. The \
-     cost is the regex crate's pool, not the change path — see \
-     `pattern_change_path_allocation_has_no_growth_term_below_the_parallel_threshold`, which \
-     drives the same shape on one thread and measures a slope of exactly zero.",
-)];
-
-/// The reason `case` is excluded from the exact-equality assertions, if it is.
-fn allocation_exclusion(case: &str) -> Option<&'static str> {
-    ALLOCATION_EXCLUSIONS
-        .iter()
-        .find(|(name, _)| *name == case)
-        .map(|(_, reason)| *reason)
-}
-
-/// **Every excluded name is a case that exists.**
-///
-/// An exclusion keyed by a name no case carries is invisible: it excludes
-/// nothing, reads as if it excludes something, and would just as happily survive
-/// the case being renamed out from under the assertion it was meant to skip.
-fn every_allocation_exclusion_names_a_real_case() {
-    for (name, reason) in ALLOCATION_EXCLUSIONS {
-        assert!(
-            CASES.iter().any(|case| case.name == *name),
-            "allocation exclusion {name:?} names no case in CASES, so it silently excludes \
-             nothing while reading as though it excludes something"
-        );
-        assert!(
-            !reason.trim().is_empty(),
-            "allocation exclusion {name:?} carries no stated cause"
-        );
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Fixture construction
 // ---------------------------------------------------------------------------
@@ -1482,18 +1389,7 @@ impl CaseFixture {
     /// A focus set of `violations` violating ids followed by `conforming`
     /// conforming ones.
     ///
-    /// The two populations are dimensioned INDEPENDENTLY rather than as a share
-    /// of one total, and that is load-bearing. Swapping conforming nodes for
-    /// violating ones to keep a total fixed changes two things at once, and the
-    /// conforming and violating branches of a case do not cost the same: measured
-    /// on this build, exchanging eight conforming `pattern` nodes for eight
-    /// violating ones LOWERS the allocation count, because a name that fails the
-    /// regex at its first character is cheaper to reject than a matching one is to
-    /// accept. An assertion that "more violations cost more" written over that
-    /// swap is simply false, and would have been softened into meaninglessness to
-    /// make it pass. Holding the conforming population identical and ADDING
-    /// violating nodes makes the difference attributable to the violations and
-    /// nothing else.
+    /// Hold the conforming population constant while varying the number of violations.
     fn focus_set(&self, violations: usize, conforming: usize) -> Vec<FocusId> {
         let mut ids = Vec::with_capacity(violations + conforming);
         ids.extend_from_slice(&self.violating[..violations]);
@@ -1778,7 +1674,7 @@ fn conforming_change_path_allocation_has_no_growth_term_in_focus_count() {
         let fixture = build_case(case, 2 * FOCUS_NODES, 0);
         for path in [ChangePath::Ids, ChangePath::Terms] {
             // Warm-up, OUTSIDE every window and with the exact arguments measured
-            // below: the default pool, the regex cache, the class-membership
+            // below: the default pool, the class-membership
             // index and the SPARQL plan cache are all first-touch lazies, and
             // charging them to whichever measurement ran first would make the
             // comparison a statement about start-up rather than about focus-node
@@ -1797,13 +1693,6 @@ fn conforming_change_path_allocation_has_no_growth_term_in_focus_count() {
             let (full_report, full_measured) =
                 measure_min(|| validate_conforming(&fixture, path, 2 * FOCUS_NODES, case.name));
             drop(full_report);
-
-            // The conforming branch has run at both sizes and been required to
-            // conform above, whatever happens below: an excluded case is excluded
-            // from the COMPARISON, never from the work.
-            if allocation_exclusion(case.name).is_some() {
-                continue;
-            }
 
             assert_eq!(
                 half_measured.allocations,
@@ -1896,13 +1785,6 @@ fn violating_change_path_allocation_scales_with_violations_not_focus_count() {
             case.name
         );
 
-        // Every semantic assertion above applies to every case. Only the two
-        // allocation comparisons below are skipped for an excluded one, and only
-        // for the reason recorded beside its name.
-        if allocation_exclusion(case.name).is_some() {
-            continue;
-        }
-
         assert_eq!(
             few_small_measured.allocations,
             few_large_measured.allocations,
@@ -1928,54 +1810,25 @@ fn violating_change_path_allocation_scales_with_violations_not_focus_count() {
 }
 
 // ---------------------------------------------------------------------------
-// 2b. What the one exclusion is, and is not, about
+// 2b. Serial pattern matching
 // ---------------------------------------------------------------------------
 
-/// Focus nodes in the single-threaded `sh:pattern` companion.
-///
-/// Chosen so that BOTH this and its double stay at or below
-/// [`PARALLEL_MIN_FOCUS_NODES`] — `should_parallelize` is a strict `>`, so 1,024
-/// is still the serial path. That is the whole point of the fixture: on one
-/// thread the `regex` crate's cache pool is never contended, so whatever slope is
-/// measured here is the change path's and not the pool's.
+/// Conforming focus nodes in the serial pattern test.
 const SERIAL_FOCUS_NODES: usize = 512;
 
 /// Both measured sizes stay serial, checked when the file compiles.
 const _: () = assert!(
     2 * SERIAL_FOCUS_NODES <= PARALLEL_MIN_FOCUS_NODES,
-    "2n must not cross the parallel threshold, or this companion measures the contended pool it \
-     exists to hold constant"
+    "both sizes must stay below the parallel dispatch threshold"
 );
 
-/// **`sh:pattern`'s change path has no growth term either — the excluded cost is
-/// the `regex` crate's contended cache pool and nothing else.**
-///
-/// [`ALLOCATION_EXCLUSIONS`] holds `pattern` out of the two exact-equality
-/// assertions. An exclusion with nothing behind it is indistinguishable from a
-/// case quietly dropped because it failed, so this runs the SAME shape, over the
-/// same fixture builder, through the same production entry point, at a size where
-/// the excluded cause cannot be present — one thread, one pool user, no shard
-/// contention — and asserts the slope is exactly zero.
-///
-/// Measured on this revision: 512 and 1,024 conforming `sh:pattern` focus nodes
-/// each cost 5 allocations, in 200 out of 200 windows apiece, with no other value
-/// observed. The regex pool costs nothing when it is not contended, which is what
-/// makes the parallel figures attributable to it.
-///
-/// The non-vacuity check is the same one the rest of the file uses, and it
-/// matters more here than anywhere: a `sh:pattern` that never ran would have a
-/// beautifully flat slope.
+/// Keep the same allocation guarantee on the serial validation path.
 fn pattern_change_path_allocation_has_no_growth_term_below_the_parallel_threshold() {
     let name = "pattern";
     let case = CASES
         .iter()
         .find(|case| case.name == name)
-        .expect("the excluded case must exist; see every_allocation_exclusion_names_a_real_case");
-    assert!(
-        allocation_exclusion(name).is_some(),
-        "this companion exists to justify an exclusion; if {name} is no longer excluded it should \
-         be asserted exactly like every other case instead"
-    );
+        .expect("pattern allocation case");
 
     let fixture = build_case(case, 2 * SERIAL_FOCUS_NODES, VIOLATIONS);
 
@@ -2019,9 +1872,7 @@ fn pattern_change_path_allocation_has_no_growth_term_below_the_parallel_threshol
         half_measured.allocations,
         full_measured.allocations,
         "the serial sh:pattern change path allocated {} for {SERIAL_FOCUS_NODES} conforming focus \
-         nodes and {} for {}. On one thread the regex cache pool is never contended, so this \
-         difference is the change path's own and the exclusion in ALLOCATION_EXCLUSIONS no longer \
-         describes what is being excluded\n  n  = {half_measured:?}\n  2n = {full_measured:?}",
+         nodes and {} for {}\n  n  = {half_measured:?}\n  2n = {full_measured:?}",
         half_measured.allocations,
         full_measured.allocations,
         2 * SERIAL_FOCUS_NODES,
@@ -2805,15 +2656,7 @@ fn sibling_case_names(path: &str) -> Vec<String> {
 /// **Every [`SIBLING_FILE_COVERAGE`] entry names a file that exists, parses,
 /// and really carries every case it claims.**
 ///
-/// [`every_allocation_exclusion_names_a_real_case`] is the analogous check for
-/// `ALLOCATION_EXCLUSIONS`, but it can lean on the compiler: `CASES` is right
-/// there in the same translation unit, so a renamed or deleted case is already
-/// a compile error via `case.name`. A SIBLING file's `CASES` is NOT in this
-/// translation unit, so nothing else would notice a case renamed or deleted
-/// there, or a path typo'd here: the coverage hatch would keep silently
-/// satisfying [`every_constraint_kind_is_covered_by_an_allocation_case`] while
-/// the kind it claims to cover quietly went unmeasured — exactly the failure
-/// shape this whole guard exists to rule out.
+/// A sibling's cases are verified against its source because they are compiled separately.
 fn every_sibling_file_coverage_entry_names_a_real_case() {
     for (kind, path, case_names, reason) in SIBLING_FILE_COVERAGE {
         assert!(
@@ -2842,16 +2685,11 @@ fn every_sibling_file_coverage_entry_names_a_real_case() {
 
 /// Every kind name this file (together with its documented aliases and its
 /// documented, source-verified sibling-file coverage) accounts for, by ANY of:
-/// a [`CASES`] entry, an [`ALLOCATION_EXCLUSIONS`] entry, a
+/// a [`CASES`] entry, a
 /// [`KIND_NAME_ALIASES`] entry whose target names ARE a `CASES` entry, or a
 /// [`SIBLING_FILE_COVERAGE`] entry.
 fn covered_kind_names() -> FastSet<String> {
     let mut covered: FastSet<String> = CASES.iter().map(|case| case.name.to_owned()).collect();
-    covered.extend(
-        ALLOCATION_EXCLUSIONS
-            .iter()
-            .map(|(name, _)| (*name).to_owned()),
-    );
     covered.extend(
         SIBLING_FILE_COVERAGE
             .iter()
@@ -2867,8 +2705,7 @@ fn covered_kind_names() -> FastSet<String> {
 
 /// **Every SHACL constraint kind `PlannedConstraint` can express, plus the two
 /// RDF 1.2 reification surfaces `PropertyShape` carries outside it, is covered
-/// by an allocation case** — this file's [`CASES`], its
-/// [`ALLOCATION_EXCLUSIONS`], or the documented sibling-file coverage above.
+/// by an allocation case** — this file's [`CASES`] or the documented sibling-file coverage above.
 ///
 /// This is the totality half of the guard the per-variant allocation audit
 /// promised: the compiler-enforced match in `plan.rs` (`kind_name`,
@@ -2930,7 +2767,6 @@ fn every_constraint_kind_is_covered_by_an_allocation_case() {
 
 purrdf_testkit::harness_main!(serial;
     a_fresh_worker_reuses_original_model_admission,
-    every_allocation_exclusion_names_a_real_case,
     conforming_change_path_allocation_has_no_growth_term_in_focus_count,
     violating_change_path_allocation_scales_with_violations_not_focus_count,
     pattern_change_path_allocation_has_no_growth_term_below_the_parallel_threshold,

@@ -4,7 +4,7 @@
 //! The property harness, checked from outside.
 //!
 //! * Every generator respects its constraints — range bounds, collection
-//!   sizes, and for strings a full match of the pattern under the `regex`
+//!   sizes, and for strings a full match of the pattern under the `purrdf-regex`
 //!   crate, over 10 000 samples of every pattern the workspace's properties
 //!   use.
 //! * Shrinking lands on the exact minimal counterexample of planted failures,
@@ -174,7 +174,8 @@ fn recursion_respects_its_depth() {
 #[test]
 fn every_workspace_pattern_generates_only_full_matches() {
     for pattern in include_str!("regex-patterns.txt").lines() {
-        let oracle = regex::Regex::new(&format!("^(?:{pattern})$")).expect("the oracle compiles");
+        let oracle =
+            purrdf_regex::Regex::new(&format!("^(?:{pattern})$")).expect("the oracle compiles");
         let strategy = prop::string::regex(pattern);
         for text in samples(&strategy, pattern, SAMPLES) {
             assert!(oracle.is_match(&text), "/{pattern}/ generated {text:?}");
@@ -240,7 +241,7 @@ fn any_byte_string_drives_a_generator_within_its_constraints() {
         prop::string::regex("[x-z]{2,3}"),
         prop::option::of(any::<bool>()),
     );
-    let oracle = regex::Regex::new("^[x-z]{2,3}$").expect("compiles");
+    let oracle = purrdf_regex::Regex::new("^[x-z]{2,3}$").expect("compiles");
     let mut source = Choices::random(seed_for("byte_strings"));
     for _ in 0..2_000 {
         let length = source.draw(64).expect("draws") as usize;

@@ -11,14 +11,11 @@
         "crates/lex/src/unicode/case_tables.rs",
         "crates/lex/src/unicode/fold_tables.rs",
         "crates/iri/src/idna_tables.rs",
-        "crates/rdf-core/src/xsd_regex/blocks.rs",
         "crates/rdf-core/src/xsd_regex/xpath/unicode_tables.rs",
-        "crates/rdf-core/src/xsd_regex/xpath/compatibility_tables.rs",
         "crates/text/src/unicode_tables.rs",
         "crates/jsonschema/src/ecma/property_tables.rs",
         "crates/jsonschema/src/ecma/unicode_ranges.rs",
-        "crates/iri/unicode/**",
-        "crates/rdf-core/vendor/unicode/**"
+        "crates/iri/unicode/17.0.0/**"
       ],
       "provenance": [
         "crates/iri/unicode/PROVENANCE.md",
@@ -26,6 +23,25 @@
       ],
       "scope": "generated and vendored Unicode data; terms apply in addition to the first-party grant",
       "source": "https://www.unicode.org/Public/17.0.0/ucd/"
+    },
+    {
+      "id": "unicode-16",
+      "license": "Unicode-3.0",
+      "notices": [
+        "third-party/unicode-16/0-Unicode-3.0.txt"
+      ],
+      "paths": [
+        "crates/regex/src/blocks.rs",
+        "crates/regex/src/unicode/tables.rs",
+        "crates/iri/unicode/16.0.0/**",
+        "crates/rdf-core/vendor/unicode/**"
+      ],
+      "provenance": [
+        "crates/iri/unicode/PROVENANCE.md",
+        "LICENSING.md"
+      ],
+      "scope": "Unicode 16 character properties, blocks and simple folds for regular expressions",
+      "source": "https://www.unicode.org/Public/16.0.0/ucd/"
     }
   ],
   "files": {
@@ -33,7 +49,8 @@
     "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",
     "LICENSE-MULAN": "eb7a1d713eb919b146787629e22e4c975cb701f529a65d4d7e0fcd417558bf1c",
-    "NOTICE.txt": "79884bad55ca39a1798b1349c727398db65d1bbc355837a203e2d8bb20b59fdc",
+    "NOTICE.txt": "aa77387f265a9e2612611bff9e9b1da23c26cf37aa429ed91b7bd3160522e9b8",
+    "third-party/unicode-16/0-Unicode-3.0.txt": "8fa201617d2c10c64205a88903dfac046417e6b95748e36b492026fbc38c5b94",
     "third-party/unicode/0-Unicode-3.0.txt": "8fa201617d2c10c64205a88903dfac046417e6b95748e36b492026fbc38c5b94"
   },
   "first_party_license": "MIT OR Apache-2.0 OR MulanPSL-2.0",

@@ -16,8 +16,7 @@
 //! Every `(start, value)` table is sorted by `start`, starts at `0x0000`,
 //! and gives the value for every code point up to the next row's start.
 
-// Generated from Unicode 17.0.0, the version of every Unicode table in the
-// workspace: `purrdf_lex::unicode::UNICODE_VERSION`.
+// Generated from Unicode 17.0.0. Keep this table aligned with normalization.
 const _: () = assert!(
     matches!(purrdf_lex::unicode::UNICODE_VERSION, (17, 0, 0)),
     "generated from another Unicode version than purrdf_lex::unicode::UNICODE_VERSION"

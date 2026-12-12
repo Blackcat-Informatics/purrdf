@@ -5,7 +5,7 @@
 other published crates under modules (`columnar`, `gts`, `sparql`, `shapes`,
 `shex`, `entail`, `datalog`, `geo`, `text`, `hnsw`, `retrieval`, `validate`,
 `iri`, `xsd`, `events`, `viz`, `slice`, `markdown`, `mime`, `json`, `toml`,
-`yaml`, `glob`). Overview in the [crate README](README.md).
+`yaml`, `glob`, `regex`). Overview in the [crate README](README.md).
 
 The root and the re-export modules have no engine of their own to tune:
 every optimization is the one of the crate behind the module, so follow that
@@ -14,6 +14,7 @@ crate's `OPTIMIZATIONS.md`:
 - Root parse and serialize: [`purrdf-rdf`](../rdf/OPTIMIZATIONS.md).
 - Dataset IR, canonicalization, views: [`purrdf-core`](../rdf-core/OPTIMIZATIONS.md).
 - `purrdf::columnar`: [`purrdf-columnar`](../columnar/OPTIMIZATIONS.md).
+- See [`purrdf-regex`](../regex/OPTIMIZATIONS.md) for `purrdf::regex`.
 - `purrdf::iri`, `purrdf::xsd`, `purrdf::events`:
   [iri](../iri/OPTIMIZATIONS.md), [xsd](../xsd/OPTIMIZATIONS.md),
   [events](../rdf-events/OPTIMIZATIONS.md).

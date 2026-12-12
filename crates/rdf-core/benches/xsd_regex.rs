@@ -7,7 +7,7 @@
 
 //! COLD cost of the shared XSD/XPath `regExp` translator,
 //! [`purrdf_core::xsd_regex::compile`] — translation **plus** the underlying
-//! `regex` build, with no cache in front of it.
+//! `purrdf-regex` build, with no cache in front of it.
 //!
 //! A translation step sits in front of every regex compilation used by
 //! SHACL `sh:pattern`, SPARQL `REGEX`/`REPLACE` and ShEx `PATTERN`. Those
@@ -24,7 +24,7 @@
 //!   the literal's, found without the engine, so the engine is not built until
 //!   a caller asks for it.
 //! * `unicode_category` — `^\p{L}+$`, a general-category escape passed
-//!   through to `regex-syntax` after an allowlist membership test.
+//!   to the shared parser after XSD category validation.
 //! * `xml_name_escape` — `^\i\c*$`, the expansion-heavy construct: `\i`/`\c`
 //!   splice a large enumerated XML-name set in place of two characters.
 //! * `xml_name_escape_i` — the same pattern under the `i` flag, which takes
@@ -34,18 +34,14 @@
 //! * `block_first` / `block_last` — `\p{IsBasicLatin}` and the LAST block in
 //!   the generated table, `\p{IsSupplementaryPrivateUseArea-B}`. The two
 //!   bracket the binary search that replaced a linear scan over 338 rows.
-//! * `class_subtraction` — `^[a-z-[aeiou]]+$`, rewritten to the `regex`
-//!   crate's `--` set difference.
+//! * `class_subtraction` — `^[a-z-[aeiou]]+$`, rewritten to the
+//!   shared parser's `--` set difference.
 //! * `x_flag` / `q_flag` — the two flags whose handling is a source rewrite
 //!   (`x` strips whitespace before translation; `q` escapes a literal).
 //!
-//! A second group, `xsd_regex_match`, measures MATCHING: the `regex` crate is
-//! built without its literal prefilter, and [`CompiledPattern::is_match`]
-//! (`purrdf_core::xsd_regex::CompiledPattern`) runs the required-literal
-//! prefilter in front of the engine instead. Each case is timed twice, through
-//! `is_match` (`prefiltered/…`) and through the engine alone
-//! (`as_regex().is_match`, `engine/…`), so the prefilter's effect is read off
-//! one run:
+//! The `xsd_regex_match` group compares `CompiledPattern::is_match`
+//! (`prefiltered/…`) with the shared engine alone (`engine/…`). The
+//! difference measures the effect of the XSD window and affix tests.
 //!
 //! * `long_*` — one 64 KiB haystack of lowercase filler with the match in its
 //!   last bytes, the case a prefilter exists for: `needle` (a literal),

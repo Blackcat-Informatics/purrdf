@@ -261,7 +261,7 @@ fn pattern_facet_xsd_dialect_through_shexj() {
     assert!(matches(r"^\s+$", None, " \t\r\n"));
     assert!(!matches(r"^\s$", None, "\u{A0}"));
 
-    // `\p{Is…}` names a BLOCK. `regex-syntax` resolved `IsGreek` as the
+    // `\p{Is…}` names a BLOCK. Loose matching resolves `IsGreek` as the
     // *Script* Greek, which covers U+1F00 — outside the block. The block is
     // `Greek and Coptic`, spelled `IsGreekandCoptic` since Unicode 4.1, and
     // the pre-4.1 name is refused rather than guessed at.
@@ -275,7 +275,7 @@ fn pattern_facet_xsd_dialect_through_shexj() {
     assert!(matches("^[a-z-[aeiou]]+$", None, "bcd"));
     assert!(!matches("^[a-z-[aeiou]]+$", None, "bad"));
 
-    // `.` excludes both #x0A and #x0D, where the `regex` crate excludes only
+    // `.` excludes both #x0A and #x0D, where `purrdf-regex` excludes only
     // #x0A; `s` restores both.
     assert!(!matches("^a.b$", None, "a\rb"));
     assert!(!matches("^a.b$", None, "a\nb"));
@@ -289,7 +289,7 @@ fn pattern_facet_xsd_dialect_through_shexj() {
     assert!(!matches("a b", Some("qx"), "ab"));
 
     // A construct outside the grammar is a facet violation, not a silently
-    // different language: `\b` is a Perl word boundary the `regex` crate
+    // different language: `\b` is a Perl word boundary `purrdf-regex`
     // accepts and XSD/XPath never defined.
     assert!(!matches(r"\bcd", None, "ab cd"));
     assert!(!matches(r"(ab)\1", None, "abab"));

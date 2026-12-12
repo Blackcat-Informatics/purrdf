@@ -12,12 +12,6 @@ This inventory preserves notices for the source material and resolved
 build inputs described below. Platform alternatives and build inputs
 need not occur in every compiled binary; material scopes are listed below.
 
-aho-corasick-1.1.5: Unlicense OR MIT
-Scope: resolved normal/build input, including target-specific alternatives
-Source: registry+https://github.com/rust-lang/crates.io-index
-Notice: dependencies/aho-corasick-1.1.5/COPYING
-Notice: dependencies/aho-corasick-1.1.5/LICENSE-MIT
-
 cfg-if-1.0.5: MIT OR Apache-2.0
 Scope: resolved normal/build input, including target-specific alternatives
 Source: registry+https://github.com/rust-lang/crates.io-index
@@ -114,12 +108,6 @@ Evidence: crates/lex/PROVENANCE.md
 Notice: third-party/libyaml-emitter/0-unsafe-libyaml-0.2.11-MIT.txt
 Notice: third-party/libyaml-emitter/1-libyaml-COPYRIGHT-MIT.txt
 
-memchr-2.8.3: Unlicense OR MIT
-Scope: resolved normal/build input, including target-specific alternatives
-Source: registry+https://github.com/rust-lang/crates.io-index
-Notice: dependencies/memchr-2.8.3/COPYING
-Notice: dependencies/memchr-2.8.3/LICENSE-MIT
-
 obographs: BSD-3-Clause
 Scope: source-only conformance data; original notices remain authoritative
 Source: https://github.com/geneontology/obographs
@@ -210,25 +198,6 @@ Source: https://github.com/RDFLib/rdflib/tree/7.6.0
 Evidence: bindings/python/tests/rdflib_suite/vendor/PROVENANCE.md
 Notice: third-party/rdflib-tests/0-LICENSE
 
-regex-1.13.1: MIT OR Apache-2.0
-Scope: resolved normal/build input, including target-specific alternatives
-Source: registry+https://github.com/rust-lang/crates.io-index
-Notice: dependencies/regex-1.13.1/LICENSE-APACHE
-Notice: dependencies/regex-1.13.1/LICENSE-MIT
-
-regex-automata-0.4.18: MIT OR Apache-2.0
-Scope: resolved normal/build input, including target-specific alternatives
-Source: registry+https://github.com/rust-lang/crates.io-index
-Notice: dependencies/regex-automata-0.4.18/LICENSE-APACHE
-Notice: dependencies/regex-automata-0.4.18/LICENSE-MIT
-
-regex-syntax-0.8.11: MIT OR Apache-2.0
-Scope: resolved normal/build input, including target-specific alternatives
-Source: registry+https://github.com/rust-lang/crates.io-index
-Notice: dependencies/regex-syntax-0.8.11/LICENSE-APACHE
-Notice: dependencies/regex-syntax-0.8.11/LICENSE-MIT
-Notice: dependencies/regex-syntax-0.8.11/src/unicode_tables/LICENSE-UNICODE
-
 shacl: W3C-20150513
 Scope: source-only conformance data; original notices remain authoritative
 Source: https://github.com/w3c/data-shapes/tree/08adb3776709a014bc3062ede793c36275b22446
@@ -307,6 +276,13 @@ Source: https://www.unicode.org/Public/17.0.0/ucd/
 Evidence: crates/iri/unicode/PROVENANCE.md
 Evidence: LICENSING.md
 Notice: third-party/unicode/0-Unicode-3.0.txt
+
+unicode-16: Unicode-3.0
+Scope: Unicode 16 character properties, blocks and simple folds for regular expressions
+Source: https://www.unicode.org/Public/16.0.0/ucd/
+Evidence: crates/iri/unicode/PROVENANCE.md
+Evidence: LICENSING.md
+Notice: third-party/unicode-16/0-Unicode-3.0.txt
 
 unicode-ident-1.0.27: (MIT OR Apache-2.0) AND Unicode-3.0
 Scope: resolved normal/build input, including target-specific alternatives

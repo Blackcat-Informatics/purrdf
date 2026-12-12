@@ -294,14 +294,10 @@ BANNED_ANY_EDGE: dict[str, str] = {
     "indexmap": "purrdf_lex::json::Object (members in document order)",
     "equivalent": "purrdf_lex::json::Object (members in document order)",
     **dict.fromkeys(("rayon", "rayon-core", "crossbeam-deque", "crossbeam-epoch", "crossbeam-utils", "either"), "purrdf_par (the pool, chunk plans, join and the ordered sort)"), **dict.fromkeys(("anstream", "anstyle", "anstyle-parse", "anstyle-query", "anstyle-wincon", "clap", "clap_builder", "clap_derive", "clap_lex", "colorchoice", "is_terminal_polyfill", "once_cell_polyfill", "strsim", "utf8parse"), "purrdf-args in-house command-line parser (crates/args)"),
+    **dict.fromkeys(("regex", "regex-syntax", "regex-automata"), "purrdf_regex (Unicode pattern parser and matching engines)"),
+    "memchr": "purrdf_lex::scan::find_byte / find_byte2",
 }
-
-# Removed as a direct dependency of every workspace member, while a direct
-# dependency's own closure still reaches it: no member may name it again.
-BANNED_DIRECT_ONLY: dict[str, str] = {
-    # regex keeps it in the graph through its own closure.
-    "memchr": "purrdf_lex::scan::find_byte / find_byte2 (and a purrdf_lex::scan::ByteClass for a fixed class)",
-}
+BANNED_DIRECT_ONLY: dict[str, str] = {}
 
 FUZZ_LOCK = "crates/gts/fuzz/Cargo.lock"
 FUZZ_BANS = frozenset({"cc", "find-msvc-tools", "shlex"})
@@ -1791,17 +1787,16 @@ def self_test() -> int:
     failures: list[str] = []
 
     # --- pre-existing real behavior: exact-name tier-1 match in a plain lock.
-    dirty = 'name = "regex"\nname = "thiserror"\nversion = "2.0.12"\n'
-    clean = 'name = "regex"\nname = "purrdf-iri"\n'
+    dirty = 'name = "purrdf-regex"\nname = "thiserror"\nversion = "2.0.12"\n'
+    clean = 'name = "purrdf-regex"\nname = "purrdf-iri"\n'
     if any_edge_offenders(dirty) != ["thiserror"]:
         failures.append("a banned package in the lock was not flagged")
     if any_edge_offenders(clean):
         failures.append("a clean lock was flagged")
 
-    # --- (A) tier-1 any-edge ban still fails on a lock containing petgraph.
-    petgraph_lock = 'name = "regex"\nname = "petgraph"\nversion = "0.6.5"\n'
-    if any_edge_offenders(petgraph_lock) != ["petgraph"]:
-        failures.append("petgraph in the lock was not flagged (tier-1 regression)")
+    for name in ("petgraph", "regex", "regex-syntax", "regex-automata"):
+        if any_edge_offenders(f'name = "{name}"\n') != [name] or manifest_banned_declarations({"dependencies": {"alias": {"package": name}}}, BANNED_ANY_EDGE)[1] != {name}:
+            failures.append(f"{name} must fail on both direct and transitive edges")
 
     # --- (A) the independent manifest scan catches any-edge bans on direct
     #     declarations, including the former direct-only hex ban, in every
@@ -1841,7 +1836,7 @@ def self_test() -> int:
     # A transitive hex is now forbidden too: the root and fixture locks have
     # no such package, so the removal applies to the complete closure.
     transitive_only_lock = (
-        'name = "regex"\n'
+        'name = "purrdf-regex"\n'
         'name = "some-third-party-crate"\n'
         "dependencies = [\n"
         ' "hex",\n'
@@ -1849,7 +1844,7 @@ def self_test() -> int:
         'name = "hex"\n'
         'version = "0.4.3"\n'
     )
-    clean_member_manifest = {"dependencies": {"regex": {"workspace": True}}}
+    clean_member_manifest = {"dependencies": {"purrdf-regex": {"workspace": True}}}
     if direct_dependency_names(clean_member_manifest) & BANNED_ANY_EDGE.keys():
         failures.append("a clean member manifest was flagged")
     if any_edge_offenders(transitive_only_lock) != ["hex"]:
@@ -1867,7 +1862,7 @@ def self_test() -> int:
 
     # --- (B) substitution: a [[patch.unused]] block naming a banned package.
     patch_unused_lock = (
-        'name = "regex"\n\n'
+        'name = "purrdf-regex"\n\n'
         "[[patch.unused]]\n"
         'name = "petgraph"\n'
         'version = "0.6.5"\n'
@@ -1893,7 +1888,7 @@ def self_test() -> int:
     # --- (B) substitution scan stays quiet on an unrelated patch/replace.
     benign_lock = (
         "[[patch.unused]]\n"
-        'name = "regex"\n'
+        'name = "purrdf-regex"\n'
         'version = "1.0.0"\n'
         'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
     )
@@ -1959,7 +1954,7 @@ def self_test() -> int:
         failures.append(
             f"a non-root lock violation did not name its file: {nested_failures}"
         )
-    if lock_failures("Cargo.lock", 'name = "regex"\n'):
+    if lock_failures("Cargo.lock", 'name = "purrdf-regex"\n'):
         failures.append("a clean lock produced a failure message")
 
     # --- (C) discovery works on THIS repository and finds more than the root
