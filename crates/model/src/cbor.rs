@@ -644,6 +644,12 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
                 ch.encode_utf8(&mut [0; 4]).as_bytes(),
             )?,
             Scalar::Bytes(value) => string(path, &mut bytes, head::BYTES, &value)?,
+            Scalar::Temporal { .. } => {
+                return Err(ModelError::mismatch(
+                    path,
+                    "explicit CBOR representation for temporal values",
+                ));
+            }
             Scalar::Float32(value) => {
                 lex::with_encoded_float32(value, |item| append(path, &mut bytes, item))?;
             }

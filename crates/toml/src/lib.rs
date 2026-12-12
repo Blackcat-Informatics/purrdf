@@ -14,9 +14,11 @@
 #![doc = include_str!("../README.md")]
 
 mod codec;
+mod cost;
 mod model;
 mod parse;
 mod profile;
+pub mod typed;
 
 pub use codec::{decode_document, encode, project};
 pub use model::{Document, Float, Key, Kind, Node, Scalar, SourceDocument, Statement, TableOrigin};
@@ -136,21 +138,7 @@ pub fn analyze<'a>(
     profile: &Profile,
 ) -> Result<Document<'a>, TomlError> {
     BaseIri::parse(source.id)?;
-    if source.bytes.len() as u64 > profile.bounds().max_source_bytes {
-        return Err(TomlError::Limit {
-            location: Location {
-                byte: 0,
-                line: 1,
-                column: 1,
-            },
-            resource: "source bytes",
-            limit: profile.bounds().max_source_bytes,
-        });
-    }
-    let text = std::str::from_utf8(source.bytes).map_err(|error| TomlError::Utf8 {
-        at: error.valid_up_to(),
-    })?;
-    let (nodes, statements, keys) = parse::parse(text, profile.bounds())?;
+    let (text, (nodes, statements, keys)) = parse::parse_bytes(source.bytes, profile.bounds())?;
     let digest = ContentDigest::of(source.bytes);
     let id = profile.document_id(source.id, digest);
     Ok(Document {

@@ -92,6 +92,9 @@ impl Keys {
                         "YAML scalar key other than bytes",
                     ));
                 }
+                Scalar::Temporal { .. } => {
+                    return Err(ModelError::mismatch(path, "non-temporal YAML Core key"));
+                }
             };
             if let Some(&first) = self.table.get(&key) {
                 return Err(ModelError::malformed(

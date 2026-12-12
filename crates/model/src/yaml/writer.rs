@@ -283,6 +283,9 @@ impl Writer {
                 Refusal::Number,
             )),
             Scalar::Bytes(_) => Err(ModelError::mismatch(path, "YAML value other than bytes")),
+            Scalar::Temporal { .. } => {
+                Err(ModelError::mismatch(path, "non-temporal YAML Core scalar"))
+            }
         }
     }
 

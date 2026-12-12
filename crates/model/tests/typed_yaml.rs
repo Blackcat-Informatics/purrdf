@@ -3,11 +3,11 @@
 
 //! Native YAML stream boundaries, typed keys, aliases and output accounting.
 
-use std::io;
+use std::{borrow::Cow, io};
 
 use purrdf_model::{
-    Compound, Decode, Describe, Encode, Event, ModelError, ModelErrorKind, ModelPath, PathSegment,
-    ReadHint, Scalar, Shape, Sink, ValueReader, ValueWriter,
+    Compound, Decode, Describe, Description, Encode, Event, ModelError, ModelErrorKind, ModelPath,
+    PathSegment, ReadHint, Scalar, Shape, Sink, TemporalKind, ValueReader, ValueWriter,
     yaml::{ErrorKind, WriteProgress, Yaml},
 };
 
@@ -208,6 +208,95 @@ fn typed_keys_use_core_numbers_and_report_native_and_model_locations() {
     assert!(yaml.decode::<Pairs>("1: a\n2: b\n").is_ok());
     assert!(yaml.decode::<Pairs>("? [1, 2]\n: value\n").is_err());
     assert!(yaml.decode::<Pairs>("? 1\n: value\n").is_ok());
+}
+
+#[derive(Debug)]
+struct LocalDate(String);
+
+impl Describe for LocalDate {
+    fn describe() -> Description {
+        Description {
+            name: None,
+            shape: Shape::Temporal(TemporalKind::LocalDate),
+        }
+    }
+}
+
+impl<'de> Decode<'de> for LocalDate {
+    fn decode(path: &ModelPath<'_>, input: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
+        match input.read(path, ReadHint::Value(Self::describe().shape))? {
+            Some(Event::Scalar(Scalar::Temporal {
+                kind: TemporalKind::LocalDate,
+                text,
+            })) => Ok(Self(text.into_owned())),
+            _ => Err(ModelError::mismatch(path, "local date")),
+        }
+    }
+}
+
+impl Encode for LocalDate {
+    fn encode(&self, path: &ModelPath<'_>, out: &mut dyn ValueWriter) -> Result<(), ModelError> {
+        out.write(
+            path,
+            Event::Scalar(Scalar::Temporal {
+                kind: TemporalKind::LocalDate,
+                text: Cow::Borrowed(&self.0),
+            }),
+        )
+    }
+}
+
+#[test]
+fn core_keeps_date_like_text_but_refuses_native_temporal_values_and_keys() {
+    let yaml = Yaml::default();
+    let text = "2026-12-10";
+    let mapping = "2026-12-10: visible";
+    let date = LocalDate(text.to_owned());
+    let mut output = Vec::new();
+
+    let read_value = yaml.decode::<LocalDate>(text).unwrap_err();
+    let read_key = yaml.decode::<Pairs<LocalDate>>(mapping).unwrap_err();
+    let write_value = yaml.encode(&date, &mut output).unwrap_err();
+    let write_key = yaml
+        .encode(&Pairs(vec![(date, "visible".into())]), &mut output)
+        .unwrap_err();
+    for (error, expected, path) in [
+        (read_value, "non-temporal YAML Core scalar", &[][..]),
+        (
+            read_key,
+            "non-temporal YAML Core scalar",
+            &[PathSegment::Index(0)][..],
+        ),
+        (write_value, "non-temporal YAML Core scalar", &[][..]),
+        (
+            write_key,
+            "non-temporal YAML Core key",
+            &[PathSegment::Index(0)][..],
+        ),
+    ] {
+        let ErrorKind::Model(error) = error.kind() else {
+            panic!("temporal model refusal")
+        };
+        assert!(matches!(
+            error.kind(),
+            ModelErrorKind::Mismatch { expected: actual } if *actual == expected
+        ));
+        assert_eq!(error.path().unwrap(), path);
+    }
+    assert_eq!(output, b"");
+
+    assert_eq!(yaml.decode::<String>(text).unwrap(), text);
+    yaml.encode(&text, &mut output).unwrap();
+    assert_eq!(output, b"---\n\"2026-12-10\"\n");
+    output.clear();
+    let values = yaml.decode::<Pairs<String>>(mapping).unwrap();
+    assert_eq!(values, Pairs(vec![(text.to_owned(), "visible".into())]));
+    yaml.encode(&values, &mut output).unwrap();
+    assert_eq!(
+        yaml.decode::<Pairs<String>>(std::str::from_utf8(&output).unwrap())
+            .unwrap(),
+        values
+    );
 }
 
 struct MixedFloatKeys(f64);

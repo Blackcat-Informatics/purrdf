@@ -189,6 +189,9 @@ impl<'arena, 'input, 'values> Reader<'arena, 'input, 'values> {
             .core
             .resolve(item.id)
             .map_err(|error| ModelError::malformed(path, "YAML Core node", error))?;
+        if matches!(shape, Some(Shape::Temporal(_))) {
+            return Err(ModelError::mismatch(path, "non-temporal YAML Core scalar"));
+        }
         if item.role == Role::Value {
             let wrapper = match shape {
                 Some(Shape::Option(_)) if !matches!(native, Some(lex::CoreScalar::Null)) => {

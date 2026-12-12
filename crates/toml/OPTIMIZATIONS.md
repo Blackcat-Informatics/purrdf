@@ -16,6 +16,13 @@ Tuning guidance for the lossless TOML 1.1.0 codec. The contract is in the
 - **Admission before work.** The source size is checked against the profile
   before parsing; node, depth and retained-model bounds are enforced during it,
   with byte, line and column locations in each refusal.
+- **Writer admission matches the reader.** The typed writer sums the same
+  retained-model charges the parser applies (`cost.rs`) and measures the
+  document into a discarding sink before writing, so a document that the same
+  `Bounds` would refuse to read, or that exceeds the output limit, writes no
+  byte. The measuring pass doubles the emit walk, not the model storage.
+- **One piece per escape.** A `\uXXXX` control escape reaches the sink as one
+  six-byte piece, so a counting or bounded sink does one admission per escape.
 - **Deterministic identity.** The document IRI is derived from source and
   profile; nothing reads the clock or randomness.
 
@@ -27,6 +34,7 @@ Tuning guidance for the lossless TOML 1.1.0 codec. The contract is in the
 | Build RDF | `project(&document, &profile)`, or `encode` for analysis plus projection |
 | Resource bounds | `Profile::new(name, version, vocabulary, Bounds { .. })`; `Bounds::standard()` is 16 MiB input, 1,048,576 nodes, depth 256, 256 MiB retained model |
 | Verified read-back | `decode_document(&dataset, document.id(), &profile)` |
+| Typed configuration | Pass `typed::Toml` to `purrdf_model::decode` or `purrdf_model::encode` |
 
 ```rust,ignore
 use purrdf_toml::{Bounds, Profile, SourceDocument, Vocabulary, analyze};
@@ -62,6 +70,9 @@ Bounds are part of profile identity.
   suffices.
 - **No streaming interface.** The whole source is one slice, and the model
   holds every node.
+- **Typed encoding.** A flat value arena holds the model before keys are
+  sorted and table headers are placed. The emitter writes into the caller's
+  sink without keeping a second copy of the full TOML document.
 
 ## Trade-offs
 

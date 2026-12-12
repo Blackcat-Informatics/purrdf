@@ -31,6 +31,7 @@ max = 9223372036854775807
 octal = 0o755
 binary = 0b1_010
 float = +1_2.3_4e-0_2
+scientific = 123e-4
 negative_zero = -0.0
 infinity = -inf
 not_number = +nan
@@ -165,6 +166,7 @@ fn invalid_forms_and_valid_neighbours_obey_toml_boundaries() {
         "a = 1.",
         "a = .1",
         "a = 1e",
+        "a = 123e-",
         "a = 2023-02-29",
         "a = 07:60",
         "a = 07:32Z",
