@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+license-evidence-cargo.json
+purrdf-capi-3.0.0-x86_64-unknown-linux-gnu.license-receipt.json
+purrdf-capi-3.0.0-x86_64-unknown-linux-gnu.tar.gz
+purrdf-shacl-earl.ttl
+purrdf-shacl12-earl.ttl
+purrdf-source-3.0.0.license-receipt.json
+purrdf-source-3.0.0.tar.gz
+purrdf-text-lexicons-3.0.0.tar.gz
