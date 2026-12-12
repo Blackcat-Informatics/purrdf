@@ -157,10 +157,10 @@ impl<'a, T: ResourceModel> ResourceEdit<'a, T> {
     }
 
     fn check_retained_spine(&self, updated: &[Option<Vec<TermValue>>]) -> Result<(), Fault> {
-        // The first list-edge field this edit changes, and the first list-edge
-        // field that holds a value once the edit is applied.
+        // The first list-edge field this edit changes, and the first one that
+        // adds an object its original assertions did not carry.
         let mut changed = None;
-        let mut populated = None;
+        let mut added = None;
         for (field, ((original, initial), updated)) in self
             .mapping
             .fields()
@@ -170,28 +170,34 @@ impl<'a, T: ResourceModel> ResourceEdit<'a, T> {
             if !is_list_edge(field.predicate) {
                 continue;
             }
-            let values = updated.as_deref();
-            if populated.is_none() && values.is_some_and(|values| !values.is_empty()) {
-                populated = Some(field);
-            }
-            if changed.is_none()
-                && !fields_equal(initial.as_deref(), values)?
-                && let Some(values) = values
-                && changes_assertions(field, original, values)?
+            let Some(values) = updated.as_deref() else {
+                continue;
+            };
+            if fields_equal(initial.as_deref(), Some(values))?
+                || !changes_assertions(field, original, values)?
             {
-                changed = Some(field);
+                continue;
+            }
+            changed = changed.or(Some(field));
+            if added.is_none() {
+                for value in values {
+                    if !contains_sorted(&original.objects, value)? {
+                        added = Some(field);
+                        break;
+                    }
+                }
             }
         }
         let Some(changed) = changed else {
             return Ok(());
         };
         let subject = self.reference.subject();
-        // The terminator ends every list in the graph, so an edit may not
-        // leave it holding a first or rest edge, whatever this mapping
-        // declares and whichever of the two fields changed. Removing the
-        // last such edge repairs it and stays valid.
+        // The terminator ends every list in the graph, so an edit may not give
+        // it a first or rest edge, whatever this mapping declares. Removing an
+        // edge it already carries repairs it, and an untouched stray edge is
+        // not this edit's to refuse.
         let terminator_edge =
-            populated.filter(|_| matches!(subject, TermValue::Iri(iri) if iri == rdf::NIL));
+            added.filter(|_| matches!(subject, TermValue::Iri(iri) if iri == rdf::NIL));
         let mut is_cell = false;
         for cell in self.original.iter().flat_map(|field| &field.cells) {
             if cell.identity.try_eq(subject)? {

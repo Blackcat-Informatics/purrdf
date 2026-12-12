@@ -707,8 +707,27 @@ ex:g { rdf:nil a ex:Book ; rdf:first ex:stray ; ex:source ex:old . }
             .any(|record| record.quad.p == iri(rdf::FIRST))
     );
 
-    // Swapping the stray edge for the other edge leaves the terminator with an
-    // edge, even though the field that gained it is not the one that held it.
+    // Clearing one of two stray edges is a partial repair and stays valid.
+    let both = parse(
+        r"
+ex:g { rdf:nil a ex:Book ; rdf:first ex:stray ; rdf:rest ex:stray ; ex:source ex:old . }
+",
+    );
+    let mut edit = open_resource_edit(both.as_ref(), &mapping, &nil)
+        .unwrap()
+        .unwrap();
+    edit.value.first = None;
+    let mut partial = MutableDataset::new(Arc::clone(&both));
+    edit.plan(|_, _| unreachable!())
+        .unwrap()
+        .apply(&mut partial, &[])
+        .unwrap();
+    let rows = records(&partial);
+    assert!(!rows.iter().any(|record| record.quad.p == iri(rdf::FIRST)));
+    assert!(rows.iter().any(|record| record.quad.p == iri(rdf::REST)));
+
+    // Swapping the stray edge for the other edge adds an edge, even though the
+    // field that gained it is not the one that held the stray edge.
     let mut edit = open_resource_edit(broken.as_ref(), &mapping, &nil)
         .unwrap()
         .unwrap();
