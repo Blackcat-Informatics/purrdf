@@ -4,21 +4,14 @@
 use std::fmt::{self, Write as _};
 use std::io;
 
-use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_lex::xml::{
     XML_NAMESPACE,
     escape::{self, Context},
 };
 
 use super::{Field, Id, Value};
-use crate::xml::{Account, Attribute, Child, Content, Element, Item, Name, Xml};
-use crate::{ModelError, ModelPath, PathSegment, Sink};
-
-#[derive(Clone, Copy)]
-enum Segment {
-    Field(&'static str),
-    Index(usize),
-}
+use crate::xml::{Account, Attribute, Child, Content, Element, Item, Name, Segment, Xml};
+use crate::{ModelError, ModelPath, Sink};
 
 enum Task<'values> {
     Open(Id, &'static Element, usize),
@@ -75,31 +68,14 @@ pub(super) fn emit<S: Sink + ?Sized>(
             failure: None,
         },
     };
-    emitter.run(root).map_err(|error| emitter.locate(error))
+    emitter
+        .run(root)
+        .map_err(|error| crate::xml::locate(error, &emitter.at))
 }
 
 impl<'a, S: Sink + ?Sized> Emitter<'a, '_, '_, S> {
     fn mismatch(&self, expected: &'static str) -> ModelError {
         ModelError::mismatch(self.base, expected)
-    }
-
-    fn locate(&self, mut error: ModelError) -> ModelError {
-        if let Ok(path) = &mut error.path {
-            let mut resident = Resident;
-            let mut memory =
-                Memory::resume(&mut resident, path.capacity() * size_of::<PathSegment>());
-            for segment in &self.at {
-                let segment = match segment {
-                    Segment::Field(field) => PathSegment::Field(field),
-                    Segment::Index(index) => PathSegment::Index(*index),
-                };
-                if let Err(refusal) = memory.push(path, segment) {
-                    error.path = Err(refusal);
-                    break;
-                }
-            }
-        }
-        error
     }
 
     fn task(&mut self, task: Task<'a>) -> Result<(), ModelError> {

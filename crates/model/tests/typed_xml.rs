@@ -377,7 +377,9 @@ fn mapping(error: &ModelError) -> (usize, String) {
     let facts = facts(error);
     assert_eq!(facts[0], "model.malformed", "{facts:?}");
     assert!(
-        facts.iter().any(|fact| fact == "xml-model-mapping"),
+        facts
+            .iter()
+            .any(|fact| fact == "xml-model-mapping" || fact == "xml-model-scalar"),
         "{facts:?}"
     );
     let find = |key: &str| {
@@ -906,4 +908,169 @@ fn writer_refuses_enum_shapes_maps_and_bytes_that_xml_cannot_hold() {
         ["model.mismatch", "expected=an XML lexical scalar"]
     );
     assert_eq!(output, b"");
+}
+
+#[test]
+fn scalar_refusals_keep_the_offset_the_requested_width_and_the_native_cause() {
+    let text = Xml::new(&TEXT, Limits::default());
+    let head = start("");
+    let decode_as = |body: &str| head.clone() + body + "</doc>";
+    let offset = head.len();
+
+    // A value inside the requested width decodes; one past it is refused at
+    // the text offset with the conversion error as the cause.
+    for (ok, bad) in [("255", "256"), ("-128", "-129")] {
+        let signed = ok.starts_with('-');
+        let (accepted, refused) = if signed {
+            (
+                decode::<Document<i8>>(&text, decode_as(ok).as_bytes(), BYTES)
+                    .map(|d| d.body.to_string()),
+                decode::<Document<i8>>(&text, decode_as(bad).as_bytes(), BYTES)
+                    .map(|d| d.body.to_string()),
+            )
+        } else {
+            (
+                decode::<Document<u8>>(&text, decode_as(ok).as_bytes(), BYTES)
+                    .map(|d| d.body.to_string()),
+                decode::<Document<u8>>(&text, decode_as(bad).as_bytes(), BYTES)
+                    .map(|d| d.body.to_string()),
+            )
+        };
+        assert_eq!(accepted.unwrap(), ok);
+        let seen = facts(&refused.unwrap_err());
+        assert_eq!(seen[0], "model.malformed", "{seen:?}");
+        assert!(seen.contains(&"xml-model-scalar".to_owned()), "{seen:?}");
+        assert!(seen.contains(&format!("byte_offset={offset}")), "{seen:?}");
+        assert!(
+            seen.contains(&"integer-conversion-range".to_owned()),
+            "{seen:?}"
+        );
+    }
+
+    // Text that is not a number keeps the parse error and its kind.
+    let error = decode::<Document<u8>>(&text, decode_as("x1").as_bytes(), BYTES).unwrap_err();
+    let seen = facts(&error);
+    assert!(seen.contains(&format!("byte_offset={offset}")), "{seen:?}");
+    assert!(seen.contains(&"std-integer-parse".to_owned()), "{seen:?}");
+    assert!(seen.contains(&"name=invalid-digit".to_owned()), "{seen:?}");
+    assert!(
+        error
+            .source()
+            .unwrap()
+            .source()
+            .unwrap()
+            .is::<std::num::ParseIntError>()
+    );
+
+    let error = decode::<Document<bool>>(&text, decode_as("yes").as_bytes(), BYTES).unwrap_err();
+    assert!(facts(&error).contains(&"std-bool-parse".to_owned()));
+    assert!(
+        decode::<Document<bool>>(&text, decode_as("true").as_bytes(), BYTES)
+            .unwrap()
+            .body
+    );
+    let error = decode::<Document<f64>>(&text, decode_as("one").as_bytes(), BYTES).unwrap_err();
+    assert!(facts(&error).contains(&"std-float-parse".to_owned()));
+    assert_eq!(
+        decode::<Document<f64>>(&text, decode_as("1.5").as_bytes(), BYTES)
+            .unwrap()
+            .body,
+        1.5
+    );
+}
+
+const ROW: Element = Element::Record {
+    name: Name {
+        namespace: Some(NS),
+        local: "row",
+    },
+    attributes: &[],
+    content: Content::Text { field: "text" },
+};
+const ROWS: Element = Element::Record {
+    name: ROOT_NAME,
+    attributes: ATTRIBUTES,
+    content: Content::Children(&[Child {
+        field: "body",
+        element: &ROW,
+        repeated: true,
+    }]),
+};
+
+#[derive(Debug, Model, PartialEq)]
+struct Row {
+    text: String,
+}
+
+#[test]
+fn projection_refusals_name_the_model_value_that_failed() {
+    let rows = Xml::new(&ROWS, Limits::default());
+    for (second, index) in [
+        (r"<row>b</row>", None),
+        (r#"<row bad="1">b</row>"#, Some(1)),
+    ] {
+        let input = format!("{}<row>a</row>{second}</doc>", start(""));
+        let result = decode::<Document<Vec<Row>>>(&rows, input.as_bytes(), BYTES);
+        match index {
+            None => assert_eq!(result.unwrap().body.len(), 2),
+            Some(index) => {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.path().unwrap(),
+                    [PathSegment::Field("body"), PathSegment::Index(index)]
+                );
+                assert_eq!(
+                    mapping(&error),
+                    (
+                        input.find("bad").unwrap(),
+                        "an attribute has no model field".to_owned()
+                    )
+                );
+            }
+        }
+    }
+    let first = format!("{}<row bad=\"1\">a</row></doc>", start(""));
+    let error = decode::<Document<Vec<Row>>>(&rows, first.as_bytes(), BYTES).unwrap_err();
+    assert_eq!(
+        error.path().unwrap(),
+        [PathSegment::Field("body"), PathSegment::Index(0)]
+    );
+}
+
+/// A sink that accepts bytes until it is asked to take the escaped fragment.
+struct FailsOnEscape {
+    taken: Vec<u8>,
+}
+
+impl purrdf_model::Sink for FailsOnEscape {
+    fn write_some(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes == b"&amp;" {
+            return Err(std::io::Error::other("closed on the escaped fragment"));
+        }
+        self.taken.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+}
+
+#[test]
+fn a_sink_failure_on_an_escaped_fragment_is_the_write_error() {
+    let codec = Xml::new(&ORDERED, Limits::default());
+    let mut doc = document(vec![Part::Text("a".into())]);
+    doc.plain = "x&y".into();
+    let mut sink = FailsOnEscape { taken: Vec::new() };
+    let error = encode(&codec, &doc, &mut sink).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        purrdf_model::ModelErrorKind::Sink(cause) if cause.to_string() == "closed on the escaped fragment"
+    ));
+    assert!(
+        sink.taken.ends_with(b"id=\"x"),
+        "{:?}",
+        String::from_utf8_lossy(&sink.taken)
+    );
+
+    doc.plain = "xy".into();
+    let mut sink = FailsOnEscape { taken: Vec::new() };
+    encode(&codec, &doc, &mut sink).unwrap();
+    assert!(sink.taken.ends_with(b"</e:doc>"));
 }

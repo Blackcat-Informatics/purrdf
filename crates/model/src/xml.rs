@@ -31,11 +31,11 @@
 
 use std::fmt;
 
-use purrdf_lex::allocation::{Ceiling, Memory};
+use purrdf_lex::allocation::{Ceiling, Memory, Resident};
 use purrdf_lex::terminals::is_ncname;
 use purrdf_lex::xml::{DEFAULT_MAX_DEPTH, XMLNS_NAMESPACE};
 
-use crate::{Codec, ModelError, ModelPath, Sink, StorageError};
+use crate::{Codec, ModelError, ModelPath, PathSegment, Sink, StorageError};
 
 mod read;
 mod write;
@@ -287,6 +287,33 @@ impl Codec for Xml {
     ) -> Result<Self::Writer<'_, 'out, S>, ModelError> {
         Ok(Writer::new(*self, sink))
     }
+}
+
+/// One step from the root model value to the value being projected.
+#[derive(Clone, Copy)]
+enum Segment {
+    Field(&'static str),
+    Index(usize),
+}
+
+/// Append the steps in `at` to the path an error already carries, keeping
+/// any storage refusal that replaced the path.
+fn locate(mut error: ModelError, at: &[Segment]) -> ModelError {
+    if let Ok(path) = &mut error.path {
+        let mut resident = Resident;
+        let mut memory = Memory::resume(&mut resident, path.capacity() * size_of::<PathSegment>());
+        for segment in at {
+            let segment = match segment {
+                Segment::Field(field) => PathSegment::Field(field),
+                Segment::Index(index) => PathSegment::Index(*index),
+            };
+            if let Err(refusal) = memory.push(path, segment) {
+                error.path = Err(refusal);
+                break;
+            }
+        }
+    }
+    error
 }
 
 struct Account {
