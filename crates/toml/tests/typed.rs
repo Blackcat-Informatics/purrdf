@@ -5,12 +5,13 @@
 
 use std::borrow::Cow;
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor};
+use purrdf_hash::error::ErrorValue;
 use purrdf_model::{
     Codec, Compound, Decode, Describe, Description, Encode, Event, InputLimits, Model, ModelError,
     ModelErrorKind, ModelPath, PathSegment, ReadHint, Scalar, Shape, TemporalKind, ValueReader,
     ValueWriter, cbor::Cbor, decode, encode, json::Json,
 };
+use purrdf_testkit::error_capture::Capture;
 use purrdf_toml::Bounds;
 use purrdf_toml::typed::{LocalDate, LocalDateTime, LocalTime, OffsetDateTime, Toml};
 
@@ -402,10 +403,12 @@ fn output_ceiling_admits_exactly_the_document_and_no_more() {
     let ModelErrorKind::Malformed { cause, .. } = error.kind() else {
         panic!("the output ceiling is a malformed-model refusal");
     };
-    let mut seen = Seen::default();
-    cause.visit(&mut seen);
-    assert_eq!(seen.variant, "toml-typed-limit");
-    assert_eq!(seen.codes, ["output bytes"]);
+    let seen = Capture::read(cause.as_ref());
+    assert_eq!(seen.code, "toml-typed-limit");
+    assert!(matches!(
+        seen.field("resource"),
+        ErrorValue::Code("output bytes")
+    ));
     // The writer measures first, so a refused document writes nothing.
     assert_eq!(refused, [] as [u8; 0]);
     let mut written = Vec::new();
@@ -510,28 +513,6 @@ fn a_newtype_wrapped_text_map_key_is_placed_as_the_key() {
         decode::<OptionField>(&codec, &bytes, LIMITS).unwrap().a,
         Some(7)
     );
-}
-
-/// The variant and the machine-readable codes of one structured error.
-#[derive(Default)]
-struct Seen {
-    variant: &'static str,
-    codes: Vec<String>,
-}
-
-impl<'error> ErrorVisitor<'error> for Seen {
-    fn variant(&mut self, code: &'static str) {
-        self.variant = code;
-    }
-    fn value(&mut self, _: Option<&'static str>, value: ErrorValue<'error>) {
-        if let ErrorValue::Code(code) = value {
-            self.codes.push(code.to_owned());
-        }
-    }
-    fn begin_list(&mut self, _: Option<&'static str>, _: usize) {}
-    fn end_list(&mut self) {}
-    fn begin_record(&mut self, _: Option<&'static str>, _: &'static str) {}
-    fn end_record(&mut self) {}
 }
 
 /// Drives the writer with a caller-chosen event sequence.
