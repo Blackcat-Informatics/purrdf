@@ -8,9 +8,12 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+mod edit;
+mod error;
 mod graph;
 mod scan;
 
+pub use error::{EditFault, GraphFault, IdentityFault, ProfileFault};
 pub use graph::{author, decode_document, project};
 use purrdf_core::{BaseIri, ContentDigest};
 use purrdf_hash::{Domain, frame::frame_le_into, sha2::Sha256};
@@ -35,17 +38,17 @@ pub enum OrgError {
     /// Byte offset of the first invalid sequence.
     Utf8(usize),
     /// Invalid configuration.
-    Profile(&'static str),
+    Profile(ProfileFault),
     /// Resource and inclusive maximum.
     Limit(&'static str, usize),
-    /// Invalid graph constraint.
-    Graph(&'static str),
-    /// Missing or ambiguous authored identity.
-    Identity,
+    /// Invalid carrier graph or authored draft.
+    Graph(GraphFault),
+    /// An authored ID does not identify one heading.
+    Identity(IdentityFault),
     /// Revision differs from the caller's base.
     Stale,
     /// Occurrence and violated edit constraint.
-    Edit(usize, &'static str),
+    Edit(usize, EditFault),
 }
 
 impl std::fmt::Display for OrgError {
@@ -56,12 +59,12 @@ impl std::fmt::Display for OrgError {
             Self::Cover(e) => e.fmt(f),
             Self::Storage(e) => e.fmt(f),
             Self::Utf8(at) => write!(f, "invalid Org UTF-8 at byte {at}"),
-            Self::Profile(reason) => write!(f, "invalid Org profile: {reason}"),
+            Self::Profile(fault) => write!(f, "invalid Org profile: {fault:?}"),
             Self::Limit(resource, limit) => write!(f, "Org {resource} exceeds {limit}"),
-            Self::Graph(rule) => write!(f, "invalid Org graph: {rule}"),
-            Self::Identity => f.write_str("Org ID does not identify one heading"),
+            Self::Graph(fault) => write!(f, "invalid Org graph: {fault:?}"),
+            Self::Identity(fault) => write!(f, "Org ID does not identify one heading: {fault:?}"),
             Self::Stale => f.write_str("Org revision changed"),
-            Self::Edit(at, rule) => write!(f, "Org occurrence {at}: {rule}"),
+            Self::Edit(at, fault) => write!(f, "Org occurrence {at}: {fault:?}"),
         }
     }
 }
@@ -79,12 +82,12 @@ impl purrdf_hash::error::StructuredError for OrgError {
         Cover(e) => "org-cover" { "cause" => Cause(e) },
         Storage(e) => "org-storage" { "cause" => Cause(e) },
         Utf8(at) => "org-utf8" { "at" => ByteCount(*at as u128) },
-        Profile(reason) => "org-profile" { "reason" => Text(reason) },
+        Profile(fault) => "org-profile" { "fault" => Code(fault.code()) },
         Limit(resource, limit) => "org-limit" { "resource" => Code(resource), "limit" => Unsigned(*limit as u128) },
-        Graph(rule) => "org-graph" { "rule" => Text(rule) },
-        Identity => "org-identity" {},
+        Graph(fault) => "org-graph" { "fault" => Code(fault.code()) },
+        Identity(fault) => "org-identity" { "fault" => Code(fault.code()) },
         Stale => "org-stale" {},
-        Edit(at, rule) => "org-edit" { "at" => Unsigned(*at as u128), "rule" => Text(rule) },
+        Edit(at, fault) => "org-edit" { "at" => Unsigned(*at as u128), "fault" => Code(fault.code()) },
     }
 }
 
@@ -112,27 +115,46 @@ impl<'a> Profile<'a> {
     /// Select a namespace ending in slash or hash and ordered, case-sensitive TODO words.
     ///
     /// # Errors
-    /// Rejects invalid IRIs, empty or duplicate words, whitespace, excessive
-    /// configuration size and zero limits.
+    /// [`OrgError::Profile`] names the cause: an overlong namespace, a namespace
+    /// without a slash or hash ending, too many words, a zero limit, or an
+    /// empty, overlong, whitespace-bearing or repeated word. A namespace that
+    /// is not an absolute IRI returns [`OrgError::Iri`].
     pub fn new(base: &'a str, tasks: &'a [&'a str], limits: Limits) -> Result<Self, OrgError> {
-        if base.len() > 2048
-            || !base.ends_with(['/', '#'])
-            || tasks.len() > 256
-            || [limits.bytes, limits.nodes, limits.depth].contains(&0)
-        {
-            return Err(OrgError::Profile("namespace, task count or limit"));
+        let fault = |f| Err(OrgError::Profile(f));
+        if base.len() > 2048 {
+            return fault(ProfileFault::NamespaceLength);
+        }
+        if !base.ends_with(['/', '#']) {
+            return fault(ProfileFault::NamespaceSuffix);
+        }
+        if tasks.len() > 256 {
+            return fault(ProfileFault::TaskCount);
+        }
+        for (name, value) in [
+            ("bytes", limits.bytes),
+            ("nodes", limits.nodes),
+            ("depth", limits.depth),
+        ] {
+            if value == 0 {
+                return fault(ProfileFault::ZeroLimit(name));
+            }
         }
         BaseIri::parse(base)?;
         let mut bytes = Sha256::new();
         frame_le_into(&mut bytes, PROFILE_DOMAIN.as_bytes());
         frame_le_into(&mut bytes, base.as_bytes());
         for (i, word) in tasks.iter().enumerate() {
-            if word.is_empty()
-                || word.len() > 128
-                || word.contains([' ', '\t', '\r', '\n'])
-                || tasks[..i].contains(word)
-            {
-                return Err(OrgError::Profile("invalid task keyword"));
+            if word.is_empty() {
+                return fault(ProfileFault::TaskEmpty(i));
+            }
+            if word.len() > 128 {
+                return fault(ProfileFault::TaskLength(i));
+            }
+            if word.contains([' ', '\t', '\r', '\n']) {
+                return fault(ProfileFault::TaskWhitespace(i));
+            }
+            if tasks[..i].contains(word) {
+                return fault(ProfileFault::TaskDuplicate(i));
             }
             frame_le_into(&mut bytes, word.as_bytes());
         }
@@ -248,15 +270,50 @@ pub struct Document<'a> {
     digest: ContentDigest,
 }
 
-/// A localized substitution selected against one immutable document revision.
-#[derive(Debug)]
-pub struct Edit<'a> {
-    /// Zero-based node ordinal.
-    pub index: usize,
-    /// Required syntactic type.
+/// One whole line to insert. The text carries no line ending; the document's
+/// own ending is appended.
+#[derive(Clone, Copy, Debug)]
+pub struct NewLine<'a> {
+    /// The kind the line must parse as.
     pub kind: Kind,
-    /// Exact replacement spelling.
-    pub value: &'a str,
+    /// Exact spelling without a line ending.
+    pub text: &'a str,
+}
+
+/// A localized change selected against one immutable document revision.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum Edit<'a> {
+    /// Replace the spelling of one detail, or the content of one line without
+    /// its ending, by `value`. The occurrence must be of `kind` and parse as
+    /// that kind afterwards.
+    Replace {
+        /// Zero-based node ordinal.
+        index: usize,
+        /// Required syntactic type.
+        kind: Kind,
+        /// Exact replacement spelling.
+        value: &'a str,
+    },
+    /// Insert whole lines before the line `before`, or at the end of the
+    /// document when `before` is the node count. Each inserted line parses as
+    /// its stated kind with parent `under` (a line ordinal, or none for the
+    /// document level) or an earlier line of the same insertion.
+    Insert {
+        /// Line ordinal to insert before, or the node count.
+        before: usize,
+        /// Line ordinal of the containing occurrence, or none.
+        under: Option<usize>,
+        /// Lines in order.
+        lines: &'a [NewLine<'a>],
+    },
+    /// Remove one whole line with its ending. The line must be of `kind`.
+    Remove {
+        /// Zero-based node ordinal of a line.
+        index: usize,
+        /// Required syntactic type.
+        kind: Kind,
+    },
 }
 
 impl Document<'_> {
@@ -277,83 +334,34 @@ impl Document<'_> {
     /// Resolve one authored ID to its heading.
     ///
     /// # Errors
-    /// Missing, repeated, empty and unowned IDs are ambiguous.
+    /// [`OrgError::Identity`] with [`IdentityFault::Empty`] for an empty ID,
+    /// `Missing` when no property carries it and `Repeated` when several do.
     pub fn heading(&self, id: &str) -> Result<usize, OrgError> {
+        let fault = |f| Err(OrgError::Identity(f));
+        if id.is_empty() {
+            return fault(IdentityFault::Empty);
+        }
         let mut hits = self
             .nodes
             .iter()
             .filter(|n| n.kind == Kind::Id && &self.text[n.span.clone()] == id);
-        let mut index = hits
-            .next()
-            .and_then(|n| n.parent)
-            .ok_or(OrgError::Identity)?;
-        if id.is_empty() || hits.next().is_some() {
-            return Err(OrgError::Identity);
+        let Some(first) = hits.next() else {
+            return fault(IdentityFault::Missing);
+        };
+        if hits.next().is_some() {
+            return fault(IdentityFault::Repeated);
         }
-        while self.nodes[index].kind != Kind::Heading {
-            index = self.nodes[index].parent.ok_or(OrgError::Identity)?;
-        }
-        Ok(index)
-    }
-
-    /// Replace disjoint typed fields in source order and verify the resulting syntax.
-    ///
-    /// # Errors
-    /// Rejects stale bases, unsupported or overlapping edits, limits, and any
-    /// change to the occurrence structure or the interpretation of a replacement.
-    pub fn edit(
-        &self,
-        base: &str,
-        edits: &[Edit<'_>],
-        profile: &Profile<'_>,
-    ) -> Result<String, OrgError> {
-        if base != self.id || self.profile != profile.identity {
-            return Err(OrgError::Stale);
-        }
-        let mut result = String::new();
-        let mut resident = Resident;
-        let mut memory = Memory::new(&mut resident);
-        let mut cursor = 0;
-        let mut last = None;
-        for edit in edits {
-            let node = self
-                .nodes
-                .get(edit.index)
-                .ok_or(OrgError::Edit(edit.index, "unknown occurrence"))?;
-            if node.kind != edit.kind
-                || node.line
-                || matches!(node.kind, Kind::Id | Kind::Level | Kind::Key)
-                || edit.value.contains(['\r', '\n'])
-                || node.span.start < cursor
-                || last.is_some_and(|i| edit.index <= i)
-            {
-                return Err(OrgError::Edit(
-                    edit.index,
-                    "unsupported, overlapping or unordered field",
-                ));
+        let mut index = first.parent;
+        while let Some(i) = index {
+            if self.nodes[i].kind == Kind::Heading {
+                return Ok(i);
             }
-            for part in [&self.text[cursor..node.span.start], edit.value] {
-                bounded_append(&mut result, part, profile, &mut memory)?;
-            }
-            cursor = node.span.end;
-            last = Some(edit.index);
+            index = self.nodes[i].parent;
         }
-        bounded_append(&mut result, &self.text[cursor..], profile, &mut memory)?;
-        let parsed = analyze(self.source, result.as_bytes(), profile)?;
-        if self.nodes.len() != parsed.nodes.len() {
-            return Err(OrgError::Graph("edit changed occurrence count"));
-        }
-        for (i, (before, after)) in self.nodes.iter().zip(&parsed.nodes).enumerate() {
-            if (before.kind, before.parent) != (after.kind, after.parent) {
-                return Err(OrgError::Edit(i, "edit changed syntax"));
-            }
-        }
-        for edit in edits {
-            if parsed.spelling(edit.index) != Some(edit.value) {
-                return Err(OrgError::Edit(edit.index, "ambiguous replacement"));
-            }
-        }
-        Ok(result)
+        // An ID property occurs only inside a property drawer, which the scanner
+        // opens only directly under a heading, so the chain above always ends
+        // at a heading; this arm is unreachable for an `Id` occurrence.
+        fault(IdentityFault::Missing)
     }
 }
 

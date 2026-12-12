@@ -42,15 +42,21 @@ is the nearest preceding open heading with fewer stars. Record the
 level spelling, configured task word, priority cookie, title and individual
 trailing tags. Recognize planning keywords on the immediately following
 line. Preserve drawer and logbook boundaries and property keys and values.
-A new heading closes the preceding drawer context. Recognize table rows,
+A heading closes the preceding drawer context. A property drawer is
+recognized only directly after a heading or its planning line; the same
+lines elsewhere form a generic drawer without identities. Recognize table rows,
 numeric and bullet list items, checkboxes, bracket links, attachment links,
 citations and active or inactive date-shaped timestamps with simple
 repeaters. Timestamp recognition is lexical. Validate calendar semantics
 in the calendar application.
 
-The block opener determines its matching case-insensitive end keyword.
-Treat every intervening line as opaque, through end of input for an
-unterminated block. Never evaluate includes, links, macros, source blocks,
+A block or drawer is an element only when its closing line appears before
+the next heading, as in the Org element parser. An opener without one
+is plain text, and a heading line is always a heading. A block opener
+determines its matching case-insensitive end keyword, and inside a drawer
+the end keyword must precede the drawer's own end line. Treat every line
+inside a block as opaque. An unclosed bracket, citation or date bracket
+does not stop recognition of later forms on its line. Never evaluate includes, links, macros, source blocks,
 diary expressions or local variables. The profile provides structural
 access to these forms and exact coverage for other syntax. It does not
 implement an Org evaluator, inline markup nesting or a calendar engine.
@@ -87,9 +93,39 @@ one LF per line and reparse to verify every kind. Project the resulting
 document to establish a revision.
 
 For an existing revision, decode and analyze before applying an ordered
-batch of `Edit` values. Supply the exact base revision, occurrence ordinal,
-kind and new spelling. Preserve every byte outside selected fields. Reject
-overlaps, out-of-order fields, line breaks, whole lines, IDs, property keys
-and level edits. Require identical occurrence types and parents on reparse
-and exact replacement spellings. Use a fresh draft for structural changes.
-Retain the prior revision on any failure.
+batch of `Edit` values. Supply the exact base revision. Three operations
+exist.
+
+| Operation | Effect |
+| --- | --- |
+| `Replace` | Replace the spelling of a detail, or the content of a line without its ending, by a value without line breaks. The occurrence has the stated kind and parses as that kind afterwards. |
+| `Insert` | Insert whole lines before a line ordinal, or at the end when the ordinal is the node count. Each line states its kind. Its parent is the stated line, or an earlier line of the same insertion. |
+| `Remove` | Remove one whole line of the stated kind with its ending. |
+
+Edits are in source order and do not overlap. Every byte outside the edited
+ranges is copied unchanged, including the line endings of untouched lines.
+Inserted lines use the ending that precedes them, else the first ending, else
+the last, else LF. Inserting at the end of a document whose last line has no
+ending first appends that ending. A byte order mark stays first. Heading
+lines, levels, property keys and IDs are protected. Reparse the result and
+require untouched lines and details to keep their kind, parent and spelling,
+and edited and inserted occurrences to parse as stated. Details of a replaced
+line may differ. Use a new revision for further edits. Retain the prior
+revision on any failure.
+
+Fresh authoring is separate: it creates a document from a draft graph and
+never edits an existing one.
+
+## Errors
+
+Every refusal has its own typed variant, and no diagnostic carries document
+text.
+
+| Error | Distinguishes |
+| --- | --- |
+| Profile | namespace length, namespace suffix, task count, zero limit, empty, overlong, whitespace-bearing and repeated task words; an invalid namespace IRI is an IRI error |
+| Identity | empty, missing and repeated authored IDs |
+| Edit | unknown ordinal, wrong kind, line against detail, protected field, line break, overlap, wrong order, restructured untouched syntax and misparsed edited syntax |
+| Graph | named graph, reifier and annotation isolation; each missing, conflicting, mistyped or noncanonical field; cover, count and statement mismatches; and each draft rule |
+| Limit | bytes, nodes, depth and source IRI length |
+| Stale | a base revision or profile that differs from the document's |

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc.
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use super::{Document, OrgError, Profile, analyze, bounded_append};
+use super::{Document, GraphFault, OrgError, Profile, analyze, bounded_append};
 use purrdf_core::{
     ContentDigest, DatasetView, GraphMatch, RdfLiteral, TermRef,
     cover::{VerbatimSpan, reconstruct},
@@ -95,14 +95,15 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn open(data: &'a RdfDataset, profile: &Profile<'a>) -> Result<Self, OrgError> {
-        if data.named_graphs().next().is_some()
-            || data.reifier_quads().next().is_some()
-            || data.annotation_quads().next().is_some()
-            || data.quads().any(|q| q.g.is_some())
-        {
-            return Err(OrgError::Graph(
-                "isolate the carrier in a single default graph",
-            ));
+        let fault = |f| Err(OrgError::Graph(f));
+        if data.named_graphs().next().is_some() || data.quads().any(|q| q.g.is_some()) {
+            return fault(GraphFault::NamedGraph);
+        }
+        if data.reifier_quads().next().is_some() {
+            return fault(GraphFault::Reifier);
+        }
+        if data.annotation_quads().next().is_some() {
+            return fault(GraphFault::Annotation);
         }
         Ok(Self {
             data,
@@ -113,26 +114,26 @@ impl<'a> Reader<'a> {
     fn iri(&self, text: &str) -> Result<TermId, OrgError> {
         self.data
             .term_id_by_iri(text)
-            .ok_or(OrgError::Graph("missing required IRI"))
+            .ok_or(OrgError::Graph(GraphFault::MissingTerm))
     }
 
-    fn get(&self, s: TermId, p: TermId) -> Result<TermRef<'a>, OrgError> {
+    fn get(&self, s: TermId, p: TermId, name: &'static str) -> Result<TermRef<'a>, OrgError> {
         let mut facts =
             DatasetView::quads_for_pattern(self.data, Some(s), Some(p), None, GraphMatch::Default);
         let row = facts
             .next()
-            .ok_or(OrgError::Graph("missing required field"))?;
+            .ok_or(OrgError::Graph(GraphFault::MissingField(name)))?;
         if facts.next().is_some() {
-            return Err(OrgError::Graph("conflicting fields"));
+            return Err(OrgError::Graph(GraphFault::ConflictingField(name)));
         }
         Ok(self.data.resolve(row.o))
     }
 
-    fn field(&self, s: TermId, local: &str) -> Result<TermRef<'a>, OrgError> {
-        self.get(s, self.iri(&format!("{}{local}", self.base))?)
+    fn field(&self, s: TermId, local: &'static str) -> Result<TermRef<'a>, OrgError> {
+        self.get(s, self.iri(&format!("{}{local}", self.base))?, local)
     }
 
-    fn text(&self, s: TermId, local: &str, ty: &str) -> Result<&'a str, OrgError> {
+    fn text(&self, s: TermId, local: &'static str, ty: &str) -> Result<&'a str, OrgError> {
         match self.field(s, local)? {
             TermRef::Literal {
                 lexical,
@@ -142,17 +143,17 @@ impl<'a> Reader<'a> {
             } if matches!(self.data.resolve(datatype), TermRef::Iri(iri) if iri == ty) => {
                 Ok(lexical)
             }
-            _ => Err(OrgError::Graph("incorrect literal type")),
+            _ => Err(OrgError::Graph(GraphFault::FieldType(local))),
         }
     }
 
-    fn number(&self, s: TermId, local: &str) -> Result<u32, OrgError> {
+    fn number(&self, s: TermId, local: &'static str) -> Result<u32, OrgError> {
         let text = self.text(s, local, XSD_INTEGER)?;
         let value = text
             .parse::<u32>()
-            .map_err(|_| OrgError::Graph("invalid integer"))?;
+            .map_err(|_| OrgError::Graph(GraphFault::InvalidInteger(local)))?;
         if text != value.to_string() {
-            return Err(OrgError::Graph("noncanonical integer"));
+            return Err(OrgError::Graph(GraphFault::NoncanonicalInteger(local)));
         }
         Ok(value)
     }
@@ -160,7 +161,7 @@ impl<'a> Reader<'a> {
 
 fn compare(data: &RdfDataset, expected: &RdfDataset) -> Result<(), OrgError> {
     if data.quad_count() != expected.quad_count() {
-        return Err(OrgError::Graph("unexpected statement count"));
+        return Err(OrgError::Graph(GraphFault::StatementCount));
     }
     let id = |term| {
         match expected.resolve(term) {
@@ -172,13 +173,13 @@ fn compare(data: &RdfDataset, expected: &RdfDataset) -> Result<(), OrgError> {
                 direction,
             } => {
                 let TermRef::Iri(ty) = expected.resolve(datatype) else {
-                    return Err(OrgError::Graph("literal datatype"));
+                    return Err(OrgError::Graph(GraphFault::LiteralDatatype));
                 };
                 data.term_id_by_literal(lexical, ty, language, direction)
             }
             _ => None,
         }
-        .ok_or(OrgError::Graph("missing reparsed term"))
+        .ok_or(OrgError::Graph(GraphFault::MissingReparsedTerm))
     };
     for q in expected.quads() {
         let mut rows = DatasetView::quads_for_pattern(
@@ -189,7 +190,7 @@ fn compare(data: &RdfDataset, expected: &RdfDataset) -> Result<(), OrgError> {
             GraphMatch::Default,
         );
         if rows.next().is_none() {
-            return Err(OrgError::Graph("inconsistent reparsed statement"));
+            return Err(OrgError::Graph(GraphFault::InconsistentStatement));
         }
     }
     Ok(())
@@ -208,17 +209,17 @@ pub fn decode_document(
     let reader = Reader::open(data, profile)?;
     let root = reader.iri(revision)?;
     let TermRef::Iri(source) = reader.field(root, "source")? else {
-        return Err(OrgError::Graph("source IRI"));
+        return Err(OrgError::Graph(GraphFault::SourceNotIri));
     };
     if reader.text(root, "profile", XSD_STRING)? != profile.identity.to_hex() {
-        return Err(OrgError::Graph("profile mismatch"));
+        return Err(OrgError::Graph(GraphFault::ProfileMismatch));
     }
     let length = reader.number(root, "byteLength")?;
     if length > profile.limits.bytes {
         return Err(OrgError::Limit("bytes", profile.limits.bytes as usize));
     }
     let digest = ContentDigest::from_hex(reader.text(root, "digest", XSD_STRING)?)
-        .ok_or(OrgError::Graph("invalid digest"))?;
+        .ok_or(OrgError::Graph(GraphFault::InvalidDigest))?;
     let verbatim = data.term_id_by_iri(&format!("{}verbatim", profile.base));
     let mut spans = Vec::new();
     let mut resident = Resident;
@@ -231,7 +232,7 @@ pub fn decode_document(
         let text = reader.text(q.s, "verbatim", XSD_STRING)?;
         remaining = remaining
             .checked_sub(text.len())
-            .ok_or(OrgError::Graph("excess cover bytes"))?;
+            .ok_or(OrgError::Graph(GraphFault::ExcessCover))?;
         memory.push(
             &mut spans,
             VerbatimSpan {
@@ -243,18 +244,20 @@ pub fn decode_document(
         )?;
     }
     if remaining != 0 {
-        return Err(OrgError::Graph("incomplete line cover"));
+        return Err(OrgError::Graph(GraphFault::IncompleteCover));
     }
     let text = reconstruct(u64::from(length), &digest, &spans)?;
     let doc = analyze(source, text.as_bytes(), profile)?;
     if doc.id() != revision {
-        return Err(OrgError::Graph("revision mismatch"));
+        return Err(OrgError::Graph(GraphFault::RevisionMismatch));
     }
     compare(data, project(&doc, profile)?.as_ref())?;
     Ok(text)
 }
 
-/// Render an authored graph of ordered, typed lines with LF endings.
+/// Render a fresh notebook from an authored graph of ordered, typed lines
+/// with LF endings. It creates; it never edits. An existing revision changes
+/// through [`Document::edit`], which preserves every untouched byte.
 /// Each source-to-line edge requires a zero-based ordinal, RDF type and a
 /// value without line breaks. An empty graph denotes an empty source.
 ///
@@ -277,8 +280,8 @@ pub fn author(data: &RdfDataset, source: &str, profile: &Profile<'_>) -> Result<
             if lines.len() >= profile.limits.nodes as usize {
                 return Err(OrgError::Limit("nodes", profile.limits.nodes as usize));
             }
-            let TermRef::Iri(kind) = reader.get(q.o, ty)? else {
-                return Err(OrgError::Graph("line type IRI"));
+            let TermRef::Iri(kind) = reader.get(q.o, ty, "type")? else {
+                return Err(OrgError::Graph(GraphFault::LineTypeNotIri));
             };
             let value = reader.text(q.o, "value", XSD_STRING)?;
             remaining = remaining
@@ -286,19 +289,19 @@ pub fn author(data: &RdfDataset, source: &str, profile: &Profile<'_>) -> Result<
                 .and_then(|n| n.checked_sub(value.len()))
                 .ok_or(OrgError::Limit("bytes", profile.limits.bytes as usize))?;
             if value.contains(['\n', '\r']) {
-                return Err(OrgError::Graph("line break in value"));
+                return Err(OrgError::Graph(GraphFault::LineBreakInValue));
             }
             memory.push(&mut lines, (reader.number(q.o, "ordinal")?, kind, value))?;
         }
         if lines.len().checked_mul(4) != Some(data.quad_count()) {
-            return Err(OrgError::Graph("unexpected draft statements"));
+            return Err(OrgError::Graph(GraphFault::DraftStatements));
         }
     }
     lines.sort_unstable_by_key(|line| line.0);
     let mut result = String::new();
     for (i, &(position, _, value)) in lines.iter().enumerate() {
         if position as usize != i {
-            return Err(OrgError::Graph("noncontiguous draft ordinals"));
+            return Err(OrgError::Graph(GraphFault::NoncontiguousOrdinals));
         }
         bounded_append(&mut result, value, profile, &mut memory)?;
         bounded_append(&mut result, "\n", profile, &mut memory)?;
@@ -308,9 +311,9 @@ pub fn author(data: &RdfDataset, source: &str, profile: &Profile<'_>) -> Result<
     for (_, kind, _) in lines {
         let node = actual
             .next()
-            .ok_or(OrgError::Graph("missing rendered line"))?;
+            .ok_or(OrgError::Graph(GraphFault::MissingRenderedLine))?;
         if kind != format!("{}{:?}", profile.base, node.kind) {
-            return Err(OrgError::Graph("rendered line changed type"));
+            return Err(OrgError::Graph(GraphFault::RenderedTypeChanged));
         }
     }
     Ok(result)

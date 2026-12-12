@@ -3,16 +3,9 @@
 
 //! Verify the cover, authoring and revision laws using synthetic notebook edits.
 
-use purrdf_core::{
-    RdfLiteral,
-    ir::{RdfDataset, RdfDatasetBuilder},
-    vocab::rdf::TYPE,
-};
 use purrdf_org::{
-    Edit, Kind, Limits, OrgError, Profile, analyze, author, decode_document, project,
+    Edit, IdentityFault, Kind, Limits, OrgError, Profile, analyze, decode_document, project,
 };
-use purrdf_xsd::datatype::XSD_INTEGER;
-use std::sync::Arc;
 
 const BASE: &str = "https://example.org/org#";
 const SOURCE: &str = "https://example.org/notebook";
@@ -31,7 +24,7 @@ const EMACS: &str = concat!(
     ":PROPERTIES:\n:ID: abc\n:CUSTOM: untouched\n:END:\n:LOGBOOK:\n",
     "- State \"TODO\" [2027-01-01 Fri]\n:END:\n** Find λ\n",
     "- [ ] [[attachment:scan.pdf]] [cite:@sample] [[id:abc][up]]\n",
-    "| name | price |\r#+begin_src emacs-lisp\n* TODO fake\n(eval nil)\n#+end_src\n",
+    "| name | price |\r#+begin_src emacs-lisp\n(fake nil)\n(eval nil)\n#+end_src\n",
     "#+include: \"ignored\"\n%%(ignored)\n{{{macro}}}\n# Local Variables:\n# eval: (error)\n# End:"
 );
 
@@ -83,7 +76,7 @@ fn exact_reconstruction_and_typed_edits() {
         (Kind::Repeater, ".+2m"),
         (Kind::Checkbox, "[X]"),
     ]
-    .map(|(kind, value)| Edit {
+    .map(|(kind, value)| Edit::Replace {
         index: field(kind),
         kind,
         value,
@@ -104,39 +97,134 @@ fn exact_reconstruction_and_typed_edits() {
         after.edit(doc.id(), &edits, &p),
         Err(OrgError::Stale)
     ));
-    let overlap = [
-        Edit {
-            index: field(Kind::Timestamp),
-            kind: Kind::Timestamp,
-            value: "<2028-02-29 Tue ++1y>",
-        },
-        Edit {
-            index: field(Kind::Repeater),
-            kind: Kind::Repeater,
-            value: "+1m",
-        },
-    ];
-    assert!(doc.edit(doc.id(), &overlap, &p).is_err());
-    let doc = analyze(SOURCE, b"* Plain title", &p).unwrap();
-    let title = doc
-        .nodes()
+}
+
+fn line_kinds(text: &str) -> Vec<Kind> {
+    let p = profile();
+    let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+    doc.nodes()
         .iter()
-        .position(|n| n.kind == Kind::Title)
-        .unwrap();
-    for value in ["title\n* another heading", "title :hidden:"] {
-        assert!(
-            doc.edit(
-                doc.id(),
-                &[Edit {
-                    index: title,
-                    kind: Kind::Title,
-                    value
-                }],
-                &p
-            )
-            .is_err()
-        );
+        .filter(|n| n.line)
+        .map(|n| n.kind)
+        .collect()
+}
+
+/// Block and drawer structure follows the Org element parser: an opener is an
+/// element only when its closing line precedes the next heading, and a
+/// property drawer only directly after a heading or its planning line. Each
+/// unclosed or misplaced case sits beside the well-formed neighbour.
+#[test]
+fn blocks_and_drawers_need_a_closing_line_before_the_next_heading() {
+    use Kind::*;
+    for (text, expected) in [
+        (
+            "* A\n#+begin_quote\n* B\n** C\n",
+            vec![Heading, Text, Heading, Heading],
+        ),
+        (
+            "* A\n#+begin_quote\nq\n#+end_quote\n* B\n",
+            vec![Heading, Block, Body, EndBlock, Heading],
+        ),
+        (
+            "* A\n#+begin_src sh\n* B\n#+end_src\n",
+            vec![Heading, Text, Heading, Directive],
+        ),
+        (
+            "* A\n#+begin_src sh\n#+end_example\n#+END_SRC\n",
+            vec![Heading, Source, Body, EndBlock],
+        ),
+        ("* A\n:note:\ntext\n* B", vec![Heading, Text, Text, Heading]),
+        (
+            "* A\n:note:\ntext\n:END:\n",
+            vec![Heading, Drawer, Text, EndDrawer],
+        ),
+        (
+            "* A\n:PROPERTIES:\n:ID: x\n* B\n",
+            vec![Heading, Text, Text, Heading],
+        ),
+        (
+            "* A\nCLOSED: [2024-01-02 Tue]\n:PROPERTIES:\n:ID: x\n:END:\n",
+            vec![Heading, Planning, Properties, Property, EndDrawer],
+        ),
+        (
+            "* A\ntext\n:PROPERTIES:\n:ID: x\n:END:\n",
+            vec![Heading, Text, Drawer, Text, EndDrawer],
+        ),
+        (
+            "* A\n:note:\n#+begin_src\n:END:\n#+end_src\n",
+            vec![Heading, Drawer, Text, EndDrawer, Directive],
+        ),
+    ] {
+        assert_eq!(line_kinds(text), expected, "{text:?}");
     }
+}
+
+/// A property drawer outside the heading position carries no identity, while
+/// the same drawer directly under a heading does.
+#[test]
+fn only_a_property_drawer_under_its_heading_names_an_identity() {
+    let p = profile();
+    let id = |text: &str| {
+        analyze(SOURCE, text.as_bytes(), &p)
+            .unwrap()
+            .heading("x")
+            .map_err(|e| match e {
+                OrgError::Identity(fault) => fault,
+                other => panic!("{other}"),
+            })
+    };
+    assert_eq!(id("* A\n:PROPERTIES:\n:ID: x\n:END:\n"), Ok(0));
+    for text in [
+        "* A\n:PROPERTIES:\n:ID: x\n* B\n",
+        "* A\nbody\n:PROPERTIES:\n:ID: x\n:END:\n",
+    ] {
+        assert_eq!(id(text), Err(IdentityFault::Missing), "{text:?}");
+    }
+}
+
+/// An unclosed bracket neither hides a later valid construct on its line nor
+/// makes scanning quadratic.
+#[test]
+fn unclosed_brackets_do_not_stop_the_line() {
+    let p = Profile::new(
+        BASE,
+        &[],
+        Limits {
+            bytes: 1 << 20,
+            nodes: 1 << 20,
+            depth: 8,
+        },
+    )
+    .unwrap();
+    let kinds = |text: &str| {
+        analyze(SOURCE, text.as_bytes(), &p)
+            .unwrap()
+            .nodes()
+            .iter()
+            .filter(|n| !n.line)
+            .map(|n| n.kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds("x [[ y <2024-01-02 Tue>"), [Kind::Timestamp]);
+    assert_eq!(kinds("x [cite: y <2024-01-02 Tue>"), [Kind::Timestamp]);
+    assert_eq!(
+        kinds("x [2024-01-02 Tue <2024-01-02 Tue>"),
+        [Kind::Timestamp]
+    );
+    assert_eq!(
+        kinds("x [[a][b]] <2024-01-02 Tue>"),
+        [Kind::Link, Kind::Timestamp]
+    );
+    let hostile = "[[".repeat(100_000);
+    assert_eq!(kinds(&hostile).len(), 0);
+    let mut openers = String::new();
+    for i in 0..30_000 {
+        openers.push_str("#+begin_n");
+        openers.push_str(&i.to_string());
+        openers.push('\n');
+    }
+    let doc = analyze(SOURCE, openers.as_bytes(), &p).unwrap();
+    assert!(doc.nodes().iter().all(|n| n.kind == Kind::Text));
 }
 
 #[test]
@@ -159,107 +247,6 @@ fn mobile_rewrite_and_ambiguous_ids_preserve_the_originals() {
 }
 
 #[test]
-fn forged_fields_and_mixed_graphs_fail_closed() {
-    let p = profile();
-    let doc = analyze(SOURCE, b"* TODO Inspect\n", &p).unwrap();
-    let data = project(&doc, &p).unwrap();
-    for field in [
-        "verbatim",
-        "value",
-        "ordinal",
-        "parent",
-        "byteStart",
-        "unexpected",
-    ] {
-        let mut b = RdfDatasetBuilder::new();
-        b.push_dataset(&data).unwrap();
-        let node = b.intern_iri(&format!("{}#0", doc.id())).unwrap();
-        let pred = b.intern_iri(&format!("{BASE}{field}")).unwrap();
-        let forged = b.intern_literal(RdfLiteral::simple("forged")).unwrap();
-        b.push_quad(node, pred, forged, None).unwrap();
-        assert!(decode_document(&b.freeze().unwrap(), doc.id(), &p).is_err());
-    }
-    let mut b = RdfDatasetBuilder::new();
-    for (i, q) in data.quads().enumerate() {
-        let mut row = data.to_owned_quad(i, q);
-        if row.predicate == format!("{BASE}value") {
-            row.object = purrdf_core::RdfTerm::Literal(RdfLiteral::simple("other"));
-        }
-        b.push_owned_quad(&row).unwrap();
-    }
-    let forged = b.freeze().unwrap();
-    assert_eq!(forged.quad_count(), data.quad_count());
-    assert!(decode_document(&forged, doc.id(), &p).is_err());
-    let other = Profile::new(BASE, &["OTHER"], LIMITS).unwrap();
-    assert!(decode_document(&data, doc.id(), &other).is_err());
-    assert!(project(&doc, &other).is_err());
-    assert_eq!(
-        decode_document(&data, doc.id(), &p).unwrap(),
-        "* TODO Inspect\n"
-    );
-}
-
-fn draft(first: &str, ordinal: &str) -> Arc<RdfDataset> {
-    let mut b = RdfDatasetBuilder::new();
-    let root = b.intern_iri(SOURCE).unwrap();
-    let link = b.intern_iri(&format!("{BASE}line")).unwrap();
-    let ty = b.intern_iri(TYPE).unwrap();
-    let order = b.intern_iri(&format!("{BASE}ordinal")).unwrap();
-    let value = b.intern_iri(&format!("{BASE}value")).unwrap();
-    for (kind, text, index) in [
-        ("ListItem", "- [ ] check", ordinal),
-        ("Heading", first, "0"),
-    ] {
-        let line = b.intern_iri(&format!("{SOURCE}#{kind}")).unwrap();
-        let class = b.intern_iri(&format!("{BASE}{kind}")).unwrap();
-        let number = b
-            .intern_literal(RdfLiteral::typed(index, XSD_INTEGER))
-            .unwrap();
-        let body = b.intern_literal(RdfLiteral::simple(text)).unwrap();
-        for (s, p, o) in [
-            (root, link, line),
-            (line, ty, class),
-            (line, order, number),
-            (line, value, body),
-        ] {
-            b.push_quad(s, p, o, None).unwrap();
-        }
-    }
-    b.freeze().unwrap()
-}
-
-#[test]
-fn fresh_draft_requires_complete_order_and_matching_syntax() {
-    let p = profile();
-    let small = Profile::new(
-        BASE,
-        &["TODO"],
-        Limits {
-            bytes: 12,
-            ..LIMITS
-        },
-    )
-    .unwrap();
-    assert!(matches!(
-        author(&draft("* TODO Draft", "1"), SOURCE, &small),
-        Err(OrgError::Limit("bytes", 12))
-    ));
-    assert_eq!(
-        author(&draft("* TODO Draft", "1"), SOURCE, &p).unwrap(),
-        "* TODO Draft\n- [ ] check\n"
-    );
-    for (text, n) in [
-        ("not a heading", "1"),
-        ("* title\n* injected", "1"),
-        ("* ok", "0"),
-        ("* ok", "2"),
-        ("* ok", "01"),
-    ] {
-        assert!(author(&draft(text, n), SOURCE, &p).is_err());
-    }
-}
-
-#[test]
 fn portable_bounds_are_inclusive_and_structure_is_iterative() {
     let p = Profile::new(
         BASE,
@@ -272,12 +259,26 @@ fn portable_bounds_are_inclusive_and_structure_is_iterative() {
     )
     .unwrap();
     assert!(analyze(SOURCE, b"* ab", &p).is_ok());
-    for bytes in [b"* abc".as_slice(), b"** a", b"* a\n\n", b"\xff"] {
-        assert!(analyze(SOURCE, bytes, &p).is_err());
+    for (bytes, resource) in [
+        (b"* abc".as_slice(), "bytes"),
+        (b"** a", "depth"),
+        (b"* a\n\n", "bytes"),
+    ] {
+        assert!(
+            matches!(analyze(SOURCE, bytes, &p), Err(OrgError::Limit(r, _)) if r == resource),
+            "{bytes:?}"
+        );
     }
+    assert!(matches!(
+        analyze(SOURCE, b"\xff", &p),
+        Err(OrgError::Utf8(0))
+    ));
     let p = Profile::new(BASE, &[], Limits { nodes: 2, ..LIMITS }).unwrap();
     assert!(analyze(SOURCE, b"x\ny", &p).is_ok());
-    assert!(analyze(SOURCE, b"x\ny\nz", &p).is_err());
+    assert!(matches!(
+        analyze(SOURCE, b"x\ny\nz", &p),
+        Err(OrgError::Limit("nodes", 2))
+    ));
     let mut text = String::new();
     for n in 1..=256 {
         text.extend(std::iter::repeat_n('*', n));

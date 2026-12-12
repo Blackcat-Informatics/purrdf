@@ -15,4 +15,10 @@ the five document statements. Exact verification holds the original
 graph, reconstructed bytes and a second projection during comparison.
 
 Batch disjoint edits in source order. A batch copies unchanged spans and
-reparses once. A sequence of individual edits reparses after each change.
+reparses once, then compares the reparse with the original in one linear
+pass. A sequence of individual edits reparses after each change.
+
+The scanner finds the closing lines of blocks and drawers once per section
+and keeps them in a sorted index, so an opener costs a binary search. A
+document of many unclosed openers stays linear. The index holds one entry per
+closing line of the current section and is dropped at the next heading.
