@@ -1083,3 +1083,20 @@ fn a_sink_failure_on_an_escaped_fragment_is_the_write_error() {
     encode(&codec, &doc, &mut sink).unwrap();
     assert!(sink.taken.ends_with(b"</e:doc>"));
 }
+
+#[test]
+fn a_defaulted_newtype_maps_its_scalar_element_to_its_one_member() {
+    #[derive(Debug, Model, PartialEq)]
+    struct Label(#[model(default)] String);
+
+    const LABEL: Element = Element::Scalar(Name {
+        namespace: Some(NS),
+        local: "r",
+    });
+    let codec = Xml::new(&LABEL, Limits::default());
+    let input = format!(r#"<r xmlns="{NS}">x</r>"#);
+    assert_eq!(
+        decode::<Label>(&codec, input.as_bytes(), BYTES).unwrap(),
+        Label("x".into())
+    );
+}

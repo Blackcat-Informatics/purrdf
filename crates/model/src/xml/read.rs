@@ -281,7 +281,7 @@ impl<'de> Reader<'de> {
         };
         let kind = match hint {
             ReadHint::Value(Shape::Option(_)) => Compound::Some,
-            ReadHint::Value(Shape::Newtype(_)) => Compound::Newtype,
+            ReadHint::Value(Shape::Newtype(_) | Shape::MappedNewtype(_)) => Compound::Newtype,
             _ => return Ok(None),
         };
         self.account
