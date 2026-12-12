@@ -22,7 +22,7 @@ __pycache__/
 .codex
 .goals
 .baseline
-.agents
+.agents/skills/purrdf-branch-cleanup
 .claude/skills/purrdf-branch-cleanup
 .claude/skills/purrdf-build-lock-hygiene
 .claude/skills/purrdf-gate-preflight
