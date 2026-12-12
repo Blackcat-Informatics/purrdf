@@ -51,6 +51,11 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   layer. Writing stages complete fields and returns a fresh owned dataset.
   Reifier assertion checks use native IDs carried through freeze instead of
   looking up the quoted values again.
+- **Typed field edits.** Open a resource for editing with
+  `resource::open_resource_edit`. A plan checks the exact facts of changed
+  fields and publishes only its admitted physical record changes to the
+  mutable delta. Changing a list builds a new spine without rewriting shared
+  old cells.
 - **Governed parsing.** `parse_dataset_controlled` parses Turtle 1.2 or TriG
   under an `Admission` and a `Progress` for caller-owned storage, work and stop
   authority. It refuses every other format and always retains the source
