@@ -259,7 +259,7 @@ pub use governor::{
 // Additive beside `SparqlResult`, never a replacement for it.
 pub use interned::{
     EvidenceBudgetExhausted, GovernedEvidenceAnswer, GovernedEvidenceView, InternedGoverned,
-    InternedGraph, InternedOutcome, InternedRequest, InternedSolutions, Prebinding,
+    InternedGraph, InternedOutcome, InternedRequest, InternedSolutions, PointReadError, Prebinding,
 };
 pub use plan_cache::{CacheLimits, CacheStats};
 pub use plan_memory::{PlanMemoryObserver, PlanMemoryStats};
