@@ -368,3 +368,57 @@ fn mapped(field: &str, attributes: &[Attribute], content: Content) -> bool {
             Content::Children(children) => children.iter().any(|child| field == child.field),
         }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static ROOT: Element = Element::Scalar(Name {
+        namespace: None,
+        local: "r",
+    });
+
+    /// Accepts bytes until it is asked to take the escaped fragment.
+    struct FailsOnEscape;
+
+    impl Sink for FailsOnEscape {
+        fn write_some(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes == b"&amp;" {
+                return Err(io::Error::other("closed on the escaped fragment"));
+            }
+            Ok(bytes.len())
+        }
+    }
+
+    /// A sink failure raised while escaped text is written is returned by
+    /// `escaped` itself, so the failing write is reported at the call that
+    /// caused it and not at a later write.
+    #[test]
+    fn escaped_returns_the_sink_failure_of_its_own_write() {
+        let codec = Xml::new(&ROOT, crate::xml::Limits::default());
+        let path = ModelPath::root();
+        let mut account = Account::new(1 << 20);
+        let mut sink = FailsOnEscape;
+        let mut emitter = Emitter {
+            codec,
+            base: &path,
+            at: Vec::new(),
+            values: &[],
+            pending: Vec::new(),
+            account: &mut account,
+            output: Output {
+                sink: &mut sink,
+                failure: None,
+            },
+        };
+        emitter.escaped("ok", Context::Text).unwrap();
+        let error = emitter.escaped("&", Context::Text).unwrap_err();
+        assert!(
+            matches!(
+                &error.kind,
+                crate::ModelErrorKind::Sink(cause) if cause.to_string() == "closed on the escaped fragment"
+            ),
+            "{error:?}"
+        );
+    }
+}
