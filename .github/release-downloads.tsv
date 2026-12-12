@@ -12,6 +12,7 @@ Cargo release packaging	cargo-packaging	.github/workflows/release-cargo.yaml	car
 Cargo native release dependencies	cargo-native-dependencies	.github/workflows/release-cargo.yaml	cargo fetch --locked	lockfile	Cargo.lock
 Cargo WebAssembly release dependencies	cargo-wasm-dependencies	.github/workflows/release-cargo.yaml	cargo fetch --locked	lockfile	Cargo.lock
 Cargo packaging dependencies	cargo-prepare-dependencies	.github/workflows/release-cargo.yaml	cargo fetch --locked	lockfile	Cargo.lock
+Cargo Linux CLI dependencies	cargo-cli-dependencies	.github/workflows/package-cli.yaml	cargo fetch --locked	lockfile	Cargo.lock
 Cargo publish verification dependencies	cargo-publish-verification	.github/workflows/release-cargo.yaml	bash scripts/publish-release-crates.sh	lockfile	Cargo.lock
 cargo-c	cargo-c	.github/workflows/release-cargo.yaml	cargo-c/${cargo_c_version}/download	sha256	765f70795ad88866c93a6d2e0bed10131ff87596a228891337b9a2d9ceab8b10
 cargo-c locked dependencies	cargo-c-dependencies	.github/workflows/release-cargo.yaml	cargo fetch --locked --manifest-path "$cargo_c_source/Cargo.toml"	archive-lock	765f70795ad88866c93a6d2e0bed10131ff87596a228891337b9a2d9ceab8b10|$cargo_c_archive|$cargo_c_source
