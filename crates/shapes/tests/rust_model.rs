@@ -10,7 +10,7 @@
 //! structured error inspection, never through rendered text.
 
 use purrdf_core::{RdfDataset, RdfDatasetBuilder};
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use purrdf_hash::error::ErrorValue;
 use purrdf_rdf::resource::{Cardinality, Field, Mapping, ValueKind};
 use purrdf_shapes::engine::parse_shapes;
 use purrdf_shapes::json_schema::{Namespaces, SchemaCompileRequest, SchemaSurfaceMode};
@@ -20,6 +20,7 @@ use purrdf_shapes::rust_model::{
 };
 use purrdf_shapes::shapes::{Constraint, NodeKindValue, Path};
 use purrdf_shapes::term::NamedNode;
+use purrdf_testkit::error_capture::Capture;
 use purrdf_xsd::XsdDatatype;
 
 const BOOK: &str = "https://example.org/Book";
@@ -33,35 +34,12 @@ const RANK_SHAPE: &str = "https://example.org/RankShape";
 const LIMIT_SHAPE: &str = "https://example.org/LimitShape";
 
 /// The stable code and reason of a refusal, read through error inspection.
-#[derive(Default)]
-struct Refusal<'a> {
-    code: &'static str,
-    reason: Option<&'a str>,
-}
-
-impl<'a> ErrorVisitor<'a> for Refusal<'a> {
-    fn variant(&mut self, code: &'static str) {
-        if self.code.is_empty() {
-            self.code = code;
-        }
-    }
-
-    fn value(&mut self, name: Option<&'static str>, value: ErrorValue<'a>) {
-        if let (Some("reason"), ErrorValue::Text(reason)) = (name, value) {
-            self.reason = Some(reason);
-        }
-    }
-
-    fn begin_list(&mut self, _: Option<&'static str>, _: usize) {}
-    fn end_list(&mut self) {}
-    fn begin_record(&mut self, _: Option<&'static str>, _: &'static str) {}
-    fn end_record(&mut self) {}
-}
-
 fn refusal(error: &RustModelError) -> (&'static str, Option<&str>) {
-    let mut found = Refusal::default();
-    error.visit(&mut found);
-    (found.code, found.reason)
+    let captured = Capture::read(error);
+    let ErrorValue::Text(reason) = captured.field("reason") else {
+        return (captured.code, None);
+    };
+    (captured.code, Some(reason))
 }
 
 /// Assert that `rejected` fails with `code` and `reason`, and that `accepted`
