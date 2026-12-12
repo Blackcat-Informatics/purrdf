@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 
+use purrdf_hash::error::{ErrorValue, ErrorVisitor};
 use purrdf_model::{
     Codec, Compound, Decode, Describe, Description, Encode, Event, InputLimits, Model, ModelError,
     ModelErrorKind, ModelPath, PathSegment, ReadHint, Scalar, Shape, TemporalKind, ValueReader,
@@ -398,8 +399,15 @@ fn output_ceiling_admits_exactly_the_document_and_no_more() {
     };
     let mut refused = Vec::new();
     let error = encode(&bounded(8), &model, &mut refused).unwrap_err();
-    assert!(matches!(error.kind(), ModelErrorKind::Malformed { .. }));
-    assert!(refused.len() <= 8);
+    let ModelErrorKind::Malformed { cause, .. } = error.kind() else {
+        panic!("the output ceiling is a malformed-model refusal");
+    };
+    let mut seen = Seen::default();
+    cause.visit(&mut seen);
+    assert_eq!(seen.variant, "toml-typed-limit");
+    assert_eq!(seen.codes, ["output bytes"]);
+    // The writer measures first, so a refused document writes nothing.
+    assert_eq!(refused, [] as [u8; 0]);
     let mut written = Vec::new();
     encode(&bounded(9), &model, &mut written).unwrap();
     assert_eq!(written, document);
@@ -502,4 +510,212 @@ fn a_newtype_wrapped_text_map_key_is_placed_as_the_key() {
         decode::<OptionField>(&codec, &bytes, LIMITS).unwrap().a,
         Some(7)
     );
+}
+
+/// The variant and the machine-readable codes of one structured error.
+#[derive(Default)]
+struct Seen {
+    variant: &'static str,
+    codes: Vec<String>,
+}
+
+impl<'error> ErrorVisitor<'error> for Seen {
+    fn variant(&mut self, code: &'static str) {
+        self.variant = code;
+    }
+    fn value(&mut self, _: Option<&'static str>, value: ErrorValue<'error>) {
+        if let ErrorValue::Code(code) = value {
+            self.codes.push(code.to_owned());
+        }
+    }
+    fn begin_list(&mut self, _: Option<&'static str>, _: usize) {}
+    fn end_list(&mut self) {}
+    fn begin_record(&mut self, _: Option<&'static str>, _: &'static str) {}
+    fn end_record(&mut self) {}
+}
+
+/// Drives the writer with a caller-chosen event sequence.
+struct Script<F>(F);
+
+impl<F: Fn(&ModelPath<'_>, &mut dyn ValueWriter) -> Result<(), ModelError>> Encode for Script<F> {
+    fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
+        (self.0)(path, writer)
+    }
+}
+
+/// A one-field record holding `scalar`.
+fn time(kind: TemporalKind, text: &'static str) -> Scalar<'static> {
+    Scalar::Temporal {
+        kind,
+        text: text.into(),
+    }
+}
+
+/// A one-field record holding the scalar.
+fn field_of(scalar: fn() -> Scalar<'static>) -> impl Encode {
+    Script(move |path: &ModelPath<'_>, writer: &mut dyn ValueWriter| {
+        writer.write(
+            path,
+            Event::Begin {
+                kind: Compound::Record,
+                members: Some(1),
+            },
+        )?;
+        let field = path.field("v");
+        writer.write(&field, Event::Field("v".into()))?;
+        writer.write(&field, Event::Scalar(scalar()))?;
+        writer.write(path, Event::End)
+    })
+}
+
+/// A map of `u8` values under the given key scalars.
+fn map_of(keys: Vec<fn() -> Scalar<'static>>) -> impl Encode {
+    Script(move |path: &ModelPath<'_>, writer: &mut dyn ValueWriter| {
+        writer.write(
+            path,
+            Event::Begin {
+                kind: Compound::Map,
+                members: Some(keys.len()),
+            },
+        )?;
+        for key in &keys {
+            let place = path.key("k");
+            writer.write(&place, Event::Scalar(key()))?;
+            1_u8.encode(&place, writer)?;
+        }
+        writer.write(path, Event::End)
+    })
+}
+
+#[test]
+fn the_writer_refuses_what_toml_cannot_hold_and_admits_its_neighbour() {
+    // Each row is (model, accepted): the first of a pair is refused, the
+    // valid neighbour after it must still be written.
+    let rows: Vec<(&str, Box<dyn Encode>, bool)> = vec![
+        (
+            "above i64",
+            Box::new(field_of(|| Scalar::Signed(i128::from(i64::MAX) + 1))),
+            false,
+        ),
+        (
+            "u64::MAX",
+            Box::new(field_of(|| Scalar::Unsigned(u128::from(u64::MAX)))),
+            false,
+        ),
+        (
+            "i64::MAX",
+            Box::new(field_of(|| Scalar::Signed(i128::from(i64::MAX)))),
+            true,
+        ),
+        (
+            "i64::MIN",
+            Box::new(field_of(|| Scalar::Signed(i128::from(i64::MIN)))),
+            true,
+        ),
+        (
+            "time text as a date",
+            Box::new(field_of(|| time(TemporalKind::LocalDate, "07:32:00"))),
+            false,
+        ),
+        (
+            "a day that does not exist",
+            Box::new(field_of(|| time(TemporalKind::LocalDate, "2023-02-29"))),
+            false,
+        ),
+        (
+            "the leap day",
+            Box::new(field_of(|| time(TemporalKind::LocalDate, "2024-02-29"))),
+            true,
+        ),
+        (
+            "time text as a time",
+            Box::new(field_of(|| time(TemporalKind::LocalTime, "07:32:00"))),
+            true,
+        ),
+        (
+            "integer map key",
+            Box::new(map_of(vec![|| Scalar::Signed(1)])),
+            false,
+        ),
+        (
+            "text map key",
+            Box::new(map_of(vec![|| Scalar::Text("a".into())])),
+            true,
+        ),
+        (
+            "char map key",
+            Box::new(map_of(vec![|| Scalar::Char('a')])),
+            true,
+        ),
+        (
+            "repeated map key",
+            Box::new(map_of(vec![|| Scalar::Text("a".into()), || {
+                Scalar::Text("a".into())
+            }])),
+            false,
+        ),
+        (
+            "distinct map keys",
+            Box::new(map_of(vec![|| Scalar::Text("a".into()), || {
+                Scalar::Text("b".into())
+            }])),
+            true,
+        ),
+    ];
+    for (name, model, accepted) in rows {
+        let mut bytes = Vec::new();
+        let result = encode(&Toml::default(), &*model, &mut bytes);
+        assert_eq!(result.is_ok(), accepted, "{name}");
+        match result {
+            Ok(()) => assert!(!bytes.is_empty(), "{name}"),
+            Err(error) => {
+                assert!(
+                    matches!(error.kind(), ModelErrorKind::Mismatch { .. }),
+                    "{name}"
+                );
+                assert!(bytes.is_empty(), "{name} wrote bytes before refusing");
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    let error = encode(
+        &Toml::default(),
+        &map_of(vec![|| Scalar::Text("a".into()), || {
+            Scalar::Text("a".into())
+        }]),
+        &mut bytes,
+    )
+    .unwrap_err();
+    assert_eq!(error.path().unwrap(), [PathSegment::Key("a".into())]);
+    assert!("2023-02-29".parse::<LocalDate>().is_err());
+    assert!("2024-02-29".parse::<LocalDate>().is_ok());
+    assert!("07:32:00".parse::<LocalDate>().is_err());
+}
+
+record!(Single { a: f32 => "a" });
+
+#[test]
+fn the_reader_refuses_out_of_range_numbers_and_admits_the_boundary() {
+    let codec = Toml::default();
+    for (source, accepted) in [
+        ("a = -1", false),
+        ("a = 0", true),
+        ("a = 1", true),
+        ("a = 255", true),
+    ] {
+        let result = decode::<OptionField>(&codec, source.as_bytes(), LIMITS);
+        assert_eq!(result.is_ok(), accepted, "u8 from {source}");
+    }
+    for (source, accepted) in [
+        ("a = 1e39", false),
+        ("a = -1e39", false),
+        ("a = 3.4028235e38", true),
+        ("a = -3.4028235e38", true),
+        ("a = inf", true),
+    ] {
+        let result = decode::<Single>(&codec, source.as_bytes(), LIMITS);
+        assert_eq!(result.is_ok(), accepted, "f32 from {source}");
+    }
+    let max = decode::<Single>(&codec, b"a = 3.4028235e38", LIMITS).unwrap();
+    assert_eq!(max.a, f32::MAX);
 }

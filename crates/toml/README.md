@@ -61,9 +61,8 @@ the model, the TOML crate keeps its direct dependencies on `purrdf-core`,
 dependencies are `purrdf-cdt`, `purrdf-deflate`, `purrdf-events`,
 `purrdf-iri` and `purrdf-stack`. The model's `purrdf-model-derive` procedural
 macro runs on the compiler host and adds no runtime library. The core's
-regex stack contributes `regex`, `regex-automata`, `regex-syntax`,
-`aho-corasick` and `memchr`. The stack crate uses `libc` on Unix and
-`windows-sys` and `windows-link` on Windows. These external dependencies
+regex stack contributes `regex`, `regex-automata` and `regex-syntax`. The stack
+crate uses `libc` on Unix and `windows-sys` and `windows-link` on Windows. These external dependencies
 are inherited from the untyped TOML crate. There are no build-dependency
 packages in this graph.
 

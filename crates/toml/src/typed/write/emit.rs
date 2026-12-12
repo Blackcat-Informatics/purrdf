@@ -149,9 +149,9 @@ impl<S: Sink + ?Sized> Output<'_, '_, S> {
                 .parent
                 .ok_or_else(|| ModelError::mismatch(self.path, "TOML table ancestor"))?;
         }
-        let (mut keys, mut key_bytes) = (0, 0);
+        let (mut keys, mut key_bytes) = (0_usize, 0_usize);
         while let Some(index) = names.pop() {
-            key_bytes += self.key(&nodes[index])?;
+            key_bytes = key_bytes.saturating_add(self.key(&nodes[index])?);
             keys += 1;
             if !names.is_empty() {
                 self.put(".")?;

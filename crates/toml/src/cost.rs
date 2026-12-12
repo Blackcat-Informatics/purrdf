@@ -9,26 +9,47 @@
 
 use crate::{Key, Node, Statement};
 
+/// Sum charges without wrapping: a total beyond `u64::MAX` is a total beyond
+/// every ceiling, so saturation keeps the typed refusal on narrow targets.
+const fn total(terms: &[usize]) -> u64 {
+    let mut sum = 0_u64;
+    let mut index = 0;
+    while index < terms.len() {
+        sum = sum.saturating_add(terms[index] as u64);
+        index += 1;
+    }
+    sum
+}
+
+/// Twice a key length, saturating.
+const fn doubled(len: usize) -> usize {
+    len.saturating_mul(2)
+}
+
 /// The charge for one node: the node and its two parallel records, the
 /// retained JSON pointer, any string or temporal text, and the decoded key
 /// held by the node and by the name index.
 pub(crate) const fn node(path_len: usize, scalar_bytes: usize, key_len: Option<usize>) -> u64 {
     let key = match key_len {
-        Some(len) => len * 2,
+        Some(len) => doubled(len),
         None => 0,
     };
-    (size_of::<Node>() * 3 + path_len + scalar_bytes + key) as u64
+    total(&[size_of::<Node>() * 3, path_len, scalar_bytes, key])
 }
 
 /// The charge for reading one key of a dotted key path.
 pub(crate) const fn key(len: usize) -> u64 {
-    (size_of::<Key>() * 2 + len * 2) as u64
+    total(&[size_of::<Key>() * 2, doubled(len)])
 }
 
 /// The charge for one table header or assignment, beyond its keys' own
 /// [`key`] charges: the statement record and its copy of every key.
 pub(crate) const fn statement(keys: usize, key_bytes: usize) -> u64 {
-    (size_of::<Statement>() + keys * size_of::<Key>() + key_bytes) as u64
+    total(&[
+        size_of::<Statement>(),
+        keys.saturating_mul(size_of::<Key>()),
+        key_bytes,
+    ])
 }
 
 /// The length of the JSON pointer of a child: the parent's pointer, a slash and
@@ -48,5 +69,5 @@ pub(crate) fn path_len(parent: usize, key: Option<&str>, ordinal: usize) -> usiz
                     .count()
         },
     );
-    parent + 1 + token
+    parent.saturating_add(1).saturating_add(token)
 }
