@@ -44,3 +44,7 @@ harness = false
 [[example]]
 name = "gen_serialized_corpus"
 test = false
+
+[[example]]
+name = "decode_alloc"
+test = false

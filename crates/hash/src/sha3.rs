@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! SHA3-224/256/384/512 and SHAKE128/256 over the shared Keccak-f\[1600\]
-//! permutation (FIPS 202).
+//! SHA3-224/256/384/512, `SHAKE128` and `SHAKE256` over the shared
+//! Keccak-f\[1600\] permutation (FIPS 202).
 //!
 //! ```
 //! use purrdf_hash::sha3::Sha3_256;
@@ -43,10 +43,10 @@
 //! offsets and the lane permutation — is computed at compile time from the
 //! standard's algorithms rather than typed as a table.
 //!
-//! Owned sponge lanes, full buffered capacity, permutation scratch and output
-//! lane bytes are guarded by the workspace's single secret-clearing home.
-//! Consumed input buffers and the old absorber are cleared at finalization;
-//! readers and clones clear their own lanes on drop. This covers explicit
+//! Sponge lanes, full input buffers, permutation scratch and SHA-3 output
+//! lane buffers use guarded storage. SHAKE writes directly to caller storage.
+//! Consumed input buffers and the old absorber are cleared at finalization.
+//! Readers and clones clear their own lanes on drop. This covers explicit
 //! owned storage, not historical compiler copies, registers or spills.
 
 use core::fmt;
@@ -61,7 +61,7 @@ const LANES: usize = 25;
 const ROUNDS: usize = 24;
 /// The largest rate among the four hash functions (SHA3-224's), in bytes.
 const MAX_RATE: usize = 144;
-/// SHAKE128 has a 168-byte rate; SHAKE256 has a 136-byte rate.
+/// `SHAKE128` has a 168-byte rate and `SHAKE256` has a 136-byte rate.
 const MAX_SHAKE_RATE: usize = 168;
 
 /// FIPS 202 Algorithm 5, `rc(t)`: the output bit of an 8-bit linear feedback
@@ -273,8 +273,8 @@ impl<const OUT: usize> Sha3<OUT> {
     }
 
     fn finish(&mut self) -> [u8; OUT] {
-        // FIPS 202 §6.1 and B.2: the suffix bits 01 and pad10*1 over a
-        // byte-aligned message are 0x06, zeros, and 0x80 in the last rate
+        // FIPS 202 §6.1 and B.2 encode the suffix bits 01 and `pad10*1` over a
+        // byte-aligned message as 0x06, zeros, and 0x80 in the last rate
         // byte (0x86 when they share it).
         finish_absorbing(&mut self.state, &mut self.buffer, Self::RATE, 0x06);
         // Every digest length is below its rate, so one squeeze suffices.
@@ -303,9 +303,9 @@ pub struct Shake<const SECURITY: usize> {
     buffer: BlockBuffer<MAX_SHAKE_RATE>,
 }
 
-/// SHAKE128: `KECCAK[256](M || 1111, d)` (FIPS 202 §6.2).
+/// `SHAKE128` computes `KECCAK[256](M || 1111, d)` (FIPS 202 §6.2).
 pub type Shake128 = Shake<128>;
-/// SHAKE256: `KECCAK[512](M || 1111, d)` (FIPS 202 §6.2).
+/// `SHAKE256` computes `KECCAK[512](M || 1111, d)` (FIPS 202 §6.2).
 pub type Shake256 = Shake<256>;
 
 impl<const SECURITY: usize> Shake<SECURITY> {
@@ -338,7 +338,7 @@ impl<const SECURITY: usize> Shake<SECURITY> {
     }
 
     fn finish(&mut self) -> ShakeReader<SECURITY> {
-        // FIPS 202 §6.2 and B.2: suffix 1111 followed by pad10*1 is 0x1f
+        // FIPS 202 §6.2 and B.2 encode suffix 1111 followed by `pad10*1` as 0x1f
         // and a final 0x80, or 0x9f when they share the last rate byte.
         finish_absorbing(&mut self.state, &mut self.buffer, Self::RATE, 0x1f);
         let reader = ShakeReader {
@@ -380,26 +380,65 @@ pub struct ShakeReader<const SECURITY: usize> {
 impl<const SECURITY: usize> ShakeReader<SECURITY> {
     /// Fill `out` with the next output bytes, with no allocation or length cap.
     /// Empty calls do not advance the stream, including at a rate boundary.
-    pub fn squeeze(&mut self, mut out: &mut [u8]) {
-        while !out.is_empty() {
-            if self.position == Shake::<SECURITY>::RATE {
-                keccak_f1600(&mut self.state);
-                self.position = 0;
-            }
-            // FIPS 202 B.1: read bytes from least to most significant within
-            // each lane. Every supported rate ends on a whole lane.
-            let lane_offset = self.position % 8;
-            let take = (8 - lane_offset).min(out.len());
-            let bytes = SecretArray::new(self.state[self.position / 8].to_le_bytes());
-            out[..take].copy_from_slice(&bytes[lane_offset..lane_offset + take]);
-            drop(bytes);
-            self.position += take;
-            out = &mut out[take..];
+    #[inline]
+    pub fn squeeze(&mut self, out: &mut [u8]) {
+        // Keep the caller's fixed width visible for short sampler reads.
+        let available = Shake::<SECURITY>::RATE - self.position;
+        if out.len() <= available {
+            write_rate(&self.state, self.position, out);
+            self.position += out.len();
+            return;
+        }
+
+        let (first, rest) = out.split_at_mut(available);
+        write_rate(&self.state, self.position, first);
+        // Each nonempty chunk needs one permutation. A read ending exactly
+        // at a rate boundary leaves the next permutation pending.
+        for block in rest.chunks_mut(Shake::<SECURITY>::RATE) {
+            keccak_f1600(&mut self.state);
+            write_rate(&self.state, 0, block);
+            self.position = block.len();
         }
     }
 }
 
 crate::debug_non_exhaustive!([const SECURITY: usize] ShakeReader<SECURITY> { position });
+
+/// FIPS 202 B.1 orders bytes from least to most significant in each lane.
+/// The reader bounds each write to the current rate before extracting bytes.
+#[inline]
+fn write_rate(state: &[u64; LANES], start: usize, out: &mut [u8]) {
+    // Small sampler reads can straddle two lanes. Extract only the requested
+    // bytes without materializing either lane in an owned scratch array.
+    let write_bytes = |offset: usize, bytes: &mut [u8]| {
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            let pos = offset + index;
+            *byte = (state[pos / 8] >> (8 * (pos % 8))) as u8;
+        }
+    };
+    if out.len() <= 8 {
+        // A single aligned lane needs neither edge handling nor a copy loop.
+        if let Some(lane) = out.as_mut_array::<8>()
+            && start.is_multiple_of(8)
+        {
+            *lane = state[start / 8].to_le_bytes();
+        } else {
+            write_bytes(start, out);
+        }
+        return;
+    }
+
+    let aligned = start.next_multiple_of(8);
+    let (head, rest) = out.split_at_mut(aligned - start);
+    let (whole, tail) = rest.as_chunks_mut::<8>();
+    write_bytes(start, head);
+    let first = aligned / 8;
+    let lanes = &state[first..first + whole.len()];
+    for (dest, lane) in whole.iter_mut().zip(lanes) {
+        *dest = lane.to_le_bytes();
+    }
+    write_bytes(aligned + 8 * whole.len(), tail);
+}
 
 /// Feed the one shared block buffer into the one Keccak absorption body.
 fn absorb<const N: usize>(
@@ -412,7 +451,7 @@ fn absorb<const N: usize>(
 }
 
 /// Finish either byte-aligned FIPS 202 mode with its delimited suffix and
-/// pad10*1. Its first output block is the state after this last absorption.
+/// `pad10*1`. Its first output block is the state after this last absorption.
 fn finish_absorbing<const N: usize>(
     state: &mut [u64; LANES],
     buffer: &mut BlockBuffer<N>,

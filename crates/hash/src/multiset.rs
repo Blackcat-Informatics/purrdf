@@ -120,12 +120,7 @@ impl Multiset256 {
                     before: self.population,
                     added: other.population,
                 })?;
-        let mut carry = 0_u16;
-        for (sum, byte) in self.sum.iter_mut().zip(other.sum) {
-            let total = u16::from(*sum) + u16::from(byte) + carry;
-            *sum = total as u8;
-            carry = total >> 8;
-        }
+        self.update_sum(&other.sum, u64::carrying_add);
         self.population = population;
         Ok(())
     }
@@ -142,15 +137,22 @@ impl Multiset256 {
                     before: self.population,
                     removed: other.population,
                 })?;
-        let mut borrow = 0_u16;
-        for (sum, byte) in self.sum.iter_mut().zip(other.sum) {
-            let subtrahend = u16::from(byte) + borrow;
-            let difference = u16::from(*sum).wrapping_sub(subtrahend);
-            borrow = u16::from(u16::from(*sum) < subtrahend);
-            *sum = difference as u8;
-        }
+        self.update_sum(&other.sum, u64::borrowing_sub);
         self.population = population;
         Ok(())
+    }
+
+    /// Propagate carry or borrow from the least significant limb. The final
+    /// bit falls outside the sum modulo 2^256.
+    #[inline]
+    fn update_sum(&mut self, other: &[u8; 32], op: impl Fn(u64, u64, bool) -> (u64, bool)) {
+        let mut carry = false;
+        let (limbs, _) = self.sum.as_chunks_mut::<8>();
+        for (lhs, rhs) in limbs.iter_mut().zip(other.as_chunks::<8>().0) {
+            let (word, next) = op(u64::from_le_bytes(*lhs), u64::from_le_bytes(*rhs), carry);
+            *lhs = word.to_le_bytes();
+            carry = next;
+        }
     }
 
     /// BLAKE3 of the framed domain, 16-byte little-endian population, then
@@ -162,7 +164,7 @@ impl Multiset256 {
     /// row-set identity.
     #[must_use]
     pub fn accounting_check(&self, domain: Domain) -> [u8; 32] {
-        let mut digest = blake3::Hasher::new();
+        let mut digest = blake3::RecordHasher::new();
         frame_le_with(domain.as_bytes(), &mut |part| {
             digest.update(part);
         });

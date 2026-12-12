@@ -302,7 +302,7 @@ const OFFSETS: [u16; 4097] = [
     30705, 30712, 30717, 30722, 30726, 30732, 30737, 30744, 30749, 30752, 30760, 30769, 30776,
     30780, 30786, 30792, 30801, 30810, 30817, 30821,
 ];
-const DISPLACEMENTS: [i32; 1024] = [
+pub(super) const DISPLACEMENTS: [i32; 1024] = [
     -3, -62, 43, 7, 11, 161, 17, 24, 30, 2, 1, 39, 3, 1, 50, 18, 46, 4, 2, 298, 40, 93, 112, 1, 12,
     1, 3, 53, 14, 0, 55, 17, 29, 95, 37, 1, 3, 3, 1, 2, 209, 4, 4, 3, 21, 5, 1, 70, 1, 29, 5, 27,
     7, 1, 118, 7, 11, 1, 47, 2, 3, 4, 82, 127, -128, 6, 13, 2, 1, 7, 2, 164, 4, 5, 2, 23, 13, 10,
@@ -351,7 +351,7 @@ const DISPLACEMENTS: [i32; 1024] = [
     73, 1, 60, 2679, 13, 507, 2, 22, 1, 2780, 26, 3272, 1132, 401, 82, 99, 951, 2, 19, 2696, 19,
     2543, 2437,
 ];
-const SLOTS: [u16; 4096] = [
+pub(super) const SLOTS: [u16; 4096] = [
     658, 1392, 1773, 3170, 895, 2157, 1070, 1437, 2435, 2826, 3774, 2570, 2867, 527, 1145, 1713,
     2248, 2358, 2421, 3476, 1076, 1373, 1531, 1249, 1566, 2328, 2583, 121, 988, 2384, 1752, 2376,
     3709, 755, 3332, 2014, 684, 3877, 3449, 1352, 3240, 2855, 3490, 1172, 1100, 1384, 3459, 3329,
@@ -605,21 +605,16 @@ const SLOTS: [u16; 4096] = [
     2100, 3975, 1688, 1401, 2955, 1140, 2172, 3491, 1359, 2900, 1509, 491, 727, 3683, 2978, 3881,
     626, 3802, 2068, 2095, 3593, 1024, 1778, 551,
 ];
-pub(super) fn word(index: u16) -> &'static str {
+#[inline]
+pub(super) fn word_range(index: u16) -> core::ops::Range<usize> {
     let index = usize::from(index);
-    &BLOB[usize::from(OFFSETS[index])..usize::from(OFFSETS[index + 1])]
+    usize::from(OFFSETS[index])..usize::from(OFFSETS[index + 1])
 }
-pub(super) fn lookup(bytes: &[u8]) -> Option<u16> {
-    let hash = crate::fnv::fnv1a64(bytes);
-    let displacement = DISPLACEMENTS[hash as usize & 1023];
-    if displacement == 0 {
-        return None;
-    }
-    let slot = if displacement < 0 {
-        (-displacement - 1) as usize
-    } else {
-        crate::mix::splitmix64_finalize(hash ^ displacement as u64) as usize & 4095
-    };
-    let index = SLOTS[slot];
-    (word(index).as_bytes() == bytes).then_some(index)
+#[inline]
+pub(super) fn word(index: u16) -> &'static str {
+    &BLOB[word_range(index)]
+}
+#[inline]
+pub(super) fn word_bytes(index: u16) -> &'static [u8] {
+    &BLOB.as_bytes()[word_range(index)]
 }
