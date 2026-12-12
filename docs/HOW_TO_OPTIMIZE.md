@@ -158,7 +158,7 @@ Cost on each frontier:
 | `purrdf-sparql-algebra` | [crates/sparql-algebra/OPTIMIZATIONS.md](../crates/sparql-algebra/OPTIMIZATIONS.md) | `parse_query_admitted` and the `_with_memory` twins of lexer, walkers and validators |
 | `purrdf-sparql-eval` | [crates/sparql-eval/OPTIMIZATIONS.md](../crates/sparql-eval/OPTIMIZATIONS.md) | Prepared plans, row cursor, `QueryGovernors`, plan-cache sizing, fixed coordinates |
 | `purrdf-sparql-results` | [crates/sparql-results/OPTIMIZATIONS.md](../crates/sparql-results/OPTIMIZATIONS.md) | `serialize_into` streaming, `SolutionsWriter` row-at-a-time output; no tuning options |
-| `purrdf-shapes` | [crates/shapes/OPTIMIZATIONS.md](../crates/shapes/OPTIMIZATIONS.md) | `PreparedShapes`, change-path validation, prepared product, governors, cooperative stop, schema coverage memory limit and sparse form |
+| `purrdf-shapes` | [crates/shapes/OPTIMIZATIONS.md](../crates/shapes/OPTIMIZATIONS.md) | `PreparedShapes`, change-path validation, prepared product, governors, cooperative stop, schema coverage memory limit and sparse form, shared field definitions and LinkML slots, schema import expansion limit |
 | `purrdf-shex` | [crates/shex/OPTIMIZATIONS.md](../crates/shex/OPTIMIZATIONS.md) | `XPathValidator` pattern reuse, `MatcherLimits`, XPath-law selection |
 | `purrdf-datalog` | [crates/datalog/OPTIMIZATIONS.md](../crates/datalog/OPTIMIZATIONS.md) | Compile once with `seminaive::compile`, evaluation limits, `StopSignal`, demand-driven and incremental evaluation, acyclic chase |
 | `purrdf-entail` | [crates/entail/OPTIMIZATIONS.md](../crates/entail/OPTIMIZATIONS.md) | `materialize_with` limits, `Reasoner` preparation budget, `prepare_explanations`, resumable RDFS session, `PositiveWorld` |

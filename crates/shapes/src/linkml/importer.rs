@@ -14,7 +14,7 @@ use super::{
     LinkmlDocument, LinkmlError, LinkmlPackage, LinkmlSlotDisposition, is_linkml_identifier,
     parse_linkml, projection, required_string, write_linkml,
 };
-use crate::schema_import::{ImportedShapes, SchemaImportConfig, import_schema_value_from};
+use crate::schema_import::{ImportedShapes, SchemaImportConfig, import_schema_value_with_fields};
 use crate::term::Term;
 
 const SOURCE: &str = "linkml-1.11";
@@ -46,7 +46,28 @@ pub(super) fn import_package(
     }
     let visible = verify_element_names(package)?;
     verify_slot_reports(package)?;
-    import_document(&package.document, config, Some(&visible))
+    let generated = verify_generated_fields(package)?;
+    import_pivot(&package.document, config, Some(&visible), &generated)
+}
+
+/// The element names of the package's generated shared field definitions.
+fn verify_generated_fields(package: &LinkmlPackage) -> Result<BTreeSet<String>, LinkmlError> {
+    if package.generated_fields != package.canonical_generated_fields {
+        return Err(LinkmlError::new(
+            "LinkML package generated field set differs from its retained emitted set",
+        ));
+    }
+    package
+        .generated_fields
+        .iter()
+        .map(|key| {
+            package.element_names.get(key).cloned().ok_or_else(|| {
+                LinkmlError::new(format!(
+                    "LinkML package generated field {key:?} is not an emitted element"
+                ))
+            })
+        })
+        .collect()
 }
 
 pub(super) fn import_document(
@@ -54,10 +75,25 @@ pub(super) fn import_document(
     config: &SchemaImportConfig,
     visible_classes: Option<&BTreeSet<String>>,
 ) -> Result<ImportedShapes, LinkmlError> {
+    import_pivot(document, config, visible_classes, &BTreeSet::new())
+}
+
+/// Import `document`, reading the classes named in `generated_fields` as
+/// property schemas used where they are referenced.
+fn import_pivot(
+    document: &LinkmlDocument,
+    config: &SchemaImportConfig,
+    visible_classes: Option<&BTreeSet<String>>,
+    generated_fields: &BTreeSet<String>,
+) -> Result<ImportedShapes, LinkmlError> {
     let mut importer = NativeImporter::new(document)?;
     let (pivot, ignored_class_iris) = importer.build_pivot(visible_classes)?;
-    let mut imported =
-        import_schema_value_from(SOURCE, &pivot, config).map_err(LinkmlError::import)?;
+    let fields = generated_fields
+        .iter()
+        .filter_map(|name| importer.identities.get(name).cloned())
+        .collect();
+    let mut imported = import_schema_value_with_fields(SOURCE, &pivot, config, &fields)
+        .map_err(LinkmlError::import)?;
 
     if !ignored_class_iris.is_empty() {
         imported.shapes.node_shapes.retain(|shape| {
@@ -203,17 +239,12 @@ fn verify_slot_reports(package: &LinkmlPackage) -> Result<(), LinkmlError> {
             &rename.source_name,
             &classes,
         )?;
-        let attribute = class
-            .get("attributes")
-            .and_then(Value::as_object)
-            .and_then(|attributes| attributes.get(&rename.new_slot_name))
-            .and_then(Value::as_object)
-            .ok_or_else(|| {
-                LinkmlError::new(format!(
-                    "LinkML package rename at {:?} targets missing attribute {:?} on class {:?}",
-                    rename.source_path, rename.new_slot_name, rename.emitted_class
-                ))
-            })?;
+        let attribute = class_slot(root, class, &rename.new_slot_name).ok_or_else(|| {
+            LinkmlError::new(format!(
+                "LinkML package rename at {:?} targets missing slot {:?} on class {:?}",
+                rename.source_path, rename.new_slot_name, rename.emitted_class
+            ))
+        })?;
         if rename.source_name == rename.new_slot_name {
             return Err(LinkmlError::new(format!(
                 "LinkML package rename at {:?} does not change the source spelling",
@@ -298,19 +329,9 @@ fn verify_slot_reports(package: &LinkmlPackage) -> Result<(), LinkmlError> {
                 diagnostic.source_path
             )));
         }
-        if class
-            .get("attributes")
-            .and_then(Value::as_object)
-            .is_some_and(|attributes| {
-                attributes.values().any(|attribute| {
-                    attribute
-                        .as_object()
-                        .and_then(|slot| slot.get("alias"))
-                        .and_then(Value::as_str)
-                        == Some(diagnostic.source_name.as_str())
-                })
-            })
-        {
+        if class_slots(root, class).any(|slot| {
+            slot.get("alias").and_then(Value::as_str) == Some(diagnostic.source_name.as_str())
+        }) {
             return Err(LinkmlError::new(format!(
                 "LinkML package diagnostic at {:?} names a slot that is still emitted",
                 diagnostic.source_path
@@ -360,6 +381,42 @@ fn verify_slot_reports(package: &LinkmlPackage) -> Result<(), LinkmlError> {
         ));
     }
     Ok(())
+}
+
+/// The slot `name` of `class`, whether the class declares it as an attribute
+/// or lists the global slot of that name among its `slots`.
+fn class_slot<'a>(root: &'a Object, class: &'a Object, name: &str) -> Option<&'a Object> {
+    let attribute = class
+        .get("attributes")
+        .and_then(Value::as_object)
+        .and_then(|attributes| attributes.get(name));
+    let global = || {
+        class
+            .get("slots")
+            .and_then(Value::as_array)?
+            .iter()
+            .any(|slot| slot.as_str() == Some(name))
+            .then(|| root.get("slots")?.as_object()?.get(name))
+            .flatten()
+    };
+    attribute.or_else(global)?.as_object()
+}
+
+/// Every slot definition of `class`: its attributes and the global slots it lists.
+fn class_slots<'a>(root: &'a Object, class: &'a Object) -> impl Iterator<Item = &'a Object> {
+    let attributes = class
+        .get("attributes")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(Object::values);
+    let global = class
+        .get("slots")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|name| root.get("slots")?.as_object()?.get(name));
+    attributes.chain(global).filter_map(Value::as_object)
 }
 
 /// The reference tokens of a slot report's `#/...` source path.
@@ -2501,6 +2558,95 @@ mod tests {
         let mut bad_diagnostic = skipped;
         bad_diagnostic.slot_diagnostics[0].detail.push_str(" drift");
         assert!(import_package(&bad_diagnostic, &config()).is_err());
+    }
+
+    /// A renamed field shared through one global slot still verifies against
+    /// its slot report and reads back as the source predicate in every class
+    /// that lists the slot.
+    #[test]
+    fn renamed_shared_global_slot_verifies_and_reconstructs_the_source_predicate() {
+        let carrier = json!({
+            "type": "object",
+            "properties": {"ex:a/b": {"$ref": "#/$defs/Target"}}
+        });
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"First": carrier, "Second": carrier, "Target": {"type": "object"}}
+        });
+        let compiled = CompiledSchema {
+            schema_json: format!("{}\n", crate::json_model::write_pretty(&schema)),
+            openapi_json: "{}\n".to_owned(),
+            losses: LossLedger::new(),
+        };
+        let package = emit_linkml(&compiled, &linkml_config()).expect("renamed shared package");
+        let root = package.document.as_value();
+        assert!(root["slots"]["ex:a_b"].is_object(), "one global slot");
+        for class in ["First", "Second"] {
+            assert_eq!(
+                root["classes"][class]["slots"],
+                json!(["ex:a_b"]),
+                "{class}"
+            );
+        }
+
+        let imported = import_package(&package, &config()).expect("verified reverse import");
+        let paths = imported
+            .shapes
+            .node_shapes
+            .iter()
+            .flat_map(|shape| &shape.property_shapes)
+            .filter_map(|property| match &property.path {
+                Path::Predicate(predicate) => Some(predicate.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["https://example.org/a/b"; 2]);
+    }
+
+    /// The package's generated field set is checked against the retained
+    /// emitted set, and each member must be an emitted element. A set that
+    /// names an emitted element is accepted.
+    #[test]
+    fn generated_field_set_tampering_is_refused() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"Carrier": {"type": "object", "properties": {"ex:a": {"type": "string"}}}}
+        });
+        let compiled = CompiledSchema {
+            schema_json: format!("{}\n", crate::json_model::write_pretty(&schema)),
+            openapi_json: "{}\n".to_owned(),
+            losses: LossLedger::new(),
+        };
+        let package = emit_linkml(&compiled, &linkml_config()).expect("package");
+        import_package(&package, &config()).expect("the emitted set imports");
+
+        let mut changed = package.clone();
+        changed.generated_fields.insert("Carrier".to_owned());
+        assert!(
+            import_package(&changed, &config())
+                .expect_err("a changed generated field set is rejected")
+                .detail()
+                .contains("differs from its retained emitted set")
+        );
+
+        let mut missing = package.clone();
+        missing.generated_fields.insert("Absent".to_owned());
+        missing
+            .canonical_generated_fields
+            .insert("Absent".to_owned());
+        assert!(
+            import_package(&missing, &config())
+                .expect_err("a generated field that is no emitted element is rejected")
+                .detail()
+                .contains("is not an emitted element")
+        );
+
+        let mut named = package;
+        named.generated_fields.insert("Carrier".to_owned());
+        named
+            .canonical_generated_fields
+            .insert("Carrier".to_owned());
+        import_package(&named, &config()).expect("an emitted element is accepted");
     }
 
     #[test]
