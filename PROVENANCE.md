@@ -315,6 +315,10 @@ allows ground implications outside `Forall`. [RIF Core semantics](https://www.w3
 uses [RIF BLD formula interpretation](https://www.w3.org/TR/2013/REC-rif-bld-20130205/#sec-interpretation-of-formulas),
 where an empty conjunction is true and nested groups contribute a conjunction
 of their sentences.
+The [RIF Core XML schema](https://www.w3.org/TR/2013/REC-rif-core-20130205/#sec-xml-core)
+sets the multiplicity of document, rule, frame and import fields.
+Its constant representation carries the lexical text, including the whitespace
+of an [XSD string](https://www.w3.org/TR/2012/REC-xmlschema11-2-20120405/#string).
 
 ## SHACL Recommendation
 

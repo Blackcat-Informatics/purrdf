@@ -69,6 +69,7 @@ pub struct ParsedRifDocument {
 /// in such an implication asserts its head frames as facts.
 /// Nested groups contribute their sentences in document order, with each
 /// group's XML base applying to its subtree.
+/// XSD constants retain the literal text decoded by the XML reader.
 ///
 /// `base` is the caller-supplied base IRI (RFC-3986 §5.1.2) — the document's own
 /// retrieval IRI when the caller read it from somewhere, and `None` for a rule document
@@ -164,11 +165,16 @@ fn parse_document(text: &str, base: &BaseScope) -> Result<ParsedRifDocument, Rif
     let base = enter(&root, base)?;
     let mut ruleset = RuleSet::default();
     let mut imports = Vec::new();
+    let mut payload_seen = false;
     for child in root.element_children() {
         let base = enter(&child, &base)?;
         match local_name(&child)? {
             "directive" => collect_import(&child, &mut imports, &base)?,
-            "payload" => parse_payload(&child, &mut ruleset, &base)?,
+            "payload" => {
+                require_unique_child("Document", "payload", payload_seen)?;
+                payload_seen = true;
+                parse_payload(&child, &mut ruleset, &base)?;
+            }
             "meta" | "id" => {}
             other => {
                 return Err(RifXmlError::UnexpectedChild {
@@ -192,20 +198,20 @@ fn collect_import(
     let mut profile = None;
     for child in import.element_children() {
         let base = enter(&child, &base)?;
-        match local_name(&child)? {
-            // Both are IRI-valued: a `<location>` names the graph to fetch and a
-            // `<profile>` names a W3C entailment regime, so both resolve against the base
-            // in force here rather than travelling on as authored text.
-            "location" => location = Some(iri_ref(&text_of(&child), &base)?),
-            "profile" => profile = Some(iri_ref(&text_of(&child), &base)?),
-            "meta" | "id" => {}
+        let (element, target) = match local_name(&child)? {
+            "location" => ("location", &mut location),
+            "profile" => ("profile", &mut profile),
+            "meta" | "id" => continue,
             other => {
                 return Err(RifXmlError::UnexpectedChild {
                     parent: "Import",
                     element: other.to_owned(),
                 });
             }
-        }
+        };
+        require_unique_child("Import", element, target.is_some())?;
+        // Both fields are IRI references subject to the child's XML base.
+        *target = Some(iri_ref(&trimmed_text_of(&child), &base)?);
     }
     imports.push(RifImport {
         location: location.ok_or(RifComponent::ImportLocation)?,
@@ -286,7 +292,10 @@ fn parse_forall(forall: &Node<'_, '_>, base: &BaseScope) -> Result<Rule, RifXmlE
     for child in forall.element_children() {
         match local_name(&child)? {
             "declare" | "meta" | "id" => {}
-            "formula" => formula = Some(child),
+            "formula" => {
+                require_unique_child("Forall", "formula", formula.is_some())?;
+                formula = Some(child);
+            }
             other => {
                 return Err(RifXmlError::UnexpectedChild {
                     parent: "Forall",
@@ -319,12 +328,7 @@ fn parse_implies(implies: &Node<'_, '_>, base: &BaseScope) -> Result<Rule, RifXm
                 });
             }
         };
-        if target.is_some() {
-            return Err(RifXmlError::DuplicateChild {
-                parent: "Implies",
-                element: context,
-            });
-        }
+        require_unique_child("Implies", context, target.is_some())?;
         let inner = single_element(&child, context)?;
         let inner_base = enter(&inner, &base)?;
         *target = Some(parse_conjunction(&inner, &inner_base)?);
@@ -392,6 +396,7 @@ fn parse_frame(frame: &Node<'_, '_>, base: &BaseScope) -> Result<Vec<Atom>, RifX
         let base = enter(&child, base)?;
         match local_name(&child)? {
             "object" => {
+                require_unique_child("Frame", "object", object.is_some())?;
                 let inner = single_element(&child, "object")?;
                 let inner_base = enter(&inner, &base)?;
                 object = Some(parse_term(&inner, &inner_base)?);
@@ -441,7 +446,7 @@ fn parse_slot(slot: &Node<'_, '_>, base: &BaseScope) -> Result<(RifTerm, RifTerm
 fn parse_term(node: &Node<'_, '_>, base: &BaseScope) -> Result<RifTerm, RifXmlError> {
     match local_name(node)? {
         // A `Var` names a rule variable, not a resource: it is never an IRI reference.
-        "Var" => Ok(RifTerm::Var(text_of(node))),
+        "Var" => Ok(RifTerm::Var(trimmed_text_of(node))),
         "Const" => Ok(RifTerm::Const(parse_const(node, base)?)),
         other => Err(RifXmlError::UnexpectedNode {
             position: "term node",
@@ -454,23 +459,25 @@ fn parse_const(node: &Node<'_, '_>, base: &BaseScope) -> Result<TermValue, RifXm
     // `type` is itself IRI-valued, so it resolves too. An absolute one resolves to
     // itself, which is why the RIF/XSD comparisons below are unaffected.
     let kind = iri_ref(node.attribute("type").ok_or(RifComponent::ConstType)?, base)?;
-    let value = text_of(node);
+    let text = text_of(node);
+    if kind.starts_with(XSD_NS) {
+        return Ok(TermValue::typed_literal(text, kind));
+    }
+    let value = purrdf_iri::terminals::trim_ws(&text);
     if kind.strip_prefix(RIF_NS) == Some("iri") {
         // The whole point of the base stack: this IRI becomes a rule-head or rule-body
         // predicate, so a relative one left as authored would silently denote something
         // other than what the document says.
-        Ok(TermValue::iri(iri_ref(&value, base)?))
-    } else if kind.starts_with(XSD_NS) {
-        Ok(TermValue::typed_literal(value, kind))
+        Ok(TermValue::iri(iri_ref(value, base)?))
     } else if kind.strip_prefix(RIF_NS) == Some("local") {
         Err(RifXmlError::LocalConstant {
             datatype: kind,
-            value,
+            value: value.to_owned(),
         })
     } else {
         Err(RifXmlError::UnsupportedConstant {
             datatype: kind,
-            value,
+            value: value.to_owned(),
         })
     }
 }
@@ -578,6 +585,17 @@ fn require(node: &Node<'_, '_>, expected: &'static str) -> Result<(), RifXmlErro
     }
 }
 
+fn require_unique_child(
+    parent: &'static str,
+    element: &'static str,
+    seen: bool,
+) -> Result<(), RifXmlError> {
+    if seen {
+        return Err(RifXmlError::DuplicateChild { parent, element });
+    }
+    Ok(())
+}
+
 fn single_element<'a, 'input>(
     node: &Node<'a, 'input>,
     parent: &'static str,
@@ -607,13 +625,17 @@ fn only_element<'a, 'input>(
 
 fn text_of(node: &Node<'_, '_>) -> String {
     let mut text = String::new();
-    for child in node.children() {
+    for child in node.children().filter(Node::is_text) {
         if let Some(value) = child.text() {
             text.push_str(value);
         }
     }
-    // XML `S`, not Unicode `White_Space`: a NO-BREAK SPACE at either end is content.
-    purrdf_iri::terminals::trim_ws(&text).to_owned()
+    text
+}
+
+fn trimmed_text_of(node: &Node<'_, '_>) -> String {
+    // Trim only the XML whitespace class.
+    purrdf_iri::terminals::trim_ws(&text_of(node)).to_owned()
 }
 
 #[cfg(test)]
@@ -642,6 +664,92 @@ mod tests {
         assert_eq!(
             parsed.imports[0].location,
             "https://example.org/rules/facts.ttl"
+        );
+    }
+
+    #[test]
+    fn repeated_semantic_components_are_refused_at_their_parent() {
+        let frame = r#"<Frame>
+          <object><Var>x</Var></object>
+          <slot ordered="yes">
+            <Const type="http://www.w3.org/2007/rif#iri">https://example.org/p</Const>
+            <Const type="http://www.w3.org/2001/XMLSchema#string">value</Const>
+          </slot>
+        </Frame>"#;
+        let formula =
+            format!("<formula><Implies><if>{frame}</if><then>{frame}</then></Implies></formula>");
+        let quantified = format!(
+            r#"<Document xmlns="{RIF_NS}"><payload><Group><sentence>
+            <Forall><declare><Var>x</Var></declare>{formula}</Forall>
+            </sentence></Group></payload></Document>"#
+        );
+        let valid = parse_rif_xml(&quantified, None).expect("a quantified rule has one formula");
+        assert_eq!(valid.ruleset.rules.len(), 1);
+        assert!(parse_rif_xml(RIF, None).is_ok());
+
+        for (parent, element, xml) in [
+            (
+                "Document",
+                "payload",
+                RIF.replace("</Document>", "<payload><Group/></payload></Document>"),
+            ),
+            (
+                "Import",
+                "location",
+                RIF.replace("</location>", "</location><location>other.ttl</location>"),
+            ),
+            (
+                "Import",
+                "profile",
+                RIF.replace(
+                    "</profile>",
+                    "</profile><profile>http://www.w3.org/ns/entailment/RDF</profile>",
+                ),
+            ),
+            (
+                "Frame",
+                "object",
+                RIF.replace(
+                    "</object>",
+                    r#"</object><object><Const type="http://www.w3.org/2007/rif#iri">https://example.org/other</Const></object>"#,
+                ),
+            ),
+            (
+                "Forall",
+                "formula",
+                quantified.replace("</Forall>", &format!("{formula}</Forall>")),
+            ),
+        ] {
+            let error = parse_rif_xml(&xml, None).expect_err(element);
+            assert!(matches!(error, EntailError::RifXml(cause) if matches!(
+                cause.as_ref(),
+                RifXmlError::DuplicateChild { parent: actual_parent, element: actual_element }
+                    if *actual_parent == parent && *actual_element == element
+            )));
+        }
+    }
+
+    #[test]
+    fn materialization_preserves_constant_literal_whitespace() {
+        let xml = RIF
+            .replace(">value<", "> val<!--formatting--><![CDATA[ue]]>&#x9; <")
+            .replace(
+                ">https://example.org/s<",
+                "> https://example.org/<!--formatting-->s <",
+            );
+        let parsed = parse_rif_xml(&xml, None).expect("literal and IRI constants");
+        let source = RdfDatasetBuilder::new().freeze().expect("empty RDF source");
+        let (closure, _) =
+            materialize(&source, Materialization::Rif(&parsed.ruleset)).expect("materialize RIF");
+        let mut facts = Vec::new();
+        fill_dataset_facts(&closure, &mut facts);
+        assert_eq!(
+            facts,
+            [(
+                TermValue::iri("https://example.org/s"),
+                TermValue::iri("https://example.org/p"),
+                TermValue::typed_literal(" value\t ", purrdf_xsd::datatype::XSD_STRING),
+            )]
         );
     }
 
