@@ -19,14 +19,26 @@ It writes new TOML rather than reconstructing the original presentation.
 
 ```rust
 use purrdf_model::{Decode, Encode, InputLimits, ModelError, Sink, decode, encode};
+use purrdf_toml::Bounds;
 use purrdf_toml::typed::Toml;
 
+/// The one byte ceiling of a configuration: `save` refuses a larger document
+/// and `load` refuses a larger input, so a saved file always loads.
+const CONFIG_BYTES: usize = 64 * 1024;
+
+fn codec() -> Toml {
+    Toml::new(Bounds {
+        max_source_bytes: CONFIG_BYTES as u64,
+        ..Bounds::standard()
+    })
+}
+
 fn load<'de, T: Decode<'de>>(input: &'de [u8]) -> Result<T, ModelError> {
-    decode(&Toml::default(), input, InputLimits { max_bytes: 64 * 1024 })
+    decode(&codec(), input, InputLimits { max_bytes: CONFIG_BYTES })
 }
 
 fn save(value: &impl Encode, output: &mut impl Sink) -> Result<(), ModelError> {
-    encode(&Toml::default(), value, output)
+    encode(&codec(), value, output)
 }
 ```
 
