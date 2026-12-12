@@ -312,6 +312,32 @@ Cutover staging:
   prerequisites (including the `purrdf-datalog` crates.io bootstrap), and the
   per-layer port order with its seams.
 
+## RIF rules and groups
+
+[RIF Core 1.0 rule syntax](https://www.w3.org/TR/2013/REC-rif-core-20130205/#part-rule-language)
+allows ground implications outside `Forall`. [RIF Core semantics](https://www.w3.org/TR/2013/REC-rif-core-20130205/#sec-core-semantics)
+uses [RIF BLD formula interpretation](https://www.w3.org/TR/2013/REC-rif-bld-20130205/#sec-interpretation-of-formulas),
+where an empty conjunction is true and nested groups contribute a conjunction
+of their sentences.
+The [RIF Core XML schema](https://www.w3.org/TR/2013/REC-rif-core-20130205/#sec-xml-core)
+sets the multiplicity of document, rule, frame and import fields.
+Its constant representation carries the lexical text, including the whitespace
+of an [XSD string](https://www.w3.org/TR/2012/REC-xmlschema11-2-20120405/#string).
+An `xsd:` constant applies its datatype's `whiteSpace` facet (`preserve` for `xsd:string`,
+`replace` for `xsd:normalizedString`, `collapse` for every datatype modeled by `purrdf-xsd`
+and for `xsd:language`, `xsd:Name`, `xsd:NCName` and `xsd:NMTOKEN`) and then requires the
+lexical form of those datatypes to belong to the datatype. An `xsd:` IRI outside that list keeps
+its text unchanged. A `declare` element holds only variables.
+Every variable of a rule is declared by its `Forall`. A rule with an empty premise
+asserts its head, whether it is quantified, unquantified or built directly.
+
+RIF represents RDF strings and language-tagged literals as `rdf:PlainLiteral`
+constants. The lexical form contains text followed by an `@` and a language
+suffix that can be empty. A nonempty suffix follows the RFC 5646 `langtag`
+production.
+[RIF and RDF symbol correspondence](https://www.w3.org/TR/2013/REC-rif-rdf-owl-20130205/#tab-rif-rdf-symbol-correspondence)
+[Plain literal lexical mapping](https://www.w3.org/TR/2012/REC-rdf-plain-literal-20121211/#Definition_of_the_rdf:PlainLiteral_Datatype)
+
 ## SHACL Recommendation
 
 The [2017 SHACL Recommendation](https://www.w3.org/TR/2017/REC-shacl-20170720/)

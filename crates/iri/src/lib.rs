@@ -44,7 +44,9 @@
 //!   [`langtag::canonical_case`] rewrites it in the §2.1.1 case convention
 //!   (language lower, region upper, script title, registered spelling for the
 //!   grandfathered tags). [`langtag::identity_fold`] is the RDF 1.2 value-space
-//!   fold (lowercase) every store and comparison keys a tag by. The boundary is well-formedness: subtags are never
+//!   fold (lowercase) every store and comparison keys a tag by.
+//!   [`langtag::validate_xsd_language`] owns the XSD 1.1 `xsd:language` lexical check, a flat
+//!   pattern distinct from the BCP 47 grammar. The boundary is well-formedness: subtags are never
 //!   checked against the IANA Language Subtag Registry, and RFC 4647
 //!   language-range matching is outside this crate's scope entirely.
 //! * **W3C vocabularies** — [`vocab`], one module per W3C namespace (`rdf`,

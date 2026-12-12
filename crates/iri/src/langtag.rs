@@ -783,15 +783,12 @@ impl Sections {
 ///
 /// # Identity
 ///
-/// [`PartialEq`] is structural over the whole decomposition, but [`Ord`] and
-/// [`Hash`] key on the tag string alone. Those agree, and the agreement is a
-/// property of the parser rather than a convention: a `LanguageTag` can only be
-/// produced by [`parse_with`], and for one input string every profile that
-/// accepts it yields the *same* record (the wider profiles only ever lift a
-/// bound, and the terminal profiles return the narrower profile's reading
-/// verbatim whenever one exists). So equal strings imply equal records,
-/// which is exactly what makes the [`Borrow<str>`] impl below lawful — a
-/// `HashMap` or `BTreeMap` keyed by a tag can be probed with a plain `&str`.
+/// [`PartialEq`], [`Ord`] and [`Hash`] all key on the tag string alone, so a
+/// `HashMap` or `BTreeMap` keyed by a tag can be probed with a plain `&str`
+/// ([`Borrow<str>`]). The decomposition is not part of the identity: the same
+/// string read by [`parse`] and by [`parse_langtag`] can differ in
+/// [`form`](Self::form) (`art-lojban` is both a grandfathered tag and a
+/// `langtag`), and those records are equal and share one key.
 ///
 /// # Examples
 ///
@@ -815,7 +812,7 @@ impl Sections {
 /// assert_eq!(mixed.region(), Some("us"));
 /// # Ok::<(), purrdf_iri::langtag::LanguageTagError>(())
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct LanguageTag<'a> {
     /// The input, exactly as supplied.
     tag: &'a str,
@@ -1302,6 +1299,14 @@ impl Borrow<str> for LanguageTag<'_> {
     }
 }
 
+impl PartialEq for LanguageTag<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.tag == other.tag
+    }
+}
+
+impl Eq for LanguageTag<'_> {}
+
 impl Hash for LanguageTag<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.tag.hash(state);
@@ -1436,8 +1441,8 @@ impl AsRef<str> for Extension<'_> {
 /// tag to own them. This is that form: the same decomposition over a `String`,
 /// with the trait set a map key or a sort key needs.
 ///
-/// Its identity rules are [`LanguageTag`]'s, for the same reason: structural
-/// equality, string-keyed [`Ord`] and [`Hash`], and therefore a lawful
+/// Its identity rules are [`LanguageTag`]'s, for the same reason: string-keyed
+/// [`PartialEq`], [`Ord`] and [`Hash`], and therefore a lawful
 /// [`Borrow<str>`] that lets `HashMap<LanguageTagBuf, _>` be probed with `&str`.
 ///
 /// # Examples
@@ -1465,7 +1470,7 @@ impl AsRef<str> for Extension<'_> {
 /// assert!("de-DE".parse::<LanguageTagBuf>().is_ok());
 /// # Ok::<(), purrdf_iri::langtag::LanguageTagError>(())
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct LanguageTagBuf {
     /// The tag exactly as supplied.
     tag: String,
@@ -1711,6 +1716,14 @@ impl Borrow<str> for LanguageTagBuf {
         &self.tag
     }
 }
+
+impl PartialEq for LanguageTagBuf {
+    fn eq(&self, other: &Self) -> bool {
+        self.tag == other.tag
+    }
+}
+
+impl Eq for LanguageTagBuf {}
 
 impl Hash for LanguageTagBuf {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -2061,6 +2074,106 @@ pub fn parse(tag: &str) -> Result<LanguageTag<'_>, LanguageTagError> {
     parse_with(tag, Profile::Rfc5646)
 }
 
+/// The `{1,8}` repetition XSD 1.1 Part 2 §3.3.3 puts on every subtag of an `xsd:language`
+/// value, the first and private-use ones included.
+///
+/// The number equals RFC 5646 §2.1's subtag ceiling but is a different rule: the profiles that
+/// lift the §2.1 ceiling after an `x` marker do not apply, because the schema pattern gives
+/// `x` no meaning.
+const XSD_LANGUAGE_SUBTAG_CEILING: usize = 8;
+
+/// A string outside the lexical space of `xsd:language`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum XsdLanguageError {
+    /// The shape is not `[a-zA-Z]+ ('-' [a-zA-Z0-9]+)*`.
+    Shape(LanguageTagError),
+    /// This subtag is longer than the pattern's eight characters.
+    Subtag(String),
+}
+
+impl purrdf_hash::error::StructuredError for XsdLanguageError {
+    purrdf_hash::error_visit! {
+        Shape(cause) => "xsd-language-shape" { "cause" => Cause(cause) },
+        Subtag(subtag) => "xsd-language-subtag" { "subtag" => Text(subtag) },
+    }
+}
+
+impl fmt::Display for XsdLanguageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Shape(error) => {
+                write!(
+                    f,
+                    "invalid language value ({}: {error})",
+                    error.diagnostic_code()
+                )
+            }
+            Self::Subtag(subtag) => write!(
+                f,
+                "invalid language value: subtag `{subtag}` runs past the \
+                 {XSD_LANGUAGE_SUBTAG_CEILING}-character xsd:language bound"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for XsdLanguageError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Shape(error) => Some(error),
+            Self::Subtag(_) => None,
+        }
+    }
+}
+
+/// Check `value` against the lexical space of `xsd:language`.
+///
+/// XSD 1.1 Part 2 §3.3.3 gives `language` the flat pattern
+/// `[a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*`, which has no BCP 47 production structure:
+/// `en-fr-jura` is inside it, and `x-purrdf-afrikaans` is outside it. The shape is the
+/// concrete syntaxes' `LANGTAG` terminal ([`Profile::ConcreteSyntaxLangtag`]); the eight
+/// character bound on every subtag is added here.
+///
+/// # Errors
+///
+/// [`XsdLanguageError::Shape`] for a shape the terminal refuses, and
+/// [`XsdLanguageError::Subtag`] for the first subtag past eight characters.
+///
+/// ```rust
+/// use purrdf_iri::langtag::validate_xsd_language;
+///
+/// assert!(validate_xsd_language("en-fr-jura").is_ok());
+/// assert!(validate_xsd_language("en us").is_err());
+/// assert!(validate_xsd_language("x-purrdf-afrikaans").is_err());
+/// ```
+pub fn validate_xsd_language(value: &str) -> Result<(), XsdLanguageError> {
+    parse_with(value, Profile::ConcreteSyntaxLangtag).map_err(XsdLanguageError::Shape)?;
+    // Every byte the terminal accepted is ASCII, so `len` counts the pattern's characters.
+    match value
+        .split('-')
+        .find(|subtag| subtag.len() > XSD_LANGUAGE_SUBTAG_CEILING)
+    {
+        Some(subtag) => Err(XsdLanguageError::Subtag(subtag.to_owned())),
+        None => Ok(()),
+    }
+}
+
+/// Parse the RFC 5646 `langtag` production, including an optional private-use suffix.
+///
+/// A grandfathered spelling is accepted when it independently satisfies `langtag`.
+///
+/// # Errors
+/// Returns the native grammar refusal for input outside the `langtag` production.
+pub fn parse_langtag(tag: &str) -> Result<LanguageTag<'_>, LanguageTagError> {
+    let profile = Profile::Rfc5646;
+    let control = Control { checkpoint: None };
+    resident_tag(
+        check_subtag_envelope(tag, profile, control)
+            .and_then(|()| parse_langtag_production(tag, Cursor::new(tag, control), profile)),
+    )
+}
+
 /// Parses `tag` against the grammar `profile` names.
 ///
 /// For the two RFC 5646 profiles the decomposition is the one [`parse`]
@@ -2099,13 +2212,16 @@ pub fn parse(tag: &str) -> Result<LanguageTag<'_>, LanguageTagError> {
 /// A typed [`LanguageTagError`] naming the production that refused; see that
 /// type for the failure map.
 pub fn parse_with(tag: &str, profile: Profile) -> Result<LanguageTag<'_>, LanguageTagError> {
-    match parse_native(tag, profile, Control { checkpoint: None }) {
-        Ok(tag) => Ok(tag),
-        Err(purrdf_lex::control::ControlledError::Native(cause)) => Err(cause),
-        Err(purrdf_lex::control::ControlledError::Control(_)) => {
+    resident_tag(parse_native(tag, profile, Control { checkpoint: None }))
+}
+
+fn resident_tag(parsed: ReadResult<LanguageTag<'_>>) -> Result<LanguageTag<'_>, LanguageTagError> {
+    parsed.map_err(|error| match error {
+        purrdf_lex::control::ControlledError::Native(cause) => cause,
+        purrdf_lex::control::ControlledError::Control(_) => {
             unreachable!("resident language parser has no callback")
         }
-    }
+    })
 }
 
 type ReadResult<T> = Result<
@@ -2214,6 +2330,14 @@ fn parse_native<'a>(
         return Ok(LanguageTag::whole(tag, TagForm::PrivateUse, Some(span)));
     }
 
+    parse_langtag_production(tag, cursor, profile)
+}
+
+fn parse_langtag_production<'a>(
+    tag: &'a str,
+    mut cursor: Cursor<'a, '_>,
+    profile: Profile,
+) -> ReadResult<LanguageTag<'a>> {
     // `langtag = language ["-" script] ["-" region] *("-" variant)
     //            *("-" extension) ["-" privateuse]`
     let (language, extlang) = take_language(&mut cursor)?;
@@ -2742,8 +2866,34 @@ mod tests {
     use super::{
         Extension, GRANDFATHERED, LanguageTagBuf, LanguageTagError, Profile, TagForm,
         canonical_case, canonical_case_with, identity_fold, is_identity_folded, is_well_formed,
-        is_well_formed_with, parse, parse_with,
+        is_well_formed_with, parse, parse_langtag, parse_with,
     };
+
+    /// Equality agrees with `Ord`, `Hash` and `Borrow<str>`, so a tag read by
+    /// `parse` and the same string read by `parse_langtag` are one collection
+    /// key even where the two productions decompose it differently
+    /// (`art-lojban` is grandfathered and also a `langtag`), while an
+    /// ordinary tag keeps its decomposition.
+    #[test]
+    fn equality_follows_the_tag_string_across_productions() {
+        use std::collections::{BTreeSet, HashSet};
+        let grandfathered = parse("art-lojban").expect("grandfathered");
+        let langtag = parse_langtag("art-lojban").expect("langtag");
+        assert_eq!(grandfathered.form(), TagForm::Grandfathered);
+        assert_eq!(langtag.form(), TagForm::Langtag);
+        assert_eq!(grandfathered, langtag);
+        assert_eq!(grandfathered.cmp(&langtag), core::cmp::Ordering::Equal);
+        assert_eq!(grandfathered.to_owned_tag(), langtag.to_owned_tag(),);
+        let mut hashed = HashSet::with_hasher(purrdf_hash::fixed::FixedState::new());
+        hashed.extend([grandfathered, langtag]);
+        let ordered: BTreeSet<_> = [grandfathered, langtag].into_iter().collect();
+        assert_eq!((hashed.len(), ordered.len()), (1, 1));
+
+        let ordinary = parse("en-US").expect("ordinary");
+        assert_eq!(ordinary, parse_langtag("en-US").expect("ordinary langtag"));
+        assert_eq!(ordinary.region(), Some("US"));
+        assert_ne!(ordinary, parse("en-GB").expect("neighbour"));
+    }
 
     /// The identity fold agrees with Unicode lowercasing on every well-formed
     /// tag, is idempotent, and is what `is_identity_folded` tests.

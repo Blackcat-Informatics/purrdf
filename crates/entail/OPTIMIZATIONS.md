@@ -11,6 +11,10 @@ and reports. The Datalog substrate has its own [notes](../datalog/OPTIMIZATIONS.
 - **Interned fixpoint.** `materialize` evaluates `calculus_program(regime)` through
   `purrdf-datalog` in interned `TermId` space, with no string round-trip: the restricted
   chase for RDF and RDFS, the semi-naive fixpoint for OWL-RL and D.
+- **RIF output assembly.** Materialization reads live Datalog row IDs,
+  borrows their dictionary spellings, and sorts only added triples by
+  first-seen RDF term ID. `benches/rif_materialization.rs` measures allocations
+  over a source and one copying rule.
 - **Schema preparation shared across instances.** `Reasoner` prepares schema-invariant class
   cardinality contradictions with its ontology once; instances sharing a class reuse that
   entry, and a healthy entry holds no copied bound-proof tree.
@@ -24,8 +28,8 @@ and reports. The Datalog substrate has its own [notes](../datalog/OPTIMIZATIONS.
 - `materialize_with(ds, plan, &EvalOptions, stop)` states the stored-fact and join-step
   limits and a stop signal (`Option<&Arc<dyn StopSignal>>`). `materialize` runs under
   `EvalOptions::default()`, which imposes no logical ceiling on any target; physical storage
-  admission still applies. The limits govern only the RDF, RDFS, OWL-RL and D lanes;
-  `OwlDirect` keeps its own step and work caps, and `Simple` and `Rif` ignore them.
+  admission still applies. The fact, join and term-arena limits govern RDF, RDFS,
+  OWL-RL, D and RIF. `OwlDirect` uses its own step and work caps.
 - `Reasoner::new(&ds)` is the cheap constructor. `Reasoner::with_proofs(&ds, &mut control)`
   additionally records proofs; it costs a canonicalization of the dataset, a clausification
   contract per call and one instrumented tableau trace per run, with identical verdicts.

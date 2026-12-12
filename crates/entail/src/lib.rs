@@ -1117,16 +1117,14 @@ pub fn materialize_until<D: DatasetView>(
 /// closure any larger limits would, and its report's
 /// [`contract_hash`](ReasoningReport::contract_hash) names the calculus under `options`.
 ///
-/// `Simple` evaluates nothing, `OwlDirect` is the tableau under its own step and work
-/// caps, and `Rif` is evaluated by this crate's RIF forward chainer, so none of the three
-/// is governed by `options`: their closures are exactly [`materialize_until`]'s. Their
-/// reports still name the calculus under `options`, so every report one call produces
-/// carries an identity computed the same way on every target. The term limits of
-/// `options` govern no lane, because no lane's calculus carries a guard.
+/// `Rif` applies the stored-fact, join-step and term-arena limits to its
+/// default-graph fixpoint. `Simple` evaluates nothing, and `OwlDirect` uses
+/// the tableau's own step and work caps. Reports identify the calculus under `options`.
 ///
 /// # Errors
 ///
-/// Every error [`materialize_until`] returns.
+/// Propagates the errors from [`materialize_until`]. When a limit is exceeded,
+/// returns [`EntailError::Evaluate`] or [`EntailError::Chase`], according to the calculus.
 pub fn materialize_with<D: DatasetView>(
     ds: &D,
     plan: Materialization<'_>,

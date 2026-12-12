@@ -62,6 +62,10 @@ harness = false
 name = "chase_certificates"
 harness = false
 
+[[bench]]
+name = "demand_preparation"
+harness = false
+
 # The same production evaluator and proof assertions execute natively and in Node
 # through the workspace wasm runner; no libtest runtime is assumed on wasm32.
 [[test]]

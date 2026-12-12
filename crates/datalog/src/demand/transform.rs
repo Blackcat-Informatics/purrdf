@@ -8,7 +8,9 @@ use super::{
     PreparedDemand, StoreShape, TermDictionary,
 };
 use crate::guard::Negation;
+use crate::plan::Executable;
 use purrdf_hash::{Domain, frame::frame_le_into};
+use purrdf_lex::walk::WorkList;
 use std::sync::Arc;
 
 const NAMESPACE: Domain = Domain::new(b"purrdf-datalog/demand-predicates/v1");
@@ -235,43 +237,52 @@ fn discovery<const N: usize>(rule: &DlClause<N>) -> Vec<Vec<ClauseAtom<N>>> {
     result
 }
 
-fn descriptors<const N: usize>(rules: &[DlClause<N>], goal: &ClauseAtom<N>) -> Vec<Descriptor> {
-    let mut found = BTreeSet::from([Descriptor {
+fn descriptors<const N: usize>(program: &Executable<N>, goal: &ClauseAtom<N>) -> Vec<Descriptor>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let seed = Descriptor {
         predicate: Predicate::of(goal),
         pattern: pattern(goal, &BTreeSet::new()),
-    }]);
-    loop {
-        let mut next = found.clone();
-        for demand in &found {
-            for rule in rules.iter().filter(|rule| {
-                demand
-                    .predicate
-                    .accepts(rule.datalog_head().expect("validated head"))
-            }) {
-                let rule = specialize(rule, &demand.predicate);
-                for body in discovery(&rule) {
-                    let mut bound =
-                        head_bindings(rule.datalog_head().expect("validated head"), demand);
-                    for atom in body {
-                        if rules.iter().any(|definition| {
-                            Predicate::of(&atom)
-                                .accepts(definition.datalog_head().expect("validated head"))
-                        }) {
-                            next.insert(Descriptor {
-                                predicate: Predicate::of(&atom),
-                                pattern: pattern(&atom, &bound),
-                            });
+    };
+    let mut pending = WorkList::<_, 8>::with(seed.clone());
+    let mut found = BTreeSet::from([seed]);
+    let heads = program.head_predicates();
+    let variable_head = program.derives_any_predicate();
+    let derives = |atom: &ClauseAtom<N>| {
+        variable_head
+            || atom
+                .predicate()
+                .surface()
+                .map_or(!heads.is_empty(), |surface| heads.contains(&surface))
+    };
+    while let Some(demand) = pending.pop() {
+        for rule in program.rules().iter().filter(|rule| {
+            demand
+                .predicate
+                .accepts(rule.datalog_head().expect("validated head"))
+        }) {
+            let rule = specialize(rule, &demand.predicate);
+            for body in discovery(&rule) {
+                let mut bound =
+                    head_bindings(rule.datalog_head().expect("validated head"), &demand);
+                for atom in body {
+                    if derives(&atom) {
+                        let next = Descriptor {
+                            predicate: Predicate::of(&atom),
+                            pattern: pattern(&atom, &bound),
+                        };
+                        if found.insert(next.clone()) {
+                            pending.push(next);
                         }
-                        bind(&atom, &mut bound);
                     }
+                    bind(&atom, &mut bound);
                 }
             }
         }
-        if next == found {
-            break;
-        }
-        found = next;
     }
+    // The complete sorted set supplies the same antichain and private namespace
+    // ordinals for every discovery order.
     found
         .iter()
         .filter(|entry| {
@@ -409,8 +420,10 @@ pub(super) fn prepare<D: TermDictionary, const N: usize>(
 where
     Arity<N>: StoreShape<N>,
 {
-    crate::seminaive::compile(rules.to_vec()).map_err(DemandError::Compile)?;
-    let descriptors = descriptors(rules, goal);
+    let descriptors = descriptors(
+        &crate::seminaive::compile(rules.to_vec()).map_err(DemandError::Compile)?,
+        goal,
+    );
     let selected: Vec<_> = descriptors
         .iter()
         .enumerate()
