@@ -29,7 +29,7 @@
 use crate::allocation::{Admission, Memory, Resident, StorageError};
 use std::borrow::Cow;
 
-use crate::scan::{ByteClass, byte_run_count, find_first_json_string_special};
+use crate::scan::{ByteClass, byte_run_count, find_byte, find_first_json_string_special};
 
 /// Which JSON string spelling a writer emits. All four are valid RFC 8259
 /// string bodies and decode to the same text; the choice is fixed by the bytes
@@ -498,7 +498,7 @@ pub fn unescape(body: &str) -> Result<Cow<'_, str>, JsonEscapeError> {
 /// Returns the first invalid escape and its offset.
 pub(crate) fn decoded_len(body: &str) -> Result<usize, JsonEscapeError> {
     let mut length = 0;
-    if let Some(first) = body.as_bytes().iter().position(|&byte| byte == b'\\') {
+    if let Some(first) = find_escape(body.as_bytes()) {
         walk_escaped(body, first, |text, _| {
             // An escape's decoded UTF-8 is never longer than its wire spelling.
             length += text.len();
@@ -510,13 +510,24 @@ pub(crate) fn decoded_len(body: &str) -> Result<usize, JsonEscapeError> {
     Ok(length)
 }
 
+#[inline]
+fn find_escape(bytes: &[u8]) -> Option<usize> {
+    match bytes.first() {
+        Some(b'\\') => Some(0),
+        None => None,
+        _ => find_byte(bytes, b'\\'),
+    }
+}
+
 fn walk_escaped(
     body: &str,
     first: usize,
     mut visit: impl FnMut(&str, usize) -> Result<(), JsonEscapeError>,
 ) -> Result<(), JsonEscapeError> {
     let bytes = body.as_bytes();
-    visit(&body[..first], first)?;
+    if first != 0 {
+        visit(&body[..first], first)?;
+    }
     let mut at = first;
     loop {
         let (decoded, width) = decode_escape(&bytes[at..]).map_err(|error| JsonEscapeError {
@@ -526,11 +537,10 @@ fn walk_escaped(
         visit(decoded.encode_utf8(&mut [0; 4]), at)?;
         at += width;
         // A backslash starts on a UTF-8 boundary, as does the end of an escape.
-        let run = bytes[at..]
-            .iter()
-            .position(|&byte| byte == b'\\')
-            .map_or(bytes.len(), |next| at + next);
-        visit(&body[at..run], at)?;
+        let run = find_escape(&bytes[at..]).map_or(bytes.len(), |next| at + next);
+        if run != at {
+            visit(&body[at..run], at)?;
+        }
         if run == bytes.len() {
             return Ok(());
         }
@@ -554,7 +564,7 @@ pub(crate) fn unescape_measured_with_memory<'a, S: Admission + ?Sized>(
     memory: &mut Memory<'_, S>,
 ) -> Result<Cow<'a, str>, JsonEscapeError> {
     let bytes = body.as_bytes();
-    let Some(first) = bytes.iter().position(|&b| b == b'\\') else {
+    let Some(first) = find_escape(bytes) else {
         return Ok(Cow::Borrowed(body));
     };
     let mut out = String::new();
