@@ -1271,12 +1271,16 @@ impl<'a> Reader<'a> {
                 }
             },
         };
-        for index in 0..self.attributes.len() {
-            let Some(prefix) = self.attributes[index].name.prefix() else {
+        let mut prefixed = 0;
+        for attribute in &mut self.attributes {
+            let Some(prefix) = attribute.name.prefix() else {
                 continue;
             };
             match resolve(&self.bindings, Some(prefix)) {
-                Resolution::Bound(uri) => self.attributes[index].namespace = Some(uri),
+                Resolution::Bound(uri) => {
+                    attribute.namespace = Some(uri);
+                    prefixed += 1;
+                }
                 Resolution::None | Resolution::Unbound => {
                     let prefix = prefix.to_owned();
                     return Err(XmlError::new(
@@ -1287,24 +1291,14 @@ impl<'a> Reader<'a> {
             }
         }
         // Namespaces in XML 1.0 §6.3: no two attributes with one expanded name.
-        if self.attributes.iter().any(|a| a.namespace.is_some()) {
-            let mut keys: Vec<(&str, &str, usize)> = self
-                .attributes
-                .iter()
-                .enumerate()
-                .map(|(i, a)| (a.namespace.as_deref().unwrap_or(""), a.name.local(), i))
-                .collect();
-            keys.sort_unstable();
-            if let Some(pair) = keys
-                .windows(2)
-                .find(|pair| pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1)
-            {
-                let name = self.attributes[pair[1].2].name.as_str().to_owned();
-                return Err(XmlError::new(
-                    XmlErrorKind::DuplicateAttribute(name),
-                    offset,
-                ));
-            }
+        if prefixed >= 2
+            && let Some(index) = duplicate_expanded(&self.attributes, prefixed)
+        {
+            let name = self.attributes[index].qname().to_owned();
+            return Err(XmlError::new(
+                XmlErrorKind::DuplicateAttribute(name),
+                offset,
+            ));
         }
         self.open.push(Open {
             name,
@@ -1566,6 +1560,32 @@ fn lookup<'s>(bindings: &'s [NamespaceDecl<'_>], prefix: Option<&str>) -> Option
         Some(binding) => (!binding.uri.is_empty()).then_some(&*binding.uri),
         None => (prefix == Some("xml")).then_some(XML_NAMESPACE),
     }
+}
+
+/// Unprefixed attributes already have distinct raw names and no namespace.
+/// Among collisions, report the second occurrence of the lexicographically
+/// first expanded name, regardless of the order of the pairs on the tag.
+fn duplicate_expanded(attributes: &[Attribute<'_>], prefixed: usize) -> Option<usize> {
+    let keys = attributes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, attribute)| Some((attribute.namespace()?, attribute.name(), i)));
+    if prefixed <= 16 {
+        return keys
+            .filter(|&(namespace, local, i)| {
+                attributes[..i]
+                    .iter()
+                    .any(|other| other.namespace() == Some(namespace) && other.name() == local)
+            })
+            .min()
+            .map(|(_, _, i)| i);
+    }
+    let mut sorted = Vec::with_capacity(prefixed);
+    sorted.extend(keys);
+    sorted.sort_unstable();
+    sorted
+        .windows(2)
+        .find_map(|pair| (pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1).then_some(pair[1].2))
 }
 
 /// The index of an item whose key repeats an earlier item's.

@@ -15,8 +15,19 @@ XML readers. Module detail is in the [crate README](README.md).
 - **Borrowed results.** The JSON `Reader` yields events with byte offsets over
   borrowed text, and `Str::decode` returns a `Cow<'a, str>`, so strings without
   escapes need no allocation.
-- **Streaming Unicode.** `unicode::is_nfc` streams the NFC against the input
-  rather than building the normalized string.
+- **JSON validation.** `Reader::check_value` uses the reader's nesting stack
+  and measures decoded UTF-8 lengths without materializing string values.
+  It builds a name index only for objects under `unique_members`. Tree reads
+  index the member slots directly, so even escaped keys need one owned copy.
+- **Escape scanning.** JSON unescaping and percent decoding scan long runs
+  with packed byte comparisons. Percent decoding starts at the first escape
+  and moves clean runs together when earlier triplets shortened the output.
+- **Unicode quick check.** `unicode::is_nfc` checks combining order and the
+  Unicode `NFC_Quick_Check` property. A `Maybe` result triggers a streaming
+  comparison that includes the last starter before the non-ASCII suffix.
+- **XML attribute names.** Only prefixed attributes can introduce new
+  collisions after namespace resolution. Up to sixteen prefixed attributes
+  need no sorting buffer for this check. Larger sets use a sorted index.
 - **No `unsafe` in this crate's scanners or readers, and it builds for
   `wasm32-unknown-unknown`.**
 
@@ -27,20 +38,22 @@ XML readers. Module detail is in the [crate README](README.md).
   writer's own delimiter set; `scan::find_byte` and `find_byte2` cover a single
   run-time needle.
 - **Pull reading instead of a tree.** `json::Reader` (`next_event`, `next_key`,
-  `next_item`, `skip_value`, `read_value`) lets a caller skip values it does not
-  need; `skip_value` returns the byte range skipped.
+  `next_item`, `skip_value`, `check_value`, `read_value`) can return a value's
+  byte range. Use `skip_value` for syntax alone and `check_value` to validate
+  Unicode escapes, decoded lengths and member uniqueness as configured.
 - **Explicit bounds.** `json::Limits` (`max_depth`, `max_values`,
   `max_string_bytes`, `unique_members`), `yaml::Limits` (`max_depth`,
   `max_nodes`, `max_numeric_work`, `max_numeric_bytes`) and `cbor::Limits`
   (`max_depth`) bound a read. `json::Limits::DEFAULT` leaves values and string
   length unbounded; set them for untrusted input.
 - **Admission-controlled reads.** The `*_with_memory` methods on the JSON
-  reader (`next_event_with_memory`, `read_value_with_memory`, `skip_value_with_memory`)
+  reader (`next_event_with_memory`, `read_value_with_memory`,
+  `check_value_with_memory`, `skip_value_with_memory`)
   take an `allocation::Memory` over an `allocation::Admission` implementor, which
   can refuse growth; the refusal comes back through the reader's `Error`.
   Escaped strings that may exceed the decoded length limit are measured before
-  the reader admits a decoded buffer. The admitted member index does not shift
-  existing names on insertion.
+  the reader admits a decoded buffer. With progress controls enabled, validation
+  decodes escaped text into scratch storage to preserve copy checkpoints.
 - **Validate without building.** `cbor::validate_deterministic` checks a CBOR
   item without producing a `Value`; `cbor::borrowed_prefix` and
   `cbor::decode_prefix` work on a prefix of a larger buffer. Slice validation
@@ -73,6 +86,9 @@ XML readers. Module detail is in the [crate README](README.md).
 
 ## Trade-offs
 
+- The Unicode quick check uses a read-only two-stage table. A combining
+  sequence that requires composition can take both the quick check and the
+  streaming path.
 - Tight `Limits` and admission accounting refuse valid large documents; the
   defaults are generous for depth only on JSON and CBOR, so untrusted input
   needs explicit values.
@@ -81,3 +97,13 @@ XML readers. Module detail is in the [crate README](README.md).
 - Exact terminal classes are deliberately not widened to Unicode properties,
   even where a broader test would be shorter; this is a correctness constraint,
   not a tuning knob.
+
+## Measure codec work
+
+Run `cargo bench --locked -p purrdf-lex --bench codec_counts -- --counts` on
+Linux with access to `perf` user-mode instruction counters. The benchmark
+reports allocation calls, requested bytes, retained bytes and peak working
+bytes for a batch. It drops each result inside the window. The shared counter
+runner also frees its boxed callback there, so the retained delta includes
+that one release. Use `PURRDF_LEX_ROWS` to set the batch size and
+`PURRDF_LEX_COUNT_SAMPLES` to set the number of fresh processes per row.
