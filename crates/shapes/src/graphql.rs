@@ -635,15 +635,26 @@ impl<'a> Planner<'a> {
     }
 
     fn plan(&mut self) -> Result<(), GraphqlError> {
-        for key in self.definitions.keys() {
+        let fields = crate::schema_import::generated_field_keys(self.definitions);
+        let mut bases = BTreeMap::new();
+        for key in self.definitions.keys().filter(|key| !fields.contains(*key)) {
             let base = graphql_type_name(key, "SchemaType");
             self.definition_type_names.insert(format!("{base}Input"));
+            bases.insert(key.as_str(), base.clone());
+            self.definition_type_names.insert(base);
+        }
+        // A generated field definition has no name of its own to keep, so it
+        // takes the first free spelling. Only authored definitions and the
+        // caller's fallback scalar can collide, and that stays an error.
+        for key in self.definitions.keys().filter(|key| fields.contains(*key)) {
+            let base = self.free_nested_name(&graphql_type_name(key, "SchemaType"));
+            self.definition_type_names.insert(format!("{base}Input"));
+            bases.insert(key.as_str(), base.clone());
             self.definition_type_names.insert(base);
         }
         for (key, schema) in self.definitions {
             let path = definition_path(key);
-            let base = graphql_type_name(key, "SchemaType");
-            self.plan_schema(schema, &path, &base, 0)?;
+            self.plan_schema(schema, &path, &bases[key.as_str()], 0)?;
         }
         self.resolve_reference_targets()?;
         Ok(())
@@ -1451,9 +1462,10 @@ impl<'a> Planner<'a> {
                 let endpoint = self.reference_targets.get(&key).ok_or_else(|| {
                     GraphqlError::new(format!("missing resolved GraphQL reference for {key:?}"))
                 })?;
-                let target = self.definitions.get(endpoint).ok_or_else(|| {
-                    GraphqlError::new(format!("{path}/$ref targets missing $defs key {key:?}"))
-                })?;
+                let target = purrdf_lex::assoc::get_sorted(self.definitions.members(), endpoint)
+                    .ok_or_else(|| {
+                        GraphqlError::new(format!("{path}/$ref targets missing $defs key {key:?}"))
+                    })?;
                 self.type_expression(target, &definition_path(endpoint), position)
             }
             Representation::Union => {
@@ -1680,7 +1692,7 @@ impl<'a> Planner<'a> {
         ordered_fields.sort_by(|left, right| left.1.cmp(right.1));
         for (source, graphql) in ordered_fields {
             let child_path = path.child("properties").child(source);
-            let child = properties.get(source);
+            let child = purrdf_lex::assoc::get_sorted(properties.members(), source);
             if let Some(description) = child.map(schema_doc).transpose()?.flatten() {
                 writeln!(output, "  {}", graphql_string(description))
                     .expect("writing GraphQL SDL to a String cannot fail");
@@ -2391,7 +2403,8 @@ fn analyse_alternative(
         if !seen.insert(key.clone()) {
             return Ok(None);
         }
-        let Some(target) = definitions.get(&key) else {
+        let Some(target) = purrdf_lex::assoc::get_sorted(definitions.members(), key.as_str())
+        else {
             return Ok(None);
         };
         current = target;
@@ -2839,11 +2852,12 @@ fn schema_allows_null(
                     if !active_references.insert(key.clone()) {
                         return Ok(true);
                     }
-                    current = definitions.get(&key).ok_or_else(|| {
-                        GraphqlError::new(format!(
-                            "nullable schema targets missing definition {key:?}"
-                        ))
-                    })?;
+                    current = purrdf_lex::assoc::get_sorted(definitions.members(), key.as_str())
+                        .ok_or_else(|| {
+                            GraphqlError::new(format!(
+                                "nullable schema targets missing definition {key:?}"
+                            ))
+                        })?;
                     continue;
                 }
                 if let Some(kinds) = declared_types(object, &SchemaPath::root())? {
@@ -3919,6 +3933,27 @@ mod tests {
                 .expect_err("malformed schema must fail");
             assert!(error.to_string().contains(expected), "{error}");
         }
+    }
+
+    /// A schema that was not compiled by this crate has no generated field
+    /// definitions: an authored definition keeps its normalized type name even
+    /// when another authored definition derives a colliding input name.
+    #[test]
+    fn an_authored_definition_spelled_like_a_generated_field_keeps_its_name() {
+        let schema = json!({
+            "$defs": {
+                "OntologyField1": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": { "value": { "type": "string" } }
+                },
+                "OntologyField1Input": { "type": "string" }
+            }
+        });
+        let emitted = emit_graphql(&compiled(&schema), &config()).expect("authored names emit");
+        let sdl = std::str::from_utf8(&emitted.artifacts[GRAPHQL_SCHEMA_PATH]).expect("UTF-8");
+        assert!(sdl.contains("type OntologyField1 "), "{sdl}");
+        assert!(!sdl.contains("OntologyField1Nested"), "{sdl}");
     }
 
     #[test]

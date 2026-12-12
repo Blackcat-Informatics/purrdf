@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+@prefix ex: <https://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:selected {
+    ex:book a ex:Book ; ex:rank 2 ; ex:limit 10 ; ex:offset "-1"^^xsd:negativeInteger ; ex:author ex:person ; ex:note_label "a", "b" .
+    ex:book ex:muted true ; ex:context "retained" .
+    ex:person a ex:Person ; ex:name "Ada" .
+}
+ex:other {
+    ex:book a ex:Book ; ex:rank 12 ; ex:limit 10 ; ex:author ex:person ; ex:note_label "a", "b", "c" .
+    ex:person a ex:Person ; ex:name "Ada" .
+    ex:editor ex:edits ex:book .
+    ex:book ex:forbidden "invalid" ; ex:context "invalid" ; ex:muted false .
+}
+ex:wrongAuthorClass {
+    ex:book a ex:Book ; ex:rank 2 ; ex:limit 10 ; ex:author ex:person .
+    ex:book ex:muted false .
+    ex:person a ex:OtherClass .
+}

@@ -81,7 +81,8 @@ jobs:
           cargo --version --verbose > "$evidence/cargo-version.txt"
           cargo-deny --version > "$evidence/scanner-version.txt"
           for required in Cargo.lock crates/capnp/codegen/Cargo.lock crates/gts/fuzz/Cargo.lock \
-              crates/jsonschema/tests/preserve_order_consumer/Cargo.lock; do
+              crates/jsonschema/tests/preserve_order_consumer/Cargo.lock \
+              docs/examples/shacl-rust-model/Cargo.lock; do
             if ! git ls-files --error-unmatch -- "$required" > /dev/null || [[ ! -f "$required" ]]; then
               echo "::error::Required Cargo lock is missing or untracked at $required."
               exit 1

@@ -1396,8 +1396,8 @@ fn iri_only_output_changes_only_in_owl_values_precision_and_openapi_references()
     // shaped-only schema and coverage are byte-identical. OpenAPI references
     // move to components/schemas without changing their targets. The ontology-complete ones
     // differ only in the value schemas of the OWL-derived properties and in
-    // coverage precision, plus the shared `Literal` definition they
-    // reference. Under the OWL 2 RDF-Based Semantics every property takes a
+    // coverage precision, plus the shared field and `Literal` definitions
+    // they reference. Under the OWL 2 RDF-Based Semantics every property takes a
     // node or a well-typed literal: a datatype range is read by value space
     // (`xsd:string` admits `xsd:token`, `xsd:integer` the other integer
     // datatypes) and admits a node, which may denote a data value; a class
@@ -1414,6 +1414,9 @@ fn iri_only_output_changes_only_in_owl_values_precision_and_openapi_references()
             return false;
         };
         rest.starts_with("Literal")
+            || rest
+                .strip_prefix("OntologyField")
+                .is_some_and(|suffix| suffix.parse::<usize>().is_ok())
             || (rest.contains("/properties/") && !rest.starts_with("Person/properties/ex:name"))
     };
     let allowed = |heading: &str, path: &str| -> bool {
@@ -1908,8 +1911,11 @@ fn reported_outcomes_match_every_emitter_on_an_agent_provenance_slice() {
     assert!(checked >= 9, "the slice exercises the outcomes ({checked})");
     // The global range from owl:Thing reaches every class's homepage field.
     assert!(
-        purrdf_lex::json::write_compact(&schema["$defs"]["Document"]["properties"]["ex:homepage"])
-            .contains("xsd:anyURI")
+        with_references(
+            &schema["$defs"]["Document"]["properties"]["ex:homepage"],
+            &schema
+        )
+        .contains("xsd:anyURI")
     );
     // The slice's named inverse resolves: Plan's restriction is on
     // wasGeneratedBy, which the class then requires.
@@ -2086,6 +2092,67 @@ fn graphql_names_literal_enumerations_beside_their_array_form() {
         .expect("an sh:in enumeration is a GraphQL enum");
     let sdl = std::str::from_utf8(&graphql.artifacts[GRAPHQL_SCHEMA_PATH]).expect("UTF-8");
     assert!(sdl.contains("enum "), "{sdl}");
+}
+
+/// A universal domain inherited through an inverse includes shape-only classes.
+/// Reusing the field preserves both document views and their language projections.
+#[test]
+fn inverse_universal_domain_shares_an_optional_field_across_classes() {
+    let (compilation, _) = compile_both(
+        "ex:Target a sh:NodeShape ; sh:targetClass ex:A .",
+        "ex:B a owl:Class .
+         ex:ontology-Field1 a owl:Class .
+         ex:OntologyField2 a owl:Class .
+         ex:impossible a owl:ObjectProperty, owl:FunctionalProperty ; rdfs:range owl:Nothing .
+         ex:tag a owl:ObjectProperty ; owl:inverseOf ex:taggedBy .
+         ex:taggedBy a owl:ObjectProperty ; rdfs:range owl:Thing .",
+        SchemaSurfaceMode::OntologyComplete,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    );
+    let compiled = &compilation.compiled;
+    let schema = purrdf_lex::json::read(&compiled.schema_json).expect("JSON Schema");
+    let api = purrdf_lex::json::read(&compiled.openapi_json).expect("OpenAPI");
+    let defs = &schema["$defs"];
+    let reference = defs["A"]["properties"]["ex:tag"]["$ref"]
+        .as_str()
+        .expect("shared field");
+    let key = reference.strip_prefix("#/$defs/").expect("local reference");
+    assert!(!matches!(key, "OntologyField1" | "OntologyField2"));
+    assert!(defs[key]["anyOf"].as_array().is_some());
+    for class in ["A", "B", "ontology-Field1", "OntologyField2"] {
+        assert_eq!(defs[class]["properties"]["ex:impossible"], false);
+        assert_eq!(
+            defs[class]["properties"]["ex:tag"]["$ref"].as_str(),
+            Some(reference)
+        );
+        let components = &api["components"]["schemas"];
+        let pointer = format!("#/components/schemas/{key}");
+        assert_eq!(
+            components[class]["properties"]["ex:tag"]["$ref"].as_str(),
+            Some(pointer.as_str())
+        );
+        assert!(components[key]["anyOf"].as_array().is_some());
+    }
+    let node = purrdf_lex::json::write_compact(&defs["Node"]);
+    assert!(!node.contains(reference));
+    emit_typescript(compiled, &typescript_config()).expect("shared field TypeScript");
+    emit_graphql(compiled, &graphql_config()).expect("shared field GraphQL");
+    let linkml = emit_linkml(compiled, &linkml_config()).expect("shared field LinkML");
+    let document = linkml.document.as_value();
+    assert_eq!(document["slots"]["ex:tag"]["required"], false);
+    assert_eq!(document["slots"]["ex:tag"]["alias"], "ex:tag");
+    for class in ["A", "B"] {
+        let slots = document["classes"][class]["slots"]
+            .as_array()
+            .expect("shared slots");
+        assert!(slots.iter().any(|slot| slot == "ex:tag"));
+        assert!(
+            document["classes"][class]["attributes"]
+                .get("ex:tag")
+                .is_none()
+        );
+    }
+    emit_pydantic(compiled, &pydantic_config()).expect("shared field Pydantic");
 }
 
 fn coverage_cell<'a>(
@@ -2377,4 +2444,299 @@ fn an_external_shape_cell_reports_xml_approximation_at_its_actual_validator() {
 fn has_pointer_prefix(subject: &purrdf_core::LossSubject, prefix: &[&str]) -> bool {
     matches!(subject, purrdf_core::LossSubject::Pointer(tokens)
         if tokens.len() >= prefix.len() && tokens.iter().zip(prefix).all(|(a, b)| a == b))
+}
+
+/// The reverse importer reads a shared field as the property it stands for:
+/// an optional multivalued property stays unbounded, no class is invented for
+/// the generated definition, and a real class that has the generated spelling
+/// stays a class.
+#[test]
+fn shared_field_definitions_import_as_property_schemas_not_classes() {
+    for (real_class, range) in [
+        ("", "rdf:langString"),
+        ("", "ex:Target"),
+        ("ex:OntologyField1 a owl:Class .", "rdf:langString"),
+    ] {
+        let (compilation, _) = compile_both(
+            "ex:Target a sh:NodeShape ; sh:targetClass ex:Target .",
+            &format!(
+                "ex:A a owl:Class . ex:B a owl:Class . ex:Target a owl:Class . {real_class}
+                 ex:tag a owl:ObjectProperty ; rdfs:range {range} ."
+            ),
+            SchemaSurfaceMode::OntologyComplete,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        );
+        let schema = purrdf_lex::json::read(&compilation.compiled.schema_json).expect("schema");
+        let shared = schema["$defs"]["A"]["properties"]["ex:tag"]["$ref"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "{range} must be shared: {}",
+                    compilation.compiled.schema_json
+                )
+            });
+        assert!(
+            real_class.is_empty() || shared != "#/$defs/OntologyField1",
+            "{real_class}"
+        );
+        let imported =
+            purrdf_shapes::import_compiled_schema(&compilation.compiled, &import_config())
+                .expect("import");
+        let class_names: Vec<String> = imported
+            .shapes
+            .node_shapes
+            .iter()
+            .map(|shape| shape.id.to_string())
+            .collect();
+        let has_generated_class = class_names
+            .iter()
+            .any(|name| name.contains("OntologyField") && real_class.is_empty());
+        assert!(!has_generated_class, "{class_names:?}");
+        assert_eq!(
+            class_names
+                .iter()
+                .any(|name| name.contains("OntologyField1")),
+            !real_class.is_empty(),
+            "{class_names:?}"
+        );
+        for shape in &imported.shapes.node_shapes {
+            for property in &shape.property_shapes {
+                let constraints = format!("{:?}", property.constraints);
+                assert!(!constraints.contains("MaxCount"), "{constraints}");
+                assert!(!constraints.contains("OntologyField"), "{constraints}");
+            }
+        }
+    }
+}
+
+/// A generated shared field definition that emits as a LinkML class (a
+/// functional language-string field has only object alternatives) does not
+/// become a class on reverse import, and a real class with the generated
+/// spelling still does.
+#[test]
+fn linkml_shared_field_definitions_import_as_property_schemas_not_classes() {
+    for real_class in ["", "ex:OntologyField1 a owl:Class ."] {
+        let (compilation, _) = compile_both(
+            "ex:Target a sh:NodeShape ; sh:targetClass ex:Target .",
+            &format!(
+                "ex:A a owl:Class . ex:B a owl:Class . ex:Target a owl:Class . {real_class}
+                 ex:tag a owl:ObjectProperty, owl:FunctionalProperty ; rdfs:range rdf:langString ."
+            ),
+            SchemaSurfaceMode::OntologyComplete,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        );
+        let linkml = emit_linkml(&compilation.compiled, &linkml_config()).expect("LinkML emits");
+        let imported = purrdf_shapes::import_linkml_package(&linkml, &import_config())
+            .expect("LinkML reads back");
+        let generated_classes = imported
+            .shapes
+            .node_shapes
+            .iter()
+            .filter(|shape| shape.id.to_string().contains("OntologyField"))
+            .count();
+        assert_eq!(
+            generated_classes,
+            usize::from(!real_class.is_empty()),
+            "{real_class:?}"
+        );
+    }
+}
+
+/// Import reads a shared property definition at every use. A caller's limit on
+/// the schema nodes those uses read refuses an artifact that expands past it,
+/// and reads the same definition used less.
+#[test]
+fn shared_definition_expansion_is_bounded_by_the_configured_limit() {
+    let (compilation, _) = compile_both(
+        "ex:Target a sh:NodeShape ; sh:targetClass ex:Target .",
+        "ex:A a owl:Class . ex:B a owl:Class . ex:Target a owl:Class .
+         ex:tag a owl:ObjectProperty ; rdfs:range ex:Target .",
+        SchemaSurfaceMode::OntologyComplete,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    );
+    let base = purrdf_lex::json::read(&compilation.compiled.schema_json).expect("schema");
+    let key = base["$defs"]["A"]["properties"]["ex:tag"]["$ref"]
+        .as_str()
+        .and_then(|reference| reference.strip_prefix("#/$defs/"))
+        .expect("shared field")
+        .to_owned();
+    let members = (0..2100)
+        .map(|index| format!("\"v{index}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    let body = purrdf_lex::json::read(&format!("{{\"enum\":[{members}]}}")).expect("body");
+    let reference =
+        purrdf_lex::json::read(&format!("{{\"$ref\":\"#/$defs/{key}\"}}")).expect("reference");
+    let limited = import_config().with_shared_expansion_limit(1_000_000);
+    let import = |uses: usize| {
+        let mut document = base.clone();
+        document["$defs"][key.as_str()] = body.clone();
+        for index in 0..uses {
+            document["$defs"]["A"]["properties"][format!("ex:p{index}").as_str()] =
+                reference.clone();
+        }
+        let text = purrdf_lex::json::write_compact(&document);
+        purrdf_shapes::import_json_schema(&text, &limited)
+    };
+    let refused = import(2100).expect_err("4.4 million expanded nodes exceed the limit");
+    assert!(
+        refused.to_string().contains("configured limit of 1000000"),
+        "{refused}"
+    );
+    import(100).expect("210 thousand expanded nodes fit the limit");
+}
+
+/// The compiler's own output for a many-class ontology imports under the default
+/// configuration: 28 domainless non-functional string properties, each a shared
+/// definition used by a thousand classes, expand to millions of schema nodes. A
+/// caller limit below that total refuses the same artifact.
+#[test]
+fn a_many_class_ontology_imports_with_its_shared_fields_expanded() {
+    let classes = (0..1000)
+        .map(|index| format!("ex:C{index} a owl:Class ."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let properties = (0..28)
+        .map(|index| format!("ex:p{index} a owl:DatatypeProperty ; rdfs:range xsd:string ."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (compilation, _) = compile_both(
+        "",
+        &format!("{classes}\n{properties}"),
+        SchemaSurfaceMode::OntologyComplete,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    );
+    let schema = purrdf_lex::json::read(&compilation.compiled.schema_json).expect("schema");
+    assert!(
+        schema["$defs"]["C0"]["properties"]["ex:p0"]["$ref"]
+            .as_str()
+            .is_some(),
+        "the properties are shared"
+    );
+    let limited = import_config().with_shared_expansion_limit(4_000_000);
+    let refused = purrdf_shapes::import_compiled_schema(&compilation.compiled, &limited)
+        .expect_err("the uses read pass four million schema nodes");
+    assert!(
+        refused.to_string().contains("configured limit of 4000000"),
+        "{refused}"
+    );
+    let imported = purrdf_shapes::import_compiled_schema(&compilation.compiled, &import_config())
+        .expect("the compiler's output imports");
+    let uses: usize = imported
+        .shapes
+        .node_shapes
+        .iter()
+        .map(|shape| shape.property_shapes.len())
+        .sum();
+    assert!(uses >= 28_000, "{uses}");
+}
+
+/// A caller whose primary namespace differs from the compiling one still reads
+/// a shared multivalued field as its property schema: no class, no single-value
+/// cardinality.
+#[test]
+fn shared_fields_import_under_a_different_primary_namespace() {
+    let (compilation, _) = compile_both(
+        "ex:Target a sh:NodeShape ; sh:targetClass ex:Target .",
+        "ex:A a owl:Class . ex:B a owl:Class . ex:Target a owl:Class .
+         ex:tag a owl:ObjectProperty ; rdfs:range ex:Target .",
+        SchemaSurfaceMode::OntologyComplete,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    );
+    let schema = purrdf_lex::json::read(&compilation.compiled.schema_json).expect("schema");
+    assert!(
+        schema["$defs"]["A"]["properties"]["ex:tag"]["$ref"]
+            .as_str()
+            .is_some()
+    );
+    let other = Namespaces::new(
+        "ex",
+        &[("ex".to_owned(), "https://example.org/other/".to_owned())],
+    )
+    .expect("namespace config");
+    let xsd = |local: &str| format!("http://www.w3.org/2001/XMLSchema#{local}");
+    let config = purrdf_shapes::SchemaImportConfig::new(
+        other,
+        purrdf_shapes::SchemaDatatypeMap::new(
+            xsd("string"),
+            xsd("boolean"),
+            xsd("integer"),
+            xsd("decimal"),
+            xsd("dateTime"),
+            xsd("date"),
+            xsd("time"),
+            xsd("anyURI"),
+        )
+        .expect("datatype map"),
+    );
+    let imported =
+        purrdf_shapes::import_compiled_schema(&compilation.compiled, &config).expect("import");
+    for shape in &imported.shapes.node_shapes {
+        assert!(
+            !shape.id.to_string().contains("OntologyField"),
+            "{}",
+            shape.id
+        );
+        for property in &shape.property_shapes {
+            let constraints = format!("{:?}", property.constraints);
+            assert!(!constraints.contains("MaxCount"), "{constraints}");
+            assert!(!constraints.contains("OntologyField"), "{constraints}");
+        }
+    }
+}
+
+fn import_config() -> purrdf_shapes::SchemaImportConfig {
+    let xsd = |local: &str| format!("http://www.w3.org/2001/XMLSchema#{local}");
+    purrdf_shapes::SchemaImportConfig::new(
+        namespaces(),
+        purrdf_shapes::SchemaDatatypeMap::new(
+            xsd("string"),
+            xsd("boolean"),
+            xsd("integer"),
+            xsd("decimal"),
+            xsd("dateTime"),
+            xsd("date"),
+            xsd("time"),
+            xsd("anyURI"),
+        )
+        .expect("datatype map"),
+    )
+}
+
+/// A generated shared field definition takes a free GraphQL type name when the
+/// caller's fallback scalar has its spelling, and a neighbouring fallback name
+/// emits unchanged.
+#[test]
+fn shared_field_definition_avoids_the_fallback_scalar_name() {
+    let (compilation, _) = compile_both(
+        "ex:Target a sh:NodeShape ; sh:targetClass ex:A .",
+        "ex:B a owl:Class .
+         ex:label a owl:DatatypeProperty, owl:FunctionalProperty ; rdfs:range rdf:langString .",
+        SchemaSurfaceMode::OntologyComplete,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    );
+    let schema = purrdf_lex::json::read(&compilation.compiled.schema_json).expect("schema");
+    assert_eq!(
+        schema["$defs"]["A"]["properties"]["ex:label"]["$ref"].as_str(),
+        Some("#/$defs/OntologyField1"),
+        "{}",
+        compilation.compiled.schema_json
+    );
+    for fallback in ["OntologyField1", "RdfValue"] {
+        let config = GraphqlConfig::new(
+            "ExampleOntology",
+            "Example GraphQL package.",
+            "Example GraphQL module.",
+            fallback,
+        )
+        .expect("GraphQL config");
+        let package = emit_graphql(&compilation.compiled, &config)
+            .unwrap_or_else(|error| panic!("{fallback}: {error}"));
+        let sdl = std::str::from_utf8(&package.artifacts[GRAPHQL_SCHEMA_PATH]).expect("UTF-8");
+        assert_eq!(
+            sdl.matches(&format!("scalar {fallback}\n")).count(),
+            1,
+            "{sdl}"
+        );
+    }
 }
