@@ -13,8 +13,8 @@ use std::hint::black_box;
 use purrdf_hash::Backend as _;
 use purrdf_hash::backend::{Crc32Backend, HexBackend, Sha1Backend};
 use purrdf_hash::hex::{
-    Lower, decode, decode_32, decode_32_canonical, decode_canonical, encode, encode_into,
-    encode_to_slice, encode_upper_to_slice,
+    Lower, decode, decode_32, decode_32_canonical, decode_canonical, decode_to_slice, decoded_len,
+    encode, encode_into, encode_to_slice, encode_upper_to_slice,
 };
 use purrdf_hash::md5::Md5;
 use purrdf_hash::sha2::{Sha256, Sha512};
@@ -120,15 +120,35 @@ fn hex(c: &mut Bench) {
             });
         });
         let digits = encode(&data);
+        group.bench_with_input(
+            BenchmarkId::new("decoded_len", len),
+            &digits,
+            |b, digits| {
+                b.iter(|| decoded_len(black_box(digits)));
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("decode_to_slice", len),
+            &digits,
+            |b, digits| b.iter(|| decode_to_slice(black_box(digits), black_box(&mut out))),
+        );
         group.bench_with_input(BenchmarkId::new("decode", len), &digits, |b, digits| {
-            b.iter(|| decode(black_box(digits)).map(|bytes| bytes.len()));
+            b.iter(|| decode(black_box(digits)));
         });
         group.bench_with_input(
             BenchmarkId::new("decode_canonical", len),
             &digits,
             |b, digits| {
-                b.iter(|| decode_canonical(black_box(digits)).map(|bytes| bytes.len()));
+                b.iter(|| decode_canonical(black_box(digits)));
             },
+        );
+        let mut invalid = digits;
+        invalid.replace_range(..1, "!");
+        group.throughput(Throughput::Elements(1));
+        group.bench_with_input(
+            BenchmarkId::new("reject_first", len),
+            &invalid,
+            |b, digits| b.iter(|| decode(black_box(digits))),
         );
     }
     // The content-address readers: exactly 64 digits.
@@ -338,7 +358,52 @@ fn word_ids(c: &mut Bench) {
     });
 }
 
-bench_group!(benches, digests, hex, blake3, blake3_backends, word_ids);
+fn multiset(c: &mut Bench) {
+    use purrdf_hash::{Domain, multiset::Multiset256};
+
+    const ROWS: Domain = Domain::new(b"purrdf-hash/bench/rows/v1");
+    let data = input(1024 * 32);
+    let members = data.as_chunks::<32>().0;
+    let mut full = Multiset256::default();
+    for &member in members {
+        full.insert(member).unwrap();
+    }
+    let mut group = c.benchmark_group("multiset");
+    group.throughput(Throughput::Elements(members.len() as u64));
+    group.bench_function("insert", |b| {
+        b.iter(|| {
+            let mut sum = Multiset256::default();
+            for &member in black_box(members) {
+                sum.insert(member).unwrap();
+            }
+            sum
+        });
+    });
+    group.bench_function("remove", |b| {
+        b.iter(|| {
+            let mut sum = black_box(full);
+            for &member in black_box(members) {
+                sum.remove(member).unwrap();
+            }
+            sum
+        });
+    });
+    group.throughput(Throughput::Elements(1));
+    group.bench_function("accounting_check", |b| {
+        b.iter(|| black_box(&full).accounting_check(black_box(ROWS)));
+    });
+    group.finish();
+}
+
+bench_group!(
+    benches,
+    digests,
+    hex,
+    blake3,
+    blake3_backends,
+    word_ids,
+    multiset
+);
 
 #[cfg(target_os = "linux")]
 #[path = "support/blake3_instructions.rs"]

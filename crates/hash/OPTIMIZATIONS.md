@@ -15,6 +15,15 @@ fixed-key table hasher.
   that the README reports faster than within-block SIMD for that size.
 - **Zero allocation.** The hashing paths allocate nothing. The BLAKE3 streaming
   state is fixed size: an input buffer plus 54 pending 32-byte chaining values.
+- **Hex decoding.** The variable-length readers validate the input in blocks
+  of 16 digits and stop at the first bad block. A failed read allocates
+  nothing and leaves caller storage untouched. Valid input gets a second
+  pass that packs the checked digit pairs directly into the destination.
+  An owned result allocates only its decoded bytes.
+- **Multiset accounting.** `Multiset256` checks the population before updating
+  the sum as four little-endian 64-bit words with carry or borrow. Its
+  `accounting_check` uses the 1 KiB BLAKE3 record buffer for a framed domain
+  followed by a 16-byte population and a 32-byte sum.
 - **Large updates avoid copies.** A large `update` consumes the largest
   complete aligned subtree directly from the caller's slice.
 - **Fixed-key table hasher.** `fixed::FixedHasher` and `fixed::FixedState`
@@ -57,9 +66,10 @@ fixed-key table hasher.
 - **Subtree building blocks.** `blake3::subtree_chaining_value`,
   `merge_subtrees_non_root`, `merge_subtrees_root` and `left_subtree_len` let a
   caller hash independent aligned ranges separately and merge them.
-- **Order-independent set identity.** `multiset::Multiset256` supports
-  `insert`, `remove`, `combine` and `subtract`, so a set digest updates
-  incrementally without re-hashing the members.
+- **Order-independent accounting.** Use `multiset::Multiset256` for incremental
+  drift checks over independently established members. Distinct multisets
+  can share a sum and population. For a row-set identity, supply sorted
+  member digests to `multiset::sorted_fingerprint`.
 - **Forcing a backend** (`backend::Blake3Backend`, `with_backend` on the SHA
   hashers) exists for tests and measurement, not production tuning.
 
@@ -82,6 +92,9 @@ fixed-key table hasher.
 - Stream with `Hasher`, `RecordHasher` or the SHA/MD5 `update` and `finalize`;
   nothing buffers the whole message.
 - `RecordHasher` has the smaller initialization and stack cost.
+- Use `hex::decode_to_slice` or `hex::decode_canonical_to_slice` to reuse
+  a buffer. For a 32-byte digest, `hex::decode_32` and
+  `hex::decode_32_canonical` return a fixed array.
 - For extended output use `finalize_xof()` and `OutputReader::fill` in chunks
   rather than one large output slice.
 - `finalize()` is a snapshot, so a prefix digest never needs a copy of the state

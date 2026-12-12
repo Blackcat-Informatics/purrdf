@@ -8,8 +8,8 @@
 //! |---|---|
 //! | render, lowercase | [`Lower`] (`Display`), [`encode`], [`encode_into`], [`encode_to_slice`] |
 //! | render, uppercase | [`Upper`] (`Display`), [`encode_upper`], [`encode_upper_into`], [`encode_upper_to_slice`] |
-//! | read, either case | [`decode`], [`decode_32`], [`nibble`], [`parse_u32`] |
-//! | read, canonical lowercase | [`decode_canonical`], [`decode_32_canonical`], [`nibble_canonical`] |
+//! | read, either case | [`decode`], [`decode_to_slice`], [`decoded_len`], [`decode_32`], [`nibble`], [`parse_u32`] |
+//! | read, canonical lowercase | [`decode_canonical`], [`decode_canonical_to_slice`], [`decode_32_canonical`], [`nibble_canonical`] |
 //! | a 32-byte digest | [`Digest32`] |
 //!
 //! Each byte renders as two digits, high nibble first, with no separator and
@@ -56,22 +56,20 @@
 //!   loop runs inline at the call site with no dispatch: no indirect call
 //!   and no selected-path lookup for the rendering of a digest;
 //! * longer inputs run [`HexBackend::selected`](crate::backend::HexBackend):
-//!   SSSE3 `pshufb` on x86-64, NEON `tbl` on AArch64 and wasm
+//!   SSSE3 `pshufb` on x86-64, NEON `tbl` on 64-bit Arm and wasm
 //!   `i8x16.swizzle` in a `simd128` build; each kernel's tail is the loop.
 //!
 //! The `hex` group of the `purrdf-hash-conformance` `digests` bench measures
-//! each path and each public entry point at 8 B to 4 KiB. Every path writes
+//! encoding and decoding for payloads from 8 B to 1 MiB. Every path writes
 //! the same bytes, checked against the frozen table
 //! `crates/hash-conformance/tests/vectors/hex_vectors.txt`.
 //!
-//! Reading classifies and values sixteen digits at a time by comparisons
-//! only — `b - b'0' < 10` is a decimal digit, `b - b'a' < 6` a letter (with
-//! `b | 0x20` folding `A`-`F` onto `a`-`f` in the either-case space) — each
-//! test a `0x00`/`0xFF` byte lane; a non-digit sets its lane of a
-//! sixteen-lane rejection accumulator OR-ed across the chunks and folded once
-//! after the last, and the offset of the first bad digit is found only on
-//! that cold path. A byte at or above `0x80` is neither a digit nor a letter,
-//! so non-ASCII input is refused.
+//! Readers classify up to 16 digits at a time using unsigned range tests.
+//! The either-case readers fold `A`–`F` onto `a`–`f` with `b | 0x20`
+//! before the letter test. The fixed readers fold the rejection
+//! accumulator once for all 64 digits. The variable-length readers stop at
+//! the first bad block and locate the offending byte from its rejection mask.
+//! They validate before allocating or writing any output.
 
 use core::fmt::{self, Alignment, Display, Formatter, Write as _};
 
@@ -518,119 +516,103 @@ pub fn nibble_canonical(byte: u8) -> Option<u8> {
     digit_value::<false>(byte)
 }
 
-/// Packs eight nibble pairs into eight bytes.
-#[inline]
-fn pack(values: &[u8; LANES], bytes: &mut [u8; LANES / 2]) {
-    let (pairs, _) = values.as_chunks::<2>();
-    for (byte, pair) in bytes.iter_mut().zip(pairs) {
-        *byte = (pair[0] << 4) | pair[1];
-    }
-}
-
 /// Whether no lane of the rejection accumulator is set.
 #[inline]
 fn clean(rejected: &[u8; LANES]) -> bool {
     rejected.iter().fold(0, |any, &lane| any | lane) == 0
 }
 
-/// Decodes `digits` (exactly `2 * out.len()` bytes) into `out`, sixteen
-/// digits per step with a vertical rejection accumulator folded once after
-/// the last. Returns whether every digit was one; on `false`, `out` holds
-/// garbage.
+/// Validate before allocating or touching the destination. The iterator
+/// borrows the checked pairs and packs only the bytes its caller needs.
 #[inline]
-fn decode_into<const ANY_CASE: bool>(digits: &[u8], out: &mut [u8]) -> bool {
-    debug_assert_eq!(digits.len(), 2 * out.len());
-    let (chunks, tail) = digits.as_chunks::<LANES>();
-    let (outs, out_tail) = out.as_chunks_mut::<{ LANES / 2 }>();
-    let mut rejected = [0u8; LANES];
-    let mut values = [0u8; LANES];
-    for (chunk, bytes) in chunks.iter().zip(outs.iter_mut()) {
-        classify::<ANY_CASE, LANES>(chunk, &mut values, &mut rejected);
-        pack(&values, bytes);
-    }
-    if !tail.is_empty() {
-        let mut padded = [b'0'; LANES];
-        padded[..tail.len()].copy_from_slice(tail);
-        let mut bytes = [0u8; LANES / 2];
-        classify::<ANY_CASE, LANES>(&padded, &mut values, &mut rejected);
-        pack(&values, &mut bytes);
-        out_tail.copy_from_slice(&bytes[..out_tail.len()]);
-    }
-    clean(&rejected)
-}
-
-/// The first byte of `digits` that is not a digit of the space, as an error.
-#[cold]
-fn first_invalid<const ANY_CASE: bool>(digits: &[u8]) -> HexError {
-    digits
-        .iter()
-        .position(|&b| digit_value::<ANY_CASE>(b).is_none())
-        .map_or(HexError::OddLength { len: digits.len() }, |offset| {
-            HexError::InvalidDigit {
-                offset,
-                byte: digits[offset],
-            }
-        })
-}
-
-/// Validate either-case hex without heap allocation and return its byte length.
-pub fn decoded_len(text: &str) -> Result<usize, HexError> {
-    validated_len::<true>(text)
-}
-
-fn validated_len<const ANY_CASE: bool>(text: &str) -> Result<usize, HexError> {
+fn decoded_bytes<const ANY_CASE: bool>(
+    text: &str,
+) -> Result<impl ExactSizeIterator<Item = u8> + '_, HexError> {
     let digits = text.as_bytes();
-    if !digits.len().is_multiple_of(2) {
+    let (pairs, odd) = digits.as_chunks::<2>();
+    if !odd.is_empty() {
         return Err(HexError::OddLength { len: digits.len() });
     }
-    let mut output = [0_u8; LANES / 2];
-    for chunk in digits.chunks(LANES) {
-        if !decode_into::<ANY_CASE>(chunk, &mut output[..chunk.len() / 2]) {
-            return Err(first_invalid::<ANY_CASE>(digits));
+    let (chunks, tail) = digits.as_chunks::<LANES>();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let mut rejected = [0; LANES];
+        classify::<ANY_CASE, LANES>(chunk, &mut [0; LANES], &mut rejected);
+        if !clean(&rejected) {
+            return Err(bad_digit(index, chunk, &rejected));
         }
     }
-    Ok(digits.len() / 2)
+    for (index, &byte) in tail.iter().enumerate() {
+        if digit_value::<ANY_CASE>(byte).is_none() {
+            return Err(HexError::InvalidDigit {
+                offset: digits.len() - tail.len() + index,
+                byte,
+            });
+        }
+    }
+
+    // ASCII digits carry their value in the low nibble. Letters in
+    // either case have bit 6 set and low nibbles 1..=6, so add nine.
+    let value = |b: u8| (b & 15) + (b >> 6) * 9;
+    Ok(pairs
+        .iter()
+        .map(move |&[hi, lo]| (value(hi) << 4) | value(lo)))
 }
 
-/// Decode into caller-owned storage, without allocating or growing it.
-/// Lexical/output errors leave the destination unchanged.
+/// Locate the first rejected digit only on failure, leaving the success
+/// path with a single vector reduction per block.
+#[cold]
+fn bad_digit(index: usize, chunk: &[u8; LANES], rejected: &[u8; LANES]) -> HexError {
+    // Each bad lane is 0xff. Little-endian order puts the first such lane
+    // at the least significant set bit.
+    let lane = u128::from_le_bytes(*rejected).trailing_zeros() as usize / 8;
+    HexError::InvalidDigit {
+        offset: index * LANES + lane,
+        byte: chunk[lane],
+    }
+}
+
+/// Return the decoded byte length of either-case hex without allocating.
+///
+/// # Errors
+/// Returns the same lexical errors as [`decode`].
+pub fn decoded_len(text: &str) -> Result<usize, HexError> {
+    Ok(decoded_bytes::<true>(text)?.len())
+}
+
+/// Decode either-case hex into the start of `output` and return the number
+/// of bytes written. No allocation occurs. Any unused suffix stays intact.
+///
+/// # Errors
+/// Returns the lexical errors of [`decode`] before checking capacity.
+/// Returns [`HexError::OutputTooShort`] if valid input needs more space.
+/// Both failures leave `output` unchanged.
 pub fn decode_to_slice(text: &str, output: &mut [u8]) -> Result<usize, HexError> {
     read_to_slice::<true>(text, output)
 }
 
-/// Decode canonical lowercase hex into caller storage, without allocating.
-/// Lexical/output errors leave the destination unchanged.
+/// Decode canonical lowercase hex with the storage and length guarantees
+/// of [`decode_to_slice`].
+///
+/// # Errors
+/// Returns the lexical errors of [`decode_canonical`] before checking
+/// capacity. As with [`decode_to_slice`], errors leave `output` unchanged.
 pub fn decode_canonical_to_slice(text: &str, output: &mut [u8]) -> Result<usize, HexError> {
     read_to_slice::<false>(text, output)
 }
 
 fn read_to_slice<const ANY_CASE: bool>(text: &str, output: &mut [u8]) -> Result<usize, HexError> {
-    let needed = validated_len::<ANY_CASE>(text)?;
+    let bytes = decoded_bytes::<ANY_CASE>(text)?;
+    let needed = bytes.len();
     if output.len() < needed {
         return Err(HexError::OutputTooShort {
             needed,
             available: output.len(),
         });
     }
-    if decode_into::<ANY_CASE>(text.as_bytes(), &mut output[..needed]) {
-        Ok(needed)
-    } else {
-        Err(first_invalid::<ANY_CASE>(text.as_bytes()))
+    for (slot, byte) in output.iter_mut().zip(bytes) {
+        *slot = byte;
     }
-}
-
-#[inline]
-fn decode_vec<const ANY_CASE: bool>(text: &str) -> Result<Vec<u8>, HexError> {
-    let digits = text.as_bytes();
-    if !digits.len().is_multiple_of(2) {
-        return Err(HexError::OddLength { len: digits.len() });
-    }
-    let mut out = vec![0u8; digits.len() / 2];
-    if decode_into::<ANY_CASE>(digits, &mut out) {
-        Ok(out)
-    } else {
-        Err(first_invalid::<ANY_CASE>(digits))
-    }
+    Ok(needed)
 }
 
 /// Reads base16 text of either case into bytes: the `xsd:hexBinary` lexical
@@ -650,7 +632,7 @@ fn decode_vec<const ANY_CASE: bool>(text: &str) -> Result<Vec<u8>, HexError> {
 /// assert_eq!(decode("0g"), Err(HexError::InvalidDigit { offset: 1, byte: b'g' }));
 /// ```
 pub fn decode(text: &str) -> Result<Vec<u8>, HexError> {
-    decode_vec::<true>(text)
+    Ok(decoded_bytes::<true>(text)?.collect())
 }
 
 /// Reads canonical lowercase base16 text into bytes: [`decode`] refusing
@@ -669,7 +651,7 @@ pub fn decode(text: &str) -> Result<Vec<u8>, HexError> {
 /// assert_eq!(decode_canonical("00fF"), Err(HexError::InvalidDigit { offset: 3, byte: b'F' }));
 /// ```
 pub fn decode_canonical(text: &str) -> Result<Vec<u8>, HexError> {
-    decode_vec::<false>(text)
+    Ok(decoded_bytes::<false>(text)?.collect())
 }
 
 /// The 64-digit reader: every chunk classified first, the accumulator folded
@@ -722,7 +704,7 @@ pub fn decode_32_canonical(text: &str) -> Option<[u8; 32]> {
     decode_fixed::<false>(text)
 }
 
-// --- Digest32 ----------------------------------------------------------------
+// --- 32-byte digests ---------------------------------------------------------
 
 /// A 32-byte digest: the value of every 256-bit content identity (a BLAKE3 or
 /// SHA-256 output), rendered as 64 lowercase digits and read back from

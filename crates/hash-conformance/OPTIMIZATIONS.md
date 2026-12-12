@@ -18,13 +18,20 @@ dispatch.
 ## Opt-in
 
 - **Bench targets.** `benches/digests.rs` (throughput at 64 B, 1 KiB and 1 MiB per
-  algorithm and path, base16 encodings, content-address readers), `benches/hasher.rs`
+  algorithm and path, base16 codecs, content-address readers and multiset
+  accounting), `benches/hasher.rs`
   (table hasher latency per key class) and `benches/xxh64.rs`. Select one with
   `--bench`:
 
   ```sh
   cargo bench --locked -p purrdf-hash-conformance --bench hasher
   ```
+
+- **Hex and multiset workloads.** In `digests`, the `hex` group uses decoded
+  byte counts for valid input. `reject_first` counts refusals because the
+  reader can stop before the end. The `multiset` group inserts or removes
+  1,024 precomputed digests per iteration and measures the accounting check
+  separately.
 
 - **AES hasher.** The AES function is measured only when the build enables it, for
   example `RUSTFLAGS='-C target-feature=+aes'` or a `target-cpu` that has it.
