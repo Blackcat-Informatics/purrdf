@@ -49,6 +49,10 @@ purrdf-stack = { workspace = true }
 name = "scan"
 harness = false
 
+[[bench]]
+name = "codec_counts"
+harness = false
+
 [[test]]
 name = "frozen_vectors"
 harness = false
