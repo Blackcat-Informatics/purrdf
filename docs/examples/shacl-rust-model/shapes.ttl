@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+@prefix ex: <https://example.org/> .
+@prefix alt: <https://example.org/alternate/> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:BookShape a sh:NodeShape ;
+    sh:targetClass ex:Book ;
+    sh:property ex:RankShape, ex:LimitShape, ex:AuthorShape, ex:LabelOne, ex:LabelTwo, ex:EditorShape,
+        ex:OffsetShape, ex:ForbiddenShape, ex:TypeShape, ex:ContextShape, ex:MutedShape .
+ex:MutedShape sh:path ex:muted .
+ex:ContextShape sh:path ex:context ;
+    sh:maxCount 0 {| sh:deactivated [ sh:path ex:muted ] |} ;
+    sh:datatype xsd:integer {| sh:deactivated [ sh:path ex:muted ] |} .
+ex:OffsetShape sh:path ex:offset ; sh:datatype xsd:negativeInteger ; sh:maxCount 1 .
+ex:ForbiddenShape sh:path ex:forbidden ; sh:maxCount 0 .
+ex:TypeShape sh:path rdf:type ; sh:hasValue ex:Book .
+ex:RankShape sh:path ex:rank ;
+    sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 ; sh:lessThan ex:limit .
+ex:LimitShape sh:path ex:limit ;
+    sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 .
+ex:AuthorShape sh:path ex:author ;
+    sh:class ex:Person ; sh:nodeKind sh:IRI ; sh:minCount 1 ; sh:maxCount 1 .
+ex:LabelOne sh:path ex:note-label ; sh:maxCount 1 .
+ex:LabelTwo sh:path ex:note_label ; sh:maxCount 2 .
+ex:EditorShape sh:path [ sh:inversePath ex:edits ] ; sh:maxCount 0 .
+ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ; sh:property ex:NameShape .
+ex:NameShape sh:path ex:name ; sh:datatype xsd:string ; sh:maxCount 1 .
+
+ex:NoteShape a sh:NodeShape ; sh:targetClass ex:Note .
+alt:NoteShape a sh:NodeShape ; sh:targetClass alt:Note .

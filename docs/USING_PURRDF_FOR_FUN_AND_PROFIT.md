@@ -462,6 +462,7 @@ retained results and SELECT cursors.
 **Outside PurRDF.**
 
 - Read a config file with comments preserved and located: `analyze(source, &profile)` then `Document::statements()` and `keys()`. You supply the bytes and a `Profile`.
+- Read or write a Rust configuration as TOML: pass `purrdf_toml::typed::Toml` to `purrdf_model::decode` or `purrdf_model::encode`. You supply the application mapping and select its defaults.
 - Make a one-field edit that leaves every other byte intact by splicing the span of one `Node`. You supply the new value text.
 - Query jobs or settings with SPARQL after `project`; the README shows a query over `t:kind` and `t:key`. You supply the engine.
 
@@ -712,6 +713,8 @@ retained results and SELECT cursors.
 - A data pipeline can run `validate_complete_dataset` as a quality gate on incoming records and fail the build on a violation report; you supply the data and a shapes graph.
 - A rule author can use `purrdf_shapes::srl` to parse, check, stratify and run SPARQL 1.2 RL rule sets that derive new facts from data; you supply the rules.
 - An LLM or ingestion workflow can treat extracted statements as claims and validate them against `PreparedShapes` before accepting them; you supply the shapes.
+- A Rust service can generate typed resource models from its SHACL shapes with `rust_model::compile_rust_models`: you choose the storage of each field, and the generator refuses a field it cannot store faithfully at the original shape and path. Original SHACL validation stays available through `validate_resource_graph`.
+- A Rust service that already has a resource mapping can emit its SHACL with `rust_model::emit_resource_shapes`; you supply the shape identities and any cross-field constraints.
 
 **Pairs with.** [purrdf-shex](#purrdf-shex) is the alternative schema language; [purrdf-datalog](#purrdf-datalog) runs its rules; [purrdf-sparql-eval](#purrdf-sparql-eval) evaluates its SPARQL constraints; [purrdf-entail](#purrdf-entail) closes data before validation when you want inferred types.
 

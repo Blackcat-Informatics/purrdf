@@ -128,14 +128,17 @@ check: check-hook-installed node-prerequisite binaryen-prerequisite ## The full 
 	$(MAKE) workspace-gate
 	cargo test --workspace --locked --no-fail-fast
 	cargo test --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --locked
+	cargo run --manifest-path docs/examples/shacl-rust-model/Cargo.toml --locked
 	$(MAKE) wasm
 	$(MAKE) wasm-imports
 
 workspace-gate: ## Run the compiler and hygiene checks behind the hosted `workspace` result, without the test suite.
 	cargo fmt --all --check
 	cargo fmt --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --check
+	cargo fmt --manifest-path docs/examples/shacl-rust-model/Cargo.toml --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo clippy --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --all-targets --locked -- -D warnings
+	cargo clippy --manifest-path docs/examples/shacl-rust-model/Cargo.toml --all-targets --locked -- -D warnings
 	cargo check --workspace --lib --tests --locked
 	cargo run -q --locked -p helper-census -- --no-features
 	cargo run -q --locked -p helper-census -- --workflow-security

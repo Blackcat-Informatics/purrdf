@@ -54,8 +54,14 @@ jobs:
       - name: Format the preserve-order consumer
         run: cargo fmt --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --check
 
+      - name: Format the SHACL resource-model consumer
+        run: cargo fmt --manifest-path docs/examples/shacl-rust-model/Cargo.toml --check
+
       - name: Clippy the preserve-order consumer (deny warnings)
         run: cargo clippy --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --all-targets --locked -- -D warnings
+
+      - name: Clippy the SHACL resource-model consumer (deny warnings)
+        run: cargo clippy --manifest-path docs/examples/shacl-rust-model/Cargo.toml --all-targets --locked -- -D warnings
 
       - name: Check workspace
         run: cargo check --workspace --lib --tests --locked
@@ -96,20 +102,7 @@ jobs:
         run: cargo run -q --locked -p helper-census -- --crate-docs
 
       - name: Install the Cargo source policy checker
-        run: |
-          version=$(sed -n 's/^override CARGO_DENY_VERSION := //p' Makefile)
-          archive="cargo-deny-$version-x86_64-unknown-linux-musl"
-          cd "$RUNNER_TEMP"
-          curl --fail --show-error --silent --location \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$version/$archive.tar.gz" \
-            --output "$archive.tar.gz"
-          printf '%s  %s\n' '9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f' "$archive.tar.gz" \
-            | sha256sum --check
-          tar -xzf "$archive.tar.gz" "$archive/cargo-deny"
-          printf '%s  %s\n' 'b329e25933d01c36dd7c47d84ea5716694f9b7caf53a5003d45674703a8ed54a' "$archive/cargo-deny" \
-            | sha256sum --check
-          install -D -m 0755 "$archive/cargo-deny" "$RUNNER_TEMP/purrdf-tools/cargo-deny"
-          printf '%s\n' "$RUNNER_TEMP/purrdf-tools" >> "$GITHUB_PATH"
+        uses: ./.github/actions/verified-cargo-deny
 
       - name: Check locked dependency versions and sources
         run: make cargo-source-policy CARGO_POLICY_HELPER="$PWD/target/debug/helper-census"
@@ -487,6 +480,10 @@ jobs:
       - name: Test downstream preserve-order feature unification
         if: matrix.shard == 'lib'
         run: cargo test --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --locked
+
+      - name: Run the SHACL resource-model consumer
+        if: matrix.shard == 'lib'
+        run: cargo run --manifest-path docs/examples/shacl-rust-model/Cargo.toml --locked
 
       # The full SPARQL corpus and inventory targets already link in this
       # shard. Run the original reporter against the same Cargo directory.

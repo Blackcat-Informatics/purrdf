@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use crate::EnumTag;
+use crate::{EnumTag, TemporalKind};
 
 /// A function that yields one shallow model description. Following child
 /// edges is explicit, so a recursive model need not build a recursive object.
@@ -116,6 +116,8 @@ pub enum Shape {
     Text,
     /// Binary data.
     Bytes,
+    /// Calendar or clock data of one temporal kind.
+    Temporal(TemporalKind),
     /// Unit.
     Unit,
     /// An optional child.

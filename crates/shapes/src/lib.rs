@@ -68,6 +68,7 @@ pub mod recursion;
 pub mod report;
 pub(crate) mod result_annotations;
 pub mod rules;
+pub mod rust_model;
 mod schema_catalog;
 pub mod schema_import;
 mod schema_surface;

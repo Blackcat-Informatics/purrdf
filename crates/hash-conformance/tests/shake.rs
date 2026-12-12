@@ -74,7 +74,7 @@ fn check<const SECURITY: usize>(length: usize, expected: &[u8]) {
         assert_eq!(suffix, expected[split..], "reader snapshot at {split}");
     }
 
-    for step in [1, 7, 8, 9, 17, rate - 1, rate, rate + 1] {
+    for step in [1, 3, 7, 8, 9, 17, 128, rate - 1, rate, rate + 1] {
         let mut reader = start.clone();
         let mut actual = vec![0; expected.len()];
         for chunk in actual.chunks_mut(step) {

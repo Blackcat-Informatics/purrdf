@@ -21,7 +21,7 @@ use std::borrow::Cow;
 
 use purrdf_core::{DatasetView, GraphSelector, RecordValues, TermValue};
 use purrdf_lex::allocation::{Memory, Resident};
-use purrdf_model::DescriptionFn;
+use purrdf_model::{Describe, DescriptionFn};
 use purrdf_xsd::XsdDatatype;
 
 mod error;
@@ -78,6 +78,29 @@ pub struct Field<'a> {
     pub cardinality: Cardinality,
     /// Representation of one object or collection member.
     pub value: ValueKind<'a>,
+}
+
+impl<'a> Field<'a> {
+    /// Declare a canonical literal field whose neutral description comes from
+    /// the application type. The native mapping validates its IRIs and the
+    /// literal operation checks the datatype and model shape.
+    #[must_use]
+    pub const fn literal<T: Describe>(
+        name: &'static str,
+        predicate: &'a str,
+        cardinality: Cardinality,
+        datatype: XsdDatatype,
+    ) -> Self {
+        Self {
+            name,
+            predicate,
+            cardinality,
+            value: ValueKind::Literal {
+                datatype,
+                describe: T::describe,
+            },
+        }
+    }
 }
 
 /// The vocabulary and declared field contract of a resource type.
@@ -373,7 +396,11 @@ pub struct ReadResource<T> {
     pub statements: StatementLayer,
 }
 
-fn validate_graph(graph: &GraphSelector) -> Result<(), Fault> {
+/// Check the graph selector used by typed resource reads and writes.
+/// # Errors
+/// Refuses wildcard selection and named graphs other than an absolute IRI
+/// or a scoped blank node.
+pub fn validate_graph(graph: &GraphSelector) -> Result<(), Fault> {
     match graph {
         GraphSelector::Default => Ok(()),
         GraphSelector::Named(name) => validate_resource(name),
