@@ -908,6 +908,7 @@ floor of 0 and says so. A crate-level row names no function and has no cells.
 | `model.crate` | `purrdf-model` | — | — | — | — | — | — | leave | typed value events and format adapter dispatch, without a vector kernel; `crates/model/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `model-derive.crate` | `purrdf-model-derive` | — | — | — | — | — | — | leave | compiler-host token transformation with no runtime kernel; `crates/model-derive/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `mime.crate` | `purrdf-mime` | — | — | — | — | — | — | leave | lossless MIME parsing and RDF projection use ordered structural state and the shared lexical, transfer and digest homes; `crates/mime/benches/` does not exist, so no MIME benchmark site is registered | — | — | — | — | — | — | — | — |
+| `org.crate` | `purrdf-org` | — | — | — | — | — | — | leave | lossless Org parsing and RDF projection use ordered structural state and the shared lexical and digest homes; `crates/org/benches/` does not exist, so no Org benchmark site is registered | — | — | — | — | — | — | — | — |
 | `glob.crate` | `purrdf-glob` | — | — | — | — | — | — | leave | the scalar compiled matcher uses two retry checkpoints and deterministic work accounting; `crates/glob/benches/` does not exist, so no glob benchmark site is registered | — | — | — | — | — | — | — | — |
 | `toml.crate` | `purrdf-toml` | — | — | — | — | — | — | leave | lossless TOML parsing and RDF projection use explicit structural frames and the shared escape, temporal and digest homes; `crates/toml/benches/` does not exist, so no TOML benchmark site is registered | — | — | — | — | — | — | — | — |
 | `yaml.crate` | `purrdf-yaml` | — | — | — | — | — | — | leave | source-preserving YAML analysis, RDF projection and strict reconstruction use the shared lexical, byte-cover and digest homes; `crates/yaml/benches/` does not exist, so no YAML carrier benchmark site is registered | — | — | — | — | — | — | — | — |
@@ -1180,6 +1181,7 @@ when a member has no row.
 | `purrdf-markdown` | `crates/markdown` | present | `markdown.lines` |
 | `purrdf-model` | `crates/model` | absent | `model.crate` |
 | `purrdf-model-derive` | `crates/model-derive` | absent | `model-derive.crate` |
+| `purrdf-org` | `crates/org` | absent | `org.crate` |
 | `purrdf` | `crates/purrdf` | present | `facade.multimodal-read` |
 | `purrdf-rdf` | `crates/rdf` | present | `lex.find-byte2-line-split`, `rdf.escape-scan`, `rdf.sort-canonical`, `rdf.viz-layout`, `rdf.projections`, `lex.percent-encode` |
 | `purrdf-capi` | `crates/rdf-capi` | absent | `capi.crate` |
