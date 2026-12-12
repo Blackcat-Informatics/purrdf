@@ -11,7 +11,7 @@
 //!
 //! | Table set | Committed file | What it holds |
 //! |---|---|---|
-//! | `normalization` | `crates/lex/src/unicode_tables.rs` | `Canonical_Combining_Class`, the full decompositions, the primary composites (UAX 15) |
+//! | `normalization` | `crates/lex/src/unicode_tables.rs` | `Canonical_Combining_Class`, NFC quick check, the full decompositions, the primary composites (UAX 15) |
 //! | `folding` | `crates/lex/src/unicode/fold_tables.rs` | full case folding (`C` + `F`) |
 //! | `case-context` | `crates/lex/src/unicode/case_tables.rs` | `Cased` and `Case_Ignorable`, for the context-sensitive full lowercase writer |
 //! | `text` | `crates/text/src/unicode_tables.rs` | UAX 29 segmentation, analysis properties and scripts |
@@ -543,10 +543,8 @@ fn normalization() -> String {
     compositions.sort_unstable();
     // The same set, derived the other way: `DerivedNormalizationProps.txt`'s
     // Full_Composition_Exclusion.
-    let full_exclusion = binary_property(
-        &read("DerivedNormalizationProps.txt"),
-        "Full_Composition_Exclusion",
-    );
+    let properties = read("DerivedNormalizationProps.txt");
+    let full_exclusion = binary_property(&properties, "Full_Composition_Exclusion");
     let derived: Vec<(u32, u32, u32)> = entries
         .iter()
         .filter_map(|(&point, entry)| match &entry.decomposition {
@@ -589,6 +587,19 @@ fn normalization() -> String {
         "a non-starter below U+0300"
     );
 
+    // UAX 15 §9. Unlisted scalars have NFC_Quick_Check=Yes.
+    let mut quick_check = vec![0_u8; CODE_SPACE as usize];
+    for fields in data_lines(&properties).filter(|fields| fields[1] == "NFC_QC") {
+        let (low, high) = range(fields[0]);
+        assert!(low >= 0x300, "an NFC exception below U+0300");
+        let verdict = match fields[2] {
+            "N" => 1,
+            "M" => 2,
+            other => panic!("unknown NFC_QC value {other}"),
+        };
+        quick_check[low as usize..=high as usize].fill(verdict);
+    }
+
     let (major, minor, patch) = UNICODE_VERSION;
     let mut out = String::new();
     let source = source_line(
@@ -619,6 +630,13 @@ fn normalization() -> String {
         "Canonical_Combining_Class",
         "u8",
         &class_table,
+    );
+    emit_two_stage(
+        &mut out,
+        "NFC_QUICK_CHECK",
+        "NFC_Quick_Check (0 Yes, 1 No, 2 Maybe)",
+        "u8",
+        &two_stage(&quick_check),
     );
     emit_two_stage(
         &mut out,
