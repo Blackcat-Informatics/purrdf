@@ -452,6 +452,7 @@ dependencies = [
 name = "purrdf-iri"
 version = "5.1.2"
 dependencies = [
+ "purrdf-alloc-probe",
  "purrdf-hash",
  "purrdf-lex",
  "purrdf-testkit",

@@ -30,6 +30,26 @@ stable Rust. The run artifact retains the sources, lockfile and both results.
 To check an older immutable release without publishing again, run
 **Check the published Rust quickstart** from `main` with its `rust-v` tag.
 
+## Cargo dependency advisories
+
+The [dependency advisory workflow](../.github/workflows/dependency-advisories.yaml)
+checks every tracked Cargo lock on pull requests and daily, and requires the
+workspace, Cap’n Proto codegen, GTS fuzz, and preserve-order consumer locks.
+Its [Cargo advisory policy](../.github/cargo-advisories.toml) scans the locked
+graph with all features and no platform filter. RustSec vulnerability
+matches, yanked versions, missing registry records, and scanner errors fail the
+job. The pinned database commit must be at most seven days old. Update
+`RUSTSEC_REVISION` to a reviewed commit from the
+[RustSec advisory database](https://github.com/RustSec/advisory-db) when the pin
+expires or when a newer snapshot must be assessed.
+
+The `cargo-advisory-evidence` Actions artifact retains the source revision,
+Cargo and scanner versions, RustSec revision and commit time, and the SHA-256
+digest of each Cargo lock. Each lockfile has a resolved graph, exact crates.io
+version records with yank flags and checksums, a native RustSec report, and the
+scanner diagnostics. Inspect the diagnostics for the affected package and
+dependency path before changing the lock.
+
 ## Cutting a release
 
 The suite ships **one** version to crates.io, PyPI, and npm. Cutting a release

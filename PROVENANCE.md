@@ -1,5 +1,9 @@
 # Provenance
 
+The Cargo advisory workflow uses the
+[cargo-deny advisory check](https://embarkstudios.github.io/cargo-deny/checks/advisories/index.html)
+with the [RustSec advisory database](https://github.com/RustSec/advisory-db).
+
 This repository is a copy-and-rename extraction assembled on the
 `purrdf-extraction` branch.
 
