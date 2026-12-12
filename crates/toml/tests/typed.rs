@@ -83,6 +83,7 @@ record!(Values { values: Vec<Option<u8>> => "values" });
 record!(OptionField { a: Option<u8> => "a" = None });
 
 const LIMITS: InputLimits = InputLimits { max_bytes: 4_096 };
+const LIMITS_LARGE: InputLimits = InputLimits { max_bytes: 1 << 20 };
 const SOURCE: &[u8] = br#"# retained only by the source reconstruction API
 server."quoted.key" = ["worker", "\u007f"]
 server.empty = {}
@@ -382,4 +383,84 @@ fn caller_temporal_text_is_admitted_before_normalization() {
     assert_eq!(bytes, b"");
     encode(&codec, &Time("07:32:00.555"), &mut bytes).unwrap();
     assert_eq!(bytes, b"\"value\" = 07:32:00.555\n");
+}
+
+#[test]
+fn output_ceiling_admits_exactly_the_document_and_no_more() {
+    // `{a: 42}` is the nine bytes `"a" = 42\n`.
+    let document = b"\"a\" = 42\n";
+    let model = OptionField { a: Some(42) };
+    let bounded = |bytes: u64| {
+        Toml::new(Bounds {
+            max_source_bytes: bytes,
+            ..Bounds::standard()
+        })
+    };
+    let mut refused = Vec::new();
+    let error = encode(&bounded(8), &model, &mut refused).unwrap_err();
+    assert!(matches!(error.kind(), ModelErrorKind::Malformed { .. }));
+    assert!(refused.len() <= 8);
+    let mut written = Vec::new();
+    encode(&bounded(9), &model, &mut written).unwrap();
+    assert_eq!(written, document);
+}
+
+record!(Wide { wide: Vec<u8> => "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk" });
+record!(Row { name: String => "name", value: u8 => "value" });
+record!(Rows { rows: Vec<Row> => "rows", wide: Wide => "outer_table_name" });
+
+#[test]
+fn a_written_array_is_never_stranded_by_the_reader_bounds() {
+    // The parser retains each element's full address, so an array under a long
+    // key costs the reader more than the writer's own storage.
+    let codec = Toml::new(Bounds {
+        max_model_bytes: 16 * 1024,
+        ..Bounds::standard()
+    });
+    let (mut written, mut refused) = (0, 0);
+    for count in (0..400).step_by(7) {
+        let mut bytes = Vec::new();
+        let model = Wide {
+            wide: vec![1; count],
+        };
+        if encode(&codec, &model, &mut bytes).is_ok() {
+            written += 1;
+            assert_eq!(decode::<Wide>(&codec, &bytes, LIMITS).unwrap(), model);
+        } else {
+            refused += 1;
+            assert_eq!(bytes, b"");
+        }
+    }
+    assert!(written > 0 && refused > 0);
+}
+
+#[test]
+fn a_written_table_page_is_never_stranded_by_the_reader_bounds() {
+    // Every header and dotted assignment repeats its keys, and the parser
+    // charges each repetition.
+    let codec = Toml::new(Bounds {
+        max_model_bytes: 24 * 1024,
+        ..Bounds::standard()
+    });
+    let (mut written, mut refused) = (0, 0);
+    for count in (0..120).step_by(5) {
+        let mut bytes = Vec::new();
+        let model = Rows {
+            rows: (0..count)
+                .map(|n| Row {
+                    name: format!("row-{n}"),
+                    value: 7,
+                })
+                .collect(),
+            wide: Wide { wide: vec![1; 3] },
+        };
+        if encode(&codec, &model, &mut bytes).is_ok() {
+            written += 1;
+            assert_eq!(decode::<Rows>(&codec, &bytes, LIMITS_LARGE).unwrap(), model);
+        } else {
+            refused += 1;
+            assert_eq!(bytes, b"");
+        }
+    }
+    assert!(written > 0 && refused > 0);
 }

@@ -7,7 +7,7 @@ use purrdf_lex::json_escape::{JsonEscapes, try_escape_body};
 use purrdf_model::{ModelError, ModelPath, Sink};
 
 use super::{Account, Body, Node};
-use crate::{Bounds, Float, Scalar};
+use crate::{Bounds, Float, Scalar, cost};
 
 pub(super) fn document<S: Sink + ?Sized>(
     sink: &mut S,
@@ -15,9 +15,13 @@ pub(super) fn document<S: Sink + ?Sized>(
     root: usize,
     account: &mut Account,
     bounds: Bounds,
+    reader_bytes: u64,
     path: &ModelPath<'_>,
 ) -> Result<(), ModelError> {
     let mut out = Output {
+        reader: reader_bytes,
+        reader_maximum: bounds.max_model_bytes,
+        bounds,
         sink,
         path,
         left: bounds.max_source_bytes,
@@ -32,7 +36,8 @@ pub(super) fn document<S: Sink + ?Sized>(
     while let Some(table) = table_pages.pop() {
         if table != root {
             out.put("[[")?;
-            out.key_path(nodes, table, root, account, &mut names)?;
+            let (keys, key_bytes) = out.key_path(nodes, table, root, account, &mut names)?;
+            out.statement(keys, key_bytes)?;
             out.put("]]\n")?;
         }
         // A header changes the meaning of subsequent assignments. Complete
@@ -58,7 +63,8 @@ pub(super) fn document<S: Sink + ?Sized>(
                     memory.extend(&mut table_pages, node.children.iter().copied())
                 })?;
             } else {
-                out.key_path(nodes, index, table, account, &mut names)?;
+                let (keys, key_bytes) = out.key_path(nodes, index, table, account, &mut names)?;
+                out.statement(keys, key_bytes)?;
                 out.put(" = ")?;
                 out.value(nodes, index, account, &mut inline)?;
                 out.put("\n")?;
@@ -80,6 +86,10 @@ struct Output<'out, 'path, S: ?Sized> {
     path: &'path ModelPath<'path>,
     left: u64,
     maximum: u64,
+    /// Bytes the reader retains for the document so far.
+    reader: u64,
+    reader_maximum: u64,
+    bounds: Bounds,
     error: Option<ModelError>,
 }
 
@@ -92,6 +102,19 @@ impl<S: Sink + ?Sized> Output<'_, '_, S> {
         self.sink
             .write_all_bytes(text.as_bytes())
             .map_err(|cause| ModelError::sink(self.path, cause))
+    }
+
+    /// Charge what the reader retains for one header or assignment.
+    fn statement(&mut self, keys: usize, key_bytes: usize) -> Result<(), ModelError> {
+        self.charge_reader(cost::statement(keys, key_bytes))
+    }
+
+    fn charge_reader(&mut self, bytes: u64) -> Result<(), ModelError> {
+        self.reader = self.reader.saturating_add(bytes);
+        if self.reader > self.reader_maximum {
+            return Err(super::reader_limit(self.path, self.bounds));
+        }
+        Ok(())
     }
 
     fn number(&mut self, arguments: fmt::Arguments<'_>) -> Result<(), ModelError> {
@@ -117,7 +140,7 @@ impl<S: Sink + ?Sized> Output<'_, '_, S> {
         stop: usize,
         account: &mut Account,
         names: &mut Vec<usize>,
-    ) -> Result<(), ModelError> {
+    ) -> Result<(usize, usize), ModelError> {
         while at != stop {
             if nodes[at].key.is_some() {
                 account.admit(self.path, |memory| memory.push(names, at))?;
@@ -126,21 +149,26 @@ impl<S: Sink + ?Sized> Output<'_, '_, S> {
                 .parent
                 .ok_or_else(|| ModelError::mismatch(self.path, "TOML table ancestor"))?;
         }
+        let (mut keys, mut key_bytes) = (0, 0);
         while let Some(index) = names.pop() {
-            self.key(&nodes[index])?;
+            key_bytes += self.key(&nodes[index])?;
+            keys += 1;
             if !names.is_empty() {
                 self.put(".")?;
             }
         }
-        Ok(())
+        Ok((keys, key_bytes))
     }
 
-    fn key(&mut self, node: &Node) -> Result<(), ModelError> {
+    /// Write one key, charging the reader for it; returns its length.
+    fn key(&mut self, node: &Node) -> Result<usize, ModelError> {
         let key = node
             .key
             .as_deref()
             .ok_or_else(|| ModelError::mismatch(self.path, "named TOML member"))?;
-        self.string(key)
+        self.charge_reader(cost::key(key.len()))?;
+        self.string(key)?;
+        Ok(key.len())
     }
 
     fn value(

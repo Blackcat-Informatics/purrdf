@@ -16,6 +16,13 @@ Tuning guidance for the lossless TOML 1.1.0 codec. The contract is in the
 - **Admission before work.** The source size is checked against the profile
   before parsing; node, depth and retained-model bounds are enforced during it,
   with byte, line and column locations in each refusal.
+- **Writer admission matches the reader.** The typed writer sums the same
+  retained-model charges the parser applies (`cost.rs`) and measures the
+  document into a discarding sink before writing, so a document that the same
+  `Bounds` would refuse to read, or that exceeds the output limit, writes no
+  byte. The measuring pass doubles the emit walk, not the model storage.
+- **One piece per escape.** A `\uXXXX` control escape reaches the sink as one
+  six-byte piece, so a counting or bounded sink does one admission per escape.
 - **Deterministic identity.** The document IRI is derived from source and
   profile; nothing reads the clock or randomness.
 

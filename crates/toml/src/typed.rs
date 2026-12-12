@@ -78,6 +78,14 @@ impl Account {
         }
     }
 
+    /// A copy with the same ceiling and live bytes, for a measuring pass.
+    fn fork(&self) -> Self {
+        Self {
+            ceiling: Ceiling(self.ceiling.0),
+            live: self.live,
+        }
+    }
+
     fn admit<T>(
         &mut self,
         path: &ModelPath<'_>,

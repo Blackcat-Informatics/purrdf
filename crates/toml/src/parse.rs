@@ -5,7 +5,9 @@
 //! Table declaration identity is resolved against arena parents, never a flattened
 //! dotted string: quoted dots and distinct array elements cannot alias.
 
-use crate::{Bounds, Float, Key, Kind, Location, Node, Scalar, Statement, TableOrigin, TomlError};
+use crate::{
+    Bounds, Float, Key, Kind, Location, Node, Scalar, Statement, TableOrigin, TomlError, cost,
+};
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -68,13 +70,10 @@ fn parse(text: &str, bounds: Bounds) -> Result<Parsed, TomlError> {
             let node = reader.value(parent, Some(key))?;
             (keys, node, false)
         };
-        reader.charge(
-            (size_of::<Statement>()
-                + keys
-                    .iter()
-                    .map(|k| size_of::<Key>() + k.decoded.len())
-                    .sum::<usize>()) as u64,
-        )?;
+        reader.charge(cost::statement(
+            keys.len(),
+            keys.iter().map(|k| k.decoded.len()).sum(),
+        ))?;
         if reader.statements.len() as u64 >= u64::from(bounds.max_nodes) {
             return reader.limit("statements", u64::from(bounds.max_nodes));
         }
@@ -228,7 +227,7 @@ impl Reader<'_> {
             if keys.len() as u64 >= u64::from(self.bounds.max_depth) {
                 return self.limit("key depth", u64::from(self.bounds.max_depth));
             }
-            self.charge((size_of::<Key>() * 2 + decoded.len() * 2) as u64)?;
+            self.charge(cost::key(decoded.len()))?;
             let key = Key {
                 decoded,
                 span: start..self.at,
@@ -404,14 +403,22 @@ impl Reader<'_> {
             ) => s.len(),
             _ => 0,
         };
-        self.charge(
-            (size_of::<Node>() * 3
-                + path.len()
-                + scalar_bytes
-                + key.as_ref().map_or(0, |key| key.decoded.len() * 2)) as u64,
-        )?;
-        let index = self.nodes.len();
         let ordinal = parent.map_or(0, |parent| self.nodes[parent].children.len());
+        debug_assert_eq!(
+            path.len(),
+            parent.map_or(0, |p| cost::path_len(
+                self.nodes[p].path.len(),
+                key.as_ref().map(|key| key.decoded.as_str()),
+                ordinal,
+            )),
+            "the writer prices the pointer this parser builds",
+        );
+        self.charge(cost::node(
+            path.len(),
+            scalar_bytes,
+            key.as_ref().map(|key| key.decoded.len()),
+        ))?;
+        let index = self.nodes.len();
         if let Some(parent) = parent {
             if let Some(key) = &key {
                 if self.names.contains_key(&(parent, key.decoded.clone())) {

@@ -14,6 +14,7 @@
 #![doc = include_str!("../README.md")]
 
 mod codec;
+mod cost;
 mod model;
 mod parse;
 mod profile;

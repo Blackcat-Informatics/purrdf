@@ -6,7 +6,7 @@ use purrdf_model::{
 };
 
 use super::{Account, temporal};
-use crate::{Bounds, Float, Scalar};
+use crate::{Bounds, Float, Scalar, cost};
 
 mod emit;
 
@@ -20,6 +20,9 @@ pub struct Writer<'out, S: Sink + ?Sized> {
     frames: Vec<Frame>,
     root: Option<usize>,
     depth: u64,
+    /// Bytes the parser charges to read this model back, so a completed
+    /// document is never one the same `Bounds` refuse to admit.
+    reader_bytes: u64,
     complete: bool,
 }
 
@@ -37,6 +40,8 @@ struct Node {
     key: Option<String>,
     body: Body,
     children: Vec<usize>,
+    /// Length of the escaped JSON pointer the parser retains for this node.
+    path_len: usize,
 }
 
 #[derive(Debug)]
@@ -67,6 +72,7 @@ impl<'out, S: Sink + ?Sized> Writer<'out, S> {
             frames: Vec::new(),
             root: None,
             depth: 0,
+            reader_bytes: 0,
             complete: false,
         }
     }
@@ -122,6 +128,25 @@ impl<'out, S: Sink + ?Sized> Writer<'out, S> {
             return Err(ModelError::mismatch(path, "TOML root table"));
         }
         let index = self.nodes.len();
+        let path_len = parent.map_or(0, |parent| {
+            cost::path_len(
+                self.nodes[parent].path_len,
+                key.as_deref(),
+                self.nodes[parent].children.len(),
+            )
+        });
+        let scalar_bytes = match &body {
+            Body::Atom(Scalar::String(text)) | Body::Time(text) => text.len(),
+            _ => 0,
+        };
+        self.reader_bytes = self.reader_bytes.saturating_add(cost::node(
+            path_len,
+            scalar_bytes,
+            key.as_deref().map(str::len),
+        ));
+        if self.reader_bytes > self.bounds.max_model_bytes {
+            return Err(reader_limit(path, self.bounds));
+        }
         self.account.admit(path, |memory| {
             memory.push(
                 &mut self.nodes,
@@ -130,6 +155,7 @@ impl<'out, S: Sink + ?Sized> Writer<'out, S> {
                     key,
                     body,
                     children: Vec::new(),
+                    path_len,
                 },
             )?;
             if let Some(parent) = parent {
@@ -357,15 +383,38 @@ impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
         }
         self.complete = true;
         self.sort_keys(path)?;
+        // Measure first, into nowhere, so a document the output limit or the
+        // reader's retained-model limit would refuse writes no byte. The
+        // measuring pass takes the same storage budget as the writing pass.
+        let mut measuring = self.account.fork();
+        emit::document(
+            &mut std::io::sink(),
+            &self.nodes,
+            root,
+            &mut measuring,
+            self.bounds,
+            self.reader_bytes,
+            path,
+        )?;
         emit::document(
             self.sink,
             &self.nodes,
             root,
             &mut self.account,
             self.bounds,
+            self.reader_bytes,
             path,
         )
     }
+}
+
+/// The refusal for a document whose retained model the reader would not admit.
+pub(super) fn reader_limit(path: &ModelPath<'_>, bounds: Bounds) -> ModelError {
+    super::limit(
+        path,
+        "model bytes a reader must admit",
+        bounds.max_model_bytes,
+    )
 }
 
 fn float(value: f64) -> Float {
