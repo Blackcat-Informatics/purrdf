@@ -142,6 +142,55 @@ mod tests {
     }
 
     #[test]
+    fn column_formats_keep_list_warnings_and_row_identity_across_columns() {
+        let metadata_iri = "http://example.org/metadata.json";
+        let metadata = br#"{
+            "@context":"http://www.w3.org/ns/csvw",
+            "url":"http://example.org/items.csv",
+            "tableSchema":{"rowTitles":"left","columns":[
+                {"name":"left","titles":"left","separator":"|",
+                 "datatype":{"base":"token","format":"a+"}},
+                {"name":"right","titles":"right","datatype":{"base":"token","format":"b+"}},
+                {"name":"extra","virtual":true,"default":"cc",
+                 "datatype":{"base":"token","format":"c+"}}
+            ]}
+        }"#;
+        let config = config(CsvwMode::Standard);
+        let input = CsvwInput::new(
+            CsvwAction::Metadata {
+                metadata_iri: metadata_iri.to_owned(),
+            },
+            BTreeMap::from([
+                (metadata_iri.to_owned(), metadata.to_vec()),
+                (
+                    "http://example.org/items.csv".to_owned(),
+                    b"left,right\na|aa,a\na|b,bb\n".to_vec(),
+                ),
+            ]),
+            config.limits(),
+        )
+        .unwrap();
+        let outcome = read_csvw(&input, &config).unwrap();
+        assert_eq!(
+            outcome
+                .warnings
+                .iter()
+                .map(|w| w.location.as_str())
+                .collect::<Vec<_>>(),
+            ["row=2,column=2", "row=3,column=1"]
+        );
+        let rows = &outcome.group.tables[0].rows;
+        assert_eq!(rows[0].titles, ["a|aa"]);
+        let string = config.vocabulary().xsd("string");
+        let token = config.vocabulary().xsd("token");
+        assert_eq!(rows[0].cells[1].values[0].datatype, string);
+        assert_eq!(rows[1].cells[0].values[0].datatype, token);
+        assert_eq!(rows[1].cells[0].values[1].datatype, string);
+        assert_eq!(rows[1].cells[1].values[0].datatype, token);
+        assert_eq!(rows[1].cells[2].values[0].lexical, "cc");
+    }
+
+    #[test]
     fn custom_record_dialect_preserves_quoted_line_data_and_source_numbers() {
         let metadata_iri = "http://example.org/metadata.json";
         let table_iri = "http://example.org/custom.csv";

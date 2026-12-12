@@ -7,9 +7,14 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 
 ## Automatic
 
-- **CSVW patterns.** Each column compiles its regular format on the first
-  component that needs it. Subsequent cells reuse the program or its error
-  until table parsing finishes.
+- **CSVW patterns.** Table annotation visits one column at a time. The
+  first component that needs a regular format compiles it. All rows and
+  list components in that column share the result, including a compile
+  error. The next column starts with no retained program. Field strings
+  move into the output cells, but the source rows keep their field slots
+  during annotation. This traversal trades row locality for a bound of one
+  live format program regardless of table width. Measure a wide table with
+  the `csvw_pattern_columns` case in the `projections` bench.
 
 - **Chunk-parallel N-Triples and N-Quads.** `parse_dataset` routes those two
   formats through a chunk-parallel tokenizer (`purrdf-par`) when the input is at least

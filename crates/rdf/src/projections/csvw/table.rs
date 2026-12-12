@@ -86,15 +86,11 @@ fn parse_table(
         .into_iter()
         .map(|row| (row.number, row.cells))
         .collect();
-    let data: Vec<(usize, Vec<String>)> = parsed
-        .rows
-        .into_iter()
-        .map(|row| (row.number, row.cells))
-        .collect();
+    let mut data = parsed.rows;
     reconcile_schema(
         table,
         &headers,
-        data.first().map_or(0, |(_, row)| row.len()),
+        data.first().map_or(0, |row| row.cells.len()),
         config,
         warnings,
     )?;
@@ -104,52 +100,22 @@ fn parse_table(
         .iter()
         .filter(|column| !column.virtual_column)
         .count();
-    // A column's format is constant across rows and list components.
-    // Keep a refused compilation too, so every affected cell still warns.
-    let formats: Vec<ColumnFormat> = std::iter::repeat_with(std::cell::OnceCell::new)
-        .take(table.schema.columns.len())
-        .collect();
-    for (row_index, (source_number, mut fields)) in data.into_iter().enumerate() {
-        if fields.len() > source_columns {
+    let first_row = table.rows.len();
+    for (row_index, row) in data.iter_mut().enumerate() {
+        let source_number = row.number;
+        if row.cells.len() > source_columns {
             warnings.push(CsvwWarning::new(
                 CsvwWarningKind::Validation,
                 &table.url,
                 format!("row={source_number}"),
                 format!(
                     "row has {} fields but schema has {source_columns} source columns",
-                    fields.len()
+                    row.cells.len()
                 ),
             ));
-            fields.truncate(source_columns);
-        }
-        fields.resize(source_columns, String::new());
-        let mut cells = Vec::with_capacity(table.schema.columns.len());
-        let mut fields = fields.into_iter();
-        for (column, format) in table.schema.columns.iter().zip(&formats) {
-            let raw = if column.virtual_column {
-                String::new()
-            } else {
-                fields.next().expect("one resized field per source column")
-            };
-            cells.push(parse_cell(
-                raw,
-                column,
-                format,
-                &table.url,
-                source_number,
-                config,
-                warnings,
-            ));
+            row.cells.truncate(source_columns);
         }
         let row_url = table_fragment_iri(&table.url, &format!("row={source_number}"), "CSVW")?;
-        let titles = row_titles(&table.schema.row_titles, &table.schema.columns, &cells);
-        table.rows.push(CsvwRow {
-            number: row_index + 1,
-            source_number,
-            url: row_url,
-            titles,
-            cells,
-        });
         *budget = budget
             .checked_add(1 + table.schema.columns.len())
             .ok_or_else(|| ProjectionError::limit("CSVW record count overflow"))?;
@@ -159,6 +125,47 @@ fn parse_table(
                 config.max_records()
             ))
             .at_path(&table.url));
+        }
+        table.rows.push(CsvwRow {
+            number: row_index + 1,
+            source_number,
+            url: row_url,
+            titles: Vec::new(),
+            cells: Vec::with_capacity(table.schema.columns.len()),
+        });
+    }
+
+    // Finish one column before compiling the next. A lazy result covers
+    // all rows and list components, including per-component refusals.
+    // The reader orders diagnostics after all tables are annotated.
+    let rows = &mut table.rows[first_row..];
+    let mut field = 0;
+    for column in &table.schema.columns {
+        let format = ColumnFormat::new();
+        for (input, row) in data.iter_mut().zip(rows.iter_mut()) {
+            let raw = if column.virtual_column {
+                String::new()
+            } else {
+                input
+                    .cells
+                    .get_mut(field)
+                    .map_or_else(String::new, std::mem::take)
+            };
+            row.cells.push(parse_cell(
+                raw,
+                column,
+                &format,
+                &table.url,
+                row.source_number,
+                config,
+                warnings,
+            ));
+        }
+        field += usize::from(!column.virtual_column);
+    }
+    if !table.schema.row_titles.is_empty() {
+        for row in rows {
+            row.titles = row_titles(&table.schema.row_titles, &table.schema.columns, &row.cells);
         }
     }
     Ok(())

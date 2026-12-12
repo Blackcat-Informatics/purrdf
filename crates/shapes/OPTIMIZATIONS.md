@@ -63,7 +63,13 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   own output importable; set the limit before importing an untrusted schema. A use that takes
   the total past the limit fails with a `SchemaImportError` naming the use. The limit counts the
   nodes of the shared body only: the members of an `enum` definition that a body references are
-  expanded at each use and are not counted.
+  counted by the enumeration limit.
+- **Schema import enumeration limit.** A `$ref` to an `enum` definition becomes an `sh:in`
+  list at each use, so `u` uses of an `m`-member enumeration produce `u * m` terms.
+  `SchemaImportConfig::with_enumeration_expansion_limit(members)` bounds the members all uses
+  copy; the default is `DEFAULT_ENUMERATION_EXPANSION_LIMIT` (4,194,304). A use that takes the
+  total past the limit fails with a `SchemaImportError` naming the use and the enumeration;
+  raise the limit for a trusted schema that needs more.
 - **Cooperative stop.** `srl::infer_until` and `srl::infer_triples_until` take an
   `Option<&dyn StopSignal>`; `Inference::usage()` returns the `BudgetReport`.
 
