@@ -451,6 +451,13 @@ where
 {
     type Id = ShardTermId;
     type ReadError = ShardQueryError;
+
+    fn visit_read_error<'error>(
+        error: &'error Self::ReadError,
+        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+    ) {
+        purrdf_hash::error::StructuredError::visit(error, visitor);
+    }
     type ProbePlan = ();
     type TermGuard<'a>
         = ShardTermGuard

@@ -412,6 +412,17 @@ Provider failure, snapshot drift, budget exhaustion, cancellation, deadline, or
 invalid data produces `FallibleSparqlError::Operational`; any internal partial rows
 are discarded.
 
+Use `try_value_of_typed`, `try_cell_typed` or `try_cell_owned_typed` to
+materialize a result cell and retain its original lookup failure by value.
+The diagnostic does not borrow the view or charge the workspace. A provider's
+`DatasetView::visit_read_error` exposes its borrowed fields. A provider without
+that visitor still retains its standard error source and reports it as opaque
+to structured inspection. The owned cell keeps its ordinary payload admission
+and returns a workspace error when that admission fails. The existing cell
+accessors keep their diagnostics and admission behavior. An operation-aware
+lookup records its provider fault in the operation, which preserves its first
+recorded failure.
+
 That discard is specific to **operational** failure, and it is not a blanket refusal
 of partial results. A page that could not be read bounds nothing: what it held is
 unknown, so the rows computed without it are neither a subset nor a superset of the
