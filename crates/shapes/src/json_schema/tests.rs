@@ -1751,10 +1751,8 @@ fn test_not_mixed_inner_records_loss() {
 
 #[test]
 fn test_not_undeclared_namespace_class_records_loss() {
-    // F6: an inner `sh:class` in an UNDECLARED namespace compacts to a full
-    // IRI that no instance's compacted @type can match — a silently
-    // never-firing negation. It must be a recorded loss instead, never an
-    // emitted (never-matching) const.
+    // An undeclared namespace leaves the inner class as a full IRI.
+    // A compacted @type cannot match it, so record a loss for this negation.
     let c = compile_ttl(
         r"
         @prefix ex: <https://example.org/> .
@@ -2048,12 +2046,8 @@ fn test_not_property_languagein_records_loss() {
 
 #[test]
 fn test_not_property_pattern_records_loss() {
-    // F1 (value-restriction variant): `sh:pattern` projects a BARE
-    // JSON-Schema `pattern` keyword with no `type` guard. JSON Schema applies
-    // `pattern` only to strings and passes non-strings vacuously, so under
-    // negation the scalar alternative is vacuously satisfied by an
-    // array-valued node — widening the negand to false-reject EVERY array.
-    // It must route to a recorded loss and emit NO `not`.
+    // An unguarded JSON Schema `pattern` passes every non-string value.
+    // Negating it rejects every array, so record a loss and omit `not`.
     let c = compile_ttl(
         r#"
         meta:PatShape a sh:NodeShape ;
@@ -2099,10 +2093,8 @@ fn test_not_property_pattern_records_loss() {
 
 #[test]
 fn test_not_property_numeric_bound_records_loss() {
-    // F1 (numeric-bound variant): `sh:minInclusive` projects a BARE
-    // `minimum` keyword with no `type` guard; JSON Schema passes non-numbers
-    // vacuously, so under negation an array-valued node is vacuously matched
-    // and false-rejected. Must route to a recorded loss and emit NO `not`.
+    // JSON Schema ignores an unguarded `minimum` on arrays. Negating the
+    // numeric bound rejects those arrays, so record a loss and omit `not`.
     let c = compile_ttl(
         r"
         meta:NumShape a sh:NodeShape ;
@@ -2134,14 +2126,10 @@ fn test_not_property_numeric_bound_records_loss() {
 
 #[test]
 fn test_not_property_hasvalue_records_loss() {
-    // F1 (existential variant): `sh:hasValue V` is EXISTENTIAL — a node
-    // conforms iff AT LEAST ONE value of p equals V. `compile_property`
-    // projects it as a `const` (array `items: {const}`) conjunct, which
-    // expresses the UNIVERSAL reading ("p absent, OR every value equals V").
-    // Negating that universal projection is NOT negating the existential
-    // constraint: it false-accepts a node carrying V alongside other values
-    // and false-rejects a node with p absent. It must therefore route to a
-    // recorded loss and emit NO `not`.
+    // `sh:hasValue V` requires at least one value equal to V. An item-level
+    // `const` requires every item to equal V and permits an absent property.
+    // Negating that projection misclassifies mixed and absent values.
+    // Record a loss and omit `not`.
     let c = compile_ttl(
         r#"
         meta:HasValShape a sh:NodeShape ;
@@ -3559,7 +3547,7 @@ fn ontology_request_returns_typed_value_vocab_key_errors_in_both_modes() {
     }
 }
 
-// ── Referencing $ref (Task 3) ────────────────────────────────────────────
+// References across ontology and shape datasets
 
 /// Compile with a SEPARATE ontology dataset and shapes dataset (both `logic:`
 /// declared), so a `rdfs:range` declared shapes-side but absent ontology-side
@@ -3764,7 +3752,7 @@ fn value_vocab_sh_class_wins_over_conflicting_range() {
     assert_no_dangling_defs_refs(&schema);
 }
 
-// ── Acceptance proofs (Task 4): round-trip + open-validator decoupling ────
+// Enum round trips and independent open validation
 
 /// The `meta:` term IRI for a fixture instance subject.
 fn meta_term(local: &str) -> Term {

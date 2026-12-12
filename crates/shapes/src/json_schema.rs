@@ -4475,9 +4475,8 @@ fn type_discriminator(curie: &str) -> Value {
 /// * An instance typed `<primary>:Foo` that is MISSING a required property
 ///   triggers Foo's `then` (`#/$defs/Foo`), fails Foo's `required`, and is
 ///   REJECTED.
-/// * A node typed only by an UNMODELED class (no `$def`) fires no `if`, so no
-///   `then` applies and it stays permissively allowed — keeping the slice
-///   example sweep (Task 6) green on unmodeled types.
+/// * A node typed only by a class without a definition matches no `if`.
+///   No conditional constraint applies to it.
 fn node_def(class_names: &[String], ns: &Namespaces) -> Value {
     // class_names arrives sorted (BTree-ordered defs iter); keep it explicit so
     // the conditional list is deterministic regardless of caller.
