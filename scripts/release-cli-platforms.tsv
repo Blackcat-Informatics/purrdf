@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+# Rust target	Debian architecture	RPM architecture	ELF machine	Debian asset	RPM asset	Tar asset	Flat asset
+x86_64-unknown-linux-musl	amd64	x86_64	Advanced Micro Devices X86-64	purrdf_{version}_amd64.deb	purrdf-{version}-1.x86_64.rpm	purrdf-cli-{version}-x86_64-unknown-linux-musl.tar.bz2	purrdf-cli-{version}-x86_64-unknown-linux-musl.bz2
+aarch64-unknown-linux-musl	arm64	aarch64	AArch64	purrdf_{version}_arm64.deb	purrdf-{version}-1.aarch64.rpm	purrdf-cli-{version}-aarch64-unknown-linux-musl.tar.bz2	purrdf-cli-{version}-aarch64-unknown-linux-musl.bz2

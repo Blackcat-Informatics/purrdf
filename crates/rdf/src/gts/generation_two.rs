@@ -99,10 +99,15 @@ impl purrdf_hash::error::StructuredError for GtsDatasetReadError {
 ///
 /// This recognizes the opener by value. The selected reader still checks its
 /// encoding and contents.
+/// Passing the first [`GTS_OPENER_PROBE_BYTES`] bytes is sufficient.
 #[must_use]
 pub fn has_gts_v2_opener(bytes: &[u8]) -> bool {
     names_second_generation(bytes)
 }
+
+/// The longest generation probe: a CBOR array head, item kind and generation
+/// number, each at its widest nine-byte head encoding.
+pub const GTS_OPENER_PROBE_BYTES: usize = 27;
 
 /// Load the complete native RDF dataset of a GTS file.
 ///
@@ -201,7 +206,7 @@ pub(super) fn read_scoped_rdf_dataset(
     let fold = read_v2_graph(bytes, capacity, inputs)?
         .into_complete_rdf()
         .map_err(GtsV2DatasetError::Read)?;
-    Ok(project_v2_fold_scoped(&fold, None, scope_base)?)
+    Ok(project_v2_fold_scoped(&fold, None, None, scope_base)?)
 }
 
 #[expect(
@@ -248,16 +253,30 @@ pub fn dataset_from_gts_v2_fold_with_losses(
     Ok((dataset, losses))
 }
 
+/// Project a GTS v2 RDF fold with losses and distinct written language tag forms.
+///
+/// # Errors
+/// Returns RDF admission, loss recording or census storage diagnostics.
+pub fn dataset_from_gts_v2_fold_with_language_tag_forms(
+    fold: &RdfFold,
+) -> Result<(Arc<RdfDataset>, LossLedger, crate::LanguageTagForms), RdfDiagnostic> {
+    let mut losses = LossLedger::new();
+    let mut census = crate::language_tag_forms::LanguageTagCensus::default();
+    let (dataset, _) = project_v2_fold_scoped(fold, Some(&mut losses), Some(&mut census), 0)?;
+    Ok((dataset, losses, census.forms()))
+}
+
 fn project_v2_fold(
     fold: &RdfFold,
     losses: Option<&mut LossLedger>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-    project_v2_fold_scoped(fold, losses, 0).map(|(dataset, _)| dataset)
+    project_v2_fold_scoped(fold, losses, None, 0).map(|(dataset, _)| dataset)
 }
 
 fn project_v2_fold_scoped(
     fold: &RdfFold,
     mut losses: Option<&mut LossLedger>,
+    mut census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     scope_base: u64,
 ) -> Result<(Arc<RdfDataset>, u64), RdfDiagnostic> {
     let mut resident = Resident;
@@ -309,6 +328,9 @@ fn project_v2_fold_scoped(
                     LiteralDirection::LeftToRight => RdfTextDirection::Ltr,
                     LiteralDirection::RightToLeft => RdfTextDirection::Rtl,
                 });
+                if let Some(census) = census.as_deref_mut() {
+                    census.record(lexical, language, direction)?;
+                }
                 if let Some(losses) = losses.as_deref_mut() {
                     record_language_fold_loss(
                         losses,

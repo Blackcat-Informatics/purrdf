@@ -26,6 +26,13 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 - **Parse from a reader.** `parse_dataset_from_reader(reader, media_type, base)`
   consumes N-Triples, N-Quads and HexTuples one line at a time without holding the
   source text. Other formats are read to a buffer first.
+- **Written language-tag census.** The `*_with_language_tag_forms` parse and
+  GTS entry points retain exact written spellings in temporary deduplication
+  storage and return only aggregate counts. The reader variants still stream
+  line formats and legacy GTS. The legacy fold retains source keys for tagged
+  spellings and resolved triple edges in only the active segment. Ordinary
+  callers incur no census allocation, and the frozen dataset retains the
+  same folded term identity.
 - **Serialize to a writer.** `serialize_dataset_to_writer_with(&view,
   NativeRdfFormat, base, &SerializeOptions, &mut writer)` and
   `serialize_dataset_to_writer` write into a destination instead of building the
