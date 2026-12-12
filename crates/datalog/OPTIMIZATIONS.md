@@ -42,8 +42,10 @@ semi-naive fixpoint, chase and maintenance. See the [README](README.md) for the 
   reusable `PreparedDemand`; `prepared.evaluate(source, &options, stop)` evaluates only what the
   goal needs. Preparation expands each reachable predicate and binding pattern once, then
   selects the nonredundant patterns in sorted order. `benches/demand_preparation.rs` measures
-  preparation allocations along a chain of predicates. `demand::evaluate_demanded` is the
-  one-shot form.
+  preparation and namespace checks along a chain of predicates, plus variable-predicate
+  answer collection. Compatibility checks reuse a spelling buffer across lookups.
+  Variable-predicate answers skip private partitions before opening row cursors.
+  `demand::evaluate_demanded` is the one-shot form.
 - **Incremental maintenance.** `seminaive::Maintained` keeps a materialized model across
   signed `ChangeBatch` transactions (`begin`, `resume_until`, `model_delta`); `prepared.maintain`
   does the same for a demand goal.

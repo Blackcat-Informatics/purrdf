@@ -199,8 +199,13 @@ where
         dictionary: &D,
     ) -> Result<(), DemandError<D::Error>> {
         dictionary.check_read().map_err(DemandError::Source)?;
+        let mut term = String::new();
         for name in &self.names {
-            let term = format!("<{name}>");
+            term.clear();
+            term.reserve(name.len() + 2);
+            term.push('<');
+            term.push_str(name);
+            term.push('>');
             if dictionary
                 .lookup_term(&term)
                 .map_err(DemandError::Source)?
@@ -359,21 +364,24 @@ where
     let Some(matcher) = GoalMatch::new(dictionary, goal)? else {
         return Ok(Vec::new());
     };
+    let bound = match (matcher.constants[0], matcher.constants[2]) {
+        (Some(subject), Some(object)) => Bound::Both(subject, object),
+        (Some(subject), None) => Bound::Subject(subject),
+        (None, Some(object)) => Bound::Object(object),
+        (None, None) => Bound::Any,
+    };
+    let variable_predicate = goal.predicate().is_var();
     let mut answers = Vec::new();
     for partition in facts.partitions_for(matcher.constants) {
-        let bound = match (matcher.constants[0], matcher.constants[2]) {
-            (Some(subject), Some(object)) => Bound::Both(subject, object),
-            (Some(subject), None) => Bound::Subject(subject),
-            (None, Some(object)) => Bound::Object(object),
-            (None, None) => Bound::Any,
-        };
+        if variable_predicate
+            && !projection.is_some_and(|projection| projection.original(partition.predicate()))
+        {
+            continue;
+        }
         let mut rows = partition.select(bound);
         while let Some((subject, object, _)) = rows.next() {
             let row = partition.row(subject, object);
-            if matcher.matches(row)
-                && (!goal.predicate().is_var()
-                    || projection.is_some_and(|projection| projection.original(row[1])))
-            {
+            if matcher.matches(row) {
                 answers.push(row);
             }
         }
