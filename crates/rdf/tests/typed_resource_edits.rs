@@ -6,9 +6,10 @@
 use std::sync::Arc;
 
 use purrdf_core::{
-    DatasetView, GraphMatchValue, GraphSelector, MutableDataset, QuadValues, RdfDataset,
-    RdfDatasetBuilder, RecordKind, RecordValues, TermBox, TermValue,
+    DatasetView, GraphMatchValue, GraphSelector, MutableDataset, NativeBuildError, QuadValues,
+    RdfDataset, RdfDatasetBuilder, RecordKind, RecordValues, TermBox, TermValue,
 };
+use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_iri::vocab::rdf;
 use purrdf_model::Describe;
 use purrdf_rdf::{
@@ -603,4 +604,204 @@ ex:h { rdf:nil rdf:first ex:other . }
         iri("https://example.org/other"),
         H,
     )));
+}
+
+/// The stable variant code and optional `reason` text of a structured error.
+#[derive(Default)]
+struct Inspect {
+    code: &'static str,
+    reason: Option<String>,
+}
+
+impl<'error> ErrorVisitor<'error> for Inspect {
+    fn variant(&mut self, code: &'static str) {
+        self.code = code;
+    }
+
+    fn value(&mut self, name: Option<&'static str>, value: ErrorValue<'error>) {
+        if let (Some("reason"), ErrorValue::Text(text)) = (name, value) {
+            self.reason = Some(text.to_owned());
+        }
+    }
+
+    fn begin_list(&mut self, _: Option<&'static str>, _: usize) {}
+
+    fn end_list(&mut self) {}
+
+    fn begin_record(&mut self, _: Option<&'static str>, _: &'static str) {}
+
+    fn end_record(&mut self) {}
+}
+
+fn inspect(error: &EditError) -> (&'static str, Option<String>) {
+    let mut probe = Inspect::default();
+    error.visit(&mut probe);
+    (probe.code, probe.reason)
+}
+
+#[test]
+fn a_plan_refuses_a_resource_whose_class_assertion_is_gone_in_the_selected_graph() {
+    let base = books();
+    let mapping = Mapping::new(CLASS, BOOK_FIELDS).unwrap();
+    let address = ResourceRef::<Book>::new(iri(A), GraphSelector::Named(iri(G))).unwrap();
+    let mut edit = open_resource_edit(base.as_ref(), &mapping, &address)
+        .unwrap()
+        .unwrap();
+    edit.value.title.0 = "New".to_owned();
+    let plan = edit.plan(|_, _| unreachable!()).unwrap();
+
+    // The class assertion survives only in another graph, which must not count.
+    let class_in = |graph: &str| row(RecordKind::Ordinary, A, rdf::TYPE, iri(CLASS), graph);
+    let mut gone = MutableDataset::new(Arc::clone(&base));
+    assert!(gone.remove_record(&class_in(G)));
+    assert!(gone.insert_record(&class_in(H)).unwrap());
+    let before = records(&gone);
+    let error = plan.apply(&mut gone, &[]).unwrap_err();
+    assert!(matches!(error, EditError::ResourceMissing));
+    assert_eq!(inspect(&error).0, "rdf-resource-edit-resource-missing");
+    assert_eq!(records(&gone), before);
+
+    // Restoring the assertion in the selected graph lets the same plan apply.
+    assert!(gone.remove_record(&class_in(H)));
+    assert!(gone.insert_record(&class_in(G)).unwrap());
+    plan.apply(&mut gone, &[]).unwrap();
+    assert!(records(&gone).contains(&title("New", G)));
+    let mut untouched = MutableDataset::new(base);
+    plan.apply(&mut untouched, &[]).unwrap();
+    assert!(records(&untouched).contains(&title("New", G)));
+}
+
+#[test]
+fn claims_that_do_not_describe_an_added_assertion_are_refused_and_valid_claims_apply() {
+    let base = books();
+    let mapping = Mapping::new(CLASS, BOOK_FIELDS).unwrap();
+    let address = ResourceRef::<Book>::new(iri(A), GraphSelector::Named(iri(G))).unwrap();
+    let open = || {
+        open_resource_edit(base.as_ref(), &mapping, &address)
+            .unwrap()
+            .unwrap()
+    };
+    let mut edit = open();
+    edit.value.title.0 = "New".to_owned();
+    let plan = edit.plan(|_, _| unreachable!()).unwrap();
+    let untouched = open().plan(|_, _| unreachable!()).unwrap();
+
+    let valid_binding = binding(REPLACEMENT, &title("New", G));
+    let valid_annotation = row(
+        RecordKind::Annotation,
+        REPLACEMENT,
+        SOURCE,
+        iri("https://example.org/verified"),
+        G,
+    );
+    let refused: [(&str, &[RecordValues]); 4] = [
+        (
+            "a replacement claim must name the selected graph",
+            &[binding(REPLACEMENT, &title("New", H))],
+        ),
+        (
+            "a replacement claim must target an added assertion",
+            &[binding(REPLACEMENT, &title("Old", G))],
+        ),
+        (
+            "an annotation must name a supplied replacement reifier",
+            std::slice::from_ref(&valid_annotation),
+        ),
+        (
+            "replacement claims must be reifier or annotation records",
+            &[title("New", G)],
+        ),
+    ];
+    let mut dataset = MutableDataset::new(Arc::clone(&base));
+    let before = records(&dataset);
+    for (reason, claims) in refused {
+        let error = plan.apply(&mut dataset, claims).unwrap_err();
+        assert_eq!(
+            inspect(&error),
+            ("rdf-resource-edit-claim", Some(reason.to_owned()))
+        );
+        assert_eq!(records(&dataset), before);
+        assert_eq!((dataset.added_len(), dataset.suppressed_len()), (0, 0));
+    }
+
+    // An edit that changes nothing has no assertion for a claim to describe.
+    let mut empty = MutableDataset::new(Arc::clone(&base));
+    let error = untouched
+        .apply(&mut empty, std::slice::from_ref(&valid_binding))
+        .unwrap_err();
+    assert_eq!(
+        inspect(&error),
+        (
+            "rdf-resource-edit-claim",
+            Some("an empty edit has no replacement targets".to_owned())
+        )
+    );
+    assert_eq!(records(&empty), before);
+    untouched.apply(&mut empty, &[]).unwrap();
+
+    plan.apply(
+        &mut dataset,
+        &[valid_binding.clone(), valid_annotation.clone()],
+    )
+    .unwrap();
+    let after = records(&dataset);
+    assert!(after.contains(&title("New", G)));
+    assert!(after.contains(&valid_binding));
+    assert!(after.contains(&valid_annotation));
+}
+
+#[test]
+fn a_record_patch_refuses_overlap_and_a_foreign_graph_and_accepts_the_neighbouring_patch() {
+    let base = books();
+    let graph = iri(G);
+    let mut dataset = MutableDataset::new(Arc::clone(&base));
+    let before = records(&dataset);
+    let old = title("Old", G);
+    let new = title("New", G);
+    let diagnostic = |result: Result<(), NativeBuildError>| match result {
+        Err(NativeBuildError::Diagnostic(diag)) => diag.code,
+        other => panic!("expected a patch diagnostic, got {other:?}"),
+    };
+
+    assert_eq!(
+        diagnostic(dataset.apply_record_patch(
+            Some(&graph),
+            std::slice::from_ref(&old),
+            std::slice::from_ref(&old),
+            &[]
+        )),
+        "rdf-ir-patch-overlap"
+    );
+    assert_eq!(
+        diagnostic(dataset.apply_record_patch(
+            Some(&graph),
+            &[],
+            std::slice::from_ref(&title("New", H)),
+            &[]
+        )),
+        "rdf-ir-patch-graph"
+    );
+    assert_eq!(
+        diagnostic(dataset.apply_record_patch(
+            Some(&graph),
+            std::slice::from_ref(&title("Other graph", H)),
+            &[],
+            &[]
+        )),
+        "rdf-ir-patch-graph"
+    );
+    assert_eq!(records(&dataset), before);
+    assert_eq!((dataset.added_len(), dataset.suppressed_len()), (0, 0));
+
+    dataset
+        .apply_record_patch(
+            Some(&graph),
+            std::slice::from_ref(&old),
+            std::slice::from_ref(&new),
+            &[],
+        )
+        .unwrap();
+    let after = records(&dataset);
+    assert!(after.contains(&new));
+    assert!(!after.contains(&old));
 }
