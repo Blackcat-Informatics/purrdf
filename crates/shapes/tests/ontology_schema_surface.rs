@@ -2445,3 +2445,122 @@ fn has_pointer_prefix(subject: &purrdf_core::LossSubject, prefix: &[&str]) -> bo
     matches!(subject, purrdf_core::LossSubject::Pointer(tokens)
         if tokens.len() >= prefix.len() && tokens.iter().zip(prefix).all(|(a, b)| a == b))
 }
+
+/// The reverse importer reads a shared field as the property it stands for:
+/// an optional multivalued property stays unbounded, no class is invented for
+/// the generated definition, and a real class that has the generated spelling
+/// stays a class.
+#[test]
+fn shared_field_definitions_import_as_property_schemas_not_classes() {
+    for (real_class, range) in [
+        ("", "rdf:langString"),
+        ("", "ex:Target"),
+        ("ex:OntologyField1 a owl:Class .", "rdf:langString"),
+    ] {
+        let (compilation, _) = compile_both(
+            "ex:Target a sh:NodeShape ; sh:targetClass ex:Target .",
+            &format!(
+                "ex:A a owl:Class . ex:B a owl:Class . ex:Target a owl:Class . {real_class}
+                 ex:tag a owl:ObjectProperty ; rdfs:range {range} ."
+            ),
+            SchemaSurfaceMode::OntologyComplete,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        );
+        let schema = purrdf_lex::json::read(&compilation.compiled.schema_json).expect("schema");
+        let shared = schema["$defs"]["A"]["properties"]["ex:tag"]["$ref"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "{range} must be shared: {}",
+                    compilation.compiled.schema_json
+                )
+            });
+        assert!(
+            real_class.is_empty() || shared != "#/$defs/OntologyField1",
+            "{real_class}"
+        );
+        let imported =
+            purrdf_shapes::import_compiled_schema(&compilation.compiled, &import_config())
+                .expect("import");
+        let class_names: Vec<String> = imported
+            .shapes
+            .node_shapes
+            .iter()
+            .map(|shape| shape.id.to_string())
+            .collect();
+        let has_generated_class = class_names
+            .iter()
+            .any(|name| name.contains("OntologyField") && real_class.is_empty());
+        assert!(!has_generated_class, "{class_names:?}");
+        assert_eq!(
+            class_names
+                .iter()
+                .any(|name| name.contains("OntologyField1")),
+            !real_class.is_empty(),
+            "{class_names:?}"
+        );
+        for shape in &imported.shapes.node_shapes {
+            for property in &shape.property_shapes {
+                let constraints = format!("{:?}", property.constraints);
+                assert!(!constraints.contains("MaxCount"), "{constraints}");
+                assert!(!constraints.contains("OntologyField"), "{constraints}");
+            }
+        }
+    }
+}
+
+fn import_config() -> purrdf_shapes::SchemaImportConfig {
+    let xsd = |local: &str| format!("http://www.w3.org/2001/XMLSchema#{local}");
+    purrdf_shapes::SchemaImportConfig::new(
+        namespaces(),
+        purrdf_shapes::SchemaDatatypeMap::new(
+            xsd("string"),
+            xsd("boolean"),
+            xsd("integer"),
+            xsd("decimal"),
+            xsd("dateTime"),
+            xsd("date"),
+            xsd("time"),
+            xsd("anyURI"),
+        )
+        .expect("datatype map"),
+    )
+}
+
+/// A generated shared field definition takes a free GraphQL type name when the
+/// caller's fallback scalar has its spelling, and a neighbouring fallback name
+/// emits unchanged.
+#[test]
+fn shared_field_definition_avoids_the_fallback_scalar_name() {
+    let (compilation, _) = compile_both(
+        "ex:Target a sh:NodeShape ; sh:targetClass ex:A .",
+        "ex:B a owl:Class .
+         ex:label a owl:DatatypeProperty, owl:FunctionalProperty ; rdfs:range rdf:langString .",
+        SchemaSurfaceMode::OntologyComplete,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    );
+    let schema = purrdf_lex::json::read(&compilation.compiled.schema_json).expect("schema");
+    assert_eq!(
+        schema["$defs"]["A"]["properties"]["ex:label"]["$ref"].as_str(),
+        Some("#/$defs/OntologyField1"),
+        "{}",
+        compilation.compiled.schema_json
+    );
+    for fallback in ["OntologyField1", "RdfValue"] {
+        let config = GraphqlConfig::new(
+            "ExampleOntology",
+            "Example GraphQL package.",
+            "Example GraphQL module.",
+            fallback,
+        )
+        .expect("GraphQL config");
+        let package = emit_graphql(&compilation.compiled, &config)
+            .unwrap_or_else(|error| panic!("{fallback}: {error}"));
+        let sdl = std::str::from_utf8(&package.artifacts[GRAPHQL_SCHEMA_PATH]).expect("UTF-8");
+        assert_eq!(
+            sdl.matches(&format!("scalar {fallback}\n")).count(),
+            1,
+            "{sdl}"
+        );
+    }
+}

@@ -635,15 +635,26 @@ impl<'a> Planner<'a> {
     }
 
     fn plan(&mut self) -> Result<(), GraphqlError> {
-        for key in self.definitions.keys() {
+        let fields = crate::schema_import::generated_field_keys(self.definitions);
+        let mut bases = BTreeMap::new();
+        for key in self.definitions.keys().filter(|key| !fields.contains(*key)) {
             let base = graphql_type_name(key, "SchemaType");
             self.definition_type_names.insert(format!("{base}Input"));
+            bases.insert(key.as_str(), base.clone());
+            self.definition_type_names.insert(base);
+        }
+        // A generated field definition has no name of its own to keep, so it
+        // takes the first free spelling, and a collision with the caller's
+        // fallback scalar or an authored definition stays an error.
+        for key in self.definitions.keys().filter(|key| fields.contains(*key)) {
+            let base = self.free_nested_name(&graphql_type_name(key, "SchemaType"));
+            self.definition_type_names.insert(format!("{base}Input"));
+            bases.insert(key.as_str(), base.clone());
             self.definition_type_names.insert(base);
         }
         for (key, schema) in self.definitions {
             let path = definition_path(key);
-            let base = graphql_type_name(key, "SchemaType");
-            self.plan_schema(schema, &path, &base, 0)?;
+            self.plan_schema(schema, &path, &bases[key.as_str()], 0)?;
         }
         self.resolve_reference_targets()?;
         Ok(())

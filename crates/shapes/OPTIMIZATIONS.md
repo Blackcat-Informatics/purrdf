@@ -141,10 +141,12 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   count itself reads, which are allocated before the check. Because a class's property map
   is charged its worst case, an ontology whose domains exclude most cells is charged for
   cells it never builds. The emission term is an estimate, not a guarantee: it samples one
-  cell per kind and omits shapes-derived class bodies, properties skipped by augmentation,
-  vocabulary enumerations, annotations, catalog definitions, and allocator and map
-  overhead. On the generated ontology the required bytes exceed the measured peak (table
-  below); a different ontology can sit closer to or below its estimate. A limit therefore
+  cell per kind and counts the catalog definitions the scratch catalog holds (shared field
+  definitions included). It omits shapes-derived class bodies, properties skipped by
+  augmentation, vocabulary enumerations, annotations, the catalog definitions only
+  production emission generates, and allocator and map overhead. On the generated
+  ontology the required bytes exceed the measured peak (table below); a different
+  ontology can sit closer to or below its estimate. A limit therefore
   refuses an oversized relation before it is built, and an oversized emission with the
   margin measured here.
 

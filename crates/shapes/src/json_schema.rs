@@ -1105,10 +1105,13 @@ pub enum SchemaCompileError {
     /// relation fits, an entry point that emits a schema builds the relation
     /// and then estimates the emitted schema from one sampled cell of each
     /// distinct kind, and refuses before anything is emitted. `emission_bytes`
-    /// is that estimate, not a guarantee: it omits the class bodies derived
-    /// from shapes, the value-vocabulary enumerations and the catalog
-    /// definitions, and the measured margin over the real peak is reported
-    /// with the compile-path numbers of the crate's optimization guide.
+    /// is that estimate, not a guarantee: it counts the catalog definitions
+    /// the scratch catalog holds after the sampled cells are emitted, shared
+    /// field definitions included, and omits the class bodies derived from
+    /// shapes, the value-vocabulary enumerations and the catalog definitions
+    /// only production emission generates. The measured margin over the real
+    /// peak is reported with the compile-path numbers of the crate's
+    /// optimization guide.
     CoverageMemoryLimit {
         /// The memory limit the request stated, in bytes.
         limit: usize,
@@ -2635,7 +2638,7 @@ fn augment_object_schema(
         return body;
     };
     let mut required: Vec<String> = Vec::new();
-    {
+    if !class.properties.is_empty() {
         let properties = body
             .as_object_mut()
             .and_then(|object| object.get_mut("properties"))

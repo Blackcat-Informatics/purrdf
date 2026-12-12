@@ -203,17 +203,12 @@ fn verify_slot_reports(package: &LinkmlPackage) -> Result<(), LinkmlError> {
             &rename.source_name,
             &classes,
         )?;
-        let attribute = class
-            .get("attributes")
-            .and_then(Value::as_object)
-            .and_then(|attributes| attributes.get(&rename.new_slot_name))
-            .and_then(Value::as_object)
-            .ok_or_else(|| {
-                LinkmlError::new(format!(
-                    "LinkML package rename at {:?} targets missing attribute {:?} on class {:?}",
-                    rename.source_path, rename.new_slot_name, rename.emitted_class
-                ))
-            })?;
+        let attribute = class_slot(root, class, &rename.new_slot_name).ok_or_else(|| {
+            LinkmlError::new(format!(
+                "LinkML package rename at {:?} targets missing slot {:?} on class {:?}",
+                rename.source_path, rename.new_slot_name, rename.emitted_class
+            ))
+        })?;
         if rename.source_name == rename.new_slot_name {
             return Err(LinkmlError::new(format!(
                 "LinkML package rename at {:?} does not change the source spelling",
@@ -298,19 +293,9 @@ fn verify_slot_reports(package: &LinkmlPackage) -> Result<(), LinkmlError> {
                 diagnostic.source_path
             )));
         }
-        if class
-            .get("attributes")
-            .and_then(Value::as_object)
-            .is_some_and(|attributes| {
-                attributes.values().any(|attribute| {
-                    attribute
-                        .as_object()
-                        .and_then(|slot| slot.get("alias"))
-                        .and_then(Value::as_str)
-                        == Some(diagnostic.source_name.as_str())
-                })
-            })
-        {
+        if class_slots(root, class).any(|slot| {
+            slot.get("alias").and_then(Value::as_str) == Some(diagnostic.source_name.as_str())
+        }) {
             return Err(LinkmlError::new(format!(
                 "LinkML package diagnostic at {:?} names a slot that is still emitted",
                 diagnostic.source_path
@@ -360,6 +345,42 @@ fn verify_slot_reports(package: &LinkmlPackage) -> Result<(), LinkmlError> {
         ));
     }
     Ok(())
+}
+
+/// The slot `name` of `class`, whether the class declares it as an attribute
+/// or lists the global slot of that name among its `slots`.
+fn class_slot<'a>(root: &'a Object, class: &'a Object, name: &str) -> Option<&'a Object> {
+    let attribute = class
+        .get("attributes")
+        .and_then(Value::as_object)
+        .and_then(|attributes| attributes.get(name));
+    let global = || {
+        class
+            .get("slots")
+            .and_then(Value::as_array)?
+            .iter()
+            .any(|slot| slot.as_str() == Some(name))
+            .then(|| root.get("slots")?.as_object()?.get(name))
+            .flatten()
+    };
+    attribute.or_else(global)?.as_object()
+}
+
+/// Every slot definition of `class`: its attributes and the global slots it lists.
+fn class_slots<'a>(root: &'a Object, class: &'a Object) -> impl Iterator<Item = &'a Object> {
+    let attributes = class
+        .get("attributes")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|attributes| attributes.values());
+    let global = class
+        .get("slots")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|name| root.get("slots")?.as_object()?.get(name));
+    attributes.chain(global).filter_map(Value::as_object)
 }
 
 /// The reference tokens of a slot report's `#/...` source path.

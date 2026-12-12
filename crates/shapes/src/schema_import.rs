@@ -342,15 +342,7 @@ pub(crate) fn import_schema_value_from(
     let generated_envelope = is_generated_envelope(root, definitions, &config.namespaces);
     let mut context = ImportContext::new(source, config, &index, generated_envelope);
     if generated_envelope {
-        let classes: BTreeSet<_> = definitions
-            .get("Node")
-            .and_then(|node| node.get("allOf"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|branch| branch.get("then")?.get("$ref")?.as_str())
-            .filter_map(reference_key)
-            .collect();
+        let classes = discriminated_classes(definitions);
         for key in definitions.keys() {
             // Catalog keys are reserved by the native emitter. A caller's class
             // with the same spelling is distinguished by Node's discriminator.
@@ -363,12 +355,16 @@ pub(crate) fn import_schema_value_from(
                     .insert(key.clone(), Term::blank(format!("schema-catalog-{key}")));
             }
         }
+        context.fields = generated_field_keys(definitions);
     }
     context.audit_root(root, generated_envelope)?;
     let mut model = SchemaImportModel::default();
     let mut shape_identities = BTreeMap::new();
     for (key, schema) in definitions {
         if generated_envelope && matches!(key.as_str(), "Annotation" | "Node" | "Literal") {
+            continue;
+        }
+        if context.fields.contains(key) {
             continue;
         }
         let path = definition_path(key);
@@ -420,6 +416,9 @@ struct ImportContext<'a> {
     nested_shape_counter: usize,
     generated_envelope: bool,
     catalog: BTreeMap<String, Term>,
+    /// Generated shared property definitions. A property schema that names one
+    /// reads as that definition's body, and the key is no class.
+    fields: BTreeSet<String>,
 }
 
 impl<'a> ImportContext<'a> {
@@ -438,6 +437,7 @@ impl<'a> ImportContext<'a> {
             nested_shape_counter: 0,
             generated_envelope,
             catalog: BTreeMap::new(),
+            fields: BTreeSet::new(),
         }
     }
 
@@ -517,7 +517,7 @@ fn property_shape_id(source: &Term, path: &SchemaPath) -> Term {
     Term::blank(label)
 }
 
-impl ImportContext<'_> {
+impl<'a> ImportContext<'a> {
     fn audit_root(
         &mut self,
         root: &Object,
@@ -1010,6 +1010,9 @@ impl ImportContext<'_> {
         if schema == &Value::Bool(true) {
             return Ok(Vec::new());
         }
+        // A shared field stands for the whole property schema, cardinality
+        // wrapper included, so its body is read where it is used.
+        let schema = self.shared_field(schema).unwrap_or(schema);
         let (scalar, min_count, max_count, has_values) = self.split_cardinality(schema, path)?;
         let mut constraints = Vec::new();
         if let Some(minimum) = min_count {
@@ -1027,6 +1030,19 @@ impl ImportContext<'_> {
         }
         self.import_scalar_schema(&scalar, path, &mut constraints)?;
         Ok(constraints)
+    }
+
+    /// The body of the generated shared field that `schema` names alone.
+    fn shared_field(&self, schema: &Value) -> Option<&'a Value> {
+        let object = schema.as_object()?;
+        if object.len() != 1 {
+            return None;
+        }
+        let key = reference_key(object.get("$ref")?.as_str()?)?;
+        if !self.fields.contains(&key) {
+            return None;
+        }
+        self.definitions.get(key.as_str()).copied()
     }
 
     /// Split a property schema into its per-value schema, its cardinality, and
@@ -2753,6 +2769,35 @@ fn nonnegative_integer(value: &Value, path: &SchemaPath) -> Result<u64, SchemaIm
 
 fn validate_nonnegative_integer(value: &Value, path: &SchemaPath) -> Result<(), SchemaImportError> {
     nonnegative_integer(value, path).map(|_| ())
+}
+
+/// The definition keys `Node`'s type discriminator maps to classes.
+fn discriminated_classes(definitions: &Object) -> BTreeSet<String> {
+    definitions
+        .get("Node")
+        .and_then(|node| node.get("allOf"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|branch| branch.get("then")?.get("$ref")?.as_str())
+        .filter_map(reference_key)
+        .collect()
+}
+
+/// The keys of the property definitions the compiler generates, by its
+/// `OntologyField<n>` spelling. A class with that spelling is discriminated by
+/// `Node` and is not one of them.
+pub(crate) fn generated_field_keys(definitions: &Object) -> BTreeSet<String> {
+    let classes = discriminated_classes(definitions);
+    definitions
+        .keys()
+        .filter(|key| {
+            key.strip_prefix("OntologyField").is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+            }) && !classes.contains(*key)
+        })
+        .cloned()
+        .collect()
 }
 
 fn reference_key(reference: &str) -> Option<String> {

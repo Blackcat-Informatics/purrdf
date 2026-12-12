@@ -1292,14 +1292,7 @@ impl<'a> Renderer<'a> {
                         && self
                             .repeated_slots
                             .contains(&(planned.source_name.as_str(), reference))
-                        && self.global_slots.get(&planned.emitted_name).is_none_or(
-                            |(target, slot)| {
-                                target == reference
-                                    && slot["alias"].as_str() == Some(planned.source_name.as_str())
-                                    && slot["slot_uri"].as_str()
-                                        == planned.emitted_slot_uri.as_deref()
-                            },
-                        )
+                        && self.shares_global_slot(&planned, reference)
                 });
                 if shared.is_some() && self.global_slots.contains_key(&planned.emitted_name) {
                     self.charge_slot_expression(&planned.source_path)?;
@@ -1313,11 +1306,16 @@ impl<'a> Renderer<'a> {
                     "alias".to_owned(),
                     Value::String(planned.source_name.clone()),
                 );
-                if let Some(slot_uri) = planned.emitted_slot_uri {
-                    slot.insert("slot_uri".to_owned(), Value::String(slot_uri));
+                if let Some(slot_uri) = &planned.emitted_slot_uri {
+                    slot.insert("slot_uri".to_owned(), Value::String(slot_uri.clone()));
                 }
                 slot.insert("required".to_owned(), Value::Bool(mandatory));
                 let slot = crate::json_model::object(slot);
+                // Rendering the expression can install a global slot of the
+                // same name for another definition. That slot keeps its
+                // definition, and this field stays a class attribute.
+                let shared =
+                    shared.filter(|&reference| self.shares_global_slot(&planned, reference));
                 if let Some(target) = shared {
                     self.global_slots
                         .insert(planned.emitted_name.clone(), (target.to_owned(), slot));
@@ -1483,6 +1481,18 @@ impl<'a> Renderer<'a> {
         self.classes
             .insert(name.clone(), crate::json_model::object(rendered));
         Ok(name)
+    }
+
+    /// Whether `planned` can use the global slot of its name, which is free or
+    /// already stands for the same definition, source name and slot URI.
+    fn shares_global_slot(&self, planned: &PlannedSlot, reference: &str) -> bool {
+        self.global_slots
+            .get(&planned.emitted_name)
+            .is_none_or(|(target, slot)| {
+                target == reference
+                    && slot["alias"].as_str() == Some(planned.source_name.as_str())
+                    && slot["slot_uri"].as_str() == planned.emitted_slot_uri.as_deref()
+            })
     }
 
     fn plan_class_slots(
