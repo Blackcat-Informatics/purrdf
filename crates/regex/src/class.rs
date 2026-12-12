@@ -186,16 +186,19 @@ impl Class {
         if name.eq_ignore_ascii_case("Nd") {
             return Some(Self(Cow::Borrowed(DIGITS), Some(&DIGIT_BITS)));
         }
-        if name.eq_ignore_ascii_case("any") {
-            return Some(Self::fixed(ALL));
+        if name.len() <= 2
+            && let Some(ranges) = category(name)
+        {
+            return Some(Self::fixed(ranges));
         }
-        if name.eq_ignore_ascii_case("ascii") {
-            return Some(Self::fixed(&[(0, 127)]));
+        match crate::unicode::resolve_property(name)? {
+            "Any" => Some(Self::fixed(ALL)),
+            "ASCII" => Some(Self::fixed(&[(0, 127)])),
+            "Assigned" => Some(Self::fixed(category("Cn")?).complement()),
+            key => category(key)
+                .or_else(|| crate::unicode::property(key))
+                .map(Self::fixed),
         }
-        if name.eq_ignore_ascii_case("assigned") {
-            return Some(Self::fixed(category("Cn")?).complement());
-        }
-        crate::unicode::resolve_property(name).map(Self::fixed)
     }
 
     pub(crate) fn posix(key: &str) -> Option<Self> {

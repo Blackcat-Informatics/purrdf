@@ -24,6 +24,8 @@ macro_rules! rows {
     )+ "name_first_xpath", "name_first_xsd", "name_warm_xpath", "name_warm_xsd",
         "capture_warm_native",
         "capture_reuse_native",
+        "erased_reuse_native",
+        "anchored_metered",
         "sparse_warm_native",
         "sparse_metered",
         "replace_warm_native"] };
@@ -33,7 +35,17 @@ fn sample(row: &str, count: usize, window: &CountWindow<'_>) -> (u64, String) {
     let (case, mode) = row.split_once('_').expect("declared row");
     let sparse;
     let completed;
+    let erased;
     let (pattern, hit, miss) = match case {
+        "erased" => {
+            erased = format!("{}(?:a{{70000}}|b)", "(x){0}".repeat(20_000));
+            (erased.as_str(), "b", "x")
+        }
+        "anchored" => {
+            completed = format!("{}b", "a".repeat(64));
+            sparse = "b".repeat(1000);
+            ("^a{64}b", completed.as_str(), sparse.as_str())
+        }
         "sparse" => {
             sparse = "ab".repeat(4096);
             completed = format!("{sparse}c");
@@ -134,6 +146,16 @@ fn sample(row: &str, count: usize, window: &CountWindow<'_>) -> (u64, String) {
     }
     match (case, mode) {
         ("capture", "warm_native") => run(&mut |s| native.captures(s).map_or(0, |c| c[2].len())),
+        ("erased", "reuse_native") => {
+            let mut locations = native.capture_locations();
+            native.captures_read(&mut locations, hit).unwrap();
+            assert_eq!(locations.get(20_000), None);
+            run(&mut |s| {
+                native
+                    .captures_read(&mut locations, s)
+                    .map_or(0, purrdf_regex::Match::end)
+            })
+        }
         ("capture", "reuse_native") => {
             let mut locations = native.capture_locations();
             native.captures_read(&mut locations, hit).unwrap();
@@ -145,7 +167,7 @@ fn sample(row: &str, count: usize, window: &CountWindow<'_>) -> (u64, String) {
             })
         }
         ("replace", "warm_native") => run(&mut |s| native.replace_literal(s, "$").len()),
-        ("sparse", "metered") => run(&mut |s| {
+        ("sparse" | "anchored", "metered") => run(&mut |s| {
             let mut limits = purrdf_regex::MatchLimits::default();
             usize::from(native.try_is_match(s, &mut limits).unwrap())
         }),

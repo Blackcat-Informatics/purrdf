@@ -159,6 +159,20 @@ fn regular_searches_share_the_evaluation_budget() {
         assert_eq!(absent.is_match(input, &mut limits), Ok(false));
         assert_eq!(limits.steps, 0);
     }
+    // An absolute start rules out the entire suffix after the first mismatch.
+    let anchored = compile("^a{64}b").unwrap();
+    let input = "b".repeat(1000);
+    let mut limits = MatchLimits {
+        steps: 100,
+        states: 1,
+    };
+    assert_eq!(anchored.is_match(&input, &mut limits), Ok(false));
+    assert_eq!(limits.steps, 30);
+    limits.steps = 69;
+    assert!(matches!(
+        anchored.is_match(&input, &mut limits),
+        Err(PatternError::Resource { .. })
+    ));
     for source in ["^ab$", r"\babc\b"] {
         let pattern = compile(source).unwrap();
         let mut limits = MatchLimits {

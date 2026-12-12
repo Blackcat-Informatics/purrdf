@@ -41,7 +41,13 @@
 - The ordered machine visits each instruction at most once per input
   boundary per pass. The highest priority thread owns its captures. Very
   wide capture matrices use multiple passes over the same immutable input
-  to limit simultaneous register storage. A Boolean request can finish
+  to limit simultaneous register storage. Only these programs allocate a
+  replay plan with a block width and one byte per block through the last
+  saved offset. Only blocks with a save need a pass. If every block is
+  empty, one search returns the whole span without copying registers.
+  A program beginning with an absolute start assertion launches threads
+  only at byte zero and stops when the last path ends. Line anchors can
+  still start new paths at later boundaries. A Boolean request can finish
   on the first acceptance. A span request must finish higher priority paths.
 
 ## Opt-in
@@ -74,4 +80,7 @@ Run `cargo bench -p purrdf-core --bench regex_counts -- --counts` on Linux with
 user instruction counters available. The Core bench compares the shared
 engine and its XSD and XPath callers. Each pair uses the same input and
 pattern. Compilation, compilation with a first search, warmed Boolean
-search, captures and replacement have separate windows.
+search, captures and replacement have separate windows. The
+`erased_reuse_native` row measures reused offsets with 20,000 groups under
+zero repetitions. The `anchored_metered` row pairs a complete match with a
+first-scalar mismatch on a long input.

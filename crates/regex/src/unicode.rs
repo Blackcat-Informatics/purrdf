@@ -102,12 +102,22 @@ fn resolve(name: &str) -> Option<&'static str> {
     Some(tables::ALIASES[i].1)
 }
 
-pub(crate) fn resolve_property(name: &str) -> Option<&'static [(u32, u32)]> {
-    // Most callers emit the short, unqualified category spelling.
-    if name.len() <= 2
-        && let Some(ranges) = category(name)
-    {
-        return Some(ranges);
+// Regex pseudo-properties occupy the general category namespace but have
+// no entries in the Unicode alias tables.
+fn pseudo_property(name: &str) -> Option<&'static str> {
+    ["ASCII", "Any", "Assigned"]
+        .into_iter()
+        .find(|key| key.eq_ignore_ascii_case(name))
+}
+
+fn general_category(value: &str) -> Option<&'static str> {
+    pseudo_property(value).or_else(|| resolve(&format!("gc={value}")))
+}
+
+pub(crate) fn resolve_property(name: &str) -> Option<&'static str> {
+    // Plain pseudo-properties need neither a normalization buffer nor a lookup.
+    if let Some(key) = pseudo_property(name) {
+        return Some(key);
     }
     // UAX 44 loose property matching ignores White_Space.
     let key: String = name
@@ -116,9 +126,11 @@ pub(crate) fn resolve_property(name: &str) -> Option<&'static [(u32, u32)]> {
         .map(|c| c.to_ascii_lowercase())
         .collect();
     let key = key.strip_prefix("is").unwrap_or(&key);
-    let canonical = if let Some((prefix, value)) = key.split_once(['=', ':']) {
+    if let Some((prefix, value)) = key.split_once(['=', ':']) {
         let domain = match prefix {
-            "gc" | "generalcategory" => "gc",
+            "gc" | "generalcategory" => {
+                return general_category(value.strip_prefix("is").unwrap_or(value));
+            }
             "sc" | "script" => "sc",
             "scx" | "scriptextensions" => "scx",
             "age" => "age",
@@ -127,13 +139,12 @@ pub(crate) fn resolve_property(name: &str) -> Option<&'static [(u32, u32)]> {
             "sb" | "sentencebreak" => "sb",
             _ => return None,
         };
-        resolve(&format!("{domain}={value}"))?
+        resolve(&format!("{domain}={value}"))
     } else {
         resolve(key)
-            .or_else(|| resolve(&format!("gc={key}")))
-            .or_else(|| resolve(&format!("sc={key}")))?
-    };
-    category(canonical).or_else(|| property(canonical))
+            .or_else(|| general_category(key))
+            .or_else(|| resolve(&format!("sc={key}")))
+    }
 }
 
 pub(crate) fn contains(ranges: &[(u32, u32)], point: u32) -> bool {

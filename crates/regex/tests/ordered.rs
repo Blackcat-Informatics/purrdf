@@ -51,6 +51,14 @@ fn ordered_alternatives_restore_groups_and_choose_the_first_viable_span() {
 
 #[test]
 fn boolean_reductions_preserve_the_ordered_language_at_all_boundaries() {
+    // Both searches share the literal prefilter. At its cutoff the earliest
+    // byte for the class falls inside é and must round up to the following a.
+    let re = Regex::new("[éa]foo").unwrap();
+    for len in [127, 128] {
+        let input = format!("éafoo{}", "_".repeat(len - "éafoo".len()));
+        assert!(re.is_match(&input));
+        assert_eq!(re.find(&input).unwrap().range(), 2..6);
+    }
     let long = format!("{}漢字abbc c", "é".repeat(90));
     for atom in [
         "a", "(a?)", "(a|ab|b)", "(?:aa|a)", "(a|)", "(b*)", r"(\p{L})", "[a-z]", "(🍐)",
@@ -122,6 +130,14 @@ fn modes_and_character_set_operators_apply_before_repetition() {
         (r"^\p{Word_Break=ALetter}$", "é", "3"),
         (r"^\p{Sentence_Break=Other}$", "🍐", "A"),
         (r"^\p{Letter}+$", "é漢", "1"),
+        (r"^\p{gc=L}$", "é", "1"),
+        (r"^\p{ASCII}$", "\x7f", "é"),
+        (r"^\p{IsASCII}$", "A", "λ"),
+        (r"^\p{gc=ASCII}$", "1", "１"),
+        (r"^\p{gc=IsASCII}$", "A", "é"),
+        (r"^\p{General_Category: A-n_y}$", "\u{10ffff}", ""),
+        (r"^\P{IsAssigned}$", "\u{0378}", "A"),
+        (r"^\p{gc=Assigned}$", "🍐", "\u{0378}"),
         (r"^(\x{1f350}|\u00e9)+$", "🍐é", "1"),
     ] {
         let re = Regex::new(pattern).unwrap();
@@ -135,6 +151,7 @@ fn modes_and_character_set_operators_apply_before_repetition() {
         ("[z-a]", "[a-z]"),
         ("a{3,1}", "a{1,3}"),
         (r"\p{xx}", r"\p{L}"),
+        (r"\p{sc=ASCII}", r"\p{gc=ASCII}"),
         (r"\p{Age:6.4}", r"\p{Age:6.3}"),
         (r"\x{+41}", r"\x{41}"),
         ("(?<a>x)(?<a>y)", "(?<a>x)(?<b>y)"),
@@ -144,6 +161,43 @@ fn modes_and_character_set_operators_apply_before_repetition() {
         assert!(Regex::new(bad).unwrap_err().offset().is_some(), "{bad}");
         assert!(Regex::new(good).is_ok(), "{good}");
     }
+}
+
+#[test]
+fn absolute_starts_keep_live_paths_and_line_starts_can_retry() {
+    let input = format!("{}b", "a".repeat(64));
+    let re = Regex::new(r"^a{64}b").unwrap();
+    let mut limits = purrdf_regex::MatchLimits {
+        steps: 200,
+        states: 1,
+    };
+    assert_eq!(re.try_is_match(&input, &mut limits), Ok(true));
+    assert!(re.find_at(&input, 1).is_none());
+    let later = format!("x\n{input}");
+    assert!(!re.is_match(&later));
+    for source in [r"(?m)^a{64}b", r"a{64}b"] {
+        let later_re = Regex::new(source).unwrap();
+        assert_eq!(later_re.find(&later).unwrap().range(), 2..later.len());
+    }
+}
+
+#[test]
+fn wide_captures_clear_erased_groups_between_live_groups_on_reuse() {
+    let seed = Regex::new("(a)(b)(c)(d)(e)").unwrap();
+    let mut slots = seed.capture_locations();
+    seed.captures_read(&mut slots, "abcde").unwrap();
+    let re = Regex::new(r"(a)(x){0}(y){0}(z){0}(b)(?:c{40000}|d)").unwrap();
+    re.captures_read(&mut slots, "éabd").unwrap();
+    assert_eq!(slots.get(0), Some((2, 5)));
+    assert_eq!(slots.get(1), Some((2, 3)));
+    assert_eq!(slots.get(2), None);
+    assert_eq!(slots.get(3), None);
+    assert_eq!(slots.get(4), None);
+    assert_eq!(slots.get(5), Some((3, 4)));
+    let erased = Regex::new(r"(x){0}(?:c{40000}|d)").unwrap();
+    erased.captures_read(&mut slots, "éd").unwrap();
+    assert_eq!(slots.get(0), Some((2, 3)));
+    assert_eq!(slots.get(1), None);
 }
 
 #[test]

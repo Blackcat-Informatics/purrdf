@@ -28,7 +28,7 @@ pub(crate) enum Plan {
 }
 
 impl Plan {
-    pub(crate) fn build(hir: &Hir, limit: usize) -> Result<Self, Error> {
+    pub(crate) fn build(hir: &Hir, groups: usize, limit: usize) -> Result<Self, Error> {
         let parts = match hir.kind() {
             HirKind::Concat(parts) => parts.as_slice(),
             _ => std::slice::from_ref(hir),
@@ -69,7 +69,7 @@ impl Plan {
                 classes,
             });
         }
-        let program = Program::lower(hir, limit)?;
+        let program = Program::lower(hir, groups, limit)?;
         let bits = Bits::build(&program);
         Ok(Self::Machine { program, bits })
     }

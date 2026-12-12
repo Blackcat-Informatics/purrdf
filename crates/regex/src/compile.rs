@@ -21,8 +21,37 @@ pub(crate) struct Program {
     pub(crate) ops: Vec<Op>,
     pub(crate) classes: Vec<Class>,
     pub(crate) start: usize,
+    pub(crate) replay: Option<Box<Replay>>,
     required: Option<(char, usize)>,
     pub(crate) witness: Option<Box<str>>,
+}
+
+// Keep the width and block map out of the common single-pass program.
+#[derive(Debug)]
+pub(crate) struct Replay {
+    pub(crate) width: usize,
+    pub(crate) live: Box<[bool]>,
+}
+
+impl Replay {
+    fn plan(ops: &[Op], groups: usize, last_save: usize) -> Option<Box<Self>> {
+        let width = (131_072 / ops.len()).max(2);
+        if groups * 2 <= width {
+            return None;
+        }
+        // Zero repeats retain group numbers but emit no saves. A block
+        // boundary can bisect a pair, so mark each offset independently.
+        let mut live = Box::default();
+        if last_save != 0 {
+            live = vec![false; last_save / width + 1].into_boxed_slice();
+            for op in ops {
+                if let Op::Save(slot, _) = *op {
+                    live[slot / width] = true;
+                }
+            }
+        }
+        Some(Box::new(Self { width, live }))
+    }
 }
 
 enum Task<'a> {
@@ -116,15 +145,17 @@ impl Program {
         Some(from)
     }
 
-    pub(crate) fn lower(hir: &Hir, limit: usize) -> Result<Self, Error> {
+    pub(crate) fn lower(hir: &Hir, groups: usize, limit: usize) -> Result<Self, Error> {
         let mut program = Self {
             ops: Vec::new(),
             classes: Vec::new(),
             start: 0,
+            replay: None,
             required: required_literal(hir),
             witness: shortest_literal(hir),
         };
         let mut previous_class: Option<&Class> = None;
+        let mut last_save = 0;
         let mut remaining = limit;
         let mut charge = |n| {
             remaining = remaining
@@ -169,6 +200,7 @@ impl Program {
                     }
                     HirKind::Capture(group) => {
                         let index = group.index;
+                        last_save = last_save.max(index * 2 + 1);
                         next = emit!(Op::Save(index * 2 + 1, next), 0)?;
                         stack.push(Task::Save(index * 2));
                         stack.push(Task::Emit(&group.sub));
@@ -233,6 +265,7 @@ impl Program {
             }
         }
         program.start = next;
+        program.replay = Replay::plan(&program.ops, groups, last_save);
         Ok(program)
     }
 }

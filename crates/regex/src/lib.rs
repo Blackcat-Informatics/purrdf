@@ -219,7 +219,7 @@ impl<'a> RegexBuilder<'a> {
     /// Returns the syntax error or exceeded program budget.
     pub fn build_with<T>(&self, inspect: impl FnOnce(&hir::Hir) -> T) -> Result<(Regex, T), Error> {
         let (hir, groups, names) = self.parser.parse_pattern(self.source)?;
-        let plan = Plan::build(&hir, self.limit)?;
+        let plan = Plan::build(&hir, groups, self.limit)?;
         let data = inspect(&hir);
         Ok((
             Regex(Arc::new(Compiled {

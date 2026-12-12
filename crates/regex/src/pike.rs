@@ -76,21 +76,25 @@ impl Scratch {
         from: usize,
         slots: &mut [usize],
     ) -> Option<(usize, usize)> {
-        let width = (131_072 / program.ops.len()).max(2);
-        let first = width.min(slots.len());
-        let mut result = self
-            .run::<false, _>(program, text, from, 0, &mut slots[..first], &mut |_, _| {
+        let mut run = |base, block: &mut [usize]| {
+            self.run::<false, _>(program, text, from, base, block, &mut |_, _| {
                 Ok::<_, std::convert::Infallible>(())
             })
-            .unwrap_or_else(|never| match never {})?;
-        for (i, block) in slots.chunks_mut(width).enumerate().skip(1) {
-            result = self
-                .run::<false, _>(program, text, from, i * width, block, &mut |_, _| {
-                    Ok::<_, std::convert::Infallible>(())
-                })
-                .unwrap_or_else(|never| match never {})?;
+            .unwrap_or_else(|never| match never {})
+        };
+        let Some(replay) = &program.replay else {
+            return run(0, slots);
+        };
+        slots.fill(usize::MAX);
+        let mut result = None;
+        let blocks = slots.chunks_mut(replay.width).zip(&replay.live);
+        for (i, (block, &live)) in blocks.enumerate() {
+            if live {
+                result = Some(run(i * replay.width, block)?);
+            }
         }
-        Some(result)
+        // Group zero is the span itself, even when every subgroup vanished.
+        result.or_else(|| run(0, &mut []))
     }
 
     pub(crate) fn run<const BOOLEAN: bool, E>(
@@ -102,6 +106,10 @@ impl Scratch {
         slots: &mut [usize],
         charge: &mut impl FnMut(u64, usize) -> Result<(), E>,
     ) -> Result<Option<(usize, usize)>, E> {
+        let anchored = matches!(program.ops[program.start], Op::Assert(Look::Start, _));
+        if anchored && from != 0 {
+            return Ok(None);
+        }
         let width = slots.len();
         charge(program.ops.len() as u64, 1)?;
         self.seen.clear();
@@ -113,7 +121,7 @@ impl Scratch {
         let mut at = from;
         loop {
             let current = text[at..].chars().next();
-            if answer.is_none() {
+            if answer.is_none() && (!anchored || at == 0) {
                 charge(0, self.active.threads.len() + 1)?;
                 self.active.threads.push((program.start, at));
                 self.active
@@ -181,7 +189,7 @@ impl Scratch {
                     }
                 }
             }
-            if self.next.threads.is_empty() && answer.is_some() {
+            if self.next.threads.is_empty() && (anchored || answer.is_some()) {
                 break;
             }
             let Some(c) = current else { break };
