@@ -20,6 +20,12 @@ fixed-key table hasher.
   nothing and leaves caller storage untouched. Valid input gets a second
   pass that packs the checked digit pairs directly into the destination.
   An owned result allocates only its decoded bytes.
+- **Checked word identities.** `word_id::decode` hashes each word while
+  scanning its lowercase letters, then compares all the bytes against the
+  dictionary candidate. It stops hashing at the maximum word length while
+  still reporting any syntax error in that word. It keeps only the indices
+  on the stack and packs each pair of 12-bit indices into three bytes.
+  Padding and check errors recover their offsets from the final word lengths.
 - **Multiset accounting.** `Multiset256` checks the population before updating
   the sum as four little-endian 64-bit words with carry or borrow. Its
   `accounting_check` uses the 1 KiB BLAKE3 record buffer for a framed domain
@@ -95,6 +101,9 @@ fixed-key table hasher.
 - Use `hex::decode_to_slice` or `hex::decode_canonical_to_slice` to reuse
   a buffer. For a 32-byte digest, `hex::decode_32` and
   `hex::decode_32_canonical` return a fixed array.
+- Use `word_id::decode_batch` to consume checked references in order without
+  collecting them. For rendering, reuse one `word_id::MAX_ENCODED_LEN` byte
+  buffer across calls to `word_id::Reference::encode`.
 - For extended output use `finalize_xof()` and `OutputReader::fill` in chunks
   rather than one large output slice.
 - `finalize()` is a snapshot, so a prefix digest never needs a copy of the state

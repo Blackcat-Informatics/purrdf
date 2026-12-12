@@ -50,9 +50,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     writeln!(
         generated,
-        "const BLOB: &str = {blob:?};\nconst OFFSETS: [u16; 4097] = {offsets:?};\nconst DISPLACEMENTS: [i32; 1024] = {displacements:?};\nconst SLOTS: [u16; 4096] = {slots:?};"
+        "const BLOB: &str = {blob:?};\nconst OFFSETS: [u16; 4097] = {offsets:?};\npub(super) const DISPLACEMENTS: [i32; 1024] = {displacements:?};\npub(super) const SLOTS: [u16; 4096] = {slots:?};"
     )?;
-    generated.push_str("pub(super) fn word(index: u16) -> &'static str { let index=usize::from(index); &BLOB[usize::from(OFFSETS[index])..usize::from(OFFSETS[index+1])] }\npub(super) fn lookup(bytes: &[u8]) -> Option<u16> { let hash=crate::fnv::fnv1a64(bytes); let displacement=DISPLACEMENTS[hash as usize & 1023]; if displacement==0 { return None; } let slot=if displacement<0 { (-displacement-1) as usize } else { crate::mix::splitmix64_finalize(hash ^ displacement as u64) as usize & 4095 }; let index=SLOTS[slot]; (word(index).as_bytes()==bytes).then_some(index) }\n");
+    generated.push_str(
+        "#[inline]
+        pub(super) fn word(index: u16) -> &'static str {
+            let index = usize::from(index);
+            &BLOB[usize::from(OFFSETS[index])..usize::from(OFFSETS[index + 1])]
+        }\n",
+    );
     std::fs::write(&args[1], generated)?;
     if !std::process::Command::new("rustfmt")
         .args(["--edition", "2024"])

@@ -18,7 +18,7 @@ dispatch.
 ## Opt-in
 
 - **Bench targets.** `benches/digests.rs` (throughput at 64 B, 1 KiB and 1 MiB per
-  algorithm and path, base16 codecs, content-address readers and multiset
+  algorithm and path, base16 codecs, content-address readers, word identities and multiset
   accounting), `benches/hasher.rs`
   (table hasher latency per key class) and `benches/xxh64.rs`. Select one with
   `--bench`:
@@ -32,6 +32,11 @@ dispatch.
   reader can stop before the end. The `multiset` group inserts or removes
   1,024 precomputed digests per iteration and measures the accounting check
   separately.
+
+- **Word identities.** The `word_ids` group in `digests` covers a full
+  reference, a prefix with two payload words, a corrupted final word,
+  a 4,096-byte lowercase word and a batch of 256 distinct references.
+  It uses 20 samples, a 100 ms warm-up and 300 ms of measurement.
 
 - **AES hasher.** The AES function is measured only when the build enables it, for
   example `RUSTFLAGS='-C target-feature=+aes'` or a `target-cpu` that has it.

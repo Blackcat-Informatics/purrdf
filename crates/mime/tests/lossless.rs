@@ -174,7 +174,7 @@ fn encoded_words_are_checked_only_in_their_actual_header_positions() {
                 .any(|problem| problem.kind == ProblemKind::InvalidEncodedWord)
         );
     }
-    // RFC2047's75-character word fits a folded76-character physical line.
+    // A 75-character encoded word under RFC 2047 fits a folded 76-character line.
     for length in [63, 64] {
         let mut bytes = b"Subject: folded\r\n =?utf-8?Q?".to_vec();
         bytes.extend(std::iter::repeat_n(b'a', length));
@@ -457,16 +457,21 @@ fn different_profile_and_unknown_parts_refuse_publication() {
 fn graph_mutations_refuse_before_source_bytes_escape() {
     use purrdf_core::{TermValue, ir::RdfDatasetBuilder};
     let profile = profile();
+    let bytes = b"X: y\r\nX: y\r\n\r\nz";
     let model = analyze(
         SourceDocument {
             id: "urn:example:message",
-            bytes: b"X: y\r\nX: y\r\n\r\nz",
+            bytes,
         },
         &profile,
     )
     .unwrap();
     let original = project(&model, &profile).unwrap();
-    for mode in 0..6 {
+    assert_eq!(
+        decode_document(&original, model.id(), &profile).unwrap(),
+        bytes
+    );
+    for mode in 0..7 {
         let mut builder = RdfDatasetBuilder::new();
         for quad in original.quads() {
             let subject = original.term_value(quad.s);
@@ -483,11 +488,19 @@ fn graph_mutations_refuse_before_source_bytes_escape() {
             {
                 object = TermValue::integer(0);
             }
-            if mode == 2
+            if matches!(mode, 2 | 6)
                 && subject_iri.ends_with("/span/0")
                 && predicate.as_iri() == Some(profile.vocabulary().term("verbatim").unwrap())
             {
-                object = TermValue::typed_literal("00", purrdf_core::datatype::XSD_HEX_BINARY);
+                let TermValue::Literal { lexical_form, .. } = &mut object else {
+                    panic!("expected a verbatim literal");
+                };
+                if mode == 2 {
+                    *lexical_form = "00".into();
+                } else {
+                    // Preserve the decoded bytes but violate the lowercase spelling.
+                    lexical_form.make_ascii_uppercase();
+                }
             }
             if mode == 3
                 && subject_iri == model.id()
@@ -516,10 +529,13 @@ fn graph_mutations_refuse_before_source_bytes_escape() {
             builder.push_quad(s, p, o, None).unwrap();
         }
         let altered = builder.freeze().unwrap();
-        assert!(
-            decode_document(&altered, model.id(), &profile).is_err(),
-            "mutation {mode}"
-        );
+        let error = decode_document(&altered, model.id(), &profile).unwrap_err();
+        if mode == 6 {
+            assert!(matches!(
+                error,
+                MimeError::Metadata { subject, field: "verbatim" } if subject.ends_with("/span/0")
+            ));
+        }
     }
 }
 

@@ -186,10 +186,8 @@ pub fn decode_document(
             &subject,
             "verbatim",
         )?;
-        let bytes = purrdf_xsd::parse_hex(&spelling).map_err(|_| metadata(&subject, "verbatim"))?;
-        if purrdf_hash::hex::encode(&bytes) != spelling {
-            return Err(metadata(&subject, "verbatim"));
-        }
+        let bytes = purrdf_hash::hex::decode_canonical(&spelling)
+            .map_err(|_| metadata(&subject, "verbatim"))?;
         payloads.push(bytes);
         ranges.push((start, end));
     }

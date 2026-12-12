@@ -19,6 +19,10 @@ contract is in [SPEC.md](SPEC.md).
 - **Digest without retaining payloads.** Projection computes each attachment's
   content digest by visiting decoded bytes through a hasher, not by keeping the
   decoded payload.
+- **Canonical span decoding.** `decode_document` checks each verbatim span
+  with `purrdf_hash::hex::decode_canonical`. It rejects uppercase digits
+  before allocating decoded bytes and avoids a second hex string for
+  spelling comparison.
 - **Malformed input is retained, not repaired.** Invalid syntax becomes typed
   `Problem` occurrences; nothing is rewritten or charset-guessed.
 
@@ -76,4 +80,8 @@ Limits are part of the profile identity.
 - `decode_document` reparses and compares every asserted occurrence and metadata
   fact; use it only where the proof is needed.
 
-The crate has no bench target and the repository holds no recorded MIME timings.
+Run `cargo bench --locked -p purrdf-mime --bench decode_alloc` to measure
+the allocations, requested bytes, retained bytes and peak working bytes of
+verified read-back. Both messages have three spans. Their binary bodies
+contain one byte and 64 KiB respectively. The measurement excludes creation
+of the input graph.

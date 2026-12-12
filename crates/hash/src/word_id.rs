@@ -16,7 +16,8 @@
 use core::fmt;
 use std::collections::TryReserveError;
 
-use crate::hex::Digest32;
+use self::data::word;
+use crate::{fnv, hex::Digest32};
 
 mod data;
 
@@ -329,10 +330,39 @@ pub fn dictionary_word(index: u16) -> Option<&'static str> {
 }
 /// Resolve complete dictionary bytes; a hash or prefix alone never admits a word.
 pub fn dictionary_index(bytes: &[u8]) -> Option<u16> {
-    data::lookup(bytes)
+    if bytes.len() > data::MAX_WORD_LEN {
+        return None;
+    }
+    lookup(bytes, fnv::fnv1a64(bytes))
 }
-fn word(index: u16) -> &'static str {
-    data::word(index)
+
+// The hash selects one candidate. Only a complete byte match admits it.
+fn lookup(bytes: &[u8], hash: u64) -> Option<u16> {
+    let displacement = data::DISPLACEMENTS[hash as usize & 1023];
+    if displacement == 0 {
+        return None;
+    }
+    let slot = if displacement < 0 {
+        (-displacement - 1) as usize
+    } else {
+        crate::mix::splitmix64_finalize(hash ^ displacement as u64) as usize & 4095
+    };
+    let index = data::SLOTS[slot];
+    (word(index).as_bytes() == bytes).then_some(index)
+}
+
+// Beyond the longest dictionary word, syntax still takes precedence over
+// membership. Inspect the rest of this word without extending the hash.
+#[cold]
+fn invalid_word(input: &[u8], mut cursor: usize, unknown: Error) -> Error {
+    while cursor < input.len() && input[cursor].is_ascii_lowercase() {
+        cursor += 1;
+    }
+    if cursor < input.len() && input[cursor] != b' ' {
+        Error::Syntax { offset: cursor }
+    } else {
+        unknown
+    }
 }
 
 /// Parse a complete strict canonical form, validating its check before returning.
@@ -347,7 +377,6 @@ pub fn decode(input: &[u8]) -> Result<Reference, Error> {
         return Err(Error::Header { offset });
     }
     let mut indices = [0_u16; 23];
-    let mut offsets = [0_usize; 23];
     let mut count = 0;
     let mut cursor = 6;
     while cursor < input.len() {
@@ -358,20 +387,23 @@ pub fn decode(input: &[u8]) -> Result<Reference, Error> {
                 actual: count + 1,
             });
         }
-        while cursor < input.len() && input[cursor] != b' ' {
-            if !input[cursor].is_ascii_lowercase() {
-                return Err(Error::Syntax { offset: cursor });
-            }
+        let mut hash = fnv::BASIS;
+        let limit = input.len().min(start + data::MAX_WORD_LEN);
+        while cursor < limit && input[cursor].is_ascii_lowercase() {
+            hash = fnv::fold(hash, &[input[cursor]]);
             cursor += 1;
         }
         if cursor == start {
             return Err(Error::Syntax { offset: cursor });
         }
-        indices[count] = data::lookup(&input[start..cursor]).ok_or(Error::UnknownWord {
+        let unknown = Error::UnknownWord {
             offset: start,
             word: count,
-        })?;
-        offsets[count] = start;
+        };
+        if cursor < input.len() && input[cursor] != b' ' {
+            return Err(invalid_word(input, cursor, unknown));
+        }
+        indices[count] = lookup(&input[start..cursor], hash).ok_or(unknown)?;
         count += 1;
         if cursor < input.len() {
             cursor += 1;
@@ -387,9 +419,12 @@ pub fn decode(input: &[u8]) -> Result<Reference, Error> {
         });
     }
     let payload = count - 1;
+    // Exact dictionary matches and single separators determine both error
+    // positions. Only a refusal needs to recover them.
+    let check_start = || input.len() - word(indices[payload]).len();
     if full && indices[21] & 255 != 0 {
         return Err(Error::Padding {
-            offset: offsets[21],
+            offset: check_start() - 1 - word(indices[21]).len(),
         });
     }
     let mut check = step(if full { 0xb31 } else { 0xb32 }, payload as u16);
@@ -398,30 +433,24 @@ pub fn decode(input: &[u8]) -> Result<Reference, Error> {
     }
     if check != indices[payload] {
         return Err(Error::Check {
-            offset: offsets[payload],
+            offset: check_start(),
             expected: check,
             actual: indices[payload],
         });
     }
+    // Each pair holds three big-endian bytes. Clear the check so that the
+    // undisplayed bits of every prefix stay zero, even for an odd word count.
+    indices[payload] = 0;
     let mut bytes = [0; 32];
-    let mut bits = 0_u32;
-    let mut available = 0;
-    let mut position = 0;
-    for index in &indices[..payload] {
-        bits = (bits << 12) | u32::from(*index);
-        available += 12;
-        while available >= 8 {
-            available -= 8;
-            if position < 32 {
-                bytes[position] = (bits >> available) as u8;
-                position += 1;
-            }
-        }
-        bits &= (1 << available) - 1;
+    let (pairs, _) = indices[..count].as_chunks::<2>();
+    let (triples, _) = bytes.as_chunks_mut::<3>();
+    for (triple, &[left, right]) in triples.iter_mut().zip(pairs) {
+        let [_, a, b, c] = ((u32::from(left) << 12) | u32::from(right)).to_be_bytes();
+        *triple = [a, b, c];
     }
-    if available != 0 && position < 32 {
-        bytes[position] = (bits << (8 - available)) as u8;
-    }
+    // The final pair carries only 16 digest bits. The low byte is padding.
+    bytes[30] = (indices[20] >> 4) as u8;
+    bytes[31] = ((indices[20] << 4) | (indices[21] >> 8)) as u8;
     let digest = Digest32::new(bytes);
     Ok(if full {
         Reference::Full(digest)

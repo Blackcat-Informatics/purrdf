@@ -265,7 +265,13 @@ fn word_ids(c: &mut Bench) {
             lookup.bucket(word.as_bytes())
         );
     }
-    let reference = Reference::Full(Digest32::new([0x5a; 32]));
+    let digest = Digest32::new([0x5a; 32]);
+    let reference = Reference::Full(digest);
+    let prefix = Reference::from_digest(digest, 2)
+        .unwrap()
+        .to_text()
+        .unwrap();
+    let overlong = format!("b3p1: {}", "z".repeat(4096));
     let text = reference.to_text().unwrap();
     let mut bad = text.clone().into_bytes();
     *bad.last_mut().unwrap() = b'z';
@@ -322,6 +328,12 @@ fn word_ids(c: &mut Bench) {
     });
     group.bench_function("decode_valid", |b| {
         b.iter(|| black_box(word_id::decode(black_box(text.as_bytes()))).unwrap());
+    });
+    group.bench_function("decode_prefix_2", |b| {
+        b.iter(|| black_box(word_id::decode(black_box(prefix.as_bytes()))).unwrap());
+    });
+    group.bench_function("decode_overlong", |b| {
+        b.iter(|| black_box(word_id::decode(black_box(overlong.as_bytes()))).unwrap_err());
     });
     group.bench_function("decode_invalid", |b| {
         b.iter(|| black_box(word_id::decode(black_box(&bad))));
