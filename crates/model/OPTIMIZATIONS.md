@@ -40,6 +40,14 @@
   item is assembled once when ready to send to the sink. Scratch includes
   the encoded pieces, their links and the contiguous sink buffer.
 
+### Typed XML
+
+- The XML reader projects Lex's depth-bounded document into a flat model
+  event sequence. The writer stages model values so attributes can precede
+  content in XML even when an application emits fields in another order.
+  The model storage ceiling covers these buffers, and the writer sends
+  escaped value fragments directly to the caller's sink.
+
 ### Typed YAML
 
 - The reader traverses the admitted Lex syntax arena and checks expansion
