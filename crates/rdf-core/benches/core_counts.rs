@@ -96,8 +96,165 @@ fn paged(n: usize, warm: bool, window: &CountWindow<'_>) -> (u64, String) {
     measured
 }
 
+fn utilities(row: &str, n: usize, window: &CountWindow<'_>) -> (u64, String) {
+    use purrdf_core::fno::{FnFunction, FnOutput, FnoCatalog, FnoCatalogInput, to_ntriples};
+    use purrdf_core::imports::ImportMap;
+    use purrdf_core::provenance::{DatasetProvenance, OriginKind};
+
+    let iri = |i: usize| format!("https://example.org/doc/{i}");
+    match row {
+        "provenance" | "provenance_repeat" => {
+            let inputs: Vec<_> = (0..n)
+                .map(|i| {
+                    let key = if row == "provenance" { i } else { i % 4 };
+                    (iri(key), format!("artifact/{key}"))
+                })
+                .collect();
+            measure(
+                window,
+                || {
+                    let mut data = DatasetProvenance::new();
+                    for (name, path) in inputs {
+                        let unit = data.register_unit(name, OriginKind::Source).unwrap();
+                        let artifact = data.register_artifact(path).unwrap();
+                        data.intern_origin_set(vec![(unit, artifact)]).unwrap();
+                    }
+                    data
+                },
+                |data| {
+                    let expected = if row == "provenance" { n } else { n.min(4) };
+                    assert_eq!(data.units.len(), expected);
+                    assert_eq!(data.artifacts.len(), expected);
+                    assert_eq!(data.origin_sets.len(), expected);
+                    expected as u64
+                },
+            )
+        }
+        "imports" => {
+            let empty = RdfDatasetBuilder::new().freeze().unwrap();
+            let mut map = ImportMap::default();
+            let links: Vec<_> = (0..n).map(iri).collect();
+            for link in &links {
+                map.try_insert(link, empty.clone()).unwrap();
+            }
+            let repeated: Vec<_> = links.iter().chain(&links).cloned().collect();
+            measure(
+                window,
+                || map.closure_with_links(&empty, &repeated),
+                |result| {
+                    assert_eq!(result.unresolved(), &[] as &[String]);
+                    assert_eq!(result.documents().len(), n);
+                    n as u64
+                },
+            )
+        }
+        "diagnostics" => {
+            let locations: Vec<_> = (0..n)
+                .map(|i| {
+                    purrdf_core::RdfLocation::logical(iri(i))
+                        .with_line(i as u64 + 1)
+                        .with_column(3)
+                })
+                .collect();
+            window(Box::new(|| {
+                locations
+                    .iter()
+                    .map(|location| location.display().len() as u64)
+                    .sum()
+            }))
+        }
+        "fno" => {
+            let catalog = FnoCatalog::try_new(FnoCatalogInput {
+                ontology_iri: "https://example.org/vocab".to_owned(),
+                document_iri: "https://example.org/vocab/projections/functions".to_owned(),
+                doc_label: TermValue::lang_literal("Functions", "en"),
+                banner: TermValue::lang_literal("Catalogue", "fr"),
+                functions: (0..n)
+                    .map(|i| FnFunction {
+                        iri: iri(i),
+                        label: TermValue::lang_literal(format!("function {i}"), "en"),
+                        description: None,
+                        kind_types: Vec::new(),
+                        see_also: None,
+                        expects: Vec::new(),
+                        output: FnOutput {
+                            iri: format!("https://example.org/output/{i}"),
+                            predicate: None,
+                            r#type: "https://example.org/type".to_owned(),
+                            label: None,
+                            description: None,
+                        },
+                    })
+                    .collect(),
+                params: Vec::new(),
+                implementations: Vec::new(),
+                mappings: Vec::new(),
+            })
+            .unwrap();
+            measure(window, || to_ntriples(&catalog), |text| text.len() as u64)
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn frozen_cost(row: &str, builder: RdfDatasetBuilder, window: &CountWindow<'_>) -> (u64, String) {
+    use purrdf_core::{
+        CompositeDatasetView, DatasetView, GraphMatch, SnapshotStatistics, StatisticsStream,
+        ViewLimits,
+    };
+
+    if row == "freeze" {
+        return measure(
+            window,
+            || builder.freeze().unwrap(),
+            |frozen| frozen.quad_count() as u64,
+        );
+    }
+    let data = builder.freeze().unwrap();
+    let rows = data.quad_count() as u64;
+    if row == "compose" {
+        let parts = vec![data.clone(), data];
+        let mut output = None;
+        let result = window(Box::new(|| {
+            output = Some(
+                CompositeDatasetView::with_shared_scopes(parts, ViewLimits::default()).unwrap(),
+            );
+            rows
+        }));
+        assert_eq!(output.unwrap().quads().count() as u64, rows);
+        return result;
+    }
+    if row == "index_warm" || row == "stats_warm" {
+        data.warm_query_indexes().unwrap();
+    }
+    let predicate = data.term_id_by_iri("https://example.org/label").unwrap();
+    let result = window(Box::new(|| {
+        if row == "index_cold" || row == "index_warm" {
+            data.warm_query_indexes().unwrap();
+            return rows;
+        }
+        SnapshotStatistics::predicate(
+            data.as_ref(),
+            predicate,
+            GraphMatch::Any,
+            StatisticsStream::Asserted,
+        )
+        .unwrap()
+        .rows
+        .value
+    }));
+    assert_eq!(result.0, rows);
+    result
+}
+
 fn run(row: &str, n: usize, window: &CountWindow<'_>) -> (u64, String) {
     assert!(n > 0);
+    if matches!(
+        row,
+        "provenance" | "provenance_repeat" | "imports" | "fno" | "diagnostics"
+    ) {
+        return utilities(row, n, window);
+    }
     if matches!(row, "fold" | "consume" | "copy_term") {
         let term = purrdf_core::term_fixture::triple_chain(n);
         if row == "copy_term" {
@@ -170,9 +327,22 @@ fn run(row: &str, n: usize, window: &CountWindow<'_>) -> (u64, String) {
     }
     let mut rows = records(n);
     let mut builder = RdfDatasetBuilder::new();
-    if row == "pack" || row == "lookup" {
+    if matches!(
+        row,
+        "pack"
+            | "lookup"
+            | "freeze"
+            | "compose"
+            | "index_cold"
+            | "index_warm"
+            | "stats_cold"
+            | "stats_warm"
+    ) {
         for row in &rows {
             builder.push_record(row).unwrap();
+        }
+        if row != "pack" && row != "lookup" {
+            return frozen_cost(row, builder, window);
         }
         let dataset = builder.freeze().unwrap();
         if row == "lookup" {
@@ -237,6 +407,12 @@ fn main() {
         &CountRows {
             bench: "core_counts",
             rows: &[
+                "freeze",
+                "compose",
+                "index_cold",
+                "index_warm",
+                "stats_cold",
+                "stats_warm",
                 "page_cold",
                 "page_warm",
                 "fold",
@@ -250,6 +426,11 @@ fn main() {
                 "nested_dict",
                 "mixed_dict",
                 "sssom",
+                "provenance",
+                "provenance_repeat",
+                "imports",
+                "diagnostics",
+                "fno",
             ],
             size: ("PURRDF_CORE_ROWS", 256),
             samples: "PURRDF_CORE_SAMPLES",

@@ -76,6 +76,20 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   covers every byte. It charges one step per Unicode scalar examined. Close
   to the limit it checks one scalar at a time to preserve the first refusal.
   Direct Boolean literal searches charge for a cursor and bytes instead.
+- **Composite views.** When matching a source term against an earlier
+  dictionary, the view memoizes both matches and misses. An IRI, blank or
+  literal needs no traversal stack. Triple terms use an iterative walk with
+  pending children and partial answers, so nesting does not grow the call stack.
+- **Provenance.** Each name, artifact path or sorted set of origin pairs
+  lives in one dense column. The hash table stores typed ids. A hit compares
+  the original value. Resizing rehashes the stored values. Moving a string
+  or vector into the column also retains its spare capacity.
+- **Import closure.** Linked roots stay borrowed until their first visit.
+  A fixed-key set identifies repeats. The breadth-first queue determines
+  document order and the ordered map supplies the unreached names.
+- **FnO output.** The N-Triples writer consumes quads in catalog order and
+  appends to one string. The list link precedes the first cell. An empty
+  list links directly to `rdf:nil`. The quad API collects the same sequence.
 - **SSSOM TSV.** The writer borrows cells and writes each record into the
   output string. It retains the stable sort of row references and reuses a
   buffer for numeric confidence values.
@@ -99,7 +113,8 @@ Run `cargo bench -p purrdf-core --bench view_relabel_alloc` for the comparison
 above. For the table, run `cargo bench -p purrdf-core --bench core_counts -- --counts`
 at its default size of 256. The chain row uses
 `PURRDF_LABELLING_COUNT_NODES=10000 cargo bench -p purrdf-core --bench canonical_labelling -- --counts chain`.
-For the consuming fold use `PURRDF_CORE_ROWS=4096` with `core_counts -- --counts consume`.
+For the consuming fold and composite view use `PURRDF_CORE_ROWS=4096`
+with `core_counts -- --counts consume compose`.
 For visibility use `cargo bench -p purrdf-core --bench source_change_counts -- --counts removal_visibility`.
 Inputs are ready before measurement. Instruction counts are medians of three runs.
 
@@ -113,12 +128,42 @@ Inputs are ready before measurement. Instruction counts are medians of three run
 | Encode a dictionary 256 levels deep | 317 | 141,366 | 73,048 | 493,588 |
 | Write 256 SSSOM mappings | 16 | 43,198 | 22,664 | 380,530 |
 | Consume a term 4,096 levels deep | 24 | 393,096 | 1,147,012 | 5,138,557 |
+| Compose two copies of 4,096 rows | 42 | 1,247,452 | 763,024 | 11,077,192 |
 | Check removal visibility for 2,048 rows | 50,866 | 10,531,304 | 4,325,059 | 259,642,081 |
 | Label 10,000 nested triple terms | 551,991 | 68,648,294 | 27,489,341 | 412,584,470 |
+| Register 256 distinct origins | 307 | 54,812 | 29,512 | 289,823 |
+| Register 256 origins across four identities | 266 | 2,620 | 29,004 | 196,257 |
+| Resolve 256 linked imports listed twice | 2,588 | 288,879 | 162,246 | 2,999,227 |
+| Write 256 FnO functions as N-Triples | 11,295 | 1,200,007 | 393,646 | 5,475,016 |
+
+The `core_counts` rows `freeze`, `compose`, `index_cold`, `index_warm`,
+`stats_cold` and `stats_warm` isolate publication, shared composition, query
+index construction and predicate statistics. Warm rows have the query
+indexes available before measurement. The provenance fixtures supply owned
+inputs before the window, so their release affects net live bytes.
 
 Peak working bytes measure the span between the highest and lowest live
 byte counts during the window. The lookup window frees the 16-byte benchmark
 closure and makes no allocations.
+
+For exact pair counts run `cargo bench -p purrdf-core --bench distance -- --counts`.
+Each sample calls the resolved kernel 4,096 times on the timing fixture at width
+384. Set `PURRDF_DOT_DIMS` to 768 or 1536 for the other widths. For XPath run
+`cargo bench -p purrdf-core --bench xsd_regex -- --counts`. Each row measures
+one warm search on the timing fixture of 1 MiB. The capture row uses ordered
+search, the choice row tests two lead bytes and the literal row takes the direct
+Boolean path. Set `PURRDF_DOT_SAMPLES` and `PURRDF_XPATH_SAMPLES` to 5 for
+the following medians. The resolved dot path on this host uses AVX-512.
+
+| Operation | Retired instructions |
+| --- | ---: |
+| Exact dot, two `f32` vectors | 1,216,981 |
+| Exact dot, `f64` query and `f32` row | 1,020,378 |
+| Exact dot, two `f64` vectors | 1,020,384 |
+| Ordered capture search | 91,662,885 |
+| Boolean choice search | 320,374,834 |
+| Direct Boolean literal | 487,519 |
+| Search without a lead | 2,141,430,510 |
 
 The host uses an AMD Ryzen AI Max+ 395 running Linux `7.3.8-1-cachyos`.
 The Cargo bench profile uses optimization level 3 and fat LTO with
