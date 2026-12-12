@@ -240,6 +240,10 @@ name = "purrdf-mime"
 deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-xsd"]
 
 [[crate]]
+name = "purrdf-org"
+deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-xsd"]
+
+[[crate]]
 name = "purrdf-shex"
 deps = [
     "purrdf-core",
@@ -422,6 +426,7 @@ deps = [
     "purrdf-lex",
     "purrdf-markdown",
     "purrdf-mime",
+    "purrdf-org",
     "purrdf-rdf",
     "purrdf-retrieval",
     "purrdf-shapes",

@@ -33,6 +33,7 @@ members = [
     "crates/lex",
     "crates/markdown",
     "crates/mime",
+    "crates/org",
     "crates/model",
     "crates/model-derive",
     "crates/par",
@@ -116,6 +117,7 @@ purrdf-jsonschema = { path = "crates/jsonschema", version = "5.1.2" }
 purrdf-lex = { path = "crates/lex", version = "5.1.2" }
 purrdf-markdown = { path = "crates/markdown", version = "5.1.2" }
 purrdf-mime = { path = "crates/mime", version = "5.1.2" }
+purrdf-org = { path = "crates/org", version = "5.1.2" }
 purrdf-model = { path = "crates/model", version = "5.1.2" }
 purrdf-par = { path = "crates/par", version = "5.1.2" }
 purrdf-rdf = { path = "crates/rdf", version = "5.1.2" }

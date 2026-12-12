@@ -1,5 +1,9 @@
 # Provenance
 
+The [Org syntax reference](https://orgmode.org/worg/org-syntax.html)
+defines the heading and planning forms used by the
+[Org carrier](crates/org/SPEC.md).
+
 The Cargo advisory workflow uses the
 [cargo-deny advisory check](https://embarkstudios.github.io/cargo-deny/checks/advisories/index.html)
 with the [RustSec advisory database](https://github.com/RustSec/advisory-db).

@@ -76,6 +76,7 @@ PURRDF_RELEASE_CRATES=(
   purrdf-conformance-kit
   purrdf-markdown
   purrdf-mime
+  purrdf-org
   purrdf-json
   purrdf-toml
   purrdf-yaml
@@ -114,4 +115,5 @@ PURRDF_UNBOOTSTRAPPED_CRATES=(
   purrdf-model-derive
   purrdf-model
   purrdf-capnp
+  purrdf-org
 )

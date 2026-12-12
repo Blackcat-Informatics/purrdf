@@ -173,6 +173,7 @@ Cost on each frontier:
 | `purrdf-toml` | [crates/toml/OPTIMIZATIONS.md](../crates/toml/OPTIMIZATIONS.md) | `analyze` without projecting RDF, `Bounds` on input, nodes and retained model |
 | `purrdf-markdown` | [crates/markdown/OPTIMIZATIONS.md](../crates/markdown/OPTIMIZATIONS.md) | `analyze` then `render` only when triples are needed, `SyntaxLimits`, parse once and project several profiles |
 | `purrdf-mime` | [crates/mime/OPTIMIZATIONS.md](../crates/mime/OPTIMIZATIONS.md) | `analyze` for structure only, on-demand attachment decoding, canonical span decoding, `Limits` |
+| `purrdf-org` | [crates/org/OPTIMIZATIONS.md](../crates/org/OPTIMIZATIONS.md) | Borrow source spans, limit nodes and depth, batch disjoint field edits |
 | `purrdf-jsonschema` | [crates/jsonschema/OPTIMIZATIONS.md](../crates/jsonschema/OPTIMIZATIONS.md) | Shared `Metaschemas`, `is_valid` verdict only, regex `MatchLimits` |
 | `purrdf-glob` | [crates/glob/OPTIMIZATIONS.md](../crates/glob/OPTIMIZATIONS.md) | Compile once with `CompiledGlob` or `CompiledGlobSet`, `max_work`, `compile_with_storage` |
 | `purrdf-validate` | [crates/validate/OPTIMIZATIONS.md](../crates/validate/OPTIMIZATIONS.md) | Pack shapes once with `pack_shapes_product`, validate edits only, `RuleLimits` |

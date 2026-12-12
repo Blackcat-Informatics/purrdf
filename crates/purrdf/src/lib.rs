@@ -26,6 +26,7 @@
 //! | [`json`] | [`purrdf_json`] (byte-identical ordered JSON codec) |
 //! | [`glob`] | [`purrdf_glob`] (compiled, metered Unicode glob matching) |
 //! | [`markdown`] | [`purrdf_markdown`] (structural Markdown slicer under the shipped specification) |
+//! | [`org`] | [`purrdf_org`] (lossless Org notebooks and typed edits) |
 //! | [`slice`](mod@slice) | [`purrdf_slice`] |
 //! | [`viz`] | [`purrdf_rdf::viz`] |
 //! | [`xsd`] | [`purrdf_xsd`] |
@@ -391,6 +392,11 @@ pub mod markdown {
 /// ```
 pub mod mime {
     pub use purrdf_mime::*;
+}
+
+/// Lossless Org document analysis, RDF projection, authoring and edits.
+pub mod org {
+    pub use purrdf_org::*;
 }
 
 /// Ordered JSON as a verified RDF 1.2 byte cover with queryable occurrences.
