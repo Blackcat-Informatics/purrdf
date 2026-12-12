@@ -2505,7 +2505,9 @@ pub(crate) fn build_form(
         }
     }
 
-    for row in &rows {
+    // Keep only the facts extracted from each row as the expression cache grows.
+    for triple in rows {
+        let row = &triple;
         match row.predicate.as_str() {
             rdfs::SUB_CLASS_OF | OWL_EQUIVALENT_CLASS => {
                 let equivalent = row.predicate == OWL_EQUIVALENT_CLASS;
@@ -2782,6 +2784,11 @@ pub(crate) fn build_form(
             )),
         }
     }
+
+    // Pending axioms own their terms. Release the graph and expression cache
+    // before computing the hierarchy and counting the coverage relation.
+    drop(reader);
+    drop(union);
 
     // The datatypes known before any definition is read: the declared ones.
     // An object property ranging over a datatype only these name is refused,
