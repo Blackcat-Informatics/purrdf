@@ -152,8 +152,8 @@ pub use record::{
     decode_record, read_field, read_model_end, read_position, read_record_fields,
 };
 pub use value::{
-    Compound, Decode, Encode, EnumTag, Event, ReadHint, Scalar, ValueReader, ValueWriter,
-    VariantShape,
+    Compound, Decode, Encode, EnumTag, Event, ReadHint, Scalar, TemporalKind, ValueReader,
+    ValueWriter, VariantShape,
 };
 
 /// A borrowed cursor naming a value inside a model. Extending it does not

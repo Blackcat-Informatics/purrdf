@@ -18,6 +18,28 @@ acquire no implicit offset or date. String semantics normalize newline pairs
 to LF, including multiline literal strings; the verbatim byte source never
 changes. A line-continuation escape removes only the whitespace TOML specifies.
 
+### Application model mapping
+
+`typed::Toml` maps the same input grammar to the format-independent model
+events. Tables are records or text-keyed maps, and arrays and arrays of tables
+are sequences. The root must be a table. Date and time events distinguish
+offset date-time, local date-time, local date and local time from ordinary
+text. Model input constraints and parse bounds do not require a source IRI
+for this mapping.
+
+Fresh output sorts table keys by decoded text. It writes nested assignments
+with dotted quoted keys and emits a nonempty sequence of tables assigned to a
+table key as an array of tables. Empty tables and arrays have explicit values.
+Other arrays can use inline table values. A missing key has no field event,
+so each model sets its own required fields and absence defaults. When writing,
+an absent option omits its record field. Null has no TOML spelling in a map
+entry, a sequence, a present option or at the root. Such values refuse at the
+model path. Known model member counts must match before any output is written.
+Option and newtype wrappers consume traversal storage, not TOML depth.
+Fresh output does not retain comments, declaration forms or original spelling.
+
+## Source analysis
+
 The root is arena index zero. Every value/table node has a kind, first authored
 span, optional decoded key/token span, parent, sibling ordinal and ordered child
 indices. Parent identity distinguishes identically named keys in different

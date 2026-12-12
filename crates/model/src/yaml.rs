@@ -10,6 +10,8 @@
 //! Core tags must match their nodes. Other tags and non-finite numbers are
 //! refused. Map keys can be typed scalars, and records require text field
 //! names. Repeated resolved keys are errors. No merge-key extension is applied.
+//! Core has no temporal scalar type. Date-like text remains text, and typed
+//! temporal values and keys are refused on read and write.
 //!
 //! Encoding writes each completed model document in flow layout with an
 //! explicit start marker. It preserves model member order and uses Lex scalar

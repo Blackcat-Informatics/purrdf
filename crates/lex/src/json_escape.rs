@@ -56,11 +56,6 @@ pub enum JsonEscapes {
     Ascii,
 }
 
-/// Lowercase hex digits, one `&str` per nibble.
-const HEX_LOWER: [&str; 16] = [
-    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",
-];
-
 /// The stop bytes of [`JsonEscapes::Controls`]: the
 /// [`find_first_json_string_special`] class plus DEL and `0xC2`, the lead byte
 /// of every C1 control (U+0080–U+009F is `C2 80`–`C2 9F`). A `0xC2` stop that
@@ -128,14 +123,17 @@ impl JsonEscapes {
     }
 }
 
-/// Emit `\u` and the four lowercase hex digits of one UTF-16 code unit.
+/// Emit `\u` and the four lowercase hex digits of one UTF-16 code unit as one
+/// six-byte piece, so a sink is called once per escape.
 #[inline]
 fn emit_u_escape<E>(unit: u16, emit: &mut impl FnMut(&str) -> Result<(), E>) -> Result<(), E> {
-    emit("\\u")?;
-    for shift in [12_u16, 8, 4, 0] {
-        emit(HEX_LOWER[usize::from(unit >> shift & 0xF)])?;
-    }
-    Ok(())
+    let mut piece = *b"\\u0000";
+    // Proof: two bytes encode to exactly the four digits of the slot.
+    purrdf_hash::hex::encode_to_slice(&unit.to_be_bytes(), &mut piece[2..])
+        .unwrap_or_else(|_| unreachable!("four digit slot"));
+    // Proof: every byte is ASCII (`\`, `u` and lowercase hex digits).
+    let text = core::str::from_utf8(&piece).unwrap_or_else(|_| unreachable!("ASCII escape"));
+    emit(text)
 }
 
 /// Write the JSON string BODY of `value` — everything between the quotes — as
@@ -646,6 +644,17 @@ mod tests {
         JsonEscapes, find_first_json_ascii_stop, find_first_json_controls_stop, push_body,
     };
     use std::fmt::Write as _;
+
+    /// A `\uXXXX` escape reaches a sink as one piece, so a bounded or
+    /// counting sink pays once per escape and not once per digit.
+    #[test]
+    fn a_control_escape_is_one_piece() {
+        let mut pieces = Vec::new();
+        super::escape_body("a\u{1}\u{7f}", JsonEscapes::Controls, |piece| {
+            pieces.push(piece.to_owned());
+        });
+        assert_eq!(pieces, ["a", "\\u0001", "\\u007f"]);
+    }
 
     /// The per-`char` escapers the law replaced, one per spelling, kept verbatim
     /// as the oracle.
