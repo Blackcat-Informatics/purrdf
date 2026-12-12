@@ -2074,6 +2074,91 @@ pub fn parse(tag: &str) -> Result<LanguageTag<'_>, LanguageTagError> {
     parse_with(tag, Profile::Rfc5646)
 }
 
+/// The `{1,8}` repetition XSD 1.1 Part 2 §3.3.3 puts on every subtag of an `xsd:language`
+/// value, the first and private-use ones included.
+///
+/// The number equals RFC 5646 §2.1's subtag ceiling but is a different rule: the profiles that
+/// lift the §2.1 ceiling after an `x` marker do not apply, because the schema pattern gives
+/// `x` no meaning.
+const XSD_LANGUAGE_SUBTAG_CEILING: usize = 8;
+
+/// A string outside the lexical space of `xsd:language`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum XsdLanguageError {
+    /// The shape is not `[a-zA-Z]+ ('-' [a-zA-Z0-9]+)*`.
+    Shape(LanguageTagError),
+    /// This subtag is longer than the pattern's eight characters.
+    Subtag(String),
+}
+
+impl purrdf_hash::error::StructuredError for XsdLanguageError {
+    purrdf_hash::error_visit! {
+        Shape(cause) => "xsd-language-shape" { "cause" => Cause(cause) },
+        Subtag(subtag) => "xsd-language-subtag" { "subtag" => Text(subtag) },
+    }
+}
+
+impl fmt::Display for XsdLanguageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Shape(error) => {
+                write!(
+                    f,
+                    "invalid language value ({}: {error})",
+                    error.diagnostic_code()
+                )
+            }
+            Self::Subtag(subtag) => write!(
+                f,
+                "invalid language value: subtag `{subtag}` runs past the \
+                 {XSD_LANGUAGE_SUBTAG_CEILING}-character xsd:language bound"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for XsdLanguageError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Shape(error) => Some(error),
+            Self::Subtag(_) => None,
+        }
+    }
+}
+
+/// Check `value` against the lexical space of `xsd:language`.
+///
+/// XSD 1.1 Part 2 §3.3.3 gives `language` the flat pattern
+/// `[a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*`, which has no BCP 47 production structure:
+/// `en-fr-jura` is inside it, and `x-purrdf-afrikaans` is outside it. The shape is the
+/// concrete syntaxes' `LANGTAG` terminal ([`Profile::ConcreteSyntaxLangtag`]); the eight
+/// character bound on every subtag is added here.
+///
+/// # Errors
+///
+/// [`XsdLanguageError::Shape`] for a shape the terminal refuses, and
+/// [`XsdLanguageError::Subtag`] for the first subtag past eight characters.
+///
+/// ```rust
+/// use purrdf_iri::langtag::validate_xsd_language;
+///
+/// assert!(validate_xsd_language("en-fr-jura").is_ok());
+/// assert!(validate_xsd_language("en us").is_err());
+/// assert!(validate_xsd_language("x-purrdf-afrikaans").is_err());
+/// ```
+pub fn validate_xsd_language(value: &str) -> Result<(), XsdLanguageError> {
+    parse_with(value, Profile::ConcreteSyntaxLangtag).map_err(XsdLanguageError::Shape)?;
+    // Every byte the terminal accepted is ASCII, so `len` counts the pattern's characters.
+    match value
+        .split('-')
+        .find(|subtag| subtag.len() > XSD_LANGUAGE_SUBTAG_CEILING)
+    {
+        Some(subtag) => Err(XsdLanguageError::Subtag(subtag.to_owned())),
+        None => Ok(()),
+    }
+}
+
 /// Parse the RFC 5646 `langtag` production, including an optional private-use suffix.
 ///
 /// A grandfathered spelling is accepted when it independently satisfies `langtag`.

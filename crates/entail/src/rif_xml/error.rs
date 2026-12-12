@@ -180,6 +180,14 @@ pub enum RifXmlError {
         /// The native datatype refusal.
         cause: purrdf_xsd::XsdError,
     },
+    /// An `xsd:language`, `xsd:Name`, `xsd:NCName` or `xsd:NMTOKEN` constant is outside its
+    /// lexical space after whitespace collapse.
+    InvalidTokenConstant {
+        /// Original resolved datatype IRI.
+        datatype: String,
+        /// Original decoded text value.
+        value: String,
+    },
     /// An `rdf:PlainLiteral` lexical form has no language separator.
     PlainLiteralSeparator {
         /// Decoded constant text.
@@ -239,6 +247,9 @@ impl purrdf_hash::error::StructuredError for RifXmlError {
         InvalidConstant { datatype, value, cause } => "rif-xml-invalid-constant" {
             "datatype" => Iri(datatype), "value" => Text(value), "cause" => Cause(cause),
         },
+        InvalidTokenConstant { datatype, value } => "rif-xml-invalid-token-constant" {
+            "datatype" => Iri(datatype), "value" => Text(value),
+        },
         PlainLiteralSeparator { value } => "rif-xml-plain-literal-separator" {
             "value" => Text(value),
         },
@@ -273,6 +284,7 @@ impl core::fmt::Display for RifXmlError {
             Self::LocalConstant { .. } => output.write_str("rif:local const outside <meta> is unsupported"),
             Self::UnsupportedConstant { datatype, .. } => write!(output, "unsupported Const type {datatype}"),
             Self::InvalidConstant { datatype, value, cause } => write!(output, "constant {value:?} is not in the lexical space of {datatype}: {cause}"),
+            Self::InvalidTokenConstant { datatype, value } => write!(output, "constant {value:?} is not in the lexical space of {datatype}"),
             Self::PlainLiteralSeparator { value } => write!(output, "rdf:PlainLiteral constant {value:?} needs an @ separator before its optional language tag"),
             Self::PlainLiteralLanguage { value, cause } => write!(output, "invalid rdf:PlainLiteral language tag in {value:?}: {cause}"),
             Self::Variable(cause) => cause.fmt(output),

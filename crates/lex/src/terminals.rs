@@ -1327,6 +1327,36 @@ pub fn is_ncname_with_control<C: crate::control::Progress + ?Sized>(
     Ok(true)
 }
 
+/// Whether `text` is an XML `Name` (*XML 1.0* 5e §2.3, production `[5]`): a
+/// [`NameStartChar`](is_xml_name_start_char) then any run of
+/// [`NameChar`](is_xml_name_char). Unlike [`is_ncname`] the colon is admitted.
+///
+/// ```rust
+/// use purrdf_lex::terminals::is_xml_name;
+///
+/// assert!(is_xml_name("a:b") && is_xml_name(":a") && is_xml_name("_a.b-c"));
+/// assert!(!is_xml_name("") && !is_xml_name("1a") && !is_xml_name("a b"));
+/// ```
+#[must_use]
+pub fn is_xml_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(is_xml_name_start_char) && chars.all(is_xml_name_char)
+}
+
+/// Whether `text` is an XML `Nmtoken` (*XML 1.0* 5e §2.3, production `[7]`): a non-empty
+/// run of [`NameChar`](is_xml_name_char), with no distinguished first character.
+///
+/// ```rust
+/// use purrdf_lex::terminals::is_xml_nmtoken;
+///
+/// assert!(is_xml_nmtoken("1a") && is_xml_nmtoken("-a:b"));
+/// assert!(!is_xml_nmtoken("") && !is_xml_nmtoken("a b"));
+/// ```
+#[must_use]
+pub fn is_xml_nmtoken(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(is_xml_name_char)
+}
+
 /// The offset of the first byte at or after `at` that is not
 /// [`WS`](is_ws), or `bytes.len()` when every byte from `at` on is.
 ///

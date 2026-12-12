@@ -39,7 +39,7 @@ use purrdf_iri::vocab::rdf::PLAIN_LITERAL;
 use purrdf_iri::vocab::rif::NS as RIF_NS;
 /// The reserved XML namespace `xml:base` lives in (XML Base, §3).
 use purrdf_iri::vocab::xml::NS as XML_NS;
-use purrdf_xsd::datatype::XSD_NS;
+use purrdf_xsd::datatype::{XSD_LANGUAGE, XSD_NAME, XSD_NCNAME, XSD_NMTOKEN, XSD_NS};
 use purrdf_xsd::{XsdDatatype, normalize_whitespace_collapse, normalize_whitespace_replace};
 
 mod error;
@@ -299,9 +299,14 @@ fn parse_forall(forall: &Node<'_, '_>, base: &BaseScope) -> Result<Rule, RifXmlE
         match local_name(&child)? {
             "declare" => {
                 for var in child.element_children() {
-                    if let RifTerm::Var(name) = parse_term(&var, base)? {
-                        declared.push(name);
+                    let element = local_name(&var)?;
+                    if element != "Var" {
+                        return Err(RifXmlError::UnexpectedNode {
+                            position: "declare",
+                            element: element.to_owned(),
+                        });
                     }
+                    declared.push(trimmed_text_of(&var));
                 }
             }
             "meta" | "id" => {}
@@ -513,7 +518,7 @@ fn parse_const(node: &Node<'_, '_>, base: &BaseScope) -> Result<TermValue, RifXm
 /// collapses, after which the lexical form must belong to the datatype.
 fn parse_xsd_const(text: String, kind: String) -> Result<TermValue, RifXmlError> {
     let Some(datatype) = XsdDatatype::from_iri(&kind) else {
-        return Ok(TermValue::typed_literal(text, kind));
+        return parse_xml_name_family_const(text, kind);
     };
     let lexical = match datatype {
         XsdDatatype::String => return Ok(TermValue::typed_literal(text, kind)),
@@ -528,6 +533,28 @@ fn parse_xsd_const(text: String, kind: String) -> Result<TermValue, RifXmlError>
         });
     }
     Ok(TermValue::typed_literal(lexical, kind))
+}
+
+/// The collapse-facet datatypes of RIF DTB §2 that `purrdf-xsd` does not model:
+/// `xsd:language`, `xsd:Name`, `xsd:NCName` and `xsd:NMTOKEN`. The text is collapsed and then
+/// checked against the datatype's lexical space. Any other `xsd:` IRI keeps its text.
+fn parse_xml_name_family_const(text: String, kind: String) -> Result<TermValue, RifXmlError> {
+    let lexical = normalize_whitespace_collapse(&text);
+    let valid = match kind.as_str() {
+        XSD_LANGUAGE => purrdf_iri::langtag::validate_xsd_language(&lexical).is_ok(),
+        XSD_NAME => purrdf_lex::terminals::is_xml_name(&lexical),
+        XSD_NCNAME => purrdf_lex::terminals::is_ncname(&lexical),
+        XSD_NMTOKEN => purrdf_lex::terminals::is_xml_nmtoken(&lexical),
+        _ => return Ok(TermValue::typed_literal(text, kind)),
+    };
+    if valid {
+        Ok(TermValue::typed_literal(lexical, kind))
+    } else {
+        Err(RifXmlError::InvalidTokenConstant {
+            datatype: kind,
+            value: text,
+        })
+    }
 }
 
 fn parse_plain_literal(value: String) -> Result<TermValue, RifXmlError> {
@@ -848,6 +875,11 @@ mod tests {
         assert!(matches!(error, EntailError::RifXml(cause) if matches!(
             cause.as_ref(), RifXmlError::Variable(RifVariableError::Undeclared(name)) if name == "y"
         )));
+        let constant = forall_document(&rif_const_iri("x"), &body, &head);
+        let error = parse_rif_xml(&constant, None).expect_err("declare holds only variables");
+        assert!(matches!(error, EntailError::RifXml(cause) if matches!(
+            cause.as_ref(), RifXmlError::UnexpectedNode { position: "declare", element } if element == "Const"
+        )));
         let declared = forall_document("<Var>x</Var><Var>y</Var>", &body, &head);
         assert_eq!(
             parse_rif_xml(&declared, None)
@@ -883,6 +915,41 @@ mod tests {
         assert!(matches!(error, EntailError::RifXml(cause) if matches!(
             cause.as_ref(), RifXmlError::InvalidConstant { value, .. } if value == "5x"
         )));
+    }
+
+    #[test]
+    fn xml_name_family_constants_collapse_and_check_their_lexical_space() {
+        let object = |name: &str, text: &str| {
+            let value =
+                format!(r#"<Const type="http://www.w3.org/2001/XMLSchema#{name}">{text}</Const>"#);
+            let xml = format!(
+                r#"<Document xmlns="{RIF_NS}"><payload><Group><sentence>{}</sentence></Group></payload></Document>"#,
+                frame_xml(&rif_const_iri("a"), &value)
+            );
+            parse_rif_xml(&xml, None).map(|parsed| parsed.ruleset.facts[0].2.clone())
+        };
+        for (name, padded, collapsed, refused) in [
+            ("language", " en \n", "en", "en us"),
+            ("Name", " a:b ", "a:b", "1a"),
+            ("NCName", " a.b ", "a.b", "a:b"),
+            ("NMTOKEN", " 1a:b ", "1a:b", "a b"),
+        ] {
+            assert_eq!(
+                object(name, padded).expect("collapsed and valid"),
+                TermValue::typed_literal(
+                    collapsed,
+                    format!("http://www.w3.org/2001/XMLSchema#{name}")
+                ),
+                "{name}"
+            );
+            let error = object(name, refused).expect_err("outside the lexical space");
+            assert!(
+                matches!(error, EntailError::RifXml(cause) if matches!(
+                    cause.as_ref(), RifXmlError::InvalidTokenConstant { value, .. } if value == refused
+                )),
+                "{name}"
+            );
+        }
     }
 
     #[test]

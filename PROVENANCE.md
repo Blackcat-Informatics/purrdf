@@ -323,8 +323,11 @@ The [RIF Core XML schema](https://www.w3.org/TR/2013/REC-rif-core-20130205/#sec-
 sets the multiplicity of document, rule, frame and import fields.
 Its constant representation carries the lexical text, including the whitespace
 of an [XSD string](https://www.w3.org/TR/2012/REC-xmlschema11-2-20120405/#string).
-Every other XSD datatype applies its `whiteSpace` facet (`collapse`, or `replace` for
-`xsd:normalizedString`) and then requires the lexical form to belong to the datatype.
+An `xsd:` constant applies its datatype's `whiteSpace` facet (`preserve` for `xsd:string`,
+`replace` for `xsd:normalizedString`, `collapse` for every datatype modeled by `purrdf-xsd`
+and for `xsd:language`, `xsd:Name`, `xsd:NCName` and `xsd:NMTOKEN`) and then requires the
+lexical form of those datatypes to belong to the datatype. An `xsd:` IRI outside that list keeps
+its text unchanged. A `declare` element holds only variables.
 Every variable of a rule is declared by its `Forall`. A rule with an empty premise
 asserts its head, whether it is quantified, unquantified or built directly.
 

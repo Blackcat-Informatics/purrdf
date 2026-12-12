@@ -468,7 +468,11 @@ mod tests {
                 head: vec![atom(var("x"), con(iri("p")), con(iri("b")))],
             }],
         };
-        assert!(materialize_rif(&empty_ds(), &unbound).is_err());
+        assert!(matches!(
+            materialize_rif(&empty_ds(), &unbound),
+            Err(EntailError::RifVariable(crate::RifVariableError::UnboundHead(name)))
+                if name == "x"
+        ));
     }
 
     #[test]
