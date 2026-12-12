@@ -308,6 +308,13 @@ Cutover staging:
   prerequisites (including the `purrdf-datalog` crates.io bootstrap), and the
   per-layer port order with its seams.
 
+## RIF frame implications
+
+[RIF Core 1.0 rule syntax](https://www.w3.org/TR/2013/REC-rif-core-20130205/#part-rule-language)
+allows ground implications outside `Forall`. [RIF Core semantics](https://www.w3.org/TR/2013/REC-rif-core-20130205/#sec-core-semantics)
+uses [RIF BLD formula interpretation](https://www.w3.org/TR/2013/REC-rif-bld-20130205/#sec-interpretation-of-formulas),
+where an empty conjunction is true.
+
 ## SHACL Recommendation
 
 The [2017 SHACL Recommendation](https://www.w3.org/TR/2017/REC-shacl-20170720/)

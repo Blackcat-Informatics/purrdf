@@ -11,12 +11,15 @@ pub enum RifVariableError {
     GroundFact(String),
     /// This rule-head variable has no occurrence in the body.
     UnboundHead(String),
+    /// An implication outside `Forall` contains this variable.
+    Unquantified(String),
 }
 
 impl purrdf_hash::error::StructuredError for RifVariableError {
     purrdf_hash::error_visit! {
         GroundFact(name) => "rif-ground-fact-variable" { "name" => Text(name) },
         UnboundHead(name) => "rif-unbound-head-variable" { "name" => Text(name) },
+        Unquantified(name) => "rif-unquantified-variable" { "name" => Text(name) },
     }
 }
 
@@ -24,6 +27,12 @@ impl core::fmt::Display for RifVariableError {
     fn fmt(&self, output: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::GroundFact(name) => write!(output, "variable ?{name} in a ground fact"),
+            Self::Unquantified(name) => {
+                write!(
+                    output,
+                    "variable ?{name} in a RIF implication outside Forall"
+                )
+            }
             Self::UnboundHead(name) => write!(
                 output,
                 "RIF rule head variable ?{name} is not range-restricted \

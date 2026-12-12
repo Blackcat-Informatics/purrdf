@@ -135,6 +135,13 @@ pub enum RifXmlError {
         /// The observed lower bound; the parser does not scan an unnecessary tail.
         observed_at_least: usize,
     },
+    /// A parent contains a repeated child that is allowed only once.
+    DuplicateChild {
+        /// The grammar wrapper containing the child.
+        parent: &'static str,
+        /// The repeated child element.
+        element: &'static str,
+    },
     /// A required RIF element has another local name.
     ExpectedElement {
         /// The required local name.
@@ -163,7 +170,7 @@ pub enum RifXmlError {
         /// Original decoded text value.
         value: String,
     },
-    /// A ground fact contains an original variable.
+    /// A fact or implication contains a variable where a ground term is required.
     Variable(RifVariableError),
 }
 
@@ -190,6 +197,9 @@ impl purrdf_hash::error::StructuredError for RifXmlError {
         TooManyChildren { context, maximum, observed_at_least } => "rif-xml-too-many-children" {
             "context" => Text(context), "maximum" => Unsigned(*maximum as u128),
             "observed_at_least" => Unsigned(*observed_at_least as u128),
+        },
+        DuplicateChild { parent, element } => "rif-xml-duplicate-child" {
+            "parent" => Text(parent), "element" => Text(element),
         },
         ExpectedElement { expected, actual } => "rif-xml-expected-element" {
             "expected" => Text(expected), "actual" => Text(actual),
@@ -226,6 +236,7 @@ impl core::fmt::Display for RifXmlError {
             Self::Empty { context } => write!(output, "<{context}> is empty"),
             Self::TooManyChildren { context: "slot", .. } => output.write_str("slot with more than two children"),
             Self::TooManyChildren { context, .. } => write!(output, "<{context}> has more than one child element"),
+            Self::DuplicateChild { parent, element } => write!(output, "<{parent}> has more than one <{element}> child"),
             Self::ExpectedElement { expected, actual } => write!(output, "expected <{expected}>, found <{actual}>"),
             Self::Namespace { element, actual } => write!(output, "element <{element}> is not in the RIF namespace (found {actual:?})"),
             Self::LocalConstant { .. } => output.write_str("rif:local const outside <meta> is unsupported"),

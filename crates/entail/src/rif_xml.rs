@@ -30,7 +30,8 @@ use purrdf_iri::{BaseIri, BaseOrigin, BaseScope};
 use purrdf_lex::xml::{Document, Dtd, Node, Options};
 
 use crate::{
-    Atom, EntailError, Fact, Materialization, Regime, RifTerm, Rule, RuleSet, materialize,
+    Atom, EntailError, Fact, Materialization, Regime, RifTerm, RifVariableError, Rule, RuleSet,
+    materialize,
 };
 
 use purrdf_iri::vocab::rif::NS as RIF_NS;
@@ -62,6 +63,9 @@ pub struct ParsedRifDocument {
 }
 
 /// Parse normative RIF XML into PurRDF's monotonic definite-Horn model.
+///
+/// An unquantified frame implication must be ground. An empty `And` premise
+/// in such an implication asserts its head frames as facts.
 ///
 /// `base` is the caller-supplied base IRI (RFC-3986 §5.1.2) — the document's own
 /// retrieval IRI when the caller read it from somewhere, and `None` for a rule document
@@ -248,6 +252,7 @@ fn parse_sentence(
             ruleset.push_rule(parse_forall(&inner, &base)?);
             Ok(())
         }
+        "Implies" => push_ground_implication(parse_implies(&inner, &base)?, ruleset),
         other => Err(RifXmlError::UnexpectedNode {
             position: "sentence body",
             element: other.to_owned(),
@@ -274,34 +279,57 @@ fn parse_forall(forall: &Node<'_, '_>, base: &BaseScope) -> Result<Rule, RifXmlE
     let implies = single_element(&formula, "formula")?;
     require(&implies, "Implies")?;
     let base = enter(&implies, &base)?;
+    parse_implies(&implies, &base)
+}
+
+fn parse_implies(implies: &Node<'_, '_>, base: &BaseScope) -> Result<Rule, RifXmlError> {
     let mut body = None;
     let mut head = None;
     for child in implies.element_children() {
-        let base = enter(&child, &base)?;
-        match local_name(&child)? {
-            "if" => {
-                let inner = single_element(&child, "if")?;
-                let inner_base = enter(&inner, &base)?;
-                body = Some(parse_conjunction(&inner, &inner_base)?);
-            }
-            "then" => {
-                let inner = single_element(&child, "then")?;
-                let inner_base = enter(&inner, &base)?;
-                head = Some(parse_conjunction(&inner, &inner_base)?);
-            }
-            "meta" | "id" => {}
+        let base = enter(&child, base)?;
+        let (context, target) = match local_name(&child)? {
+            "if" => ("if", &mut body),
+            "then" => ("then", &mut head),
+            "meta" | "id" => continue,
             other => {
                 return Err(RifXmlError::UnexpectedChild {
                     parent: "Implies",
                     element: other.to_owned(),
                 });
             }
+        };
+        if target.is_some() {
+            return Err(RifXmlError::DuplicateChild {
+                parent: "Implies",
+                element: context,
+            });
         }
+        let inner = single_element(&child, context)?;
+        let inner_base = enter(&inner, &base)?;
+        *target = Some(parse_conjunction(&inner, &inner_base)?);
     }
     Ok(Rule {
         body: body.ok_or(RifComponent::ImpliesIf)?,
         head: head.ok_or(RifComponent::ImpliesThen)?,
     })
+}
+
+fn push_ground_implication(rule: Rule, ruleset: &mut RuleSet) -> Result<(), RifXmlError> {
+    for atom in rule.body.iter().chain(&rule.head) {
+        for term in [&atom.s, &atom.p, &atom.o] {
+            if let RifTerm::Var(name) = term {
+                return Err(RifVariableError::Unquantified(name.clone()).into());
+            }
+        }
+    }
+    if rule.body.is_empty() {
+        for atom in rule.head {
+            ruleset.push_fact(ground_fact(atom)?);
+        }
+    } else {
+        ruleset.push_rule(rule);
+    }
+    Ok(())
 }
 
 fn parse_conjunction(node: &Node<'_, '_>, base: &BaseScope) -> Result<Vec<Atom>, RifXmlError> {
@@ -476,7 +504,7 @@ fn ground_fact(atom: Atom) -> Result<Fact, RifXmlError> {
 fn const_of(term: RifTerm) -> Result<TermValue, RifXmlError> {
     match term {
         RifTerm::Const(value) => Ok(value),
-        RifTerm::Var(name) => Err(crate::rif::RifVariableError::GroundFact(name).into()),
+        RifTerm::Var(name) => Err(RifVariableError::GroundFact(name).into()),
     }
 }
 
@@ -594,6 +622,84 @@ mod tests {
             parsed.imports[0].location,
             "https://example.org/rules/facts.ttl"
         );
+    }
+
+    #[test]
+    fn ground_implications_materialize_an_empty_premise_and_its_consequences() {
+        let text = r#"<Document xmlns="http://www.w3.org/2007/rif#" xml:base="https://example.org/">
+  <payload><Group>
+    <sentence><Implies>
+      <if><Frame>
+        <object><Const type="http://www.w3.org/2007/rif#iri">subject</Const></object>
+        <slot ordered="yes"><Const type="http://www.w3.org/2007/rif#iri">premise</Const><Const type="http://www.w3.org/2007/rif#iri">value</Const></slot>
+      </Frame></if>
+      <then><Frame>
+        <object><Const type="http://www.w3.org/2007/rif#iri">subject</Const></object>
+        <slot ordered="yes"><Const type="http://www.w3.org/2007/rif#iri">conclusion</Const><Const type="http://www.w3.org/2007/rif#iri">value</Const></slot>
+      </Frame></then>
+    </Implies></sentence>
+    <sentence><Implies>
+      <if><And/></if>
+      <then><Frame>
+        <object><Const type="http://www.w3.org/2007/rif#iri">subject</Const></object>
+        <slot ordered="yes"><Const type="http://www.w3.org/2007/rif#iri">premise</Const><Const type="http://www.w3.org/2007/rif#iri">value</Const></slot>
+      </Frame></then>
+    </Implies></sentence>
+  </Group></payload>
+</Document>"#;
+        let ds = RdfDatasetBuilder::new().freeze().expect("empty RDF source");
+        let parsed = parse_rif_xml(text, None).expect("ground frame implications are valid");
+        let (closure, _) =
+            materialize(&ds, Materialization::Rif(&parsed.ruleset)).expect("materialize RIF");
+        let mut facts = Vec::new();
+        fill_dataset_facts(&closure, &mut facts);
+        assert_eq!(facts.len(), 2);
+        for predicate in ["premise", "conclusion"] {
+            assert!(facts.contains(&(
+                TermValue::iri("https://example.org/subject"),
+                TermValue::iri(format!("https://example.org/{predicate}")),
+                TermValue::iri("https://example.org/value"),
+            )));
+        }
+
+        let missing = text.replacen(">premise</Const>", ">missing</Const>", 1);
+        let parsed = parse_rif_xml(&missing, None).expect("a ground rule may have no match");
+        let (closure, _) =
+            materialize(&ds, Materialization::Rif(&parsed.ruleset)).expect("materialize RIF");
+        facts.clear();
+        fill_dataset_facts(&closure, &mut facts);
+        assert_eq!(
+            facts,
+            [(
+                TermValue::iri("https://example.org/subject"),
+                TermValue::iri("https://example.org/premise"),
+                TermValue::iri("https://example.org/value"),
+            )]
+        );
+
+        let variable = text.replacen(
+            r#"<Const type="http://www.w3.org/2007/rif#iri">subject</Const>"#,
+            "<Var>subject</Var>",
+            1,
+        );
+        let error = parse_rif_xml(&variable, None).expect_err("a free variable requires Forall");
+        assert!(matches!(error, EntailError::RifXml(cause) if matches!(
+            cause.as_ref(), RifXmlError::Variable(RifVariableError::Unquantified(name))
+                if name == "subject"
+        )));
+
+        for (context, closing, duplicate) in [
+            ("if", "</if>", "</if><if><And/></if>"),
+            ("then", "</then>", "</then><then><And/></then>"),
+        ] {
+            let invalid = text.replacen(closing, duplicate, 1);
+            let error = parse_rif_xml(&invalid, None).expect_err("each side occurs once");
+            assert!(matches!(error, EntailError::RifXml(cause) if matches!(
+                cause.as_ref(),
+                RifXmlError::DuplicateChild { parent: "Implies", element: original }
+                    if *original == context
+            )));
+        }
     }
 
     #[test]
