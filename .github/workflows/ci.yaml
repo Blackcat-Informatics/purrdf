@@ -54,8 +54,14 @@ jobs:
       - name: Format the preserve-order consumer
         run: cargo fmt --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --check
 
+      - name: Format the SHACL resource-model consumer
+        run: cargo fmt --manifest-path docs/examples/shacl-rust-model/Cargo.toml --check
+
       - name: Clippy the preserve-order consumer (deny warnings)
         run: cargo clippy --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --all-targets --locked -- -D warnings
+
+      - name: Clippy the SHACL resource-model consumer (deny warnings)
+        run: cargo clippy --manifest-path docs/examples/shacl-rust-model/Cargo.toml --all-targets --locked -- -D warnings
 
       - name: Check workspace
         run: cargo check --workspace --lib --tests --locked
@@ -474,6 +480,10 @@ jobs:
       - name: Test downstream preserve-order feature unification
         if: matrix.shard == 'lib'
         run: cargo test --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --locked
+
+      - name: Run the SHACL resource-model consumer
+        if: matrix.shard == 'lib'
+        run: cargo run --manifest-path docs/examples/shacl-rust-model/Cargo.toml --locked
 
       # The full SPARQL corpus and inventory targets already link in this
       # shard. Run the original reporter against the same Cargo directory.

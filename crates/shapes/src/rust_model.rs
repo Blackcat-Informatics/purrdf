@@ -7,8 +7,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use purrdf_core::{
-    FastMap, FastSet, GraphSelector, RdfDataset, RdfDatasetBuilder, RdfDiagnostic, RdfLiteral,
-    TermId,
+    FastMap, FastSet, GraphSelector, NonIriPredicate, RdfDataset, RdfDatasetBuilder, RdfDiagnostic,
+    RdfLiteral, TermId,
 };
 use purrdf_iri::vocab::{rdf, sh};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
@@ -50,13 +50,17 @@ pub enum RustModelError {
     },
     /// The explicit reverse shape bindings or field representation are invalid.
     Binding {
-        /// The binding name, or the node shape IRI for the root binding.
+        /// The offending identifier: a binding's field name or shape IRI, the
+        /// node shape IRI, a representation choice's predicate, or the class or
+        /// comparison predicate IRI of an authored constraint.
         name: String,
         /// The unmet binding requirement.
         reason: &'static str,
     },
     /// The requested data graph is not an exact supported RDF graph.
     GraphSelector(Box<Fault>),
+    /// The selected graph name has no owned RDF term form.
+    GraphName(NonIriPredicate),
     /// The selected native data or emitted shape graph could not be built.
     Graph(Box<RdfDiagnostic>),
     /// Native storage admission refused.
@@ -79,6 +83,7 @@ impl purrdf_hash::error::StructuredError for RustModelError {
             "name" => Text(name), "reason" => Text(reason)
         },
         GraphSelector(cause) => "shacl-rust-model-graph-selector" { "cause" => Cause(cause.as_ref()) },
+        GraphName(cause) => "shacl-rust-model-graph-name" { "cause" => Cause(cause) },
         Graph(cause) => "shacl-rust-model-graph" { "cause" => Cause(cause.as_ref()) },
         Storage(cause) => "shacl-rust-model-storage" { "cause" => Cause(cause) },
         Validation(cause) => "shacl-rust-model-validation" { "cause" => Cause(cause.as_ref()) },
@@ -110,6 +115,7 @@ impl fmt::Display for RustModelError {
                 write!(f, "resource shape binding {name:?}: {reason}")
             }
             Self::GraphSelector(error) => error.fmt(f),
+            Self::GraphName(error) => error.fmt(f),
             Self::Graph(error) => error.fmt(f),
             Self::Storage(error) => error.fmt(f),
             Self::Validation(error) => error.fmt(f),
@@ -122,6 +128,7 @@ impl std::error::Error for RustModelError {
         match self {
             Self::Schema(error) => Some(error.as_ref()),
             Self::GraphSelector(error) => Some(error.as_ref()),
+            Self::GraphName(error) => Some(error),
             Self::Graph(error) => Some(error.as_ref()),
             Self::Storage(error) => Some(error),
             Self::Validation(error) => Some(error.as_ref()),
@@ -162,13 +169,7 @@ pub fn validate_resource_graph(
     purrdf_rdf::resource::validate_graph(graph)
         .map_err(|error| RustModelError::boxed(error, RustModelError::GraphSelector))?;
     let name = if let GraphSelector::Named(value) = graph {
-        // The shared resource graph admission has already excluded triples.
-        Some(value.to_rdf_term().map_err(|_| {
-            RustModelError::boxed(
-                Fault::Mapping("invalid resource graph name"),
-                RustModelError::GraphSelector,
-            )
-        })?)
+        Some(value.to_rdf_term().map_err(RustModelError::GraphName)?)
     } else {
         None
     };
@@ -221,10 +222,10 @@ pub fn emit_resource_shapes(
                 .ok_or(StorageError::SizeOverflow)?,
         )
         .map_err(|_| StorageError::AllocationFailed)?;
-    check_iri(node_shape)?;
+    check_iri(node_shape, SHAPE_IDENTITY)?;
     identities.insert(node_shape);
     for binding in bindings {
-        check_iri(binding.shape)?;
+        check_iri(binding.shape, SHAPE_IDENTITY)?;
         if !identities.insert(binding.shape) || shapes.insert(binding.field, binding).is_some() {
             return Err(binding_error(
                 binding.field,
@@ -343,7 +344,7 @@ fn emit_graph_constraints(
                 let [class] = classes.as_slice() else {
                     return Err(error("expected one class per authored class constraint"));
                 };
-                check_iri(class.as_str())?;
+                check_iri(class.as_str(), "authored class must be an absolute IRI")?;
                 iri_triple(graph, property, sh::CLASS, class.as_str())?;
             }
             Constraint::NodeKind(kinds) => {
@@ -365,7 +366,10 @@ fn emit_graph_constraints(
                 let Path::Predicate(other) = path else {
                     return Err(error("expected a direct comparison predicate"));
                 };
-                check_iri(other.as_str())?;
+                check_iri(
+                    other.as_str(),
+                    "comparison predicate must be an absolute IRI",
+                )?;
                 iri_triple(graph, property, predicate, other.as_str())?;
             }
         }
@@ -399,14 +403,13 @@ fn binding_error(name: &str, reason: &'static str) -> RustModelError {
         })
 }
 
-fn check_iri(name: &str) -> Result<(), RustModelError> {
+const SHAPE_IDENTITY: &str = "shape identity must be an absolute IRI";
+
+fn check_iri(name: &str, reason: &'static str) -> Result<(), RustModelError> {
     if matches!(purrdf_iri::is_absolute(name), Ok(true)) {
         Ok(())
     } else {
-        Err(binding_error(
-            name,
-            "shape identity must be an absolute IRI",
-        ))
+        Err(binding_error(name, reason))
     }
 }
 

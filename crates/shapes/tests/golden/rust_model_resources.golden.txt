@@ -1,0 +1,74 @@
+/// RDF resource mapped to "https://example.org/Book".
+pub struct ModelBook {
+    /// Native predicate "https://example.org/author".
+    pub field_author: ::purrdf::resource::ResourceRef<ModelPerson>,
+    /// Native predicate "https://example.org/limit".
+    pub field_limit: Option<::purrdf::resource::ModelLiteral<u128>>,
+    /// Native predicate "https://example.org/note-label".
+    pub field_note_label: Option<::purrdf::TermValue>,
+    /// Native predicate "https://example.org/note_label".
+    pub field_note_label_2: Vec<::purrdf::TermValue>,
+    /// Native predicate "https://example.org/rank".
+    pub field_rank: ::purrdf::resource::ModelLiteral<i128>,
+}
+impl ModelBook {
+    /// Native resource mapping.
+    /// # Errors
+    /// Propagates mapping validation.
+    pub fn mapping() -> Result<::purrdf::resource::Mapping<'static>, ::purrdf::resource::Fault> {
+        const FIELDS: &[::purrdf::resource::Field<'static>] = &[
+            ::purrdf::resource::Field { name: "field_author", predicate: "https://example.org/author", cardinality: ::purrdf::resource::Cardinality::Scalar, value: ::purrdf::resource::ValueKind::Reference { class: "https://example.org/Person" } },
+            ::purrdf::resource::Field::literal::<u128>("field_limit", "https://example.org/limit", ::purrdf::resource::Cardinality::Optional, ::purrdf::xsd::XsdDatatype::NonNegativeInteger),
+            ::purrdf::resource::Field { name: "field_note_label", predicate: "https://example.org/note-label", cardinality: ::purrdf::resource::Cardinality::Optional, value: ::purrdf::resource::ValueKind::Native },
+            ::purrdf::resource::Field { name: "field_note_label_2", predicate: "https://example.org/note_label", cardinality: ::purrdf::resource::Cardinality::Set, value: ::purrdf::resource::ValueKind::Native },
+            ::purrdf::resource::Field::literal::<i128>("field_rank", "https://example.org/rank", ::purrdf::resource::Cardinality::Scalar, ::purrdf::xsd::XsdDatatype::Integer),
+        ];
+        ::purrdf::resource::Mapping::new("https://example.org/Book", FIELDS)
+    }
+}
+impl ::purrdf::resource::ResourceModel for ModelBook {
+    fn read<D: ::purrdf::DatasetView>(reader: &mut ::purrdf::resource::ResourceReader<'_, D>) -> Result<Self, ::purrdf::resource::ReadError<D::ReadError>> {
+        Ok(Self {
+            field_author: reader.scalar("field_author")?,
+            field_limit: reader.optional("field_limit")?,
+            field_note_label: reader.optional("field_note_label")?,
+            field_note_label_2: reader.set("field_note_label_2")?,
+            field_rank: reader.scalar("field_rank")?,
+        })
+    }
+    fn write(&self, writer: &mut ::purrdf::resource::ResourceWriter<'_>) -> Result<(), ::purrdf::resource::Fault> {
+        writer.scalar("field_author", &self.field_author)?;
+        writer.optional("field_limit", self.field_limit.as_ref())?;
+        writer.optional("field_note_label", self.field_note_label.as_ref())?;
+        writer.set("field_note_label_2", &self.field_note_label_2)?;
+        writer.scalar("field_rank", &self.field_rank)?;
+        Ok(())
+    }
+}
+/// RDF resource mapped to "https://example.org/Person".
+pub struct ModelPerson {
+    /// Native predicate "https://example.org/name".
+    pub field_name: Option<::purrdf::resource::ModelLiteral<String>>,
+}
+impl ModelPerson {
+    /// Native resource mapping.
+    /// # Errors
+    /// Propagates mapping validation.
+    pub fn mapping() -> Result<::purrdf::resource::Mapping<'static>, ::purrdf::resource::Fault> {
+        const FIELDS: &[::purrdf::resource::Field<'static>] = &[
+            ::purrdf::resource::Field::literal::<String>("field_name", "https://example.org/name", ::purrdf::resource::Cardinality::Optional, ::purrdf::xsd::XsdDatatype::String),
+        ];
+        ::purrdf::resource::Mapping::new("https://example.org/Person", FIELDS)
+    }
+}
+impl ::purrdf::resource::ResourceModel for ModelPerson {
+    fn read<D: ::purrdf::DatasetView>(reader: &mut ::purrdf::resource::ResourceReader<'_, D>) -> Result<Self, ::purrdf::resource::ReadError<D::ReadError>> {
+        Ok(Self {
+            field_name: reader.optional("field_name")?,
+        })
+    }
+    fn write(&self, writer: &mut ::purrdf::resource::ResourceWriter<'_>) -> Result<(), ::purrdf::resource::Fault> {
+        writer.optional("field_name", self.field_name.as_ref())?;
+        Ok(())
+    }
+}

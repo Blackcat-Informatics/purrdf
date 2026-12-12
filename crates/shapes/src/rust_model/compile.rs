@@ -19,6 +19,7 @@ use super::{RustModelError, binding_error, validate_resource_graph};
 
 /// Caller-selected storage for a mapped value.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum Representation {
     /// Preserve the full native RDF term.
     Native,
@@ -51,6 +52,7 @@ pub struct ModelChoice<'a> {
 
 /// A generated field symbol and its native property.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ModelField {
     /// Exact mapped predicate IRI.
     pub predicate: String,
