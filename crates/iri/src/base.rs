@@ -25,8 +25,7 @@
 //! W3C JSON-LD REC vectors, which require `<http://a/bb/ccc/../d;p?q>` to survive
 //! intact. Resolving it under a base and not without one would mean identical
 //! document bytes denoting two different graphs with two different canonical digests,
-//! so the rule lives in ONE place (this module's private `Reference` classifier) that
-//! all three entry points share.
+//! so every entry point uses the scanner's scheme classification.
 //!
 //! # Where the base comes from (RFC-3986 §5.1)
 //!
@@ -53,7 +52,7 @@
 //! determinism for every other surface (a base invented from the local filesystem would
 //! differ per machine and leak local paths into published RDF) while still answering
 //! §5.1.3 where the retrieval IRI genuinely exists. Nothing filesystem-shaped crosses into
-//! this crate or into `purrdf-rdf`, which is what keeps both wasm32-clean.
+//! this crate or into `purrdf-rdf`, so both remain portable to WebAssembly.
 //!
 //! [`BaseIri`] carries the "is absolute" invariant in the type, so the check
 //! happens once at construction instead of at every resolution site, and
@@ -84,7 +83,7 @@
 
 use crate::error::{IriError, Result};
 use crate::parse::{Iri, IriForm, classify, parse};
-use crate::parse::{IriReadError, parse_with_memory};
+use crate::parse::{IriReadError, Scanned, parse_with_memory};
 use crate::resolve::recomposition_guard;
 use purrdf_lex::allocation::{Admission, Memory, Resident};
 
@@ -174,9 +173,7 @@ impl BaseIri {
     /// Whether a reference is resolved *at all* is a separate question, and not this
     /// method's to answer: the RDF grammars resolve **relative** references only, so
     /// [`BaseScope::resolve`] and [`BaseScope::resolve_absolute_only`] decide it once,
-    /// for every grammar family, through the private `Reference` classifier this module
-    /// keeps as that rule's single owner. An absolute reference never reaches here from
-    /// that layer.
+    /// for every grammar family, using the scanner's scheme classification.
     pub fn resolve(&self, reference: &str) -> Result<Iri> {
         self.0.resolve(reference)
     }
@@ -214,10 +211,14 @@ impl BaseIri {
         if directive.is_empty() {
             return Self::try_from(self.resolve("")?);
         }
-        match Reference::parse(directive)? {
-            Reference::Absolute(iri) => Self::try_from(iri),
-            Reference::Relative(iri) => Self::try_from(self.0.resolve_iri(&iri)?),
-        }
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let parsed = crate::resolve::resident_result(Scanned::parse(directive, &mut memory))?;
+        let rebound = match parsed.form() {
+            IriForm::Absolute => parsed.into_iri(&mut memory),
+            IriForm::Relative => self.0.resolve_components(parsed.components(), &mut memory),
+        };
+        Self::try_from(crate::resolve::resident_result(rebound)?)
     }
 
     /// Spell `target` as a reference relative to this base — the exact inverse of
@@ -344,74 +345,29 @@ fn relative_spelling(base: &Iri, target: &Iri) -> String {
 /// and is not part of its directory, exactly mirroring the RFC-3986 §5.2.3 merge
 /// step that resolution will apply in the other direction.
 fn relative_path(base_path: &str, target_path: &str) -> String {
-    // `split` always yields at least one element, so both slices are non-empty.
-    let base_segs: Vec<&str> = base_path.split('/').collect();
-    let target_segs: Vec<&str> = target_path.split('/').collect();
-    let base_dir = &base_segs[..base_segs.len() - 1];
-    let (target_dir, target_file) = target_segs.split_at(target_segs.len() - 1);
-    let target_file = target_file[0];
+    // Keep the slash in each directory segment so a common name cannot
+    // consume the target's final document segment or a partial name.
+    let mut directories = base_path.split_inclusive('/').filter(|s| s.ends_with('/'));
+    let mut suffix = target_path;
+    let mut parents = 0;
+    while let Some(directory) = directories.next() {
+        let Some(rest) = suffix.strip_prefix(directory) else {
+            parents = 1 + directories.count();
+            break;
+        };
+        suffix = rest;
+    }
 
-    let common = base_dir
-        .iter()
-        .zip(target_dir.iter())
-        .take_while(|(b, t)| b == t)
-        .count();
-
-    let mut out = String::with_capacity(target_path.len());
-    for _ in common..base_dir.len() {
+    if parents == 0 && suffix.is_empty() {
+        // An empty reference would inherit the base document and its query.
+        return "./".to_owned();
+    }
+    let mut out = String::with_capacity(parents.saturating_mul(3).saturating_add(suffix.len()));
+    for _ in 0..parents {
         out.push_str("../");
     }
-    for seg in &target_dir[common..] {
-        out.push_str(seg);
-        out.push('/');
-    }
-    out.push_str(target_file);
-    if out.is_empty() {
-        // Same directory, empty document segment: the empty string would be a
-        // same-document reference (inheriting the query), so spell it explicitly.
-        out.push_str("./");
-    }
+    out.push_str(suffix);
     out
-}
-
-/// A parsed, non-empty IRI reference, classified by whether the RDF grammars
-/// resolve it at all.
-///
-/// This is the **single owner** of that rule for the base layer:
-/// [`BaseScope::resolve`], [`BaseScope::resolve_absolute_only`] and
-/// [`BaseIri::rebind`] all route through it, so the same string cannot be answered
-/// three different ways.
-enum Reference {
-    /// The reference already **is** an IRI (it has a scheme).
-    ///
-    /// Every RDF grammar in scope here — Turtle/TriG/N3 §6.1, SPARQL §4.1.1,
-    /// RDF/XML `xml:base`, JSON-LD IRI expansion — says *relative* IRIs are resolved
-    /// against the base. An absolute one is not a reference to be resolved; it is
-    /// the IRI, and it is carried lexical-verbatim. Running it through RFC-3986
-    /// §5.2.2 anyway would apply `remove_dot_segments` to it, which is RFC-3986
-    /// §6.2.2.3 *syntax-based normalization* — exactly what RDF Concepts §3.2
-    /// forbids ("Further normalization MUST NOT be performed"), and what the pinned
-    /// W3C JSON-LD REC vectors 0122/0123 pin by expecting
-    /// `<http://a/bb/ccc/../d;p?q>` to survive intact.
-    Absolute(Iri),
-    /// The reference has no scheme and needs the base in force (RFC-3986 §5.2).
-    Relative(Iri),
-}
-
-impl Reference {
-    /// Parse and classify a **non-empty** reference.
-    ///
-    /// Parsing happens FIRST so that a malformed reference is reported as the syntax
-    /// error it is, rather than as a base-related failure that would send the author
-    /// off to add a `@base` that cannot help.
-    fn parse(reference: &str) -> Result<Self> {
-        let iri = parse(reference)?;
-        if iri.has_scheme() {
-            Ok(Self::Absolute(iri))
-        } else {
-            Ok(Self::Relative(iri))
-        }
-    }
 }
 
 /// Where the base IRI currently in force came from.
@@ -779,27 +735,16 @@ impl BaseScope {
                 .into()),
             };
         }
-        let iri = parse_with_memory(reference, memory)?;
-        match if iri.has_scheme() {
-            Reference::Absolute(iri)
-        } else {
-            Reference::Relative(iri)
-        } {
-            // Verbatim, whether or not a base is in scope. Which of these two
-            // branches a document takes must never change the IRI it denotes:
-            // resolving an absolute reference through §5.2.2 with a base but not
-            // without one is what made `<http://a/b/../c>` intern as
-            // `http://a/c` in one and `http://a/b/../c` in the other — identical
-            // bytes, two graphs, two canonical digests.
-            Reference::Absolute(iri) => Ok(iri),
-            Reference::Relative(iri) => match self.current() {
-                Some(scoped) => {
-                    let result = scoped.iri().as_iri().resolve_iri_with_memory(&iri, memory);
-                    memory.release_string(iri.text)?;
-                    result
-                }
+        let parsed = Scanned::parse(reference, memory)?;
+        match parsed.form() {
+            IriForm::Absolute => parsed.into_iri(memory),
+            IriForm::Relative => match self.current() {
+                Some(scoped) => scoped
+                    .iri()
+                    .as_iri()
+                    .resolve_components(parsed.components(), memory),
                 None => Err(IriError::NoBase {
-                    reference: iri.text,
+                    reference: memory.string_with_progress(reference)?,
                 }
                 .into()),
             },
@@ -864,9 +809,12 @@ impl BaseScope {
                 base: BaseInScope::of(self),
             });
         }
-        match Reference::parse(reference)? {
-            Reference::Absolute(iri) => Ok(iri),
-            Reference::Relative(_) => Err(IriError::NotAbsoluteByGrammar {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let parsed = crate::resolve::resident_result(Scanned::parse(reference, &mut memory))?;
+        match parsed.form() {
+            IriForm::Absolute => crate::resolve::resident_result(parsed.into_iri(&mut memory)),
+            IriForm::Relative => Err(IriError::NotAbsoluteByGrammar {
                 reference: reference.to_owned(),
                 // The base is not applied, but it IS in scope, and saying so is what
                 // stops a caller who passed `--base` concluding it was dropped.
