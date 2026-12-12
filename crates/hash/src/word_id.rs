@@ -261,7 +261,7 @@ impl Reference {
         };
         let mut position = 0;
         prepared.parts(|part| {
-            output[position..position + part.len()].copy_from_slice(part);
+            output[position..position + part.len()].copy_from_slice(part.as_bytes());
             position += part.len();
         });
         Ok(position)
@@ -269,11 +269,10 @@ impl Reference {
     /// Allocate exactly one owned output, retaining an original reserve failure.
     pub fn to_text(self) -> Result<String, AllocationError> {
         let (prepared, len) = Prepared::with_len(self);
-        let mut output = Vec::new();
+        let mut output = String::new();
         output.try_reserve_exact(len).map_err(AllocationError)?;
-        prepared.parts(|part| output.extend_from_slice(part));
-        // Both headers, the spaces and every frozen dictionary entry are ASCII.
-        Ok(String::from_utf8(output).expect("word identity consists entirely of ASCII"))
+        prepared.parts(|part| output.push_str(part));
+        Ok(output)
     }
 }
 
@@ -328,13 +327,13 @@ impl Prepared {
             full,
         }
     }
-    fn parts(&self, mut emit: impl FnMut(&'static [u8])) {
-        emit(if self.full { b"b3w1: " } else { b"b3p1: " });
+    fn parts(&self, mut emit: impl FnMut(&'static str)) {
+        emit(if self.full { "b3w1: " } else { "b3p1: " });
         for (position, index) in self.indices[..=self.payload].iter().enumerate() {
             if position != 0 {
-                emit(b" ");
+                emit(" ");
             }
-            emit(word_bytes(*index));
+            emit(word(*index));
         }
     }
 }
