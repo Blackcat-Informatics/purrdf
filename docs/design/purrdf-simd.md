@@ -993,9 +993,11 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/columnar/benches/codec.rs` | columnar.plain-codec, columnar.rle |
 | `crates/datalog/benches/chase_certificates.rs` | datalog.chase, datalog.relation-contains |
 | `crates/datalog/benches/seminaive.rs` | datalog.relation-contains, datalog.gallop-leapfrog |
+| `crates/datalog/benches/demand_preparation.rs` | datalog.relation-contains |
 | `crates/aes/benches/aes.rs` | aes.gcm-seal, aes.gcm-siv-seal |
 | `crates/ed25519/benches/ed25519.rs` | ed25519.sign, ed25519.verify |
 | `crates/entail/benches/chase.rs` | datalog.chase, entail.escape |
+| `crates/entail/benches/rif_materialization.rs` | datalog.relation-contains |
 | `crates/entail/benches/classify.rs` | entail.classify |
 | `crates/entail/benches/consistency.rs` | entail.classify |
 | `crates/entail/benches/schema_scan.rs` | entail.classify |
