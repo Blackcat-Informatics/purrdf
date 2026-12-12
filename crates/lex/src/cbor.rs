@@ -62,15 +62,16 @@ mod value_ref;
 
 pub use decode::{
     BorrowedChildren, BorrowedEntries, BorrowedItem, BoundedStructuralFramer, ByteChunks,
-    ByteRangeReader, DecodeError, DecodeErrorKind, DecodedSequence, EncodedItem, ItemRange, Limits,
-    MapRangeCursor, RangeCursor, ReplayBuffer, ReplayStorage, SequenceError, SpooledItem,
-    StructuralAdvance, StructuralCursor, StructuralError, StructuralFramer, StructuralItem,
-    StructuralPart, StructuralRange, borrowed_prefix, decode, decode_deterministic, decode_prefix,
-    decode_sequence, decode_sequence_checked, read_encoded_from, read_from, spool_item,
-    structural_prefix, validate_deterministic,
+    ByteRangeReader, CompoundIndex, DecodeError, DecodeErrorKind, DecodedSequence, EncodedItem,
+    ItemRange, Limits, MapRangeCursor, RangeCursor, ReplayBuffer, ReplayStorage, SequenceError,
+    SpooledItem, StructuralAdvance, StructuralCursor, StructuralError, StructuralFramer,
+    StructuralItem, StructuralPart, StructuralRange, borrowed_prefix, decode, decode_deterministic,
+    decode_prefix, decode_sequence, decode_sequence_checked, read_encoded_from, read_from,
+    spool_item, structural_prefix, validate_deterministic,
 };
 pub use encode::{
     WriteError, canonical, canonical_into, canonical_wide_key, encode, encode_into, encoded_len,
+    sort_encoded_map_keys, sort_encoded_map_keys_by, with_encoded_float, with_encoded_float32,
     write, write_canonical, write_canonical_borrowed_map, write_canonical_map,
     write_canonical_structural_map, write_canonical_structural_map_wide, write_canonical_wide,
 };

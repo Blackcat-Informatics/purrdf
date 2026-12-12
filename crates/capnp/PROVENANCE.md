@@ -15,3 +15,7 @@
   recorded in the [transport guide](README.md).
 - The [native backend contract](https://github.com/Blackcat-Informatics/purrdf/blob/main/docs/design/purrdf-backend-contract.md)
   governs RDF identity, graph layers and view completeness.
+- The [public SparqlData schema](https://github.com/Blackcat-Informatics/sparrow/blob/1f10dc1a2df6cbed747448e9d6619783d815662e/crates/sparrow-client/schema/sparrow.capnp)
+  supplies the declaration slice in
+  [the reference fixture](schema/fixtures/sparrow-results.capnp). It keeps
+  the original file ID and field ordinals. It is only a comparison format.

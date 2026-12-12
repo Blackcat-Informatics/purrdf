@@ -323,10 +323,11 @@ impl<K, V> OrderedTable<K, V> {
     }
 
     /// Exact original arena capacity, for a containing owner's destruction.
-    pub fn storage_bytes(&self) -> Result<usize, StorageError> {
-        core::alloc::Layout::array::<Slot<K, V>>(self.slots.capacity())
-            .map(|layout| layout.size())
-            .map_err(|_| StorageError::SizeOverflow)
+    pub const fn storage_bytes(&self) -> Result<usize, StorageError> {
+        match core::alloc::Layout::array::<Slot<K, V>>(self.slots.capacity()) {
+            Ok(layout) => Ok(layout.size()),
+            Err(_) => Err(StorageError::SizeOverflow),
+        }
     }
 
     /// Destroy this arena before releasing its original physical array layout.

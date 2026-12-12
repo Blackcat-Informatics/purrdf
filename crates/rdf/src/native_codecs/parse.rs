@@ -294,7 +294,7 @@ pub fn parse_dataset(
     media_type: &str,
     base_iri: Option<&str>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-    parse_dataset_mode(bytes, media_type, base_iri, LineParseMode::Auto)
+    parse_dataset_mode(bytes, media_type, base_iri, LineParseMode::Auto, None)
         .map(|(dataset, _base)| dataset)
 }
 
@@ -349,6 +349,30 @@ pub struct ParseOutcome {
     /// EMPTY for every other format: N-Triples and N-Quads have no prefix directive, and
     /// TriX, HexTuples, JSON-LD and YAML-LD declare none this reports.
     pub document_prefixes: Vec<(String, String)>,
+}
+
+/// Parse an RDF text source and count distinct tagged literals by written case.
+///
+/// The dataset is the same folded dataset returned by [`parse_dataset`]. The
+/// optional work is paid only by this entry point, and only the three counts
+/// survive the parse.
+///
+/// # Errors
+/// Returns the original parse, RDF admission or census storage diagnostic.
+pub fn parse_dataset_with_language_tag_forms(
+    bytes: &[u8],
+    media_type: &str,
+    base_iri: Option<&str>,
+) -> Result<(Arc<RdfDataset>, crate::LanguageTagForms), RdfDiagnostic> {
+    let mut census = crate::language_tag_forms::LanguageTagCensus::default();
+    let (dataset, _) = parse_dataset_mode(
+        bytes,
+        media_type,
+        base_iri,
+        LineParseMode::Auto,
+        Some(&mut census),
+    )?;
+    Ok((dataset, census.forms()))
 }
 
 impl ParseOutcome {
@@ -489,8 +513,9 @@ pub fn parse_dataset_reporting_failure(
         let mut base =
             base_scope_for(base_iri).map_err(|e| ParseFailure::before_parsing(e, None))?;
         let mut document_prefixes = Vec::new();
-        let dataset = parse_rdfxml_without_panicking(text, &mut base, Some(&mut document_prefixes))
-            .map_err(|e| ParseFailure::before_parsing(e, base_iri))?;
+        let dataset =
+            parse_rdfxml_without_panicking(text, &mut base, Some(&mut document_prefixes), None)
+                .map_err(|e| ParseFailure::before_parsing(e, base_iri))?;
         Ok(ParseOutcome {
             dataset,
             spans: options.track_source_spans.then(SpanTable::default),
@@ -501,8 +526,9 @@ pub fn parse_dataset_reporting_failure(
         // TriX, HexTuples, JSON-LD, YAML-LD: no span-carrying text tokenizer, so under
         // tracking return an empty table alongside the identical dataset
         // (physical-location fallback by design). None has a prefix directive.
-        let (dataset, base) = parse_dataset_mode(bytes, media_type, base_iri, LineParseMode::Auto)
-            .map_err(|e| ParseFailure::before_parsing(e, base_iri))?;
+        let (dataset, base) =
+            parse_dataset_mode(bytes, media_type, base_iri, LineParseMode::Auto, None)
+                .map_err(|e| ParseFailure::before_parsing(e, base_iri))?;
         Ok(ParseOutcome {
             dataset,
             spans: options.track_source_spans.then(SpanTable::default),
@@ -525,8 +551,14 @@ pub fn parse_dataset_forced_sequential(
     media_type: &str,
     base_iri: Option<&str>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-    parse_dataset_mode(bytes, media_type, base_iri, LineParseMode::ForceSequential)
-        .map(|(dataset, _base)| dataset)
+    parse_dataset_mode(
+        bytes,
+        media_type,
+        base_iri,
+        LineParseMode::ForceSequential,
+        None,
+    )
+    .map(|(dataset, _base)| dataset)
 }
 
 /// Retain the actual resident byte-parser result and source under its one
@@ -789,21 +821,23 @@ pub(super) fn base_scope_for(base_iri: Option<&str>) -> Result<BaseScope, RdfDia
 /// Parse and hand back BOTH the frozen dataset and the base scope the document left in
 /// force — the two halves every caller of this function needs between them, so neither is
 /// recomputed and neither can be reported from a different parse than the other.
-fn parse_dataset_mode(
+pub(super) fn parse_dataset_mode(
     bytes: &[u8],
     media_type: &str,
     base_iri: Option<&str>,
     mode: LineParseMode,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<(Arc<RdfDataset>, BaseScope), RdfDiagnostic> {
     let format = classify(media_type)?;
     let mut base = base_scope_for(base_iri)?;
     if format == NativeRdfFormat::YamlLd {
         let dataset = catch_codec_panic(format, || {
-            super::jsonld::yaml::parse_into_scope(
+            super::jsonld::yaml::parse_into_scope_observed(
                 bytes,
                 &mut base,
                 &super::jsonld::YamlLdOptions::DEFAULT,
                 None,
+                census,
             )
         })?;
         return Ok((dataset, base));
@@ -823,7 +857,7 @@ fn parse_dataset_mode(
     // The codec leaves `base` holding whatever the DOCUMENT left in force: a Turtle
     // `@base`, a root `xml:base`, a JSON-LD `@context` `@base` — or, for a grammar with no
     // base directive, the caller's base untouched.
-    let dataset = super::codec::codec_for(format).parse(text, &mut base, mode)?;
+    let dataset = super::codec::codec_for(format).parse(text, &mut base, mode, census)?;
     Ok((dataset, base))
 }
 
@@ -877,9 +911,10 @@ pub(super) fn parse_rdfxml_without_panicking(
     text: &str,
     base: &mut BaseScope,
     namespaces: Option<&mut Vec<(String, String)>>,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        super::rdfxml::parse_rdfxml_document(text, base, namespaces)
+        super::rdfxml::parse_rdfxml_document_observed(text, base, namespaces, census)
     }));
     match outcome {
         Ok(result) => result,

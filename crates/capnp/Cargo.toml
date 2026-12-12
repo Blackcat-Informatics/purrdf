@@ -3,7 +3,7 @@
 
 [package]
 name = "purrdf-capnp"
-description = "Borrowed and owned RDF 1.2 values and datasets at a Cap'n Proto message boundary"
+description = "Cap'n Proto transport for RDF 1.2 values, datasets, and bounded SPARQL result pages"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
@@ -24,6 +24,8 @@ purrdf-core.workspace = true
 purrdf-events.workspace = true
 purrdf-hash.workspace = true
 purrdf-lex.workspace = true
+purrdf-sparql-eval.workspace = true
 
 [dev-dependencies]
 purrdf-alloc-probe.workspace = true
+purrdf-testkit.workspace = true

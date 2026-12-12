@@ -142,6 +142,15 @@ pub enum CliError {
         /// Original reader or RDF admission failure.
         cause: Box<dyn std::error::Error + Send + Sync>,
     },
+    /// A GTS refusal whose input, location and counters must stay out of a shape report.
+    ShapeGtsRead {
+        /// Static native resource label, when the read exceeded a resource limit.
+        resource: Option<&'static str>,
+        /// Original source acquisition, reader or RDF diagnostic.
+        original: Box<Self>,
+    },
+    /// A native allocation refusal while measuring aggregate shape figures.
+    ShapeStorage(std::collections::TryReserveError),
     /// Original source-carrier boundary, acquisition or RDF refusal.
     YamlSource(Box<crate::YamlSourceFailure>),
     /// Original RDF parse or serialization diagnostic and native cause.
@@ -245,7 +254,9 @@ impl CliError {
             Self::YamlSource(_)
             | Self::Diagnostic(_)
             | Self::DocumentInput { .. }
-            | Self::GtsInput { .. } => 1,
+            | Self::GtsInput { .. }
+            | Self::ShapeGtsRead { .. }
+            | Self::ShapeStorage(_) => 1,
             Self::Fingerprint(_) => 1,
             Self::DownstreamClosed => 0,
         }
@@ -259,6 +270,13 @@ impl fmt::Display for CliError {
         match self {
             Self::DocumentInput { path, cause } => write!(f, "{path}: {cause}"),
             Self::GtsInput { path, cause } => write!(f, "{path}: {cause}"),
+            Self::ShapeGtsRead { resource: Some(resource), .. } => {
+                write!(f, "shape: the GTS read limit for {resource} was exceeded")
+            }
+            Self::ShapeGtsRead { resource: None, .. } => f.write_str(
+                "shape: the input could not be read as gts; no detail is printed, because it could quote the input",
+            ),
+            Self::ShapeStorage(_) => f.write_str("shape: working storage for the figures was refused"),
             Self::YamlSource(error) => error.fmt(f),
             Self::Diagnostic(error) => error.fmt(f),
             Self::OutputIo(error) => error.fmt(f),
@@ -321,6 +339,8 @@ impl std::error::Error for CliError {
         match self {
             Self::DocumentInput { cause, .. } => Some(cause),
             Self::GtsInput { cause, .. } => Some(cause.as_ref()),
+            Self::ShapeGtsRead { original, .. } => Some(original.as_ref()),
+            Self::ShapeStorage(cause) => Some(cause),
             Self::YamlSource(error) => Some(&**error),
             Self::Diagnostic(error) => Some(error),
             Self::ShaclProfileRequest { cause, .. } => Some(cause),
@@ -425,7 +445,8 @@ pub(crate) fn argv_iri_refusal(
 // Every library failure the pipeline propagates with `?` is a runtime failure (exit 1)
 // carrying the library error's rendered message.
 purrdf_lex::variant_from!(CliError {
-    Diagnostic(RdfDiagnostic)
+    Diagnostic(RdfDiagnostic),
+    ShapeStorage(std::collections::TryReserveError)
 });
 purrdf_lex::variant_from!(CliError {
     Runtime(

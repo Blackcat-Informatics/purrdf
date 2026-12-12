@@ -51,8 +51,11 @@ impl RdfCodec for TriXCodec {
         // by touching nothing.
         base: &mut purrdf_iri::BaseScope,
         _mode: LineParseMode,
+        census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-        super::parse::catch_codec_panic(NativeRdfFormat::TriX, || parse_trix_to_dataset(text, base))
+        super::parse::catch_codec_panic(NativeRdfFormat::TriX, || {
+            parse_trix_to_dataset(text, base, census)
+        })
     }
 
     fn serialize_into(
@@ -81,6 +84,7 @@ const TRIX_NS: &str = "http://www.w3.org/2004/03/trix/trix-1/";
 pub(super) fn parse_trix_to_dataset(
     text: &str,
     base: &purrdf_iri::BaseScope,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let document = parse_xml(text).map_err(|error| match error {
         XmlReadError::TooDeep(depth) => TRIX.parse_err(format!(
@@ -132,7 +136,7 @@ pub(super) fn parse_trix_to_dataset(
         }
     }
 
-    freeze_classic_rows_declaring(rows, declared_graphs, LabelAlphabet::XmlText)
+    freeze_classic_rows_declaring(rows, declared_graphs, LabelAlphabet::XmlText, census)
 }
 
 /// Parse a `<triple>` element's three term children.
