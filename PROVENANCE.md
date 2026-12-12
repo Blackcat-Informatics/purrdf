@@ -320,6 +320,13 @@ sets the multiplicity of document, rule, frame and import fields.
 Its constant representation carries the lexical text, including the whitespace
 of an [XSD string](https://www.w3.org/TR/2012/REC-xmlschema11-2-20120405/#string).
 
+RIF represents RDF strings and language-tagged literals as `rdf:PlainLiteral`
+constants. The lexical form contains text followed by an `@` and a language
+suffix that can be empty. A nonempty suffix follows the RFC 5646 `langtag`
+production.
+[RIF and RDF symbol correspondence](https://www.w3.org/TR/2013/REC-rif-rdf-owl-20130205/#tab-rif-rdf-symbol-correspondence)
+[Plain literal lexical mapping](https://www.w3.org/TR/2012/REC-rdf-plain-literal-20121211/#Definition_of_the_rdf:PlainLiteral_Datatype)
+
 ## SHACL Recommendation
 
 The [2017 SHACL Recommendation](https://www.w3.org/TR/2017/REC-shacl-20170720/)

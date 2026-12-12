@@ -4,6 +4,7 @@
 //! Original XML, IRI and structural causes of RIF document refusal.
 
 use crate::rif::RifVariableError;
+use purrdf_iri::langtag::LanguageTagError;
 use purrdf_iri::{IriError, ScopedBase};
 use purrdf_lex::xml::XmlError;
 
@@ -170,6 +171,18 @@ pub enum RifXmlError {
         /// Original decoded text value.
         value: String,
     },
+    /// An `rdf:PlainLiteral` lexical form has no language separator.
+    PlainLiteralSeparator {
+        /// Decoded constant text.
+        value: String,
+    },
+    /// An `rdf:PlainLiteral` carries a malformed language tag.
+    PlainLiteralLanguage {
+        /// Decoded constant text, including the language suffix.
+        value: String,
+        /// The native language grammar refusal.
+        cause: LanguageTagError,
+    },
     /// A fact or implication contains a variable where a ground term is required.
     Variable(RifVariableError),
 }
@@ -214,6 +227,12 @@ impl purrdf_hash::error::StructuredError for RifXmlError {
         UnsupportedConstant { datatype, value } => "rif-xml-unsupported-constant" {
             "datatype" => Iri(datatype), "value" => Text(value),
         },
+        PlainLiteralSeparator { value } => "rif-xml-plain-literal-separator" {
+            "value" => Text(value),
+        },
+        PlainLiteralLanguage { value, cause } => "rif-xml-plain-literal-language" {
+            "value" => Text(value), "cause" => Cause(cause),
+        },
         Variable(cause) => "rif-xml-variable" { "cause" => Cause(cause) },
     }
 }
@@ -241,6 +260,8 @@ impl core::fmt::Display for RifXmlError {
             Self::Namespace { element, actual } => write!(output, "element <{element}> is not in the RIF namespace (found {actual:?})"),
             Self::LocalConstant { .. } => output.write_str("rif:local const outside <meta> is unsupported"),
             Self::UnsupportedConstant { datatype, .. } => write!(output, "unsupported Const type {datatype}"),
+            Self::PlainLiteralSeparator { value } => write!(output, "rdf:PlainLiteral constant {value:?} needs an @ separator before its optional language tag"),
+            Self::PlainLiteralLanguage { value, cause } => write!(output, "invalid rdf:PlainLiteral language tag in {value:?}: {cause}"),
             Self::Variable(cause) => cause.fmt(output),
         }
     }
@@ -251,6 +272,7 @@ impl std::error::Error for RifXmlError {
         match self {
             Self::Xml { cause, .. } => Some(cause),
             Self::Iri { cause, .. } => Some(cause),
+            Self::PlainLiteralLanguage { cause, .. } => Some(cause),
             Self::Variable(cause) => Some(cause),
             _ => None,
         }

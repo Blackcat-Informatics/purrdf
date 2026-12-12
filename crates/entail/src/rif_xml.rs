@@ -35,6 +35,7 @@ use crate::{
     materialize,
 };
 
+use purrdf_iri::vocab::rdf::PLAIN_LITERAL;
 use purrdf_iri::vocab::rif::NS as RIF_NS;
 /// The reserved XML namespace `xml:base` lives in (XML Base, §3).
 use purrdf_iri::vocab::xml::NS as XML_NS;
@@ -70,6 +71,9 @@ pub struct ParsedRifDocument {
 /// Nested groups contribute their sentences in document order, with each
 /// group's XML base applying to its subtree.
 /// XSD constants retain the literal text decoded by the XML reader.
+/// An `rdf:PlainLiteral` constant uses the last `@` in its decoded text to
+/// separate the lexical form from the language tag. An empty suffix denotes
+/// an `xsd:string`. A nonempty suffix denotes an `rdf:langString`.
 ///
 /// `base` is the caller-supplied base IRI (RFC-3986 §5.1.2) — the document's own
 /// retrieval IRI when the caller read it from somewhere, and `None` for a rule document
@@ -463,6 +467,9 @@ fn parse_const(node: &Node<'_, '_>, base: &BaseScope) -> Result<TermValue, RifXm
     if kind.starts_with(XSD_NS) {
         return Ok(TermValue::typed_literal(text, kind));
     }
+    if kind == PLAIN_LITERAL {
+        return parse_plain_literal(text);
+    }
     let value = purrdf_iri::terminals::trim_ws(&text);
     if kind.strip_prefix(RIF_NS) == Some("iri") {
         // The whole point of the base stack: this IRI becomes a rule-head or rule-body
@@ -480,6 +487,19 @@ fn parse_const(node: &Node<'_, '_>, base: &BaseScope) -> Result<TermValue, RifXm
             value: value.to_owned(),
         })
     }
+}
+
+fn parse_plain_literal(value: String) -> Result<TermValue, RifXmlError> {
+    let Some((lexical, language)) = value.rsplit_once('@') else {
+        return Err(RifXmlError::PlainLiteralSeparator { value });
+    };
+    if language.is_empty() {
+        return Ok(TermValue::simple_literal(lexical));
+    }
+    if let Err(cause) = purrdf_iri::langtag::parse_langtag(language) {
+        return Err(RifXmlError::PlainLiteralLanguage { value, cause });
+    }
+    Ok(TermValue::lang_literal(lexical, language))
 }
 
 /// The base in force INSIDE `element`: the enclosing base, rebound when the element
@@ -751,6 +771,101 @@ mod tests {
                 TermValue::typed_literal(" value\t ", purrdf_xsd::datatype::XSD_STRING),
             )]
         );
+    }
+
+    #[test]
+    fn plain_literal_constants_match_rdf_language_tags_and_emit_native_terms() {
+        use purrdf_core::RdfLiteral;
+
+        let frame = |predicate, value| {
+            format!(
+                r#"<Frame><object><Var>s</Var></object><slot ordered="yes">
+                <Const type="{RIF_NS}iri">https://example.org/{predicate}</Const>
+                <Const type="{PLAIN_LITERAL}" xml:lang="de">{value}</Const>
+                </slot></Frame>"#
+            )
+        };
+        let body = frame("label", " contact@example.org @EN-us");
+        let plain = frame("status", "ready@");
+        let tagged = frame("description", "@FR");
+        let xml = format!(
+            r#"<Document xmlns="{RIF_NS}"><payload><Group><sentence>
+            <Forall><declare><Var>s</Var></declare><formula><Implies>
+            <if>{body}</if><then><And><formula>{plain}</formula><formula>{tagged}</formula></And></then>
+            </Implies></formula></Forall></sentence></Group></payload></Document>"#
+        );
+        let parsed = parse_rif_xml(&xml, None).expect("RIF plain literals");
+
+        let mut builder = RdfDatasetBuilder::new();
+        let predicate = builder.intern_iri("https://example.org/label").unwrap();
+        for (subject, language) in [("matching", "en-US"), ("other", "fr")] {
+            let subject = builder
+                .intern_iri(&format!("https://example.org/{subject}"))
+                .unwrap();
+            let object = builder
+                .intern_literal(RdfLiteral::language_tagged(
+                    " contact@example.org ",
+                    language,
+                ))
+                .unwrap();
+            builder.push_quad(subject, predicate, object, None).unwrap();
+        }
+        let source = builder.freeze().unwrap();
+        let (closure, _) =
+            materialize(&source, Materialization::Rif(&parsed.ruleset)).expect("materialize RIF");
+        let mut facts = Vec::new();
+        fill_dataset_facts(&closure, &mut facts);
+        assert_eq!(facts.len(), 4);
+        for (predicate, object) in [
+            ("status", TermValue::simple_literal("ready")),
+            ("description", TermValue::lang_literal("", "fr")),
+        ] {
+            assert!(facts.contains(&(
+                TermValue::iri("https://example.org/matching"),
+                TermValue::iri(format!("https://example.org/{predicate}")),
+                object,
+            )));
+        }
+    }
+
+    #[test]
+    fn malformed_plain_literals_keep_original_text_and_language_failure() {
+        use purrdf_iri::langtag::LanguageTagError;
+
+        let doc = |value: &str| {
+            RIF.replace(purrdf_xsd::datatype::XSD_STRING, PLAIN_LITERAL)
+                .replace(">value<", &format!(">{value}<"))
+        };
+        for language in ["en-US", "en-x-test", "zh-min-nan"] {
+            let valid = parse_rif_xml(&doc(&format!("value@{language}")), None)
+                .expect("a well-formed langtag");
+            assert_eq!(
+                valid.ruleset.facts[0].2,
+                TermValue::lang_literal("value", language)
+            );
+        }
+        let error = parse_rif_xml(&doc("value"), None).expect_err("missing @");
+        assert!(matches!(error, EntailError::RifXml(error) if matches!(
+            error.as_ref(), RifXmlError::PlainLiteralSeparator { value } if value == "value"
+        )));
+        for (lexical, expected) in [
+            ("value@en--US", LanguageTagError::SubtagLengthZero),
+            (
+                "value@x-test",
+                LanguageTagError::LanguageProductionUnmatched,
+            ),
+            (
+                "value@i-klingon",
+                LanguageTagError::LanguageProductionUnmatched,
+            ),
+        ] {
+            let error = parse_rif_xml(&doc(lexical), None).expect_err("invalid langtag");
+            assert!(matches!(error, EntailError::RifXml(error) if matches!(
+                error.as_ref(),
+                RifXmlError::PlainLiteralLanguage { value, cause }
+                    if value == lexical && *cause == expected
+            )));
+        }
     }
 
     #[test]

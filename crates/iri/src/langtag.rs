@@ -2061,6 +2061,21 @@ pub fn parse(tag: &str) -> Result<LanguageTag<'_>, LanguageTagError> {
     parse_with(tag, Profile::Rfc5646)
 }
 
+/// Parse the RFC 5646 `langtag` production, including an optional private-use suffix.
+///
+/// A grandfathered spelling is accepted when it independently satisfies `langtag`.
+///
+/// # Errors
+/// Returns the native grammar refusal for input outside the `langtag` production.
+pub fn parse_langtag(tag: &str) -> Result<LanguageTag<'_>, LanguageTagError> {
+    let profile = Profile::Rfc5646;
+    let control = Control { checkpoint: None };
+    resident_tag(
+        check_subtag_envelope(tag, profile, control)
+            .and_then(|()| parse_langtag_production(tag, Cursor::new(tag, control), profile)),
+    )
+}
+
 /// Parses `tag` against the grammar `profile` names.
 ///
 /// For the two RFC 5646 profiles the decomposition is the one [`parse`]
@@ -2099,13 +2114,16 @@ pub fn parse(tag: &str) -> Result<LanguageTag<'_>, LanguageTagError> {
 /// A typed [`LanguageTagError`] naming the production that refused; see that
 /// type for the failure map.
 pub fn parse_with(tag: &str, profile: Profile) -> Result<LanguageTag<'_>, LanguageTagError> {
-    match parse_native(tag, profile, Control { checkpoint: None }) {
-        Ok(tag) => Ok(tag),
-        Err(purrdf_lex::control::ControlledError::Native(cause)) => Err(cause),
-        Err(purrdf_lex::control::ControlledError::Control(_)) => {
+    resident_tag(parse_native(tag, profile, Control { checkpoint: None }))
+}
+
+fn resident_tag(parsed: ReadResult<LanguageTag<'_>>) -> Result<LanguageTag<'_>, LanguageTagError> {
+    parsed.map_err(|error| match error {
+        purrdf_lex::control::ControlledError::Native(cause) => cause,
+        purrdf_lex::control::ControlledError::Control(_) => {
             unreachable!("resident language parser has no callback")
         }
-    }
+    })
 }
 
 type ReadResult<T> = Result<
@@ -2214,6 +2232,14 @@ fn parse_native<'a>(
         return Ok(LanguageTag::whole(tag, TagForm::PrivateUse, Some(span)));
     }
 
+    parse_langtag_production(tag, cursor, profile)
+}
+
+fn parse_langtag_production<'a>(
+    tag: &'a str,
+    mut cursor: Cursor<'a, '_>,
+    profile: Profile,
+) -> ReadResult<LanguageTag<'a>> {
     // `langtag = language ["-" script] ["-" region] *("-" variant)
     //            *("-" extension) ["-" privateuse]`
     let (language, extlang) = take_language(&mut cursor)?;
