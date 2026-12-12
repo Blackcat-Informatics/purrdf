@@ -15,6 +15,7 @@ use crate::{
     RdfStoreCapabilities, ScopeBinding, TermGuard, TermRef, TermValue, ViewLimits,
     ViewOperationStatus, ViewStats, ViewTermId, ViewWork, WorkspaceReservation,
 };
+use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::{Admission, Memory, OrderedTable, StorageError};
 use std::borrow::Cow;
 use std::fmt;
@@ -99,19 +100,91 @@ impl<L: std::error::Error + 'static, R: std::error::Error + 'static> std::error:
 }
 purrdf_lex::variant_from!(impl <L, R> UnionError<L, R> { Storage(StorageError) });
 
-impl<L: purrdf_hash::error::StructuredError, R: purrdf_hash::error::StructuredError>
-    purrdf_hash::error::StructuredError for UnionError<L, R>
-{
-    purrdf_hash::error_visit! {
-        Left(source, cause) => "union-left-source" { "source" => Unsigned(*source as u128), "cause" => Cause(cause) },
-        Right(source, cause) => "union-right-source" { "source" => Unsigned(*source as u128), "cause" => Cause(cause) },
-        Limit { dimension, actual, limit } => "union-view-limit" {
-            "dimension" => Code(*dimension), "actual" => Unsigned(*actual as u128), "limit" => Unsigned(*limit as u128),
-        },
-        Stack { source } => "union-read-stack" { "source" => Unsigned(*source as u128) },
-        UnknownStackFloor { source, cause } => "union-read-stack-floor" { "source" => Unsigned(*source as u128), "cause" => Cause(cause) },
-        Storage(cause) => "union-storage" { "cause" => Cause(cause) },
-        Invariant(reason) => "union-source-invariant" { "reason" => Code(*reason) },
+impl<L, R> UnionError<L, R> {
+    fn visit_with<'error>(
+        &'error self,
+        out: &mut dyn ErrorVisitor<'error>,
+        left: impl FnOnce(&'error L, &mut dyn ErrorVisitor<'error>),
+        right: impl FnOnce(&'error R, &mut dyn ErrorVisitor<'error>),
+    ) {
+        match self {
+            Self::Left(source, cause) => {
+                out.variant("union-left-source");
+                out.value(Some("source"), ErrorValue::Unsigned(*source as u128));
+                left(cause, out);
+            }
+            Self::Right(source, cause) => {
+                out.variant("union-right-source");
+                out.value(Some("source"), ErrorValue::Unsigned(*source as u128));
+                right(cause, out);
+            }
+            Self::Limit {
+                dimension,
+                actual,
+                limit,
+            } => {
+                out.variant("union-view-limit");
+                out.value(Some("dimension"), ErrorValue::Code(dimension));
+                out.value(Some("actual"), ErrorValue::Unsigned(*actual as u128));
+                out.value(Some("limit"), ErrorValue::Unsigned(*limit as u128));
+            }
+            Self::Stack { source } => {
+                out.variant("union-read-stack");
+                out.value(Some("source"), ErrorValue::Unsigned(*source as u128));
+            }
+            Self::UnknownStackFloor { source, cause } => {
+                out.variant("union-read-stack-floor");
+                out.value(Some("source"), ErrorValue::Unsigned(*source as u128));
+                out.value(Some("cause"), ErrorValue::Cause(cause));
+            }
+            Self::Storage(cause) => {
+                out.variant("union-storage");
+                out.value(Some("cause"), ErrorValue::Cause(cause));
+            }
+            Self::Invariant(reason) => {
+                out.variant("union-source-invariant");
+                out.value(Some("reason"), ErrorValue::Code(reason));
+            }
+        }
+    }
+}
+
+impl<L: StructuredError, R: StructuredError> StructuredError for UnionError<L, R> {
+    fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
+        self.visit_with(
+            visitor,
+            |cause, out| out.value(Some("cause"), ErrorValue::Cause(cause)),
+            |cause, out| out.value(Some("cause"), ErrorValue::Cause(cause)),
+        );
+    }
+}
+
+/// Open a temporary record around the original provider's borrowed fields.
+struct ReadCauseRecord<'out, 'error>(&'out mut dyn ErrorVisitor<'error>);
+
+impl<'error> ErrorVisitor<'error> for ReadCauseRecord<'_, 'error> {
+    fn variant(&mut self, code: &'static str) {
+        self.0.begin_record(Some("cause"), code);
+    }
+
+    fn value(&mut self, name: Option<&'static str>, value: ErrorValue<'error>) {
+        self.0.value(name, value);
+    }
+
+    fn begin_list(&mut self, name: Option<&'static str>, length: usize) {
+        self.0.begin_list(name, length);
+    }
+
+    fn end_list(&mut self) {
+        self.0.end_list();
+    }
+
+    fn begin_record(&mut self, name: Option<&'static str>, code: &'static str) {
+        self.0.begin_record(name, code);
+    }
+
+    fn end_record(&mut self) {
+        self.0.end_record();
     }
 }
 
@@ -967,6 +1040,23 @@ impl<
     }
     type Id = UnionTermId;
     type ReadError = UnionError<A::ReadError, B::ReadError>;
+
+    fn visit_read_error<'error>(
+        error: &'error Self::ReadError,
+        visitor: &mut dyn ErrorVisitor<'error>,
+    ) {
+        error.visit_with(
+            visitor,
+            |cause, out| {
+                A::visit_read_error(cause, &mut ReadCauseRecord(out));
+                out.end_record();
+            },
+            |cause, out| {
+                B::visit_read_error(cause, &mut ReadCauseRecord(out));
+                out.end_record();
+            },
+        );
+    }
     type TermGuard<'a>
         = UnionTermGuard<'a, A, B>
     where
