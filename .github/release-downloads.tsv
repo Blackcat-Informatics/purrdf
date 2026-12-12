@@ -67,3 +67,4 @@ uv 0.13.10 macOS Arm64 qualification runtime	uv-qualification-runtime	.github/ac
 uv 0.13.10 Windows x64 qualification runtime	uv-qualification-runtime	.github/actions/verified-uv-standalone/action.yml	uv-x86_64-pc-windows-msvc.zip	sha256	297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683
 uv 0.13.10 Windows Arm64 qualification runtime	uv-qualification-runtime	.github/actions/verified-uv-standalone/action.yml	uv-aarch64-pc-windows-msvc.zip	sha256	f223bcd3fa010174ffeeb885cc1d5334bb81388640c65baa5b8b42b47017337e
 Syft 1.42.3 Linux x64 runtime	syft-runtime	.github/actions/verified-syft/action.yml	syft_1.42.3_linux_amd64.tar.gz	sha256	0d6be741479eddd2c8644a288990c04f3df0d609bbc1599a005532a9dff63509
+cargo-deny 0.20.2 Linux x64 runtime	cargo-deny-runtime	.github/actions/verified-cargo-deny/action.yml	cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz	sha256	9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
