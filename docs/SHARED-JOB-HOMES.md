@@ -176,6 +176,8 @@ Regenerate this reference with `make write-shared-job-homes`.
 - `unsigned-word-division` — `purrdf_lex::integer_text::div_rem_word`
 - `visual-fingerprint` — `purrdf_lex::visual_fingerprint::render_bytes`
   Additional entry points are `purrdf_lex::visual_fingerprint::present`, `purrdf_lex::visual_fingerprint::parse_digest`, `purrdf_core::visual_fingerprint`, `purrdf_gts::emojihash`.
+- `xml-egress` — `purrdf_lex::xml::escape::push_into`
+  Additional entry points are `purrdf_lex::xml::escape::escape`, `purrdf_lex::xml::escape::push`, `purrdf_core::xml_escape`.
 - `xml-reader` — `purrdf_lex::xml::Document`
   Additional entry points are `purrdf_lex::xml::Reader`.
 - `yaml-document` — `purrdf_lex::yaml::read`
