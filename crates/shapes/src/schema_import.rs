@@ -314,9 +314,11 @@ pub(crate) fn import_json_schema_from(
     config: &SchemaImportConfig,
 ) -> Result<ImportedShapes, SchemaImportError> {
     // The input is already in memory. The parse and the walks below are linear
-    // in it under the depth and string ceilings, apart from the per-use
-    // expansion of generated shared property definitions, which a caller bounds
-    // with `with_shared_expansion_limit`. No fixed byte or node ceiling is set:
+    // in it under the depth and string ceilings, apart from two per-use
+    // expansions. A generated shared property definition is read at each use,
+    // which a caller bounds with `with_shared_expansion_limit`. The members of
+    // an `enum` definition are expanded at each `$ref` to it (`import_reference`),
+    // which nothing bounds. No fixed byte or node ceiling is set:
     // one would refuse the schema of a large legitimate ontology (QUDT's is
     // 55 MB) while bounding nothing the input does not bound already.
     // Numbers keep their lexemes; a repeated member name is refused rather than

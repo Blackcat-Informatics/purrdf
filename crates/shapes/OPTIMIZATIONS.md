@@ -55,7 +55,7 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   bounds the schema nodes that the uses of generated shared property definitions read. Import
   reads a shared definition's whole body at each use, so its work and the shapes it builds grow
   with uses times the largest body, not with the artifact's size. A configuration without a
-  limit, the default, reads every use and is never refused for size, which keeps the compiler's
+  limit, the default, reads every use and is never refused for its expansion, which keeps the compiler's
   own output importable; set the limit before importing an untrusted schema. A use that takes
   the total past the limit fails with a `SchemaImportError` naming the use. The limit counts the
   nodes of the shared body only: the members of an `enum` definition that a body references are
