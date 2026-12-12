@@ -40,6 +40,10 @@
 //! class-expression manifest of [`compile_schema_with_class_expressions`]) is
 //! also available at the root.
 //!
+//! Typed Rust resource models generated from SHACL, and SHACL emitted from a
+//! Rust resource mapping, live in [`shapes::rust_model`]
+//! (`compile_rust_models`, `emit_resource_shapes`, `validate_resource_graph`).
+//!
 //! # Example
 //!
 //! Every step below goes through the `purrdf` facade alone — a downstream never
