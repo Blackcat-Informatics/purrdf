@@ -59,7 +59,7 @@ purrdf-model = { workspace = true }
 purrdf-xsd = { workspace = true }
 # CSVW string/duration format validation. Already workspace-pinned and present in
 # the SPARQL tree; the direct edge keeps one standards parser on native and wasm.
-regex = { workspace = true }
+purrdf-regex.workspace = true
 purrdf-gts = { workspace = true }
 purrdf-events = { workspace = true }
 # The snapshot signing path constructs a SigningKey from 32 raw Ed25519 bytes;

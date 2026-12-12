@@ -277,7 +277,117 @@ struct Admission {
     slots: u64,
 }
 
-/// An admitted flat program under one explicitly dated XPath law.
+/// A Boolean answer that needs no frontier of competing paths. The literal
+/// buffer bounds both inline program space and the walk needed to prove it.
+#[derive(Debug)]
+pub(super) enum Direct {
+    Runs(purrdf_regex::Runs),
+    Literal {
+        bytes: [u8; 48],
+        begin: usize,
+        anchored: bool,
+    },
+}
+
+impl Direct {
+    fn analyze(
+        nodes: &[Node],
+        sets: &[Set],
+        root: usize,
+        modes: Modes,
+        budget: &mut Budget<'_>,
+    ) -> Result<Option<Self>, Error> {
+        if !modes.multiline
+            && let Some(runs) = Self::runs(nodes, root)
+        {
+            return Ok(Some(Self::Runs(runs)));
+        }
+        let mut bytes = [0; 48];
+        let mut begin = bytes.len();
+        let mut cursor = root;
+        loop {
+            budget.charge(Resource::CompileSteps, 1)?;
+            let (left, atom) = match nodes[cursor] {
+                Node::Sequence(left, right) => (Some(left), right),
+                Node::Start if !modes.multiline && begin < bytes.len() => {
+                    return Ok(Some(Self::Literal {
+                        bytes,
+                        begin,
+                        anchored: true,
+                    }));
+                }
+                _ => (None, cursor),
+            };
+            let Node::Character(id) = nodes[atom] else {
+                return Ok(None);
+            };
+            let Set::Range {
+                lo,
+                hi,
+                folded: false,
+            } = sets[id]
+            else {
+                return Ok(None);
+            };
+            if lo != hi || begin < lo.len_utf8() {
+                return Ok(None);
+            }
+            begin -= lo.len_utf8();
+            lo.encode_utf8(&mut bytes[begin..]);
+            let Some(left) = left else {
+                return Ok(Some(Self::Literal {
+                    bytes,
+                    begin,
+                    anchored: false,
+                }));
+            };
+            cursor = left;
+        }
+    }
+
+    fn runs(nodes: &[Node], root: usize) -> Option<purrdf_regex::Runs> {
+        let run = |id: usize| {
+            let (body, min, max) = match nodes[id] {
+                Node::Repeat {
+                    body,
+                    min: Count::Finite(min),
+                    max,
+                    ..
+                } => {
+                    let max = match max {
+                        Some(Count::Finite(max)) => usize::try_from(max).ok()?,
+                        None => usize::MAX,
+                        Some(Count::AboveU64) => return None,
+                    };
+                    (body, usize::try_from(min).ok()?, max)
+                }
+                _ => (id, 1, 1),
+            };
+            let Node::Character(set) = nodes[body] else {
+                return None;
+            };
+            Some(purrdf_regex::Run { set, min, max })
+        };
+        let Node::Sequence(body, end) = nodes[root] else {
+            return None;
+        };
+        if !matches!(nodes[end], Node::End) {
+            return None;
+        }
+        let Node::Sequence(left, last) = nodes[body] else {
+            return None;
+        };
+        match nodes[left] {
+            Node::Start => purrdf_regex::Runs::new(run(last)?, None),
+            Node::Sequence(start, first) if matches!(nodes[start], Node::Start) => {
+                purrdf_regex::Runs::new(run(first)?, Some(run(last)?))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// An admitted flat program under one XPath law.
 ///
 /// The source and flags identify the law exactly, including quoted source and
 /// whitespace removal. Reuse must call admit with the current request's bounds;
@@ -291,6 +401,7 @@ pub struct CompiledPattern {
     pub(super) nodes: Vec<Node>,
     pub(super) sets: Vec<Set>,
     pub(super) root: usize,
+    pub(super) direct: Option<Direct>,
     /// Which start positions a search can skip without running the program.
     pub(super) lead: Leads,
     /// Compound character sets that are unions of literal ranges, flattened.
@@ -575,6 +686,7 @@ fn compile_budget(
         budget.release_compile_slots(pattern.len() as u64 * 2 + 1);
     }
     let links = super::pike::analyze(&nodes, root, &mut budget)?;
+    let direct = Direct::analyze(&nodes, &sets, root, modes, &mut budget)?;
     let admission = Admission {
         nodes: budget.used(Resource::ProgramNodes),
         slots: budget.peak_compile_slots,
@@ -587,6 +699,7 @@ fn compile_budget(
         nodes,
         sets,
         root,
+        direct,
         lead,
         flat,
         captures,

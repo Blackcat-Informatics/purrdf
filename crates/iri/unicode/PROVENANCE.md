@@ -5,20 +5,17 @@ SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 # Provenance of the vendored Unicode Character Database
 
-This directory is the workspace's vendored copy of the Unicode Character
-Database at its current version. Every Unicode table in the workspace but one
-is generated from it by `crates/lex/examples/gen_unicode_tables.rs`, at the
-version `purrdf_lex::unicode::UNICODE_VERSION` names; the generator refuses a
-file of another release. It is not the only vendored UCD file:
+This directory contains the two Unicode Character Database versions used by
+`crates/lex/examples/gen_unicode_tables.rs`. Most tables use the Unicode 17
+release named by `purrdf_lex::unicode::UNICODE_VERSION`.
 `purrdf-core` keeps its own `Blocks.txt` at Unicode 16.0.0
-(`crates/rdf-core/vendor/unicode/`), pinned to the version of the Unicode
-tables embedded in the locked `regex-syntax`, which its XSD regular-expression
-block escapes must agree with.
+(`crates/rdf-core/vendor/unicode/`), pinned to the same release as
+the categories and simple folds in `purrdf-regex`.
 
 Every file is vendored verbatim, carries the Unicode-3.0 licence declared in
 `REUSE.toml` (text in `LICENSES/Unicode-3.0.txt`), and is held byte-frozen by
 `scripts/check-corpus-frozen.py` against
-`scripts/conformance-frozen/iri-unicode.sha256`. Fetched 2026-09-26.
+`scripts/conformance-frozen/iri-unicode.sha256`.
 
 ## `17.0.0/` — Unicode 17.0.0
 
@@ -98,20 +95,17 @@ under UAX 29 revision 47:
 
 From `https://www.unicode.org/Public/16.0.0/ucd/`:
 
-- `CaseFolding.txt` only, kept alongside the 17.0.0 copy so a case-fold
-  differential between the two versions can be computed from the two
-  published files rather than restated.
+- `UnicodeData.txt` and `CaseFolding.txt` supply general categories and simple folds.
+- `Scripts.txt` and `ScriptExtensions.txt` supply script properties.
+- `DerivedAge.txt` gives the first Unicode version for each assigned code point.
+- `auxiliary/GraphemeBreakProperty.txt`, `auxiliary/SentenceBreakProperty.txt`
+  and `auxiliary/WordBreakProperty.txt` supply the three break properties.
+  These files use their original names in the local version directory.
+- `PropertyAliases.txt` and `PropertyValueAliases.txt` supply aliases.
+- `PropList.txt`, `DerivedCoreProperties.txt` and `emoji/emoji-data.txt`
+  supply binary properties. The local copy of the last file is `emoji-data.txt`.
 
-Added 2026-10-09 for the admitted native unselected regex compatibility law:
-
-- `UnicodeData.txt` — verbatim
-  `https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt`, SHA-256
-  `ff58e5823bd095166564a006e47d111130813dcf8bf234ef79fa51a870edb48f`,
-  BLAKE3 `24dd932e1b587f076f3895081f4eb2fd41c77881b3d84a2f743157f6b3f96c40`.
-
-The existing Rust generator's `xpath-compatibility` mode derives Unicode 16
-categories and simple-fold classes from these two exact original input
-identities. They preserve the unselected evaluator law of locked
-`regex-syntax` 0.8.11, while explicitly selected dated XPath laws continue to
-use their Unicode 17 full-case relation. The shared XML terminal and Unicode
-16 block table homes are reused. No external implementation is copied.
+The generator's `xpath-compatibility` mode checks each input's BLAKE3
+identity before deriving the Unicode 16 data for `purrdf-regex` and the
+unselected evaluator. Explicitly selected dated XPath laws use their
+Unicode 17 full-case relation.

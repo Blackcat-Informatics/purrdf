@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! Regenerates the committed Unicode block-escape lookup table
-//! (`crates/rdf-core/src/xsd_regex/blocks.rs`) from the vendored
+//! (`crates/regex/src/blocks.rs`) from the vendored
 //! `crates/rdf-core/vendor/unicode/Blocks.txt` (Unicode Character Database
-//! version 16.0.0 — pinned to match the UCD version embedded in this
-//! workspace's locked `regex-syntax` 0.8.11; see `Blocks.txt.license`).
+//! version 16.0.0, see `Blocks.txt.license`).
 //!
 //! Every table entry's name is the XSD/XPath `\p{IsX}` block-escape name for
 //! that Unicode block, computed per XML Schema Part 2 Appendix G.4.2.3's
@@ -161,12 +160,7 @@ fn main() {
     .unwrap();
     writeln!(
         out,
-        "//! Database version 16.0.0 (pinned to match this workspace's locked"
-    )
-    .unwrap();
-    writeln!(
-        out,
-        "//! `regex-syntax` 0.8.11, whose embedded Unicode tables are also 16.0.0 --"
+        "//! Database version 16.0.0 (the regular expression compatibility law,"
     )
     .unwrap();
     writeln!(out, "//! see `Blocks.txt.license`).").unwrap();
@@ -242,13 +236,7 @@ fn main() {
         panic!("Blocks.txt version {version:?} is not X.Y.Z");
     };
     for line in [
-        "/// The Unicode version this block table is pinned to, read from the header of",
-        "/// the vendored `Blocks.txt`: the version of the Unicode tables embedded in the",
-        "/// locked `regex-syntax`, which the `regex` engine every translated pattern runs",
-        "/// on matches with, so a block escape and the engine's own classes agree at",
-        "/// every boundary code point. It is the one Unicode table in the workspace not",
-        "/// generated at `purrdf_lex::unicode::UNICODE_VERSION`; `scripts/check-generated.sh`",
-        "/// holds the pin and fails when `regex-syntax` moves without it.",
+        "/// Unicode version read from the vendored block table.",
         "#[must_use]",
         "pub const fn unicode_version() -> (u8, u8, u8) {",
     ] {

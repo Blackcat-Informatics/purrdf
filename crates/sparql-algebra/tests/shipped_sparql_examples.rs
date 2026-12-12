@@ -150,9 +150,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use purrdf_regex::Regex;
 use purrdf_sparql_algebra::SparqlParser;
 use purrdf_testkit::paths::workspace_root;
-use regex::Regex;
 
 /// One shipped example this gate found and must parse successfully.
 #[derive(Debug)]
@@ -369,7 +369,7 @@ fn agg_fragment_synthesis(bracket1: &str) -> String {
     if bracket1.contains("://") {
         return bracket1.to_string();
     }
-    let stripped = PLACEHOLDER_TOKEN.replace_all(bracket1, "");
+    let stripped = PLACEHOLDER_TOKEN.replace_literal(bracket1, "");
     format!("{SYNTHETIC_NAMESPACE}{stripped}")
 }
 
@@ -899,7 +899,7 @@ fn template_literal_candidates(file: &Path, text: &str) -> Vec<Candidate> {
     for cap in BACKTICK_STRING.captures_iter(text) {
         let whole = cap.get(0).expect("match 0");
         let raw = &cap[1];
-        let candidate_text = JS_INTERPOLATION.replace_all(raw, "").into_owned();
+        let candidate_text = JS_INTERPOLATION.replace_literal(raw, "").into_owned();
         if looks_like_query_or_update(&candidate_text) {
             let line = text[..whole.start()].matches('\n').count() + 1;
             out.push(Candidate {

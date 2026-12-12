@@ -84,6 +84,7 @@ purrdf-json.workspace = true
 purrdf-toml.workspace = true
 purrdf-yaml.workspace = true
 purrdf-glob.workspace = true
+purrdf-regex.workspace = true
 
 # The error conversions are declared through the one `From`-into-a-variant spelling.
 purrdf-lex = { workspace = true }

@@ -55,22 +55,9 @@ name = "bench"
 harness = false
 
 [dependencies]
-# The one first-party dependency (layers.toml allows no other: `purrdf-lex`'s
-# tests run on this crate, so an edge to it would close a dev-dependency cycle):
-# `purrdf-hash`, the zero-dependency root, whose own tests
-# do not use this crate (its vector suites live in `purrdf-hash-conformance`),
-# so no member's tests close a cycle through it. It supplies the SplitMix64
-# function the deterministic stream is built on, and the FNV-1a hash that
-# seeds each benchmark's bootstrap from its id.
-purrdf-hash = { workspace = true }
-# The parser behind `regex`: string generators walk its high-level IR, so a
-# pattern means to `prop::string::regex` exactly what it means to `regex`.
-regex-syntax = { workspace = true }
-
-[dev-dependencies]
-# The independent oracle for the string generators: every generated string must
-# be a full match of its pattern under the `regex` crate itself.
-regex = { workspace = true }
+purrdf-hash.workspace = true
+# Generate matching strings from the same resolved Unicode classes as the engine.
+purrdf-regex.workspace = true
 
 # The harness's host on wasm32-unknown-unknown, where the standard library has
 # no command line, environment, console or clock: the test binary runs in Node

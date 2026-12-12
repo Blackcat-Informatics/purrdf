@@ -3,9 +3,7 @@
 
 //! The required-literal prefilter in front of a compiled pattern's matcher.
 //!
-//! The `regex` crate is built without its own literal prefilter, so every
-//! unanchored search walks the haystack through its lazy DFA, a table step per
-//! byte. Most real patterns name bytes every match must contain: `needle`,
+//! Most real patterns name bytes every match must contain: `needle`,
 //! `foo.*bar`, `\d{4}-\d{2}`, `[a-z]+@example\.org`. This module finds such a
 //! **window** in the pattern — consecutive positions of which each matches
 //! exactly one byte from a known set — and searches the haystack for it with
@@ -15,7 +13,7 @@
 //!
 //! # What the window is, and why it is exact
 //!
-//! The window is read from the same `regex-syntax` HIR the engine compiles
+//! The window is read from the same `purrdf-regex` HIR the engine compiles
 //! (same source, same `i`/`s`/`m` modes), so case folding is already in it:
 //! under `i`, `needle` is the classes `[Nn][Ee][Ee][Dd][Ll][Ee]`, each a
 //! two-byte position, and a letter whose fold leaves ASCII (`k` also matches
@@ -40,7 +38,7 @@
 //! class's bytes that ends where the next member begins. Read backward from a
 //! window found at `q`, these give the lowest offset a match through it can
 //! begin at, and the engine is started there with
-//! [`regex::Regex::is_match_at`], which keeps the text before the start as
+//! [`purrdf_regex::Regex::is_match_at`], which keeps the text before the start as
 //! context for `^` under `m`. Any other unbounded member (`.*`) leaves the
 //! start at zero.
 //!
@@ -67,19 +65,11 @@
 //! `[0-9]{3}$`, `^[a-z]`): the engine's per-call start-up (its cache, its
 //! search configuration) and its walk are not run at all.
 //!
-//! # When the plan is read
-//!
-//! A [`Plan`] (window, literal, affix, or the engine alone) is read from the
-//! parsed syntax when a match first needs it, not when the pattern is
-//! compiled, so compiling costs one parse, the engine's, and a pattern never
-//! matched is never parsed for its plan. The translation pass decides the
-//! common plans without any parse: a pattern that is literal text is its own
-//! syntax tree, and one with no token that can be a single-byte position, or
-//! anchored with only repeated or non-ASCII atoms next to its anchors
-//! (`^[a-z0-9]+$`), has no plan beyond the engine.
+//! The plan and the engine share one parse. Literal patterns get their plan
+//! directly from the translation, so they need no engine for Boolean search.
 
 use purrdf_lex::scan::{ByteRun, find_byte, find_byte_pair, find_byte2, find_range_pair};
-use regex_syntax::hir::{Class, Hir, HirKind, Look};
+use purrdf_regex::hir::{Class, Hir, HirKind, Look};
 
 /// The most positions a window keeps; a longer run of single-byte positions is
 /// cut to its first `MAX_WINDOW`, which every match still contains.
@@ -292,7 +282,7 @@ type Reach = Option<Vec<Back>>;
 /// `reach` followed by `member`.
 fn extend(reach: &Reach, member: &Hir) -> Reach {
     let mut steps = reach.clone()?;
-    if let Some(bytes) = member.properties().maximum_len() {
+    if let Some(bytes) = member.maximum_len() {
         match steps.last_mut() {
             Some(Back::Bytes(total)) => *total = total.saturating_add(bytes),
             _ => steps.push(Back::Bytes(bytes)),
@@ -374,9 +364,11 @@ impl Prefilter {
     /// the pattern names no single-byte window every match contains, or is
     /// anchored at the start or the end of the haystack.
     pub(super) fn build(hir: &Hir) -> Option<Self> {
-        let properties = hir.properties();
-        if properties.look_set_prefix().contains(Look::Start)
-            || properties.look_set_suffix().contains(Look::End)
+        if let HirKind::Concat(parts) = hir.kind()
+            && (matches!(
+                parts.first().map(Hir::kind),
+                Some(HirKind::Look(Look::Start))
+            ) || matches!(parts.last().map(Hir::kind), Some(HirKind::Look(Look::End))))
         {
             return None;
         }
@@ -403,15 +395,12 @@ impl Prefilter {
             Some(other) => ((first_at, first_pair), Some(other)),
             None => ((first_at, first_pair), None),
         };
-        let looks = properties.look_set();
-        let forward_blind = looks
-            .iter()
-            .all(|look| matches!(look, Look::Start | Look::StartLF));
+        let forward_blind = !hir.needs_right_context();
         let tail = run
             .after
             .map(|after| window.len().saturating_add(after))
             .filter(|&tail| forward_blind && tail <= MAX_TAIL);
-        let exact = looks.is_empty() && positions(hir).is_some_and(|sets| *sets == *window);
+        let exact = !hir.has_assertions() && positions(hir).is_some_and(|sets| *sets == *window);
         let literal = window
             .iter()
             .map(|set| set.only())
@@ -427,14 +416,14 @@ impl Prefilter {
         })
     }
 
-    /// Whether `regex`, the engine this prefilter was built for, matches
+    /// Whether `purrdf-regex`, the engine this prefilter was built for, matches
     /// anywhere in `haystack`: exactly `regex.is_match(haystack)`.
     ///
     /// Out of line: inlined into [`Plan::is_match`], its window loop would give
     /// every plan's call the large stack frame it needs, and the literal and
     /// anchored plans need none of it.
     #[inline(never)]
-    pub(super) fn is_match(&self, regex: &regex::Regex, haystack: &str) -> bool {
+    pub(super) fn is_match(&self, regex: &purrdf_regex::Regex, haystack: &str) -> bool {
         let bytes = haystack.as_bytes();
         let mut from = 0;
         let mut misses = 0;
@@ -675,10 +664,10 @@ impl Affix {
             && self.suffix.hold(&bytes[bytes.len() - tail..])
     }
 
-    /// Whether `regex`, the engine this affix was built for, matches
+    /// Whether `purrdf-regex`, the engine this affix was built for, matches
     /// `haystack`: exactly `regex.is_match(haystack)`.
     #[inline]
-    pub(super) fn is_match(&self, regex: &regex::Regex, haystack: &str) -> bool {
+    pub(super) fn is_match(&self, regex: &purrdf_regex::Regex, haystack: &str) -> bool {
         if !self.may_match(haystack) {
             return false;
         }
@@ -723,7 +712,7 @@ impl Needle {
             Probe::Bytes([a, b]) if a == b => Some((at, a)),
             _ => None,
         };
-        let bytes = literal.0.clone();
+        let bytes = literal.as_bytes().into();
         let lead = byte(prefilter.lead)?;
         let trail = match prefilter.trail {
             Some(trail) => Some(byte(trail)?),
@@ -776,7 +765,7 @@ impl Needle {
         Found::None
     }
 
-    /// Whether `regex`, the engine this needle was built for, matches anywhere
+    /// Whether `purrdf-regex`, the engine this needle was built for, matches anywhere
     /// in `haystack`: exactly `regex.is_match(haystack)`. A haystack dense with
     /// candidates that are not the needle gives way to the engine where the
     /// search stopped, as the general window does.
@@ -788,7 +777,7 @@ impl Needle {
     #[inline(always)]
     pub(super) fn is_match<'r>(
         &self,
-        engine: impl FnOnce() -> &'r regex::Regex,
+        engine: impl FnOnce() -> &'r purrdf_regex::Regex,
         haystack: &str,
     ) -> bool {
         match self.find(haystack.as_bytes(), 0, &mut 0) {
@@ -847,7 +836,7 @@ impl Plan {
     /// only when its search gives way to it.
     pub(super) fn is_match<'r>(
         &self,
-        engine: impl FnOnce() -> &'r regex::Regex,
+        engine: impl FnOnce() -> &'r purrdf_regex::Regex,
         haystack: &str,
     ) -> bool {
         match self {
@@ -894,27 +883,12 @@ fn same_bytes(a: &[u8], b: &[u8]) -> bool {
 /// match, so one window position.
 fn ascii_set(class: &Class) -> Option<ByteSet> {
     let mut set = ByteSet::EMPTY;
-    match class {
-        Class::Unicode(class) => {
-            for range in class.ranges() {
-                let (lo, hi) = (u32::from(range.start()), u32::from(range.end()));
-                if hi > 0x7F {
-                    return None;
-                }
-                for b in lo..=hi {
-                    set.insert(u8::try_from(b).ok()?);
-                }
-            }
+    for &(lo, hi) in class.ranges() {
+        if hi > 127 {
+            return None;
         }
-        Class::Bytes(class) => {
-            for range in class.ranges() {
-                if range.end() > 0x7F {
-                    return None;
-                }
-                for b in range.start()..=range.end() {
-                    set.insert(b);
-                }
-            }
+        for b in lo..=hi {
+            set.insert(b as u8);
         }
     }
     (set != ByteSet::EMPTY).then_some(set)
@@ -925,7 +899,7 @@ fn ascii_set(class: &Class) -> Option<ByteSet> {
 /// repetition or a group of either.
 fn positions(hir: &Hir) -> Option<Vec<ByteSet>> {
     match hir.kind() {
-        HirKind::Literal(literal) => Some(literal.0.iter().copied().map(ByteSet::single).collect()),
+        HirKind::Literal(literal) => Some(literal.bytes().map(ByteSet::single).collect()),
         HirKind::Class(class) => ascii_set(class).map(|set| vec![set]),
         HirKind::Capture(capture) => positions(&capture.sub),
         HirKind::Repetition(repetition) if repetition.max == Some(repetition.min) => {
@@ -961,7 +935,7 @@ fn collect(hir: &Hir, reach: &Reach, after: Option<usize>, best: &mut Option<Run
         HirKind::Repetition(repetition) if repetition.min >= 1 => {
             // The window is sought in the first iteration; the others follow it.
             let others = repetition.max.and_then(|max| {
-                let one = repetition.sub.properties().maximum_len()?;
+                let one = repetition.sub.maximum_len()?;
                 usize::try_from(max - 1).ok()?.checked_mul(one)
             });
             let after = others.zip(after).map(|(a, b)| a.saturating_add(b));
@@ -972,7 +946,7 @@ fn collect(hir: &Hir, reach: &Reach, after: Option<usize>, best: &mut Option<Run
             let mut afters = vec![after; members.len()];
             for i in (0..members.len().saturating_sub(1)).rev() {
                 afters[i] = afters[i + 1]
-                    .zip(members[i + 1].properties().maximum_len())
+                    .zip(members[i + 1].maximum_len())
                     .map(|(a, b)| a.saturating_add(b));
             }
             let mut run: Vec<ByteSet> = Vec::new();
@@ -988,7 +962,6 @@ fn collect(hir: &Hir, reach: &Reach, after: Option<usize>, best: &mut Option<Run
                     // A run ending here is followed by this member and all
                     // that follows it.
                     let run_after = member
-                        .properties()
                         .maximum_len()
                         .zip(member_after)
                         .map(|(a, b)| a.saturating_add(b));
@@ -1032,8 +1005,7 @@ mod tests {
             Plan::Window(prefilter) => Some(prefilter.clone()),
             Plan::Literal(_) => {
                 // The needle is the exact window of the same syntax.
-                let hir = regex_syntax::ParserBuilder::new()
-                    .build()
+                let hir = purrdf_regex::Parser::default()
                     .parse(pattern.as_regex().as_str())
                     .expect("the engine's source parses");
                 Prefilter::build(&hir)
@@ -1054,11 +1026,10 @@ mod tests {
     /// reads it for a pattern whose translation did not decide it.
     fn parsed_plan(pattern: &CompiledPattern, flags: &str) -> String {
         let quoted = flags.contains('q');
-        let hir = regex_syntax::ParserBuilder::new()
+        let hir = purrdf_regex::Parser::default()
             .case_insensitive(flags.contains('i'))
             .dot_matches_new_line(!quoted && flags.contains('s'))
             .multi_line(!quoted && flags.contains('m'))
-            .build()
             .parse(pattern.as_regex().as_str())
             .expect("the engine's source parses");
         format!("{:?}", Plan::build(&hir))
@@ -1076,9 +1047,7 @@ mod tests {
         let replaced = pattern
             .replace_all(haystack, "#")
             .expect("a plain replacement");
-        let engine = pattern
-            .as_regex()
-            .replace_all(haystack, regex::NoExpand("#"));
+        let engine = pattern.as_regex().replace_literal(haystack, "#");
         assert_eq!(
             replaced, engine,
             "replace_all /{source}/{flags} on {haystack:?}"
@@ -1428,8 +1397,6 @@ mod tests {
         ];
         let mut rng = SplitMix64::new(0x0047_2600_5EED_0002);
         let (mut patterns, mut anchored, mut decided, mut cases) = (0, 0, 0, 0);
-        // Patterns whose plan the translation pass decided without a parse.
-        let mut unparsed = 0;
         let mut answers = [0_usize; 2];
         while patterns < 3000 {
             let body = random_pattern(&mut rng, 0);
@@ -1443,7 +1410,6 @@ mod tests {
                 continue;
             };
             patterns += 1;
-            unparsed += usize::from(pattern.plan.get().is_some());
             assert_eq!(
                 format!("{:?}", pattern.plan()),
                 parsed_plan(&pattern, flags),
@@ -1463,10 +1429,6 @@ mod tests {
         }
         assert!(anchored > patterns / 4, "{anchored} of {patterns} anchored");
         assert!(decided > anchored / 8, "{decided} of {anchored} decided");
-        assert!(
-            unparsed > patterns / 10,
-            "{unparsed} of {patterns} planned without a parse"
-        );
         assert!(
             answers.iter().all(|&n| n > cases / 50),
             "{answers:?} of {cases}"

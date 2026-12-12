@@ -27,3 +27,10 @@ Source: https://www.unicode.org/Public/17.0.0/ucd/
 Evidence: crates/iri/unicode/PROVENANCE.md
 Evidence: LICENSING.md
 Notice: third-party/unicode/0-Unicode-3.0.txt
+
+unicode-16: Unicode-3.0
+Scope: Unicode 16 character properties, blocks and simple folds for regular expressions
+Source: https://www.unicode.org/Public/16.0.0/ucd/
+Evidence: crates/iri/unicode/PROVENANCE.md
+Evidence: LICENSING.md
+Notice: third-party/unicode-16/0-Unicode-3.0.txt

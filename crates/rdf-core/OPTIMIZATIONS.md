@@ -9,6 +9,16 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 
 ## Automatic
 
+- **Pattern searches.** The compatibility translator and `purrdf-regex`
+  share a single parse for the matcher and the byte filter. XML name classes
+  write their ranges directly into the translation and reuse the folded
+  spelling under `i`. ECMA-to-XSD emission reuses the parsed expression
+  that establishes grammar compatibility. Metered XPath tests recognize short literals,
+  anchored prefixes and full-input runs with at most one variable count
+  without building a search frontier. These scans use one cursor slot and
+  hold no pending alternatives. Capture and replacement order still
+  comes from the ordered machines.
+
 - **Interning.** `RdfDatasetBuilder` stores every term once in a string arena;
   quad rows are copyable `TermId`s (four-byte ids, sixteen-byte quad rows).
   Duplicate rows are not stored twice.
@@ -60,10 +70,12 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **Exact dot products.** Updating sixteen lanes in place lets the compiler
   vectorize the widening products of two `f32` inputs. Each product and sum
   still rounds separately, with the same reduction tree and sequential tail.
-- **XPath search.** A leading set of one or two isolated ASCII characters
-  permits a byte scan over a long suffix if the remaining step budget covers
-  every byte. The search charges one step per Unicode scalar examined. Close
+- **Ordered XPath search.** When looking for a candidate start for captures,
+  replacement or a Boolean choice, the matcher can scan bytes for one or two
+  isolated ASCII characters. It does so on a long suffix only if the budget
+  covers every byte. It charges one step per Unicode scalar examined. Close
   to the limit it checks one scalar at a time to preserve the first refusal.
+  Direct Boolean literal searches charge for a cursor and bytes instead.
 - **SSSOM TSV.** The writer borrows cells and writes each record into the
   output string. It retains the stable sort of row references and reuses a
   buffer for numeric confidence values.

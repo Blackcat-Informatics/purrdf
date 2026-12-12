@@ -25,7 +25,7 @@
 //! crate is checked against the official JSON-Schema-Test-Suite for all three
 //! drafts, `optional/` and `optional/format/` included, with no case ignored.
 //! Schemas and instances are [`purrdf_lex::json::Value`]s. The crate depends on
-//! `regex` and the PurRDF foundation crates only, runs on
+//! `purrdf-regex` and the PurRDF foundation crates only, runs on
 //! `wasm32-unknown-unknown`, and needs no network.
 //!
 //! # Meta-schemas are the caller's
@@ -106,7 +106,7 @@
 //!   an object repeats a member name is refused with
 //!   [`SchemaError::InvalidKeyword`] naming the object; RFC 8259 §4 leaves a
 //!   repeat's meaning open, and reading one occurrence would drop the other.
-//! * **Patterns are ECMA-262** with the `u` flag. [`ecma`] uses `regex` for
+//! * **Patterns are ECMA-262** with the `u` flag. [`ecma`] uses `purrdf-regex` for
 //!   regular patterns and a bounded explicit-stack matcher for lookaround,
 //!   backreferences and scoped modifiers. Unicode properties use vendored
 //!   Unicode 17 ranges. [`Schema::is_valid`] and [`Schema::evaluate`] return
