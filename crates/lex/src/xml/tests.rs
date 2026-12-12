@@ -352,6 +352,11 @@ fn duplicate_attributes_are_refused_by_name_and_by_expanded_name() {
     );
     let distinct = "<a xmlns:p='http://example.org/n' p:x='1' x='2'/>";
     assert!(parse(distinct).is_ok());
+    let two_collisions = "<a xmlns:p='urn:ns' xmlns:q='urn:ns' p:z='1' q:z='2' p:x='3' q:x='4'/>";
+    assert_eq!(
+        kind(parse(two_collisions)),
+        XmlErrorKind::DuplicateAttribute("q:x".to_owned())
+    );
     // Many attributes take the sorted path.
     let many: String = (0..40).fold(String::new(), |mut out, i| {
         let _ = write!(out, " a{i}='v'");
@@ -361,6 +366,13 @@ fn duplicate_attributes_are_refused_by_name_and_by_expanded_name() {
     assert_eq!(
         kind(parse(&format!("<r{many} a7='again'/>"))),
         XmlErrorKind::DuplicateAttribute("a7".to_owned())
+    );
+    let prefixed = many.replace(" a", " p:a");
+    let wide = format!("<r xmlns:p='urn:ns' xmlns:q='urn:ns'{prefixed} p:x='1'");
+    assert!(parse(&format!("{wide} q:y='2'/>")).is_ok());
+    assert_eq!(
+        kind(parse(&format!("{wide} q:x='2'/>"))),
+        XmlErrorKind::DuplicateAttribute("q:x".to_owned())
     );
 }
 

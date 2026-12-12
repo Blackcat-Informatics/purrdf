@@ -183,7 +183,11 @@ impl<'a> Str<'a> {
             return Ok(Cow::Borrowed(self.raw));
         }
         json_escape::unescape_with_memory(self.raw, memory)
-            .map_err(|error| Error::new(ErrorKind::Escape(error.kind), self.at + error.offset))
+            .map_err(|error| self.escape_error(error))
+    }
+
+    fn escape_error(&self, error: json_escape::JsonEscapeError) -> Error {
+        Error::new(ErrorKind::Escape(error.kind), self.at + error.offset)
     }
 }
 
@@ -1038,14 +1042,15 @@ impl<'a> Reader<'a> {
         }
         let baseline = memory.admitted_bytes();
         let reader_capacity = self.open.capacity();
+        let start = self.pos;
         let result = (|| {
             let mut open: Vec<Open> = Vec::new();
             let mut items: Vec<Value> = Vec::new();
             let mut members: Vec<(String, Value)> = Vec::new();
             let mut names: Vec<String> = Vec::new();
-            // The same ordered-name law as check_value: unescaped names borrow
-            // source text, escaped names own an admitted copy.
-            let mut seen: Vec<Option<MemberNames<'a>>> = Vec::new();
+            // The tree already owns every decoded key. Index its member slot,
+            // which stays valid through reallocations of the shared stack.
+            let mut seen: Vec<OrderedTable<usize, ()>> = Vec::new();
             macro_rules! storage {
                 ($result:expr) => {
                     $result.map_err(|error| self.error(ErrorKind::Storage(error)))?
@@ -1083,10 +1088,9 @@ impl<'a> Reader<'a> {
                                 object: true,
                             }
                         ));
-                        storage!(memory.push(
-                            &mut seen,
-                            self.limits.unique_members.then(MemberNames::default)
-                        ));
+                        if self.limits.unique_members {
+                            storage!(memory.push(&mut seen, OrderedTable::default()));
+                        }
                     }
                     Event::BeginArray { .. } => {
                         storage!(memory.push(
@@ -1097,16 +1101,30 @@ impl<'a> Reader<'a> {
                             }
                         ));
                     }
+                    Event::Key(_) if open.is_empty() => {
+                        // The key event may have consumed a comma. Like check_value,
+                        // report the first non-whitespace byte at the original cursor.
+                        let at = skip_ws(self.text.as_bytes(), start);
+                        return Err(Error::new(ErrorKind::Expected("a JSON value"), at));
+                    }
                     Event::Key(raw) => {
                         let decoded = self.decoded_with_memory(raw, memory)?;
-                        if let Some(Some(seen)) = seen.last_mut()
-                            && let Err(error) = seen.remember(&decoded, raw.at - 1, memory)
-                        {
-                            if error.kind() == ErrorKind::DuplicateMember {
+                        if let Some(index) = seen.last_mut() {
+                            // A sibling key can arrive only after this member's
+                            // value has filled its slot. Nested objects drain
+                            // their own suffix and use their own name index.
+                            let entry = storage!(index.prepare_insert(
+                                members.len(),
+                                memory,
+                                |_, &previous| Ok::<_, StorageError>(
+                                    decoded.as_ref().cmp(&members[previous].0)
+                                )
+                            ));
+                            if entry.is_occupied() {
                                 storage!(release_text(decoded, memory));
-                                return Err(error);
+                                return Err(Error::new(ErrorKind::DuplicateMember, raw.at - 1));
                             }
-                            return Err(self.error(error.kind()));
+                            entry.publish(());
                         }
                         let name = match decoded {
                             Cow::Borrowed(text) => storage!(memory.string(text)),
@@ -1128,10 +1146,10 @@ impl<'a> Reader<'a> {
                     }
                     Event::Bool { value, .. } => finish!(Value::Bool(value)),
                     Event::Null { .. } => finish!(Value::Null),
-                    Event::EndArray { .. } => {
-                        let Open { base, .. } = open
-                            .pop()
-                            .expect("a close pairs with an original open container");
+                    Event::EndArray { at } => {
+                        let Some(Open { base, .. }) = open.pop() else {
+                            return Err(Error::new(ErrorKind::Expected("a JSON value"), at));
+                        };
                         let mut array = Vec::new();
                         storage!(memory.reserve(&mut array, items.len() - base));
                         // The source stack's buffer must stay alive and admitted
@@ -1139,14 +1157,13 @@ impl<'a> Reader<'a> {
                         array.extend(items.drain(base..));
                         finish!(Value::Array(array));
                     }
-                    Event::EndObject { .. } => {
-                        let Open { base, .. } = open
-                            .pop()
-                            .expect("a close pairs with an original open container");
-                        storage!(release_names(
-                            seen.pop().expect("an original object name frame"),
-                            memory,
-                        ));
+                    Event::EndObject { at } => {
+                        let Some(Open { base, .. }) = open.pop() else {
+                            return Err(Error::new(ErrorKind::Expected("a JSON value"), at));
+                        };
+                        if let Some(index) = seen.pop() {
+                            storage!(index.release(memory));
+                        }
                         let mut object = Vec::new();
                         storage!(memory.reserve(&mut object, members.len() - base));
                         object.extend(members.drain(base..));
@@ -1172,15 +1189,11 @@ impl<'a> Reader<'a> {
     /// Check the next value exactly as [`Reader::read_value`] would, without
     /// building it: its byte span.
     ///
-    /// Every string and member name is decoded and held to
-    /// [`Limits::max_string_bytes`], and [`Limits::unique_members`] is
-    /// enforced, so a value this accepts is one [`Reader::read_value`] reads
-    /// and a value it refuses is refused with the same [`Error`]. A string
-    /// without an escape is not looked at again: the scan that found its end
-    /// already knows it has nothing to decode. This is the skip a streaming
-    /// decoder that owes its caller the tree reader's verdict takes over the
-    /// members it does not want; [`Reader::skip_value`] is the cheaper
-    /// syntax-only skip.
+    /// Every string and member name is held to [`Limits::max_string_bytes`]
+    /// and surrogate pairs are validated. Only escaped names kept to enforce
+    /// [`Limits::unique_members`] require decoded storage. Grammar and limit
+    /// errors have the same kind and location as in [`Reader::read_value`].
+    /// Use [`Reader::skip_value`] for a cheaper syntax-only check.
     ///
     /// # Errors
     ///
@@ -1192,7 +1205,8 @@ impl<'a> Reader<'a> {
         self.check_value_with_memory(&mut memory)
     }
 
-    /// The same original reader law under caller-owned physical admission.
+    /// Check a value under caller-owned physical admission. Accounts with
+    /// progress controls retain the decoded-copy checkpoints on escaped text.
     /// # Errors
     /// Returns JSON syntax, limit or physical storage refusal.
     pub fn check_value_with_memory<S: Admission + ?Sized>(
@@ -1212,34 +1226,39 @@ impl<'a> Reader<'a> {
         start: usize,
         memory: &mut Memory<'_, S>,
     ) -> Result<(), Error> {
-        // Sorted names borrow unescaped keys and own escaped keys under the
-        // same grant. No opaque table allocation bypasses admission.
-        let mut open: Vec<Option<MemberNames<'a>>> = Vec::new();
+        let depth = self.open.len();
+        let unique = self.limits.unique_members;
+        let mut seen: Vec<MemberNames<'a>> = Vec::new();
         let result = (|| {
             loop {
                 match self.step_with_memory(memory)? {
-                    Event::BeginObject { .. } => memory
-                        .push(
-                            &mut open,
-                            self.limits.unique_members.then(MemberNames::default),
-                        )
-                        .map_err(|error| self.error(ErrorKind::Storage(error)))?,
-                    Event::BeginArray { .. } => memory
-                        .push(&mut open, None)
-                        .map_err(|error| self.error(ErrorKind::Storage(error)))?,
-                    Event::EndObject { .. } | Event::EndArray { .. } => {
-                        let Some(names) = open.pop() else {
-                            return Err(Error::new(ErrorKind::Expected("a JSON value"), start));
-                        };
+                    Event::BeginObject { .. } if unique => {
+                        memory
+                            .push(&mut seen, MemberNames::default())
+                            .map_err(|error| self.error(ErrorKind::Storage(error)))?;
+                    }
+                    Event::EndObject { .. } | Event::EndArray { .. } if self.open.len() < depth => {
+                        return Err(Error::new(ErrorKind::Expected("a JSON value"), start));
+                    }
+                    Event::EndObject { .. } if unique => {
+                        // The grammar closes only an object opened above the starting depth.
+                        let names = seen.pop().expect("an original object name frame");
                         release_names(names, memory)
                             .map_err(|error| self.error(ErrorKind::Storage(error)))?;
                     }
+                    Event::BeginObject { .. }
+                    | Event::BeginArray { .. }
+                    | Event::EndObject { .. }
+                    | Event::EndArray { .. }
+                    | Event::Number { .. }
+                    | Event::Bool { .. }
+                    | Event::Null { .. } => {}
                     Event::Key(raw) => {
-                        let Some(names) = open.last_mut() else {
+                        if self.open.len() == depth {
                             return Err(Error::new(ErrorKind::Expected("a JSON value"), start));
-                        };
-                        let decoded = self.decoded_with_memory(raw, memory)?;
-                        if let Some(names) = names {
+                        }
+                        if let Some(names) = seen.last_mut() {
+                            let decoded = self.decoded_with_memory(raw, memory)?;
                             if let Err(error) = names.admit_name(&decoded, raw.at - 1, memory) {
                                 release_text(decoded, memory)
                                     .map_err(|error| self.error(ErrorKind::Storage(error)))?;
@@ -1250,31 +1269,24 @@ impl<'a> Reader<'a> {
                                 .insert(decoded, (), memory)
                                 .map_err(|error| self.error(ErrorKind::Storage(error)))?;
                         } else {
-                            release_text(decoded, memory)
-                                .map_err(|error| self.error(ErrorKind::Storage(error)))?;
+                            self.check_string(raw, memory)?;
                         }
-                        continue;
                     }
-                    Event::String(raw) => {
-                        let decoded = self.decoded_with_memory(raw, memory)?;
-                        release_text(decoded, memory)
-                            .map_err(|error| self.error(ErrorKind::Storage(error)))?;
-                    }
-                    Event::Number { .. } | Event::Bool { .. } | Event::Null { .. } => {}
+                    Event::String(raw) => self.check_string(raw, memory)?,
                     Event::End => {
                         return Err(Error::new(ErrorKind::Expected("a JSON value"), start));
                     }
                 }
-                if open.is_empty() {
+                if self.open.len() == depth {
                     return Ok(());
                 }
             }
         })();
-        while let Some(names) = open.pop() {
+        while let Some(names) = seen.pop() {
             release_names(names, memory).map_err(|error| self.error(ErrorKind::Storage(error)))?;
         }
         memory
-            .release_vec(open)
+            .release_vec(seen)
             .map_err(|error| self.error(ErrorKind::Storage(error)))?;
         result
     }
@@ -1287,6 +1299,34 @@ impl<'a> Reader<'a> {
         self.decoded_with_memory(raw, &mut Memory::new(&mut Resident))
     }
 
+    fn check_string<S: Admission + ?Sized>(
+        &self,
+        raw: Str<'a>,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<(), Error> {
+        // A controlled copy owes the account checkpoints for decoded UTF-8 chunks.
+        if raw.escaped && memory.admission_mut().progress_enabled() {
+            let decoded = self.decoded_with_memory(raw, memory)?;
+            return release_text(decoded, memory)
+                .map_err(|error| self.error(ErrorKind::Storage(error)));
+        }
+        self.checked_string_size(raw).map(|_| ())
+    }
+
+    fn checked_string_size(&self, raw: Str<'a>) -> Result<usize, Error> {
+        let size = if raw.escaped {
+            json_escape::decoded_len(raw.raw).map_err(|error| raw.escape_error(error))?
+        } else {
+            raw.raw.len()
+        };
+        let limit = self.limits.max_string_bytes;
+        if size <= limit {
+            Ok(size)
+        } else {
+            Err(Error::new(ErrorKind::StringBytes { limit }, raw.at))
+        }
+    }
+
     fn decoded_with_memory<S: Admission + ?Sized>(
         &self,
         raw: Str<'a>,
@@ -1296,18 +1336,9 @@ impl<'a> Reader<'a> {
         if raw.raw.len() <= limit {
             return raw.decode_with_memory(memory);
         }
-        let fault = |error: json_escape::JsonEscapeError| {
-            Error::new(ErrorKind::Escape(error.kind), raw.at + error.offset)
-        };
-        let size = if raw.escaped {
-            json_escape::decoded_len(raw.raw).map_err(fault)?
-        } else {
-            raw.raw.len()
-        };
-        if size > limit {
-            return Err(Error::new(ErrorKind::StringBytes { limit }, raw.at));
-        }
-        json_escape::unescape_measured_with_memory(raw.raw, size, memory).map_err(fault)
+        let size = self.checked_string_size(raw)?;
+        json_escape::unescape_measured_with_memory(raw.raw, size, memory)
+            .map_err(|error| raw.escape_error(error))
     }
 
     /// Require the document to be complete: only whitespace after the
@@ -1348,16 +1379,13 @@ fn release_text<S: Admission + ?Sized>(
 }
 
 fn release_names<S: Admission + ?Sized>(
-    names: Option<MemberNames<'_>>,
+    mut names: MemberNames<'_>,
     memory: &mut Memory<'_, S>,
 ) -> Result<(), StorageError> {
-    if let Some(mut names) = names {
-        while let Some((name, ())) = names.0.pop_first() {
-            release_text(name, memory)?;
-        }
-        names.0.release(memory)?;
+    while let Some((name, ())) = names.0.pop_first() {
+        release_text(name, memory)?;
     }
-    Ok(())
+    names.0.release(memory)
 }
 
 /// Read `text` as one JSON document under [`Limits::DEFAULT`].
