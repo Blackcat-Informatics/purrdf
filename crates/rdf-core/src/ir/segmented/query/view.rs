@@ -269,15 +269,24 @@ impl SegmentedStackQuery<'_> {
                 ..RemovalTranslations::default()
             };
         }
+        // Removal probes contain ids from an already translated physical row.
+        // One absent column rules out that whole row in this removal carrier.
+        let mut absent = false;
         let translated = translate_probe(pattern, |column, id| {
-            if let Some((key, local)) = memo.columns[column]
+            if absent {
+                return Ok(None);
+            }
+            let local = if let Some((key, local)) = memo.columns[column]
                 && key == id
             {
-                return Ok(local);
-            }
-            let local =
-                self.translate_term(source, origin, id, resident_term_id, |error| match error {})?;
-            memo.columns[column] = Some((id, local));
+                local
+            } else {
+                let local = self
+                    .translate_term(source, origin, id, resident_term_id, |error| match error {})?;
+                memo.columns[column] = Some((id, local));
+                local
+            };
+            absent = local.is_none();
             Ok(local)
         })?;
         // Only successful queries of the original resident dictionary can

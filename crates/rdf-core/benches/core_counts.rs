@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Allocation and instruction counts for RDF edits, pack construction and TSV output.
+//! Allocation and instruction counts for term walks, views, edits, packs and TSV output.
 //! Inputs precede the window and outputs stay live through its end.
 
 use purrdf_core::{
@@ -61,8 +61,75 @@ fn mixed_chain(n: usize) -> std::sync::Arc<purrdf_core::RdfDataset> {
     builder.freeze().unwrap()
 }
 
+// The first subject probe pulls one sealed page. Repeating it reuses that page.
+fn paged(n: usize, warm: bool, window: &CountWindow<'_>) -> (u64, String) {
+    use purrdf_core::{
+        CountingDemandProvider, DatasetView, GraphMatch, PagedDataset, term_fixture::iri,
+    };
+    let triples: Vec<_> = (0..n)
+        .map(|i| (iri(&format!("s{i}")), iri("p"), iri("o")))
+        .collect();
+    let pages = purrdf_core::term_fixture::split_pages(&triples, n.min(16)).unwrap();
+    let provider = std::sync::Arc::new(CountingDemandProvider::new(
+        pages
+            .into_iter()
+            .map(|page| Box::new(move || page.clone()) as Box<dyn Fn() -> _ + Send + Sync>)
+            .collect(),
+    ));
+    let dataset = PagedDataset::from_provider(provider.clone()).unwrap();
+    let subject = dataset
+        .term_id_by_value(&triples[n / 2].0)
+        .unwrap()
+        .unwrap();
+    let probe = || {
+        dataset
+            .quads_for_pattern(Some(subject), None, None, GraphMatch::Any)
+            .count()
+    };
+    if warm {
+        assert_eq!(probe(), 1);
+    }
+    let before = provider.hits();
+    let measured = window(Box::new(|| probe() as u64));
+    assert_eq!(measured.0, 1);
+    assert_eq!(provider.hits() - before, usize::from(!warm));
+    measured
+}
+
 fn run(row: &str, n: usize, window: &CountWindow<'_>) -> (u64, String) {
     assert!(n > 0);
+    if matches!(row, "fold" | "consume" | "copy_term") {
+        let term = purrdf_core::term_fixture::triple_chain(n);
+        if row == "copy_term" {
+            let mut copy = None;
+            let result = window(Box::new(|| {
+                copy = Some(std::hint::black_box(term.clone()));
+                n as u64
+            }));
+            assert_eq!(copy.as_ref(), Some(&term));
+            return result;
+        }
+        if row == "fold" {
+            return window(Box::new(|| {
+                let leaves = term.fold(|_| 1_u64, |s, p, o| s + p + o);
+                assert_eq!(leaves, n as u64 * 2 + 1);
+                leaves
+            }));
+        }
+        return window(Box::new(|| {
+            let leaves = term
+                .try_fold_owned(
+                    |_| Ok::<_, std::convert::Infallible>(1_u64),
+                    |s, p, o| Ok(s + p + o),
+                )
+                .unwrap();
+            assert_eq!(leaves, n as u64 * 2 + 1);
+            leaves
+        }));
+    }
+    if row == "page_cold" || row == "page_warm" {
+        return paged(n, row == "page_warm", window);
+    }
     if row == "sssom" {
         let set = SssomMappingSet::new(
             SssomMeta::default(),
@@ -170,6 +237,11 @@ fn main() {
         &CountRows {
             bench: "core_counts",
             rows: &[
+                "page_cold",
+                "page_warm",
+                "fold",
+                "consume",
+                "copy_term",
                 "insert",
                 "patch",
                 "snapshot",

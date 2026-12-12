@@ -46,6 +46,24 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   The pack writer reuses the id translation across sections and builds
   contiguous predicate and object postings. Dictionary lookup borrows text
   and uses a work list for nested values.
+- **Term walks.** A resident fold or clone of a triple with three leaf
+  components uses no traversal buffer. A consuming fold defers unboxing each
+  child until the visit. Without progress controls it keeps up to sixteen
+  pending steps inline. For one triple with leaf components it also keeps
+  three answers inline when each fits in the size of a `TermValue`.
+  Nested folds and larger answers start with three heap slots. Progress
+  controls use heap buffers throughout to preserve checkpoints on pushes
+  and relocations. The fold releases both scratch buffers on visitor failure.
+- **Segmented visibility.** A physical row cannot match a removal if one of
+  its terms is missing from the removal dictionary. The lookup skips the
+  remaining columns on that carrier.
+- **Exact dot products.** Updating sixteen lanes in place lets the compiler
+  vectorize the widening products of two `f32` inputs. Each product and sum
+  still rounds separately, with the same reduction tree and sequential tail.
+- **XPath search.** A leading set of one or two isolated ASCII characters
+  permits a byte scan over a long suffix if the remaining step budget covers
+  every byte. The search charges one step per Unicode scalar examined. Close
+  to the limit it checks one scalar at a time to preserve the first refusal.
 - **SSSOM TSV.** The writer borrows cells and writes each record into the
   output string. It retains the stable sort of row references and reuses a
   buffer for numeric confidence values.
@@ -69,6 +87,8 @@ Run `cargo bench -p purrdf-core --bench view_relabel_alloc` for the comparison
 above. For the table, run `cargo bench -p purrdf-core --bench core_counts -- --counts`
 at its default size of 256. The chain row uses
 `PURRDF_LABELLING_COUNT_NODES=10000 cargo bench -p purrdf-core --bench canonical_labelling -- --counts chain`.
+For the consuming fold use `PURRDF_CORE_ROWS=4096` with `core_counts -- --counts consume`.
+For visibility use `cargo bench -p purrdf-core --bench source_change_counts -- --counts removal_visibility`.
 Inputs are ready before measurement. Instruction counts are medians of three runs.
 
 | Workload | Allocations | Requested bytes | Peak working bytes | Retired instructions |
@@ -80,6 +100,8 @@ Inputs are ready before measurement. Instruction counts are medians of three run
 | Look up 256 language literals | 0 | 0 | 16 | 452,534 |
 | Encode a dictionary 256 levels deep | 317 | 141,366 | 73,048 | 493,588 |
 | Write 256 SSSOM mappings | 16 | 43,198 | 22,664 | 380,530 |
+| Consume a term 4,096 levels deep | 24 | 393,096 | 1,147,012 | 5,138,557 |
+| Check removal visibility for 2,048 rows | 50,866 | 10,531,304 | 4,325,059 | 259,642,081 |
 | Label 10,000 nested triple terms | 551,991 | 68,648,294 | 27,489,341 | 412,584,470 |
 
 Peak working bytes measure the span between the highest and lowest live

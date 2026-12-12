@@ -2137,6 +2137,14 @@ mod tests {
             rows: u32::MAX,
         };
         let next = q("late-new-s", "p", "late-new-o");
+        // Force the new subject through the old subject's full hash.
+        // Only the equal value may resolve to the existing id.
+        let hash = try_hash_of(&first.s).unwrap();
+        assert_eq!(mutable.delta.try_find_hashed(&next.s, hash).unwrap(), None);
+        assert_eq!(
+            mutable.delta.try_find_hashed(&first.s, hash).unwrap(),
+            Some(first_id)
+        );
         let entries = mutable.delta.index.len();
         for _ in 0..8 {
             let error = mutable.insert(next.clone()).unwrap_err();

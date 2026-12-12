@@ -54,7 +54,10 @@ per-package pages name the exact entry points.
   and quad rows are copyable ids; reads of resident datasets hand out borrowed
   terms and allocate nothing. Pack construction shares the dictionary’s term ids
   across sections. Canonical labelling shares incidence rows and moves only
-  touched members during refinement. Parsers in `purrdf-lex` and `purrdf-iri` return
+  touched members during refinement. A fold of a single triple with leaf
+  components needs no traversal allocation for a small answer. Segmented
+  visibility checks stop translating a row as soon as one of its terms is
+  absent from the removal dictionary. Parsers in `purrdf-lex` and `purrdf-iri` return
   borrowed results where no escape forces a copy.
 - **Cached plans and join orders.** `purrdf-sparql-eval` memoizes parsed plans
   and basic-graph-pattern join orders in bounded caches, orders patterns by

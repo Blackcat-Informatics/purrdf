@@ -11,7 +11,8 @@
 //! The formulation is load-bearing. A fold written `acc[l] += a[16 * c + l] * b[..]`
 //! hides the lanes' independence behind index arithmetic and compiles to scalar code;
 //! the fold below walks whole sixteen-element arrays (`as_chunks`, the array form of
-//! `chunks_exact`) and rebuilds the accumulator with `array::from_fn`, which LLVM packs.
+//! `chunks_exact`). Updating the dot lanes in place keeps the widening multiply
+//! and add in the vector loop even for two `f32` inputs.
 //!
 //! Every operation is a [`Binary64`] method, which is the language operator on every
 //! target but the x87, where it is the correctly rounded sequence `binary64` describes;
@@ -61,10 +62,10 @@ pub(crate) fn dot<A: Scalar, B: Scalar>(ops: Binary64<'_>, a: &[A], b: &[B]) -> 
     let (chunks_b, tail_b) = b[..len].as_chunks::<LANES>();
     let mut lanes = [0.0_f64; LANES];
     for (x, y) in chunks_a.iter().zip(chunks_b) {
-        lanes = array::from_fn(|l| {
+        for (l, lane) in lanes.iter_mut().enumerate() {
             let product = ops.mul(x[l].widen(), y[l].widen());
-            ops.add(lanes[l], product)
-        });
+            *lane = ops.add(*lane, product);
+        }
     }
     let mut sum = tree(ops, &lanes);
     for (x, y) in tail_a.iter().zip(tail_b) {
