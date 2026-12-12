@@ -9865,10 +9865,8 @@ mod tests {
         );
     }
 
-    /// `REGEX()` is `fn:matches` (SPARQL 1.1 §17.4.3.14), so its pattern body is
-    /// XSD/XPath `regExp` — every construct below used to be evaluated with
-    /// `regex`-crate semantics instead, either failing to compile or (worse)
-    /// compiling with a silently different meaning.
+    /// SPARQL 1.1 §17.4.3.14 defines `REGEX` through `fn:matches`.
+    /// Pattern syntax and Unicode blocks follow XSD and XPath.
     #[test]
     fn regex_evaluates_the_xsd_dialect_not_the_regex_crates() {
         let ds = empty_ds();
@@ -9882,19 +9880,12 @@ mod tests {
             )
         };
 
-        // `\i`/`\c` — XML NameStartChar/NameChar. `regex` has no such escape,
-        // so these did not compile at all before.
+        // XML NameStartChar and NameChar escapes.
         assert_eq!(m("abc123", r"^\i\c*$", ""), Some(true));
         assert_eq!(m("1abc", r"^\i\c*$", ""), Some(false));
 
-        // Block escapes are BLOCKS. `\p{IsBasicLatin}` did not compile before;
-        // `\p{IsGreek}` DID, resolving through `regex-syntax`'s loose name
-        // matching as the *Script* `Greek` — which matches U+1F00 (Greek
-        // Extended), a codepoint outside the `Greek and Coptic` BLOCK. That
-        // silent wrong answer is the regression this pins. The block's
-        // current spelling is `IsGreekandCoptic` (Unicode 4.1 renamed it),
-        // and the pre-4.1 name is now refused rather than guessed at, so the
-        // expression is unbound instead of confidently wrong.
+        // U+1F00 has the Greek script and belongs to Greek Extended.
+        // Only the exact XSD block name selects Greek and Coptic.
         assert_eq!(m("A", r"^\p{IsBasicLatin}$", ""), Some(true));
         assert_eq!(m("\u{0370}", r"^\p{IsGreekandCoptic}$", ""), Some(true));
         assert_eq!(

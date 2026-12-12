@@ -13,7 +13,7 @@ use std::fmt;
 
 /// Why [`super::compile`] rejected an XSD/XPath `sh:pattern`/`REGEX`/`PATTERN`
 /// source string, or its `flags` string.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum XsdRegexError {
     /// A bounded native scanner's concrete allocation or admission failure.
     Storage(purrdf_lex::allocation::StorageError),
@@ -26,11 +26,8 @@ pub enum XsdRegexError {
     UnsupportedConstruct(&'static str),
     /// A backreference (`\1` .. `\9`, or any `\` followed by
     /// `[1-9][0-9]*` per XPath F&O 3.1 §5.6.1.4's `backReference` grammar
-    /// production). This is a **permanent, by-design** limitation of this
-    /// implementation, not a bug: `purrdf_core::xsd_regex` translates
-    /// patterns onto the `regex` crate's DFA-based engine, which cannot
-    /// backtrack and therefore cannot ever support backreferences. Carries
-    /// the exact backreference spelling that was rejected (e.g. `"\\12"`).
+    /// production). The compatibility dialect excludes references.
+    /// Dated XPath programs support them. Carries the rejected spelling.
     Backreference(String),
     /// A `\p{Is…}`/`\P{Is…}` block-escape name that does not appear in the
     /// generated `super::blocks::UNICODE_BLOCKS` table (i.e. is not a
@@ -42,7 +39,7 @@ pub enum XsdRegexError {
     /// not reach [`Self::UnknownBlock`]) and is also not one of the closed
     /// `IsCategory` enumeration of XML Schema Part 2 Appendix G — e.g. a
     /// Unicode *script* name (`Greek`), a `key=value`/`key:value` property key
-    /// (`sc=Greek`, `Age:6.0`), or a `regex`-crate pseudo-property (`any`).
+    /// (`sc=Greek`, `Age:6.0`), or a Rust regular expression pseudo-property (`any`).
     /// Carries the exact name found. Kept a distinct variant beside
     /// [`Self::UnknownBlock`] because the two namespaces are different and the
     /// remedy differs: a bad block name is usually a misspelling, while a
@@ -55,7 +52,7 @@ pub enum XsdRegexError {
     UnterminatedCharacterClass,
     /// An unescaped `[` inside an open character class that is not the operand
     /// of a `-[` subtraction. XML Schema Part 2 Appendix G's `charGroup`
-    /// defines no nested character class, so `regex-syntax`'s nested-class
+    /// defines no nested character class, so `purrdf-regex`'s nested-class
     /// union is a different language; a literal `[` must be escaped as `\[`.
     UnescapedClassOpen,
     /// A bare `]` outside any character class. It only ever closes a class in
@@ -115,7 +112,7 @@ pub enum XsdRegexError {
         /// count the `Display` text calls "complete at that point".
         opened_groups: u32,
     },
-    /// The pattern source, or its translated `regex`-crate form, exceeds a
+    /// The pattern source, or its translated Rust regular expression form, exceeds a
     /// hard resource bound. Carries the measured size in bytes and the named
     /// limit that was exceeded, so an operator can see both numbers and know
     /// exactly how far over the input was.
@@ -139,27 +136,16 @@ pub enum XsdRegexError {
     /// Carries the counted occurrences and the named limit, so an operator
     /// sees both numbers.
     ///
-    /// This is a **case-folding cost bound**, not a syntax restriction: each
-    /// of those four escapes expands to a bracket class containing the
-    /// ~917k-codepoint astral XML-name range, and `regex-syntax` case-folds
-    /// that set once **per occurrence** at Hir-translation time. A standalone
-    /// escape is emitted pre-folded inside a `(?-i:…)` scope and is therefore
-    /// unlimited, but a group is not a character-class member, so an escape
-    /// *inside* a class cannot be scoped and the enclosing `i` re-folds it.
-    /// The construct is bounded by count for that reason alone; a pattern
-    /// below the limit is emitted exactly as before.
+    /// In-class escapes require a local fold before set operations. A
+    /// standalone name escape can reuse the precomputed closure.
     TooManyFoldedClassEscapes {
         /// The number of in-class name escapes counted in the pattern.
         count: usize,
         /// The named limit (`MAX_FOLDED_CLASS_ESCAPES`) that `count` exceeded.
         limit: usize,
     },
-    /// Translation succeeded, but the resulting `regex`-crate source still
-    /// failed to compile. This should not happen for any pattern this
-    /// module's translation rules produce, but is retained as defense in
-    /// depth (ETHOS §H: never swallow a possible failure) rather than
-    /// `unwrap()`-ing the builder result.
-    Compile(regex::Error),
+    /// Syntax or program size refusal while compiling the translated pattern.
+    Compile(purrdf_regex::Error),
 }
 
 impl purrdf_hash::error::StructuredError for XsdRegexError {
@@ -188,13 +174,13 @@ impl purrdf_hash::error::StructuredError for XsdRegexError {
             "count" => Unsigned(*count as u128), "limit" => Unsigned(*limit as u128)
         },
         Compile(error) => "xsd-regex-compile" {
-            "message" => Value(match error {
-                regex::Error::Syntax(message) => purrdf_hash::error::ErrorValue::Message(message),
-                _ => purrdf_hash::error::ErrorValue::Absent,
+            "offset" => Value(match error.offset() {
+                Some(offset) => purrdf_hash::error::ErrorValue::Unsigned(offset as u128),
+                None => purrdf_hash::error::ErrorValue::Absent,
             }),
             "byte_limit" => Value(match error {
-                regex::Error::CompiledTooBig(limit) => purrdf_hash::error::ErrorValue::ByteCount(*limit as u128),
-                _ => purrdf_hash::error::ErrorValue::Absent,
+                purrdf_regex::Error::CompiledTooBig(limit) => purrdf_hash::error::ErrorValue::ByteCount(*limit as u128),
+                purrdf_regex::Error::Syntax { .. } => purrdf_hash::error::ErrorValue::Absent,
             })
         },
     }
@@ -215,10 +201,7 @@ impl fmt::Display for XsdRegexError {
             ),
             Self::Backreference(reference) => write!(
                 f,
-                "backreference {reference} is not supported -- this is a permanent \
-                 limitation of this implementation, which translates patterns onto a \
-                 DFA-based regex engine that cannot backtrack, and no rewriting of \
-                 the source text can reach a capability the engine does not have"
+                "backreference {reference} is not supported in the compatibility dialect"
             ),
             Self::UnknownBlock(name) => write!(
                 f,
@@ -247,7 +230,7 @@ impl fmt::Display for XsdRegexError {
                 f,
                 "malformed pattern: unescaped '[' inside a character class -- XML Schema \
                  Part 2 Appendix G's charGroup defines no nested character class there, so \
-                 regex-syntax's nested-class union is a different language; a literal '[' \
+                 the engine's nested-class union is a different language; a literal '[' \
                  must be escaped as '\\['"
             ),
             Self::UnescapedClassClose => write!(
@@ -349,8 +332,8 @@ impl std::error::Error for XsdRegexError {
     }
 }
 
-impl From<regex::Error> for XsdRegexError {
-    fn from(err: regex::Error) -> Self {
+impl From<purrdf_regex::Error> for XsdRegexError {
+    fn from(err: purrdf_regex::Error) -> Self {
         Self::Compile(err)
     }
 }

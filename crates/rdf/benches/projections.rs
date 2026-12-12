@@ -448,6 +448,38 @@ fn csvw_template_package() -> (CsvwConfig, CsvwInput) {
     (config, input)
 }
 
+// Each column has a different expanded program. Small rows make retained
+// programs visible in the peak without making the output graph dominant.
+fn csvw_pattern_input(config: &CsvwConfig) -> CsvwInput {
+    let metadata_iri = format!("{EX}formats.json");
+    let table_iri = format!("{EX}formats.csv");
+    let columns = (0..32)
+        .map(|i| {
+            format!(r#"{{"name":"c{i}","datatype":{{"base":"string","format":"a{{4096}}|b{i}"}}}}"#)
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let metadata = format!(
+        r#"{{"@context":"http://www.w3.org/ns/csvw","url":"{table_iri}",
+            "dialect":{{"header":false}},"tableSchema":{{"columns":[{columns}]}}}}"#
+    );
+    let row = (0..32)
+        .map(|i| format!("b{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    CsvwInput::new(
+        CsvwAction::Metadata {
+            metadata_iri: metadata_iri.clone(),
+        },
+        BTreeMap::from([
+            (metadata_iri, metadata.into_bytes()),
+            (table_iri, format!("{row}\n").repeat(4).into_bytes()),
+        ]),
+        config.limits(),
+    )
+    .expect("pattern input")
+}
+
 fn csvw_terms_config(graph_selection: CsvwTermsGraphSelection) -> CsvwTermsConfig {
     let iri = || csvw_datatype(format!("{XSD}anyURI"));
     let string = || csvw_datatype(format!("{XSD}string"));
@@ -572,8 +604,11 @@ fn report_allocations<T>(label: &str, operation: impl FnOnce() -> T) -> T {
     let result = operation();
     let measured = window.close();
     println!(
-        "[projections] {label:24} allocations={:>7} allocated_bytes={:>10}",
-        measured.allocations, measured.requested_bytes
+        "[projections] {label:24} allocations={:>7} allocated_bytes={:>10} retained_bytes={} peak_working_bytes={}",
+        measured.allocations,
+        measured.requested_bytes,
+        measured.retained_bytes,
+        measured.peak_working_bytes
     );
     result
 }
@@ -997,6 +1032,18 @@ fn benchmark(c: &mut Bench) {
 
     {
         let (template_config, template_input) = csvw_template_package();
+        let patterns = csvw_pattern_input(&template_config);
+        let patterned = report_allocations("csvw_pattern_columns", || {
+            read_csvw(&patterns, &template_config).expect("patterned CSVW")
+        });
+        assert!(patterned.warnings.is_empty(), "{:?}", patterned.warnings);
+        assert_eq!(patterned.group.tables[0].rows.len(), 4);
+        assert_eq!(patterned.group.tables[0].rows[0].cells.len(), 32);
+        c.bench_function("csvw_pattern_columns", |bencher| {
+            bencher.iter(|| {
+                black_box(read_csvw(black_box(&patterns), &template_config).expect("read"));
+            });
+        });
         let outcome = read_csvw(&template_input, &template_config).expect("templated CSVW");
         assert!(outcome.is_valid(), "{:#?}", outcome.warnings);
         assert_eq!(outcome.group.tables[0].rows.len(), TEMPLATE_ROWS);

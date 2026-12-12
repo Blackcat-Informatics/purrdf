@@ -9,6 +9,10 @@ engine, and has no tuning options.
 
 ## Automatic
 
+- **Prefix declarations.** The prefix lint shares one compiled
+  `purrdf-regex` pattern across files. Its capture iterator reuses search
+  scratch within each file.
+
 - **Content-addressed artifacts.** Each artifact record carries a deterministic digest, so
   changed and unchanged inputs are told apart without comparing bytes.
 - **Fixed-key maps.** Ownership analysis keeps its per-artifact facts in `FastMap`, never a

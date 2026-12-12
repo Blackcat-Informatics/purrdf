@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use purrdf_core::csv::{CsvErrorKind, Dialect, Encoding, LineTerminators, Trim, read_table};
 use purrdf_iri::langtag::identity_fold;
 use purrdf_iri::terminals::{self, is_ws};
+use purrdf_regex::Regex;
 use purrdf_xsd::{XsdDatatype, parse as parse_xsd, value_cmp};
-use regex::Regex;
 
 use super::super::ProjectionError;
 use super::config::CsvwConfig;
@@ -86,15 +86,11 @@ fn parse_table(
         .into_iter()
         .map(|row| (row.number, row.cells))
         .collect();
-    let data: Vec<(usize, Vec<String>)> = parsed
-        .rows
-        .into_iter()
-        .map(|row| (row.number, row.cells))
-        .collect();
+    let mut data = parsed.rows;
     reconcile_schema(
         table,
         &headers,
-        data.first().map_or(0, |(_, row)| row.len()),
+        data.first().map_or(0, |row| row.cells.len()),
         config,
         warnings,
     )?;
@@ -104,48 +100,22 @@ fn parse_table(
         .iter()
         .filter(|column| !column.virtual_column)
         .count();
-    for (row_index, (source_number, mut fields)) in data.into_iter().enumerate() {
-        if fields.len() > source_columns {
+    let first_row = table.rows.len();
+    for (row_index, row) in data.iter_mut().enumerate() {
+        let source_number = row.number;
+        if row.cells.len() > source_columns {
             warnings.push(CsvwWarning::new(
                 CsvwWarningKind::Validation,
                 &table.url,
                 format!("row={source_number}"),
                 format!(
                     "row has {} fields but schema has {source_columns} source columns",
-                    fields.len()
+                    row.cells.len()
                 ),
             ));
-            fields.truncate(source_columns);
-        }
-        fields.resize(source_columns, String::new());
-        let mut cells = Vec::with_capacity(table.schema.columns.len());
-        let mut source_index = 0usize;
-        for column in &table.schema.columns {
-            let raw = if column.virtual_column {
-                String::new()
-            } else {
-                let value = fields[source_index].clone();
-                source_index += 1;
-                value
-            };
-            cells.push(parse_cell(
-                raw,
-                column,
-                &table.url,
-                source_number,
-                config,
-                warnings,
-            ));
+            row.cells.truncate(source_columns);
         }
         let row_url = table_fragment_iri(&table.url, &format!("row={source_number}"), "CSVW")?;
-        let titles = row_titles(&table.schema.row_titles, &table.schema.columns, &cells);
-        table.rows.push(CsvwRow {
-            number: row_index + 1,
-            source_number,
-            url: row_url,
-            titles,
-            cells,
-        });
         *budget = budget
             .checked_add(1 + table.schema.columns.len())
             .ok_or_else(|| ProjectionError::limit("CSVW record count overflow"))?;
@@ -155,6 +125,47 @@ fn parse_table(
                 config.max_records()
             ))
             .at_path(&table.url));
+        }
+        table.rows.push(CsvwRow {
+            number: row_index + 1,
+            source_number,
+            url: row_url,
+            titles: Vec::new(),
+            cells: Vec::with_capacity(table.schema.columns.len()),
+        });
+    }
+
+    // Finish one column before compiling the next. A lazy result covers
+    // all rows and list components, including per-component refusals.
+    // The reader orders diagnostics after all tables are annotated.
+    let rows = &mut table.rows[first_row..];
+    let mut field = 0;
+    for column in &table.schema.columns {
+        let format = ColumnFormat::new();
+        for (input, row) in data.iter_mut().zip(rows.iter_mut()) {
+            let raw = if column.virtual_column {
+                String::new()
+            } else {
+                input
+                    .cells
+                    .get_mut(field)
+                    .map_or_else(String::new, std::mem::take)
+            };
+            row.cells.push(parse_cell(
+                raw,
+                column,
+                &format,
+                &table.url,
+                row.source_number,
+                config,
+                warnings,
+            ));
+        }
+        field += usize::from(!column.virtual_column);
+    }
+    if !table.schema.row_titles.is_empty() {
+        for row in rows {
+            row.titles = row_titles(&table.schema.row_titles, &table.schema.columns, &row.cells);
         }
     }
     Ok(())
@@ -407,9 +418,12 @@ fn row_titles(names: &[String], columns: &[CsvwColumn], cells: &[CsvwCell]) -> V
         .collect()
 }
 
+type ColumnFormat = std::cell::OnceCell<Result<Regex, purrdf_regex::Error>>;
+
 fn parse_cell(
     raw: String,
     column: &CsvwColumn,
+    format: &ColumnFormat,
     table_url: &str,
     source_number: usize,
     config: &CsvwConfig,
@@ -460,6 +474,7 @@ fn parse_cell(
             parse_component(
                 component,
                 &inherited.datatype,
+                format,
                 inherited.language.as_deref(),
                 inherited.text_direction,
                 table_url,
@@ -481,6 +496,7 @@ fn parse_cell(
 fn parse_component(
     source: String,
     datatype: &CsvwDatatype,
+    format: &ColumnFormat,
     language: Option<&str>,
     direction: Option<CsvwTextDirection>,
     table_url: &str,
@@ -488,7 +504,7 @@ fn parse_component(
     config: &CsvwConfig,
     warnings: &mut Vec<CsvwWarning>,
 ) -> CsvwValue {
-    let normalized = normalize_lexical(&source, datatype, config);
+    let normalized = normalize_lexical(&source, datatype, format, config);
     let lexical = match normalized
         .and_then(|lexical| validate_lexical(&lexical, datatype, config).map(|()| lexical))
     {
@@ -524,6 +540,7 @@ fn parse_component(
 fn normalize_lexical(
     source: &str,
     datatype: &CsvwDatatype,
+    format: &ColumnFormat,
     config: &CsvwConfig,
 ) -> Result<String, String> {
     let local = datatype
@@ -568,7 +585,9 @@ fn normalize_lexical(
             if !XsdDatatype::from_local(local).is_some_and(XsdDatatype::is_numeric)
                 && !temporal_datatype(local) =>
         {
-            let regex = Regex::new(&format!("^(?:{pattern})$"))
+            let regex = format
+                .get_or_init(|| Regex::new(&format!("^(?:{pattern})$")))
+                .as_ref()
                 .map_err(|_| "invalid CSVW regular-expression format".to_owned())?;
             if regex.is_match(source) {
                 Ok(source.to_owned())

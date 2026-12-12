@@ -28,7 +28,7 @@ pub(super) enum Token<'a> {
     /// An ordinary character, literal in this context (`.`, `-`, `(`, `)`,
     /// `]` inside a class are [`Token::Literal`]s, not metacharacters).
     Literal(char),
-    /// An ordinary character-class member that `regex-syntax` would read as
+    /// An ordinary character-class member that `purrdf-regex` would read as
     /// part of a set operator: an unescaped `&&` is set INTERSECTION and `~~`
     /// is SYMMETRIC DIFFERENCE there, but XML Schema Part 2 Appendix G's
     /// `XmlCharIncDash ::= [^\#x5B#x5D]` makes both `&` and `~` ordinary
@@ -38,7 +38,7 @@ pub(super) enum Token<'a> {
     /// Any escape with no grammar-specific rewrite (`\d`, `\D`, `\n`, `\\`,
     /// …), passed through. Only escapes that are actually in the governing
     /// grammar reach this variant: `scan_escape` refuses everything else by
-    /// name, so `regex-syntax`'s own escape table never decides acceptance.
+    /// name, so `purrdf-regex`'s own escape table never decides acceptance.
     Escape(char),
     /// `\i`/`\I` (`chars == false`) or `\c`/`\C` (`chars == true`).
     NameEscape { negated: bool, chars: bool },
@@ -88,7 +88,7 @@ impl Token<'_> {
 /// One open character-class level, tracked because XSD's `charClassSub`
 /// subtracts from a `negCharGroup` as readily as from a `posCharGroup`
 /// (`charClassSub ::= ( posCharGroup | negCharGroup ) '-' charClassExpr`)
-/// while the `regex` crate's `^` binds *outside* its set operators.
+/// while `purrdf-regex`'s `^` binds *outside* its set operators.
 struct ClassFrame {
     /// Whether this level opened as `[^…` and therefore had its negation
     /// emitted on an inner, wrapped group.
@@ -419,7 +419,7 @@ impl<'a> Scanner<'a> {
     /// Whether the class token just yielded must close a wrapped negated inner
     /// group *before* its own bracket work.
     ///
-    /// `regex` binds `^` outside its set operators, so XSD's `[^g-[e]]` (the
+    /// `purrdf-regex` binds `^` outside its set operators, so XSD's `[^g-[e]]` (the
     /// complement of `g`, minus `e`) is emitted as `[[^g]--e]` with the
     /// negation pushed onto an inner group. That inner group closes early on
     /// the first `-[` subtraction at a negated level, so `--` subtracts from
@@ -629,7 +629,7 @@ impl<'a> Scanner<'a> {
                 Ok(Token::Subtract)
             }
             // Inside a class `&` and `~` are ordinary members per
-            // `XmlCharIncDash ::= [^\#x5B#x5D]`, but `regex-syntax` reads an
+            // `XmlCharIncDash ::= [^\#x5B#x5D]`, but `purrdf-regex` reads an
             // adjacent `&&` as set intersection and `~~` as symmetric
             // difference. Yield them as [`Token::ClassMember`] so the emitter
             // escapes each one; outside a class they are plain literals.
@@ -647,7 +647,7 @@ impl<'a> Scanner<'a> {
             // The grammar defines NO inline-flag, lookaround, comment, or
             // named-group syntax at all, so `(?:` is the ONLY `(?` spelling it
             // has. Anything else used to fall through to the literal path and
-            // be compiled by `regex-syntax` with ITS semantics -- `(?i)`
+            // be compiled by `purrdf-regex` with ITS semantics -- `(?i)`
             // applied Rust's `i` flag, `(?x)` smuggled `ignore_whitespace`
             // back in through the pattern body, `(?P<name>…)` became a named
             // capture -- and counted as a capturing group for the F&O
@@ -718,7 +718,7 @@ impl<'a> Scanner<'a> {
             'W' => Ok(Token::WordEscape { negated: true }),
             'p' | 'P' if self.peek(2) == Some('{') => return self.scan_unicode_property(),
             // `\d`/`\D` already default to `\p{Nd}`/its complement in
-            // `regex-syntax`, exactly XSD's definition, so no rewrite is
+            // `purrdf-regex`, exactly XSD's definition, so no rewrite is
             // needed.
             'd' | 'D' => Ok(Token::Escape(esc)),
             '1'..='9' => return self.scan_backreference(esc, budget),
@@ -734,7 +734,7 @@ impl<'a> Scanner<'a> {
             '0' => Err(XsdRegexError::UnsupportedNulEscape),
             // XML Schema Part 2 Appendix G's `SingleCharEsc` is a CLOSED
             // enumeration -- `n r t \ | . ? * + ( ) { } - [ ] ^` -- and
-            // `regex-syntax`'s escape table is not the governing grammar.
+            // `purrdf-regex`'s escape table is not the governing grammar.
             // `\p`/`\P` with a `{…}` name is handled above; a bare `\p`/`\P`
             // is not a construct and falls through to the named refusal.
             //
@@ -748,7 +748,7 @@ impl<'a> Scanner<'a> {
             'n' | 'r' | 't' | '\\' | '|' | '.' | '?' | '*' | '+' | '(' | ')' | '{' | '}' | '-'
             | '[' | ']' | '^' | '&' | '~' | '$' => Ok(Token::Escape(esc)),
             // Everything else is decided by the GOVERNING grammar, never by
-            // `regex-syntax`'s own escape table: `\A`/`\z`/`\Z`, `\x41`,
+            // `purrdf-regex`'s own escape table: `\A`/`\z`/`\Z`, `\x41`,
             // `\u{41}`, `\a`/`\f`/`\v`/`\e`, `\Q`, `\k<name>`, `\G`, `\h`,
             // `\N`, `\R`, `\X`, and a bare `\p`/`\P` are all constructs this
             // dialect does not have. Each is refused by name so the
@@ -987,7 +987,7 @@ mod tests {
     /// so nothing may follow its closing `]` but the enclosing `]`. The
     /// scanner used to pop only the operand's own frame and let the parent
     /// accept a further member or a second `-[`, which `emit` then translated
-    /// into `regex`'s left-to-right class-set syntax -- a different language.
+    /// into `purrdf-regex`'s left-to-right class-set syntax -- a different language.
     #[test]
     fn content_after_a_subtraction_operand_is_refused() {
         for pattern in [
@@ -1017,7 +1017,7 @@ mod tests {
     }
 
     /// The class interior is a recognizer of the XSD grammar, not a pass
-    /// through to `regex-syntax`: `&`/`~` are ordinary members, a `[` that is
+    /// through to `purrdf-regex`: `&`/`~` are ordinary members, a `[` that is
     /// not a subtraction operand and a `]` in a member position are malformed,
     /// and only the escaped spellings are literal brackets.
     #[test]
@@ -1236,7 +1236,7 @@ mod tests {
 
     /// Every escape outside the closed `SingleCharEsc` enumeration (plus the
     /// module's multi-character escapes) is refused by name instead of being
-    /// forwarded to `regex-syntax`'s own escape table.
+    /// forwarded to `purrdf-regex`'s own escape table.
     #[test]
     fn non_xsd_escapes_are_refused_by_name() {
         for escape in [

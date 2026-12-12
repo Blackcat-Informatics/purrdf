@@ -29,7 +29,7 @@
 //! A second group, `shacl_pattern_long_values`, validates 1,024 value nodes of
 //! 4 KiB of lowercase filler, each ending with the text every pattern matches,
 //! against one `sh:pattern` each. It measures the required-literal prefilter
-//! `CompiledPattern::is_match` runs in front of the `regex` engine (built
+//! `CompiledPattern::is_match` runs in front of the `purrdf-regex` engine (built
 //! without its own literal prefilter): `needle` (a literal), `foo.*bar` (a
 //! literal prefix), `\d{4}-\d{2}` (a required `-` a bounded distance into the
 //! match), `NEEDLE` under `sh:flags "i"`, `[0-9][a-z][0-9]` (no literal:
