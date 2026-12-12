@@ -129,6 +129,7 @@ application type. Use `json::Json` for text-keyed records and maps,
 `cbor::Cbor` for typed keys and distinct text and byte strings, and `yaml::Yaml`
 for scalar map keys and located YAML errors. An independent `Codec` reads
 borrowed input and writes into a caller-owned `Sink`.
+An umbrella-only consumer reaches the same APIs through `purrdf::model`.
 
 **Pairs with.** [`purrdf-lex`](#purrdf-lex) for its native document grammars.
 

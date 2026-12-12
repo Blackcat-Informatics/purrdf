@@ -128,6 +128,7 @@ dependencies = [
  "purrdf-lex",
  "purrdf-markdown",
  "purrdf-mime",
+ "purrdf-model",
  "purrdf-par",
  "purrdf-rdf",
  "purrdf-retrieval",

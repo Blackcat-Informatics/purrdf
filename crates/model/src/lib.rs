@@ -142,7 +142,7 @@ mod record;
 mod value;
 pub mod yaml;
 
-pub use codec::{Codec, InputLimits, decode, encode};
+pub use codec::{Codec, InputLimits, check_encoding, decode, encode};
 pub use describe::{
     Describe, Description, DescriptionFn, FieldDescription, PositionDescription, RecordMember,
     Shape, VariantAlias, VariantDescription, VariantPayload,

@@ -9,6 +9,9 @@ with blank nodes, with reifiers or annotations, or with a declared empty graph
 is replaced. Upgrade the PurRDF crates together, and read the sections on stored
 digests before opening a 4.x artifact.
 
+To adopt typed configuration and other model mappings in PurRDF 5.2, see
+[Adopting the model derive](#adopting-the-model-derive).
+
 ## At a glance
 
 - The default canonicalization family routes to the labelling named
@@ -62,6 +65,43 @@ digests before opening a 4.x artifact.
 - `MediumPlan` and `OperationModel` are `#[non_exhaustive]`, and
   `EvalError::Remote` and `EvalError::ServiceUnconfigured` carry the endpoint and
   a typed `RemoteError` (see "Public types that changed shape").
+
+## Adopting the model derive
+
+On an application type with handwritten `Encode`, `Decode` and `Describe`
+implementations, replace those implementations with `#[derive(Model)]` when
+the generated model matches your contract. Keep the existing codec selection
+and calls to `encode` and `decode`. Use the runtime's `with` attribute for a
+field that needs custom conversion. Keep a handwritten `Encode`, `Decode`
+and `Describe` implementation on a type whose mapping needs application logic
+that the derive cannot express.
+
+- With a direct dependency on `purrdf-model`, import `purrdf_model::Model`.
+  For a renamed dependency, set `#[model(crate = ::your_runtime)]` to its
+  import path.
+- With only `purrdf` as a direct dependency, import `purrdf::model::Model`
+  and set `#[model(crate = ::purrdf::model)]`. The generated implementations
+  use the types and traits at that runtime path.
+
+For a named record field, `rename = "host"` sets the canonical member name
+used on writes. Pair it with `alias = "server"` to keep reading the old
+spelling. A record that supplies both spellings supplies the same field twice
+and is refused. A consumer that requires the old output name still needs an
+explicit migration. `default` uses the field type's `Default`, and
+`default = path` calls a zero-argument function when the field is absent. A
+present `null` or invalid value goes through normal decoding. For positional
+fields the derive supplies defaults only for omitted trailing members.
+
+Compare existing accepted inputs and emitted bytes for each codec before
+switching a persisted or exchanged model. Include cases for old spellings,
+omitted fields and the forms that must still be refused. The runnable wire
+configuration example reads the old `server` spelling, supplies a default
+port and checks the new JSON bytes and CBOR round trip. Run it with
+`cargo run -p purrdf-model --example wire_config`. The independent codec
+example exercises handwritten and derived mappings through the same codec.
+[Wire configuration](../crates/model/examples/wire_config.rs) ·
+[Independent codec](../crates/model/examples/independent_codec.rs) ·
+[Supported declarations and attributes](../crates/model/README.md#derive-a-model)
 
 ## The canonical line sequence
 

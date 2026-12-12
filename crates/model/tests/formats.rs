@@ -248,9 +248,21 @@ fn cbor_distinguishes_borrowed_text_and_bytes_and_preserves_nested_option() {
 #[test]
 fn cbor_typed_float_preserves_bits_outside_ordinary_validator_contract() {
     use purrdf_lex::cbor::{DecodeErrorKind, Limits, validate_deterministic};
+    use purrdf_model::{Model, ModelErrorKind, check_encoding};
+
+    #[derive(Model)]
+    struct Reading {
+        value: f32,
+    }
 
     let codec = Cbor::default();
     let nan = f32::from_bits(0xff81_0012);
+    let json = Json::default();
+    let refused = check_encoding(&json, &Reading { value: nan }).unwrap_err();
+    assert_eq!(refused.path().unwrap(), &[PathSegment::Field("value")]);
+    assert!(matches!(refused.kind(), ModelErrorKind::Mismatch { .. }));
+    check_encoding(&codec, &Reading { value: nan }).unwrap();
+
     let mut bytes = Vec::new();
     encode(&codec, &nan, &mut bytes).unwrap();
     assert_eq!(bytes, [0xfa, 0xff, 0x81, 0, 0x12]);
@@ -267,6 +279,7 @@ fn cbor_typed_float_preserves_bits_outside_ordinary_validator_contract() {
 
     bytes.clear();
     let finite = 1.25_f32;
+    check_encoding(&json, &Reading { value: finite }).unwrap();
     encode(&codec, &finite, &mut bytes).unwrap();
     validate_deterministic(&bytes, Limits::DEFAULT).unwrap();
     assert_eq!(

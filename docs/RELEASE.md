@@ -356,6 +356,34 @@ attempt already uploaded, so resumed publication cannot skip the evidence its
 dependents need. Malformed identities, yanked versions and checksum mismatches
 stop immediately; an index that has not propagated times out visibly.
 
+### Typed model consumer checks
+
+Qualify the model workflows from the `.crate` archives for the release
+candidate, not from workspace path dependencies or a different cached release.
+Verify each archive's digest and recorded source revision before extracting it
+into a fresh directory. Point a separate consumer's dependencies at the
+extracted packages and resolve the other PurRDF crates against the same
+package set. Verify the resolved paths and run the consumer with a locked graph.
+Review the [model migration guide](MIGRATION-5.0.md#adopting-the-model-derive)
+against the same archive version.
+
+- Run the [Rust-first configuration](../crates/model/examples/wire_config.rs)
+  and [independent codec](../crates/model/examples/independent_codec.rs) as
+  standalone consumers of `purrdf-model`. Build the same configurations for
+  `wasm32-unknown-unknown`. Inspect `cargo tree -e normal,build --target all`
+  and the lockfile. The runtime, its host derive and JSON/CBOR consumer must
+  have no third-party Cargo packages.
+- Run the [RDF fidelity example](../crates/purrdf/examples/model_fidelity.rs)
+  with only `purrdf` as a direct dependency. Assert that the plain-text
+  mapping refuses the directional literal at its declared field and that
+  the native mapping round-trips the value.
+  Record third-party packages inherited by the actual RDF adapter and the
+  umbrella separately from the standalone consumer.
+- Run the [typed JSON comparison](examples/model-comparison/README.md)
+  separately and save both the timing and allocation evidence with build
+  and host conditions. Its comparison-only dependencies must not appear in
+  the release-package graphs.
+
 ## Tag Release
 
 After the release commit is on `main` and all Trusted Publisher entries exist,

@@ -52,3 +52,11 @@
 - The writer buffers one complete document. Its allocation ceiling includes
   output, scalar spelling, keys and transparent frames. Model failures leave
   that document unsent, and sink failures report only the confirmed prefix.
+
+## Measure a borrowed JSON workload
+
+The
+[isolated comparison](https://github.com/Blackcat-Informatics/purrdf/blob/main/docs/examples/model-comparison/README.md)
+uses the same JSON records, borrowed fields and fresh output buffers for the
+derived, handwritten and external baseline mappings. It measures reads and
+writes separately and keeps the counting allocator out of the timing binary.
