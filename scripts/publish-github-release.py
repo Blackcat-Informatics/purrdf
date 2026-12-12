@@ -182,8 +182,8 @@ class GitHub:
             raise ReleaseError(f"GitHub could not download {asset['name']}")
 
 
-def asset_names(version: str) -> set[str]:
-    return {*notes_module.checksum_asset_names(version), "SHA256SUMS"}
+def asset_names(version: str, root: Path | None = None) -> set[str]:
+    return {*notes_module.checksum_asset_names(version, root), "SHA256SUMS"}
 
 
 def identity(release: dict, tag: str, title: str, notes: bytes, *, draft: bool):
@@ -216,11 +216,10 @@ def identity(release: dict, tag: str, title: str, notes: bytes, *, draft: bool):
 
 
 def verify_assets(
-    github: GitHub, release: dict, version: str, expected: dict[str, str] | None = None
+    github: GitHub, release: dict, names: set[str], expected: dict[str, str] | None = None
 ):
     """Download every asset, then bind all bytes to the retained strict manifest."""
     assets = release.get("assets")
-    names = asset_names(version)
     if not isinstance(assets, list) or len(assets) != len(names):
         raise ReleaseError(f"release needs exactly {len(names)} release assets")
     by_name = {asset.get("name"): asset for asset in assets if isinstance(asset, dict)}
@@ -272,6 +271,7 @@ def verify_assets(
 
 def publish(root: Path, github: GitHub, version: str, sha: str):
     version, notes = notes_module.release_notes(root, version)
+    names = asset_names(version, root)
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ReleaseError("expected tagged commit must be a complete Git SHA")
     tag, title = f"rust-v{version}", f"PurRDF {version}"
@@ -280,7 +280,7 @@ def publish(root: Path, github: GitHub, version: str, sha: str):
     release = github.release(tag)
     if release is not None and release.get("draft") is False:
         identity(release, tag, title, notes, draft=False)
-        verify_assets(github, release, version)
+        verify_assets(github, release, names)
         print(f"OK: existing immutable {tag}, {len(release['assets'])} assets verified")
         return
     if release is not None and release.get("draft") is not True:
@@ -298,7 +298,7 @@ def publish(root: Path, github: GitHub, version: str, sha: str):
     manifest_path = root / "target/dist/SHA256SUMS"
     notes_module.write_output(manifest_path, manifest)
     paths = []
-    for name in sorted(asset_names(version)):
+    for name in sorted(names):
         path = notes_module.checksum_path(root, name)
         if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
             raise ReleaseError(
@@ -329,13 +329,13 @@ def publish(root: Path, github: GitHub, version: str, sha: str):
     github.upload(tag, paths)
     release = github.by_id(rid)
     identity(release, tag, title, notes, draft=True)
-    verify_assets(github, release, version, expected)
+    verify_assets(github, release, names, expected)
     if github.tag_sha(tag) != sha:
         raise ReleaseError("release tag moved before publication")
     github.edit(rid, **reviewed, draft=False)
     release = github.by_id(rid)
     identity(release, tag, title, notes, draft=False)
-    verify_assets(github, release, version, expected)
+    verify_assets(github, release, names, expected)
     print(f"OK: immutable {tag} published with all {len(paths)} verified assets")
 
 
