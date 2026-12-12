@@ -182,12 +182,8 @@ class PublishedOnlyTransport(FakeGitHub):
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
-        silence = patch.object(publisher, "print", create=True)
-        silence.start()
-        self.addCleanup(silence.stop)
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.enterContext(patch.object(publisher, "print", create=True))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "Cargo.toml").write_text(
             '[workspace.package]\nversion = "3.0.1"\n'
         )
@@ -196,7 +192,11 @@ class PublicationTests(unittest.TestCase):
         notes.parent.mkdir(parents=True)
         notes.write_text("# PurRDF 3.0.1\n\nComplete reviewed release.\n")
         self.inputs = []
-        for name in publisher.asset_names(VERSION) - {"SHA256SUMS"}:
+        table = self.root / "scripts/release-cli-platforms.tsv"
+        table.parent.mkdir()
+        table.write_bytes(Path(__file__).with_name(table.name).read_bytes())
+        expected_cli = Path(__file__).with_name("release-assets-cli.fixture").read_text().splitlines()[2:]
+        for name in publisher.asset_names(VERSION) - {"SHA256SUMS"} | set(expected_cli):
             path = publisher.notes_module.checksum_path(self.root, name)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes((name + " audited content").encode())
@@ -221,7 +221,7 @@ class PublicationTests(unittest.TestCase):
         self.assertLess(events.index("upload"), events.index("download"))
         self.assertLess(events.index("download"), events.index("publish"))
         self.assertEqual(
-            events.count("download"), 2 * len(publisher.asset_names(VERSION))
+            events.count("download"), 2 * len(publisher.asset_names(VERSION, self.root))
         )
 
     def test_existing_draft_is_reused_after_failed_upload(self):
@@ -251,8 +251,8 @@ class PublicationTests(unittest.TestCase):
     def test_missing_immutable_assets_fail_without_any_mutation(self):
         self.published()
         assets = self.github.record["assets"]
-        assets[:] = [asset for asset in assets if asset["name"] != f"purrdf-source-{VERSION}.tar.gz"]
-        with self.assertRaisesRegex(publisher.ReleaseError, "exactly 9"):
+        assets[:] = [asset for asset in assets if asset["name"] != f"purrdf-{VERSION}-1.aarch64.rpm"]
+        with self.assertRaisesRegex(publisher.ReleaseError, "exactly 17"):
             self.publish()
         self.assertEqual(set(self.github.events), {"tag", "read"})
 
@@ -409,7 +409,7 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(transport.record["immutable"])
         self.assertEqual(transport.events.count("create"), 1)
         self.assertEqual(
-            transport.events.count("download"), 2 * len(publisher.asset_names(VERSION))
+            transport.events.count("download"), 2 * len(publisher.asset_names(VERSION, self.root))
         )
         self.assertEqual(transport.paths.count("releases?per_page=100&page=1"), 1)
         self.assertEqual(transport.paths.count("releases/12"), 4)

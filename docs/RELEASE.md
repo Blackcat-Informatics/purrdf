@@ -314,9 +314,10 @@ The GitHub Release is titled `PurRDF <version>` and hosts the Linux x86_64 GNU C
 SDK tar, its license receipt, the Cargo archive license receipt, the text
 lexicon data tar, the tagged source archive and its license receipt, and the two
 W3C SHACL EARL reports, `purrdf-shacl-earl.ttl` (SHACL 2017) and
-`purrdf-shacl12-earl.ttl` (SHACL 1.2). The workflow generates the reports with
+`purrdf-shacl12-earl.ttl` (SHACL 1.2). It also hosts the
+[Linux CLI packages](#linux-cli-packages). The workflow generates the reports with
 `make w3c-earl W3C_EARL_DIR=target/dist` on the tagged commit before writing
-`SHA256SUMS`. The manifest hashes the eight other uploaded files, with one
+`SHA256SUMS`. The manifest hashes every other uploaded file, with one
 sorted `<SHA-256>  <basename>` line per file. Preserve the full `CHANGELOG.md`
 history and commit both notes sources **before** pushing the release tag.
 
@@ -333,7 +334,7 @@ are not covered by `SHA256SUMS`.
 
 GitHub release immutability locks every asset when the release is published.
 `scripts/publish-github-release.py` therefore creates or reuses a **draft**,
-attaches all nine files, downloads and verifies their sizes, GitHub SHA-256
+attaches the complete asset set, downloads and verifies its sizes, GitHub SHA-256
 digests and the retained checksum manifest against the audited local files,
 then publishes the draft. It checks that the remote tag resolves to the exact
 workflow commit before uploading and again before publication. Only a literal
@@ -355,6 +356,57 @@ version. This bounded propagation check also runs for versions an earlier
 attempt already uploaded, so resumed publication cannot skip the evidence its
 dependents need. Malformed identities, yanked versions and checksum mismatches
 stop immediately; an index that has not propagated times out visibly.
+
+## Linux CLI packages
+
+The Rust release builds one static musl CLI for Linux `x86_64` and one for
+Linux `aarch64`. Neither requires a dynamic loader or uses build-host CPU
+extensions. The native Ubuntu 24.04 runners supply musl development and package
+utilities from signed Ubuntu repositories. Rust uses a digest-pinned GNU-host
+compiler and the matching verified musl target libraries. The workspace
+release profile uses optimization level three. The build links the installed
+static musl library and startup files, with the unwind archive taken from the
+pinned Rust target sysroot.
+The notice bundle retains the system musl copyright alongside the pinned
+compiler's standard-library and unwind notices.
+
+Choose the Debian or RPM package for a system-managed installation. Both
+install `/usr/bin/purrdf` and `/usr/share/licenses/purrdf`. Use the `.tar.bz2` archive for unpacking under a
+directory you control. It contains `bin/purrdf` and the complete notice bundle.
+The standalone `.bz2` decompresses to the same executable without an archive
+wrapper. Set its executable bit after decompressing and retain the matching
+tarball for the license and runtime notices. The manifest and build provenance
+bind all four formats for each architecture to the tagged release.
+
+Package a local optimized musl build on the target Linux architecture with GNU
+binutils, coreutils, tar, bzip2, diffutils, cpio, dpkg and RPM tools installed.
+Use the workspace version, exact build target and source timestamp. Prepare the
+resolved CLI dependency notices, Rust standard-library notices and the
+copyright accompanying the musl library used to link the executable.
+
+```sh
+umask 022
+mkdir -p target/cli-link
+cp "$(rustc --print target-libdir --target "$target")/self-contained/libunwind.a" target/cli-link/
+RUSTFLAGS="-C linker=musl-gcc -C link-self-contained=no -C link-arg=-static -L native=$PWD/target/cli-link" \
+  cargo build --release --locked --target "$target" -p purrdf-cli --bin purrdf
+python3 scripts/package-licenses.py --write --profile cli --recipient-root target/cli-recipient
+notices=target/cli-recipient/licenses
+python3 scripts/package-licenses.py --runtime-dir "$notices/runtime"
+install -D -m 644 /usr/share/doc/musl/copyright "$notices/musl/COPYRIGHT"
+rustc --edition 2024 -D warnings scripts/package-release-cli.rs -o target/package-release-cli
+target/package-release-cli "$version" "$target" "target/$target/release/purrdf" \
+  "$notices" target/cli-dist "$(git show -s --format=%ct HEAD)"
+```
+
+Use a native GNU-host compiler with the musl target installed and a new output path
+for each assembly. The packager checks architecture, static linkage, executable
+version and extracted payloads. Compare package bytes using the same input
+binary, notices, source timestamp and versions of the packaging tools. The
+release workflow also installs and removes each native package in a separate
+empty root before accepting it. Changes to the packaging tools or release
+wiring run the same read-only qualification workflow for both architectures
+on pull requests, without tagging or publishing a release.
 
 ## Tag Release
 
