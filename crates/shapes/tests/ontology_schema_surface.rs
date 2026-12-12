@@ -2586,6 +2586,44 @@ fn shared_definition_expansion_is_bounded_by_the_configured_limit() {
     import(100).expect("210 thousand expanded nodes fit the limit");
 }
 
+/// An `enum` definition is copied into the `sh:in` list of every property that
+/// references it, so `u` uses of `m` members build `u * m` terms from input of
+/// size about `u + m`. The configured enumeration limit refuses the input whose
+/// copies pass it and admits one whose copies fit, with the same enumeration.
+#[test]
+fn enumeration_expansion_is_bounded_by_the_configured_limit() {
+    let (compilation, _) = compile_both(
+        "ex:Target a sh:NodeShape ; sh:targetClass ex:Target .",
+        "ex:A a owl:Class . ex:Target a owl:Class .",
+        SchemaSurfaceMode::OntologyComplete,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    );
+    let base = purrdf_lex::json::read(&compilation.compiled.schema_json).expect("schema");
+    let members = (0..1000)
+        .map(|index| format!("\"v{index}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    let body = purrdf_lex::json::read(&format!("{{\"enum\":[{members}]}}")).expect("body");
+    let reference = purrdf_lex::json::read("{\"$ref\":\"#/$defs/Colors\"}").expect("reference");
+    let limited = import_config().with_enumeration_expansion_limit(50_000);
+    let import = |uses: usize| {
+        let mut document = base.clone();
+        document["$defs"]["Colors"] = body.clone();
+        for index in 0..uses {
+            document["$defs"]["A"]["properties"][format!("ex:p{index}").as_str()] =
+                reference.clone();
+        }
+        let text = purrdf_lex::json::write_compact(&document);
+        purrdf_shapes::import_json_schema(&text, &limited)
+    };
+    let refused = import(51).expect_err("51 thousand copied members exceed the limit");
+    assert!(
+        refused.to_string().contains("configured limit of 50000"),
+        "{refused}"
+    );
+    import(50).expect("50 thousand copied members fit the limit");
+}
+
 /// The compiler's own output for a many-class ontology imports under the default
 /// configuration: 28 domainless non-functional string properties, each a shared
 /// definition used by a thousand classes, expand to millions of schema nodes. A
