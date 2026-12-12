@@ -80,7 +80,7 @@ Limits are part of the profile identity.
 - `decode_document` reparses and compares every asserted occurrence and metadata
   fact; use it only where the proof is needed.
 
-Run `cargo bench --locked -p purrdf-mime --bench decode_alloc` to measure
+Run `cargo run --locked --release -p purrdf-mime --example decode_alloc` to measure
 the allocations, requested bytes, retained bytes and peak working bytes of
 verified read-back. Both messages have three spans. Their binary bodies
 contain one byte and 64 KiB respectively. The measurement excludes creation

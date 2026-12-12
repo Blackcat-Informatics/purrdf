@@ -45,6 +45,6 @@ harness = false
 name = "gen_serialized_corpus"
 test = false
 
-[[bench]]
+[[example]]
 name = "decode_alloc"
-harness = false
+test = false
