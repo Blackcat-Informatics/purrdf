@@ -2799,7 +2799,8 @@ mod tests {
         assert_eq!(grandfathered, langtag);
         assert_eq!(grandfathered.cmp(&langtag), core::cmp::Ordering::Equal);
         assert_eq!(grandfathered.to_owned_tag(), langtag.to_owned_tag(),);
-        let hashed: HashSet<_> = [grandfathered, langtag].into_iter().collect();
+        let mut hashed = HashSet::with_hasher(purrdf_hash::fixed::FixedState::new());
+        hashed.extend([grandfathered, langtag]);
         let ordered: BTreeSet<_> = [grandfathered, langtag].into_iter().collect();
         assert_eq!((hashed.len(), ordered.len()), (1, 1));
 
