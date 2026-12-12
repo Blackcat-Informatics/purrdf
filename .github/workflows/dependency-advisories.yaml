@@ -1,0 +1,196 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+name: Dependency advisories
+
+on:
+  pull_request:
+  schedule:
+    - cron: "17 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTSEC_REVISION: 9af89d8dc6de67777f9d58b78106c8add835ea2b
+  RUSTSEC_CHECKOUT: .advisory-input/advisory-dbs/advisory-db-3157b0e258782691
+
+jobs:
+  cargo-advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Prepare evidence directory
+        shell: bash
+        run: mkdir -p "$RUNNER_TEMP/advisory-evidence"
+
+      - name: Check out the pinned RustSec database
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: RustSec/advisory-db
+          ref: ${{ env.RUSTSEC_REVISION }}
+          path: ${{ env.RUSTSEC_CHECKOUT }}
+          persist-credentials: false
+
+      - name: Verify RustSec database revision and freshness
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/advisory-evidence/rustsec-revision.txt"
+          if [[ ! -d "$RUSTSEC_CHECKOUT/.git" ]] ||
+              ! git -C "$RUSTSEC_CHECKOUT" log -1 --format='%H %ct' > "$receipt"; then
+            echo "::error::Unable to read the pinned RustSec checkout. Check availability of $RUSTSEC_REVISION."
+            exit 1
+          fi
+          read -r revision published < "$receipt"
+          if [[ "$revision" != "$RUSTSEC_REVISION" || ! "$published" =~ ^[0-9]+$ ]]; then
+            echo "::error::The pinned RustSec database is missing or has the wrong revision."
+            exit 1
+          fi
+          now=$(date -u +%s)
+          age=$((now - published))
+          # A fresh download of an old commit does not refresh its advisories.
+          if ((age < 0 || age > 7 * 24 * 60 * 60)); then
+            echo "::error::RustSec snapshot $revision is outside its seven-day validity window. Verify the upstream commit time and update RUSTSEC_REVISION."
+            exit 1
+          fi
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: nightly # keep in sync with rust-toolchain.toml
+
+      - name: Install the Cargo advisory checker
+        uses: ./.github/actions/verified-cargo-deny
+
+      - name: Audit every tracked Cargo lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_HOME="$PWD/.advisory-input"
+          export CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+          evidence="$RUNNER_TEMP/advisory-evidence"
+          inputs="$RUNNER_TEMP/advisory-input"
+          mkdir -p "$inputs"
+          git rev-parse HEAD > "$evidence/source-revision.txt"
+          cargo --version --verbose > "$evidence/cargo-version.txt"
+          cargo-deny --version > "$evidence/scanner-version.txt"
+          for required in Cargo.lock crates/capnp/codegen/Cargo.lock crates/gts/fuzz/Cargo.lock \
+              crates/jsonschema/tests/preserve_order_consumer/Cargo.lock; do
+            if ! git ls-files --error-unmatch -- "$required" > /dev/null || [[ ! -f "$required" ]]; then
+              echo "::error::Required Cargo lock is missing or untracked at $required."
+              exit 1
+            fi
+          done
+          git ls-files -z -- Cargo.lock ':(glob)**/Cargo.lock' > "$inputs/locks"
+          mapfile -d '' -t locks < "$inputs/locks"
+          for lock in "${locks[@]}"; do
+            manifest="${lock%Cargo.lock}Cargo.toml"
+            if [[ ! -f "$lock" || -L "$lock" || ! -f "$manifest" || -L "$manifest" ]]; then
+              echo "::error::Expected ordinary files for $lock and its Cargo manifest."
+              exit 1
+            fi
+          done
+          sha256sum -- "${locks[@]}" > "$evidence/cargo-locks.sha256"
+
+          retain_registry_records() {
+            local graph="$1" destination="$2"
+            local registry='registry+https://github.com/rust-lang/crates.io-index'
+            # Use the crates.io cache identity shared by Cargo and cargo-deny.
+            local cache="$CARGO_HOME/registry/index/index.crates.io-1949cf8c6b5b557f/.cache"
+            local name version key
+            if ! jq -r --arg registry "$registry" '
+                [.packages[] | select(.source == $registry) | [.name, .version]]
+                | unique[]
+                | @tsv' "$graph" > "$destination/registry-packages.tsv"; then
+              return 1
+            fi
+            while IFS=$'\t' read -r name version; do
+              if [[ ! "$name" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+                echo "::error::Invalid crates.io package name in the resolved graph." >&2
+                return 1
+              fi
+              key="${name,,}"
+              case "${#key}" in
+                1) key="1/$key" ;;
+                2) key="2/$key" ;;
+                3) key="3/${key:0:1}/$key" ;;
+                *) key="${key:0:2}/${key:2:2}/$key" ;;
+              esac
+              # Cargo's sparse cache frames public index records with NUL bytes.
+              # Keep only the selected version's public yank and checksum fields.
+              if ! tr '\000' '\n' < "$cache/$key" |
+                  jq -Rnec --arg name "$name" --arg version "$version" --arg registry "$registry" '
+                    [inputs | fromjson? | objects | select(.name == $name and .vers == $version)]
+                    | if length == 1 and (.[0] | (.yanked | type == "boolean") and
+                        (.cksum | type == "string" and test("^[a-f0-9]{64}$")))
+                      then .[0] | {registry: $registry, name, version: .vers, checksum: .cksum, yanked}
+                      else error("missing or malformed exact crates.io index entry")
+                      end'; then
+                echo "::error::Unable to retain the exact crates.io index entry for $name $version." >&2
+                return 1
+              fi
+            done < "$destination/registry-packages.tsv" > "$destination/registry-versions.jsonl"
+          }
+
+          failed=0
+          for lock in "${locks[@]}"; do
+            manifest="${lock%Cargo.lock}Cargo.toml"
+            report="$evidence/${lock%Cargo.lock}"
+            metadata="$inputs/${lock%Cargo.lock}metadata.json"
+            mkdir -p "$report" "$(dirname "$metadata")"
+            echo "::group::Audit $lock"
+            if ! cargo metadata --manifest-path "$manifest" --locked --all-features --format-version 1 \
+                > "$metadata"; then
+              echo "::error::Unable to resolve the exact locked graph for $lock. Check the lock and crates.io availability."
+              failed=1
+              echo "::endgroup::"
+              continue
+            fi
+            if ! jq -e --arg registry 'registry+https://github.com/rust-lang/crates.io-index' '
+                if .resolve != null and all(.packages[]; .source == null or .source == $registry)
+                then {
+                  version, workspace_members, workspace_default_members, resolve,
+                  packages: [.packages[] | {id, name, version, source}]
+                }
+                else error("resolved graph is missing or uses an unsupported dependency source")
+                end' "$metadata" > "$report/resolved-metadata.json"; then
+              echo "::error::Unable to retain the resolved graph for $lock."
+              failed=1
+              echo "::endgroup::"
+              continue
+            fi
+            if ! retain_registry_records "$report/resolved-metadata.json" "$report"; then
+              failed=1
+            fi
+            if ! cargo-deny --locked --offline --all-features --workspace --format json \
+                    --manifest-path "$manifest" --metadata-path "$metadata" --config "$PWD/.github/cargo-advisories.toml" \
+                    check --audit-compatible-output -D index-failure -D yanked -D vulnerability \
+                    -D advisory-ignored -D yanked-ignored advisories \
+                    > "$report/rustsec.json" 2> "$report/cargo-deny.jsonl" ||
+                ! jq -es 'all(.[]; .fields.level != "ERROR" and .fields.severity != "error")' \
+                    "$report/cargo-deny.jsonl" > /dev/null ||
+                ! jq -es 'length == 1 and (.[0] |
+                  .lockfile["dependency-count"] > 0 and .settings.ignore == [] and
+                  .vulnerabilities == [])' "$report/rustsec.json" > /dev/null ||
+                ! jq -es 'all(.[]; .yanked == false)' "$report/registry-versions.jsonl" > /dev/null; then
+              echo "::error::Advisory or yank checks failed for $lock. See the retained Cargo diagnostics."
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          sha256sum --check "$evidence/cargo-locks.sha256"
+          exit "$failed"
+
+      - name: Retain dependency advisory evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: cargo-advisory-evidence
+          path: ${{ runner.temp }}/advisory-evidence
+          if-no-files-found: error
