@@ -1450,7 +1450,7 @@ fn compile_property_refs_body(
     // values together — some value meets each.
     let mut some_values: Vec<Value> = Vec::new();
 
-    // Value-vocabulary precedence (E4): whether ANY `sh:class` was present, and
+    // Value-vocabulary precedence: whether ANY `sh:class` was present, and
     // the enum key emitted by a vocab-resolving `sh:class` (if any). Drives
     // whether the `rdfs:range` enum `$ref` applies after the loop.
     let mut had_any_class = false;
@@ -1910,7 +1910,7 @@ fn compile_property_refs_body(
         }
     }
 
-    // Value-vocabulary `rdfs:range` path (E4 precedence): an explicit `sh:class`
+    // Value-vocabulary `rdfs:range` path: an explicit `sh:class`
     // always wins. Only a property with NO `sh:class` takes the range-derived enum
     // `$ref`; a `sh:class` that coexists with a value-vocabulary range records a
     // conflict loss (the range enum is suppressed).

@@ -313,11 +313,12 @@ pub(crate) fn import_json_schema_from(
     input: &str,
     config: &SchemaImportConfig,
 ) -> Result<ImportedShapes, SchemaImportError> {
-    // The input is already in memory, and the parse and the walks below are
-    // linear in it under the depth and string ceilings, so no
-    // fixed byte or node ceiling is set: one would refuse the schema of a
-    // large legitimate ontology (QUDT's is 55 MB) while bounding nothing the
-    // input does not bound already.
+    // The input is already in memory. The parse and the walks below are linear
+    // in it under the depth and string ceilings, apart from the per-use
+    // expansion of generated shared property definitions, which a caller bounds
+    // with `with_shared_expansion_limit`. No fixed byte or node ceiling is set:
+    // one would refuse the schema of a large legitimate ontology (QUDT's is
+    // 55 MB) while bounding nothing the input does not bound already.
     // Numbers keep their lexemes; a repeated member name is refused rather than
     // resolved, since which copy a schema meant is not stated (RFC 7493 §2.3).
     // Members are held in name order, the order every walk below visits them in.
@@ -1111,7 +1112,7 @@ impl<'a> ImportContext<'a> {
         };
         self.expansion_left = self.expansion_left.checked_sub(nodes).ok_or_else(|| {
             SchemaImportError::new(format!(
-                "{path} use of shared definition {key:?} ({nodes} schema nodes) expands past the configured limit of {} schema nodes",
+                "{path} use of shared definition {key:?} ({nodes} schema nodes) takes the uses read so far past the configured limit of {} schema nodes",
                 self.config.shared_expansion_limit.unwrap_or(usize::MAX)
             ))
         })?;

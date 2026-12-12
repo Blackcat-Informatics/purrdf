@@ -3714,7 +3714,7 @@ fn value_vocab_multi_range_is_conjunctive_and_deterministic() {
 
 #[test]
 fn value_vocab_sh_class_wins_over_conflicting_range() {
-    // E4 precedence: a non-vocab sh:class coexisting with a vocab rdfs:range
+    // An explicit sh:class takes precedence: a non-vocab sh:class coexisting with a vocab rdfs:range
     // keeps the sh:class behavior and records a conflict loss (no enum $ref).
     let compiled = compile_vocab(&format!(
         "{STABILITY_VOCAB}

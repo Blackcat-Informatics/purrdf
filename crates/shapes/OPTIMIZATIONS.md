@@ -51,6 +51,15 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   stored once; `SchemaSparseCoverageReport::expand` yields exactly the rows
   `coverage_report` returns. `compile_schema_relation` and `class_expression_report` build
   the relation with no per-cell report rows.
+- **Schema import expansion limit.** `SchemaImportConfig::with_shared_expansion_limit(nodes)`
+  bounds the schema nodes that the uses of generated shared property definitions read. Import
+  reads a shared definition's whole body at each use, so its work and the shapes it builds grow
+  with uses times the largest body, not with the artifact's size. A configuration without a
+  limit, the default, reads every use and is never refused for size, which keeps the compiler's
+  own output importable; set the limit before importing an untrusted schema. A use that takes
+  the total past the limit fails with a `SchemaImportError` naming the use. The limit counts the
+  nodes of the shared body only: the members of an `enum` definition that a body references are
+  expanded at each use and are not counted.
 - **Cooperative stop.** `srl::infer_until` and `srl::infer_triples_until` take an
   `Option<&dyn StopSignal>`; `Inference::usage()` returns the `BudgetReport`.
 
@@ -218,4 +227,8 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   every row calls `SchemaSparseCoverageReport::expand` and pays the dense size then; the
   dense report also pays the up-front count of cells and provenance, a pass over the cells
   that allocates nothing per cell.
+- Importing a schema with shared field definitions trades the artifact's size for per-use
+  work: the compact form is smaller than the inline form, and reading it costs the inline
+  form's work at each use. An enumeration that a definition references expands the same way,
+  unbounded by the limit.
 - The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).

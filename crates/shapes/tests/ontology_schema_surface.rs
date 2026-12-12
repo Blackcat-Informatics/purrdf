@@ -2587,8 +2587,9 @@ fn shared_definition_expansion_is_bounded_by_the_configured_limit() {
 }
 
 /// The compiler's own output for a many-class ontology imports under the default
-/// configuration: 28 domainless non-functional string properties on each of a
-/// thousand classes share one definition that expands about 4.3 million nodes.
+/// configuration: 28 domainless non-functional string properties, each a shared
+/// definition used by a thousand classes, expand to millions of schema nodes. A
+/// caller limit below that total refuses the same artifact.
 #[test]
 fn a_many_class_ontology_imports_with_its_shared_fields_expanded() {
     let classes = (0..1000)
@@ -2611,6 +2612,13 @@ fn a_many_class_ontology_imports_with_its_shared_fields_expanded() {
             .as_str()
             .is_some(),
         "the properties are shared"
+    );
+    let limited = import_config().with_shared_expansion_limit(4_000_000);
+    let refused = purrdf_shapes::import_compiled_schema(&compilation.compiled, &limited)
+        .expect_err("the uses read pass four million schema nodes");
+    assert!(
+        refused.to_string().contains("configured limit of 4000000"),
+        "{refused}"
     );
     let imported = purrdf_shapes::import_compiled_schema(&compilation.compiled, &import_config())
         .expect("the compiler's output imports");
