@@ -140,6 +140,16 @@ Project commitments:
 * A reviewer gets the change and the requirement, never your conclusion. Its
   verdict counts only for the exact head it names, with what it read and what
   it did not read. Every review item is addressed before merge.
+* **Every review item is read in full, not inferred from a gate.** Before a
+  merge, read the complete body of every review, issue comment and inline
+  thread on the pull request, bot output included. A review body can carry
+  findings that no inline thread shows: architecture findings, nitpicks and
+  outside-diff comments. A green `stagectl preflight` shows that dispositions
+  exist, not that the feedback was read or that each disposition is right.
+  Check each finding against the head being merged, record its disposition
+  with the evidence, and resolve its thread. Reply to and resolve a declined
+  finding before merge. This applies to every pull request merged, one by one,
+  never to a sampled few.
 * What a sub-agent reports is a claim. Read the evidence before you repeat it
   or build on it. Judge a coder by its diff, logs and the hook.
 * Before merging, the session that merges reads the merging diff itself, after
