@@ -175,8 +175,13 @@ fn source_error(
         })()
         .unwrap_or_else(RustModelError::Storage)
     } else {
-        owned(class)
-            .and_then(|class| owned(predicate).map(|predicate| (class, predicate)))
+        Memory::new(&mut Resident)
+            .string(class)
+            .and_then(|class| {
+                Memory::new(&mut Resident)
+                    .string(predicate)
+                    .map(|predicate| (class, predicate))
+            })
             .map_or_else(RustModelError::Storage, |(class, predicate)| {
                 RustModelError::OntologyRepresentation {
                     class,
@@ -337,14 +342,14 @@ fn symbol(prefix: &str, iri: &str, used: &mut FastSet<String>) -> Result<String,
             base.push('_');
         }
     }
-    let mut name = owned(&base)?;
+    let mut name = Memory::new(&mut Resident).string(&base)?;
     let mut suffix = 2_usize;
     while used.contains(&name) {
         let separator = if is_field { "_" } else { "" };
         name = rendered(format_args!("{base}{separator}{suffix}"))?;
         suffix = suffix.checked_add(1).ok_or(StorageError::SizeOverflow)?;
     }
-    used.insert(owned(&name)?);
+    used.insert(Memory::new(&mut Resident).string(&name)?);
     Ok(name)
 }
 
@@ -405,7 +410,10 @@ pub fn compile_rust_models<'a>(
         .try_reserve(width)
         .map_err(|_| StorageError::AllocationFailed)?;
     for class in surface.classes.keys() {
-        names.insert(owned(class)?, symbol("Model", class, &mut types)?);
+        names.insert(
+            Memory::new(&mut Resident).string(class)?,
+            symbol("Model", class, &mut types)?,
+        );
     }
     let mut source = String::new();
     let mut fields = FastMap::default();
@@ -477,8 +485,8 @@ pub fn compile_rust_models<'a>(
             };
             let name = symbol("field_", predicate, &mut names_used)?;
             model_fields.push(ModelField {
-                predicate: owned(predicate)?,
-                name: owned(&name)?,
+                predicate: Memory::new(&mut Resident).string(predicate)?,
+                name: Memory::new(&mut Resident).string(&name)?,
             });
             layout.push(Field {
                 name,
@@ -490,7 +498,7 @@ pub fn compile_rust_models<'a>(
             });
         }
         emit_type(&mut source, class, &names[class], &layout)?;
-        fields.insert(owned(class)?, model_fields);
+        fields.insert(Memory::new(&mut Resident).string(class)?, model_fields);
     }
     if let Some((_, predicate)) = options.keys().min() {
         return Err(binding_error(
@@ -504,10 +512,6 @@ pub fn compile_rust_models<'a>(
         fields,
         shapes: request.shapes(),
     })
-}
-
-fn owned(text: &str) -> Result<String, StorageError> {
-    Memory::new(&mut Resident).string(text)
 }
 
 fn rendered(arguments: fmt::Arguments<'_>) -> Result<String, StorageError> {
@@ -541,7 +545,7 @@ fn emit_type(
             ..
         } = field;
         let ty = match value {
-            Value::Native => owned("::purrdf::TermValue")?,
+            Value::Native => Memory::new(&mut Resident).string("::purrdf::TermValue")?,
             Value::Literal(_, rust) => {
                 rendered(format_args!("::purrdf::resource::ModelLiteral<{rust}>"))?
             }

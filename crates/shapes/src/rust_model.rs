@@ -130,11 +130,7 @@ impl std::error::Error for RustModelError {
     }
 }
 
-impl From<StorageError> for RustModelError {
-    fn from(error: StorageError) -> Self {
-        Self::Storage(error)
-    }
-}
+purrdf_lex::variant_from!(RustModelError { Storage(StorageError) });
 
 impl RustModelError {
     fn boxed<T>(error: T, wrap: impl FnOnce(Box<T>) -> Self) -> Self {
