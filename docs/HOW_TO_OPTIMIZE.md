@@ -176,7 +176,7 @@ Cost on each frontier:
 | `purrdf-jsonschema` | [crates/jsonschema/OPTIMIZATIONS.md](../crates/jsonschema/OPTIMIZATIONS.md) | Shared `Metaschemas`, `is_valid` verdict only, regex `MatchLimits` |
 | `purrdf-glob` | [crates/glob/OPTIMIZATIONS.md](../crates/glob/OPTIMIZATIONS.md) | Compile once with `CompiledGlob` or `CompiledGlobSet`, `max_work`, `compile_with_storage` |
 | `purrdf-validate` | [crates/validate/OPTIMIZATIONS.md](../crates/validate/OPTIMIZATIONS.md) | Pack shapes once with `pack_shapes_product`, validate edits only, `RuleLimits` |
-| `purrdf-hash` | [crates/hash/OPTIMIZATIONS.md](../crates/hash/OPTIMIZATIONS.md) | `FixedState` map hasher, caller-scheduled `hash_with_join`, `RecordHasher`, caller buffers for hex and word IDs, `Multiset256` accounting |
+| `purrdf-hash` | [crates/hash/OPTIMIZATIONS.md](../crates/hash/OPTIMIZATIONS.md) | `FixedState` map hasher, caller-scheduled `hash_with_join`, `RecordHasher`, caller buffers for SHAKE, hex and word IDs, `Multiset256` accounting |
 | `purrdf-lex` | [crates/lex/OPTIMIZATIONS.md](../crates/lex/OPTIMIZATIONS.md) | JSON pull reading and admission, CBOR verdicts and compound extent indexes, YAML stream limits |
 | `purrdf-model` | [crates/model/OPTIMIZATIONS.md](../crates/model/OPTIMIZATIONS.md) | Borrowed scalars, streaming JSON events, linked CBOR output pieces, caller-owned sinks |
 | `purrdf-model-derive` | [crates/model-derive/OPTIMIZATIONS.md](../crates/model-derive/OPTIMIZATIONS.md) | Compiler-native generation, typed field slots and flatten routing |
@@ -202,7 +202,7 @@ Cost on each frontier:
 | `purrdf-conformance-kit` | [crates/conformance-kit/OPTIMIZATIONS.md](../crates/conformance-kit/OPTIMIZATIONS.md) | Bounded solution comparison, explicit `GraphMatch` selection |
 | `purrdf-sparql-conformance` | [crates/sparql-conformance/OPTIMIZATIONS.md](../crates/sparql-conformance/OPTIMIZATIONS.md) | Select the corpus, libtest filter and threads, community corpus runner |
 | `purrdf-shacl-conformance` | [crates/shacl-conformance/OPTIMIZATIONS.md](../crates/shacl-conformance/OPTIMIZATIONS.md) | No speed or memory option; choose the corpus and cases to grade |
-| `purrdf-hash-conformance` | [crates/hash-conformance/OPTIMIZATIONS.md](../crates/hash-conformance/OPTIMIZATIONS.md) | Digest, hex, word ID, multiset and hasher benchmarks, instruction counts |
+| `purrdf-hash-conformance` | [crates/hash-conformance/OPTIMIZATIONS.md](../crates/hash-conformance/OPTIMIZATIONS.md) | Digest, SHAKE, hex, word ID, multiset and hasher benchmarks, instruction counts |
 | `purrdf-bench` | [crates/bench/OPTIMIZATIONS.md](../crates/bench/OPTIMIZATIONS.md) | `--shard K --shards N`, `--manifest`, streamed scale-corpus lane |
 | `purrdf-envelope-probe` | [crates/envelope-probe/OPTIMIZATIONS.md](../crates/envelope-probe/OPTIMIZATIONS.md) | Profile selection (`smoke` and larger) and `--groups N` |
 | `helper-census` | [crates/helper-census/OPTIMIZATIONS.md](../crates/helper-census/OPTIMIZATIONS.md) | Run one mode, narrow with `--root` and `--ledger` |

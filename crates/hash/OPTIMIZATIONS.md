@@ -44,7 +44,12 @@ fixed-key table hasher.
   use folded multiplies, or an AES accumulator when the build enables AES, with
   separate short-slice, 17 to 32 byte, and four-lane long-slice paths. No
   per-process seeding, so results repeat across runs of one build.
-- **Not accelerated.** MD5 and SHA-3/SHAKE are portable only.
+- **SHAKE output.** The reader writes complete 64-bit lanes directly in
+  little-endian order. For partial lanes it extracts just the requested
+  bytes. A SHAKE reader keeps its position across calls
+  and permutes only when a read needs the next block. It needs no output
+  buffer of its own.
+- **Portable paths.** MD5, SHA-3 and SHAKE use the same code on all targets.
 
 ## Opt-in
 

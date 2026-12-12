@@ -18,14 +18,21 @@ dispatch.
 ## Opt-in
 
 - **Bench targets.** `benches/digests.rs` (throughput at 64 B, 1 KiB and 1 MiB per
-  algorithm and path, base16 codecs, content-address readers, word identities and multiset
-  accounting), `benches/hasher.rs`
+  algorithm and path, SHAKE output, base16 codecs, content-address readers,
+  word identities and multiset accounting), `benches/hasher.rs`
   (table hasher latency per key class) and `benches/xxh64.rs`. Select one with
   `--bench`:
 
   ```sh
   cargo bench --locked -p purrdf-hash-conformance --bench hasher
   ```
+
+- **SHAKE output.** Each iteration in the `shake` group of `digests` clones
+  a finalized reader. The benchmark name gives the SHAKE variant, total
+  output bytes and bytes per call. The short runs use the first block to
+  isolate output costs at the read widths of ML-DSA and ML-KEM samplers.
+  The 3,072-byte runs include permutations between blocks. The group uses
+  40 samples, a 200 ms warm-up and 600 ms of measurement.
 
 - **Hex and multiset workloads.** In `digests`, the `hex` group uses decoded
   byte counts for valid input. `reject_first` counts refusals because the
@@ -42,7 +49,17 @@ dispatch.
 
 - **AES hasher.** The AES function is measured only when the build enables it, for
   example `RUSTFLAGS='-C target-feature=+aes'` or a `target-cpu` that has it.
-- **Instruction counts.** On Linux with a native instruction counter,
+- **Hash instruction counts.** Run
+  `cargo bench --locked -p purrdf-hash-conformance --bench digests -- --hash-instructions DIR`
+  on Linux with `perf`, `mkfifo` and access to `instructions:u`. Use a new
+  directory for each build. The report gives the iteration count, three
+  raw counts and an output witness for each workload. Compare the same
+  workload and iteration count with matching witnesses. The empty row
+  measures counter overhead. Input preparation, warm-up and validation
+  run outside the counter. Each SHAKE iteration includes the reader clone
+  and its cleanup. The other rows decode 2 MiB of hex into a 1 MiB caller
+  buffer, encode or decode a full word ID, or insert 1,024 multiset members.
+- **BLAKE3 instruction counts.** On Linux with a native instruction counter,
   `cargo bench --locked -p purrdf-hash-conformance --bench digests -- --blake3-instructions
   DIR` (a new receipts directory) runs the fixed-work independent-message comparison
   described in `docs/BENCHMARKS.md`: 16,384 deterministic messages per row, three

@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Digest throughput at 64 B, 1 KiB and 1 MiB, per algorithm and per path the
-//! host can run; base16 at 8 B to 1 MiB per encoding path
-//! and through every public entry point (the length switch included), and the
-//! 64-digit content-address readers. Report-only; not a gate.
+//! Digest throughput at 64 B, 1 KiB and 1 MiB per available path, SHAKE
+//! streaming, base16 codecs, content addresses, word IDs and multisets.
 
 #![allow(missing_docs)] // a bench target is not public API
 
@@ -18,7 +16,7 @@ use purrdf_hash::hex::{
 };
 use purrdf_hash::md5::Md5;
 use purrdf_hash::sha2::{Sha256, Sha512};
-use purrdf_hash::sha3::{Sha3_224, Sha3_256, Sha3_384, Sha3_512};
+use purrdf_hash::sha3::{Sha3_224, Sha3_256, Sha3_384, Sha3_512, Shake, ShakeReader};
 use purrdf_testkit::bench::{Bench, BenchmarkId, Throughput, bench_group};
 use purrdf_testkit::rng::xorshift64_next;
 
@@ -62,6 +60,54 @@ fn digests(c: &mut Bench) {
             backend.checksum(data).map_or(0, |crc| crc as u8)
         });
     }
+}
+
+fn squeeze<const SECURITY: usize, const BYTES: usize, const WIDTH: usize>(
+    start: &ShakeReader<SECURITY>,
+    out: &mut [u8; BYTES],
+) {
+    const { assert!(BYTES.is_multiple_of(WIDTH)) }
+    let mut reader = black_box(start).clone();
+    for chunk in out.as_chunks_mut::<WIDTH>().0 {
+        reader.squeeze(chunk);
+    }
+    black_box(out);
+}
+
+fn shake(c: &mut Bench) {
+    use purrdf_testkit::bench::BenchmarkGroup;
+    use std::time::Duration;
+
+    fn stream<const SECURITY: usize, const BYTES: usize, const WIDTH: usize>(
+        group: &mut BenchmarkGroup<'_>,
+    ) {
+        let mut sponge = Shake::<SECURITY>::new();
+        sponge.update(&input(34));
+        let start = sponge.finalize();
+        let mut out = [0; BYTES];
+        group.throughput(Throughput::Bytes(BYTES as u64));
+        let id = BenchmarkId::new(format!("shake{SECURITY}/{BYTES}"), WIDTH);
+        group.bench_function(id, |b| {
+            b.iter(|| squeeze::<SECURITY, BYTES, WIDTH>(&start, &mut out));
+        });
+    }
+
+    let mut group = c.benchmark_group("shake");
+    group
+        .sample_size(40)
+        .warm_up_time(Duration::from_millis(200))
+        .measurement_time(Duration::from_millis(600));
+    // Measure sampler reads within the first rate block, then include permutations.
+    stream::<256, 136, 1>(&mut group);
+    stream::<128, 168, 3>(&mut group);
+    stream::<256, 128, 128>(&mut group);
+    stream::<256, 3072, 1>(&mut group);
+    stream::<128, 3072, 3>(&mut group);
+    stream::<256, 3072, 8>(&mut group);
+    stream::<256, 3072, 128>(&mut group);
+    stream::<128, 3072, 3072>(&mut group);
+    stream::<256, 3072, 3072>(&mut group);
+    group.finish();
 }
 
 /// The length classes base16 is selected over: 8 bytes, a 16-, 20- and
@@ -415,6 +461,7 @@ fn multiset(c: &mut Bench) {
 bench_group!(
     benches,
     digests,
+    shake,
     hex,
     blake3,
     blake3_backends,
@@ -426,9 +473,13 @@ bench_group!(
 #[path = "support/blake3_instructions.rs"]
 mod blake3_instructions;
 
+#[cfg(target_os = "linux")]
+#[path = "support/instructions.rs"]
+mod instructions;
+
 fn main() -> std::process::ExitCode {
     #[cfg(target_os = "linux")]
-    if blake3_instructions::dispatch() {
+    if instructions::dispatch() {
         return std::process::ExitCode::SUCCESS;
     }
     purrdf_testkit::bench::main(option_env!("CARGO_TARGET_TMPDIR"), &[benches])
