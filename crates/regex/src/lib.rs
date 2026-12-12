@@ -718,6 +718,11 @@ impl<'h> Captures<'h> {
     }
 }
 
+/// Index a group's matched text.
+///
+/// # Panics
+/// When the group does not exist or did not participate in the match. Use
+/// [`Captures::get`] to test participation.
 impl Index<usize> for Captures<'_> {
     type Output = str;
     fn index(&self, index: usize) -> &str {
