@@ -110,14 +110,16 @@ impl<'a> FactSet<'a> {
     }
 }
 
-/// Delta terms whose frozen identity folds to another term, found by
-/// fallible equality. Only older value-based insertions create them.
+/// Delta terms whose frozen identity folds to another term, bucketed by a
+/// fallible hash and found by fallible equality. Only older value-based
+/// insertions create them.
 #[derive(Default)]
-struct DeltaAliases(Vec<(TermValue, Vec<DeltaTermId>)>);
+struct DeltaAliases(FastMap<u64, Vec<(TermValue, Vec<DeltaTermId>)>>);
 
 impl DeltaAliases {
     fn add(&mut self, identity: TermValue, id: DeltaTermId) -> Result<(), StorageError> {
-        for (known, ids) in &mut self.0 {
+        let bucket = self.0.entry(super::try_hash_of(&identity)?).or_default();
+        for (known, ids) in &mut *bucket {
             if known
                 .try_eq(&identity)
                 .map_err(|_| StorageError::AllocationFailed)?
@@ -130,13 +132,16 @@ impl DeltaAliases {
         let mut ids = Vec::new();
         ids.try_reserve(1).map_err(allocation)?;
         ids.push(id);
-        self.0.try_reserve(1).map_err(allocation)?;
-        self.0.push((identity, ids));
+        bucket.try_reserve(1).map_err(allocation)?;
+        bucket.push((identity, ids));
         Ok(())
     }
 
     fn get(&self, identity: &TermValue) -> Result<&[DeltaTermId], StorageError> {
-        for (known, ids) in &self.0 {
+        let Some(bucket) = self.0.get(&super::try_hash_of(identity)?) else {
+            return Ok(&[]);
+        };
+        for (known, ids) in bucket {
             if known
                 .try_eq(identity)
                 .map_err(|_| StorageError::AllocationFailed)?
@@ -295,6 +300,10 @@ impl MutableDataset {
                 TermValue::Iri(iri) => iris.insert(iri.as_str()),
                 _ => false,
             };
+            // `check_graph_name` admitted only an IRI or a blank, so
+            // `has_named_graph` hashes a leaf, which the inline work list holds
+            // without allocating. Widening `fresh` to other terms must make that
+            // lookup fallible first.
             if !unique || self.try_find_value(identity)?.is_some() || self.has_named_graph(identity)
             {
                 return Err(identity_in_use().into());

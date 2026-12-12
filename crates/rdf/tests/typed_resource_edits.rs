@@ -615,32 +615,35 @@ ex:h { rdf:nil rdf:first ex:other . }
     )));
 }
 
-const FIRST_ONLY_FIELDS: &[Field<'static>] = &[CELL_FIELDS[1], CELL_FIELDS[3]];
+const EDGE_FIELDS: &[Field<'static>] = &[CELL_FIELDS[1], CELL_FIELDS[2], CELL_FIELDS[3]];
 
 #[derive(Debug)]
-struct FirstOnly {
+struct EdgeFields {
     first: Option<TermValue>,
+    rest: Option<TermValue>,
     note: TermValue,
 }
 
-impl ResourceModel for FirstOnly {
+impl ResourceModel for EdgeFields {
     fn read<D: DatasetView>(
         reader: &mut ResourceReader<'_, D>,
     ) -> Result<Self, ReadError<D::ReadError>> {
         Ok(Self {
             first: reader.optional("first")?,
+            rest: reader.optional("rest")?,
             note: reader.scalar("note")?,
         })
     }
 
     fn write(&self, writer: &mut ResourceWriter<'_>) -> Result<(), Fault> {
         writer.optional("first", self.first.as_ref())?;
+        writer.optional("rest", self.rest.as_ref())?;
         writer.scalar("note", &self.note)
     }
 }
 
 #[test]
-fn the_list_terminator_refuses_a_first_edge_even_without_a_list_field() {
+fn the_list_terminator_refuses_any_edge_even_without_a_list_field() {
     let base = parse(
         r"
 ex:g {
@@ -650,9 +653,9 @@ ex:g {
 }
 ",
     );
-    let mapping = Mapping::new(CLASS, FIRST_ONLY_FIELDS).unwrap();
-    let nil = ResourceRef::<FirstOnly>::new(iri(rdf::NIL), GraphSelector::Named(iri(G))).unwrap();
-    let book = ResourceRef::<FirstOnly>::new(iri(A), GraphSelector::Named(iri(G))).unwrap();
+    let mapping = Mapping::new(CLASS, EDGE_FIELDS).unwrap();
+    let nil = ResourceRef::<EdgeFields>::new(iri(rdf::NIL), GraphSelector::Named(iri(G))).unwrap();
+    let book = ResourceRef::<EdgeFields>::new(iri(A), GraphSelector::Named(iri(G))).unwrap();
     let open = |address| {
         open_resource_edit(base.as_ref(), &mapping, address)
             .unwrap()
@@ -703,6 +706,19 @@ ex:g { rdf:nil a ex:Book ; rdf:first ex:stray ; ex:source ex:old . }
             .iter()
             .any(|record| record.quad.p == iri(rdf::FIRST))
     );
+
+    // Swapping the stray edge for the other edge leaves the terminator with an
+    // edge, even though the field that gained it is not the one that held it.
+    let mut edit = open_resource_edit(broken.as_ref(), &mapping, &nil)
+        .unwrap()
+        .unwrap();
+    edit.value.first = None;
+    edit.value.rest = Some(iri(REPLACEMENT));
+    assert!(matches!(
+        edit.plan(|_, _| unreachable!()),
+        Err(Fault::Field(failure)) if failure.location.field == "rest"
+            && matches!(failure.kind, FieldFault::ListIdentity)
+    ));
 }
 
 #[test]

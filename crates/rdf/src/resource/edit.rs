@@ -157,31 +157,41 @@ impl<'a, T: ResourceModel> ResourceEdit<'a, T> {
     }
 
     fn check_retained_spine(&self, updated: &[Option<Vec<TermValue>>]) -> Result<(), Fault> {
-        let mut conflict = None;
+        // The first list-edge field this edit changes, and the first list-edge
+        // field that holds a value once the edit is applied.
+        let mut changed = None;
+        let mut populated = None;
         for (field, ((original, initial), updated)) in self
             .mapping
             .fields()
             .iter()
             .zip(self.original.iter().zip(&self.encoded).zip(updated))
         {
-            if is_list_edge(field.predicate)
-                && !fields_equal(initial.as_deref(), updated.as_deref())?
-                && let Some(values) = updated.as_deref()
+            if !is_list_edge(field.predicate) {
+                continue;
+            }
+            let values = updated.as_deref();
+            if populated.is_none() && values.is_some_and(|values| !values.is_empty()) {
+                populated = Some(field);
+            }
+            if changed.is_none()
+                && !fields_equal(initial.as_deref(), values)?
+                && let Some(values) = values
                 && changes_assertions(field, original, values)?
             {
-                conflict = Some((field, values));
-                break;
+                changed = Some(field);
             }
         }
-        let Some((field, values)) = conflict else {
+        let Some(changed) = changed else {
             return Ok(());
         };
         let subject = self.reference.subject();
-        // The terminator ends every list in the graph, so it can never end an
-        // edit carrying a first or rest edge, whatever this mapping declares.
-        // Removing such an edge repairs it and stays valid.
-        let is_terminator =
-            matches!(subject, TermValue::Iri(iri) if iri == rdf::NIL) && !values.is_empty();
+        // The terminator ends every list in the graph, so an edit may not
+        // leave it holding a first or rest edge, whatever this mapping
+        // declares and whichever of the two fields changed. Removing the
+        // last such edge repairs it and stays valid.
+        let terminator_edge =
+            populated.filter(|_| matches!(subject, TermValue::Iri(iri) if iri == rdf::NIL));
         let mut is_cell = false;
         for cell in self.original.iter().flat_map(|field| &field.cells) {
             if cell.identity.try_eq(subject)? {
@@ -189,7 +199,7 @@ impl<'a, T: ResourceModel> ResourceEdit<'a, T> {
                 break;
             }
         }
-        if is_terminator || is_cell {
+        if let Some(field) = terminator_edge.or_else(|| is_cell.then_some(changed)) {
             return Err(Fault::field(
                 subject,
                 self.reference.graph(),
