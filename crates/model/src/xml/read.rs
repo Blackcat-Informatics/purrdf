@@ -77,6 +77,29 @@ impl<'de> Source<'de> {
         }
     }
 
+    /// A refusal of an integer outside its requested width.
+    fn ranged(
+        &self,
+        path: &ModelPath<'_>,
+        offset: usize,
+        reason: &'static str,
+        (value, bits, cause): (Spelled, u32, std::num::TryFromIntError),
+    ) -> ModelError {
+        match self.mapping(path, offset, reason) {
+            Ok(at) => ModelError::malformed(
+                path,
+                "XML model mapping",
+                RangeRefusal {
+                    at,
+                    value,
+                    bits,
+                    cause,
+                },
+            ),
+            Err(error) => error,
+        }
+    }
+
     /// A refusal that keeps the native conversion error that caused it.
     fn caused<C: NativeError + 'static>(
         &self,
@@ -119,6 +142,59 @@ impl<C: StructuredError> StructuredError for ScalarRefusal<C> {
             ErrorValue::ByteCount(self.at.byte_offset as u128),
         );
         visitor.value(Some("reason"), ErrorValue::Text(self.at.reason));
+        visitor.value(Some("cause"), ErrorValue::Cause(&self.cause));
+    }
+}
+
+/// The integer an XML scalar spelled, before any width was applied.
+#[derive(Clone, Copy, Debug)]
+enum Spelled {
+    Signed(i128),
+    Unsigned(u128),
+}
+
+/// A located refusal of an integer that the requested width cannot hold. It
+/// keeps the rejected value, the width in bits and the native range error.
+#[derive(Debug)]
+struct RangeRefusal {
+    at: MappingError,
+    value: Spelled,
+    bits: u32,
+    cause: std::num::TryFromIntError,
+}
+
+impl fmt::Display for RangeRefusal {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.value {
+            Spelled::Signed(value) => write!(out, "{}: {value}", self.at),
+            Spelled::Unsigned(value) => write!(out, "{}: {value}", self.at),
+        }?;
+        write!(out, " does not fit {} bits: {}", self.bits, self.cause)
+    }
+}
+
+impl std::error::Error for RangeRefusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
+impl StructuredError for RangeRefusal {
+    fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
+        visitor.variant("xml-model-integer-width");
+        visitor.value(
+            Some("byte_offset"),
+            ErrorValue::ByteCount(self.at.byte_offset as u128),
+        );
+        visitor.value(Some("reason"), ErrorValue::Text(self.at.reason));
+        visitor.value(
+            Some("value"),
+            match self.value {
+                Spelled::Signed(value) => ErrorValue::Signed(value),
+                Spelled::Unsigned(value) => ErrorValue::Unsigned(value),
+            },
+        );
+        visitor.value(Some("bits"), ErrorValue::Unsigned(u128::from(self.bits)));
         visitor.value(Some("cause"), ErrorValue::Cause(&self.cause));
     }
 }
@@ -173,12 +249,14 @@ impl<'de> Reader<'de> {
             tokens,
             tasks,
             open,
+            at,
             mut account,
             ..
         } = project;
         account.admit(&ModelPath::root(), |memory| {
             memory.release_vec(tasks)?;
-            memory.release_vec(open)
+            memory.release_vec(open)?;
+            memory.release_vec(at)
         })?;
         Ok(Self {
             source,
@@ -233,11 +311,11 @@ impl<'de> Reader<'de> {
                         .caused(path, offset, "expected a signed integer", cause)
                 })?;
                 fits_signed(bits, value).map_err(|cause| {
-                    self.source.caused(
+                    self.source.ranged(
                         path,
                         offset,
                         "signed integer outside the requested width",
-                        cause,
+                        (Spelled::Signed(value), bits, cause),
                     )
                 })?;
                 Ok(Scalar::Signed(value))
@@ -248,11 +326,11 @@ impl<'de> Reader<'de> {
                         .caused(path, offset, "expected a nonnegative integer", cause)
                 })?;
                 fits_unsigned(bits, value).map_err(|cause| {
-                    self.source.caused(
+                    self.source.ranged(
                         path,
                         offset,
                         "nonnegative integer outside the requested width",
-                        cause,
+                        (Spelled::Unsigned(value), bits, cause),
                     )
                 })?;
                 Ok(Scalar::Unsigned(value))

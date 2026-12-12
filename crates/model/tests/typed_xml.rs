@@ -356,7 +356,10 @@ fn flatten(capture: &Capture<'_>, facts: &mut Vec<String>) {
             ErrorValue::Code(text) | ErrorValue::Text(text) => {
                 facts.push(format!("{name}={text}"));
             }
-            ErrorValue::ByteCount(count) => facts.push(format!("{name}={count}")),
+            ErrorValue::ByteCount(count) | ErrorValue::Unsigned(count) => {
+                facts.push(format!("{name}={count}"));
+            }
+            ErrorValue::Signed(value) => facts.push(format!("{name}={value}")),
             ErrorValue::Character(value) => facts.push(format!("{name}={value}")),
             ErrorValue::Cause(cause) => flatten(&Capture::read(*cause), facts),
             _ => {}
@@ -377,9 +380,10 @@ fn mapping(error: &ModelError) -> (usize, String) {
     let facts = facts(error);
     assert_eq!(facts[0], "model.malformed", "{facts:?}");
     assert!(
-        facts
-            .iter()
-            .any(|fact| fact == "xml-model-mapping" || fact == "xml-model-scalar"),
+        facts.iter().any(|fact| matches!(
+            fact.as_str(),
+            "xml-model-mapping" | "xml-model-scalar" | "xml-model-integer-width"
+        )),
         "{facts:?}"
     );
     let find = |key: &str| {
@@ -939,8 +943,13 @@ fn scalar_refusals_keep_the_offset_the_requested_width_and_the_native_cause() {
         assert_eq!(accepted.unwrap(), ok);
         let seen = facts(&refused.unwrap_err());
         assert_eq!(seen[0], "model.malformed", "{seen:?}");
-        assert!(seen.contains(&"xml-model-scalar".to_owned()), "{seen:?}");
+        assert!(
+            seen.contains(&"xml-model-integer-width".to_owned()),
+            "{seen:?}"
+        );
         assert!(seen.contains(&format!("byte_offset={offset}")), "{seen:?}");
+        assert!(seen.contains(&format!("value={bad}")), "{seen:?}");
+        assert!(seen.contains(&"bits=8".to_owned()), "{seen:?}");
         assert!(
             seen.contains(&"integer-conversion-range".to_owned()),
             "{seen:?}"
