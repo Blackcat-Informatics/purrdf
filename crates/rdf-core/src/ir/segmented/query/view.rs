@@ -892,6 +892,13 @@ impl crate::ContentIdentified for SegmentedStackQuery<'_> {
 impl DatasetView for SegmentedStackQuery<'_> {
     type Id = GlobalTermId;
     type ReadError = SegmentedError;
+
+    fn visit_read_error<'error>(
+        error: &'error Self::ReadError,
+        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+    ) {
+        purrdf_hash::error::StructuredError::visit(error, visitor);
+    }
     type TermGuard<'a>
         = SegmentedStackTermGuard<'a>
     where

@@ -17,14 +17,30 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub(super) fn expanded_to_dataset(document: JsonValue) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-    carrier_to_dataset(expanded_to_carrier(document)?)
+    expanded_to_dataset_observed(document, None)
 }
 
+pub(super) fn expanded_to_dataset_observed(
+    document: JsonValue,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
+    carrier_to_dataset(expanded_to_carrier_impl(document, census)?)
+}
+
+#[cfg(test)]
 pub(super) fn expanded_to_carrier(document: JsonValue) -> Result<Document, RdfDiagnostic> {
-    let flattened = super::node_map::flatten(
+    expanded_to_carrier_impl(document, None)
+}
+
+fn expanded_to_carrier_impl(
+    document: JsonValue,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+) -> Result<Document, RdfDiagnostic> {
+    let flattened = super::node_map::flatten_observed(
         super::node_map::Input::Owned(document),
         super::JsonLdFlattenLimits::DEFAULT,
         super::node_map::Issuance::Rdf,
+        census,
     )?;
     if flattened.semantic_index {
         return Err(decode(

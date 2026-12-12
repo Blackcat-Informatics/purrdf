@@ -158,6 +158,13 @@ or modified texts, incomplete Cargo archive sets, private working material and
 acquired XML payloads, and retain per-artifact digest receipts. The C install
 places the same notices in `share/purrdf/licenses/` beside the native library.
 
+The Linux CLI's Debian and RPM packages install the Cargo dependency notices,
+Rust standard-library notices and system musl copyright in
+`/usr/share/licenses/purrdf`. The tar archive carries those notices in
+`licenses/`. The RPM `License` field points to the installed notice directory
+instead of asserting one expression for the executable. The build-input
+inventory does not establish an exact set of linked components.
+
 Python `License-Expression` describes the containing distribution, so it also
 names the applicable inherited and linked component grants. The source archive
 matches the material actually shipped. Both `License-Expression` and the

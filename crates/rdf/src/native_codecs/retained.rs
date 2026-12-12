@@ -307,6 +307,12 @@ impl core::fmt::Display for BorrowedReadError {
 
 impl std::error::Error for BorrowedReadError {}
 
+impl purrdf_hash::error::StructuredError for BorrowedReadError {
+    purrdf_hash::error_visit! {
+        WorkspaceUnavailable => "retained-rdf-workspace-unavailable" {},
+    }
+}
+
 impl From<Infallible> for BorrowedReadError {
     fn from(impossible: Infallible) -> Self {
         match impossible {}
@@ -350,6 +356,13 @@ impl DatasetView for BorrowedDataset<'_> {
     }
     type Id = TermId;
     type ReadError = BorrowedReadError;
+
+    fn visit_read_error<'error>(
+        error: &'error Self::ReadError,
+        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+    ) {
+        purrdf_hash::error::StructuredError::visit(error, visitor);
+    }
     type TermGuard<'a>
         = TermRef<'a>
     where

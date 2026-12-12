@@ -799,6 +799,13 @@ impl<D: DatasetView> DatasetView for ResidueView<'_, D> {
     }
     type Id = D::Id;
     type ReadError = D::ReadError;
+
+    fn visit_read_error<'error>(
+        error: &'error Self::ReadError,
+        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+    ) {
+        D::visit_read_error(error, visitor);
+    }
     type TermGuard<'a>
         = D::TermGuard<'a>
     where

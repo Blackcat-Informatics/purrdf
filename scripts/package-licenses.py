@@ -230,7 +230,7 @@ def closure(start: str, nodes: dict[str, dict]) -> set[str]:
     return visited
 
 
-def profiles(meta: dict) -> dict[str, tuple[Path, set[str], bool]]:
+def profiles(meta: dict, cli: str | None = None) -> dict[str, tuple[Path, set[str], bool]]:
     packages = {package["id"]: package for package in meta["packages"]}
     members = {
         identifier: packages[identifier] for identifier in meta["workspace_members"]
@@ -241,14 +241,14 @@ def profiles(meta: dict) -> dict[str, tuple[Path, set[str], bool]]:
         for identifier, package in members.items()
         if package.get("publish") != []
     }
-    for name, crate, location in (
+    linked = [
         ("python", "purrdf-python", "bindings/python"),
         ("npm", "purrdf-wasm", "crates/rdf-wasm/js"),
         ("c", "purrdf-capi", "crates/rdf-capi"),
-    ):
-        identifier = next(
-            key for key, value in members.items() if value["name"] == crate
-        )
+    ]
+    cli_profiles = [("cli", "purrdf-cli", cli)] if cli is not None else []
+    for name, crate, location in linked + cli_profiles:
+        identifier = next(key for key, value in members.items() if value["name"] == crate)
         result[name] = (ROOT / location, closure(identifier, nodes), True)
     result["python-rdflib"] = (ROOT / "bindings/python-rdflib-shadow", set(), False)
     return dict(sorted(result.items()))
@@ -1454,7 +1454,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--recipient-root",
-        help="relative npm recipient path inside an assembled playground or Pages tree",
+        help="npm recipient path inside a built site, or output root for --write --profile cli",
     )
     parser.add_argument(
         "--require-cargo-set",
@@ -1491,7 +1491,7 @@ def main() -> int:
         return 0
     meta = metadata()
     inherited = inventory()
-    targets = profiles(meta)
+    targets = profiles(meta, args.recipient_root if args.profile == "cli" and args.write else None)
     if args.profile and args.profile not in targets:
         parser.error(f"unknown profile {args.profile!r}")
     selected = {args.profile: targets[args.profile]} if args.profile else targets

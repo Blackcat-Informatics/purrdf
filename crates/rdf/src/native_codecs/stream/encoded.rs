@@ -417,7 +417,7 @@ pub fn parse_dataset_from_encoded_reader<
                                 .map_err(|diagnostic| workspace.diagnostic(diagnostic, Some(1)))?;
                         }
                         parser
-                            .finish()
+                            .finish(None)
                             .map_err(|diagnostic| EncodedReadError::Parse {
                                 diagnostic,
                                 source: None,

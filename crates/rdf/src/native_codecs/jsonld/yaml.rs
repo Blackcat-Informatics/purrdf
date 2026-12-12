@@ -143,7 +143,17 @@ pub(in crate::native_codecs) fn parse_into_scope(
     options: &YamlLdOptions,
     context: Option<&CompiledJsonLdContext>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-    super::value_into_scope(basic_value(bytes, options)?, base, context)
+    parse_into_scope_observed(bytes, base, options, context, None)
+}
+
+pub(in crate::native_codecs) fn parse_into_scope_observed(
+    bytes: &[u8],
+    base: &mut purrdf_iri::BaseScope,
+    options: &YamlLdOptions,
+    context: Option<&CompiledJsonLdContext>,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
+    super::value_into_scope(basic_value(bytes, options)?, base, context, census)
 }
 
 pub(super) fn basic_value(bytes: &[u8], options: &YamlLdOptions) -> Result<Value, RdfDiagnostic> {

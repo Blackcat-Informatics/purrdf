@@ -813,6 +813,7 @@ pub(crate) enum Command {
         command: crate::word_id::Command,
     },
     Fingerprint(FingerprintArgs),
+    Shape(ShapeArgs),
     GlobRdf(GlobRdfArgs),
     GlobFilesRdf(GlobFilesRdfArgs),
     GlobDescriptionRdf(GlobDescriptionRdfArgs),
@@ -875,6 +876,7 @@ impl Subcommands for Command {
 
 ]), groups: Vec::new(), subcommands: Some(<crate::word_id::Command as Subcommands>::variants()) } },
             Variant { name: "fingerprint", summary: "Present a full BLAKE3 identity with native emoji, spoken labels and randomart.", details: "Present a full BLAKE3 identity with native emoji, spoken labels and randomart.", spec: <FingerprintArgs as Node>::spec() },
+            Variant { name: "shape", summary: "Print aggregate figures of an RDF dataset as one JSON document.", details: "Print aggregate figures without term spellings or input paths. Counts from one through four are bucketed.", spec: <ShapeArgs as Node>::spec() },
             Variant { name: "glob-rdf", summary: "Execute an RDF-authored plan and emit its description and membership provenance.", details: "Execute an RDF-authored plan and emit its description and membership provenance.", spec: <GlobRdfArgs as Node>::spec() },
             Variant { name: "glob-files-rdf", summary: "Expand an RDF-authored path plan within a Linux directory and emit provenance.", details: "Expand an RDF-authored path plan within a Linux directory and emit provenance.", spec: <GlobFilesRdfArgs as Node>::spec() },
             Variant { name: "glob-description-rdf", summary: "Create or verify a versioned compiled RDF glob description.", details: "Create or verify a versioned compiled RDF glob description.", spec: <GlobDescriptionRdfArgs as Node>::spec() },
@@ -975,6 +977,7 @@ Arg::new("output", Kind::Positional, "OUT", "Answer path `OUT`, or `-` for stdou
                 command: <crate::word_id::Command as Subcommands>::build(p.subcommand()?)?,
             }),
             "fingerprint" => Ok(Self::Fingerprint(<FingerprintArgs as Node>::build(p)?)),
+            "shape" => Ok(Self::Shape(<ShapeArgs as Node>::build(p)?)),
             "glob-rdf" => Ok(Self::GlobRdf(<GlobRdfArgs as Node>::build(p)?)),
             "glob-files-rdf" => Ok(Self::GlobFilesRdf(<GlobFilesRdfArgs as Node>::build(p)?)),
             "glob-description-rdf" => Ok(Self::GlobDescriptionRdf(
@@ -1319,6 +1322,72 @@ impl Node for FingerprintArgs {
             symbols: m.parsed_req("symbols", parse_number::<usize>)?,
             max_bytes: m.parsed_req("max_bytes", parse_number::<usize>)?,
             max_work: m.parsed_req("max_work", parse_number::<u64>)?,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ShapeArgs {
+    pub from: Option<CliRdfFormat>,
+    pub base: Option<String>,
+    pub no_labelling: bool,
+    pub labelling_limit: Option<u64>,
+    pub input: String,
+}
+
+impl Node for ShapeArgs {
+    fn args() -> Vec<Arg> {
+        vec![
+            Arg::new("from", Kind::Value, "FORMAT", "Input format override.")
+                .long("from")
+                .choice::<CliRdfFormat>(),
+            Arg::new(
+                "base",
+                Kind::Value,
+                "IRI",
+                "Base IRI for relative input references.",
+            )
+            .long("base"),
+            Arg::new(
+                "no_labelling",
+                Kind::Switch,
+                "NO_LABELLING",
+                "Omit the canonical labelling figure.",
+            )
+            .long("no-labelling"),
+            Arg::new(
+                "labelling_limit",
+                Kind::Value,
+                "UNITS",
+                "Bound the search for the canonical labelling figure.",
+            )
+            .long("labelling-limit")
+            .conflicts(&["no_labelling"])
+            .checked(|value| parse_number::<u64>(value).map(drop)),
+            Arg::new(
+                "input",
+                Kind::Positional,
+                "IN",
+                "Input path, or - for stdin.",
+            )
+            .default_value("-"),
+        ]
+    }
+
+    fn build(p: &Parsed) -> Result<Self, ArgError> {
+        let m = &p.matches;
+        Ok(Self {
+            from: m.choice::<CliRdfFormat>("from")?,
+            base: m
+                .opt_string("base")?
+                .map(|base| {
+                    parse_base_iri(&base)
+                        .map_err(|_| ArgError("shape: --base requires an absolute IRI".into()))
+                })
+                .transpose()?,
+            no_labelling: m.flag("no_labelling"),
+            labelling_limit: m.parsed("labelling_limit", parse_number::<u64>)?,
+            input: m.string("input")?,
         })
     }
 }
@@ -4369,6 +4438,7 @@ impl Cli {
                 paths.push(args.directory.clone());
             }
             Command::GlobDescriptionRdf(args) => paths.push(PathBuf::from(&args.plan)),
+            Command::Shape(args) => paths.push(PathBuf::from(&args.input)),
             Command::GlobSet(GlobSetArgs { .. }) | Command::Fingerprint(FingerprintArgs { .. }) => {
             }
             Command::WordId { command } => command.paths(&mut paths),

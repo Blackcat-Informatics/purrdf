@@ -29,7 +29,7 @@ fn run(args: &[&str]) -> (i32, String, String) {
 /// capability no operator will find, which is indistinguishable from not shipping it. This
 /// pinned list is what keeps a new verb from being added to the tree and left off the surface
 /// an installed consumer actually meets.
-const SUBCOMMANDS: [&str; 16] = [
+const SUBCOMMANDS: [&str; 17] = [
     "convert",
     "query",
     "update",
@@ -39,6 +39,7 @@ const SUBCOMMANDS: [&str; 16] = [
     "validate",
     "shex",
     "describe",
+    "shape",
     "project",
     "lift",
     "pack",
@@ -52,9 +53,17 @@ const SUBCOMMANDS: [&str; 16] = [
 fn top_level_help_lists_all_subcommands() {
     let (code, stdout, _) = run(&["--help"]);
     assert_eq!(code, 0, "`--help` exits 0");
+    let commands = stdout
+        .split_once("\nCommands:\n")
+        .expect("a command section")
+        .1
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_whitespace().next())
+        .collect::<Vec<_>>();
     for subcommand in SUBCOMMANDS {
         assert!(
-            stdout.contains(subcommand),
+            commands.contains(&subcommand),
             "top-level help must list `{subcommand}`; got:\n{stdout}"
         );
     }

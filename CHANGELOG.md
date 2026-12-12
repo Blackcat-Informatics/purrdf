@@ -6,6 +6,16 @@ breaking change bumps the major version, a minor bump is additive, and a patch
 bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 0.x.
 
+## [Unreleased]
+
+### SPARQL
+
+- Add `InternedSolutions::try_value_of_typed`, `try_cell_typed`, and
+  `try_cell_owned_typed` to inspect original result-cell lookup failures
+  without formatting or allocating a diagnostic. Owned cell storage still
+  uses its original allocation account. Existing accessors keep their error
+  propagation and admission behavior.
+
 ## [5.1.2] - 2026-12-08
 
 ### Canonicalization

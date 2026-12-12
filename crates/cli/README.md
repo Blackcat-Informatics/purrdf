@@ -1321,6 +1321,87 @@ purrdf --canonical-search unlimited --canonicalization-receipts canonicalization
 purrdf --loss-ledger describe --iri http://example.org/alice --to rdfxml star.ttl
 ```
 
+## `shape`
+
+```text
+purrdf shape [--from FORMAT] [--base IRI] [--no-labelling | --labelling-limit UNITS] [IN]
+```
+
+Print one JSON document of aggregate figures and no term spellings or input
+paths. The figures help size a reader or container for a private dataset.
+Accept native RDF text, GTS and verified pack input. Detect gzip and Zstandard
+transport on text and GTS. A pack must arrive as immutable, unwrapped bytes.
+Use `--from` for stdin or when the path has no known extension.
+
+| Key | Figure |
+| --- | --- |
+| `counts` | Quads, distinct term IRIs and literals, blank nodes, named graphs, triple terms, reifiers and annotations |
+| `max_triple_term_depth` | The deepest nesting of a triple term, zero if there is none |
+| `blank_siblings` | Number of blank parents, maximum like group and histogram of the largest like group per blank parent |
+| `literal_length_bytes_histogram` | The lexical-form UTF-8 length of each distinct literal |
+| `datatypes` | Counts by named XSD datatype and one bucket for other datatypes. Language-tagged literals have their own count |
+| `language_tags` | Folded tagged-literal and distinct-tag counts, plus distinct written variants by case |
+| `canonical_labelling` | Lines, total encoded bytes and mean bytes per line in thousandths, or a typed refusal or omission |
+
+Two blank children share a first-degree description when their incident quads
+agree in direction, predicate, graph and far end, taking the parent as one
+marked end, preserving a self-loop and making other blank ends anonymous. Repeated
+descriptions of distinct incident quads remain distinct entries. The sibling
+histogram uses quads, not reifier or annotation rows. The IRI count excludes
+datatype IRIs that do not occur as RDF terms. The named datatype cells cover
+the XSD value spaces PurRDF models and the names `language`, `Name`,
+`NCName` and `NMTOKEN`. No other datatype names are printed.
+
+`case_forms` counts each distinct combination of lexical text, written tag
+and direction. A repeated literal does not count again, including across
+graphs or GTS segments. A change in the written tag counts again even if the
+dataset folds both spellings to the same term. Tags with no uppercase letter
+are lower case, tags with uppercase and no lowercase letters are upper case,
+and the rest are mixed. Text and GTS print identical figures for the same
+dataset and written variants. A pack lacks written-tag provenance and reports
+`{"status":"omitted","reason":"pack-holds-only-folded-tag"}` for that field.
+
+The JSON schema version is `1`. Histogram bins cover zero, one, two through
+three, four through seven, and successive powers of two. Only nonempty bins
+print. The small-count threshold is five. One through four print as `"<5"`,
+while zero and counts of at least five initially print exactly. A maximum or
+depth can print exactly unless it would pin a hidden count.
+
+The verb also withholds figures when published totals, histograms or statement
+position bounds would let a reader recover a small count. The calculation
+uses each printed form as an interval. A bounded check then looks for
+concrete joint assignments under the aggregate constraints. A cell marked
+`"<5"` retains at least three possibilities, including four. A withheld
+cell or a lower-bounded total retains at least two. The literal totals constrain both
+the length and datatype breakdowns. Every folded tagged literal has at
+least one written variant and at most one in each of the all-lower and
+all-upper classes. Parent counts and the minimum ordinary rows required
+by the sibling groups constrain the histogram together. Distinct row
+totals cannot exceed the combinations of permitted terms and graph slots.
+If the bounded check cannot establish alternatives, related figures are
+withheld or report `small-counts-would-be-exposed` as a typed omission. The labelling weight
+prints when the canonical line count is already known from the printed
+default-graph quad count. Named graphs, reifier subjects and annotation
+occurrences do not disclose the extra line counts for those layers. Labelling
+figures for fewer than five lines are also omitted.
+
+The verb needs a resident dataset for distinct counts, sibling comparisons
+and labelling. N-Triples, N-Quads and HexTuples stream decoded source lines.
+Other text sources buffer the input first. Legacy GTS streams into its native
+fold. Generation two buffers the input for its native fold. A pack is
+verified and measured over the same immutable bytes.
+Pack certification uses the engine's finite search budget and reconstructs
+a temporary owned dataset to compute the canonical digest. That dataset
+contributes to peak memory even with `--no-labelling`, which skips only
+the report's canonical lines. The written-tag census uses temporary
+storage proportional to the distinct lexical spellings. The aggregate
+pass admits the term and blank-incidence indexes before growing them.
+
+Output goes only to stdout. Receipt requests, loss ledgers, JSON-LD output
+options and GTS authentication controls are not accepted by this verb.
+Pack verification receipts remain internal. A read refusal names the
+failure class without quoting the file path, source text or parser message.
+
 ## `project`
 
 ```text

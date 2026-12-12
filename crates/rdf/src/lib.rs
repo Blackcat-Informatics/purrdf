@@ -53,6 +53,8 @@ mod gts_import_blobs;
 mod gts_import_graph;
 mod gts_import_sink;
 mod gts_language_fold;
+mod language_tag_forms;
+pub use language_tag_forms::LanguageTagForms;
 mod gts_resolve;
 // Full content-chain verification: COSE signatures + expected-head replay +
 // digest inclusion, re-exported through the `gts` adapter surface below.
@@ -128,9 +130,9 @@ pub use gts_import_graph::import_gts_graph;
 pub use gts_import_sink::{
     GtsTextExport, export_gts_rdf_nquads_from_reader_with_dictionary,
     export_gts_rdf_nquads_with_dictionary, export_gts_rdf_nquads_with_dictionary_and_limits,
-    import_gts_events, import_gts_events_with_dictionary,
-    import_gts_events_with_dictionary_and_limits, import_gts_events_with_limits,
-    import_gts_indexed_term,
+    import_gts_events, import_gts_events_from_reader_with_language_tag_forms,
+    import_gts_events_with_dictionary, import_gts_events_with_dictionary_and_limits,
+    import_gts_events_with_limits, import_gts_indexed_term,
 };
 pub use native_codecs::jsonld::{
     CompiledJsonLdContext, JSON_LD_SERIALIZE_OPTIONS_VERSION, JsonLdContainer, JsonLdContextLimits,
@@ -163,10 +165,11 @@ pub use native_codecs::{
     SourceOccurrence, SourceOccurrences, SourceOriginId, SourceOriginKind, SourceRole, SourceRule,
     SourceSemanticReference, SourceStatementKind, SourceTermOrigin, SpanTable, StatementLayer,
     classify, classify_source, empty_named_graphs_dropped, parse_dataset, parse_dataset_controlled,
-    parse_dataset_from_encoded_reader, parse_dataset_from_reader, parse_dataset_reporting_failure,
-    parse_dataset_with, serialize_dataset, serialize_dataset_to_format,
-    serialize_dataset_to_format_with_jsonld_options, serialize_dataset_to_writer,
-    serialize_dataset_to_writer_with, serialize_dataset_with,
+    parse_dataset_from_encoded_reader, parse_dataset_from_reader,
+    parse_dataset_from_reader_with_language_tag_forms, parse_dataset_reporting_failure,
+    parse_dataset_with, parse_dataset_with_language_tag_forms, serialize_dataset,
+    serialize_dataset_to_format, serialize_dataset_to_format_with_jsonld_options,
+    serialize_dataset_to_writer, serialize_dataset_to_writer_with, serialize_dataset_with,
     serialize_dataset_with_jsonld_options, transcode_under_document_base,
 };
 pub use native_quads::{

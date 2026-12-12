@@ -2354,6 +2354,13 @@ impl crate::ContentIdentified for SegmentedSession {
 impl DatasetView for SegmentedSession {
     type Id = GlobalTermId;
     type ReadError = SegmentedError;
+
+    fn visit_read_error<'error>(
+        error: &'error Self::ReadError,
+        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+    ) {
+        purrdf_hash::error::StructuredError::visit(error, visitor);
+    }
     type TermGuard<'a> = SegmentedTermGuard;
     type ProbePlan = ();
 

@@ -108,6 +108,32 @@ pub fn parse_dataset_from_reader<R: Read>(
     media_type: &str,
     base_iri: Option<&str>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
+    parse_dataset_from_reader_impl(reader, media_type, base_iri, None)
+}
+
+/// Parse RDF from a reader and count distinct tagged literals by written case.
+///
+/// The line-oriented codecs still stream the source. The returned dataset
+/// retains the same term identity as [`parse_dataset_from_reader`].
+///
+/// # Errors
+/// Returns the original read, parse, admission or census storage diagnostic.
+pub fn parse_dataset_from_reader_with_language_tag_forms<R: Read>(
+    reader: R,
+    media_type: &str,
+    base_iri: Option<&str>,
+) -> Result<(Arc<RdfDataset>, crate::LanguageTagForms), RdfDiagnostic> {
+    let mut census = crate::language_tag_forms::LanguageTagCensus::default();
+    let dataset = parse_dataset_from_reader_impl(reader, media_type, base_iri, Some(&mut census))?;
+    Ok((dataset, census.forms()))
+}
+
+fn parse_dataset_from_reader_impl<R: Read>(
+    reader: R,
+    media_type: &str,
+    base_iri: Option<&str>,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let format = classify(media_type)?;
     if !format.is_line_oriented() {
         // Not streamable by its grammar: read it whole, exactly as the caller would
@@ -117,7 +143,14 @@ pub fn parse_dataset_from_reader<R: Read>(
         reader
             .read_to_end(&mut bytes)
             .map_err(|error| read_error(&error))?;
-        return super::parse_dataset(&bytes, media_type, base_iri);
+        return super::parse::parse_dataset_mode(
+            &bytes,
+            media_type,
+            base_iri,
+            super::text_parse::LineParseMode::Auto,
+            census,
+        )
+        .map(|(dataset, _)| dataset);
     }
     // The caller's base reaches the streaming lane too. Every line-oriented grammar here
     // admits NO relative reference, so the base is never applied — but a refusal that
@@ -128,7 +161,7 @@ pub fn parse_dataset_from_reader<R: Read>(
     // Panic-guarded like every other codec entry point, so a codec unwind becomes a
     // structured diagnostic rather than tearing down the caller.
     catch_unwind(AssertUnwindSafe(|| {
-        stream_line_format(reader, format, base)
+        stream_line_format(reader, format, base, census)
     }))
     .unwrap_or_else(|payload| {
         Err(RdfDiagnostic::error(
@@ -147,6 +180,7 @@ fn stream_line_format<R: Read>(
     reader: R,
     format: NativeRdfFormat,
     base: purrdf_iri::BaseScope,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     match format {
         NativeRdfFormat::HexTuples => {
@@ -155,7 +189,7 @@ fn stream_line_format<R: Read>(
             while let Some(line) = lines.next_line()? {
                 parser.push_line(line)?;
             }
-            parser.finish()
+            parser.finish(census)
         }
         // N-Triples / N-Quads: `LineStreamParser::new` re-checks the format and rejects
         // anything else, so the line family cannot be entered by the wrong door.
@@ -165,7 +199,12 @@ fn stream_line_format<R: Read>(
             while let Some(line) = lines.next_line()? {
                 parser.push_line(line)?;
             }
-            super::parse::dataset_from_text_ser_graph(&parser.finish())
+            let graph = parser.finish();
+            let dataset = super::parse::dataset_from_text_ser_graph(&graph)?;
+            if let Some(census) = census {
+                census.record_text_graph(&graph)?;
+            }
+            Ok(dataset)
         }
     }
 }

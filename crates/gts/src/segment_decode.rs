@@ -260,6 +260,29 @@ pub trait ResolvedSink {
         o: Self::Id,
     ) -> Result<Self::Id, Self::Error>;
 
+    /// Observe the source identifiers of a successfully resolved triple term.
+    /// Degraded triple terms have no component edges and do not call this hook.
+    fn resolved_triple_source(
+        &mut self,
+        _segment_index: u64,
+        _term: usize,
+        _components: Triple3,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// Observe the source identifiers of a successfully emitted RDF row.
+    /// Identifiers are segment-local and preserve distinctions that the
+    /// target's interner may fold away.
+    fn emitted_row_source(
+        &mut self,
+        _segment_index: u64,
+        _terms: &[usize],
+        _graph: Option<usize>,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// Push a resolved quad row (`g` is `None` for the default graph).
     fn push_quad(
         &mut self,
@@ -758,7 +781,8 @@ impl<S: ResolvedSink, D: ResolutionStorage<S::Id>> SegmentResolver<S, D> {
                 if !self.consumer_accepting() {
                     return Ok(());
                 }
-                let (segment, [s, p, o], g) = row.map_err(|error| self.row_failure(error))?;
+                let (segment, source @ [s, p, o], source_graph) =
+                    row.map_err(|error| self.row_failure(error))?;
                 let ResolveOutcome::Resolved(s) = self.resolve_term(segment, s, "quad subject")?
                 else {
                     return Ok(());
@@ -772,7 +796,7 @@ impl<S: ResolvedSink, D: ResolutionStorage<S::Id>> SegmentResolver<S, D> {
                 else {
                     return Ok(());
                 };
-                let g = match g {
+                let g = match source_graph {
                     Some(id) => match self.resolve_term(segment, id, "quad graph name")? {
                         ResolveOutcome::Resolved(id) => Some(id),
                         ResolveOutcome::Cancelled => return Ok(()),
@@ -780,6 +804,8 @@ impl<S: ResolvedSink, D: ResolutionStorage<S::Id>> SegmentResolver<S, D> {
                     None => None,
                 };
                 self.sink.push_quad(segment, s, p, o, g)?;
+                self.sink
+                    .emitted_row_source(segment, &source, source_graph)?;
                 if !self.consumer_accepting() {
                     return Ok(());
                 }
@@ -799,7 +825,7 @@ impl<S: ResolvedSink, D: ResolutionStorage<S::Id>> SegmentResolver<S, D> {
                 if !self.consumer_accepting() {
                     return Ok(());
                 }
-                let (segment, [reifier, s, p, o], g) =
+                let (segment, source @ [reifier, s, p, o], source_graph) =
                     row.map_err(|error| self.row_failure(error))?;
                 let ResolveOutcome::Resolved(reifier) =
                     self.resolve_term(segment, reifier, "reifier")?
@@ -821,7 +847,7 @@ impl<S: ResolvedSink, D: ResolutionStorage<S::Id>> SegmentResolver<S, D> {
                 else {
                     return Ok(());
                 };
-                let g = match g {
+                let g = match source_graph {
                     Some(id) => match self.resolve_term(segment, id, "reifier graph name")? {
                         ResolveOutcome::Resolved(id) => Some(id),
                         ResolveOutcome::Cancelled => return Ok(()),
@@ -829,6 +855,8 @@ impl<S: ResolvedSink, D: ResolutionStorage<S::Id>> SegmentResolver<S, D> {
                     None => None,
                 };
                 self.sink.push_reifier(segment, reifier, s, p, o, g)?;
+                self.sink
+                    .emitted_row_source(segment, &source, source_graph)?;
                 if !self.consumer_accepting() {
                     return Ok(());
                 }
@@ -848,7 +876,8 @@ impl<S: ResolvedSink, D: ResolutionStorage<S::Id>> SegmentResolver<S, D> {
                 if !self.consumer_accepting() {
                     return Ok(());
                 }
-                let (segment, [r, p, v], g) = row.map_err(|error| self.row_failure(error))?;
+                let (segment, source @ [r, p, v], source_graph) =
+                    row.map_err(|error| self.row_failure(error))?;
                 let ResolveOutcome::Resolved(r) =
                     self.resolve_term(segment, r, "annotation reifier")?
                 else {
@@ -864,7 +893,7 @@ impl<S: ResolvedSink, D: ResolutionStorage<S::Id>> SegmentResolver<S, D> {
                 else {
                     return Ok(());
                 };
-                let g = match g {
+                let g = match source_graph {
                     Some(id) => match self.resolve_term(segment, id, "annotation graph name")? {
                         ResolveOutcome::Resolved(id) => Some(id),
                         ResolveOutcome::Cancelled => return Ok(()),
@@ -872,6 +901,8 @@ impl<S: ResolvedSink, D: ResolutionStorage<S::Id>> SegmentResolver<S, D> {
                     None => None,
                 };
                 self.sink.push_annotation(segment, r, p, v, g)?;
+                self.sink
+                    .emitted_row_source(segment, &source, source_graph)?;
                 if !self.consumer_accepting() {
                     return Ok(());
                 }
@@ -1115,13 +1146,16 @@ impl<S: ResolvedSink, D: ResolutionStorage<S::Id>> SegmentResolver<S, D> {
                 self.sink.intern_unbound_triple(segment_index, gts_id)?
             }
             TermKind::Triple => {
-                let (s, p, o) = self.triple_components(segment_index, gts_id, &term)?;
+                let source @ (s, p, o) = self.triple_components(segment_index, gts_id, &term)?;
                 let (s, p, o) = (
                     self.resolved_dependency(segment_index, s, "reified subject")?,
                     self.resolved_dependency(segment_index, p, "reified predicate")?,
                     self.resolved_dependency(segment_index, o, "reified object")?,
                 );
-                self.sink.intern_triple(segment_index, gts_id, s, p, o)?
+                let id = self.sink.intern_triple(segment_index, gts_id, s, p, o)?;
+                self.sink
+                    .resolved_triple_source(segment_index, gts_id, source)?;
+                id
             }
         };
         Ok(our_id)

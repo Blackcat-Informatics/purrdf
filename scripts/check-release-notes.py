@@ -2,16 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-"""Validate the committed GitHub summary before tagging or publishing.
-
-The complete changelog remains the detailed history. GitHub rejects release
-bodies above its reported 125,000-character limit; a 64 KiB UTF-8 ceiling keeps
-the reviewed summary below that limit even for multibyte prose. Never truncate
-notes or substitute generated history. The same bytes are checked locally and
-copied into the tagged publisher's notes file.
-"""
-
-from __future__ import annotations
+"""Validate the reviewed GitHub Release notes and exact checksum manifest."""
 
 import argparse
 import hashlib
@@ -28,13 +19,25 @@ MAXIMUM_BYTES = 64 * 1024
 CARGO_RECEIPT = "license-evidence-cargo.json"
 
 
-def checksum_asset_names(version: str) -> tuple[str, ...]:
+def checksum_asset_names(version: str, root: Path | None = None) -> tuple[str, ...]:
     """The uploaded assets covered by SHA256SUMS, in manifest order."""
     sdk = f"purrdf-capi-{version}-x86_64-unknown-linux-gnu"
     source = f"purrdf-source-{version}"
+    cli = []
+    if root is not None and (table := root / "scripts/release-cli-platforms.tsv").exists():
+        rows = [line.split("\t") for line in table.read_text(encoding="ascii").splitlines() if not line.startswith("#")]
+        targets = {"aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"}
+        if len(rows) != 2 or {row[0] for row in rows} != targets or any(len(row) != 8 or "" in row for row in rows):
+            raise ValueError("invalid or incomplete release-cli-platforms.tsv")
+        templates = [name for row in rows for name in row[4:]]
+        cli = [name.replace("{version}", version) for name in templates]
+        if len(set(cli)) != 8 or any(name.count("{version}") != 1 for name in templates) or any(
+            not re.fullmatch(r"purrdf[A-Za-z0-9_.+-]*\.(deb|rpm|bz2)", name) for name in cli
+        ):
+            raise ValueError("invalid or duplicate CLI release asset name")
     return tuple(sorted((CARGO_RECEIPT, sdk + ".tar.gz", sdk + ".license-receipt.json",
         source + ".tar.gz", source + ".license-receipt.json", f"purrdf-text-lexicons-{version}.tar.gz",
-        "purrdf-shacl-earl.ttl", "purrdf-shacl12-earl.ttl")))
+        "purrdf-shacl-earl.ttl", "purrdf-shacl12-earl.ttl", *cli)))
 
 
 def workspace_version(root: Path) -> str:
@@ -84,7 +87,7 @@ def checksum_bytes(root: Path, version: str) -> bytes:
     if len(list((root / "target/dist").glob(f"purrdf-capi-{version}-*.tar.gz"))) != 1:
         raise ValueError("release checksums need exactly one current C SDK archive")
     lines = []
-    for name in checksum_asset_names(version):
+    for name in checksum_asset_names(version, root):
         path = checksum_path(root, name)
         if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
             raise ValueError(f"release checksum input is missing, empty or a symlink: {name}")
@@ -151,11 +154,7 @@ def self_test() -> None:
 
         directory = root / "target/dist"
         directory.mkdir()
-        fixtures = ("purrdf-capi-3.0.0-x86_64-unknown-linux-gnu.tar.gz",
-            "purrdf-capi-3.0.0-x86_64-unknown-linux-gnu.license-receipt.json",
-            "purrdf-source-3.0.0.tar.gz", "purrdf-source-3.0.0.license-receipt.json",
-            "purrdf-text-lexicons-3.0.0.tar.gz", "purrdf-shacl-earl.ttl", "purrdf-shacl12-earl.ttl",
-            "license-evidence-cargo.json")
+        fixtures = Path(__file__).with_name("release-assets-legacy.fixture").read_text().splitlines()[2:]
         for name in fixtures:
             checksum_path(root, name).write_bytes(b"fixture " + name.encode())
         expected = b"".join(

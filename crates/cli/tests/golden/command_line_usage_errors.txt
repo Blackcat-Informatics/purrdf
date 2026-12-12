@@ -14,6 +14,7 @@ Commands:
   yaml-source           Export and reconstruct exact YAML presentation through RDF metadata
   word-id               Convert complete checked BLAKE3 word identities with explicit formats
   fingerprint           Present a full BLAKE3 identity with native emoji, spoken labels and randomart
+  shape                 Print aggregate figures of an RDF dataset as one JSON document
   glob-rdf              Execute an RDF-authored plan and emit its description and membership provenance
   glob-files-rdf        Expand an RDF-authored path plan within a Linux directory and emit provenance
   glob-description-rdf  Create or verify a versioned compiled RDF glob description

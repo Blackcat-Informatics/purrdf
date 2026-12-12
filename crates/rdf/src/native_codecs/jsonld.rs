@@ -285,8 +285,9 @@ impl RdfCodec for JsonLdCodec {
         text: &str,
         base: &mut purrdf_iri::BaseScope,
         _mode: LineParseMode,
+        census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-        parse_jsonld_into_scope(text.as_bytes(), base)
+        parse_jsonld_into_scope_observed(text.as_bytes(), base, census)
     }
 
     fn serialize_into(
@@ -320,8 +321,15 @@ impl RdfCodec for YamlLdCodec {
         text: &str,
         base: &mut purrdf_iri::BaseScope,
         _mode: LineParseMode,
+        census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-        yaml::parse_into_scope(text.as_bytes(), base, &YamlLdOptions::DEFAULT, None)
+        yaml::parse_into_scope_observed(
+            text.as_bytes(),
+            base,
+            &YamlLdOptions::DEFAULT,
+            None,
+            census,
+        )
     }
 
     fn serialize_into(
@@ -1891,14 +1899,23 @@ pub(super) fn parse_jsonld_into_scope(
     json_bytes: &[u8],
     base: &mut purrdf_iri::BaseScope,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
+    parse_jsonld_into_scope_observed(json_bytes, base, None)
+}
+
+fn parse_jsonld_into_scope_observed(
+    json_bytes: &[u8],
+    base: &mut purrdf_iri::BaseScope,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let value = context::parse_document(json_bytes)?;
-    value_into_scope(value, base, None)
+    value_into_scope(value, base, None, census)
 }
 
 fn value_into_scope(
     value: Value,
     base: &mut purrdf_iri::BaseScope,
     configured: Option<&CompiledJsonLdContext>,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let default;
     let context = if let Some(context) = configured {
@@ -1913,12 +1930,16 @@ fn value_into_scope(
         default = CompiledJsonLdContext::compile(&Value::Object(Object::new()), scope_base(base))?;
         &default
     };
-    let expanded = structural::expand(&value, context, JsonLdExpansionLimits::DEFAULT)?;
+    let expanded = if census.is_some() {
+        structural::expand_with_written_languages(&value, context, JsonLdExpansionLimits::DEFAULT)?
+    } else {
+        structural::expand(&value, context, JsonLdExpansionLimits::DEFAULT)?
+    };
     let in_force = expanded.document_base;
     // Structural expansion owns its output; release the original decoded input
     // before constructing the RDF node map.
     drop(value);
-    let dataset = expand::expanded_to_dataset(expanded.value)?;
+    let dataset = expand::expanded_to_dataset_observed(expanded.value, census)?;
     // Only a document that MOVED the base rewrites the scope. When the two agree, the
     // base in force is still the caller's and its `BaseOrigin::Caller` provenance is the
     // truthful one; overwriting it would claim the document said something it did not.

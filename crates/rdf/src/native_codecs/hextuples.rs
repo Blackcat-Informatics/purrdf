@@ -49,9 +49,10 @@ impl RdfCodec for HexTuplesCodec {
         // says so by touching nothing.
         base: &mut purrdf_iri::BaseScope,
         _mode: LineParseMode,
+        census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
         super::parse::catch_codec_panic(NativeRdfFormat::HexTuples, || {
-            parse_hextuples_to_dataset(text, base)
+            parse_hextuples_to_dataset(text, base, census)
         })
     }
 
@@ -86,12 +87,13 @@ const LOCAL_ID: &str = "localId";
 pub(super) fn parse_hextuples_to_dataset(
     text: &str,
     base: &purrdf_iri::BaseScope,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let mut parser = HexTuplesStreamParser::new(base.clone());
     for line in text.lines() {
         parser.push_line(line)?;
     }
-    parser.finish()
+    parser.finish(census)
 }
 
 /// Whether `line` carries no JSON value at all — i.e. holds nothing but the
@@ -202,8 +204,11 @@ impl HexTuplesStreamParser {
     }
 
     /// Intern and freeze once the stream is exhausted.
-    pub(super) fn finish(self) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-        freeze_classic_rows(self.rows, LabelAlphabet::BlankNodeLabel)
+    pub(super) fn finish(
+        self,
+        census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+    ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
+        freeze_classic_rows(self.rows, LabelAlphabet::BlankNodeLabel, census)
     }
 }
 

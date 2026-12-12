@@ -32,6 +32,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Untrusted input | `reader::read_with_limits(&bytes, options, GtsReadLimits::DEFAULT)` (generation 1) or `v2::read_with_limits(&bytes, ReadLimits::default())` (either generation) |
 | No final union graph | `reader::read_to_sink` or `read_to_sink_with_options` with a `StreamingSink` |
 | Read from a stream | `reader::read_to_sink_from_reader(reader, options, &mut sink)` and `read_to_sink_from_reader_with_limits` |
+| Keep source term identity beside a legacy projection | Override the `ResolvedSink::emitted_row_source` and `ResolvedSink::resolved_triple_source` callbacks. Consumers own any extra storage. The defaults retain no additional state. |
 | Write a log | `writer::Writer` (`add_quads`, `add_blob_owned`, `add_blob_transformed`, `into_bytes`) |
 | Write a stream to a sink | `v2::SegmentWriter::new(sink)` (also `new_with_parity`, `new_live`) |
 | Compress live generation 2 frames | `v2::SegmentWriter::new_live(sink)?.compressed(v2::FrameCompression::level(3)?)` (also on `new`, `new_with_parity`) |

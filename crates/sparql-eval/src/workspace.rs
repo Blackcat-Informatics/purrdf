@@ -2598,6 +2598,14 @@ pub(crate) mod owned_row_regressions {
     }
     impl std::error::Error for Refusal {}
 
+    impl purrdf_hash::error::StructuredError for Refusal {
+        purrdf_hash::error_visit! {
+            @record self { identity, clones } => "test-workspace-refusal" {
+                "identity" => Unsigned(u128::from(self.identity)),
+            }
+        }
+    }
+
     #[test]
     fn resident_composed_read_retains_first_direct_cause_across_clones() {
         #[derive(Debug, Clone)]
@@ -3756,17 +3764,49 @@ pub(crate) mod owned_row_regressions {
         assert_eq!(ledger.live.load(Ordering::Relaxed), 0);
     }
 
-    /// Deliberately non-latching backing failure: the engine must retain the
-    /// original typed cause without cloning or formatting it.
-    struct GroundFaultView<'a> {
-        inner: &'a purrdf_core::RdfDataset,
-        failed_id: TermId,
-        clones: Arc<AtomicUsize>,
+    /// Track rendering separately from the refusal stored in accounting fixtures.
+    #[derive(Debug, Clone)]
+    struct PointReadRefusal {
+        cause: Refusal,
+        formats: Arc<AtomicUsize>,
     }
 
-    impl purrdf_core::DatasetView for GroundFaultView<'_> {
+    impl std::fmt::Display for PointReadRefusal {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.formats.fetch_add(1, Ordering::Relaxed);
+            self.cause.fmt(formatter)
+        }
+    }
+
+    impl std::error::Error for PointReadRefusal {}
+
+    impl purrdf_hash::error::StructuredError for PointReadRefusal {
+        fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+            self.cause.visit(visitor);
+        }
+    }
+
+    /// Deliberately non-latching backing failure: the engine must retain the
+    /// original typed cause without cloning or formatting it.
+    struct GroundFaultView<'a, F> {
+        inner: &'a purrdf_core::RdfDataset,
+        failed_id: TermId,
+        failure: F,
+    }
+
+    impl<E, F> purrdf_core::DatasetView for GroundFaultView<'_, F>
+    where
+        E: std::error::Error + Clone + Send + Sync + 'static + purrdf_hash::error::StructuredError,
+        F: Fn() -> E,
+    {
         type Id = TermId;
-        type ReadError = Refusal;
+        type ReadError = E;
+        fn visit_read_error<'error>(
+            error: &'error Self::ReadError,
+            visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        ) {
+            purrdf_hash::error::StructuredError::visit(error, visitor);
+        }
         type TermGuard<'a>
             = purrdf_core::TermRef<'a>
         where
@@ -3776,20 +3816,14 @@ pub(crate) mod owned_row_regressions {
         fn quads(&self) -> impl Iterator<Item = purrdf_core::QuadIds> + '_ {
             purrdf_core::DatasetView::quads(self.inner)
         }
-        fn resolve(&self, id: TermId) -> Result<Self::TermGuard<'_>, Refusal> {
+        fn resolve(&self, id: TermId) -> Result<Self::TermGuard<'_>, E> {
             if id == self.failed_id {
-                Err(Refusal {
-                    identity: 41,
-                    clones: self.clones.clone(),
-                })
+                Err((self.failure)())
             } else {
                 Ok(self.inner.resolve(id))
             }
         }
-        fn term_id_by_value(
-            &self,
-            value: &purrdf_core::TermValue,
-        ) -> Result<Option<TermId>, Refusal> {
+        fn term_id_by_value(&self, value: &purrdf_core::TermValue) -> Result<Option<TermId>, E> {
             Ok(self.inner.term_id_by_value(value))
         }
         fn capabilities(&self) -> purrdf_core::RdfStoreCapabilities {
@@ -3819,11 +3853,15 @@ pub(crate) mod owned_row_regressions {
         }
     }
 
-    impl purrdf_core::FallibleDatasetView for GroundFaultView<'_> {
-        type Error = Refusal;
+    impl<E, F> purrdf_core::FallibleDatasetView for GroundFaultView<'_, F>
+    where
+        Self: purrdf_core::DatasetView<ReadError = E>,
+        E: std::error::Error + Clone + Send + Sync + 'static,
+    {
+        type Error = E;
         type Evidence = ();
 
-        fn operation_status(&self) -> purrdf_core::ViewOperationStatus<Refusal, ()> {
+        fn operation_status(&self) -> purrdf_core::ViewOperationStatus<E, ()> {
             // This fixture reports point-read failures directly, without latching.
             purrdf_core::ViewOperationStatus::Ready { evidence: () }
         }
@@ -3854,12 +3892,12 @@ pub(crate) mod owned_row_regressions {
                 Ok(None)
             }
         }
-        fn refused<R>(result: crate::FallibleScopedResult<R, Refusal, ()>) {
+        fn refused<R>(result: crate::FallibleScopedResult<R, PointReadRefusal, ()>) {
             match result {
                 Err(crate::FallibleSparqlError::Operational {
                     error,
                     evidence: (),
-                }) => assert_eq!(error.identity, 41),
+                }) => assert_eq!(error.cause.identity, 41),
                 Err(error) => panic!("the original read error became a query refusal: {error:?}"),
                 Ok(_) => panic!("a non-latching read error cannot publish success"),
             }
@@ -3873,10 +3911,17 @@ pub(crate) mod owned_row_regressions {
         builder.push_quad(subject, predicate, object, None).unwrap();
         let dataset = builder.freeze().unwrap();
         let clones = Arc::new(AtomicUsize::new(0));
+        let formats = Arc::new(AtomicUsize::new(0));
         let view = GroundFaultView {
             inner: &dataset,
             failed_id: object,
-            clones: clones.clone(),
+            failure: || PointReadRefusal {
+                cause: Refusal {
+                    identity: 41,
+                    clones: clones.clone(),
+                },
+                formats: formats.clone(),
+            },
         };
         assert!(purrdf_core::DatasetView::storage_live_budget(&view).is_none());
         let engine = crate::NativeSparqlEngine::new();
@@ -3941,7 +3986,7 @@ pub(crate) mod owned_row_regressions {
                     )
                     .expect("prepare a projected point read");
                 let visited = std::cell::Cell::new(false);
-                let visit = |outcome: crate::InternedOutcome<'_, '_, GroundFaultView<'_>>| {
+                let visit = |outcome: crate::InternedOutcome<'_, '_, GroundFaultView<'_, _>>| {
                     let crate::InternedOutcome::Solutions(solutions) = outcome else {
                         panic!("expected a projected SELECT row");
                     };
@@ -3960,6 +4005,78 @@ pub(crate) mod owned_row_regressions {
                             .expect("unbound result does not read the source")
                             .is_none()
                     );
+                    let expected = purrdf_core::TermValue::iri("http://example.org/s");
+                    assert_eq!(
+                        solutions.try_cell_typed(row, 0).unwrap(),
+                        Some(expected.clone())
+                    );
+                    let owned = solutions
+                        .try_cell_owned_typed(row, 0, &capability)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(&*owned, &expected);
+                    let base = QueryWorkspace::<Refusal>::control_bytes().unwrap();
+                    let (full, ledger, _) = account(base);
+                    let full_capability = full.capability();
+                    let formats_before = formats.load(Ordering::Relaxed);
+                    let value_failure = solutions
+                        .try_cell_typed(row, 1)
+                        .expect_err("typed cell read reports the point fault");
+                    let owned_failure = solutions
+                        .try_cell_owned_typed(row, 1, &full_capability)
+                        .expect_err("a full account does not hide the original point fault");
+                    for failure in [&value_failure, &owned_failure] {
+                        use purrdf_hash::error::ErrorValue;
+                        use purrdf_testkit::error_capture::Capture;
+                        let capture = Capture::read(failure);
+                        assert_eq!(capture.code, "sparql-point-read-lookup");
+                        let lookup = capture.child("cause");
+                        assert_eq!(lookup.code, "term-lookup-read");
+                        assert!(matches!(
+                            lookup.child("cause").field("identity"),
+                            ErrorValue::Unsigned(41)
+                        ));
+                        let mut cause: &(dyn std::error::Error + 'static) = failure;
+                        while let Some(next) = cause.source() {
+                            cause = next;
+                        }
+                        assert_eq!(
+                            cause
+                                .downcast_ref::<PointReadRefusal>()
+                                .expect("original provider error")
+                                .cause
+                                .identity,
+                            41
+                        );
+                    }
+                    assert_eq!(
+                        formats.load(Ordering::Relaxed),
+                        formats_before,
+                        "retaining and inspecting point-read failures does not render them"
+                    );
+                    for failure in [&value_failure, &owned_failure] {
+                        let before_display = formats.load(Ordering::Relaxed);
+                        assert_eq!(
+                            failure.to_string(),
+                            "dataset read failed: non-latching reservation refusal"
+                        );
+                        assert!(formats.load(Ordering::Relaxed) > before_display);
+                    }
+                    assert!(matches!(
+                        solutions.try_cell_owned(row, 1, &full_capability),
+                        Err(EvalError::SourceRead(_))
+                    ));
+                    assert_eq!(ledger.live.load(Ordering::Relaxed), base);
+                    assert!(!full.has_failed());
+                    let storage_failure = solutions
+                        .try_cell_owned_typed(row, 0, &full_capability)
+                        .expect_err("the valid cell still needs a payload grant");
+                    assert!(matches!(
+                        std::error::Error::source(&storage_failure)
+                            .and_then(|cause| cause.downcast_ref::<EvalError>()),
+                        Some(EvalError::WorkspaceStopped)
+                    ));
+                    assert_eq!(full.take_failure().unwrap().identity, 7);
                     assert!(matches!(
                         solutions.try_cell_owned_in_read(row, 1, &capability, &operation),
                         Err(EvalError::WorkspaceStopped)
@@ -4036,7 +4153,10 @@ pub(crate) mod owned_row_regressions {
         let view = GroundFaultView {
             inner: dataset.as_ref(),
             failed_id: datatype,
-            clones: ledger.clones.clone(),
+            failure: || Refusal {
+                identity: 41,
+                clones: ledger.clones.clone(),
+            },
         };
         let failure =
             crate::substitute::ground_term_from_id_admitted(&view, root, &capability, |cause| {
@@ -5550,7 +5670,10 @@ pub(crate) mod owned_row_regressions {
         let view = GroundFaultView {
             inner: dataset.as_ref(),
             failed_id: datatype,
-            clones: ledger.clones.clone(),
+            failure: || Refusal {
+                identity: 41,
+                clones: ledger.clones.clone(),
+            },
         };
         assert!(purrdf_core::DatasetView::max_owned_term_bytes(&view).is_none());
         let scratch = crate::scratch::ScratchInterner::default();

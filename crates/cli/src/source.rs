@@ -117,11 +117,17 @@ use purrdf_core::{
     DatasetView, LossDetail, LossEntry, LossLedger, LossSite, LossSubject, PackView, RdfDataset,
     RdfDiagnostic, RdfLookaside, dataset_from_view, verify_pack,
 };
-use purrdf_rdf::gts::{dataset_from_gts_v2_fold_with_losses, has_gts_v2_opener};
+use purrdf_rdf::gts::{
+    GTS_OPENER_PROBE_BYTES, dataset_from_gts_v2_fold_with_language_tag_forms,
+    dataset_from_gts_v2_fold_with_losses, has_gts_v2_opener,
+};
 use purrdf_rdf::{
-    NativeRdfFormat, ParseOutcome, SerializeOutcome, SourceFormat, TransportEncoding,
-    TransportError, decode_transport, detect_transport, import_gts_events_with_limits,
-    parse_dataset_from_reader, serialize_dataset_to_format, sniff_transport, transport_reader,
+    LanguageTagForms, NativeRdfFormat, ParseOutcome, SerializeOutcome, SourceFormat,
+    TransportEncoding, TransportError, decode_transport, detect_transport,
+    import_gts_events_from_reader_with_language_tag_forms, import_gts_events_with_limits,
+    parse_dataset_from_reader, parse_dataset_from_reader_with_language_tag_forms,
+    parse_dataset_with_language_tag_forms, serialize_dataset_to_format, sniff_transport,
+    transport_reader,
 };
 
 use crate::error::CliError;
@@ -489,6 +495,31 @@ pub(crate) fn load_native(
             .map_err(|error| with_cli_base_hint(&error, base));
     }
 
+    let decoded = open_native_line_stream(path, policy)?;
+    parse_dataset_from_reader(decoded, format.media_type(), base)
+        .map_err(|error| with_cli_base_hint(&error, base))
+}
+
+/// Like the ordinary source acquisition, additionally recording written tag forms.
+pub(crate) fn load_native_with_forms(
+    path: &str,
+    format: NativeRdfFormat,
+    base: Option<&str>,
+) -> Result<(Arc<RdfDataset>, LanguageTagForms), CliError> {
+    let base = effective_base(path, format, base)?;
+    let base = base.as_deref();
+    let policy = TransportPolicy::Detect;
+    if format.is_line_oriented() {
+        let decoded = open_native_line_stream(path, policy)?;
+        parse_dataset_from_reader_with_language_tag_forms(decoded, format.media_type(), base)
+    } else {
+        let bytes = read_bytes_with_transport(path, policy)?;
+        parse_dataset_with_language_tag_forms(&bytes, format.media_type(), base)
+    }
+    .map_err(|error| with_cli_base_hint(&error, base))
+}
+
+fn open_native_line_stream(path: &str, policy: TransportPolicy) -> Result<impl Read, CliError> {
     let stream = open_raw_stream(path)?;
     // Sniff before decoding, and only ever the magic-byte window: `Verbatim` skips the
     // sniff entirely (and so reads nothing ahead), `Forced` names the encoding without
@@ -502,10 +533,8 @@ pub(crate) fn load_native(
             (Some(encoding), stream)
         }
     };
-    let decoded = transport_reader(stream, encoding)
-        .map_err(|error| CliError::Runtime(format!("{}: {error}", display_path(path))))?;
-    parse_dataset_from_reader(decoded, format.media_type(), base)
-        .map_err(|error| with_cli_base_hint(&error, base))
+    transport_reader(stream, encoding)
+        .map_err(|error| CliError::Runtime(format!("{}: {error}", display_path(path))))
 }
 
 /// Read an RDF text source at `path` WHOLE and report everything its one parse learned:
@@ -631,8 +660,15 @@ pub(crate) fn verified_pack_input(
     canonical: &mut crate::canonical::Request,
 ) -> Result<ImmutableInput, CliError> {
     let input = acquire_pack_input(path)?;
+    verify_pack_input_with_control(input, canonical.control()?)
+}
+
+pub(crate) fn verify_pack_input_with_control(
+    input: ImmutableInput,
+    control: &mut purrdf_core::CanonicalizationControl<'_>,
+) -> Result<ImmutableInput, CliError> {
     // Unconditional canonical integrity, once, over the stable bytes.
-    verify_pack(input.as_bytes(), canonical.control()?)?;
+    verify_pack(input.as_bytes(), control)?;
     Ok(input)
 }
 
@@ -666,6 +702,111 @@ pub(crate) fn load_gts(
     limits: GtsInputLimits,
     authentication: Option<&purrdf::gts::AuthenticatedGtsPolicyV1>,
 ) -> Result<(Arc<RdfDataset>, LossLedger), CliError> {
+    let (dataset, losses, _) = load_gts_impl(path, policy, limits, authentication)?;
+    Ok((dataset, losses))
+}
+
+pub(crate) fn load_gts_with_forms(
+    path: &str,
+    limits: GtsInputLimits,
+) -> Result<(Arc<RdfDataset>, LanguageTagForms), CliError> {
+    let maximum = limits.legacy.encoded_input_bytes;
+    let mut decoded = open_gts_stream(path, TransportPolicy::Detect, maximum)?;
+    let mut prefix = [0_u8; GTS_OPENER_PROBE_BYTES];
+    let mut len = 0;
+    while len < prefix.len() {
+        match decoded.read(&mut prefix[len..]) {
+            Ok(0) => break,
+            Ok(bytes) => len += bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                return Err(CliError::DocumentInput {
+                    path: display_path(path).to_owned(),
+                    cause: RawReadError::Io(error),
+                });
+            }
+        }
+    }
+    let prefix = &prefix[..len];
+    let mut decoded = prefix.chain(decoded);
+    let source = display_path(path);
+    if !has_gts_v2_opener(prefix) {
+        let (bundle, forms) =
+            import_gts_events_from_reader_with_language_tag_forms(decoded, limits.legacy)?;
+        return Ok((bundle.dataset, forms));
+    }
+    check_gts_v2_limits(limits, false, source)?;
+    let bytes = read_stream_bounded(&mut decoded, maximum, |maximum| {
+        RawReadError::DecodedLimit { maximum }
+    })
+    .map_err(|cause| CliError::DocumentInput {
+        path: source.to_owned(),
+        cause,
+    })?;
+    let (dataset, _, forms) = load_gts_projection(
+        &bytes,
+        true,
+        limits,
+        limits.legacy != GtsReadLimits::UNBOUNDED,
+        source,
+        true,
+    )?;
+    let forms =
+        forms.ok_or_else(|| CliError::Runtime("shape requires GTS language tag counts".into()))?;
+    Ok((dataset, forms))
+}
+
+/// Name a GTS read ceiling without rendering the retained native error or its location.
+pub(crate) fn shape_gts_limit(error: &CliError) -> Option<&'static str> {
+    use purrdf::gts::reader::{GtsReadLimitError, GtsReadResource};
+    use purrdf::gts::v2::{PayloadRefusal, ReadFailure};
+
+    const DECODED_INPUT_BYTES: &str = "decoded-gts-input-bytes";
+
+    if let CliError::DocumentInput { cause, .. } = error {
+        match cause {
+            RawReadError::DecodedLimit { .. } => return Some(DECODED_INPUT_BYTES),
+            RawReadError::GtsTransportLimit { .. } => {
+                return Some(GtsReadResource::EncodedInputBytes.label());
+            }
+            _ => {}
+        }
+    }
+    if gts_transport_input_limit(error).is_some() {
+        return Some(GtsReadResource::EncodedInputBytes.label());
+    }
+
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(cause) = current {
+        if let Some(refusal) = cause.downcast_ref::<GtsReadLimitError>() {
+            // The GTS reader counts its input after transport decoding.
+            return Some(match refusal.resource {
+                GtsReadResource::EncodedInputBytes => DECODED_INPUT_BYTES,
+                resource => resource.label(),
+            });
+        }
+        if let Some(failure) = cause.downcast_ref::<ReadFailure>() {
+            match failure {
+                ReadFailure::ItemCapacity(_) => return Some(GtsReadResource::Items.label()),
+                ReadFailure::PayloadRefusal(PayloadRefusal::TotalDecoded(_)) => {
+                    return Some(GtsReadResource::TotalDecodedBytes.label());
+                }
+                _ => {}
+            }
+        }
+        current = cause.source();
+    }
+    None
+}
+
+type GtsProjection = (Arc<RdfDataset>, LossLedger, Option<LanguageTagForms>);
+
+fn load_gts_impl(
+    path: &str,
+    policy: TransportPolicy,
+    limits: GtsInputLimits,
+    authentication: Option<&purrdf::gts::AuthenticatedGtsPolicyV1>,
+) -> Result<GtsProjection, CliError> {
     let bounded = limits.legacy != GtsReadLimits::UNBOUNDED;
     let bytes = if bounded {
         read_gts_bytes_with_transport(path, policy, limits.legacy.encoded_input_bytes)?
@@ -674,15 +815,8 @@ pub(crate) fn load_gts(
     };
     let source = display_path(path);
     let is_v2 = has_gts_v2_opener(&bytes);
-    if is_v2 && limits.requires_generation_one {
-        return Err(CliError::Runtime(format!(
-            "{source}: a GTS read limit override requires generation 1. For generation 2, use encoded-input-bytes, items or total-decoded-bytes; authenticated reads also accept rows."
-        )));
-    }
-    if is_v2 && limits.rows_override && authentication.is_none() {
-        return Err(CliError::Runtime(format!(
-            "{source}: a rows limit for generation 2 requires authenticated GTS input"
-        )));
+    if is_v2 {
+        check_gts_v2_limits(limits, authentication.is_some(), source)?;
     }
     if let Some(authentication) = authentication {
         let imported = purrdf::gts::authenticated_import_gts_v1(&bytes, authentication)
@@ -699,9 +833,27 @@ pub(crate) fn load_gts(
             evidence.trusted_keys_supplied(),
         )
         .map_err(CliError::OutputIo)?;
-        return Ok((dataset, ledger));
+        return Ok((dataset, ledger, None));
     }
-    load_gts_projection(&bytes, is_v2, limits, bounded, source)
+    load_gts_projection(&bytes, is_v2, limits, bounded, source, false)
+}
+
+fn check_gts_v2_limits(
+    limits: GtsInputLimits,
+    authenticated: bool,
+    source: &str,
+) -> Result<(), CliError> {
+    if limits.requires_generation_one {
+        return Err(CliError::Runtime(format!(
+            "{source}: a GTS read limit override requires generation 1. For generation 2, use encoded-input-bytes, items or total-decoded-bytes; authenticated reads also accept rows."
+        )));
+    }
+    if limits.rows_override && !authenticated {
+        return Err(CliError::Runtime(format!(
+            "{source}: a rows limit for generation 2 requires authenticated GTS input"
+        )));
+    }
+    Ok(())
 }
 
 fn load_gts_projection(
@@ -710,7 +862,8 @@ fn load_gts_projection(
     limits: GtsInputLimits,
     bounded: bool,
     source: &str,
-) -> Result<(Arc<RdfDataset>, LossLedger), CliError> {
+    count_language_tags: bool,
+) -> Result<GtsProjection, CliError> {
     if is_v2 {
         let graph_limits = if bounded {
             purrdf::gts::authenticated_gts_read_limits_v1(limits.legacy)
@@ -728,12 +881,18 @@ fn load_gts_projection(
         let fold = graph
             .into_complete_rdf()
             .map_err(|cause| CliError::gts_input(source, cause))?;
-        let (dataset, losses) = dataset_from_gts_v2_fold_with_losses(&fold)
-            .map_err(|cause| CliError::gts_input(source, cause))?;
+        let (dataset, losses, forms) = if count_language_tags {
+            dataset_from_gts_v2_fold_with_language_tag_forms(&fold)
+                .map(|(dataset, losses, forms)| (dataset, losses, Some(forms)))
+        } else {
+            dataset_from_gts_v2_fold_with_losses(&fold)
+                .map(|(dataset, losses)| (dataset, losses, None))
+        }
+        .map_err(|cause| CliError::gts_input(source, cause))?;
         for entry in losses.entries() {
             ledger.record(entry.clone());
         }
-        return Ok((dataset, ledger));
+        return Ok((dataset, ledger, forms));
     }
     let bundle = import_gts_events_with_limits(bytes, limits.legacy)
         .map_err(|diagnostic| CliError::Runtime(format!("{source}: {diagnostic}")))?;
@@ -741,7 +900,7 @@ fn load_gts_projection(
     for entry in bundle.envelope.losses.entries() {
         ledger.record(entry.clone());
     }
-    Ok((bundle.dataset, ledger))
+    Ok((bundle.dataset, ledger, None))
 }
 
 fn write_authentication_evidence(
@@ -863,6 +1022,21 @@ fn read_gts_bytes_with_transport(
     policy: TransportPolicy,
     maximum: usize,
 ) -> Result<Vec<u8>, CliError> {
+    let mut decoded = open_gts_stream(path, policy, maximum)?;
+    read_stream_bounded(&mut decoded, maximum, |maximum| {
+        RawReadError::DecodedLimit { maximum }
+    })
+    .map_err(|cause| CliError::DocumentInput {
+        path: display_path(path).to_owned(),
+        cause,
+    })
+}
+
+fn open_gts_stream(
+    path: &str,
+    policy: TransportPolicy,
+    maximum: usize,
+) -> Result<Box<dyn Read>, CliError> {
     let document_error = |cause| CliError::DocumentInput {
         path: display_path(path).to_owned(),
         cause,
@@ -871,7 +1045,7 @@ fn read_gts_bytes_with_transport(
         open_raw_stream(path).map_err(|error| document_error(RawReadError::Io(error)))?,
         maximum,
     );
-    let mut decoded: Box<dyn Read> = match policy {
+    let decoded: Box<dyn Read> = match policy {
         TransportPolicy::Verbatim => Box::new(
             transport_reader(source, None)
                 .map_err(|error| document_error(RawReadError::Transport(error)))?,
@@ -889,10 +1063,7 @@ fn read_gts_bytes_with_transport(
             )
         }
     };
-    read_stream_bounded(&mut decoded, maximum, |maximum| {
-        RawReadError::DecodedLimit { maximum }
-    })
-    .map_err(document_error)
+    Ok(decoded)
 }
 
 /// Raw transport input admitted before sniffing or decoder construction.
