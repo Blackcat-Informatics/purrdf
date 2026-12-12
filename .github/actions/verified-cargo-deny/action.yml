@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+name: Install the verified Cargo policy checker
+description: Install the pinned cargo-deny binary for source and advisory checks.
+runs:
+  using: composite
+  steps:
+    - name: Install cargo-deny
+      shell: bash
+      run: |
+        set -euo pipefail
+        artifact=cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz; digest=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        archive="$RUNNER_TEMP/$artifact"
+        runtime="$RUNNER_TEMP/purrdf-tools"
+        # release-download: cargo-deny-runtime
+        curl --fail --location --proto '=https' --tlsv1.2 --max-time 180 \
+          --output "$archive" "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/$artifact"
+        test "$(openssl dgst -sha256 -r "$archive" | awk '{print $1}')" = "$digest"
+        mkdir -p "$runtime"
+        tar -xzf "$archive" -C "$runtime" cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny
+        printf '%s\n' "$runtime/cargo-deny-0.20.2-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+    - name: Check the installed cargo-deny version
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(sed -n 's/^override CARGO_DENY_VERSION := //p' Makefile)" = 0.20.2
+        test "$(cargo-deny --version)" = "cargo-deny 0.20.2"
