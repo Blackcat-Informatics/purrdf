@@ -3935,6 +3935,27 @@ mod tests {
         }
     }
 
+    /// A schema that was not compiled by this crate has no generated field
+    /// definitions: an authored definition keeps its normalized type name even
+    /// when another authored definition derives a colliding input name.
+    #[test]
+    fn an_authored_definition_spelled_like_a_generated_field_keeps_its_name() {
+        let schema = json!({
+            "$defs": {
+                "OntologyField1": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": { "value": { "type": "string" } }
+                },
+                "OntologyField1Input": { "type": "string" }
+            }
+        });
+        let emitted = emit_graphql(&compiled(&schema), &config()).expect("authored names emit");
+        let sdl = std::str::from_utf8(&emitted.artifacts[GRAPHQL_SCHEMA_PATH]).expect("UTF-8");
+        assert!(sdl.contains("type OntologyField1 "), "{sdl}");
+        assert!(!sdl.contains("OntologyField1Nested"), "{sdl}");
+    }
+
     #[test]
     fn schema_name_and_value_depth_limits_hard_fail() {
         let fallback_collision = json!({

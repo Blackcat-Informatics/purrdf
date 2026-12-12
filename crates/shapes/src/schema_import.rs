@@ -40,6 +40,14 @@ const JSON_SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema"
 type CardinalitySplit = (Value, Option<u64>, Option<u64>, Vec<Value>);
 const JSON_SCHEMA_SOURCE: &str = "json-schema";
 const MAX_STRING_BYTES: usize = 16 * 1024 * 1024;
+/// The fewest schema nodes the uses of generated shared property definitions
+/// may expand to.
+const MIN_SHARED_EXPANSION_NODES: usize = 1 << 22;
+/// The schema nodes the uses of generated shared property definitions may
+/// expand to for each node of the input document, above the minimum. An inline
+/// artifact holds every expansion in its own bytes, so a compact artifact that
+/// shares a body is charged what the inline form would have been.
+const SHARED_EXPANSION_NODES_PER_INPUT_NODE: usize = 64;
 
 /// Caller-owned RDF datatypes used when a scalar schema has no original RDF
 /// literal attached to it.
@@ -261,8 +269,11 @@ impl purrdf_lex::error::StructuredError for SchemaImportError {
 /// Returns [`SchemaImportError`] for malformed JSON/schema structures, a wrong
 /// dialect, open or dangling references, invalid/ambiguous identities,
 /// inconsistent cardinality wrappers, or nesting deeper than
-/// [`MAX_SCHEMA_DEPTH`] or a string over 16 MiB. The number of definitions
-/// and of properties is bounded only by the input's own size.
+/// [`MAX_SCHEMA_DEPTH`], a string over 16 MiB, or shared definition uses that
+/// expand past the budget stated below. The number of definitions
+/// and of properties is bounded only by the input's own size, and the uses of
+/// a generated shared property definition expand to at most
+/// 64 nodes per input node, and at least 4,194,304 nodes in all.
 pub fn import_json_schema(
     input: &str,
     config: &SchemaImportConfig,
@@ -314,6 +325,17 @@ pub(crate) fn import_schema_value_from(
     document: &Value,
     config: &SchemaImportConfig,
 ) -> Result<ImportedShapes, SchemaImportError> {
+    import_schema_value_with_fields(source, document, config, &BTreeSet::new())
+}
+
+/// Import `document`, reading the `$defs` keys in `fields` as generated shared
+/// property definitions in addition to those its own envelope identifies.
+pub(crate) fn import_schema_value_with_fields(
+    source: &'static str,
+    document: &Value,
+    config: &SchemaImportConfig,
+    fields: &BTreeSet<String>,
+) -> Result<ImportedShapes, SchemaImportError> {
     let mut nodes = 0;
     validate_value_limits(document, 0, &mut nodes, &SchemaPath::root())?;
     let root = document
@@ -355,7 +377,10 @@ pub(crate) fn import_schema_value_from(
                     .insert(key.clone(), Term::blank(format!("schema-catalog-{key}")));
             }
         }
-        context.fields = generated_field_keys(definitions);
+        context.set_fields(generated_field_keys(definitions), nodes)?;
+    }
+    if !fields.is_empty() {
+        context.set_fields(fields.clone(), nodes)?;
     }
     context.audit_root(root, generated_envelope)?;
     let mut model = SchemaImportModel::default();
@@ -364,7 +389,7 @@ pub(crate) fn import_schema_value_from(
         if generated_envelope && matches!(key.as_str(), "Annotation" | "Node" | "Literal") {
             continue;
         }
-        if context.fields.contains(key) {
+        if context.fields.contains_key(key) {
             continue;
         }
         let path = definition_path(key);
@@ -418,7 +443,10 @@ struct ImportContext<'a> {
     catalog: BTreeMap<String, Term>,
     /// Generated shared property definitions. A property schema that names one
     /// reads as that definition's body, and the key is no class.
-    fields: BTreeSet<String>,
+    /// Each key's body size in schema nodes.
+    fields: BTreeMap<String, usize>,
+    /// The schema nodes the uses of shared definitions may still expand to.
+    expansion_left: usize,
 }
 
 impl<'a> ImportContext<'a> {
@@ -437,8 +465,30 @@ impl<'a> ImportContext<'a> {
             nested_shape_counter: 0,
             generated_envelope,
             catalog: BTreeMap::new(),
-            fields: BTreeSet::new(),
+            fields: BTreeMap::new(),
+            expansion_left: 0,
         }
+    }
+
+    /// Read `keys` as generated shared property definitions, and set the
+    /// expansion budget from the `input_nodes` of the document.
+    fn set_fields(
+        &mut self,
+        keys: BTreeSet<String>,
+        input_nodes: usize,
+    ) -> Result<(), SchemaImportError> {
+        for key in keys {
+            let body = self.definitions.get(key.as_str()).ok_or_else(|| {
+                SchemaImportError::new(format!("shared definition {key:?} is not in #/$defs"))
+            })?;
+            let mut nodes = 0;
+            validate_value_limits(body, 0, &mut nodes, &definition_path(&key))?;
+            self.fields.insert(key, nodes);
+        }
+        self.expansion_left = input_nodes
+            .saturating_mul(SHARED_EXPANSION_NODES_PER_INPUT_NODE)
+            .max(MIN_SHARED_EXPANSION_NODES);
+        Ok(())
     }
 
     fn finish(self, model: SchemaImportModel) -> Result<ImportedShapes, SchemaImportError> {
@@ -1012,7 +1062,7 @@ impl<'a> ImportContext<'a> {
         }
         // A shared field stands for the whole property schema, cardinality
         // wrapper included, so its body is read where it is used.
-        let schema = self.shared_field(schema).unwrap_or(schema);
+        let schema = self.shared_field(schema, path)?.unwrap_or(schema);
         let (scalar, min_count, max_count, has_values) = self.split_cardinality(schema, path)?;
         let mut constraints = Vec::new();
         if let Some(minimum) = min_count {
@@ -1032,17 +1082,32 @@ impl<'a> ImportContext<'a> {
         Ok(constraints)
     }
 
-    /// The body of the generated shared field that `schema` names alone.
-    fn shared_field(&self, schema: &Value) -> Option<&'a Value> {
-        let object = schema.as_object()?;
-        if object.len() != 1 {
-            return None;
-        }
-        let key = reference_key(object.get("$ref")?.as_str()?)?;
-        if !self.fields.contains(&key) {
-            return None;
-        }
-        self.definitions.get(key.as_str()).copied()
+    /// The body of the generated shared field that `schema` names alone. Each
+    /// use is charged the body's size against the expansion budget.
+    fn shared_field(
+        &mut self,
+        schema: &Value,
+        path: &SchemaPath,
+    ) -> Result<Option<&'a Value>, SchemaImportError> {
+        let Some(object) = schema.as_object().filter(|object| object.len() == 1) else {
+            return Ok(None);
+        };
+        let Some(key) = object
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(reference_key)
+        else {
+            return Ok(None);
+        };
+        let Some(&nodes) = self.fields.get(&key) else {
+            return Ok(None);
+        };
+        self.expansion_left = self.expansion_left.checked_sub(nodes).ok_or_else(|| {
+            SchemaImportError::new(format!(
+                "{path} uses of shared definition {key:?} expand past the import budget of {SHARED_EXPANSION_NODES_PER_INPUT_NODE} schema nodes per input node"
+            ))
+        })?;
+        Ok(self.definitions.get(key.as_str()).copied())
     }
 
     /// Split a property schema into its per-value schema, its cardinality, and
@@ -2524,12 +2589,6 @@ fn validate_references(
 }
 
 fn is_generated_envelope(root: &Object, definitions: &Object, namespaces: &Namespaces) -> bool {
-    let Some(node) = definitions.get("Node").and_then(Value::as_object) else {
-        return false;
-    };
-    let Some(annotation) = definitions.get("Annotation") else {
-        return false;
-    };
     let node_ref = crate::json_model::json!({ "$ref": "#/$defs/Node" });
     let graph_envelope = crate::json_model::json!({
         "type": "object",
@@ -2543,6 +2602,27 @@ fn is_generated_envelope(root: &Object, definitions: &Object, namespaces: &Names
         "@context": true,
         "@graph": { "type": "array", "items": node_ref }
     });
+    root.get("$schema").and_then(Value::as_str) == Some(JSON_SCHEMA_DIALECT)
+        && root.get("$id").and_then(Value::as_str)
+            == Some(crate::json_schema::instance_schema_id(namespaces).as_str())
+        && root.get("title").and_then(Value::as_str)
+            == Some("PURRDF instance schema (SHACL-derived, closed-world)")
+        && root.get("type").and_then(Value::as_str) == Some("object")
+        && root.get("anyOf") == Some(&crate::json_model::json!([graph_envelope, node_ref]))
+        && root.get("properties") == Some(&expected_properties)
+        && has_generated_catalog(definitions)
+}
+
+/// Whether `definitions` carry the compiler's `Node` discriminator and
+/// `Annotation` definitions. Only a schema this crate compiled has them, so
+/// they are the provenance of its generated shared field definitions.
+fn has_generated_catalog(definitions: &Object) -> bool {
+    let Some(node) = definitions.get("Node").and_then(Value::as_object) else {
+        return false;
+    };
+    let Some(annotation) = definitions.get("Annotation") else {
+        return false;
+    };
     let expected_annotation = crate::json_model::json!({
         "type": "object",
         "title": "RDF-1.2 statement metadata (reifier annotation)",
@@ -2579,16 +2659,7 @@ fn is_generated_envelope(root: &Object, definitions: &Object, namespaces: &Names
                     .iter()
                     .all(|key| properties.contains_key(key))
         });
-    root.get("$schema").and_then(Value::as_str) == Some(JSON_SCHEMA_DIALECT)
-        && root.get("$id").and_then(Value::as_str)
-            == Some(crate::json_schema::instance_schema_id(namespaces).as_str())
-        && root.get("title").and_then(Value::as_str)
-            == Some("PURRDF instance schema (SHACL-derived, closed-world)")
-        && root.get("type").and_then(Value::as_str) == Some("object")
-        && root.get("anyOf") == Some(&crate::json_model::json!([graph_envelope, node_ref]))
-        && root.get("properties") == Some(&expected_properties)
-        && annotation == &expected_annotation
-        && has_node_contract
+    annotation == &expected_annotation && has_node_contract
 }
 
 /// Whether `schema` describes one value rather than a node: a literal's
@@ -2785,9 +2856,14 @@ fn discriminated_classes(definitions: &Object) -> BTreeSet<String> {
 }
 
 /// The keys of the property definitions the compiler generates, by its
-/// `OntologyField<n>` spelling. A class with that spelling is discriminated by
-/// `Node` and is not one of them.
+/// `OntologyField<n>` spelling, in a schema that carries the compiler's `Node`
+/// and `Annotation` definitions. A class with that spelling is discriminated by
+/// `Node` and is not one of them, and a schema without those definitions has
+/// none, so its authored definitions keep their names.
 pub(crate) fn generated_field_keys(definitions: &Object) -> BTreeSet<String> {
+    if !has_generated_catalog(definitions) {
+        return BTreeSet::new();
+    }
     let classes = discriminated_classes(definitions);
     definitions
         .keys()

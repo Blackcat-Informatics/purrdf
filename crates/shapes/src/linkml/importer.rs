@@ -14,7 +14,7 @@ use super::{
     LinkmlDocument, LinkmlError, LinkmlPackage, LinkmlSlotDisposition, is_linkml_identifier,
     parse_linkml, projection, required_string, write_linkml,
 };
-use crate::schema_import::{ImportedShapes, SchemaImportConfig, import_schema_value_from};
+use crate::schema_import::{ImportedShapes, SchemaImportConfig, import_schema_value_with_fields};
 use crate::term::Term;
 
 const SOURCE: &str = "linkml-1.11";
@@ -46,7 +46,28 @@ pub(super) fn import_package(
     }
     let visible = verify_element_names(package)?;
     verify_slot_reports(package)?;
-    import_document(&package.document, config, Some(&visible))
+    let generated = verify_generated_fields(package)?;
+    import_pivot(&package.document, config, Some(&visible), &generated)
+}
+
+/// The element names of the package's generated shared field definitions.
+fn verify_generated_fields(package: &LinkmlPackage) -> Result<BTreeSet<String>, LinkmlError> {
+    if package.generated_fields != package.canonical_generated_fields {
+        return Err(LinkmlError::new(
+            "LinkML package generated field set differs from its retained emitted set",
+        ));
+    }
+    package
+        .generated_fields
+        .iter()
+        .map(|key| {
+            package.element_names.get(key).cloned().ok_or_else(|| {
+                LinkmlError::new(format!(
+                    "LinkML package generated field {key:?} is not an emitted element"
+                ))
+            })
+        })
+        .collect()
 }
 
 pub(super) fn import_document(
@@ -54,10 +75,25 @@ pub(super) fn import_document(
     config: &SchemaImportConfig,
     visible_classes: Option<&BTreeSet<String>>,
 ) -> Result<ImportedShapes, LinkmlError> {
+    import_pivot(document, config, visible_classes, &BTreeSet::new())
+}
+
+/// Import `document`, reading the classes named in `generated_fields` as
+/// property schemas used where they are referenced.
+fn import_pivot(
+    document: &LinkmlDocument,
+    config: &SchemaImportConfig,
+    visible_classes: Option<&BTreeSet<String>>,
+    generated_fields: &BTreeSet<String>,
+) -> Result<ImportedShapes, LinkmlError> {
     let mut importer = NativeImporter::new(document)?;
     let (pivot, ignored_class_iris) = importer.build_pivot(visible_classes)?;
-    let mut imported =
-        import_schema_value_from(SOURCE, &pivot, config).map_err(LinkmlError::import)?;
+    let fields = generated_fields
+        .iter()
+        .filter_map(|name| importer.identities.get(name).cloned())
+        .collect();
+    let mut imported = import_schema_value_with_fields(SOURCE, &pivot, config, &fields)
+        .map_err(LinkmlError::import)?;
 
     if !ignored_class_iris.is_empty() {
         imported.shapes.node_shapes.retain(|shape| {

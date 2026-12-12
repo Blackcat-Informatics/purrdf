@@ -474,11 +474,16 @@ pub struct LinkmlPackage {
     pub slot_renames: Vec<LinkmlSlotRename>,
     /// Ordered located diagnostics for slots omitted by [`SanitizePolicy::Skip`].
     pub slot_diagnostics: Vec<LinkmlSlotDiagnostic>,
+    /// Source definition keys of the compiler-generated shared property
+    /// definitions. Each is a key of `element_names`. Reverse import reads
+    /// these as property schemas, never as classes.
+    pub generated_fields: BTreeSet<String>,
     canonical_yaml: String,
     canonical_element_names: BTreeMap<String, String>,
     canonical_losses: LossLedger,
     canonical_slot_renames: Vec<LinkmlSlotRename>,
     canonical_slot_diagnostics: Vec<LinkmlSlotDiagnostic>,
+    canonical_generated_fields: BTreeSet<String>,
 }
 
 /// A malformed LinkML configuration, document, or projection input.

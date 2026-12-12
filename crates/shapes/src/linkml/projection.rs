@@ -49,10 +49,11 @@ pub(super) fn emit(
     config: &LinkmlConfig,
 ) -> Result<LinkmlPackage, LinkmlError> {
     // Release the source catalog and planning indexes before YAML readback.
-    let (document, element_names, ledger, slot_renames, slot_diagnostics) = {
+    let (document, element_names, ledger, slot_renames, slot_diagnostics, generated_fields) = {
         let catalog = CompiledSchemaCatalog::parse(compiled)
             .map_err(|error| LinkmlError::new(error.to_string()))?;
         let definitions = catalog.definitions();
+        let generated_fields = crate::schema_import::generated_field_keys(definitions);
         let elements = element_infos(definitions)?;
         let element_names: BTreeMap<String, String> = elements
             .iter()
@@ -155,6 +156,7 @@ pub(super) fn emit(
             renderer.ledger,
             renderer.slot_renames,
             renderer.slot_diagnostics,
+            generated_fields,
         )
     };
     let yaml = write_linkml(&document)?;
@@ -170,6 +172,8 @@ pub(super) fn emit(
         canonical_losses: ledger,
         canonical_slot_renames: slot_renames,
         canonical_slot_diagnostics: slot_diagnostics,
+        canonical_generated_fields: generated_fields.clone(),
+        generated_fields,
     })
 }
 

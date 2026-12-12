@@ -2509,6 +2509,79 @@ fn shared_field_definitions_import_as_property_schemas_not_classes() {
     }
 }
 
+/// A generated shared field definition that emits as a LinkML class (a
+/// functional language-string field has only object alternatives) does not
+/// become a class on reverse import, and a real class with the generated
+/// spelling still does.
+#[test]
+fn linkml_shared_field_definitions_import_as_property_schemas_not_classes() {
+    for real_class in ["", "ex:OntologyField1 a owl:Class ."] {
+        let (compilation, _) = compile_both(
+            "ex:Target a sh:NodeShape ; sh:targetClass ex:Target .",
+            &format!(
+                "ex:A a owl:Class . ex:B a owl:Class . ex:Target a owl:Class . {real_class}
+                 ex:tag a owl:ObjectProperty, owl:FunctionalProperty ; rdfs:range rdf:langString ."
+            ),
+            SchemaSurfaceMode::OntologyComplete,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        );
+        let linkml = emit_linkml(&compilation.compiled, &linkml_config()).expect("LinkML emits");
+        let imported = purrdf_shapes::import_linkml_package(&linkml, &import_config())
+            .expect("LinkML reads back");
+        let generated_classes = imported
+            .shapes
+            .node_shapes
+            .iter()
+            .filter(|shape| shape.id.to_string().contains("OntologyField"))
+            .count();
+        assert_eq!(
+            generated_classes,
+            usize::from(!real_class.is_empty()),
+            "{real_class:?}"
+        );
+    }
+}
+
+/// Import reads a shared property definition at every use, so the schema nodes
+/// those uses expand to are bounded by the input and refuse beyond it, while the
+/// same definition used less is read.
+#[test]
+fn shared_definition_expansion_is_bounded_by_the_import_budget() {
+    let (compilation, _) = compile_both(
+        "ex:Target a sh:NodeShape ; sh:targetClass ex:Target .",
+        "ex:A a owl:Class . ex:B a owl:Class . ex:Target a owl:Class .
+         ex:tag a owl:ObjectProperty ; rdfs:range ex:Target .",
+        SchemaSurfaceMode::OntologyComplete,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    );
+    let base = purrdf_lex::json::read(&compilation.compiled.schema_json).expect("schema");
+    let key = base["$defs"]["A"]["properties"]["ex:tag"]["$ref"]
+        .as_str()
+        .and_then(|reference| reference.strip_prefix("#/$defs/"))
+        .expect("shared field")
+        .to_owned();
+    let members = (0..2100)
+        .map(|index| format!("\"v{index}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    let body = purrdf_lex::json::read(&format!("{{\"enum\":[{members}]}}")).expect("body");
+    let reference =
+        purrdf_lex::json::read(&format!("{{\"$ref\":\"#/$defs/{key}\"}}")).expect("reference");
+    let import = |uses: usize| {
+        let mut document = base.clone();
+        document["$defs"][key.as_str()] = body.clone();
+        for index in 0..uses {
+            document["$defs"]["A"]["properties"][format!("ex:p{index}").as_str()] =
+                reference.clone();
+        }
+        let text = purrdf_lex::json::write_compact(&document);
+        purrdf_shapes::import_json_schema(&text, &import_config())
+    };
+    let refused = import(2100).expect_err("4.4 million expanded nodes exceed the budget");
+    assert!(refused.to_string().contains("import budget"), "{refused}");
+    import(100).expect("210 thousand expanded nodes fit the budget");
+}
+
 fn import_config() -> purrdf_shapes::SchemaImportConfig {
     let xsd = |local: &str| format!("http://www.w3.org/2001/XMLSchema#{local}");
     purrdf_shapes::SchemaImportConfig::new(
