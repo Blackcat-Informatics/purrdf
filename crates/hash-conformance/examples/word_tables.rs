@@ -54,9 +54,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     generated.push_str(
         "#[inline]
-        pub(super) fn word(index: u16) -> &'static str {
+        pub(super) fn word_range(index: u16) -> core::ops::Range<usize> {
             let index = usize::from(index);
-            &BLOB[usize::from(OFFSETS[index])..usize::from(OFFSETS[index + 1])]
+            usize::from(OFFSETS[index])..usize::from(OFFSETS[index + 1])
+        }
+        #[inline]
+        pub(super) fn word(index: u16) -> &'static str {
+            &BLOB[word_range(index)]
+        }
+        #[inline]
+        pub(super) fn word_bytes(index: u16) -> &'static [u8] {
+            &BLOB.as_bytes()[word_range(index)]
         }\n",
     );
     std::fs::write(&args[1], generated)?;

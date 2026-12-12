@@ -38,6 +38,14 @@ fn frozen_alphabet_and_full_prefix_vectors() {
         let text = decode_str(record.fields[2]).unwrap();
         let reference = Reference::from_digest(digest, payload).unwrap();
         assert_eq!(reference.to_text().unwrap(), text);
+        // The full-size fast path and exact-size buffers must emit the
+        // same checked spelling at every payload length.
+        assert_eq!(reference.encoded_len(), text.len());
+        for size in [text.len(), word_id::MAX_ENCODED_LEN] {
+            let mut buffer = [0; word_id::MAX_ENCODED_LEN];
+            assert_eq!(reference.encode(&mut buffer[..size]), Ok(text.len()));
+            assert_eq!(&buffer[..text.len()], text.as_bytes());
+        }
         assert_eq!(word_id::decode(text.as_bytes()), Ok(reference));
     }
 }

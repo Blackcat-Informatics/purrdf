@@ -606,7 +606,15 @@ pub(super) const SLOTS: [u16; 4096] = [
     626, 3802, 2068, 2095, 3593, 1024, 1778, 551,
 ];
 #[inline]
-pub(super) fn word(index: u16) -> &'static str {
+pub(super) fn word_range(index: u16) -> core::ops::Range<usize> {
     let index = usize::from(index);
-    &BLOB[usize::from(OFFSETS[index])..usize::from(OFFSETS[index + 1])]
+    usize::from(OFFSETS[index])..usize::from(OFFSETS[index + 1])
+}
+#[inline]
+pub(super) fn word(index: u16) -> &'static str {
+    &BLOB[word_range(index)]
+}
+#[inline]
+pub(super) fn word_bytes(index: u16) -> &'static [u8] {
+    &BLOB.as_bytes()[word_range(index)]
 }

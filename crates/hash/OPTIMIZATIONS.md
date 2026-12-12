@@ -26,6 +26,14 @@ fixed-key table hasher.
   still reporting any syntax error in that word. It keeps only the indices
   on the stack and packs each pair of 12-bit indices into three bytes.
   Padding and check errors recover their offsets from the final word lengths.
+- **Word rendering.** Prefixes extract only the digest groups needed for
+  the requested words. A buffer of at least `word_id::MAX_ENCODED_LEN` bytes
+  fits every spelling, so encoding skips the dictionary lookups for sizing.
+  For smaller buffers and owned strings, the encoder sums dictionary byte
+  lengths from the offset table while computing the check word. A short
+  buffer stays unchanged. Rendering and lookup work directly with word
+  bytes. Owned output validates the complete UTF-8 string once and uses
+  the same allocation for the result.
 - **Multiset accounting.** `Multiset256` checks the population before updating
   the sum as four little-endian 64-bit words with carry or borrow. Its
   `accounting_check` uses the 1 KiB BLAKE3 record buffer for a framed domain

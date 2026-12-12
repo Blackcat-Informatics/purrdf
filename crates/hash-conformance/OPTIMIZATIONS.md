@@ -36,7 +36,9 @@ dispatch.
 - **Word identities.** The `word_ids` group in `digests` covers a full
   reference, a prefix with two payload words, a corrupted final word,
   a 4,096-byte lowercase word and a batch of 256 distinct references.
-  It uses 20 samples, a 100 ms warm-up and 300 ms of measurement.
+  Encoding measures maximum-size and exact-size buffers separately
+  from owned text. The group uses 20 samples, a 100 ms warm-up and
+  300 ms of measurement.
 
 - **AES hasher.** The AES function is measured only when the build enables it, for
   example `RUSTFLAGS='-C target-feature=+aes'` or a `target-cpu` that has it.

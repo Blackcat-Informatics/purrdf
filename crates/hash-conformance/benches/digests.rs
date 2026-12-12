@@ -267,10 +267,8 @@ fn word_ids(c: &mut Bench) {
     }
     let digest = Digest32::new([0x5a; 32]);
     let reference = Reference::Full(digest);
-    let prefix = Reference::from_digest(digest, 2)
-        .unwrap()
-        .to_text()
-        .unwrap();
+    let prefix_reference = Reference::from_digest(digest, 2).unwrap();
+    let prefix = prefix_reference.to_text().unwrap();
     let overlong = format!("b3p1: {}", "z".repeat(4096));
     let text = reference.to_text().unwrap();
     let mut bad = text.clone().into_bytes();
@@ -322,6 +320,13 @@ fn word_ids(c: &mut Bench) {
     group.throughput(Throughput::Elements(1));
     group.bench_function("encode_buffer", |b| {
         b.iter(|| black_box(reference.encode(black_box(&mut output))).unwrap());
+    });
+    group.bench_function("encode_exact", |b| {
+        let exact = &mut output[..text.len()];
+        b.iter(|| black_box(reference.encode(black_box(&mut *exact))).unwrap());
+    });
+    group.bench_function("encode_prefix_2", |b| {
+        b.iter(|| black_box(prefix_reference.encode(black_box(&mut output))).unwrap());
     });
     group.bench_function("encode_owned", |b| {
         b.iter(|| black_box(reference.to_text()).unwrap());

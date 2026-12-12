@@ -16,7 +16,7 @@
 use core::fmt;
 use std::collections::TryReserveError;
 
-use self::data::word;
+use self::data::{word, word_bytes, word_range};
 use crate::{fnv, hex::Digest32};
 
 mod data;
@@ -241,33 +241,39 @@ impl Reference {
     }
     /// Exact canonical byte length, including header, spaces and check word.
     pub fn encoded_len(self) -> usize {
-        Prepared::new(self).len
+        Prepared::with_len(self).1
     }
     /// Render transactionally into caller-owned bytes. The unused tail is unchanged.
     pub fn encode(self, output: &mut [u8]) -> Result<usize, Error> {
-        let prepared = Prepared::new(self);
-        if output.len() < prepared.len {
-            return Err(Error::Capacity {
-                needed: prepared.len,
-                available: output.len(),
-            });
-        }
+        // A maximum-size buffer always fits. Otherwise measure while
+        // computing the check to avoid a second walk before emission.
+        let prepared = if output.len() >= MAX_ENCODED_LEN {
+            Prepared::new(self, |_| {})
+        } else {
+            let (prepared, needed) = Prepared::with_len(self);
+            if output.len() < needed {
+                return Err(Error::Capacity {
+                    needed,
+                    available: output.len(),
+                });
+            }
+            prepared
+        };
         let mut position = 0;
         prepared.parts(|part| {
-            output[position..position + part.len()].copy_from_slice(part.as_bytes());
+            output[position..position + part.len()].copy_from_slice(part);
             position += part.len();
         });
         Ok(position)
     }
     /// Allocate exactly one owned output, retaining an original reserve failure.
     pub fn to_text(self) -> Result<String, AllocationError> {
-        let prepared = Prepared::new(self);
-        let mut output = String::new();
-        output
-            .try_reserve_exact(prepared.len)
-            .map_err(AllocationError)?;
-        prepared.parts(|part| output.push_str(part));
-        Ok(output)
+        let (prepared, len) = Prepared::with_len(self);
+        let mut output = Vec::new();
+        output.try_reserve_exact(len).map_err(AllocationError)?;
+        prepared.parts(|part| output.extend_from_slice(part));
+        // Both headers, the spaces and every frozen dictionary entry are ASCII.
+        Ok(String::from_utf8(output).expect("word identity consists entirely of ASCII"))
     }
 }
 
@@ -281,10 +287,16 @@ struct Prepared {
     indices: [u16; 23],
     payload: usize,
     full: bool,
-    len: usize,
 }
 impl Prepared {
-    fn new(reference: Reference) -> Self {
+    fn with_len(reference: Reference) -> (Self, usize) {
+        // Header and one separator per payload word, then all displayed words.
+        let mut len = 6 + reference.payload_words();
+        let prepared = Self::new(reference, |index| len += word_range(index).len());
+        (prepared, len)
+    }
+
+    fn new(reference: Reference, mut visit: impl FnMut(u16)) -> Self {
         let payload = reference.payload_words();
         let (digest, full) = match reference {
             Reference::Full(digest) => (digest, true),
@@ -292,34 +304,37 @@ impl Prepared {
         };
         let bytes = digest.as_bytes();
         let mut indices = [0_u16; 23];
-        for (group, triple) in bytes[..30].as_chunks::<3>().0.iter().enumerate() {
-            indices[group * 2] = (u16::from(triple[0]) << 4) | (u16::from(triple[1]) >> 4);
-            indices[group * 2 + 1] = (u16::from(triple[1] & 15) << 8) | u16::from(triple[2]);
+        let (triples, _) = bytes.as_chunks::<3>();
+        // Include the check slot for an odd payload's last half pair.
+        let (pairs, _) = indices[..=payload].as_chunks_mut::<2>();
+        for (pair, &[a, b, c]) in pairs.iter_mut().zip(triples) {
+            pair[0] = (u16::from(a) << 4) | (u16::from(b) >> 4);
+            pair[1] = (u16::from(b & 15) << 8) | u16::from(c);
         }
-        indices[20] = (u16::from(bytes[30]) << 4) | (u16::from(bytes[31]) >> 4);
-        indices[21] = u16::from(bytes[31] & 15) << 8;
+        if payload > 20 {
+            indices[20] = (u16::from(bytes[30]) << 4) | (u16::from(bytes[31]) >> 4);
+            indices[21] = u16::from(bytes[31] & 15) << 8;
+        }
         let mut check = step(if full { 0xb31 } else { 0xb32 }, payload as u16);
-        let mut len = 6 + payload;
         for index in &indices[..payload] {
             check = step(check, *index);
-            len += word(*index).len();
+            visit(*index);
         }
         indices[payload] = check;
-        len += word(check).len();
+        visit(check);
         Self {
             indices,
             payload,
             full,
-            len,
         }
     }
-    fn parts(&self, mut emit: impl FnMut(&'static str)) {
-        emit(if self.full { "b3w1: " } else { "b3p1: " });
+    fn parts(&self, mut emit: impl FnMut(&'static [u8])) {
+        emit(if self.full { b"b3w1: " } else { b"b3p1: " });
         for (position, index) in self.indices[..=self.payload].iter().enumerate() {
             if position != 0 {
-                emit(" ");
+                emit(b" ");
             }
-            emit(word(*index));
+            emit(word_bytes(*index));
         }
     }
 }
@@ -348,7 +363,7 @@ fn lookup(bytes: &[u8], hash: u64) -> Option<u16> {
         crate::mix::splitmix64_finalize(hash ^ displacement as u64) as usize & 4095
     };
     let index = data::SLOTS[slot];
-    (word(index).as_bytes() == bytes).then_some(index)
+    (word_bytes(index) == bytes).then_some(index)
 }
 
 // Beyond the longest dictionary word, syntax still takes precedence over
@@ -421,10 +436,10 @@ pub fn decode(input: &[u8]) -> Result<Reference, Error> {
     let payload = count - 1;
     // Exact dictionary matches and single separators determine both error
     // positions. Only a refusal needs to recover them.
-    let check_start = || input.len() - word(indices[payload]).len();
+    let check_start = || input.len() - word_range(indices[payload]).len();
     if full && indices[21] & 255 != 0 {
         return Err(Error::Padding {
-            offset: check_start() - 1 - word(indices[21]).len(),
+            offset: check_start() - 1 - word_range(indices[21]).len(),
         });
     }
     let mut check = step(if full { 0xb31 } else { 0xb32 }, payload as u16);
