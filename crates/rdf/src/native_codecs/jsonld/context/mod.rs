@@ -340,6 +340,13 @@ struct ActiveContext {
     propagate: bool,
     previous_context: Option<Arc<Self>>,
     terms: BTreeMap<String, JsonLdTermDefinition>,
+    written_languages: Option<WrittenLanguages>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct WrittenLanguages {
+    default: Option<String>,
+    terms: BTreeMap<String, String>,
 }
 
 impl ActiveContext {
@@ -354,6 +361,7 @@ impl ActiveContext {
             propagate: true,
             previous_context: None,
             terms: BTreeMap::new(),
+            written_languages: None,
         }
     }
 }
@@ -517,6 +525,23 @@ pub struct CompiledJsonLdContext {
 }
 
 impl CompiledJsonLdContext {
+    pub(super) fn track_written_languages(&mut self) {
+        self.active.written_languages = Some(WrittenLanguages::default());
+    }
+
+    pub(super) fn written_default_language(&self) -> Option<&str> {
+        self.active.written_languages.as_ref()?.default.as_deref()
+    }
+
+    pub(super) fn written_term_language(&self, term: &str) -> Option<&str> {
+        self.active
+            .written_languages
+            .as_ref()?
+            .terms
+            .get(term)
+            .map(String::as_str)
+    }
+
     /// Compile a caller-owned context JSON value without a registry.
     pub fn compile(context: &Value, document_iri: Option<&str>) -> Result<Self, RdfDiagnostic> {
         Self::compile_with_registry(context, document_iri, &JsonLdContextRegistry::default())
