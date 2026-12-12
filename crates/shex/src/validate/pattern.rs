@@ -13,21 +13,11 @@
 //! implementation, and all three facets carry the same accept set and the
 //! same semantics (ETHOS §O).
 //!
-//! Four things changed when the local translator was retired, all of them
-//! previously-wrong answers rather than newly-narrowed ones:
-//!
-//! * `\i \I \c \C` (the XML name-character escapes) are **supported**, where
-//!   the local translator reported them as a facet error;
-//! * `\s \S \w \W` are XSD's narrower classes, not the `regex` crate's
-//!   Unicode-property ones, and `.` excludes `#x0D` as well as `#x0A`;
-//! * `\p{Is…}` names a Unicode **block**, resolved against a generated
-//!   table, rather than being handed to `regex-syntax`'s loose name matching
-//!   (which silently resolved some `Is`-names as *scripts* instead);
-//! * `x` removes exactly `#x9`, `#xA`, `#xD` and `#x20` outside character
-//!   classes, rather than the `regex` crate's wider verbose mode — and it no
-//!   longer composes with `q`, which per XPath F&O 3.1 §5.6.2 makes `m`, `s`
-//!   and `x` inert. The old inline-`(?ismx)` wrap around a `regex::escape`d
-//!   body let `x` delete literal spaces from a `q`-literal pattern.
+//! The shared grammar supports the XML name escapes `\i \I \c \C`, the XSD
+//! space and word classes and the exclusion of both CR and LF by `.`.
+//! An `Is` escape names a Unicode block. The `x` flag removes tab, line feed,
+//! carriage return and space outside classes. Under `q`, the pattern is
+//! literal and the flags `m`, `s` and `x` have no effect.
 //!
 //! The unselected compatibility path keeps that compiler and its cache. The
 //! explicitly selected native path uses [`xpath::PatternCache`] and current
@@ -198,10 +188,7 @@ mod tests {
         assert!(!re.is_match("abc"));
     }
 
-    /// `q` makes `m`, `s` and `x` inert (XPath F&O 3.1 §5.6.2). The retired
-    /// local translator wrapped a `regex::escape`d body in an inline
-    /// `(?ismx)` group instead, and `regex::escape` does not escape spaces —
-    /// so `x` deleted the literal spaces out of a literal pattern.
+    /// Under `q`, spaces stay literal even with `x` (XPath F&O 3.1 §5.6.2).
     #[test]
     fn q_flag_does_not_compose_with_x() {
         let re = compile_pattern("a b", Some("qx")).expect("compile");
@@ -241,7 +228,7 @@ mod tests {
         assert!(!re.is_match("4a"));
     }
 
-    /// `\p{Is…}` is a Unicode BLOCK. `regex-syntax` resolved `IsGreek` as the
+    /// `\p{Is…}` is a Unicode BLOCK. Loose matching resolves `IsGreek` as the
     /// *Script* `Greek` — which covers U+1F00 in Greek Extended — where the
     /// block is `Greek and Coptic` (U+0370–U+03FF), spelled
     /// `IsGreekandCoptic` since Unicode 4.1 renamed it.

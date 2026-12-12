@@ -27,7 +27,7 @@ fn the_pattern_list_is_exactly_the_workspace_patterns() {
     collect_rs_filtered(&crates, &mut sources, &|path| {
         path != testkit && path.file_name().is_none_or(|name| name != "target")
     });
-    let call = regex::Regex::new(r#"prop::string::regex\("((?:\\.|[^"\\])*)"\)"#)
+    let call = purrdf_regex::Regex::new(r#"prop::string::regex\("((?:\\.|[^"\\])*)"\)"#)
         .expect("the source pattern compiles");
     let mut used = BTreeSet::new();
     for path in sources {

@@ -92,6 +92,7 @@ SPDX-License-Identifier: CC-BY-4.0
   - [purrdf-json](guides/crates/json.md)
   - [purrdf-jsonschema](guides/crates/jsonschema.md)
   - [purrdf-lex](guides/crates/lex.md)
+  - [purrdf-regex](guides/crates/regex.md)
   - [purrdf-markdown](guides/crates/markdown.md)
   - [purrdf-mime](guides/crates/mime.md)
   - [purrdf-model](guides/crates/model.md)

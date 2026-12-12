@@ -4693,20 +4693,17 @@ pub(crate) fn substitute_path_placeholder<'q>(
     select: &'q str,
     path: Option<&Path>,
 ) -> Cow<'q, str> {
-    static PATH_PLACEHOLDER: OnceLock<regex::Regex> = OnceLock::new();
+    static PATH_PLACEHOLDER: OnceLock<purrdf_regex::Regex> = OnceLock::new();
     let Some(path) = path else {
         return Cow::Borrowed(select);
     };
     let re = PATH_PLACEHOLDER
-        .get_or_init(|| regex::Regex::new(r"[$?]PATH\b").expect("static regex is valid"));
+        .get_or_init(|| purrdf_regex::Regex::new(r"[$?]PATH\b").expect("static regex is valid"));
     if !re.is_match(select) {
         return Cow::Borrowed(select);
     }
     let rendered = path::path_to_sparql(path);
-    Cow::Owned(
-        re.replace_all(select, regex::NoExpand(&rendered))
-            .into_owned(),
-    )
+    Cow::Owned(re.replace_literal(select, &rendered).into_owned())
 }
 
 // ── Helper functions ───────────────────────────────────────────────────────────
@@ -5547,47 +5544,12 @@ fn compare_literal_views(
 /// Build a compiled [`CompiledPattern`](purrdf_core::xsd_regex::CompiledPattern)
 /// from a `sh:pattern` string and optional `sh:flags` string.
 ///
-/// The typed [`XsdRegexError`](purrdf_core::xsd_regex::XsdRegexError) is
-/// returned rather than stringified: the caller records it in the validation
-/// report, so a broken shape names its exact defect instead of a bare
-/// `PatternConstraintComponent` violation.
+/// SHACL §4.5.3 specifies SPARQL REGEX. The shared
+/// [XSD compiler](purrdf_core::xsd_regex) supplies its compatibility dialect,
+/// including the flag, multiline and case-folding rules.
 ///
-/// SHACL §4.5.3 defines `sh:pattern` by the SPARQL `REGEX` function, which SPARQL
-/// 1.1 §17.4.3.14 in turn defines as an invocation of XPath F&O 3.1 `fn:matches` —
-/// so this delegates to [`purrdf_core::xsd_regex::compile`], the one shared
-/// translation from that XSD/XPath `regExp` dialect onto the `regex` crate, rather
-/// than reimplementing flag mapping or construct translation a second time
-/// (ETHOS §O). `sh:pattern`, SPARQL `REGEX`/`REPLACE`, and ShEx `PATTERN` all
-/// carry the same accept set and the same semantics as a result.
-///
-/// Supported flags: `i` (case-insensitive), `s` (dot-all), `m` (multi-line), `x`
-/// (remove `#x9`/`#xA`/`#xD`/`#x20` outside character class expressions), and `q`
-/// (literal match — the pattern is matched verbatim, with no metacharacters).
-/// Any other flag character is a hard error.
-///
-/// The shared compiler is a **recognizer** of the XSD/XPath grammar, not a
-/// pass-through to `regex`: a construct outside that grammar is a named
-/// [`XsdRegexError`](purrdf_core::xsd_regex::XsdRegexError), never silently
-/// compiled with Rust `regex` semantics. Constructs the grammar *does* define
-/// are translated rather than left to `regex`-crate defaults: character-class
-/// subtraction (`[a-z-[aeiou]]`), the multi-character escapes `\i \I \c \C`,
-/// the narrowed `\s \S \w \W` classes, and `\p{IsX}`/`\P{IsX}` Unicode block
-/// escapes.
-///
-/// The full enumerated accept/reject list lives in
-/// [`purrdf_core::xsd_regex`]'s module doc. Two divergences remain, both of
-/// which a caller must know: backreferences (`\1`..`\9`) are refused
-/// permanently by design, because the `regex` crate's DFA engine cannot
-/// backtrack and no rewrite of the source reaches that capability; and under
-/// the `m` flag `^` matches immediately after a trailing newline where XPath
-/// `fn:matches` does not (pinned by `known_divergence_m_flag_trailing_newline`).
-/// Compilation is additionally bounded by three named resource limits
-/// ([`MAX_SOURCE_BYTES`](purrdf_core::xsd_regex::MAX_SOURCE_BYTES),
-/// [`MAX_TRANSLATED_BYTES`](purrdf_core::xsd_regex::MAX_TRANSLATED_BYTES), and
-/// [`MAX_FOLDED_CLASS_ESCAPES`](purrdf_core::xsd_regex::MAX_FOLDED_CLASS_ESCAPES)),
-/// each a hard error rather than a truncation or a fallback. All of this is
-/// recorded in `docs/CONFORMANCE.md` and pinned by the first-party corpus under
-/// `crates/rdf-core/corpus/xsd-regex/`.
+/// # Errors
+/// Returns a typed syntax, flag or compilation limit error for the report.
 pub(crate) fn build_regex(
     pattern: &str,
     flags: Option<&str>,
@@ -6767,10 +6729,7 @@ mod tests {
         assert!(component_iri(&results)[0].contains("Pattern"));
     }
 
-    /// `\i`/`\c` (XSD's XML-name multi-character escapes) used to fail to
-    /// compile at all under the raw `regex`-crate pass-through — `\i` is not one
-    /// of that crate's escapes — and now validate correctly through the real
-    /// `Constraint::Pattern` path.
+    /// The constraint path interprets XML name escapes with XSD semantics.
     #[test]
     fn pattern_xml_name_escapes_end_to_end() {
         let store = load_store(&format!("@prefix ex: <{EX}> . ex:a ex:code \"abc123\" ."));
@@ -6820,12 +6779,12 @@ mod tests {
             // U+00A0 carries the property but is not one of the four.
             ("\u{A0}", r"^\s$", None, 1),
             (" ", r"^\s$", None, 0),
-            // `.` excludes BOTH #x0A and #x0D; the `regex` crate excludes only
+            // `.` excludes BOTH #x0A and #x0D; the Rust pattern grammar excludes only
             // #x0A.
             ("a\rb", "^a.b$", None, 1),
             ("a\nb", "^a.b$", None, 1),
             ("axb", "^a.b$", None, 0),
-            // XSD character-class subtraction is not `regex`-crate syntax.
+            // XSD character-class subtraction uses a single dash.
             ("bcd", r"^[a-z-[aeiou]]+$", None, 0),
             ("abc", r"^[a-z-[aeiou]]+$", None, 1),
             // `\p{Is…}` is a Unicode BLOCK: U+1F00 is in the Greek Extended

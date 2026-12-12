@@ -7,6 +7,10 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 
 ## Automatic
 
+- **CSVW patterns.** Each column compiles its regular format on the first
+  component that needs it. Subsequent cells reuse the program or its error
+  until table parsing finishes.
+
 - **Chunk-parallel N-Triples and N-Quads.** `parse_dataset` routes those two
   formats through a chunk-parallel tokenizer (`purrdf-par`) when the input is at least
   1 MiB; below that it stays sequential with no added overhead. Chunks are

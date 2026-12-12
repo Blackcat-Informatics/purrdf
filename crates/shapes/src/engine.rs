@@ -2946,10 +2946,8 @@ impl PreparedValidator {
     /// conforming population fixed while the violations double, so "bounded" cannot
     /// be satisfied by a validator that stopped validating.
     ///
-    /// One THIRD-PARTY residual is documented there, not a per-focus-node term: the
-    /// `regex` crate's thread-sharded cache pool allocates when a worker finds its
-    /// shard empty, which is reachable under `sh:pattern` above the parallel
-    /// threshold.
+    /// The pattern fixture exercises the same bound above and below the
+    /// parallel dispatch threshold.
     ///
     /// ## The SPARQL-bearing surfaces DO carry a per-focus-node term
     ///

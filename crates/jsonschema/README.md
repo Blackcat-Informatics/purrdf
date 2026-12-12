@@ -8,7 +8,7 @@ and **07**: every schema resource is evaluated in the dialect its `$schema`
 names, with every vocabulary, dynamic and recursive references, unevaluated
 keywords, and the standard output formats.
 
-Schemas and instances are `purrdf_lex::json::Value`s. It depends on `regex`,
+Schemas and instances are `purrdf_lex::json::Value`s. It depends on `purrdf-regex`,
 `purrdf-iri`, `purrdf-xsd`, `purrdf-lex` and `purrdf-hash` only, forbids `unsafe`,
 and builds for `wasm32-unknown-unknown` like every other release crate in the
 workspace, so a schema PurRDF emits from SHACL can be checked in the browser
@@ -96,7 +96,7 @@ output formats write every object's members in name order.
 ## Patterns
 
 `pattern` and `patternProperties` are ECMA-262 regular expressions read with
-the `u` flag. `purrdf_jsonschema::ecma` parses the grammar, uses `regex` for
+the `u` flag. `purrdf_jsonschema::ecma` parses the grammar, uses `purrdf-regex` for
 regular patterns and a bounded explicit-stack matcher for lookaround,
 backreferences and scoped modifiers. ECMA-262's `\d`, `\w` and `\s` sets are
 spelled out, while `\p{…}` executes generated Unicode 17 ranges from the

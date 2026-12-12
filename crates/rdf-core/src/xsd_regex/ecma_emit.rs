@@ -10,7 +10,7 @@
 
 use std::fmt::{self, Write};
 
-use regex_syntax::hir::{Class, Hir, HirKind, Look};
+use purrdf_regex::hir::{Hir, HirKind, Look};
 
 use super::{MAX_TRANSLATED_BYTES, XsdRegexError, prepare_with};
 
@@ -72,10 +72,9 @@ impl std::error::Error for Ecma262Error {}
 pub fn to_ecma_262(pattern: &str, flags: &str) -> Result<String, Ecma262Error> {
     let prepared = prepare_with(pattern, flags, true).map_err(Ecma262Error::Source)?;
     debug_assert!(!prepared.case_insensitive, "i is in the source");
-    let hir = regex_syntax::ParserBuilder::new()
+    let hir = purrdf_regex::Parser::default()
         .dot_matches_new_line(prepared.dot_all)
         .multi_line(prepared.multi_line)
-        .build()
         .parse(&prepared.source)
         .map_err(|error| Ecma262Error::Syntax(error.to_string()))?;
     let mut output = String::with_capacity(prepared.source.len());
@@ -92,14 +91,11 @@ pub fn from_ecma_262(pattern: &str) -> Result<String, Ecma262Error> {
     if pattern.len() > MAX_TRANSLATED_BYTES {
         return Err(Ecma262Error::TooLarge);
     }
-    if !ecma_262_rust_compatible(pattern) {
+    let Some(hir) = shared_ecma(pattern) else {
         return Err(Ecma262Error::Unsupported(
             "ECMA-262 source outside the proven shared grammar",
         ));
-    }
-    let hir = regex_syntax::Parser::new()
-        .parse(pattern)
-        .map_err(|error| Ecma262Error::Syntax(error.to_string()))?;
+    };
     let mut output = String::with_capacity(pattern.len());
     emit(&hir, &mut output, Target::Xsd)?;
     if output.len() > super::MAX_SOURCE_BYTES {
@@ -121,15 +117,13 @@ fn emit(hir: &Hir, output: &mut String, target: Target) -> Result<(), Ecma262Err
     match hir.kind() {
         // XPath F&O 3.1 §5.6.1.3 extends XSD groups with the `?:` marker.
         HirKind::Empty => output.push_str("(?:)"),
-        HirKind::Literal(literal) => {
-            let text = std::str::from_utf8(&literal.0)
-                .map_err(|_| Ecma262Error::Unsupported("non-Unicode byte literals"))?;
+        HirKind::Literal(text) => {
             for character in text.chars() {
                 push_character(output, character, false, target);
                 check_size(output)?;
             }
         }
-        HirKind::Class(Class::Unicode(class)) => {
+        HirKind::Class(class) => {
             if class.ranges().is_empty() {
                 output.push_str(if target == Target::Ecma {
                     "[^\\u{0}-\\u{10ffff}]"
@@ -138,28 +132,18 @@ fn emit(hir: &Hir, output: &mut String, target: Target) -> Result<(), Ecma262Err
                 });
             } else {
                 output.push('[');
-                for range in class.ranges() {
-                    push_character(output, range.start(), true, target);
-                    if range.start() != range.end() {
+                for &(lo, hi) in class.ranges() {
+                    let start = char::from_u32(lo).expect("scalar lower bound");
+                    let end = char::from_u32(hi).expect("scalar upper bound");
+                    push_character(output, start, true, target);
+                    if start != end {
                         output.push('-');
-                        push_character(output, range.end(), true, target);
+                        push_character(output, end, true, target);
                     }
                     check_size(output)?;
                 }
                 output.push(']');
             }
-        }
-        // HIR canonicalizes an empty Unicode set to an empty byte set. It
-        // still denotes the empty language, not a byte-mode matching surface.
-        HirKind::Class(Class::Bytes(class)) if class.ranges().is_empty() => {
-            output.push_str(if target == Target::Ecma {
-                "[^\\u{0}-\\u{10ffff}]"
-            } else {
-                "[a-[a]]"
-            });
-        }
-        HirKind::Class(Class::Bytes(_)) => {
-            return Err(Ecma262Error::Unsupported("byte character classes"));
         }
         HirKind::Look(look) => output.push_str(match look {
             Look::Start => "^",
@@ -241,7 +225,7 @@ fn push_character(output: &mut String, character: char, in_class: bool, target: 
     }
 }
 
-/// Whether Unicode ECMA-262 source has identical meaning in Rust `regex`.
+/// Whether Unicode ECMA-262 source has identical meaning in `purrdf-regex`.
 ///
 /// This admits a shared, explicitly checked grammar, not merely expressions
 /// which Rust can compile. Unicode-sensitive shorthand classes, wildcard and
@@ -249,11 +233,17 @@ fn push_character(output: &mut String, character: char, in_class: bool, target: 
 /// Explicit scalar ranges, literals, groups and quantifiers are supported.
 #[must_use]
 pub fn ecma_262_rust_compatible(pattern: &str) -> bool {
-    // Grammar equivalence does not depend on a compiled matcher's memory budget.
-    // Execution still admits its own bounded matcher at the consumer's home.
-    if pattern.len() > MAX_TRANSLATED_BYTES || regex_syntax::Parser::new().parse(pattern).is_err() {
-        return false;
+    shared_ecma(pattern).is_some()
+}
+
+fn shared_ecma(pattern: &str) -> Option<Hir> {
+    if pattern.len() > MAX_TRANSLATED_BYTES || !shared_syntax(pattern) {
+        return None;
     }
+    purrdf_regex::Parser::default().parse(pattern).ok()
+}
+
+fn shared_syntax(pattern: &str) -> bool {
     let mut chars = pattern.chars().peekable();
     let mut in_class = false;
     let mut can_repeat = false;
@@ -393,8 +383,8 @@ mod tests {
         // That execution refusal must not misclassify the accepted language.
         let pattern = "a{1000000}";
         assert!(matches!(
-            regex::Regex::new(pattern),
-            Err(regex::Error::CompiledTooBig(_))
+            purrdf_regex::Regex::new(pattern),
+            Err(purrdf_regex::Error::CompiledTooBig(_))
         ));
         assert!(ecma_262_rust_compatible(pattern));
     }
@@ -404,7 +394,7 @@ mod tests {
     /// general categories, whose meaning the two engines share.
     fn matches(source: &str, flags: &str, input: &str) -> bool {
         let emitted = to_ecma_262(source, flags).expect("i translates");
-        regex::Regex::new(&emitted)
+        purrdf_regex::Regex::new(&emitted)
             .expect("emitted source compiles")
             .is_match(input)
     }

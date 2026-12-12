@@ -15,6 +15,10 @@ the run time and memory of the tests and benches that use it.
   always yields one report.
 - Every property's seed derives from its module path and name, never OS entropy, so
   runs repeat.
+- String strategies resolve the pattern with `purrdf-regex` once. Each draw
+  reuses the compiled generator and the character counts for each class.
+  The generator takes ownership of literal strings and class intervals.
+  Named Unicode classes borrow the shared tables.
 - Temporary paths stay beneath the target directory and are removed on drop.
 - The `harness = false` runner runs cases on `--test-threads` workers with per-case
   panic isolation.

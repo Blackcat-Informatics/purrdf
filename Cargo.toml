@@ -31,6 +31,7 @@ members = [
     "crates/json",
     "crates/jsonschema",
     "crates/lex",
+    "crates/regex",
     "crates/markdown",
     "crates/mime",
     "crates/model",
@@ -114,6 +115,7 @@ purrdf-iri = { path = "crates/iri", version = "5.1.2" }
 purrdf-json = { path = "crates/json", version = "5.1.2" }
 purrdf-jsonschema = { path = "crates/jsonschema", version = "5.1.2" }
 purrdf-lex = { path = "crates/lex", version = "5.1.2" }
+purrdf-regex = { path = "crates/regex", version = "5.1.2" }
 purrdf-markdown = { path = "crates/markdown", version = "5.1.2" }
 purrdf-mime = { path = "crates/mime", version = "5.1.2" }
 purrdf-model = { path = "crates/model", version = "5.1.2" }
@@ -159,12 +161,6 @@ libc = "0.2"
 # purrdf-stack also uses these target-gated declarations to measure the current
 # native thread stack; wasm32 uses its own shadow-stack floor and no libc.
 pyo3 = { version = "0.30", features = ["abi3-py313", "extension-module"] }
-# Built without `perf-literal`: its literal prefilter is aho-corasick and memchr,
-# a second byte-search implementation beside `purrdf_lex::scan`. Every other
-# performance feature (lazy DFA, one-pass, bounded backtracker, cache, inline)
-# stays on.
-regex = { version = "1", default-features = false, features = ["std", "unicode", "perf-cache", "perf-dfa", "perf-onepass", "perf-backtrack", "perf-inline"] }
-regex-syntax = "0.8.11"
 # Raw Win32 declarations for `crates/stack`'s Windows stack-bound read
 # (`GetCurrentThreadStackLimits`): `Win32_System_Threading` only. Declarations
 # only, resolved against the platform SDK at link time — no bundled C source

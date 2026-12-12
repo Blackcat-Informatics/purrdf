@@ -208,7 +208,7 @@ Recipient inventories carry its original notice and complete license.
 
 ## Unicode data compiled into published crates
 
-Five published crates compile tables generated from the Unicode Character
+Six publishable crates compile tables generated from the Unicode Character
 Database, and so ship Unicode, Inc. data under the
 [Unicode License v3](./LICENSES/Unicode-3.0.txt) (`Unicode-3.0`) alongside
 Blackcat Informatics® code. Their package metadata includes the combined
@@ -239,8 +239,12 @@ profile containing them.
 | Crate | Generated file | Generator | Source data |
 |---|---|---|---|
 | `purrdf-lex` | `crates/lex/src/unicode_tables.rs` | `cargo run -p purrdf-lex --example gen_unicode_tables -- normalization` | Unicode 17.0.0 database, `crates/iri/unicode/17.0.0/` |
+| `purrdf-lex` | `crates/lex/src/unicode/case_tables.rs` | `cargo run -p purrdf-lex --example gen_unicode_tables -- case-context` | Unicode 17.0.0 database, `crates/iri/unicode/17.0.0/` |
+| `purrdf-lex` | `crates/lex/src/unicode/fold_tables.rs` | `cargo run -p purrdf-lex --example gen_unicode_tables -- folding` | Unicode 17.0.0 database, `crates/iri/unicode/17.0.0/` |
 | `purrdf-iri` | `crates/iri/src/idna_tables.rs` | `cargo run -p purrdf-lex --example gen_unicode_tables -- idna` | Unicode 17.0.0 database, `crates/iri/unicode/17.0.0/` |
-| `purrdf-core` | `crates/rdf-core/src/xsd_regex/blocks.rs` | `cargo run -p purrdf-core --example gen_unicode_blocks` | `crates/rdf-core/vendor/unicode/Blocks.txt` (Unicode 16.0.0, pinned to the locked `regex-syntax`) |
+| `purrdf-core` | `crates/rdf-core/src/xsd_regex/xpath/unicode_tables.rs` | `cargo run -p purrdf-lex --example gen_unicode_tables -- xpath` | Unicode 17.0.0 database, `crates/iri/unicode/17.0.0/` |
+| `purrdf-regex` | `crates/regex/src/blocks.rs` | `cargo run -p purrdf-core --example gen_unicode_blocks` | `crates/rdf-core/vendor/unicode/Blocks.txt` (Unicode 16.0.0) |
+| `purrdf-regex` | `crates/regex/src/unicode/tables.rs` | `cargo run -p purrdf-lex --example gen_unicode_tables -- xpath-compatibility` | Unicode 16.0.0 database, `crates/iri/unicode/16.0.0/` |
 | `purrdf-text` | `crates/text/src/unicode_tables.rs` | `cargo run -p purrdf-lex --example gen_unicode_tables -- text` | Unicode 17.0.0 database, `crates/iri/unicode/17.0.0/` |
 | `purrdf-jsonschema` | `crates/jsonschema/src/ecma/property_tables.rs` | `cargo run -p purrdf-lex --example gen_unicode_tables -- ecma-properties` | Unicode 17.0.0 database, `crates/iri/unicode/17.0.0/` |
 | `purrdf-jsonschema` | `crates/jsonschema/src/ecma/unicode_ranges.rs` | `cargo run -p purrdf-lex --example gen_unicode_tables -- ecma-ranges` | Unicode 17.0.0 database, `crates/iri/unicode/17.0.0/` |

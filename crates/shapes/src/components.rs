@@ -435,20 +435,21 @@ pub(crate) fn severity_from_term(t: &Term) -> Option<Severity> {
 /// for custom components, so [`crate::sparql::eval_sparql_constraint_view`] calls
 /// it too — hence `pub(crate)` rather than private to this module.
 pub(crate) fn substitute_message_templates(msg: &str, bindings: &[(String, Term)]) -> String {
-    static TEMPLATE_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static TEMPLATE_RE: OnceLock<purrdf_regex::Regex> = OnceLock::new();
     let re = TEMPLATE_RE.get_or_init(|| {
-        regex::Regex::new(r"\{([$?])([A-Za-z_][A-Za-z0-9_]*)\}")
+        purrdf_regex::Regex::new(r"\{([$?])([A-Za-z_][A-Za-z0-9_]*)\}")
             .expect("static template regex is valid")
     });
-    re.replace_all(msg, |caps: &regex::Captures<'_>| {
+    re.replace_with(msg, |caps, out| {
         let name = &caps[2];
         match bindings.iter().find(|(n, _)| n == name) {
-            Some((_, term)) => match term {
-                Term::Literal(lit) => lit.value().to_owned(),
-                Term::NamedNode(n) => n.as_str().to_owned(),
-                other => other.to_string(),
-            },
-            None => caps[0].to_owned(),
+            Some((_, Term::Literal(lit))) => out.push_str(lit.value()),
+            Some((_, Term::NamedNode(n))) => out.push_str(n.as_str()),
+            Some((_, other)) => {
+                use std::fmt::Write as _;
+                write!(out, "{other}").expect("formatting a term into a string");
+            }
+            None => out.push_str(&caps[0]),
         }
     })
     .into_owned()

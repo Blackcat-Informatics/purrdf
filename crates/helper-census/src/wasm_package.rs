@@ -175,7 +175,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         }
         let pattern = names
             .iter()
-            .map(|name| regex::escape(name))
+            .map(|name| purrdf_regex::escape(name))
             .collect::<Vec<_>>()
             .join("|");
         let output = Command::new("node")

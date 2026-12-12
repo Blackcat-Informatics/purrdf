@@ -16,9 +16,11 @@ Tuning guidance for compiling and evaluating JSON Schema. The contract is in the
 - **Shared meta-schema state.** A `Metaschemas` set holds the parsed
   meta-schema documents and their compiled validators behind an `Arc`; every
   registry created from it with `Registry::with_metaschemas` reuses them.
-- **Regular patterns run on `regex`.** `ecma` uses `regex` for regular
-  patterns and a bounded explicit-stack matcher only for lookaround,
-  backreferences and scoped modifiers.
+- **Regular patterns use `purrdf-regex`.** The parser counts groups once.
+  Regular searches and the explicit stack for lookaround, backreferences,
+  scoped modifiers and large counts share one `MatchLimits` budget.
+  Unanchored literals and repeated literal witnesses search the admitted
+  input prefix. A hit spends steps only through the end of the witness.
 - **Heap work stack.** Evaluation depth costs heap, not thread stack, so deep
   instances do not grow the stack.
 - **Exact numbers.** Numbers compare and divide exactly in decimal from their
@@ -62,7 +64,7 @@ for instance in &instances {
   returns false.
 - **Leave format assertion off** unless the format check is required: it is an
   annotation by default, and enabling it adds IDNA and address checks.
-- **Avoid exotic patterns.** Lookaround and backreferences leave the `regex` path
+- **Avoid exotic patterns.** Lookaround and backreferences leave the regular path
   for the explicit-stack matcher.
 - **Parallelism.** Fan instances out to threads over a shared `Schema`; the
   crate does not parallelize for you.

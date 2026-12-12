@@ -12,8 +12,7 @@
 //! `crates/iri/unicode/17.0.0/` — `DerivedCoreProperties.txt`. The data is
 //! Unicode's, under the Unicode-3.0 licence.
 
-// Generated from Unicode 17.0.0, the version of every Unicode table in the
-// workspace: `purrdf_lex::unicode::UNICODE_VERSION`.
+// Generated from Unicode 17.0.0. Keep this table aligned with normalization.
 const _: () = assert!(
     matches!(crate::unicode::UNICODE_VERSION, (17, 0, 0)),
     "generated from another Unicode version than purrdf_lex::unicode::UNICODE_VERSION"

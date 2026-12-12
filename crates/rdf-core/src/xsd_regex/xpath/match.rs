@@ -26,7 +26,7 @@ use std::ops::Range;
 use purrdf_lex::walk::WorkList;
 
 use super::compile::{
-    CompiledPattern, Count, Follow, Lead, Node, Set, case_variants, case_variants_for,
+    CompiledPattern, Count, Direct, Follow, Lead, Node, Set, case_variants, case_variants_for,
 };
 use super::pike::{Pike, copy_steps};
 use super::{Budget, Error, Law, Limits, Profile, Refusal, Resource, unicode_tables};
@@ -67,12 +67,15 @@ fn owned_execution<S: purrdf_lex::allocation::Admission, T>(
     input: &str,
     limits: Limits,
     mut storage: S,
-    leg: impl FnOnce(&mut Vm<'_>) -> Result<(T, usize), Error>,
+    leg: impl FnOnce(Ctx<'_>) -> Result<(T, usize), Error>,
 ) -> Result<super::OwnedPatternValue<T, S>, super::OwnedPatternError<S>> {
     let verdict = (|| {
         program.admit(limits)?;
-        let mut vm = Vm::with_storage(program, input, limits, &mut storage);
-        leg(&mut vm)
+        leg(Ctx::with_budget(
+            program,
+            input,
+            Budget::with_storage(limits, &mut storage),
+        ))
     })();
     // Every machine buffer is destroyed before its account is shrunk to the
     // output that actually survives this operation.
@@ -103,9 +106,7 @@ impl CompiledPattern {
         limits: Limits,
         storage: S,
     ) -> Result<super::OwnedPatternValue<bool, S>, super::OwnedPatternError<S>> {
-        owned_execution(self, input, limits, storage, |vm| {
-            Ok((vm.is_match_from(0)?, 0))
-        })
+        owned_execution(self, input, limits, storage, |ctx| Ok((ctx.test()?, 0)))
     }
 
     /// Find ordered captures while retaining their exact buffer admission.
@@ -118,8 +119,8 @@ impl CompiledPattern {
         limits: Limits,
         storage: S,
     ) -> Result<OwnedCaptures<S>, super::OwnedPatternError<S>> {
-        owned_execution(self, input, limits, storage, |vm| {
-            let found = vm.find_from(0)?;
+        owned_execution(self, input, limits, storage, |ctx| {
+            let found = Vm::with_context(ctx).find_from(0)?;
             let bytes = found.as_ref().map_or(Ok(0), |captures| {
                 std::alloc::Layout::array::<Option<Range<usize>>>(captures.spans.capacity())
                     .map(|layout| layout.size())
@@ -140,7 +141,7 @@ impl CompiledPattern {
     #[inline(never)]
     pub fn is_match(&self, input: &str, limits: Limits) -> Result<bool, Error> {
         self.admit(limits)?;
-        Vm::new(self, input, limits).is_match_from(0)
+        Ctx::new(self, input, limits).test()
     }
 
     /// The first ordered match and its capturing-group spans.
@@ -366,19 +367,6 @@ enum Machine<'a> {
 impl<'a> Vm<'a> {
     pub(super) fn new(program: &'a CompiledPattern, input: &'a str, limits: Limits) -> Self {
         Self::with_context(Ctx::new(program, input, limits))
-    }
-
-    pub(super) fn with_storage(
-        program: &'a CompiledPattern,
-        input: &'a str,
-        limits: Limits,
-        storage: &'a mut dyn purrdf_lex::allocation::Admission,
-    ) -> Self {
-        Self::with_context(Ctx::with_budget(
-            program,
-            input,
-            Budget::with_storage(limits, storage),
-        ))
     }
 
     pub(super) fn with_budget(
@@ -622,6 +610,47 @@ pub(super) struct Ctx<'a> {
 impl<'a> Ctx<'a> {
     pub(super) fn new(program: &'a CompiledPattern, input: &'a str, limits: Limits) -> Self {
         Self::with_budget(program, input, Budget::new(limits))
+    }
+
+    fn test(mut self) -> Result<bool, Error> {
+        let Some(plan) = &self.program.direct else {
+            return Vm::with_context(self).is_match_from(0);
+        };
+        // A direct scan keeps one cursor and no pending alternatives.
+        self.budget.limits().admit(Resource::MatchSlots, 1)?;
+        self.budget.charge(Resource::MatchSteps, 1)?;
+        match plan {
+            Direct::Runs(runs) => runs.try_match(self.input, |id, c| self.set_matches(id, c)),
+            Direct::Literal {
+                bytes,
+                begin,
+                anchored,
+            } => {
+                let needle = &bytes[*begin..];
+                let text = self.input.as_bytes();
+                if *anchored {
+                    self.budget
+                        .charge(Resource::MatchSteps, needle.len().min(text.len()) as u64)?;
+                    return Ok(text.starts_with(needle));
+                }
+                // Admit only the searchable prefix. A hit before the fuel
+                // boundary is final even when the remaining input is huge.
+                let available = self.budget.limits().limit(Resource::MatchSteps)
+                    - self.budget.used(Resource::MatchSteps);
+                let end = text
+                    .len()
+                    .min(usize::try_from(available).unwrap_or(usize::MAX));
+                self.budget.charge(Resource::MatchSteps, end as u64)?;
+                let literal = std::str::from_utf8(needle).expect("assembled from complete scalars");
+                if self.input[..self.input.floor_char_boundary(end)].contains(literal) {
+                    return Ok(true);
+                }
+                if end < text.len() {
+                    self.budget.charge(Resource::MatchSteps, 1)?;
+                }
+                Ok(false)
+            }
+        }
     }
 
     fn with_budget(program: &'a CompiledPattern, input: &'a str, budget: Budget<'a>) -> Self {
@@ -2626,7 +2655,7 @@ mod tests {
         let regex = compiled.as_regex();
         regex.captures(input).map(|found| {
             (0..regex.captures_len())
-                .map(|group| found.get(group).map(|span| span.range()))
+                .map(|group| found.get(group).map(purrdf_regex::Match::range))
                 .collect()
         })
     }
@@ -3288,7 +3317,10 @@ mod tests {
                                     && let Ok(compiled) = crate::xsd_regex::compile(&source, "")
                                 {
                                     assert_eq!(
-                                        compiled.as_regex().find(&input).map(|span| span.range()),
+                                        compiled
+                                            .as_regex()
+                                            .find(&input)
+                                            .map(purrdf_regex::Match::range),
                                         expected.as_ref().and_then(|captures| captures.get(0)),
                                         "compatibility {source:?} {input:?}"
                                     );
@@ -3547,6 +3579,31 @@ mod tests {
             }
         }
         admitted
+    }
+
+    #[test]
+    fn direct_boolean_search_preserves_the_last_admissible_witness() {
+        for (source, input, steps) in [
+            ("^abc", "abcdef", 4),
+            ("abc", "éabc!", 6),
+            ("a", "bbbbbbba", 9),
+            ("^[a-z]{2}[0-9]+$", "ab123", 6),
+        ] {
+            let program = pattern(Profile::Xpath31, source, "");
+            let search = |n| program.is_match(input, Limits::new().with(Resource::MatchSteps, n));
+            assert_eq!(search(steps), Ok(true), "{source}");
+            assert_eq!(search(steps), Ok(true), "{source} should have fresh fuel");
+            assert!(
+                matches!(
+                    search(steps - 1),
+                    Err(Error::Resource(Refusal {
+                        resource: Resource::MatchSteps,
+                        ..
+                    }))
+                ),
+                "{source}"
+            );
+        }
     }
 
     #[test]
@@ -4097,11 +4154,24 @@ mod tests {
         );
         assert!(
             literal
-                .is_match("a", Limits::new().with(Resource::MatchSlots, 7))
+                .is_match("a", Limits::new().with(Resource::MatchSlots, 1))
                 .unwrap()
         );
         assert!(matches!(
-            literal.is_match("a", Limits::new().with(Resource::MatchSlots, 6)),
+            literal.is_match("a", Limits::new().with(Resource::MatchSlots, 0)),
+            Err(Error::Resource(Refusal {
+                resource: Resource::MatchSlots,
+                ..
+            }))
+        ));
+        assert!(
+            literal
+                .find("a", Limits::new().with(Resource::MatchSlots, 7))
+                .unwrap()
+                .is_some()
+        );
+        assert!(matches!(
+            literal.find("a", Limits::new().with(Resource::MatchSlots, 6)),
             Err(Error::Resource(Refusal {
                 resource: Resource::MatchSlots,
                 ..
@@ -4129,10 +4199,10 @@ mod tests {
         assert_eq!(vm.find_from(0).unwrap().unwrap().get(0), Some(7..8));
         let steps = vm.budget().used(Resource::MatchSteps);
         let exact = Limits::new().with(Resource::MatchSteps, steps);
-        assert!(program.is_match(input, exact).unwrap());
-        assert!(program.is_match(input, exact).unwrap());
+        assert!(program.find(input, exact).unwrap().is_some());
+        assert!(program.find(input, exact).unwrap().is_some());
         assert!(matches!(
-            program.is_match(input, exact.with(Resource::MatchSteps, steps - 1)),
+            program.find(input, exact.with(Resource::MatchSteps, steps - 1)),
             Err(Error::Resource(Refusal {
                 resource: Resource::MatchSteps,
                 ..

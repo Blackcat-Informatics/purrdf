@@ -6,29 +6,13 @@
 use purrdf_iri::terminals::in_ranges;
 
 use super::{
-    Ast, Class, ClassItem, PatternError, PatternLimit, Property, canonicalize, contains_property,
-    emit, unicode_ranges,
+    Ast, Class, ClassItem, MatchLimits, PatternError, PatternLimit, Property, canonicalize,
+    contains_property, emit, unicode_ranges,
 };
 
-/// Limits shared by one validation, including nested assertions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MatchLimits {
-    /// Maximum number of VM instructions.
-    pub steps: u64,
-    /// Maximum number of active alternative states.
-    pub states: usize,
-}
 /// A slot is one pending instruction or one capture cell. This bounds the
 /// memory copied by backtracking even when one state contains a long program.
 const MAX_VM_SLOTS: usize = 100_000;
-impl Default for MatchLimits {
-    fn default() -> Self {
-        Self {
-            steps: 10_000_000,
-            states: 65_536,
-        }
-    }
-}
 
 #[derive(Clone)]
 enum Task<'a> {
@@ -247,17 +231,7 @@ pub(super) fn is_match(
             return Ok(false);
         };
         live_slots -= state_slots(&state);
-        if limits.steps == 0 || active_states > limits.states {
-            return Err(PatternError::Resource {
-                offset: 0,
-                reason: PatternLimit::Matcher {
-                    steps: limits.steps,
-                    active_states,
-                    maximum_states: limits.states,
-                },
-            });
-        }
-        limits.steps -= 1;
+        limits.admit(1, active_states)?;
         let Some(task) = state.tasks.pop() else {
             if frames.len() == 1 {
                 return Ok(true);

@@ -659,10 +659,8 @@ independent of the focus-node count.** Cost is proportional to the violations
 found, not to the focus nodes examined: a focus node is carried as its interned
 identity and materialized as an owned term only where a result is built.
 
-The growth term is gone — a slope of zero, not a smaller slope — across the **54**
-measured constraint and path cases, all but one of which are held to exact
-equality (`sh:pattern` is the exception, for the reason below, and is held to the
-same slope on one thread). Measured on the revision that removed it, a conforming
+The suite checks exact equality across all **54** measured constraint and path
+cases. In the measured fixtures, a conforming
 validation costs the same six or seven allocations at 2,048 and at 4,096 focus
 nodes, where it cost 6,171 and 12,320 before; binding the seam dataset costs 59
 either way, where it cost 94 against 97 — flat in the data graph beyond the class
@@ -671,18 +669,8 @@ excluded by construction rather than by tolerance: it projects the graph into an
 owned snapshot before binding, so it is linear in the graph and always will be,
 and asserting otherwise over it would be asserting that a copy is free.
 
-One residual remains. It is inside a third-party crate, it was located by tracing the
-backtrace of every allocation inside the measurement window rather than by
-inference, and it is not a per-focus-node term:
-
-* **The `regex` crate's cache pool**, reachable under `sh:pattern` above the
-  parallel threshold, where a worker that finds its thread shard empty builds a
-  fresh scratch cache. `sh:pattern` is held out of the two exact-equality
-  comparisons **and only out of those** — it still runs, still has to conform,
-  still has to produce its violations, and is still pinned byte for byte by the
-  report golden. The exclusion is not taken on trust: a companion test drives the
-  same shape below the parallel threshold, where the pool is never contended, and
-  measures a slope of exactly 0.
+The pattern fixture checks both serial and parallel execution. It shares a
+compiled program, and the Boolean search keeps its active positions in one word.
 
 ### 11.3 Where the invariant lives, and where the figures live
 

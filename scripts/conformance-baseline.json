@@ -25,7 +25,7 @@
       "ledgered": 0,
       "note": "no ledgered gaps. The data-r2 files no upstream manifest lists are accounted file by file by sparql10_inventory.rs::every_vendored_data_r2_file_is_listed_or_an_exact_unlisted_remainder, and kept out of the evaluation row: optional-filter's described dawg-optional-filter-005-simplified, which the group leaves out of mf:entries as a SPARQL 1.0 ambiguity, graded against the not-simplified reading SPARQL 1.1 settled on; open-world/sameTerm-manifest.ttl, which no aggregator includes, whose six anonymous untyped entries the loader refuses and whose three queries are absent upstream, with the seven files only it names; and eleven payloads no manifest names. A new unlisted file, or one of these becoming listed, fails the test"
     },
-    "SPARQL 1.0 cases superseded by RDF 1.2": {
+    "SPARQL 1.0 sort order under RDF 1.2": {
       "ledgered": 0,
       "note": "no ledgered gaps. dawg-sort-11, the one case of the upstream extended evaluation root, tests the SPARQL 1.0 rule that a simple literal sorts before the xsd:string of the same lexical form. RDF 1.2 Concepts makes a simple literal syntactic sugar for that xsd:string, one term, and SPARQL 1.2 15.1 has no such rule, so the frozen order Alice, Bob, Eve, Fred, Alice, ... is unreachable. sparql10_inventory.rs::the_extended_sort_case_is_graded_against_the_sparql12_order grades it outside the evaluation row: the engine answers the SPARQL 1.2 order, its rows are the frozen result's exact multiset of terms, and only the frozen order disagrees. Every case here must pass that grade"
     },
@@ -87,7 +87,7 @@
     },
     "XSD/XPath regExp (first-party corpus)": {
       "ledgered": 0,
-      "note": "no ledgered gaps: every case in crates/rdf-core/corpus/xsd-regex/ is graded, and a first-party corpus that ledgers its own cases would be grading the engine against whatever the engine happens to do. The two constructs this implementation cannot execute are therefore corpus cases asserting a NAMED ERROR rather than ledger entries: back-references, which XPath F&O 3.1 5.6.1.4 puts in the fn:matches grammar but which the regex crate's DFA engine cannot backtrack to run, and the Unicode-4.0 block name IsGreek, which Unicode 4.1 renamed to Greek and Coptic and which must be refused rather than resolved as the Greek SCRIPT that regex-syntax's UAX44-LM3 loose name matching silently picked (the block table is pinned to Unicode 16.0.0 so it cannot disagree with regex-syntax's own embedded UCD at a boundary codepoint). The one genuine divergence that is neither implemented nor refused, the (?m)^ trailing-newline position XPath excludes and the regex crate matches, is a documented gap in docs/CONFORMANCE.md rather than a corpus case, because there is no pattern whose acceptance could assert it without asserting the wrong answer"
+      "note": "Every case in the first-party XSD/XPath corpus must pass. The compatibility compiler refuses backreferences and unrecognized block names. The dated XPath grammars handle backreferences separately. Block names and general categories use Unicode 16.0.0. The validator uses simple folding and includes the position after a final newline for multiline anchors. See docs/CONFORMANCE.md for the exact differences."
     },
     "SHACL Rules": {
       "ledgered": 0,

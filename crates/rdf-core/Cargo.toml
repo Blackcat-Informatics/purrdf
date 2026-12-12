@@ -67,14 +67,8 @@ purrdf-hash = { workspace = true }
 # encoder's loop. A leaf over `purrdf-hash` only, with no edge back to the
 # core, and wasm-clean.
 purrdf-deflate = { workspace = true }
-# The execution engine `xsd_regex::compile` translates XSD/XPath regex source
-# into: a DFA-based, backtracking-free, pure-Rust, wasm32-clean engine already
-# proven elsewhere in this workspace (`purrdf-rdf`, `purrdf-shapes`,
-# `purrdf-shex`, `purrdf-slice`, `purrdf-sparql-{algebra,eval}`). See
-# `crate::xsd_regex`'s module doc for the dialect-translation rationale.
-regex = { workspace = true }
-# Normalized regex IR for faithful Unicode ECMA-262 pattern emission.
-regex-syntax = { workspace = true }
+# Shared Unicode regular expression engine for XSD and XPath translation.
+purrdf-regex.workspace = true
 
 # Admits each nested arbitrary-backend checked-read scope against the current
 # native or wasm shadow-stack floor; never starts a new thread for a read.
@@ -266,6 +260,10 @@ harness = false
 # block, class subtraction, `x`/`q`). Report-only; `make bench` lane only —
 # excluded from `make check`.
 name = "xsd_regex"
+harness = false
+
+[[bench]]
+name = "regex_counts"
 harness = false
 
 [[bench]]
