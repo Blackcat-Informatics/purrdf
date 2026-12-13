@@ -126,9 +126,33 @@ components it contains. They do not establish that a dependency is free of a vul
 that no advisory describes, and they do not cover the Python, npm and release-tooling
 dependency systems.
 
-## 10. Limits of this model
+## 10. Secure profiles
 
-- The profiles that bind these boundaries to named budgets are separate deliverables; until
-  they exist, a host chooses its own limits.
+Four versioned profiles compose the budgets the engine already has. Each carries finite
+budgets, a network policy and a version, and is readable from the library
+(`purrdf_validate::profile`) and from the Python (`secure_profiles`), WebAssembly
+(`secureProfiles`) and C (`purrdf_secure_profiles`) surfaces, with the same identifiers,
+versions, budgets and refusals. No profile applies by default: a caller selects one by
+identifier and version.
+
+| Profile | Boundary | Composes | Network policy |
+|---|---|---|---|
+| `purrdf-secure-document-ingestion` | Document ingestion | JSON reader limits with repeated member names refused, YAML-LD admission controls with aliases refused, the JSON-LD expansion allocation | Denied |
+| `purrdf-secure-query-execution` | Query and update | The SPARQL execution governors, every dimension named | Catalog, deny by default |
+| `purrdf-secure-offline-reasoning` | Offline reasoning | The entailment-regime stored-fact, join-step and term-arena limits | Denied |
+| `purrdf-secure-gts-import` | GTS container, signatures | The GTS whole-read limits, finite in every dimension, beside the caller-pinned authenticated import | Denied |
+
+A published budget is the largest value a caller may select under the profile. A request may
+lower a budget and may not raise it, name an unknown budget, or select an unknown identifier
+or version; each refusal has a stable code (`unknown-profile`, `unsupported-version`,
+`unknown-budget`, `budget-above-ceiling`, `malformed-request`). A profile names no wall
+deadline, which is the host's clock. The query profile's network policy is the deny-by-default
+host network profile: the caller lists each reachable destination and the host transport
+enforces the resolved-address boundary.
+
+## 11. Limits of this model
+
+- A secure profile binds a boundary to named budgets only for a host that selects it
+  (section 10 lists the four); a host that selects none chooses its own limits.
 - The model describes what the library enforces. A host that bypasses a bounded entry point,
   trusts an unresolved key or discards a completeness interval is outside it.

@@ -107,6 +107,13 @@ executes that example against the generated shared library and committed header.
 
 ## ABI contract (every entry point)
 
+ABI `0.23.0` adds `purrdf_secure_profiles` and `purrdf_secure_profile_admit`, which
+read the four versioned secure profiles (hostile document ingestion, hostile query
+execution, offline reasoning and authenticated GTS import) as JSON with their finite
+budgets and network policy, and admit a request that lowers budgets. A budget is never
+raised; a refusal is `PURRDF_STATUS_INVALID_ARGUMENT` whose message begins with its
+stable code. No profile applies unless a caller selects one.
+
 ABI `0.22.0` adds `purrdf_from_gts_authenticated_v1`, which admits either GTS
 generation only after caller-pinned keys, the explicit V1 all-trusted signature policy,
 an exact expected head and finite read limits pass. It returns authentication evidence
@@ -178,7 +185,7 @@ the IRI failure without parsing English. The error message and the record's
   When an error out-pointer is supplied, a failure stores an owned `PurrdfError`
   there.
 - **SemVer-frozen ABI.** The status enum is append-only; new fields/functions are
-  additive. The current ABI is **0.22.0 (beta)** — the freeze *discipline* is in
+  additive. The current ABI is **0.23.0 (beta)** — the freeze *discipline* is in
   place, but the version stays pre-1.0 until a real C consumer and the rdflib
   shim exercise it. `purrdf_abi_version` reports it.
 - **An incompatible change is declared, not smuggled.** Pre-1.0 the project

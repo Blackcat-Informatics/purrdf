@@ -52,6 +52,8 @@ purrdf-entail = { workspace = true }
 # The evaluation limits a materialization runs under (`EvalOptions`) and the limit
 # refusals `src/regime.rs` renders in each host's own spelling.
 purrdf-datalog = { workspace = true }
+# The GTS whole-read limits the authenticated-import secure profile composes.
+purrdf-gts = { workspace = true }
 # The evaluator's governor configuration, which `src/governors.rs` builds for every
 # host from one metered base. Also the `Arity` and `Volatility` a host declaring a
 # native SPARQL function names in a prepared-shapes-product restore.

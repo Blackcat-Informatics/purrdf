@@ -37,6 +37,17 @@ Hosting the writer in this leaf keeps the kernel ring-fence intact:
 Like every PurRDF release crate, it is pure library code with no ambient I/O
 and builds cleanly for `wasm32-unknown-unknown`.
 
+## Secure profiles
+
+`purrdf_validate::profile` defines four versioned secure profiles — hostile document
+ingestion, hostile query execution, offline reasoning and authenticated GTS import — as
+named compositions of the engine's existing budget types. Each has finite budgets, a network
+policy and a version. A caller selects one by identifier and version
+(`SecureProfile::select`); none applies by default. A published budget is a ceiling: a
+request may lower it and never raise it. `describe_all_json` and `admit_json` are the string
+boundary the Python, WebAssembly and C surfaces share. The
+[threat model](../../docs/THREAT-MODEL.md) lists each profile.
+
 ## Usage
 
 ```sh

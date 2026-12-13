@@ -102,5 +102,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     crate::py_sssom::register(m)?;
     // The stable names the `xpath_regex` keyword accepts.
     crate::xpath_regex::register(m)?;
+    // The versioned secure profiles.
+    crate::secure_profile::register(m)?;
     Ok(())
 }

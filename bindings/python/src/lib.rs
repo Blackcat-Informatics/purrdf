@@ -74,6 +74,7 @@ mod py_sssom;
 mod py_store;
 mod py_yaml_source;
 mod rdf;
+mod secure_profile;
 mod shacl;
 mod xpath_regex;
 

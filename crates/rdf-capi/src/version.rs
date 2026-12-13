@@ -340,7 +340,13 @@ pub const PURRDF_ABI_MAJOR: u32 = 0;
 ///
 /// Adds `purrdf_from_gts_authenticated_v1` and its additive V1 key and evidence
 /// records. Existing GTS imports retain unauthenticated compatibility behavior.
-pub const PURRDF_ABI_MINOR: u32 = 22;
+///
+/// # `0.23.0`: versioned secure profiles
+///
+/// Adds `purrdf_secure_profiles` and `purrdf_secure_profile_admit`, which read the
+/// four versioned secure profiles and admit lowered budgets. No existing signature
+/// changes, and no profile applies unless a caller selects one.
+pub const PURRDF_ABI_MINOR: u32 = 23;
 /// ABI patch version. Reset to `0` by the MINOR bump documented above.
 pub const PURRDF_ABI_PATCH: u32 = 0;
 

@@ -8,6 +8,18 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ## [Unreleased]
 
+### Security
+
+- Add four versioned secure profiles in `purrdf_validate::profile`: hostile
+  document ingestion, hostile query execution, offline reasoning and
+  authenticated GTS import. Each carries finite budgets, a network policy and a
+  version, composed from the engine's existing limit types. A caller selects a
+  profile by identifier and version; none applies by default, and a request may
+  lower a budget but never raise it. Python (`secure_profiles`,
+  `secure_profile_admit`), WebAssembly (`secureProfiles`, `secureProfileAdmit`)
+  and C (`purrdf_secure_profiles`, `purrdf_secure_profile_admit`, ABI 0.23.0)
+  report the same identifiers, versions, budgets and refusal codes.
+
 ### SPARQL
 
 - Add `InternedSolutions::try_value_of_typed`, `try_cell_typed`, and

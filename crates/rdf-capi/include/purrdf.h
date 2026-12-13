@@ -372,8 +372,14 @@
  *
  * Adds `purrdf_from_gts_authenticated_v1` and its additive V1 key and evidence
  * records. Existing GTS imports retain unauthenticated compatibility behavior.
+ *
+ * # `0.23.0`: versioned secure profiles
+ *
+ * Adds `purrdf_secure_profiles` and `purrdf_secure_profile_admit`, which read the
+ * four versioned secure profiles and admit lowered budgets. No existing signature
+ * changes, and no profile applies unless a caller selects one.
  */
-#define PURRDF_ABI_MINOR 22
+#define PURRDF_ABI_MINOR 23
 
 /**
  * ABI patch version. Reset to `0` by the MINOR bump documented above.
@@ -3807,6 +3813,34 @@ int32_t purrdf_rowcursor_term(const PurrdfRowCursor *rc,
  * `rc` must be null or a live row cursor not already freed.
  */
 void purrdf_rowcursor_free(PurrdfRowCursor *rc);
+
+/**
+ * Write every secure profile at its defaults, as one JSON array, to `*out_buffer`.
+ * Release the buffer with `purrdf_buffer_free`.
+ *
+ * # Safety
+ * `out_buffer` must be a writable pointer; `out_error` must be null or writable.
+ */
+int32_t purrdf_secure_profiles(PurrdfBuffer **out_buffer, PurrdfError **out_error);
+
+/**
+ * Select the profile `id` at `version`, apply `request` (null, or a NUL-terminated JSON
+ * object of budget names to lowered values) and write the admitted profile as a JSON
+ * object to `*out_buffer`. A budget may be lowered and never raised.
+ *
+ * Returns `PURRDF_STATUS_INVALID_ARGUMENT` for an unknown identifier or version, an
+ * unknown budget, a budget above its ceiling and a malformed request. Release the buffer
+ * with `purrdf_buffer_free` and the error with `purrdf_error_free`.
+ *
+ * # Safety
+ * `id` must be a NUL-terminated C string; `request` must be null or a NUL-terminated C
+ * string; `out_buffer` must be a writable pointer; `out_error` must be null or writable.
+ */
+int32_t purrdf_secure_profile_admit(const char *id,
+                                    uint32_t version,
+                                    const char *request,
+                                    PurrdfBuffer **out_buffer,
+                                    PurrdfError **out_error);
 
 /**
  * Compile a reusable context from a versioned JSON-LD options document.

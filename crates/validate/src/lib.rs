@@ -89,6 +89,7 @@ pub mod model;
 pub mod native_error;
 pub mod path_syntax;
 pub mod product;
+pub mod profile;
 pub mod query;
 pub mod rdf_input;
 pub mod regime;
