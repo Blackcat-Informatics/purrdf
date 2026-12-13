@@ -2219,7 +2219,7 @@ impl NativeSparqlEngine {
             };
             let workspace = governed
                 .as_ref()
-                .map_or(planning, |owner| owner.execution());
+                .map_or(planning, bounded_workspace::ReportingWorkspace::execution);
             let state = admit_live_select_state(governors, &workspace.capability())?;
             self.query_governed_prepared_admitted(
                 dataset,

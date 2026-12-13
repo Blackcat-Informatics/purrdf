@@ -933,7 +933,7 @@ impl NativeSparqlEngine {
                 dataset,
                 prepared.query(),
                 super::PlanSurveyContext::new(options, !substitutions.is_empty(), source.is_some()),
-                &state,
+                state,
                 &mut identity.value,
                 workspace,
             ) {
@@ -962,7 +962,7 @@ impl NativeSparqlEngine {
             }
             Ok(Some(Err(exhausted))) => exhausted,
             Ok(None) => super::live_select_budget(
-                &state,
+                state,
                 startup_trip.expect("only a startup trip skips evaluation"),
                 QueryCoordinates::NotStarted,
             ),
@@ -970,7 +970,7 @@ impl NativeSparqlEngine {
                 let Some(tripped) = state.record_live_denial() else {
                     return Err(crate::EvalError::WorkspaceStopped.into());
                 };
-                super::live_select_budget(&state, tripped, QueryCoordinates::NotStarted)
+                super::live_select_budget(state, tripped, QueryCoordinates::NotStarted)
             }
             Err(error) => return Err(error),
         };

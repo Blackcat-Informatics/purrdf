@@ -1238,6 +1238,92 @@ impl<I: ViewTermId> IntoIterator for RowBag<I> {
     }
 }
 
+/// Row-major ownership during ORDER key evaluation. A resident bag lends
+/// one row at a time to the expression frame and receives that same row back.
+pub(crate) struct OrderRows<I: ViewTermId> {
+    storage: OrderRowStorage<I>,
+    search_evidence: crate::evidence_exec::RowEvidence,
+}
+
+enum OrderRowStorage<I: ViewTermId> {
+    Resident {
+        rows: Vec<RetainedRow<I>>,
+        position: usize,
+    },
+    Rebuild {
+        input: RowBagIntoIter<I>,
+        output: RowsBuilder<I>,
+    },
+}
+
+impl<I: ViewTermId> OrderRows<I> {
+    pub(crate) fn new(mut bag: RowBag<I>, workspace: &crate::WorkspaceCapability) -> Self {
+        let search_evidence = std::mem::take(&mut bag.search_evidence);
+        let storage = match bag {
+            RowBag {
+                storage: BagStorage::Resident(rows),
+                may_have_row_attachments: false,
+                ..
+            } if !workspace.is_bounded() => OrderRowStorage::Resident { rows, position: 0 },
+            bag => OrderRowStorage::Rebuild {
+                input: bag.into_iter(),
+                output: RowsBuilder::new(workspace),
+            },
+        };
+        Self {
+            storage,
+            search_evidence,
+        }
+    }
+
+    pub(crate) fn take_next(&mut self) -> Option<RetainedRow<I>> {
+        match &mut self.storage {
+            OrderRowStorage::Resident { rows, position } => {
+                let slot = rows.get_mut(*position)?;
+                Some(std::mem::replace(
+                    slot,
+                    RetainedRow {
+                        storage: RowStorage::Resident(Solution::new()),
+                    },
+                ))
+            }
+            OrderRowStorage::Rebuild { input, .. } => input.next(),
+        }
+    }
+
+    /// Return the row obtained by the most recent call to `take_next`.
+    pub(crate) fn put_back(&mut self, row: RetainedRow<I>) -> Result<(), crate::EvalError> {
+        match &mut self.storage {
+            OrderRowStorage::Resident { rows, position } => {
+                rows[*position] = row;
+                *position += 1;
+                Ok(())
+            }
+            OrderRowStorage::Rebuild { output, .. } => output.push_row(row),
+        }
+    }
+
+    /// Publish the original sequence after every row has been returned.
+    pub(crate) fn finish(self) -> Result<RowBag<I>, crate::EvalError> {
+        let mut bag = match self.storage {
+            OrderRowStorage::Resident { rows, position } => {
+                debug_assert_eq!(rows.len(), position);
+                RowBag {
+                    storage: BagStorage::Resident(rows),
+                    search_evidence: crate::evidence_exec::RowEvidence::default(),
+                    may_have_row_attachments: false,
+                }
+            }
+            OrderRowStorage::Rebuild { input, output } => {
+                drop(input);
+                output.finish()?
+            }
+        };
+        bag.retain_search_evidence(self.search_evidence);
+        Ok(bag)
+    }
+}
+
 pub(crate) struct RowsBuilder<I: ViewTermId> {
     may_have_row_attachments: bool,
     rows: crate::workspace::AdmittedVec<RetainedRow<I>>,

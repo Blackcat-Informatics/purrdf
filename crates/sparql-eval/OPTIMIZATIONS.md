@@ -35,8 +35,9 @@ contract; this file covers cost.
   and merge scratch sized to the page. A sparse page moves only selected rows
   into place. Ungoverned resident windows without row evidence can borrow
   computed key values from the query arena after expression evaluation.
-  A single-winner window retains two rows of projected keys. Key evaluation
-  and projection still visit every input row.
+  Small heap windows keep projected keys for a retained prefix or suffix and
+  one candidate row. Resident input can keep its row buffer while evaluating
+  keys. Key evaluation and projection still visit every input row.
 - **Triple sort keys.** Component comparison uses an inline work list and
   admits extra scratch space for deeper keys.
 

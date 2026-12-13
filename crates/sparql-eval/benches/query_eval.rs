@@ -535,12 +535,14 @@ fn bench_query_eval(c: &mut Bench) {
     group.bench_function("k_property_function_join", |bencher| {
         bencher.iter(|| std::hint::black_box(run_with_relations(&engine, &ds, Q_K, &relations)));
     });
-    // Small windows exercise bounded selection; the large windows retain the
-    // full-sort path. Query text and fixture construction stay outside measurement.
+    // Exercise sparse prefixes and suffixes, partitioned pages, and full order.
+    // Query text and fixture construction stay outside measurement.
     for (limit, offset) in [
         (1, 0),
         (100, 20),
         (10, PEOPLE / 8),
+        (10, PEOPLE / 8 * 7),
+        (10, PEOPLE - 32),
         (PEOPLE / 8, 0),
         (PEOPLE / 2, 0),
         (PEOPLE, 0),

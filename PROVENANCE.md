@@ -326,6 +326,12 @@ compares intermediate representations that retain positions or copy values.
 The resident finite-order path keeps computed term identifiers and borrows the
 corresponding arena values during key projection.
 
+[Optimal Aggregation Algorithms for Middleware](https://doi.org/10.1006/jcss.2002.1854)
+derives a stopping threshold from sorted score access and monotone aggregation.
+Subject scans certify dataset identity order. An arbitrary sort expression
+requires evaluation to establish its value order, so finite order selection
+operates on the child sequence.
+
 ## RIF rules and groups
 
 [RIF Core 1.0 rule syntax](https://www.w3.org/TR/2013/REC-rif-core-20130205/#part-rule-language)

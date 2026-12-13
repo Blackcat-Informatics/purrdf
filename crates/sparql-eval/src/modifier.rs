@@ -531,13 +531,11 @@ pub(crate) enum OrderLink<'e> {
 /// and into the retained input-order bag without copying its cells.
 pub(crate) struct OrderSequence<'e, I: ViewTermId> {
     schema: crate::solution::SharedSchema,
-    input: Option<crate::solution::RowBagIntoIter<I>>,
-    rows: RowsBuilder<I>,
+    rows: crate::solution::OrderRows<I>,
     row: Option<RetainedRow<I>>,
     linked: AdmittedVec<Option<crate::vm::Linked<'e, I>>>,
     active: Option<crate::vm::RowExpressionFrame<'e, I>>,
     values: OrderValues,
-    search_evidence: crate::evidence_exec::RowEvidence,
     lift: crate::governor::lift::DetachedLift,
     key: usize,
     window: Option<(usize, usize)>,
@@ -622,10 +620,7 @@ fn first_order_ordinal(
     let mut candidate = AdmittedVec::with_capacity(width, workspace)?;
     let mut ordinal = 0;
     for (index, row) in values.chunks_exact(width).enumerate() {
-        for cell in row {
-            let term = cell.as_ref().map(|value| value.term(scratch));
-            candidate.push(project_admitted(term, workspace)?)?;
-        }
+        project_resident_order_row(row, scratch, workspace, &mut candidate)?;
         // Existing rows win ties, preserving stable input order.
         if best.is_empty()
             || compare_keys_admitted(&candidate, &best, expressions, workspace)?.is_lt()
@@ -636,6 +631,86 @@ fn first_order_ordinal(
         candidate.clear();
     }
     Ok(ordinal)
+}
+
+fn project_resident_order_row<'a>(
+    row: &'a [Option<ResidentOrderValue>],
+    scratch: &'a crate::scratch::ScratchInterner,
+    workspace: &crate::WorkspaceCapability,
+    keys: &mut AdmittedVec<OwnedSortKey<'a>>,
+) -> Result<(), EvalError> {
+    for cell in row {
+        let term = cell.as_ref().map(|value| value.term(scratch));
+        keys.push(project_admitted(term, workspace)?)?;
+    }
+    Ok(())
+}
+
+/// Retain projected keys for the heap slots and one candidate row.
+/// The original ordinal breaks ties independently of the slot assigned.
+fn projected_order_heap<'a, F>(
+    values: &'a [Option<ResidentOrderValue>],
+    scratch: &'a crate::scratch::ScratchInterner,
+    workspace: &crate::WorkspaceCapability,
+    page: std::ops::Range<usize>,
+    width: usize,
+    reversed: bool,
+    mut compare: F,
+) -> Result<AdmittedVec<usize>, EvalError>
+where
+    F: FnMut(&[OwnedSortKey<'a>], &[OwnedSortKey<'a>]) -> Result<Ordering, EvalError>,
+{
+    let keep = page.end;
+    let cells = keep
+        .checked_mul(width)
+        .ok_or(EvalError::WorkspaceBoundOverflow)?;
+    let mut heap = AdmittedVec::with_capacity(keep, workspace)?;
+    let mut ordinals = AdmittedVec::with_capacity(keep, workspace)?;
+    let mut retained = AdmittedVec::with_capacity(cells, workspace)?;
+    let mut candidate = AdmittedVec::with_capacity(width, workspace)?;
+    let slot_keys = |slot: usize| slot * width..(slot + 1) * width;
+    let orient = |order: Ordering| if reversed { order.reverse() } else { order };
+    let compare_slots =
+        |compare: &mut F, keys: &[OwnedSortKey<'a>], ordinals: &[usize], left, right| {
+            compare(&keys[slot_keys(left)], &keys[slot_keys(right)])
+                .map(|order| orient(order.then_with(|| ordinals[left].cmp(&ordinals[right]))))
+        };
+    for (ordinal, row) in values.chunks_exact(width).enumerate() {
+        if heap.len() < keep {
+            project_resident_order_row(row, scratch, workspace, &mut retained)?;
+            heap.push(ordinals.len())?;
+            ordinals.push(ordinal)?;
+            owners::window_sift_up(heap.as_mut_slice(), &mut |left, right| {
+                compare_slots(&mut compare, &retained, &ordinals, left, right)
+            })?;
+            continue;
+        }
+        project_resident_order_row(row, scratch, workspace, &mut candidate)?;
+        let worst = heap[0];
+        let range = slot_keys(worst);
+        // Later ordinals win equal keys only when selecting the suffix.
+        let order = compare(&candidate, &retained[range.clone()])?.then(Ordering::Greater);
+        if orient(order).is_lt() {
+            for (old, new) in retained.as_mut_slice()[range]
+                .iter_mut()
+                .zip(candidate.as_mut_slice())
+            {
+                std::mem::swap(old, new);
+            }
+            ordinals.as_mut_slice()[worst] = ordinal;
+            owners::window_sift_down(heap.as_mut_slice(), &mut |left, right| {
+                compare_slots(&mut compare, &retained, &ordinals, left, right)
+            })?;
+        }
+        candidate.clear();
+    }
+    owners::sort_heap_page(heap.as_mut_slice(), page.start, &mut |left, right| {
+        compare_slots(&mut compare, &retained, &ordinals, left, right)
+    })?;
+    for slot in heap.as_mut_slice() {
+        *slot = ordinals[*slot];
+    }
+    Ok(heap)
 }
 
 #[expect(
@@ -714,9 +789,7 @@ pub(crate) fn begin_order_child_with_owner<'e, D: DatasetView + Sync>(
     }
     Ok(OrderStart::Sequence(OrderSequence {
         schema: seq.schema,
-        search_evidence: seq.rows.search_evidence().clone(),
-        input: Some(seq.rows.into_iter()),
-        rows: RowsBuilder::new(&ctx.growth),
+        rows: crate::solution::OrderRows::new(seq.rows, &ctx.growth),
         row: None,
         linked,
         active: None,
@@ -752,7 +825,7 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 let row = match self.row.take() {
                     Some(row) => row,
                     None => {
-                        let Some(row) = self.input.as_mut().and_then(Iterator::next) else {
+                        let Some(row) = self.rows.take_next() else {
                             break;
                         };
                         self.key = 0;
@@ -760,7 +833,7 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                     }
                 };
                 if expressions.is_empty() {
-                    self.rows.push_row(row)?;
+                    self.rows.put_back(row)?;
                     continue;
                 }
                 crate::vm::RowExpressionFrame::begin(
@@ -780,17 +853,14 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                     self.values.push(term, ctx)?;
                     self.key += 1;
                     if self.key == expressions.len() {
-                        self.rows.push_row(row)?;
+                        self.rows.put_back(row)?;
                     } else {
                         self.row = Some(row);
                     }
                 }
             }
         }
-        // Consume input owners before publishing the rebuilt input-order bag.
-        drop(self.input.take());
-        let mut rows = self.rows.finish()?;
-        rows.retain_search_evidence(self.search_evidence);
+        let rows = self.rows.finish()?;
         let width = expressions.len();
         // Slice itself uses skip/take and remains valid when its conceptual
         // prefix cannot fit usize. Such a query retains the full-sort path.
@@ -801,7 +871,7 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
         let window = window.filter(|page| {
             let prefix = page.end < rows.len()
                 && (rows.can_order_sparse_page(page.end, &ctx.growth)
-                    || page.end <= rows.len() / 4);
+                    || page.end <= rows.len() / 2);
             let narrow_page = page.start != 0 && page.len() <= rows.len() / 8;
             (prefix || narrow_page)
                 && rows.can_order_window(&ctx.growth)
@@ -817,29 +887,67 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 && ctx.evidence_stop.is_none()
                 && !ctx.may_have_evidence()
         });
-        // A single result needs only the best row's projected keys and one
-        // candidate row. Work observers keep the original preparation phase.
+        let heap_page = |page: &std::ops::Range<usize>| {
+            let length = rows.len();
+            let tail = length - page.start;
+            if tail < page.end && rows.can_order_sparse_page(tail, &ctx.growth) {
+                Some((length - page.end..tail, true))
+            } else if rows.can_order_sparse_page(page.end, &ctx.growth) {
+                Some((page.clone(), false))
+            } else {
+                None
+            }
+        };
+        // Sparse windows need only the projected keys for the kept rows and
+        // one candidate. Work observers keep the original preparation phase.
         if width != 0
-            && window.as_ref().is_some_and(|page| page.end == 1)
+            && let Some(page) = &window
+            && let Some((retained_page, reversed)) = heap_page(page)
             && !crate::expr::observes_numeric_cost(ctx)
             && ctx.expression_barrier.observed().is_none()
             && let OrderValues::Resident(values) = &self.values
         {
-            let mut ordinal = first_order_ordinal(values, expressions, &ctx.scratch, &ctx.growth)?;
+            #[cfg(test)]
+            let comparisons = std::cell::Cell::new(0);
+            let rows = if page.end == 1 {
+                let mut ordinal =
+                    first_order_ordinal(values, expressions, &ctx.scratch, &ctx.growth)?;
+                #[cfg(test)]
+                comparisons.set(rows.len() - 1);
+                rows.place_ordered_page_admitted(
+                    0,
+                    std::slice::from_mut(&mut ordinal),
+                    &ctx.growth,
+                )?
+            } else {
+                let mut order = projected_order_heap(
+                    values,
+                    &ctx.scratch,
+                    &ctx.growth,
+                    retained_page.clone(),
+                    width,
+                    reversed,
+                    |left, right| {
+                        #[cfg(test)]
+                        comparisons.set(comparisons.get() + 1);
+                        compare_keys_admitted(left, right, expressions, &ctx.growth)
+                    },
+                )?;
+                let selected = &mut order.as_mut_slice()[retained_page];
+                if reversed {
+                    selected.reverse();
+                }
+                rows.place_ordered_page_admitted(page.start, selected, &ctx.growth)?
+            };
             #[cfg(test)]
             ORDER_WINDOW_WORK.with(|work| {
-                let (windows, comparisons, projections) = work.get();
+                let (windows, previous_comparisons, projections) = work.get();
                 work.set((
                     windows + 1,
-                    comparisons + rows.len() - 1,
+                    previous_comparisons + comparisons.get(),
                     projections + values.len(),
                 ));
             });
-            let rows = rows.place_ordered_page_admitted(
-                0,
-                std::slice::from_mut(&mut ordinal),
-                &ctx.growth,
-            )?;
             return Ok(OrderStep::Complete(self.lift.attach(node).finish(
                 SolutionSeq {
                     schema: self.schema,
@@ -2081,6 +2189,16 @@ pub(crate) fn total_order_admitted<V: std::borrow::Borrow<XsdValue>>(
     if !matches!((a, b), (SortKey::Triple(_), SortKey::Triple(_))) {
         return shallow_order_admitted(a, b, workspace);
     }
+    triple_order_admitted(a, b, workspace)
+}
+
+// Keep the walk's inline storage outside the scalar comparison frame.
+#[inline(never)]
+fn triple_order_admitted<V: std::borrow::Borrow<XsdValue>>(
+    a: &SortKey<'_, V>,
+    b: &SortKey<'_, V>,
+    workspace: &crate::WorkspaceCapability,
+) -> Result<Ordering, EvalError> {
     let mut frame = crate::workspace::LexicalFrame::new(workspace);
     let mut memory = purrdf_lex::allocation::Memory::new(&mut frame);
     let mut pending: purrdf_lex::walk::WorkList<_, 8> = purrdf_lex::walk::WorkList::with((a, b));
@@ -7394,8 +7512,10 @@ mod tests {
                         (0, count / 8),
                         (count / 8, 3),
                         (count / 2, 3),
+                        (count - 7, 3),
                         (count - 2, 4),
                         (0, count / 2),
+                        (0, count / 2 + 1),
                         (0, count),
                         (count + 1, 4),
                     ] {
@@ -7424,9 +7544,10 @@ mod tests {
                                 "window={work:?}, full={reference_work:?}"
                             );
                         } else if limit == count / 8
+                            || limit == count / 2
                             || (offset >= count / 8 && offset < count && limit <= 4)
                         {
-                            assert_eq!(work.0, 1, "large offsets must use partition selection");
+                            assert_eq!(work.0, 1, "large offsets must use window selection");
                         } else {
                             assert_eq!(work.0, 0);
                         }

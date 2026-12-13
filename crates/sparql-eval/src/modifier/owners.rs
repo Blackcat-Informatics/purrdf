@@ -273,14 +273,25 @@ pub(crate) fn window_partition(
     if page.is_empty() {
         return Ok(order);
     }
-    if (page.end < length && !partition_at(order.as_mut_slice(), page.end, &mut compare)?)
-        || (page.start != 0
-            && !partition_at(
-                &mut order.as_mut_slice()[..page.end],
-                page.start,
-                &mut compare,
-            )?)
-    {
+    // Start with the boundary that leaves fewer ordinals for the second pass.
+    let selected = if page.start > length - page.end {
+        partition_at(order.as_mut_slice(), page.start - 1, &mut compare)?
+            && (page.end == length
+                || partition_at(
+                    &mut order.as_mut_slice()[page.start..],
+                    page.len() - 1,
+                    &mut compare,
+                )?)
+    } else {
+        (page.end == length || partition_at(order.as_mut_slice(), page.end - 1, &mut compare)?)
+            && (page.start == 0
+                || partition_at(
+                    &mut order.as_mut_slice()[..page.end],
+                    page.start,
+                    &mut compare,
+                )?)
+    };
+    if !selected {
         // Release the partition owner before allocating for the full sort.
         drop(order);
         return order_permutation(length, workspace, compare);
@@ -360,30 +371,47 @@ pub(crate) fn window_permutation(
     for ordinal in 0..length {
         if heap.len() < keep {
             heap.push(ordinal)?;
-            let mut child = heap.len() - 1;
-            while child > 0 {
-                let parent = (child - 1) / 2;
-                if !compare(heap[parent], heap[child])?.is_lt() {
-                    break;
-                }
-                heap.as_mut_slice().swap(parent, child);
-                child = parent;
-            }
+            window_sift_up(heap.as_mut_slice(), &mut compare)?;
         } else if keep != 0 && compare(ordinal, heap[0])?.is_lt() {
             heap.as_mut_slice()[0] = ordinal;
             window_sift_down(heap.as_mut_slice(), &mut compare)?;
         }
     }
-    for end in (page.start.max(1)..heap.len()).rev() {
-        heap.as_mut_slice().swap(0, end);
-        if end > page.start {
-            window_sift_down(&mut heap.as_mut_slice()[..end], &mut compare)?;
-        }
-    }
+    sort_heap_page(heap.as_mut_slice(), page.start, &mut compare)?;
     Ok(heap)
 }
 
-fn window_sift_down(
+pub(super) fn sort_heap_page(
+    heap: &mut [usize],
+    start: usize,
+    compare: &mut impl FnMut(usize, usize) -> Result<Ordering, EvalError>,
+) -> Result<(), EvalError> {
+    for end in (start.max(1)..heap.len()).rev() {
+        heap.swap(0, end);
+        if end > start {
+            window_sift_down(&mut heap[..end], compare)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn window_sift_up(
+    heap: &mut [usize],
+    compare: &mut impl FnMut(usize, usize) -> Result<Ordering, EvalError>,
+) -> Result<(), EvalError> {
+    let mut child = heap.len() - 1;
+    while child > 0 {
+        let parent = (child - 1) / 2;
+        if !compare(heap[parent], heap[child])?.is_lt() {
+            break;
+        }
+        heap.swap(parent, child);
+        child = parent;
+    }
+    Ok(())
+}
+
+pub(super) fn window_sift_down(
     heap: &mut [usize],
     compare: &mut impl FnMut(usize, usize) -> Result<Ordering, EvalError>,
 ) -> Result<(), EvalError> {
