@@ -581,7 +581,7 @@ jobs:
         with:
           toolchain: "nightly" # keep in sync with rust-toolchain.toml
 
-      # Document exactly the 46 publishable crates and included tools with
+      # Document exactly the 47 publishable crates and included tools with
       # rustdoc warnings denied. Four local packages are excluded
       # because purrdf-capi's `[lib] name = "purrdf"` collides with the umbrella
       # crate's output filename in a single --workspace doc run.

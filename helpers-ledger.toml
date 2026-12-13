@@ -1273,6 +1273,23 @@ fingerprints = []
 names = ['^(parse_json_value|json_parse_value|parse_json_number|metadata_value_from_json)$']
 
 [[job]]
+id = "org-document"
+summary = "Lossless Org structural analysis, RDF projection, reconstruction and checked edits"
+home = "purrdf_org::analyze"
+entry_points = ["purrdf_org::Document", "purrdf_org::project", "purrdf_org::author", "purrdf_org::decode_document"]
+spec = "crates/org/SPEC.md"
+vectors = ["crates/org/tests/roundtrip.rs"]
+bench = []
+sites = []
+replaces_external = []
+enforced = true
+
+[job.forbidden]
+constants = []
+fingerprints = []
+names = ['^(parse_org|parse_org_document)$']
+
+[[job]]
 id = "toml-document"
 summary = "Reading TOML 1.1 into a flat typed source model and projecting a verified original-byte RDF cover"
 home = "purrdf_toml::analyze"
