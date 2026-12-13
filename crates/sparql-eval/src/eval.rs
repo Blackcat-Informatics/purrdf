@@ -6869,68 +6869,23 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
         } else {
             None
         };
-        let exhausted = self.exhausted();
-        let governors = self.governor_evidence();
-        let completion = if !exhausted {
-            SelectCompletion::ConsumerStopped
-        } else {
-            match self.outcome.as_ref().expect("settled query outcome") {
-                EvaluatedOutcome::Complete(_) => {
-                    match governors.as_ref().and_then(|evidence| evidence.tripped) {
-                        None => SelectCompletion::Complete,
-                        Some(tripped) => SelectCompletion::Truncated {
-                            tripped,
-                            answers: crate::PartialAnswers::Certain(CursorPrefix {
-                                rows: self.delivered,
-                                positional: true,
-                            }),
-                        },
-                    }
-                }
-                EvaluatedOutcome::Truncated { certificate, .. } => {
-                    let prefix = CursorPrefix {
-                        rows: self.delivered,
-                        positional: certificate.is_positional_prefix(),
-                    };
-                    let answers = match certificate.bound() {
-                        crate::governor::soundness::SpineClass::Certain => {
-                            crate::PartialAnswers::Certain(prefix)
-                        }
-                        crate::governor::soundness::SpineClass::Possible => {
-                            crate::PartialAnswers::AtMost(prefix)
-                        }
-                        crate::governor::soundness::SpineClass::Unknown => {
-                            crate::PartialAnswers::Unknown(
-                                certificate
-                                    .barrier()
-                                    .expect("a collapsed bound names its original barrier"),
-                            )
-                        }
-                    };
-                    SelectCompletion::Truncated {
-                        tripped: certificate.tripped(),
-                        answers,
-                    }
-                }
-            }
-        };
+        let mut completion = self.select_completion();
         if self.answer.is_some() {
-            let search = match stopped_search.map_or_else(|| self.settlement_search(), Ok) {
-                Ok(search) => search,
-                Err(error) => return Err(self.fail(error)),
-            };
-            let result = self
-                .answer
-                .as_mut()
-                .expect("requested native status")
-                .finish(
-                    &search,
-                    exhausted
-                        && matches!(completion, SelectCompletion::Complete)
-                        && self.context.evidence_stop.is_none(),
-                );
+            let result = stopped_search
+                .map_or_else(|| self.settlement_search(), Ok)
+                .and_then(|search| {
+                    self.answer
+                        .as_mut()
+                        .expect("requested native status")
+                        .finish(
+                            &search,
+                            matches!(completion, SelectCompletion::Complete)
+                                && self.context.evidence_stop.is_none(),
+                        )
+                });
             if let Err(error) = result {
-                return Err(self.fail(error));
+                let _ = self.end_on_row_error(error)?;
+                completion = self.select_completion();
             }
         }
         self.execution.abort(&mut self.context);
@@ -6940,10 +6895,59 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
             delivered: self.delivered,
             established: self.delivered - self.undecided,
             undecided: self.undecided,
-            governors,
+            governors: self.governor_evidence(),
         };
         self.settlement = Some(settlement.clone());
         Ok(settlement)
+    }
+
+    fn select_completion(&self) -> SelectCompletion {
+        if !self.exhausted() {
+            return SelectCompletion::ConsumerStopped;
+        }
+        match self.outcome.as_ref().expect("settled query outcome") {
+            EvaluatedOutcome::Complete(_) => {
+                match self
+                    .context
+                    .governor_state()
+                    .and_then(|state| state.tripped())
+                {
+                    None => SelectCompletion::Complete,
+                    Some(tripped) => SelectCompletion::Truncated {
+                        tripped,
+                        answers: crate::PartialAnswers::Certain(CursorPrefix {
+                            rows: self.delivered,
+                            positional: true,
+                        }),
+                    },
+                }
+            }
+            EvaluatedOutcome::Truncated { certificate, .. } => {
+                let prefix = CursorPrefix {
+                    rows: self.delivered,
+                    positional: certificate.is_positional_prefix(),
+                };
+                let answers = match certificate.bound() {
+                    crate::governor::soundness::SpineClass::Certain => {
+                        crate::PartialAnswers::Certain(prefix)
+                    }
+                    crate::governor::soundness::SpineClass::Possible => {
+                        crate::PartialAnswers::AtMost(prefix)
+                    }
+                    crate::governor::soundness::SpineClass::Unknown => {
+                        crate::PartialAnswers::Unknown(
+                            certificate
+                                .barrier()
+                                .expect("a collapsed bound names its original barrier"),
+                        )
+                    }
+                };
+                SelectCompletion::Truncated {
+                    tripped: certificate.tripped(),
+                    answers,
+                }
+            }
+        }
     }
 
     fn settlement_search(&self) -> Result<crate::RowEvidence, EvalError> {
@@ -11446,8 +11450,7 @@ pub(crate) fn evaluate_query_evaluated<D: DatasetView + Sync>(
     evaluate_query_evaluated_over(query, None, DistinctPlanning::Ordinary, ctx)
 }
 
-/// [`evaluate_query_evaluated`], numbering `query` through `kept` when its owner keeps a
-/// plan cache for it (see [`prepare_query_context_over`]).
+/// A live-byte governor requires an admitted operation workspace.
 fn require_live_workspace<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> Result<(), EvalError> {
     if ctx
         .governor_state()
@@ -11459,6 +11462,7 @@ fn require_live_workspace<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> Result
     Ok(())
 }
 
+/// Prepare query evaluation, numbering through the caller's plan cache when supplied.
 fn begin_query_evaluated<D: DatasetView + Sync>(
     query: &Query,
     kept: Option<&crate::plan::PlanCache>,

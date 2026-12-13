@@ -178,7 +178,8 @@ impl<'q, 'd: 'q, D: DatasetView + Sync, R> PreparedSelectCursor<'q, 'd, D, R> {
 
     /// Borrow the original registry identity and settled relation witness.
     /// Native admission refusal is already settled at construction and exposes
-    /// its original admitted registry identity without invoking a producer.
+    /// its original registry identity when registry admission succeeded.
+    /// A startup refusal before registry admission exposes an empty identity.
     ///
     /// # Errors
     /// Refuses a running or failed read rather than publishing an unfinished witness.
@@ -396,6 +397,212 @@ impl NativeSparqlEngine {
         let mut cursor = SelectCursor::from_admitted_query(query, kept, context)?;
         cursor.set_prepared_layout(prepared)?;
         Ok((cursor, coordinates))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::{CursorAnswerStatus, SelectCompletion};
+    use crate::evidence_exec::EvidenceScope;
+    use crate::{EvalError, QueryGovernors};
+    use purrdf_core::evidence::{
+        AnswerRequest, AnswerTier, EvidenceRecord, ReasonDescription, ReasonId, SearchCompleteness,
+        StandpointKey,
+    };
+    use purrdf_core::{
+        GraphMatch, QuadIds, RdfDatasetBuilder, ResourceDimension, TermBox, TermId, TrippedGovernor,
+    };
+    use purrdf_lex::allocation::{Memory, Resident};
+
+    struct SearchGap {
+        cause: TermValue,
+        concern: TermValue,
+        reason: ReasonId,
+    }
+
+    impl SearchGap {
+        fn description(&self) -> ReasonDescription<'_> {
+            ReasonDescription {
+                cause: &self.cause,
+                concern: &self.concern,
+                constraint: None,
+                vault: None,
+                watermark: None,
+            }
+        }
+    }
+
+    impl crate::EvidenceSource<TermId> for SearchGap {
+        fn claim(&self, _: &QuadIds<TermId>) -> Result<Option<&EvidenceRecord>, EvalError> {
+            Ok(None)
+        }
+
+        fn scope(&self, _: GraphMatch<TermId>) -> Result<EvidenceScope, EvalError> {
+            Ok(EvidenceScope {
+                completeness: SearchCompleteness::Undetermined,
+                closure_declared: false,
+                missing_reason: Some(self.reason),
+            })
+        }
+
+        fn reason(&self, reason: ReasonId) -> Result<Option<ReasonDescription<'_>>, EvalError> {
+            Ok((reason == self.reason).then(|| self.description()))
+        }
+    }
+
+    #[test]
+    fn live_byte_denial_while_settling_search_is_a_typed_truncation() {
+        let dataset = RdfDatasetBuilder::new().freeze().unwrap();
+        let remote = crate::service::InProcessServiceResolver::new()
+            .with_endpoint("https://example.org/service", dataset.clone());
+        let options = QueryOptions::EMPTY.with_remote(Some(&remote));
+        let cause = TermValue::iri("https://example.org/search-gap");
+        let concern = TermValue::Triple {
+            s: TermBox::new(TermValue::iri("https://example.org/subject")),
+            p: TermBox::new(TermValue::iri("https://example.org/absent")),
+            o: TermBox::new(TermValue::iri("https://example.org/object")),
+        };
+        let reason = ReasonDescription {
+            cause: &cause,
+            concern: &concern,
+            constraint: None,
+            vault: None,
+            watermark: None,
+        }
+        .identity(&mut Memory::new(&mut Resident))
+        .unwrap();
+        let source = SearchGap {
+            cause,
+            concern,
+            reason,
+        };
+        let engine = NativeSparqlEngine::new();
+        let prepared = engine
+            .prepare_query(
+                "SELECT ?s WHERE { SERVICE <https://example.org/service> { ?s ?p ?o } }",
+                None,
+            )
+            .unwrap();
+        let limit = 1_000_000;
+        let governors = QueryGovernors::UNBOUNDED.with_max_live_bytes(limit);
+        let answer = AnswerRequest {
+            tier: AnswerTier::Summary,
+            question: None,
+            standpoint: StandpointKey::Unscoped,
+            input_completeness: SearchCompleteness::Complete,
+            closure_declared: true,
+        };
+        let open = || {
+            engine
+                .open_select_cursor_governed_evidence_view(
+                    dataset.as_ref(),
+                    &prepared,
+                    &[],
+                    &options,
+                    &governors,
+                    &source,
+                    answer,
+                )
+                .unwrap()
+        };
+        let mut control = open();
+        assert!(control.next_row().unwrap().is_none());
+        assert!(matches!(
+            control.settle().unwrap().completion,
+            SelectCompletion::Complete
+        ));
+        let CursorAnswerStatus::Settled(status) = control.answer_status().unwrap() else {
+            panic!("complete control must publish its search reason");
+        };
+        assert_eq!(status.reasons.len(), 1);
+        drop(control);
+
+        let mut cursor = open();
+        assert!(cursor.next_row().unwrap().is_none());
+        let _headroom = cursor
+            .workspace
+            .charge(limit - cursor.workspace.admitted_live_bytes())
+            .unwrap();
+        let expected = TrippedGovernor::Budget {
+            dimension: ResourceDimension::LiveBytes,
+            limit,
+            consumed: limit,
+        };
+        for _ in 0..2 {
+            let receipt = cursor.settle().unwrap();
+            assert!(matches!(receipt.completion, SelectCompletion::Truncated {
+                tripped, answers: crate::PartialAnswers::Unknown(_),
+            } if tripped == expected));
+            assert_eq!(
+                (receipt.delivered, receipt.established, receipt.undecided),
+                (0, 0, 0)
+            );
+            let evidence = receipt.governors.unwrap();
+            assert_eq!(evidence.tripped, Some(expected));
+            assert_eq!(evidence.consumed_in(ResourceDimension::LiveBytes), limit);
+            assert!(matches!(
+                cursor.answer_status().unwrap(),
+                CursorAnswerStatus::UnreadSuffix
+            ));
+        }
+    }
+
+    #[test]
+    fn live_byte_refusal_keeps_the_admitted_cursor_registry() {
+        use crate::property_fn::{MemoryRelation, PropertyFunctionRegistry};
+        use std::sync::Arc;
+
+        let iri = "https://example.org/relation";
+        let mut registry = PropertyFunctionRegistry::new();
+        registry.register(
+            iri,
+            Arc::new(
+                MemoryRelation::new(1, 1, vec![vec![TermValue::iri(iri), TermValue::iri(iri)]])
+                    .unwrap(),
+            ),
+        );
+        let env = crate::extension_env::ExtensionEnv::over_relations(registry).unwrap();
+        let options = QueryOptions::EMPTY.with_env(&env);
+        let dataset = RdfDatasetBuilder::new().freeze().unwrap();
+        let engine = NativeSparqlEngine::new();
+        // The wide projected schema dominates startup after the small registry is admitted.
+        let projection = (0..128)
+            .map(|column| format!("?col{column}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let prepared = engine
+            .prepare_query_with_options(
+                &format!("SELECT {projection} WHERE {{ VALUES ?col0 {{ 1 }} }}"),
+                None,
+                &options,
+            )
+            .unwrap();
+        let open = |limit| {
+            engine
+                .open_select_cursor_governed_view(
+                    dataset.as_ref(),
+                    &prepared,
+                    &[],
+                    &options,
+                    &QueryGovernors::UNBOUNDED.with_max_live_bytes(limit),
+                )
+                .unwrap()
+        };
+        drop(open(1_000_000));
+        let active = open(1_000_000);
+        let peak = active
+            .governor_evidence()
+            .unwrap()
+            .consumed_in(ResourceDimension::LiveBytes);
+        let original = &active.identity.as_ref().unwrap().value;
+        assert_eq!(original.iris, [iri]);
+        let refused = open(peak - 1);
+        assert!(matches!(
+            refused.execution,
+            PreparedCursorExecution::Refused { .. }
+        ));
+        assert_eq!(refused.relation_identity().unwrap(), Some(original));
     }
 }
 
@@ -965,12 +1172,18 @@ impl NativeSparqlEngine {
                 state,
                 startup_trip.expect("only a startup trip skips evaluation"),
                 QueryCoordinates::NotStarted,
+                crate::RelationIdentity::EMPTY,
             ),
             Err(EvaluationFailure::Evaluation(crate::EvalError::WorkspaceStopped)) => {
                 let Some(tripped) = state.record_live_denial() else {
                     return Err(crate::EvalError::WorkspaceStopped.into());
                 };
-                super::live_select_budget(state, tripped, QueryCoordinates::NotStarted)
+                let relations = identity
+                    .as_mut()
+                    .map_or(crate::RelationIdentity::EMPTY, |identity| {
+                        std::mem::take(&mut identity.value)
+                    });
+                super::live_select_budget(state, tripped, QueryCoordinates::NotStarted, relations)
             }
             Err(error) => return Err(error),
         };

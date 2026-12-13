@@ -2278,6 +2278,12 @@ impl<E> QueryWorkspace<E> {
         Self::control_bytes_with_live(false)
     }
 
+    #[cfg(test)]
+    pub(crate) fn admitted_live_bytes(&self) -> u64 {
+        let account = lock(self.account.as_ref().expect("admitted test workspace"));
+        account.base + account.children + account.control
+    }
+
     pub(crate) fn control_bytes_with_live(live: bool) -> Result<u64, EvalError> {
         let growth = if live {
             size_of::<CappedGrowthOwner<E>>()

@@ -216,7 +216,7 @@ impl NativeSparqlEngine {
             evaluated,
             &mut ctx,
             state,
-            identity.value,
+            &mut identity.value,
             capture.clone(),
             |tripped, outcome, certificate, ctx| {
                 visit_prefix(tripped, outcome, certificate, ctx, answer, &mut visit)

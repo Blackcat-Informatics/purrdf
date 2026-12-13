@@ -7672,6 +7672,46 @@ mod tests {
     }
 
     #[test]
+    fn order_window_defers_triple_projections_through_the_native_query_entry() {
+        use crate::NativeSparqlEngine;
+        use purrdf_core::{SparqlEngine, SparqlRequest, SparqlResult};
+
+        let dataset = RdfDatasetBuilder::new().freeze().unwrap();
+        let engine = NativeSparqlEngine::new();
+        let query = "SELECT ?row WHERE {
+            VALUES ?row { 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 }
+        } ORDER BY DESC(?row) TRIPLE(<https://example.org/s>, <https://example.org/p>, ?row)
+        LIMIT 1";
+        ORDER_WINDOW_WORK.with(|work| work.set((0, 0, 0)));
+        let result = engine
+            .query(
+                &dataset,
+                SparqlRequest {
+                    query,
+                    base_iri: None,
+                    substitutions: &[],
+                },
+            )
+            .unwrap();
+        let SparqlResult::Solutions { rows, .. } = result else {
+            panic!("SELECT must produce solution rows");
+        };
+        assert_eq!(
+            rows,
+            [vec![Some(TermValue::typed_literal(
+                "16",
+                purrdf_xsd::datatype::XSD_INTEGER
+            ))]]
+        );
+        let (windows, _, projections) = ORDER_WINDOW_WORK.with(|work| work.replace((0, 0, 0)));
+        assert_eq!(windows, 1);
+        assert_eq!(
+            projections, 17,
+            "only the winner needs its triple key projected"
+        );
+    }
+
+    #[test]
     fn order_window_resumes_exists_before_reading_later_slots() {
         let dataset = RdfDatasetBuilder::new().freeze().unwrap();
         let parser = purrdf_sparql_algebra::SparqlParser::new();

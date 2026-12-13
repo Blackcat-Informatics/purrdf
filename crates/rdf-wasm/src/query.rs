@@ -852,8 +852,8 @@ pub struct GovernorEvidence {
 impl GovernorEvidence {
     /// Consumption charged per dimension, positionally by [`governor_dimensions`].
     ///
-    /// A peak-tracked dimension (`intermediate-cells`, `udf-depth`) reports the largest
-    /// single observation; every other dimension reports the running sum.
+    /// `intermediate-cells`, `udf-depth` and `live-bytes` report peaks.
+    /// Other dimensions report running sums.
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn consumed(&self) -> Vec<u64> {
@@ -866,8 +866,9 @@ impl GovernorEvidence {
 
     /// The inclusive ceilings in force, positionally by [`governor_dimensions`].
     ///
-    /// A governed call meters every caller-settable dimension, so a dimension the caller
-    /// declined reads `2**64 - 2` — engaged, at a ceiling no execution can reach.
+    /// Metering without an explicit ceiling uses `2**64 - 2` for the ordinary
+    /// metered dimensions. An unset `live-bytes` ceiling reads `2**64 - 1` and
+    /// its consumption is zero.
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn limits(&self) -> Vec<u64> {

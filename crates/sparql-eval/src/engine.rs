@@ -2517,8 +2517,9 @@ impl NativeSparqlEngine {
         if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes)
             && let Some(trip) = state.tripped()
         {
-            return Ok(live_select_exhausted(state, trip, capture.clone()));
+            return Ok(live_select_exhausted(state, trip, capture.clone(), None));
         }
+        let mut identity = None;
         let outcome = (|| {
             substitutions
                 .parameters
@@ -2526,11 +2527,12 @@ impl NativeSparqlEngine {
             // `prepared.relations` is the registry fingerprint computed once at prepare and
             // just validated against `options.property_functions()` above — reused rather than
             // re-derived, so this receipt's identity and the plan cache's key never disagree.
-            let mut identity_owner = relation_identity(
+            identity = Some(relation_identity(
                 prepared,
                 options.property_functions(),
                 &workspace.capability(),
-            )?;
+            )?);
+            let relations = &mut identity.as_mut().expect("registry identity admitted").value;
             let survey =
                 PlanSurveyContext::new(options, !substitutions.values.is_empty(), false).retained();
             if let Some(refused) = self.admit_refusal(
@@ -2538,13 +2540,10 @@ impl NativeSparqlEngine {
                 &prepared.query,
                 survey,
                 state,
-                &mut identity_owner.value,
+                relations,
                 workspace,
             ) {
-                return refused.map(|exhausted| AdmittedGovernedOutcome {
-                    outcome: GovernedOutcome::BudgetExhausted(exhausted),
-                    _identity: identity_owner.frame,
-                });
+                return refused.map(GovernedOutcome::BudgetExhausted);
             }
             let mut ctx = self.governed_ctx(dataset, state.clone(), options, workspace)?;
             ctx.options.force_sequential |= sequencing == Sequencing::Sequential;
@@ -2566,18 +2565,11 @@ impl NativeSparqlEngine {
                 Prebindings::Owned(substitutions.values),
                 survey.distinct_planning::<D>(&prepared.query),
                 &mut ctx,
-            )?;
-            materialize_governed(
-                evaluated,
-                &mut ctx,
-                state,
-                core::mem::replace(&mut identity_owner.value, RelationIdentity::EMPTY),
-                capture.clone(),
             )
-            .map(|outcome| AdmittedGovernedOutcome {
-                outcome,
-                _identity: identity_owner.frame,
-            })
+            .inspect_err(|_| {
+                relations.witness = core::mem::take(&mut ctx.witness);
+            })?;
+            materialize_governed(evaluated, &mut ctx, state, relations, capture.clone())
         })();
         if matches!(
             outcome,
@@ -2586,9 +2578,19 @@ impl NativeSparqlEngine {
             ))
         ) && let Some(trip) = state.record_live_denial()
         {
-            return Ok(live_select_exhausted(state, trip, capture.clone()));
+            return Ok(live_select_exhausted(
+                state,
+                trip,
+                capture.clone(),
+                identity,
+            ));
         }
-        outcome
+        outcome.map(|outcome| AdmittedGovernedOutcome {
+            outcome,
+            _identity: identity
+                .expect("published outcome has an admitted registry identity")
+                .frame,
+        })
     }
 
     /// [`Self::query_governed`] with a
@@ -5082,7 +5084,7 @@ impl NativeSparqlEngine {
                     evaluated,
                     &mut ctx,
                     state,
-                    core::mem::replace(&mut identity_owner.value, RelationIdentity::EMPTY),
+                    &mut identity_owner.value,
                     coordinates,
                 )? {
                     GovernedResolution::Complete {
@@ -5620,7 +5622,7 @@ impl NativeSparqlEngine {
                     evaluated,
                     &mut ctx,
                     state,
-                    core::mem::replace(&mut identity_owner.value, RelationIdentity::EMPTY),
+                    &mut identity_owner.value,
                     coordinates,
                 )? {
                     GovernedResolution::Complete {
@@ -5746,10 +5748,21 @@ fn live_select_exhausted(
     state: &GovernorState,
     tripped: purrdf_core::TrippedGovernor,
     coordinates: QueryCoordinates,
+    identity: Option<AdmittedRelationIdentity>,
 ) -> AdmittedGovernedOutcome {
+    let AdmittedRelationIdentity { value, frame } =
+        identity.unwrap_or_else(|| AdmittedRelationIdentity {
+            value: RelationIdentity::EMPTY,
+            frame: crate::workspace::LexicalFrame::new(state.workspace_capability()),
+        });
     AdmittedGovernedOutcome {
-        outcome: GovernedOutcome::BudgetExhausted(live_select_budget(state, tripped, coordinates)),
-        _identity: crate::workspace::LexicalFrame::new(state.workspace_capability()),
+        outcome: GovernedOutcome::BudgetExhausted(live_select_budget(
+            state,
+            tripped,
+            coordinates,
+            value,
+        )),
+        _identity: frame,
     }
 }
 
@@ -5757,17 +5770,18 @@ fn live_select_budget(
     state: &GovernorState,
     tripped: purrdf_core::TrippedGovernor,
     coordinates: QueryCoordinates,
+    relations: RelationIdentity,
 ) -> BudgetExhausted {
     BudgetExhausted {
         coordinates,
         tripped,
         evidence: state.evidence(),
-        relations: RelationIdentity::EMPTY,
+        relations,
         partial: PartialAnswers::Unknown(NonMonotoneBarrier::named("SelectWorkspace")),
     }
 }
 
-/// bounded English rendering and fatal machine code without parsing that text.
+/// Render a source refusal with its fatal machine code.
 pub(crate) fn source_read_diagnostic(error: impl std::fmt::Display) -> RdfDiagnostic {
     RdfDiagnostic::error(
         "native-sparql-source-read",
@@ -8066,7 +8080,7 @@ fn materialize_governed<D: DatasetView + Sync>(
     evaluated: EvaluatedOutcome<D::Id>,
     ctx: &mut EvalCtx<'_, D>,
     state: &GovernorState,
-    relations: RelationIdentity,
+    relations: &mut RelationIdentity,
     coordinates: QueryCoordinates,
 ) -> Result<GovernedOutcome, EvaluationFailure> {
     Ok(
@@ -8083,10 +8097,12 @@ fn materialize_governed<D: DatasetView + Sync>(
                         let Some(tripped) = state.record_live_denial() else {
                             return Err(crate::EvalError::WorkspaceStopped.into());
                         };
-                        return Ok(GovernedOutcome::BudgetExhausted(BudgetExhausted {
+                        return Ok(GovernedOutcome::BudgetExhausted(live_select_budget(
+                            state,
+                            tripped,
+                            coordinates,
                             relations,
-                            ..live_select_budget(state, tripped, coordinates)
-                        }));
+                        )));
                     }
                     Err(error) => return Err(error),
                 };
@@ -8148,7 +8164,7 @@ fn resolve_governed<D: DatasetView + Sync>(
     evaluated: EvaluatedOutcome<D::Id>,
     ctx: &mut EvalCtx<'_, D>,
     state: &GovernorState,
-    relations: RelationIdentity,
+    relations: &mut RelationIdentity,
     coordinates: QueryCoordinates,
 ) -> Result<GovernedResolution<D::Id>, EvaluationFailure> {
     resolve_governed_with_prefix(
@@ -8168,7 +8184,7 @@ fn resolve_governed_with_prefix<D: DatasetView + Sync, R>(
     evaluated: EvaluatedOutcome<D::Id>,
     ctx: &mut EvalCtx<'_, D>,
     state: &GovernorState,
-    relations: RelationIdentity,
+    relations: &mut RelationIdentity,
     coordinates: QueryCoordinates,
     prefix: impl FnOnce(
         purrdf_core::TrippedGovernor,
@@ -8177,10 +8193,7 @@ fn resolve_governed_with_prefix<D: DatasetView + Sync, R>(
         &EvalCtx<'_, D>,
     ) -> Result<Option<R>, EvaluationFailure>,
 ) -> Result<(GovernedResolution<D::Id>, Option<R>), EvaluationFailure> {
-    let relations = RelationIdentity {
-        witness: core::mem::take(&mut ctx.witness),
-        ..relations
-    };
+    relations.witness = core::mem::take(&mut ctx.witness);
     let ctx = &*ctx;
     let (outcome, certificate, tripped, evidence, partial) = match evaluated {
         EvaluatedOutcome::Complete(outcome) => {
@@ -8190,7 +8203,7 @@ fn resolve_governed_with_prefix<D: DatasetView + Sync, R>(
                     GovernedResolution::Complete {
                         outcome,
                         evidence,
-                        relations,
+                        relations: core::mem::take(relations),
                         coordinates,
                     },
                     None,
@@ -8248,7 +8261,7 @@ fn resolve_governed_with_prefix<D: DatasetView + Sync, R>(
             coordinates,
             tripped,
             evidence,
-            relations,
+            relations: core::mem::take(relations),
             partial,
         }),
         value,

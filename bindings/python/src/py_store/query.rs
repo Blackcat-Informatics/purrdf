@@ -1732,8 +1732,8 @@ pub struct PyGovernorEvidence {
 impl PyGovernorEvidence {
     /// Consumption charged per dimension, keyed by the dimension's stable label.
     ///
-    /// A peak-tracked dimension (`intermediate-cells`, `udf-depth`) reports the largest
-    /// single observation; every other dimension reports the running sum.
+    /// `intermediate-cells`, `udf-depth` and `live-bytes` report peaks.
+    /// Other dimensions report running sums.
     #[getter]
     fn consumed<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         vector_to_dict(py, self.inner.consumed())
@@ -1741,9 +1741,9 @@ impl PyGovernorEvidence {
 
     /// The inclusive ceilings in force, keyed by the dimension's stable label.
     ///
-    /// A dimension the caller declined reads `2**64 - 1`; a governed call meters every
-    /// caller-settable dimension, so an unset one reads `2**64 - 2` — engaged, at a
-    /// ceiling no execution can reach.
+    /// Metering without an explicit ceiling uses `2**64 - 2` for the ordinary
+    /// metered dimensions. An unset `live-bytes` ceiling reads `2**64 - 1` and
+    /// its consumption is zero.
     #[getter]
     fn limits<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         vector_to_dict(py, self.inner.limits())
