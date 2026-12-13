@@ -269,6 +269,13 @@ pub enum ProfileRefusal {
     },
     /// The request is valid JSON but not an object of budget names.
     RequestNotObject,
+    /// The request text is longer than [`MAX_REQUEST_BYTES`].
+    RequestTooLarge {
+        /// The request's length in bytes.
+        bytes: u64,
+        /// The most bytes a request may carry.
+        max: u64,
+    },
     /// A budget's value is not an unsigned integer.
     BudgetNotUnsigned {
         /// The budget name as supplied.
@@ -292,6 +299,7 @@ impl ProfileRefusal {
             Self::BudgetAboveCeiling { .. } => "budget-above-ceiling",
             Self::RequestNotJson { .. }
             | Self::RequestNotObject
+            | Self::RequestTooLarge { .. }
             | Self::BudgetNotUnsigned { .. }
             | Self::BudgetRepeated { .. } => "malformed-request",
         }
@@ -334,6 +342,12 @@ impl fmt::Display for ProfileRefusal {
             Self::RequestNotObject => {
                 f.write_str("the request must be a JSON object of budget names")
             }
+            Self::RequestTooLarge { bytes, max } => {
+                write!(
+                    f,
+                    "the request is {bytes} bytes, above the {max}-byte limit"
+                )
+            }
             Self::BudgetNotUnsigned { name } => {
                 write!(f, "budget {name:?} must be an unsigned integer")
             }
@@ -353,6 +367,7 @@ impl std::error::Error for ProfileRefusal {
             | Self::UnknownBudget { .. }
             | Self::BudgetAboveCeiling { .. }
             | Self::RequestNotObject
+            | Self::RequestTooLarge { .. }
             | Self::BudgetNotUnsigned { .. }
             | Self::BudgetRepeated { .. } => None,
         }
@@ -375,6 +390,10 @@ impl purrdf_hash::error::StructuredError for ProfileRefusal {
         },
         RequestNotJson { source } => "profile-request-not-json" { "cause" => Record(source) },
         RequestNotObject => "profile-request-not-object" {},
+        RequestTooLarge { bytes, max } => "profile-request-too-large" {
+            "bytes" => Unsigned(u128::from(*bytes)),
+            "max" => Unsigned(u128::from(*max)),
+        },
         BudgetNotUnsigned { name } => "profile-budget-not-unsigned" { "name" => Text(name) },
         BudgetRepeated { name } => "profile-budget-repeated" { "name" => Text(name) },
     }
@@ -694,7 +713,9 @@ pub fn describe_all_json() -> String {
 /// # Errors
 /// Any [`ProfileRefusal`]. A request that is not a JSON object of unsigned integers is
 /// [`ProfileRefusal::RequestNotJson`], [`ProfileRefusal::RequestNotObject`],
-/// [`ProfileRefusal::BudgetNotUnsigned`] or [`ProfileRefusal::BudgetRepeated`].
+/// [`ProfileRefusal::BudgetNotUnsigned`] or [`ProfileRefusal::BudgetRepeated`]. A request
+/// longer than [`MAX_REQUEST_BYTES`] is [`ProfileRefusal::RequestTooLarge`], refused before
+/// any of it is parsed.
 pub fn admit_json(id: &str, version: i64, request: &str) -> Result<String, ProfileRefusal> {
     let profile = SecureProfile::select(id, version)?;
     let request = parse_request(request)?;
@@ -705,7 +726,17 @@ pub fn admit_json(id: &str, version: i64, request: &str) -> Result<String, Profi
     Ok(profile.admit(&pairs)?.to_json())
 }
 
+/// The most bytes an admission request may carry. A request names budgets, so this bounds
+/// the parse that every non-Rust host performs before any budget is checked.
+pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+
 fn parse_request(text: &str) -> Result<Vec<(String, u64)>, ProfileRefusal> {
+    if text.len() > MAX_REQUEST_BYTES {
+        return Err(ProfileRefusal::RequestTooLarge {
+            bytes: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            max: u64::try_from(MAX_REQUEST_BYTES).unwrap_or(u64::MAX),
+        });
+    }
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }

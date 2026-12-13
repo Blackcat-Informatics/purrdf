@@ -447,3 +447,28 @@ fn the_profile_member_never_raises_a_budget() {
         ));
     }
 }
+
+/// `profile-request-too-large`: a request longer than the admission limit is refused before
+/// it is parsed, and a request of exactly the limit still admits.
+#[test]
+fn an_admission_request_is_refused_above_the_byte_limit_and_admitted_at_it() {
+    use purrdf_validate::profile::MAX_REQUEST_BYTES;
+    let padded = |length: usize| format!("{{{}}}", " ".repeat(length - 2));
+    admit_json(
+        "purrdf-secure-query-execution",
+        1,
+        &padded(MAX_REQUEST_BYTES),
+    )
+    .expect("a request at the byte limit admits");
+    let refusal = admit_json(
+        "purrdf-secure-query-execution",
+        1,
+        &padded(MAX_REQUEST_BYTES + 1),
+    )
+    .expect_err("one byte above the limit is refused");
+    assert_eq!(refusal.code(), "malformed-request");
+    assert!(
+        matches!(refusal, ProfileRefusal::RequestTooLarge { .. }),
+        "{refusal:?}"
+    );
+}
