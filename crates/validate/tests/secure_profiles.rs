@@ -46,7 +46,7 @@ fn the_four_profiles_publish_these_exact_defaults() {
 fn no_profile_applies_unless_selected_and_selection_is_exact() {
     for profile in PROFILES {
         assert_eq!(
-            SecureProfile::select(profile.id(), VERSION).expect("exact selection"),
+            SecureProfile::select(profile.id(), i64::from(VERSION)).expect("exact selection"),
             profile
         );
     }
@@ -59,7 +59,7 @@ fn no_profile_applies_unless_selected_and_selection_is_exact() {
         let refusal = SecureProfile::select(id, VERSION).expect_err(id);
         assert_eq!(refusal.code(), "unknown-profile");
     }
-    for version in [0, 2] {
+    for version in [-1, 0, 2, i64::from(u32::MAX) + 2] {
         let refusal = SecureProfile::select(QUERY_EXECUTION_ID, version).expect_err("version");
         assert_eq!(refusal.code(), "unsupported-version");
     }
@@ -196,4 +196,97 @@ fn the_gts_profile_is_finite_in_every_dimension_and_tighter_than_the_reader_defa
     assert!(limits.encoded_input_bytes < ordinary.encoded_input_bytes);
     assert!(limits.work < ordinary.work);
     assert_eq!(GTS_IMPORT.network(), NetworkPolicy::Denied);
+}
+
+/// A budget the typed view misspells would read as zero. Lowering every budget to one
+/// shows each typed field takes its own budget.
+#[test]
+fn every_typed_field_reads_its_own_budget() {
+    let ones = |profile: &'static SecureProfile| {
+        let request: Vec<_> = profile
+            .budgets()
+            .iter()
+            .map(|budget| (budget.name, 1))
+            .collect();
+        profile.admit(&request).expect("one is below every ceiling")
+    };
+    let document = ones(&DOCUMENT_INGESTION);
+    let json = document.json_limits().expect("document");
+    assert_eq!(
+        (json.max_depth, json.max_values, json.max_string_bytes),
+        (1, 1, 1)
+    );
+    let yaml = document.yaml_ld_options().expect("document");
+    assert_eq!(
+        (
+            yaml.syntax.syntax.max_input_bytes,
+            yaml.syntax.syntax.max_allocation_bytes,
+            yaml.syntax.syntax.max_occurrences,
+            yaml.syntax.syntax.max_depth,
+            yaml.syntax.max_documents
+        ),
+        (1, 1, 1, 1, 1)
+    );
+    assert_eq!(
+        document
+            .jsonld_expansion_limits()
+            .expect("document")
+            .max_allocation_bytes,
+        1
+    );
+    let query = ones(&QUERY_EXECUTION).governor_parts().expect("query");
+    assert_eq!(
+        query
+            .named()
+            .iter()
+            .map(|(_, ceiling)| *ceiling)
+            .collect::<Vec<_>>(),
+        [1; 6]
+    );
+    let update = ones(&QUERY_EXECUTION)
+        .update_governor_parts()
+        .expect("query");
+    assert_eq!(update.max_answers, None);
+    assert_eq!(update.named().len(), 5);
+    let reasoning = ones(&OFFLINE_REASONING)
+        .materialize_limits(RegimeHost::Rust)
+        .expect("reasoning");
+    assert_eq!(
+        (
+            reasoning.max_stored_facts,
+            reasoning.max_join_steps,
+            reasoning.max_term_arena_bytes
+        ),
+        (Some(1), Some(1), Some(1))
+    );
+    let gts = ones(&GTS_IMPORT).gts_read_limits().expect("gts");
+    assert_eq!(
+        [
+            gts.encoded_input_bytes,
+            gts.items,
+            gts.encoded_frame_bytes,
+            gts.decoded_frame_bytes,
+            gts.decoded_blob_bytes,
+            gts.total_decoded_bytes,
+            gts.terms,
+            gts.rows,
+            gts.metadata_entries,
+            gts.diagnostics,
+            gts.work
+        ],
+        [1; 11]
+    );
+}
+
+#[test]
+fn a_budget_named_twice_is_refused_beside_the_single_naming() {
+    let refusal = admit_json(QUERY_EXECUTION_ID, 1, r#"{"fuel":1,"fuel":1}"#).expect_err("twice");
+    assert_eq!(refusal.code(), "malformed-request");
+    let refusal = QUERY_EXECUTION
+        .admit(&[("fuel", 1), ("fuel", 2)])
+        .expect_err("twice");
+    assert_eq!(refusal.code(), "malformed-request");
+    QUERY_EXECUTION
+        .admit(&[("fuel", 1), ("max_answers", 2)])
+        .expect("distinct names");
 }

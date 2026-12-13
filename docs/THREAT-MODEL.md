@@ -137,8 +137,8 @@ identifier and version.
 
 | Profile | Boundary | Composes | Network policy |
 |---|---|---|---|
-| `purrdf-secure-document-ingestion` | Document ingestion | JSON reader limits with repeated member names refused, YAML-LD admission controls with aliases refused, the JSON-LD expansion allocation | Denied |
-| `purrdf-secure-query-execution` | Query and update | The SPARQL execution governors, every dimension named | Catalog, deny by default |
+| `purrdf-secure-document-ingestion` | Document ingestion | The shared JSON reader limits with repeated member names refused, YAML-LD admission controls with aliases refused, the JSON-LD expansion allocation. JSON-LD document parsing keeps its own fixed limits | Denied |
+| `purrdf-secure-query-execution` | Query and update | The SPARQL execution governors, every dimension named; an `UPDATE` takes the same ceilings without the answer cap | Catalog, deny by default |
 | `purrdf-secure-offline-reasoning` | Offline reasoning | The entailment-regime stored-fact, join-step and term-arena limits | Denied |
 | `purrdf-secure-gts-import` | GTS container, signatures | The GTS whole-read limits, finite in every dimension, beside the caller-pinned authenticated import | Denied |
 

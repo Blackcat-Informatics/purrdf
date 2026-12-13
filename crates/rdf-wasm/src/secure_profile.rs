@@ -21,7 +21,23 @@ pub fn secure_profiles() -> String {
 
 /// The admitted profile as JSON, or the refusal's message. The native contract test reads
 /// this layer because a `JsError` is a wasm import that cannot be built natively.
-pub(crate) fn admit(id: &str, version: u32, request: Option<&str>) -> Result<String, String> {
+pub(crate) fn admit(id: &str, version: f64, request: Option<&str>) -> Result<String, String> {
+    // JavaScript numbers are doubles: a fraction, a non-finite value or an integer past
+    // 2^53 would otherwise reach a real version after coercion.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the range and integrality are checked first"
+    )]
+    let version = if version.is_finite()
+        && version.fract() == 0.0
+        && version.abs() <= 9_007_199_254_740_991.0
+    {
+        version as i64
+    } else {
+        return Err(format!(
+            "unsupported-version: the version must be an integer, not {version}"
+        ));
+    };
     purrdf_validate::profile::admit_json(id, version, request.unwrap_or(""))
         .map_err(|refusal| refusal.to_string())
 }
@@ -35,7 +51,7 @@ pub(crate) fn admit(id: &str, version: u32, request: Option<&str>) -> Result<Str
 #[wasm_bindgen(js_name = secureProfileAdmit)]
 pub fn secure_profile_admit(
     id: &str,
-    version: u32,
+    version: f64,
     request: Option<String>,
 ) -> Result<String, JsError> {
     admit(id, version, request.as_deref()).map_err(|message| JsError::new(&message))
@@ -56,42 +72,58 @@ mod tests {
     /// A lowered budget and the ceiling are admitted; each refusal carries its code.
     #[test]
     fn a_raised_budget_is_refused_beside_the_admitted_neighbour() {
-        let lowered = admit("purrdf-secure-query-execution", 1, Some(r#"{"fuel":10}"#))
+        let lowered = admit("purrdf-secure-query-execution", 1.0, Some(r#"{"fuel":10}"#))
             .expect("a lowered budget is admitted");
         assert!(
             lowered.contains(r#""fuel":10,"max_answers":1000000"#),
             "{lowered}"
         );
-        admit("purrdf-secure-gts-import", 1, Some(r#"{"work":150000000}"#)).expect("the ceiling");
+        admit(
+            "purrdf-secure-gts-import",
+            1.0,
+            Some(r#"{"work":150000000}"#),
+        )
+        .expect("the ceiling");
         for (id, version, request, code) in [
             (
                 "purrdf-secure-query-execution",
-                1,
+                1.0,
                 Some(r#"{"fuel":100000001}"#),
                 "budget-above-ceiling",
             ),
             (
                 "purrdf-secure-query-execution",
-                1,
+                1.0,
                 Some(r#"{"nope":1}"#),
                 "unknown-budget",
             ),
             (
                 "purrdf-secure-query-execution",
-                2,
+                2.0,
                 None,
                 "unsupported-version",
             ),
-            ("purrdf-secure-query", 1, None, "unknown-profile"),
+            ("purrdf-secure-query", 1.0, None, "unknown-profile"),
             (
                 "purrdf-secure-gts-import",
-                1,
+                1.0,
                 Some("[]"),
                 "malformed-request",
             ),
         ] {
             let message = admit(id, version, request).expect_err(code);
             assert!(message.starts_with(&format!("{code}: ")), "{message}");
+        }
+    }
+
+    /// A JavaScript number that is not an integer version is refused; the integer beside
+    /// it, which a lossy coercion would also produce, is admitted.
+    #[test]
+    fn a_lossy_version_is_refused_beside_the_exact_one() {
+        admit("purrdf-secure-gts-import", 1.0, None).expect("version 1");
+        for version in [1.5, 4_294_967_297.0, f64::NAN, f64::INFINITY, -1.0] {
+            let message = admit("purrdf-secure-gts-import", version, None).expect_err("lossy");
+            assert!(message.starts_with("unsupported-version: "), "{message}");
         }
     }
 }

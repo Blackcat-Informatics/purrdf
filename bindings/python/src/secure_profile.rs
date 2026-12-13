@@ -25,7 +25,7 @@ fn secure_profiles() -> String {
 /// above its ceiling and a malformed request.
 #[pyfunction]
 #[pyo3(signature = (id, version, request = None))]
-fn secure_profile_admit(id: &str, version: u32, request: Option<&str>) -> PyResult<String> {
+fn secure_profile_admit(id: &str, version: i64, request: Option<&str>) -> PyResult<String> {
     purrdf_validate::profile::admit_json(id, version, request.unwrap_or(""))
         .map_err(|refusal| PyValueError::new_err(refusal.to_string()))
 }

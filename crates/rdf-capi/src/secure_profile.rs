@@ -75,8 +75,8 @@ pub unsafe extern "C" fn purrdf_secure_profile_admit(
             }
             let id = cstr_to_str(id)?;
             let request = opt_cstr_to_str(request)?.unwrap_or("");
-            let json =
-                purrdf_validate::profile::admit_json(id, version, request).map_err(|refusal| {
+            let json = purrdf_validate::profile::admit_json(id, i64::from(version), request)
+                .map_err(|refusal| {
                     PurrdfError::new(PurrdfStatus::InvalidArgument, refusal.to_string())
                 })?;
             *out_buffer = into_handle(PurrdfBuffer::from(json.into_bytes()));

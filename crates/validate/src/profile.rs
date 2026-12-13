@@ -222,7 +222,7 @@ pub enum ProfileRefusal {
         /// The profile's identifier.
         id: &'static str,
         /// The version as supplied.
-        requested: u32,
+        requested: i64,
     },
     /// The request names a budget the profile does not have.
     UnknownBudget {
@@ -339,13 +339,13 @@ impl SecureProfile {
     /// [`ProfileRefusal::UnknownProfile`] for an identifier that is not exactly one
     /// profile's, and [`ProfileRefusal::UnsupportedVersion`] for any other version of a
     /// known profile.
-    pub fn select(id: &str, version: u32) -> Result<&'static Self, ProfileRefusal> {
+    pub fn select(id: &str, version: i64) -> Result<&'static Self, ProfileRefusal> {
         let profile = PROFILES
             .iter()
             .copied()
             .find(|profile| profile.id == id)
             .ok_or_else(|| ProfileRefusal::UnknownProfile { id: id.to_owned() })?;
-        if profile.version == version {
+        if i64::from(profile.version) == version {
             Ok(profile)
         } else {
             Err(ProfileRefusal::UnsupportedVersion {
@@ -367,7 +367,15 @@ impl SecureProfile {
         request: &[(&str, u64)],
     ) -> Result<AdmittedProfile, ProfileRefusal> {
         let mut values: Vec<u64> = self.budgets.iter().map(|budget| budget.ceiling).collect();
-        for &(name, requested) in request {
+        for (position, &(name, requested)) in request.iter().enumerate() {
+            if request[..position]
+                .iter()
+                .any(|&(earlier, _)| earlier == name)
+            {
+                return Err(ProfileRefusal::MalformedRequest {
+                    reason: format!("budget {name:?} is named more than once"),
+                });
+            }
             let Some(index) = self.budgets.iter().position(|budget| budget.name == name) else {
                 return Err(ProfileRefusal::UnknownBudget {
                     id: self.id,
@@ -503,6 +511,17 @@ impl AdmittedProfile {
         })
     }
 
+    /// The query profile's ceilings for an `UPDATE`, which has no answer sequence: the
+    /// same as [`Self::governor_parts`] without the answer cap, for
+    /// [`crate::governors::from_update_parts`].
+    #[must_use]
+    pub fn update_governor_parts(&self) -> Option<GovernorParts> {
+        self.governor_parts().map(|mut parts| {
+            parts.max_answers = None;
+            parts
+        })
+    }
+
     /// The query profile's network profile: an empty catalog that denies every
     /// destination. The caller lists the destinations it authorizes.
     #[must_use]
@@ -588,7 +607,7 @@ pub fn describe_all_json() -> String {
 /// # Errors
 /// Any [`ProfileRefusal`]; a request that is not a JSON object of unsigned integers is
 /// [`ProfileRefusal::MalformedRequest`].
-pub fn admit_json(id: &str, version: u32, request: &str) -> Result<String, ProfileRefusal> {
+pub fn admit_json(id: &str, version: i64, request: &str) -> Result<String, ProfileRefusal> {
     let profile = SecureProfile::select(id, version)?;
     let request = parse_request(request)?;
     let pairs: Vec<(&str, u64)> = request
@@ -608,10 +627,10 @@ fn parse_request(text: &str) -> Result<Vec<(String, u64)>, ProfileRefusal> {
         ..json::Limits::with_depth(2)
     };
     let value = json::read_with(text, limits)
-        .map_err(|error| malformed(format!("malformed-request: not valid JSON: {error}")))?;
+        .map_err(|error| malformed(format!("not valid JSON: {error}")))?;
     let Some(object) = value.as_object() else {
         return Err(malformed(
-            "malformed-request: the request must be a JSON object of budget names".to_owned(),
+            "the request must be a JSON object of budget names".to_owned(),
         ));
     };
     object
@@ -620,11 +639,7 @@ fn parse_request(text: &str) -> Result<Vec<(String, u64)>, ProfileRefusal> {
             value
                 .as_u64()
                 .map(|value| (name.clone(), value))
-                .ok_or_else(|| {
-                    malformed(format!(
-                        "malformed-request: budget {name:?} must be an unsigned integer"
-                    ))
-                })
+                .ok_or_else(|| malformed(format!("budget {name:?} must be an unsigned integer")))
         })
         .collect()
 }

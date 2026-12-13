@@ -49,6 +49,7 @@ def test_a_caller_selects_a_profile_and_may_lower_a_budget() -> None:
         ("purrdf-secure-query-execution", 1, '{"fuel": 100000001}', "budget-above-ceiling"),
         ("purrdf-secure-query-execution", 1, '{"fuel": 1, "nope": 1}', "unknown-budget"),
         ("purrdf-secure-query-execution", 2, None, "unsupported-version"),
+        ("purrdf-secure-query-execution", -1, None, "unsupported-version"),
         ("purrdf-secure-query", 1, None, "unknown-profile"),
         ("purrdf-secure-gts-import", 1, "[]", "malformed-request"),
     ],
