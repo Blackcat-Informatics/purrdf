@@ -90,6 +90,10 @@ fn classify(text: &str, line: usize) -> String {
         Kind::Drawer | Kind::Properties | Kind::Logbook => "DRAWER".into(),
         Kind::Property => "NODEPROP".into(),
         Kind::Text => "TEXT".into(),
+        Kind::Blank => "BLANK".into(),
+        Kind::Body => "BODY".into(),
+        Kind::Source | Kind::Block => "BLOCK".into(),
+        Kind::EndBlock | Kind::EndDrawer => "END".into(),
         other => format!("{other:?}").to_uppercase(),
     }
 }
