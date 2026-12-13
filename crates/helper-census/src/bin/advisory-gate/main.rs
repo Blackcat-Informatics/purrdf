@@ -18,7 +18,13 @@ mod date;
 mod exceptions;
 mod findings;
 mod inventory;
+// The shared TOML module also serves the library's manifest parser; this binary
+// uses only `parse` and `Value`, so its `parse_manifest` is unused here.
 #[path = "../../toml.rs"]
+#[allow(
+    dead_code,
+    reason = "this binary uses only parse and Value of the shared TOML module"
+)]
 mod toml;
 
 use date::Day;
