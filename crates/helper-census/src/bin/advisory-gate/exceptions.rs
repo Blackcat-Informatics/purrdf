@@ -33,6 +33,7 @@ pub(crate) struct Exception {
     pub(crate) package: String,
     pub(crate) version: String,
     pub(crate) lockfile: String,
+    pub(crate) dependency_path: String,
     pub(crate) expires: Day,
 }
 
@@ -168,6 +169,7 @@ fn check(entry: &Value, today: Day) -> Result<Exception, Vec<String>> {
             package,
             version,
             lockfile,
+            dependency_path: path,
             expires,
         }),
         _ => Err(problems),
@@ -230,6 +232,7 @@ mod tests {
         assert_eq!(parse("", today()).expect("empty"), []);
         let accepted = parse(&entry(&[]), today()).expect("valid entry");
         assert_eq!(accepted[0].package, "foo");
+        assert_eq!(accepted[0].dependency_path, "purrdf > bar > foo");
     }
 
     #[test]

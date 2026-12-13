@@ -10,6 +10,11 @@ on:
     - cron: "17 10 * * *"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      revision:
+        description: The commit to audit; empty audits the triggering commit
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -28,6 +33,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
+          persist-credentials: false
+
+      - name: Install the Cargo advisory checker
+        uses: ./.github/actions/verified-cargo-deny
+
+      - name: Install the lockfile advisory scanner
+        uses: ./.github/actions/verified-osv-scanner
+
+      # The audited commit replaces the workflow's own checkout only after the local tooling is installed.
+      - name: Check out the audited commit
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ inputs.revision }}
           persist-credentials: false
 
       - name: Prepare evidence directory
@@ -79,12 +97,6 @@ jobs:
             fi
           done
 
-      - name: Install the Cargo advisory checker
-        uses: ./.github/actions/verified-cargo-deny
-
-      - name: Install the lockfile advisory scanner
-        uses: ./.github/actions/verified-osv-scanner
-
       - name: Inventory the audited locks and release tools
         shell: bash
         run: |
@@ -94,6 +106,35 @@ jobs:
           "$GATE" inventory --root . --out "$evidence/inventory"
           cp "$evidence/inventory/lock-state.txt" "$evidence/lock-state.txt"
           cp advisory-exceptions.toml "$evidence/advisory-exceptions.toml"
+
+      - name: Download the cargo-c source archive that the Cargo release builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_c_version='0.10.23+cargo-0.97.1'
+          cargo_c_archive="$RUNNER_TEMP/cargo-c-${cargo_c_version}.crate"
+          cargo_c_source="$RUNNER_TEMP/cargo-c-${cargo_c_version}"
+          # release-download: cargo-c-lock-audit
+          timeout 180 curl --fail --location --proto '=https' --tlsv1.2 \
+            --output "$cargo_c_archive" \
+            "https://crates.io/api/v1/crates/cargo-c/${cargo_c_version}/download"
+          echo "765f70795ad88866c93a6d2e0bed10131ff87596a228891337b9a2d9ceab8b10  $cargo_c_archive" \
+            | sha256sum --strict --check -
+          mkdir -p "$cargo_c_source"
+          tar -xzf "$cargo_c_archive" -C "$cargo_c_source" --strip-components=1
+
+      - name: Route the cargo-c lock through the Cargo audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The Cargo release builds this archive, so its lock takes the Cargo audit route too.
+          cargo_c_source="$RUNNER_TEMP/cargo-c-0.10.23+cargo-0.97.1"
+          inventory="$RUNNER_TEMP/advisory-evidence/inventory"
+          mkdir -p "$inventory/stage/cargo-c"
+          cp "$cargo_c_source/Cargo.lock" "$inventory/stage/cargo-c/Cargo.lock"
+          jq '. + [{path: "cargo-c-0.10.23/Cargo.lock", kind: "archive-lock", staged: "stage/cargo-c/Cargo.lock"}]' \
+            "$inventory/manifest.json" > "$inventory/manifest.next"
+          mv "$inventory/manifest.next" "$inventory/manifest.json"
 
       - name: Audit every tracked Cargo lock
         shell: bash
@@ -106,11 +147,21 @@ jobs:
           mkdir -p "$inputs"
           cargo --version --verbose > "$evidence/cargo-version.txt"
           cargo-deny --version > "$evidence/scanner-version.txt"
-          jq -r '.[] | select(.kind == "cargo") | .path' "$evidence/inventory/manifest.json" > "$inputs/locks"
+          cargo_c_source="$RUNNER_TEMP/cargo-c-0.10.23+cargo-0.97.1"
+          jq -r '.[] | select(.kind == "cargo" or .kind == "archive-lock") | .path' "$evidence/inventory/manifest.json" > "$inputs/locks"
           mapfile -t locks < "$inputs/locks"
+          # The directory holding a lock and its Cargo manifest: the checkout, or the release archive.
+          lock_directory() {
+            if [[ "$1" == "cargo-c-0.10.23/Cargo.lock" ]]; then
+              printf '%s/' "$cargo_c_source"
+            else
+              printf '%s' "${1%Cargo.lock}"
+            fi
+          }
           for lock in "${locks[@]}"; do
-            manifest="${lock%Cargo.lock}Cargo.toml"
-            if [[ ! -f "$lock" || -L "$lock" || ! -f "$manifest" || -L "$manifest" ]]; then
+            directory="$(lock_directory "$lock")"
+            manifest="${directory}Cargo.toml"
+            if [[ ! -f "${directory}Cargo.lock" || -L "${directory}Cargo.lock" || ! -f "$manifest" || -L "$manifest" ]]; then
               echo "::error::Expected ordinary files for $lock and its Cargo manifest."
               exit 1
             fi
@@ -158,7 +209,7 @@ jobs:
 
           failed=0
           for lock in "${locks[@]}"; do
-            manifest="${lock%Cargo.lock}Cargo.toml"
+            manifest="$(lock_directory "$lock")Cargo.toml"
             report="$evidence/${lock%Cargo.lock}"
             metadata="$inputs/${lock%Cargo.lock}metadata.json"
             mkdir -p "$report" "$(dirname "$metadata")"
@@ -207,30 +258,12 @@ jobs:
           done
           exit "$failed"
 
-      - name: Download the cargo-c source archive that the Cargo release builds
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo_c_version='0.10.23+cargo-0.97.1'
-          cargo_c_archive="$RUNNER_TEMP/cargo-c-${cargo_c_version}.crate"
-          cargo_c_source="$RUNNER_TEMP/cargo-c-${cargo_c_version}"
-          # release-download: cargo-c-lock-audit
-          timeout 180 curl --fail --location --proto '=https' --tlsv1.2 \
-            --output "$cargo_c_archive" \
-            "https://crates.io/api/v1/crates/cargo-c/${cargo_c_version}/download"
-          echo "765f70795ad88866c93a6d2e0bed10131ff87596a228891337b9a2d9ceab8b10  $cargo_c_archive" \
-            | sha256sum --strict --check -
-          mkdir -p "$cargo_c_source"
-          tar -xzf "$cargo_c_archive" -C "$cargo_c_source" --strip-components=1
-
       - name: Audit the npm and Python locks and the installed release tools
         shell: bash
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/advisory-evidence"
           inventory="$evidence/inventory"
-          cargo_c_source="$RUNNER_TEMP/cargo-c-0.10.23+cargo-0.97.1"
-          mkdir -p "$inventory/stage/cargo-c"
           database="$RUNNER_TEMP/osv-database"
           mkdir -p "$evidence/osv"
           # The scanner reads the pinned GitHub advisory database, never the live service.
@@ -243,10 +276,6 @@ jobs:
           done
           (cd "$database" && sha256sum osv-scalibr/*/all.zip) > "$evidence/osv/database.sha256"
           osv-scanner --version > "$evidence/osv/scanner-version.txt"
-          cp "$cargo_c_source/Cargo.lock" "$inventory/stage/cargo-c/Cargo.lock"
-          jq '. + [{path: "cargo-c-0.10.23/Cargo.lock", kind: "archive-lock", staged: "stage/cargo-c/Cargo.lock"}]' \
-            "$inventory/manifest.json" > "$inventory/manifest.next"
-          mv "$inventory/manifest.next" "$inventory/manifest.json"
           jq -r '.[] | select(.staged != null and .kind != "tools") | .staged' "$inventory/manifest.json" > "$inventory/staged.txt"
           mapfile -t staged < "$inventory/staged.txt"
           arguments=()
@@ -282,8 +311,8 @@ jobs:
           while IFS= read -r lock; do
             report="$evidence/${lock%Cargo.lock}"
             arguments+=(--cargo-deny "$report/rustsec.json=$lock" --registry "$report/registry-versions.jsonl=$lock")
-          done < <(jq -r '.[] | select(.kind == "cargo") | .path' "$evidence/inventory/manifest.json")
-          "$GATE" evaluate --exceptions advisory-exceptions.toml \
+          done < <(jq -r '.[] | select(.kind == "cargo" or .kind == "archive-lock") | .path' "$evidence/inventory/manifest.json")
+          "$GATE" evaluate --root . --exceptions advisory-exceptions.toml \
             --manifest "$evidence/inventory/manifest.json" --osv "$evidence/osv/report.json" \
             "${arguments[@]}" --out "$evidence/evaluation.json"
           # The audit covers the lock state it started with.

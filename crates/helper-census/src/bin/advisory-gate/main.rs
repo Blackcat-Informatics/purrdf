@@ -10,13 +10,14 @@
 //! advisory-gate lock-state --root DIR
 //! advisory-gate freshness --checkout DIR --revision SHA --max-age-days N --receipt FILE
 //! advisory-gate evaluate --exceptions FILE --manifest FILE --out FILE
-//!                        [--osv FILE]... [--cargo-deny FILE=LOCK]... [--registry FILE=LOCK]...
+//!                        [--root DIR] [--osv FILE]... [--cargo-deny FILE=LOCK]... [--registry FILE=LOCK]...
 //! advisory-gate verify-evidence --root DIR --evidence DIR
 //! ```
 
 mod date;
 mod exceptions;
 mod findings;
+mod graph;
 mod inventory;
 // The shared TOML module also serves the library's manifest parser; this binary
 // uses only `parse` and `Value`, so its `parse_manifest` is unused here.
@@ -214,6 +215,40 @@ fn pairs<'a>(arguments: &'a Arguments, name: &str) -> Outcome<Vec<(&'a str, &'a 
         .collect()
 }
 
+/// Whether a manifest kind is a Cargo lock that the Cargo advisory and registry routes audit.
+fn cargo_audited(kind: &str) -> bool {
+    matches!(kind, "cargo" | "archive-lock")
+}
+
+/// Every dependency path of a finding. A Cargo lock yields its graph's paths; a lock whose graph
+/// the audit does not resolve has the single path from the lock to the package.
+fn dependency_paths(
+    finding: &Finding,
+    entries: &[(String, Option<String>, String)],
+    root: &Path,
+    manifest_dir: &Path,
+) -> Result<Vec<String>, String> {
+    let (_, staged, kind) = entries
+        .iter()
+        .find(|(path, _, _)| *path == finding.lockfile)
+        .ok_or_else(|| {
+            format!(
+                "finding in {}, which the manifest does not list",
+                finding.lockfile
+            )
+        })?;
+    if !cargo_audited(kind) {
+        return Ok(vec![format!("{} > {}", finding.lockfile, finding.package)]);
+    }
+    let file = staged.as_deref().map_or_else(
+        || root.join(&finding.lockfile),
+        |staged| manifest_dir.join(staged),
+    );
+    let text = fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+    graph::affected_paths(&text, &finding.package, &finding.version)
+        .map_err(|error| format!("{}: {error}", finding.describe()))
+}
+
 fn evaluate_command(arguments: &Arguments) -> Outcome {
     let today = match arguments.0.get("today") {
         Some(values) => {
@@ -269,8 +304,7 @@ fn evaluate_command(arguments: &Arguments) -> Outcome {
     }
     let cargo = pairs(arguments, "cargo-deny")?;
     let registry = pairs(arguments, "registry")?;
-    for (path, _, kind) in entries.iter().filter(|(_, _, kind)| kind == "cargo") {
-        let _ = kind;
+    for (path, _, _) in entries.iter().filter(|(_, _, kind)| cargo_audited(kind)) {
         for (name, flag) in [("cargo-deny", &cargo), ("registry", &registry)] {
             if !flag.iter().any(|(_, lock)| lock == path) {
                 problems.push(format!(
@@ -291,18 +325,37 @@ fn evaluate_command(arguments: &Arguments) -> Outcome {
             Err(mut more) => problems.append(&mut more),
         }
     }
+    let root = arguments.root()?;
+    let manifest_dir = Path::new(arguments.one("manifest")?)
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let mut used = vec![false; accepted.len()];
     let mut excepted = Vec::new();
-    for finding in &found {
-        let matching = accepted
-            .iter()
-            .position(|exception| finding.excepted_by(exception));
-        match matching {
-            Some(index) => {
-                used[index] = true;
-                excepted.push(finding.describe());
+    for finding in &mut found {
+        match dependency_paths(finding, &entries, &root, &manifest_dir) {
+            Ok(paths) => finding.paths = paths,
+            Err(problem) => problems.push(problem),
+        }
+    }
+    for finding in found.iter().filter(|finding| !finding.paths.is_empty()) {
+        let mut unaccepted = Vec::new();
+        for path in &finding.paths {
+            match accepted
+                .iter()
+                .position(|exception| finding.excepted_by(exception, path))
+            {
+                Some(index) => used[index] = true,
+                None => unaccepted.push(path.as_str()),
             }
-            None => problems.push(format!("unaccepted finding: {}", finding.describe())),
+        }
+        if unaccepted.is_empty() {
+            excepted.push(finding.describe());
+        } else {
+            problems.push(format!(
+                "unaccepted finding: {} via {}",
+                finding.describe(),
+                unaccepted.join("; ")
+            ));
         }
     }
     for (exception, used) in accepted.iter().zip(&used) {

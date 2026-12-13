@@ -15,15 +15,19 @@ pub(crate) struct Finding {
     pub(crate) package: String,
     pub(crate) version: String,
     pub(crate) lockfile: String,
+    /// Every dependency path through which the package is reachable; empty until resolved.
+    pub(crate) paths: Vec<String>,
 }
 
 impl Finding {
-    pub(crate) fn excepted_by(&self, exception: &Exception) -> bool {
+    /// Whether `exception` accepts this finding along `path`.
+    pub(crate) fn excepted_by(&self, exception: &Exception, path: &str) -> bool {
         (exception.advisory == self.advisory || self.aliases.contains(&exception.advisory))
             && exception.ecosystem == self.ecosystem
             && exception.package == self.package
             && exception.version == self.version
             && exception.lockfile == self.lockfile
+            && exception.dependency_path == path
     }
 
     pub(crate) fn describe(&self) -> String {
@@ -57,9 +61,18 @@ pub(crate) fn parse_osv(
 ) -> Result<Vec<Finding>, String> {
     let document = json::read(report).map_err(|error| format!("osv report: {error}"))?;
     let mut found = Vec::new();
-    // osv-scanner omits `results` when nothing is vulnerable.
-    let results = document.get("results").and_then(Value::as_array);
-    for result in results.into_iter().flatten() {
+    if document.as_object().is_none() {
+        return Err("osv report: the root is not an object".to_owned());
+    }
+    // osv-scanner omits `results` when nothing is vulnerable; a present one is an array.
+    let results = match document.get("results") {
+        None => &[][..],
+        Some(results) => results
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or("osv report: `results` is not an array")?,
+    };
+    for result in results {
         let path = result
             .get("source")
             .map(|source| text(source, "path", "osv source"))
@@ -90,6 +103,7 @@ pub(crate) fn parse_osv(
                     package: name.to_owned(),
                     version: version.to_owned(),
                     lockfile: lockfile.clone(),
+                    paths: Vec::new(),
                 });
             }
         }
@@ -125,6 +139,7 @@ pub(crate) fn parse_cargo_deny(report: &str, lockfile: &str) -> Result<Vec<Findi
                 package: text(package, "name", "cargo-deny package")?.to_owned(),
                 version: text(package, "version", "cargo-deny package")?.to_owned(),
                 lockfile: lockfile.to_owned(),
+                paths: Vec::new(),
             })
         })
         .collect()
@@ -148,6 +163,7 @@ pub(crate) fn parse_yanks(records: &str, lockfile: &str) -> Result<Vec<Finding>,
                 package: text(&record, "name", "registry record")?.to_owned(),
                 version: text(&record, "version", "registry record")?.to_owned(),
                 lockfile: lockfile.to_owned(),
+                paths: Vec::new(),
             });
         }
     }
@@ -185,6 +201,13 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].lockfile, "scripts/a.py.lock");
         assert_eq!(parse_osv("{}", &map).expect("clean"), []);
+        assert_eq!(parse_osv(r#"{"results":[]}"#, &map).expect("clean"), []);
+        for malformed in [r#"{"results":{}}"#, r#"{"results":null}"#, "[]", r#""x""#] {
+            assert!(
+                parse_osv(malformed, &map).is_err(),
+                "{malformed} is not a report"
+            );
+        }
         assert!(
             parse_osv(&report.replace("/s/1", "/x"), &map).is_err(),
             "unmapped source"
@@ -201,5 +224,34 @@ mod tests {
             (found[0].advisory.as_str(), found[0].package.as_str()),
             ("YANKED", "b")
         );
+    }
+
+    #[test]
+    fn an_exception_accepts_its_own_dependency_path_and_no_other() {
+        let ledger = r#"[[exception]]
+advisory = "RUSTSEC-2099-0001"
+ecosystem = "crates.io"
+package = "foo"
+version = "1.2.3"
+lockfile = "Cargo.lock"
+dependency_path = "app > parser > foo"
+compensating_control = "The parser is never reached from untrusted input."
+owner = "release engineering"
+granted = "2026-12-01"
+expires = "2027-01-15"
+"#;
+        let today = crate::date::Day::parse("2026-12-12").expect("date");
+        let accepted = crate::exceptions::parse(ledger, today).expect("valid ledger");
+        let finding = Finding {
+            advisory: "RUSTSEC-2099-0001".to_owned(),
+            aliases: Vec::new(),
+            ecosystem: "crates.io".to_owned(),
+            package: "foo".to_owned(),
+            version: "1.2.3".to_owned(),
+            lockfile: "Cargo.lock".to_owned(),
+            paths: Vec::new(),
+        };
+        assert!(finding.excepted_by(&accepted[0], "app > parser > foo"));
+        assert!(!finding.excepted_by(&accepted[0], "app > renderer > foo"));
     }
 }

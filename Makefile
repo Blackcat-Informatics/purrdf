@@ -301,8 +301,9 @@ release-advisory-evidence: ## Require a successful dependency-advisory audit of 
 	@head=$$(git rev-parse HEAD); \
 		run=$$(gh run list --workflow dependency-advisories.yaml --commit "$$head" --status success --json databaseId --jq '.[0].databaseId // empty') \
 		&& test -n "$$run" || { echo "ERROR: no successful dependency-advisories run exists for $$head; wait for the push run on main or dispatch the workflow, then retry"; exit 1; }; \
-		evidence="$(CURDIR)/target/advisory-evidence/$$run"; \
-		gh run download "$$run" --name advisory-evidence --dir "$$evidence" \
+		mkdir -p "$(CURDIR)/target" \
+		&& evidence=$$(mktemp -d "$(CURDIR)/target/advisory-evidence.XXXXXX") \
+		&& gh run download "$$run" --name advisory-evidence --dir "$$evidence" \
 		&& cargo run --locked --quiet -p helper-census --bin advisory-gate -- verify-evidence --root . --evidence "$$evidence" \
 		&& echo "OK: run $$run audited the exact lock state of $$head"
 

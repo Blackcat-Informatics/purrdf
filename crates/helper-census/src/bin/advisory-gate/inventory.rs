@@ -173,10 +173,6 @@ pub(crate) fn tools(
     let mut problems = Vec::new();
     let mut covered = BTreeSet::new();
     let mut scanned = BTreeSet::new();
-    // Pins that live in the build files rather than in the download row's own source.
-    let pins = ["Makefile", "Cargo.toml"]
-        .map(|file| fs::read_to_string(root.join(file)).unwrap_or_default())
-        .concat();
     let table = |entry: &Value| -> Option<std::collections::BTreeMap<String, String>> {
         let Value::Table(fields) = entry else {
             return None;
@@ -234,14 +230,13 @@ pub(crate) fn tools(
             .filter(|line| line.split('\t').nth(1) == Some(key.as_str()))
             .any(|line| {
                 let source = line.split('\t').nth(2).unwrap_or_default();
-                line.contains(literal)
+                has_version(line, literal)
                     || fs::read_to_string(root.join(source))
-                        .is_ok_and(|text| text.contains(literal))
-                    || pins.contains(literal)
+                        .is_ok_and(|text| has_version(&text, literal))
             });
         if !in_source {
             problems.push(format!(
-                "tool `{key}`: version {version} does not appear in its release download row, source, the Makefile or Cargo.toml"
+                "tool `{key}`: version {version} is not bound by its release download row or the source file that downloads it"
             ));
         }
         covered.insert(key);
@@ -300,6 +295,29 @@ pub(crate) fn tools(
     } else {
         Err(problems)
     }
+}
+
+/// Whether `text` holds `version` as a complete version, not as the front or tail of a longer
+/// one: `0.13.1` is not found in `uv-0.13.10` or in `10.13.1`.
+fn has_version(text: &str, version: &str) -> bool {
+    text.match_indices(version).any(|(start, _)| {
+        let before = text[..start].chars().rev().take(2).collect::<Vec<_>>();
+        let after = text[start + version.len()..]
+            .chars()
+            .take(2)
+            .collect::<Vec<_>>();
+        let continues_before = match before[..] {
+            [first, ..] if first.is_ascii_alphanumeric() && !first.is_ascii_alphabetic() => true,
+            ['.', second, ..] => second.is_ascii_digit(),
+            _ => false,
+        };
+        let continues_after = match after[..] {
+            [first, ..] if first.is_ascii_alphanumeric() => true,
+            ['.', second, ..] => second.is_ascii_digit(),
+            _ => false,
+        };
+        !continues_before && !continues_after
+    })
 }
 
 /// The digest of the exact audited state.
@@ -387,6 +405,15 @@ mod tests {
         assert!(
             tools(root, &tool.replace("0.13.10", "0.9.0"), row, &[]).is_err(),
             "stale version"
+        );
+        let overlapping = "uv\tuv-runtime\tnowhere.yml\tuv-0.13.10.tar.gz\tsha256\tabc\n";
+        assert!(
+            tools(root, &tool.replace("0.13.10", "0.13.1"), overlapping, &[]).is_err(),
+            "0.13.1 is not the installed 0.13.10"
+        );
+        assert!(
+            tools(root, &tool.replace("0.13.10", "3.13.10"), overlapping, &[]).is_err(),
+            "3.13.10 is not the installed 0.13.10"
         );
         let unscanned = "[[unscanned]]\nkey = \"uv-runtime\"\nreason = \"No advisory data is published for this tool at all.\"\n";
         assert_eq!(tools(root, unscanned, row, &[]).expect("explained"), []);
