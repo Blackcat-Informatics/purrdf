@@ -591,6 +591,20 @@ pub(crate) type CompletedFilterRow<'e, I> = (
 );
 
 impl RowExpressionState {
+    /// Transfer a partially executed program to its continuation without
+    /// resetting the instruction cursor, value stack or evidence.
+    pub(crate) fn into_frame<I: purrdf_core::ViewTermId>(
+        self,
+        linked: Linked<'_, I>,
+        row: crate::solution::RetainedRow<I>,
+    ) -> RowExpressionFrame<'_, I> {
+        RowExpressionFrame {
+            linked,
+            row,
+            state: self,
+        }
+    }
+
     pub(crate) fn begin<D: DatasetView + Sync>(
         linked: &mut Linked<'_, D::Id>,
         ctx: &EvalCtx<'_, D>,
@@ -650,7 +664,7 @@ impl<'e, I: purrdf_core::ViewTermId> RowExpressionFrame<'e, I> {
         ctx: &EvalCtx<'_, D>,
     ) -> Result<Self, EvalError> {
         let state = RowExpressionState::begin(&mut linked, ctx)?;
-        Ok(Self { linked, row, state })
+        Ok(state.into_frame(linked, row))
     }
 
     pub(crate) fn poll<'d, D: DatasetView<Id = I> + Sync>(

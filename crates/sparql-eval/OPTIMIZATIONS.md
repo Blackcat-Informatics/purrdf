@@ -47,7 +47,9 @@ contract; this file covers cost.
   one candidate row. Resident input can keep its row buffer while evaluating
   keys. Eligible sole-variable keys read their linked column directly.
   Resident keys store computed term identifiers or owned RDF values.
-  Key expressions still run in input row and key order. The sparse heap
+  Key expressions run in input row and key order. Each expression borrows
+  its linked program and row until a child request suspends it. Only a
+  suspension moves the program and row into a continuation. The sparse heap
   projects through the first key that rejects a candidate and prepares
   the remaining keys of accepted candidates.
 - **Compact order keys.** Up to eight direct dataset columns can use one word

@@ -902,22 +902,6 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
         self.key
     }
 
-    fn accept_key<D: DatasetView<Id = I> + Sync>(
-        &mut self,
-        row: RetainedRow<I>,
-        term: Option<SolutionTerm<I>>,
-        ctx: &EvalCtx<'_, D>,
-    ) -> Result<(), EvalError> {
-        self.values.push(term, ctx)?;
-        self.key += 1;
-        if self.key == self.linked.len() {
-            self.rows.put_back(row)?;
-        } else {
-            self.row = Some(row);
-        }
-        Ok(())
-    }
-
     pub(crate) fn step<'d, D: DatasetView<Id = I> + Sync>(
         mut self,
         node: &GraphPattern,
@@ -930,39 +914,7 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
         let direct = matches!(&self.values, OrderValues::Resident(_))
             && ctx.expression_barrier.observed().is_none()
             && !crate::expr::observes_numeric_cost(ctx);
-        loop {
-            let mut frame = if let Some(frame) = self.active.take() {
-                frame
-            } else {
-                let row = match self.row.take() {
-                    Some(row) => row,
-                    None => {
-                        let Some(row) = self.rows.take_next() else {
-                            break;
-                        };
-                        self.key = 0;
-                        row
-                    }
-                };
-                if expressions.is_empty() {
-                    self.rows.put_back(row)?;
-                    continue;
-                }
-                let linked = &mut self.linked[self.key];
-                if direct
-                    && let Some(term) = linked
-                        .as_ref()
-                        .and_then(|linked| linked.sole_variable(&row))
-                {
-                    self.accept_key(row, term, ctx)?;
-                    continue;
-                }
-                crate::vm::RowExpressionFrame::begin(
-                    linked.take().expect("one ORDER key link"),
-                    row,
-                    ctx,
-                )?
-            };
+        if let Some(mut frame) = self.active.take() {
             match frame.poll(ctx)? {
                 crate::vm::VmStep::Suspend(request) => {
                     self.active = Some(frame);
@@ -971,9 +923,38 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 crate::vm::VmStep::Value(value) => {
                     let (linked, row, term, _evidence) = frame.finish_term(value)?;
                     self.linked[self.key] = Some(linked);
-                    self.accept_key(row, term, ctx)?;
+                    self.values.push(term, ctx)?;
+                    self.key += 1;
+                    self.row = Some(row);
                 }
             }
+        }
+        // Keep the link and its stack in the same slot across rows. Only
+        // a child request needs the movable owner used by the worklist.
+        while let Some(row) = self.row.take().or_else(|| self.rows.take_next()) {
+            while self.key < self.linked.len() {
+                let slot = &mut self.linked[self.key];
+                let linked = slot.as_mut().expect("unsuspended ORDER key has a link");
+                if direct && let Some(term) = linked.sole_variable(&row) {
+                    self.values.push(term, ctx)?;
+                } else {
+                    let mut state = crate::vm::RowExpressionState::begin(linked, ctx)?;
+                    match state.poll(linked, &row, ctx)? {
+                        crate::vm::VmStep::Value(term) => {
+                            let _evidence = linked.result_evidence()?;
+                            self.values.push(term, ctx)?;
+                        }
+                        crate::vm::VmStep::Suspend(request) => {
+                            let linked = slot.take().expect("the current ORDER link is present");
+                            self.active = Some(state.into_frame(linked, row));
+                            return Ok(OrderStep::Suspend(self, request));
+                        }
+                    }
+                }
+                self.key += 1;
+            }
+            self.rows.put_back(row)?;
+            self.key = 0;
         }
         let rows = self.rows.finish()?;
         let width = expressions.len();
@@ -7827,8 +7808,17 @@ mod tests {
             .unwrap();
         let reference = eval(reference.pattern(), &mut EvalCtx::new(dataset.as_ref())).unwrap();
         ORDER_WINDOW_WORK.with(|work| work.set((0, 0, 0)));
-        let page = eval(page.pattern(), &mut EvalCtx::new(dataset.as_ref())).unwrap();
+        let mut ctx = EvalCtx::new(dataset.as_ref());
+        let page = eval(page.pattern(), &mut ctx).unwrap();
         assert_eq!(&page.rows[..], &reference.rows[1..3]);
+        // EXISTS puts rows 2, 3, 4 and 5 first. Both execution paths
+        // must retain the resumed boolean and the following key.
+        for (row, ordinal) in page.rows.iter().zip([3, 4]) {
+            assert_eq!(
+                ctx.scratch.value_of(dataset.as_ref(), row[0].unwrap()),
+                TermValue::integer(ordinal)
+            );
+        }
         assert_eq!(ORDER_WINDOW_WORK.with(|work| work.replace((0, 0, 0))).0, 1);
     }
 
