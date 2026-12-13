@@ -47,8 +47,8 @@ const MAX_JSON_LD_DOCUMENT_VALUES: usize = 33_554_432;
 ///
 /// A document read refuses a repeated member name under every bound
 /// (RFC 7493 section 2.3); these limits only narrow how large and how deep a document may
-/// be: a field above [`Self::DEFAULT`] is clamped to it, so no caller exceeds the fixed envelope. A hosted input selects them through a secure profile; every other read uses
-/// [`Self::DEFAULT`].
+/// be: a field above [`Self::DEFAULT`] is clamped to it, so no caller exceeds the fixed envelope. A hosted input selects them
+/// through a secure profile; every other read uses [`Self::DEFAULT`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JsonLdDocumentLimits {
     /// The most document bytes, counted logically on every target.

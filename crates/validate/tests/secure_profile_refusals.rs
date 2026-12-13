@@ -347,7 +347,9 @@ fn document_request(extra: &str) -> Vec<u8> {
 }
 
 /// A document request with the profile alone is admitted; the profile beside `yaml_ld`
-/// or `expansion`, which it replaces, is refused.
+/// or `expansion`, which it replaces, is refused by the profile's own exclusion. The
+/// request names YAML-LD input, where `yaml_ld` controls are valid, so only the exclusion
+/// can refuse it; the same controls without the profile are admitted.
 #[test]
 fn a_document_profile_refuses_the_controls_it_replaces() {
     document::request(&document_request(""), Operation::Expand).expect("profile alone");
@@ -356,14 +358,18 @@ fn a_document_profile_refuses_the_controls_it_replaces() {
         r#""expansion":{"max_allocation_bytes":1024}"#,
     ] {
         let request = format!(
-            r#"{{"version":1,"format":"jsonld",{control},"secure_profile":{{"id":"{DOCUMENT_ID}","version":1}}}}"#
+            r#"{{"version":1,"format":"yamlld",{control},"secure_profile":{{"id":"{DOCUMENT_ID}","version":1}}}}"#
         );
+        let refusal = document::request(request.as_bytes(), Operation::Expand).expect_err(control);
         assert!(
-            document::request(request.as_bytes(), Operation::Expand).is_err(),
-            "{control}"
+            format!("{refusal:?}").contains("secure_profile replaces the yaml_ld and expansion"),
+            "{control}: {refusal:?}"
         );
-        let without = request.replace(&format!("{control},"), "");
-        document::request(without.as_bytes(), Operation::Expand).expect("neighbour");
+        let without = request.replace(
+            &format!(r#","secure_profile":{{"id":"{DOCUMENT_ID}","version":1}}"#),
+            "",
+        );
+        document::request(without.as_bytes(), Operation::Expand).expect("controls alone");
     }
 }
 
