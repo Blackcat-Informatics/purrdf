@@ -32,7 +32,67 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   `RdfDataset`).
 - **Cheap snapshots.** `MutableDataset::snapshot_view()` returns a
   `DeltaDatasetView` sharing the base dictionary and indexes; only added rows
-  are frozen.
+  are frozen. Snapshot publication translates referenced ids once and
+  borrows delta terms. Source ids use a sparse map. Delta ids use an array
+  when the slot count fits within four times the live row count and a sparse
+  map otherwise, so deletions cannot force a large translation table.
+  The array uses four temporary bytes per delta slot during replay. It can
+  increase peak memory even when it reduces total bytes requested.
+- **Mutable inserts.** The delta takes ownership of new values on the owned
+  insert path, including spare string capacity. Each delta term carries an
+  eight-byte hash so rollback can remove ids without walking nested terms
+  again. A single automatically classified record for a subject and graph
+  stays inline. A second distinct record promotes the group to a set.
+- **Canonical labelling.** Both directions of the incidence graph use
+  contiguous rows shared across initial searches. Splitting a cell moves only
+  touched vertices. Untouched vertices keep their colour. The branch visit
+  order still comes from source identifiers.
+- **Pack dictionaries.** The encoder stores scalar text in one arena and
+  represents nested terms by child ids. Equal child tuples share an identity.
+  A sorted sequence of tuples already gives canonical order. For unordered
+  object chains, prefix doubling ranks twice as many levels per pass and
+  stops when the ranks are distinct. If a view also nests a triple in the
+  subject or predicate, comparison follows the first unequal child.
+  The pack writer reuses the id translation across sections and builds
+  contiguous predicate and object postings. Dictionary lookup borrows text
+  and uses a work list for nested values.
+- **Term walks.** A resident fold or clone of a triple with three leaf
+  components uses no traversal buffer. A consuming fold defers unboxing each
+  child until the visit. Without progress controls it keeps up to sixteen
+  pending steps inline. For one triple with leaf components it also keeps
+  three answers inline when each fits in the size of a `TermValue`.
+  Nested folds and larger answers start with three heap slots. Progress
+  controls use heap buffers throughout to preserve checkpoints on pushes
+  and relocations. The fold releases both scratch buffers on visitor failure.
+- **Segmented visibility.** A physical row cannot match a removal if one of
+  its terms is missing from the removal dictionary. The lookup skips the
+  remaining columns on that carrier.
+- **Exact dot products.** Updating sixteen lanes in place lets the compiler
+  vectorize the widening products of two `f32` inputs. Each product and sum
+  still rounds separately, with the same reduction tree and sequential tail.
+- **Ordered XPath search.** When looking for a candidate start for captures,
+  replacement or a Boolean choice, the matcher can scan bytes for one or two
+  isolated ASCII characters. It does so on a long suffix only if the budget
+  covers every byte. It charges one step per Unicode scalar examined. Close
+  to the limit it checks one scalar at a time to preserve the first refusal.
+  Direct Boolean literal searches charge for a cursor and bytes instead.
+- **Composite views.** When matching a source term against an earlier
+  dictionary, the view memoizes both matches and misses. An IRI, blank or
+  literal needs no traversal stack. Triple terms use an iterative walk with
+  pending children and partial answers, so nesting does not grow the call stack.
+- **Provenance.** Each name, artifact path or sorted set of origin pairs
+  lives in one dense column. The hash table stores typed ids. A hit compares
+  the original value. Resizing rehashes the stored values. Moving a string
+  or vector into the column also retains its spare capacity.
+- **Import closure.** Linked roots stay borrowed until their first visit.
+  A fixed-key set identifies repeats. The breadth-first queue determines
+  document order and the ordered map supplies the unreached names.
+- **FnO output.** The N-Triples writer consumes quads in catalog order and
+  appends to one string. The list link precedes the first cell. An empty
+  list links directly to `rdf:nil`. The quad API collects the same sequence.
+- **SSSOM TSV.** The writer borrows cells and writes each record into the
+  output string. It retains the stable sort of row references and reuses a
+  buffer for numeric confidence values.
 - **Digest without a document.** `try_canonical_digest_view` hashes the canonical
   line sequence with the document never built. For an already folded input,
   `canonical_labelling::digest_fold` returns placements and a canonical digest.
@@ -41,17 +101,74 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **Relabel and flatten a view in place.** `canonical_relabel_view` labels and
   rewrites any `DatasetView`, and `flat_default_graph_quads_view` streams its flat
   value quads, with no frozen copy of the view first. `canonical_relabel` and
-  `RdfDataset::flat_default_graph_quads` delegate to them. Over a delta of 32 rows
-  on a 4,608-row base (`cargo bench -p purrdf-core --bench view_relabel_alloc`),
-  relabelling the view allocated 9,957,142 bytes in 110,433 allocations against
-  11,139,708 bytes in 111,115 for freezing the delta and relabelling the copy;
-  both retain 351,694 bytes. The 1.18 MB and 682 allocations the view path does
-  not pay are the freeze of the intermediate copy. The labelling alone allocates
-  109,759 times over the view and over the copy, with 8,333,128 and 8,194,904
-  bytes requested, so the labelling reads the view in place; what a relabel adds
-  to it is the one output build and freeze. Measured on an AMD Ryzen AI Max+ 395
-  (32 threads), Linux 7.3, rustc nightly 2026-11-16, the release bench profile,
-  report only. Wall time under host load is not stable enough to state.
+  `RdfDataset::flat_default_graph_quads` delegate to them. With one removal and
+  32 additions to a 4,608-row base, relabelling the view directly requests
+  7,582,751 bytes in 70,719 allocations. Freezing first and relabelling the
+  copy requests 8,756,385 bytes in 70,955 allocations. Both paths retain
+  351,694 bytes. Labelling alone takes 70,045 allocations on either input.
+
+## Measurement
+
+Run `cargo bench -p purrdf-core --bench view_relabel_alloc` for the comparison
+above. For the table, run `cargo bench -p purrdf-core --bench core_counts -- --counts`
+at its default size of 256. The chain row uses
+`PURRDF_LABELLING_COUNT_NODES=10000 cargo bench -p purrdf-core --bench canonical_labelling -- --counts chain`.
+For the consuming fold and composite view use `PURRDF_CORE_ROWS=4096`
+with `core_counts -- --counts consume compose`.
+For visibility use `cargo bench -p purrdf-core --bench source_change_counts -- --counts removal_visibility`.
+Inputs are ready before measurement. Instruction counts are medians of three runs.
+
+| Workload | Allocations | Requested bytes | Peak working bytes | Retired instructions |
+| --- | ---: | ---: | ---: | ---: |
+| Insert 256 rows | 70 | 428,964 | 202,606 | 2,306,667 |
+| Add 256 records in a patch | 1,058 | 371,369 | 276,381 | 3,900,382 |
+| Publish a snapshot of 256 rows | 1,112 | 216,861 | 71,704 | 2,590,781 |
+| Pack 256 rows | 4,865 | 842,517 | 176,416 | 6,315,498 |
+| Look up 256 language literals | 0 | 0 | 16 | 452,534 |
+| Encode a dictionary 256 levels deep | 317 | 141,366 | 73,048 | 493,588 |
+| Write 256 SSSOM mappings | 16 | 43,198 | 22,664 | 380,530 |
+| Consume a term 4,096 levels deep | 24 | 393,096 | 1,147,012 | 5,138,557 |
+| Compose two copies of 4,096 rows | 42 | 1,247,452 | 763,024 | 11,077,192 |
+| Check removal visibility for 2,048 rows | 50,866 | 10,531,304 | 4,325,059 | 259,642,081 |
+| Label 10,000 nested triple terms | 551,991 | 68,648,294 | 27,489,341 | 412,584,470 |
+| Register 256 distinct origins | 307 | 54,812 | 29,512 | 289,823 |
+| Register 256 origins across four identities | 266 | 2,620 | 29,004 | 196,257 |
+| Resolve 256 linked imports listed twice | 2,588 | 288,879 | 162,246 | 2,999,227 |
+| Write 256 FnO functions as N-Triples | 11,295 | 1,200,007 | 393,646 | 5,475,016 |
+
+The `core_counts` rows `freeze`, `compose`, `index_cold`, `index_warm`,
+`stats_cold` and `stats_warm` isolate publication, shared composition, query
+index construction and predicate statistics. Warm rows have the query
+indexes available before measurement. The provenance fixtures supply owned
+inputs before the window, so their release affects net live bytes.
+
+Peak working bytes measure the span between the highest and lowest live
+byte counts during the window. The lookup window frees the 16-byte benchmark
+closure and makes no allocations.
+
+For exact pair counts run `cargo bench -p purrdf-core --bench distance -- --counts`.
+Each sample calls the resolved kernel 4,096 times on the timing fixture at width
+384. Set `PURRDF_DOT_DIMS` to 768 or 1536 for the other widths. For XPath run
+`cargo bench -p purrdf-core --bench xsd_regex -- --counts`. Each row measures
+one warm search on the timing fixture of 1 MiB. The capture row uses ordered
+search, the choice row tests two lead bytes and the literal row takes the direct
+Boolean path. Set `PURRDF_DOT_SAMPLES` and `PURRDF_XPATH_SAMPLES` to 5 for
+the following medians. The resolved dot path on this host uses AVX-512.
+
+| Operation | Retired instructions |
+| --- | ---: |
+| Exact dot, two `f32` vectors | 1,216,981 |
+| Exact dot, `f64` query and `f32` row | 1,020,378 |
+| Exact dot, two `f64` vectors | 1,020,384 |
+| Ordered capture search | 91,662,885 |
+| Boolean choice search | 320,374,834 |
+| Direct Boolean literal | 487,519 |
+| Search without a lead | 2,141,430,510 |
+
+The host uses an AMD Ryzen AI Max+ 395 running Linux `7.3.8-1-cachyos`.
+The Cargo bench profile uses optimization level 3 and fat LTO with
+`rustc 1.102.0-nightly (5df8c02af)` and LLVM 23.1.5. These measurements
+describe the fixtures on this host. They impose no performance limits.
 
 ## Opt-in
 
@@ -156,8 +273,6 @@ let ds = b.freeze()?;
   expose, as `materialize` carries none; it builds under the content addressing
   the view reports through `DatasetView::rewrite_builder`. `canonical_relabel`
   over a frozen dataset keeps its locations. The shared rewrite resolves each
-  term through the view's guard rather than the dataset's inherent accessor, and
-  copies the label of each declaration-only blank graph once to order the
-  continuation numbering; the concrete path's cost change against the previous
-  direct accessors was not benchmarked.
+  term through the view's guard and copies each declaration-only blank graph
+  label once to order the continuation numbering.
 - Hash-table order is unspecified: determinism costs an explicit sort at egress.

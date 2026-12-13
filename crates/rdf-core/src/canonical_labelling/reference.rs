@@ -1011,10 +1011,7 @@ struct Best {
 pub(crate) fn fragments_to_queue<C: Copy + Ord, S: Copy + Ord>(
     split_is_queued: bool,
     fragments: &[(C, S)],
-) -> Vec<C> {
-    if split_is_queued {
-        return fragments.iter().map(|&(colour, _)| colour).collect();
-    }
+) -> impl Iterator<Item = C> {
     let largest = fragments
         .iter()
         .copied()
@@ -1023,8 +1020,7 @@ pub(crate) fn fragments_to_queue<C: Copy + Ord, S: Copy + Ord>(
     fragments
         .iter()
         .map(|&(colour, _)| colour)
-        .filter(|&colour| Some(colour) != largest)
-        .collect()
+        .filter(move |&colour| split_is_queued || Some(colour) != largest)
 }
 
 fn apply_queue_rule(queue: &mut Queue, side: usize, c: u64, fragments: &[(u64, u64)]) {

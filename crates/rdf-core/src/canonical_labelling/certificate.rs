@@ -186,7 +186,7 @@ fn rebuild_into(
 /// The entry of line `line` of `set` with its blank occurrences, in walk
 /// order, fixed at `positions`.
 pub(crate) fn entry_of(set: &LineSet, line: usize, positions: &[u64]) -> Entry {
-    let mut encoding = Vec::new();
+    let mut encoding = Vec::with_capacity(set.fixed_len(line).unwrap_or_default());
     let mut tokens = Vec::with_capacity(set.lines[line].len());
     let mut m = 0;
     debug_assert_eq!(positions.len(), set.occurrences(line).count());

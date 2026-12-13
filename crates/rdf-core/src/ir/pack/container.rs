@@ -134,7 +134,7 @@ use crate::dataset_view::{DatasetView, DrainCheckpoint, FallibleDatasetView, che
 use crate::ir::canon::labelled::try_canonical_digest_view;
 use crate::{CanonError, RdfDataset, RdfStoreCapabilities};
 
-use super::dict::{PackDict, PackDictError};
+use super::dict::{EncodeError, PackDict, PackDictError};
 use super::side::{self, PackSideError, SideTables, SideTablesRef};
 use super::triples::{PackTriplesError, Triples, TriplesRef};
 
@@ -352,7 +352,7 @@ pub enum PackError<E = core::convert::Infallible> {
         /// The original read or term-identity failure, retained without formatting.
         cause: crate::TermLookupError<E>,
     },
-    /// The DICT section failed to decode.
+    /// Dictionary construction or decoding failed.
     Dict(PackDictError),
     /// The TRIPLES section failed to decode.
     Triples(PackTriplesError),
@@ -581,19 +581,24 @@ fn encode_view<D: DatasetView>(
     view: &D,
     control: &mut crate::CanonicalizationControl<'_>,
 ) -> Result<Vec<u8>, PackError<D::ReadError>> {
-    let encoded_dict = PackDict::try_encode(view).map_err(source_read_error)?;
+    let (encoded_dict, ids) = PackDict::encode_with_ids(view).map_err(|error| match error {
+        EncodeError::Source(source) => source_read_error(source),
+        EncodeError::Storage(error) => PackError::Dict(PackDictError::Storage(error)),
+    })?;
+    let resolve = |id| {
+        ids.get(&id)
+            .copied()
+            .ok_or(crate::TermLookupError::ForeignId)
+    };
     let dict_bytes = encoded_dict.to_bytes();
     let n_terms = encoded_dict.n_terms();
     let dict = PackDict::open(&dict_bytes)?;
 
-    let triples_bytes = Triples::try_encode(&dict, view)
-        .map_err(source_read_error)?
-        .to_bytes();
+    let triples_bytes = Triples::encode_using(view, resolve).map_err(source_read_error)?;
     let triples_ref = TriplesRef::from_bytes(&triples_bytes).map_err(PackError::Triples)?;
 
-    let side_bytes = SideTables::try_encode(&dict, view)
-        .map_err(source_read_error)?
-        .to_bytes();
+    let side_bytes = SideTables::encode_using(&dict, view, resolve).map_err(source_read_error)?;
+    drop(ids);
     let side_ref = SideTablesRef::from_bytes(&side_bytes).map_err(PackError::Side)?;
 
     let base_named_graphs = triples_ref.named_graph_ids().next().is_some();

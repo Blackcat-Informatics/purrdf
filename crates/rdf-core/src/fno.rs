@@ -380,50 +380,55 @@ fn plain(text: &str) -> RdfTerm {
 /// `rdf:first`/`rdf:rest`/`rdf:nil` chains; the list cells are anonymous blank
 /// nodes minted by one catalog-wide supply disjoint from every mapping identity.
 pub fn to_quads(catalog: &FnoCatalog) -> Vec<RdfQuad> {
+    let mut quads = Vec::new();
+    emit_catalog(catalog, |quad| quads.push(quad));
+    quads
+}
+
+fn emit_catalog(catalog: &FnoCatalog, mut emit: impl FnMut(RdfQuad)) {
     let catalog = catalog.as_input();
-    let mut quads: Vec<RdfQuad> = Vec::new();
     let mut cells = ListCells::new(catalog);
 
     // ── Document node ──────────────────────────────────────────────────────
     let doc = RdfTerm::iri(&catalog.document_iri);
-    quads.push(RdfQuad::new(
+    emit(RdfQuad::new(
         doc.clone(),
         RDF_TYPE,
         RdfTerm::iri(OWL_ONTOLOGY),
     ));
-    quads.push(RdfQuad::new(
+    emit(RdfQuad::new(
         doc.clone(),
         RDFS_LABEL,
         owned(&catalog.doc_label),
     ));
-    quads.push(RdfQuad::new(
+    emit(RdfQuad::new(
         doc.clone(),
         DCTERMS_IS_PART_OF,
         RdfTerm::iri(&catalog.ontology_iri),
     ));
-    quads.push(RdfQuad::new(doc, RDFS_COMMENT, owned(&catalog.banner)));
+    emit(RdfQuad::new(doc, RDFS_COMMENT, owned(&catalog.banner)));
 
     // ── Functions (+ their output node + expects/returns lists) ────────────
     for func in &catalog.functions {
         let fn_iri = RdfTerm::iri(&func.iri);
-        quads.push(RdfQuad::new(
+        emit(RdfQuad::new(
             fn_iri.clone(),
             RDF_TYPE,
             RdfTerm::iri(format!("{FNO}Function")),
         ));
         for kind in &func.kind_types {
-            quads.push(RdfQuad::new(fn_iri.clone(), RDF_TYPE, RdfTerm::iri(kind)));
+            emit(RdfQuad::new(fn_iri.clone(), RDF_TYPE, RdfTerm::iri(kind)));
         }
-        quads.push(RdfQuad::new(fn_iri.clone(), RDFS_LABEL, owned(&func.label)));
+        emit(RdfQuad::new(fn_iri.clone(), RDFS_LABEL, owned(&func.label)));
         if let Some(description) = &func.description {
-            quads.push(RdfQuad::new(
+            emit(RdfQuad::new(
                 fn_iri.clone(),
                 SKOS_DEFINITION,
                 owned(description),
             ));
         }
         if let Some(see_also) = &func.see_also {
-            quads.push(RdfQuad::new(
+            emit(RdfQuad::new(
                 fn_iri.clone(),
                 RDFS_SEE_ALSO,
                 RdfTerm::iri(see_also),
@@ -431,49 +436,48 @@ pub fn to_quads(catalog: &FnoCatalog) -> Vec<RdfQuad> {
         }
 
         // fno:expects — an ordered rdf:List of the parameter IRIs.
-        let expects: Vec<RdfTerm> = func.expects.iter().map(RdfTerm::iri).collect();
         attach_list(
-            &mut quads,
+            &mut emit,
             &fn_iri,
             &format!("{FNO}expects"),
-            &expects,
+            func.expects.iter().map(RdfTerm::iri),
             &mut cells,
         );
 
         // The fno:Output node + fno:returns one-element list.
         let out = RdfTerm::iri(&func.output.iri);
-        quads.push(RdfQuad::new(
+        emit(RdfQuad::new(
             out.clone(),
             RDF_TYPE,
             RdfTerm::iri(format!("{FNO}Output")),
         ));
         if let Some(predicate) = &func.output.predicate {
-            quads.push(RdfQuad::new(
+            emit(RdfQuad::new(
                 out.clone(),
                 format!("{FNO}predicate"),
                 RdfTerm::iri(predicate),
             ));
         }
-        quads.push(RdfQuad::new(
+        emit(RdfQuad::new(
             out.clone(),
             format!("{FNO}type"),
             RdfTerm::iri(&func.output.r#type),
         ));
         if let Some(label) = &func.output.label {
-            quads.push(RdfQuad::new(out.clone(), RDFS_LABEL, owned(label)));
+            emit(RdfQuad::new(out.clone(), RDFS_LABEL, owned(label)));
         }
         if let Some(description) = &func.output.description {
-            quads.push(RdfQuad::new(
+            emit(RdfQuad::new(
                 out.clone(),
                 SKOS_DEFINITION,
                 owned(description),
             ));
         }
         attach_list(
-            &mut quads,
+            &mut emit,
             &fn_iri,
             &format!("{FNO}returns"),
-            std::slice::from_ref(&out),
+            [out],
             &mut cells,
         );
     }
@@ -481,24 +485,24 @@ pub fn to_quads(catalog: &FnoCatalog) -> Vec<RdfQuad> {
     // ── Parameters (globally deduped, canonical IRI order) ────────────────
     for param in &catalog.params {
         let p = RdfTerm::iri(&param.iri);
-        quads.push(RdfQuad::new(
+        emit(RdfQuad::new(
             p.clone(),
             RDF_TYPE,
             RdfTerm::iri(format!("{FNO}Parameter")),
         ));
         if let Some(predicate) = &param.predicate {
-            quads.push(RdfQuad::new(
+            emit(RdfQuad::new(
                 p.clone(),
                 format!("{FNO}predicate"),
                 RdfTerm::iri(predicate),
             ));
         }
-        quads.push(RdfQuad::new(
+        emit(RdfQuad::new(
             p.clone(),
             format!("{FNO}type"),
             RdfTerm::iri(&param.r#type),
         ));
-        quads.push(RdfQuad::new(
+        emit(RdfQuad::new(
             p.clone(),
             format!("{FNO}required"),
             TermValue::boolean(param.required)
@@ -506,27 +510,27 @@ pub fn to_quads(catalog: &FnoCatalog) -> Vec<RdfQuad> {
                 .expect("a boolean literal is no triple term"),
         ));
         if let Some(label) = &param.label {
-            quads.push(RdfQuad::new(p.clone(), RDFS_LABEL, owned(label)));
+            emit(RdfQuad::new(p.clone(), RDFS_LABEL, owned(label)));
         }
         if let Some(description) = &param.description {
-            quads.push(RdfQuad::new(p, SKOS_DEFINITION, owned(description)));
+            emit(RdfQuad::new(p, SKOS_DEFINITION, owned(description)));
         }
     }
 
     // ── Implementations (one per profile .rq, deduped) ─────────────────────
     for implementation in &catalog.implementations {
         let i = RdfTerm::iri(&implementation.iri);
-        quads.push(RdfQuad::new(
+        emit(RdfQuad::new(
             i.clone(),
             RDF_TYPE,
             RdfTerm::iri(format!("{FNO}Implementation")),
         ));
-        quads.push(RdfQuad::new(
+        emit(RdfQuad::new(
             i.clone(),
             DCTERMS_FORMAT,
             plain(&implementation.format),
         ));
-        quads.push(RdfQuad::new(
+        emit(RdfQuad::new(
             i,
             RDFS_SEE_ALSO,
             RdfTerm::iri(&implementation.see_also),
@@ -536,18 +540,18 @@ pub fn to_quads(catalog: &FnoCatalog) -> Vec<RdfQuad> {
     // ── Mappings (fno:Mapping + fnom param/return mappings) ────────────────
     for mapping in &catalog.mappings {
         let m = owned(&mapping.node.term_value());
-        quads.push(RdfQuad::new(
+        emit(RdfQuad::new(
             m.clone(),
             RDF_TYPE,
             RdfTerm::iri(format!("{FNO}Mapping")),
         ));
-        quads.push(RdfQuad::new(m.clone(), RDFS_LABEL, owned(&mapping.label)));
-        quads.push(RdfQuad::new(
+        emit(RdfQuad::new(m.clone(), RDFS_LABEL, owned(&mapping.label)));
+        emit(RdfQuad::new(
             m.clone(),
             format!("{FNO}function"),
             RdfTerm::iri(&mapping.function),
         ));
-        quads.push(RdfQuad::new(
+        emit(RdfQuad::new(
             m.clone(),
             format!("{FNO}implementation"),
             RdfTerm::iri(&mapping.implementation),
@@ -555,48 +559,46 @@ pub fn to_quads(catalog: &FnoCatalog) -> Vec<RdfQuad> {
 
         for pmap in &mapping.parameter_mappings {
             let p = owned(&pmap.node.term_value());
-            quads.push(RdfQuad::new(
+            emit(RdfQuad::new(
                 p.clone(),
                 RDF_TYPE,
                 RdfTerm::iri(format!("{FNOM}PropertyParameterMapping")),
             ));
-            quads.push(RdfQuad::new(p.clone(), RDFS_LABEL, owned(&pmap.label)));
-            quads.push(RdfQuad::new(
+            emit(RdfQuad::new(p.clone(), RDFS_LABEL, owned(&pmap.label)));
+            emit(RdfQuad::new(
                 p.clone(),
                 format!("{FNOM}functionParameter"),
                 RdfTerm::iri(&pmap.function_parameter),
             ));
-            quads.push(RdfQuad::new(
+            emit(RdfQuad::new(
                 p.clone(),
                 format!("{FNOM}implementationProperty"),
                 plain(&pmap.implementation_property),
             ));
-            quads.push(RdfQuad::new(m.clone(), format!("{FNO}parameterMapping"), p));
+            emit(RdfQuad::new(m.clone(), format!("{FNO}parameterMapping"), p));
         }
 
         for rmap in &mapping.return_mappings {
             let r = owned(&rmap.node.term_value());
-            quads.push(RdfQuad::new(
+            emit(RdfQuad::new(
                 r.clone(),
                 RDF_TYPE,
                 RdfTerm::iri(format!("{FNOM}DefaultReturnMapping")),
             ));
-            quads.push(RdfQuad::new(r.clone(), RDFS_LABEL, owned(&rmap.label)));
-            quads.push(RdfQuad::new(
+            emit(RdfQuad::new(r.clone(), RDFS_LABEL, owned(&rmap.label)));
+            emit(RdfQuad::new(
                 r.clone(),
                 format!("{FNOM}functionOutput"),
                 RdfTerm::iri(&rmap.function_output),
             ));
-            quads.push(RdfQuad::new(
+            emit(RdfQuad::new(
                 r.clone(),
                 format!("{FNOM}implementationProperty"),
                 plain(&rmap.implementation_property),
             ));
-            quads.push(RdfQuad::new(m.clone(), format!("{FNO}returnMapping"), r));
+            emit(RdfQuad::new(m.clone(), format!("{FNO}returnMapping"), r));
         }
     }
-
-    quads
 }
 
 /// Attach an `rdf:List` of `items` to `subject` via `predicate`, minting anonymous
@@ -605,26 +607,33 @@ pub fn to_quads(catalog: &FnoCatalog) -> Vec<RdfQuad> {
 /// An empty list links straight to `rdf:nil`. Cell labels are derived
 /// reproducibly only so re-running yields a stable document.
 fn attach_list(
-    quads: &mut Vec<RdfQuad>,
+    emit: &mut impl FnMut(RdfQuad),
     subject: &RdfTerm,
-    predicate: &str,
-    items: &[RdfTerm],
+    link_predicate: &str,
+    items: impl IntoIterator<Item = RdfTerm>,
     cells: &mut ListCells<'_>,
 ) {
-    // The link precedes the cells, so it is placed once the head is known.
-    let link_at = quads.len();
+    // The first emitted cell identifies the head. Send the link before
+    // that cell so even a streaming writer preserves the catalog order.
+    let mut linked = false;
     let head = build_rdf_list(
-        items.iter().cloned(),
+        items,
         &ListVocab::rdf_terms(),
         |_| cells.next(),
         |cell, predicate, object| {
+            if !linked {
+                emit(RdfQuad::new(subject.clone(), link_predicate, cell.clone()));
+                linked = true;
+            }
             let RdfTerm::Iri(predicate) = predicate else {
                 unreachable!("the list vocabulary is IRIs")
             };
-            quads.push(RdfQuad::new(cell, predicate, object));
+            emit(RdfQuad::new(cell, predicate, object));
         },
     );
-    quads.insert(link_at, RdfQuad::new(subject.clone(), predicate, head));
+    if !linked {
+        emit(RdfQuad::new(subject.clone(), link_predicate, head));
+    }
 }
 
 struct ListCells<'a> {
@@ -664,7 +673,9 @@ impl<'a> ListCells<'a> {
 /// Serialize an admitted catalog to deterministic full-IRI N-Triples.
 #[must_use]
 pub fn to_ntriples(catalog: &FnoCatalog) -> String {
-    to_quads(catalog).iter().map(turtle::emit_quad).collect()
+    let mut out = String::new();
+    emit_catalog(catalog, |quad| turtle::emit_quad_into(&quad, &mut out));
+    out
 }
 
 #[cfg(test)]
@@ -808,37 +819,26 @@ mod tests {
     #[test]
     fn expects_is_an_ordered_rdf_list() {
         let quads = to_quads(&sample_catalog());
-        // The function points at a list head via fno:expects.
-        let head = quads
+        let start = quads
             .iter()
-            .find(|q| q.predicate == format!("{FNO}expects"))
-            .map(|q| q.object.clone())
+            .position(|q| q.predicate == format!("{FNO}expects"))
             .expect("fno:expects head");
+        let head = &quads[start].object;
+        let rest = &quads[start + 2].object;
         assert!(matches!(head, RdfTerm::BlankNode(_)));
-        // The head's rdf:first is the required param (Foo, emitted first).
+        assert!(matches!(rest, RdfTerm::BlankNode(_)));
+        assert_ne!(head, rest);
         let foo = RdfTerm::iri("https://example.org/vocab/paramFoo");
-        let first = quads
-            .iter()
-            .find(|q| q.subject == head && q.predicate == RDF_FIRST)
-            .map(|q| q.object.clone())
-            .expect("rdf:first on head");
-        assert_eq!(first, foo);
-        // Follow rdf:rest one step → the optional param (Bar), then rdf:nil.
-        let rest = quads
-            .iter()
-            .find(|q| q.subject == head && q.predicate == RDF_REST)
-            .map(|q| q.object.clone())
-            .expect("rdf:rest on head");
         let bar = RdfTerm::iri("https://example.org/vocab/paramBar");
-        assert!(
-            has_obj(&quads, RDF_FIRST, &bar) || {
-                quads
-                    .iter()
-                    .any(|q| q.subject == rest && q.predicate == RDF_FIRST && q.object == bar)
-            }
+        assert_eq!(
+            &quads[start + 1..start + 5],
+            &[
+                RdfQuad::new(head.clone(), RDF_FIRST, foo),
+                RdfQuad::new(head.clone(), RDF_REST, rest.clone()),
+                RdfQuad::new(rest.clone(), RDF_FIRST, bar),
+                RdfQuad::new(rest.clone(), RDF_REST, RdfTerm::iri(RDF_NIL)),
+            ]
         );
-        // The list terminates in rdf:nil.
-        assert!(has_obj(&quads, RDF_REST, &RdfTerm::iri(RDF_NIL)));
     }
 
     #[test]
@@ -903,6 +903,13 @@ mod tests {
     #[test]
     fn canonical_catalogs_preserve_ordered_expects() {
         let original = sample_catalog();
+        assert_eq!(
+            to_ntriples(&original),
+            to_quads(&original)
+                .iter()
+                .map(turtle::emit_quad)
+                .collect::<String>()
+        );
         let mut input = original.as_input().clone();
         input.params.reverse();
         input.params.push(input.params[0].clone());
