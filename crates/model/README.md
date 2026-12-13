@@ -17,6 +17,19 @@ nesting limits as needed. Errors retain the model path and any native cause.
 Output is not transactional. A failed write or finalization can leave a
 prefix, including bytes accepted from the value that failed.
 
+## Read and write a configuration
+
+Add `purrdf-model` as a direct dependency when the application does not need
+the RDF engine. The [wire configuration example](examples/wire_config.rs)
+reads a borrowed server name from JSON, supplies a default for an absent
+port, and writes the same value as JSON and CBOR. The example runs with
+`cargo run -p purrdf-model --example wire_config` in a source checkout.
+
+An application already depending on the umbrella crate can import the same
+types and functions from [`purrdf::model`](https://docs.rs/purrdf/latest/purrdf/model/).
+In that case set `#[model(crate = ::purrdf::model)]` on derived application
+types so generated code names the re-exported runtime.
+
 Use [the XML mapping guide](XML.md) for namespace-aware application documents.
 
 ## Build and test
@@ -34,6 +47,22 @@ inspection and `purrdf-lex` for fallible storage. `purrdf-model-derive` runs on
 the compiler host and adds no runtime library. The closure contains no external
 Cargo packages or build scripts.
 
+A consumer outside the PurRDF workspace that depends only on `purrdf-model`
+and runs the [wire configuration example](examples/wire_config.rs) resolves
+exactly five packages: the consumer, `purrdf-model`, `purrdf-model-derive`,
+`purrdf-hash` and `purrdf-lex`. `cargo tree -e normal,build --target all`
+lists no external package for the consumer, the runtime or the derive. The
+derive alone resolves `purrdf-hash`. The consumer builds in release
+mode natively and for the `wasm32-unknown-unknown` target, and the native run
+exits with status 0. Recorded with `rustc 1.102.0-nightly
+(2026-11-16)` on x86_64 Linux.
+
+Adding the model to the umbrella leaves the external packages of `purrdf`
+unchanged: before and after, `purrdf` and `purrdf-rdf` each resolve `cfg-if`,
+`getrandom`, `libc`, `r-efi`, `windows-link` and `windows-sys`, and
+`purrdf-toml` resolves `libc`, `windows-link` and `windows-sys`. The model
+contributes none of them.
+
 Vectors map to sequences, including vectors of octets. Use a borrowed slice
 or `Cow<[u8]>` for a binary scalar. For text, use a borrowed string slice
 when the codec can borrow, `Cow<str>` when it may transform the input, or
@@ -42,8 +71,9 @@ when the codec can borrow, `Cow<str>` when it may transform the input, or
 The [independent codec example](examples/independent_codec.rs) implements a
 borrowing application model and a separate binary codec using only the
 public interfaces. It checks the input byte ceiling, retained output prefixes,
-short writes and an incomplete record. See [the optimization guide](OPTIMIZATIONS.md)
-for the performance contract.
+short writes and an incomplete record. A second model using `#[derive(Model)]`
+round-trips through both the independent codec and the built-in JSON codec.
+See [the optimization guide](OPTIMIZATIONS.md) for the performance contract.
 
 ## Derive a model
 
@@ -112,6 +142,38 @@ The [derived configuration example](examples/derived_config.rs) combines
 renaming, borrowing, flattening, a generic field, a tagged enum, and custom
 conversion. Its adapter exchanges typed events directly. A document codec can
 instead supply and consume those events using a wire format.
+
+## Format capabilities
+
+The model description names the application value, not a guarantee that all
+of its instances fit a format. For example, a floating-point field containing
+a finite value can fit JSON even though a non-finite instance cannot.
+Use `check_encoding` on the original typed value to run a `Codec` writer
+without retaining its output. A refusal keeps the field or element path.
+This check does not recover information discarded before encoding. Select
+an explicit representation and decode its result when checking a round trip.
+
+| Adapter | Native representation | Requires another application representation |
+| --- | --- | --- |
+| `json::Json` | Records and text-keyed maps, sequences, finite numbers, exact integer lexemes and borrowed unescaped text. `null` represents unit or absence in the selected model. | Binary scalars, temporal values, non-text map keys, a present option whose value encodes as `null`, non-finite floats and enum compounds. |
+| `cbor::Cbor` | Typed keys, distinct text and byte strings, wide integers, floats and explicit option arrays. Definite text and byte strings can borrow the input. | Temporal values, enum compounds and tags with no native typed representation. |
+| `yaml::Yaml` | Single documents and streams, Core scalar map keys, records, sequences, finite numbers, null and bounded alias expansion. | Binary scalars, temporal values, collection keys, enum compounds, non-Core tags and a present option whose value encodes as null. |
+| `purrdf_toml::typed::Toml` | Tables and text-keyed maps, arrays, exact integers, finite floats and the four TOML date and time kinds with their validated spelling. Absent keys are absent options. | A null, a present option that encodes as null and a map or array element with no TOML spelling. |
+| `xml::Xml` | Elements and attributes under an explicit layout, with namespace-aware names and repeated children as sequences. | Any field the layout does not place. See [the XML mapping guide](XML.md). |
+| `purrdf::resource` | Caller-mapped named or default graph resources, canonical XSD values, RDF lists and references. Native fields retain original RDF term identity and statement metadata stays in a separate layer. | Mapping a directional, language-tagged or noncanonical literal to a plain Rust string or number. Select a native `TermValue` field to retain the original RDF term. |
+
+A TOML local date-time decoded into the typed `LocalDateTime` is refused by
+the JSON and CBOR writers at its field path. Encode its validated spelling as
+text to carry the value. The `purrdf-toml` typed test
+`json_and_cbor_require_an_explicit_temporal_representation` asserts the
+refusal with `check_encoding`, the text representation, and the parse back to
+the original kind.
+
+See the umbrella
+[literal fidelity example](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/purrdf/examples/model_fidelity.rs)
+for a located refusal and an explicitly selected native round trip. The
+[isolated comparison](https://github.com/Blackcat-Informatics/purrdf/blob/main/docs/examples/model-comparison/README.md)
+measures latency and allocation for borrowed JSON records from a source checkout.
 
 ## License
 

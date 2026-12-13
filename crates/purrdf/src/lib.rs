@@ -394,6 +394,34 @@ pub mod mime {
     pub use purrdf_mime::*;
 }
 
+/// Typed value mappings and codecs, alongside the owned RDF term model.
+///
+/// An umbrella-only consumer can derive a type and use an independent codec
+/// without adding a direct dependency on `purrdf-model`. The derive's crate
+/// path names the runtime as it is imported here.
+///
+/// ```
+/// use purrdf::model::{InputLimits, Model, RdfTerm, decode, json::Json};
+///
+/// #[derive(Debug, PartialEq, Model)]
+/// #[model(crate = ::purrdf::model)]
+/// struct Server<'a> {
+///     host: &'a str,
+/// }
+///
+/// let input = br#"{"host":"example.org"}"#;
+/// let server: Server<'_> = decode(&Json::default(), input, InputLimits {
+///     max_bytes: input.len(),
+/// })?;
+/// assert_eq!(server, Server { host: "example.org" });
+/// let _: Option<RdfTerm> = None; // The original RDF model path remains public.
+/// # Ok::<(), purrdf::model::ModelError>(())
+/// ```
+pub mod model {
+    pub use purrdf_model::*;
+    pub use purrdf_rdf::model::*;
+}
+
 /// Ordered JSON as a verified RDF 1.2 byte cover with queryable occurrences.
 pub mod json {
     pub use purrdf_json::*;

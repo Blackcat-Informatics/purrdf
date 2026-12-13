@@ -430,6 +430,7 @@ deps = [
     "purrdf-lex",
     "purrdf-markdown",
     "purrdf-mime",
+    "purrdf-model",
     "purrdf-rdf",
     "purrdf-retrieval",
     "purrdf-shapes",

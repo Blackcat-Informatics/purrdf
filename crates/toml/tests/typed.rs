@@ -9,7 +9,7 @@ use purrdf_hash::error::ErrorValue;
 use purrdf_model::{
     Codec, Compound, Decode, Describe, Description, Encode, Event, InputLimits, Model, ModelError,
     ModelErrorKind, ModelPath, PathSegment, ReadHint, Scalar, Shape, TemporalKind, ValueReader,
-    ValueWriter, cbor::Cbor, decode, encode, json::Json,
+    ValueWriter, cbor::Cbor, check_encoding, decode, encode, json::Json,
 };
 use purrdf_testkit::error_capture::Capture;
 use purrdf_toml::Bounds;
@@ -122,6 +122,9 @@ fn json_and_cbor_require_an_explicit_temporal_representation() {
     }
 
     fn check(codec: &impl Codec, native: &NativeSchedule, text: &TextSchedule) {
+        let probe = check_encoding(codec, native).unwrap_err();
+        assert_eq!(probe.path().unwrap(), &[PathSegment::Field("local")]);
+        check_encoding(codec, text).unwrap();
         let mut output = Vec::new();
         let refusal = encode(codec, native, &mut output).unwrap_err();
         assert_eq!(refusal.path().unwrap(), &[PathSegment::Field("local")]);
