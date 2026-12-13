@@ -36,7 +36,7 @@ what it uses.
    `purrdf-deflate`, `purrdf-zstd`, `purrdf-ed25519` and `purrdf-aes` sit on it.
 2. **Formats and containers.** `purrdf-gts` and the lossless document covers
    (`purrdf-json`, `purrdf-yaml`, `purrdf-toml`, `purrdf-markdown`,
-   `purrdf-mime`), plus `purrdf-jsonschema` and `purrdf-glob`.
+   `purrdf-mime`, `purrdf-org`), plus `purrdf-jsonschema` and `purrdf-glob`.
 3. **RDF core.** `purrdf-core` holds the interned dataset kernel,
    `purrdf-rdf` the codecs and adapters, `purrdf-columnar` the Parquet codec.
 4. **Query and reasoning.** The SPARQL parser, evaluator and results writers,
@@ -130,7 +130,8 @@ application type. Use `json::Json` for text-keyed records and maps,
 `cbor::Cbor` for typed keys and distinct text and byte strings, and `yaml::Yaml`
 for scalar map keys and located YAML errors. Use `xml::Xml` with an explicit
 element layout. An independent `Codec` reads borrowed input and writes into a
-caller-owned `Sink`.
+caller-owned `Sink`. An umbrella-only consumer reaches the same APIs through
+`purrdf::model`.
 
 **Pairs with.** [`purrdf-lex`](#purrdf-lex) for its native document grammars.
 
@@ -489,6 +490,28 @@ retained results and SELECT cursors.
 **Pairs with.** [`purrdf-text`](#purrdf-text) for full-text search over the units; [`purrdf-retrieval`](#purrdf-retrieval) for ranked retrieval of them; [`purrdf-mime`](#purrdf-mime) for another byte-exact carrier.
 
 **Performance page.** [OPTIMIZATIONS](../crates/markdown/OPTIMIZATIONS.md)
+
+### `purrdf-org`
+
+**What it is.** A lossless, bidirectional carrier for Org notebooks: every
+line of a document is kept verbatim, with headings, planning, links,
+properties and other fields exposed as an RDF graph.
+
+**Why use it.** Keep the exact layout of an Org notebook while making
+headings, planning, links, properties and other fields queryable.
+
+**Its job inside PurRDF.** The `purrdf::org` facade exposes the Org
+document carrier. The kernel checks coverage and content identity.
+
+Choose a vocabulary and bounds with `Profile::new`.
+Use `analyze` to inspect a document and `project` to store its graph.
+Use `decode_document` to verify an existing revision, `Document::edit`
+to change fields and `author` to turn a graph of typed lines into
+new Org text.
+
+**Pairs with.** [`purrdf-markdown`](#purrdf-markdown) for Markdown sources.
+
+**Performance page.** [OPTIMIZATIONS](../crates/org/OPTIMIZATIONS.md)
 
 ### `purrdf-mime`
 

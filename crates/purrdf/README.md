@@ -29,6 +29,14 @@ stable module (`purrdf::sparql`, `purrdf::shapes`, `purrdf::shex`, `purrdf::gts`
 `purrdf::entail`, `purrdf::validate`, …), so anything a consumer legitimately imports
 is reachable from `purrdf` alone — never by reaching into a sub-crate.
 
+For typed configuration, import `Model`, `encode`, `decode` and a format
+adapter such as `json::Json` from
+[`purrdf::model`](https://docs.rs/purrdf/latest/purrdf/model/). On a type that
+derives `Model`, set `#[model(crate = ::purrdf::model)]`. The same module
+preserves the RDF term types, including `RdfTerm` and `RdfLiteral`. A
+configuration-only application can instead use
+[`purrdf-model`](https://docs.rs/purrdf-model/) without the query engine.
+
 ## Why does this exist?
 
 RDF tooling fragments along two axes. **Across languages**: every ecosystem has its
@@ -73,7 +81,7 @@ caller-supplied configuration.
   and a `SERVICE` resolver with per-service context — under `purrdf::sparql`.
 - **Full-text search** — `purrdf::text`: an in-memory inverted index over RDF
   1.2 literals with exact fixed-point BM25 ranking and no floating point, so
-  the same query ranks identically natively and on wasm32; reached from SPARQL
+  the same query ranks identically natively and on `wasm32`; reached from SPARQL
   as property functions under the caller's IRIs.
 - **Ranked retrieval** — `purrdf::retrieval`: the composition layer over those
   ranked producers. One request is planned against what each producer declares
@@ -202,6 +210,7 @@ let schema = purrdf::shex::parse_shexc(
 | `retrieval` | [`purrdf-retrieval`](https://crates.io/crates/purrdf-retrieval) (plan → compile → execute → fuse over the ranked producers) |
 | `validate` | [`purrdf-validate`](https://crates.io/crates/purrdf-validate) (SARIF 2.1.0 boundary) |
 | `markdown` | [`purrdf-markdown`](https://crates.io/crates/purrdf-markdown) (structural Markdown slicer under the shipped specification) |
+| `org` | [`purrdf-org`](https://crates.io/crates/purrdf-org) (lossless Org notebooks and typed edits) |
 | `datalog` | [`purrdf-datalog`](https://crates.io/crates/purrdf-datalog) (the semi-naive engine `entail`'s public types carry) |
 | `slice` | [`purrdf-slice`](https://crates.io/crates/purrdf-slice) (slice catalog) |
 | `viz` | RDF 1.2 semantic projection, deterministic layout, and SVG export |

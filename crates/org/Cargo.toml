@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc.
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+[package]
+name = "purrdf-org"
+description = "Lossless Org document cover, RDF 1.2 projection and checked authoring"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/purrdf-org"
+rust-version.workspace = true
+keywords = ["org", "rdf", "linked-data", "outline"]
+categories = ["text-processing", "parser-implementations"]
+
+[lints]
+workspace = true
+
+[dependencies]
+purrdf-core.workspace = true
+purrdf-hash.workspace = true
+purrdf-lex.workspace = true
+purrdf-regex.workspace = true
+purrdf-xsd.workspace = true

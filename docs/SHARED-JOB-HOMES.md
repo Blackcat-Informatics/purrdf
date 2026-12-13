@@ -183,6 +183,11 @@ Regenerate this reference with `make write-shared-job-homes`.
 - `yaml-document` — `purrdf_lex::yaml::read`
   Additional entry points are `purrdf_lex::yaml::write`, `purrdf_lex::yaml::read_with`.
 
+## `purrdf-org`
+
+- `org-document` — `purrdf_org::analyze`
+  Additional entry points are `purrdf_org::Document`, `purrdf_org::project`, `purrdf_org::author`, `purrdf_org::decode_document`.
+
 ## `purrdf-par`
 
 - `structured-parallelism` — `purrdf_par::Pool`

@@ -201,7 +201,7 @@ holds the detail):
 | `purrdf-slice` | Slice catalog, artifacts, ownership analysis |
 | `purrdf-geo`, `purrdf-geo-kernel` | Geographic functions over an exact geometry and geodesy kernel |
 | `purrdf-text`, `purrdf-retrieval` | Full-text search with exact BM25; ranked retrieval plans and fusion |
-| `purrdf-json`, `purrdf-toml`, `purrdf-markdown`, `purrdf-mime`, `purrdf-jsonschema`, `purrdf-glob` | Lossless document covers and validators, each under its shipped specification |
+| `purrdf-json`, `purrdf-toml`, `purrdf-markdown`, `purrdf-org`, `purrdf-mime`, `purrdf-jsonschema`, `purrdf-glob` | Lossless document covers and validators, each under its shipped specification |
 | `purrdf-validate` | The string boundary every language binding and host routes through |
 | `purrdf-hash` | The zero-dependency root: digests, the fixed-key table hasher, shared small kernels, error inspection |
 | `purrdf-lex` | Lexical layer: terminals, scanners, JSON, YAML, CBOR, XML, escapers, Unicode normalization |

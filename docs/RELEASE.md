@@ -170,6 +170,7 @@ workflow, the bootstrap script and the crates.io preflight all source, and which
 - `purrdf-conformance-kit`
 - `purrdf-markdown`
 - `purrdf-mime`
+- `purrdf-org`
 - `purrdf-json`
 - `purrdf-toml`
 - `purrdf-yaml`
@@ -258,13 +259,14 @@ first tagged run can publish the complete workspace in dependency order.
    records; deleting a crate would undo the setup. Yank can be reversed with
    `cargo yank --undo --version 0.0.0 "$new_crate"`.
 
-### Outstanding bootstrap: `purrdf-regex`, `purrdf-model-derive`, `purrdf-model`, and `purrdf-capnp`
+### Outstanding bootstrap: `purrdf-regex`, `purrdf-model-derive`, `purrdf-model`, `purrdf-capnp`, and `purrdf-org`
 
-Four crates are in the release set above without crates.io records.
+Five crates are in the release set above without crates.io records.
 `purrdf-regex` is the **third** crate in the publish order.
 `purrdf-model-derive` is the **eighth** crate in the publish order.
 `purrdf-model` is the **ninth** crate in the publish order.
 `purrdf-capnp` is the **twenty-eighth** crate in the publish order.
+`purrdf-org` is the **thirty-sixth** crate in the publish order.
 Create their empty registry records and configure Trusted Publishing before
 cutting the release tag. The strict preflight verifies **Require trusted
 publishing** on every release record (`trustpub_only=true`).
@@ -379,6 +381,43 @@ attempt already uploaded, so resumed publication cannot skip the evidence its
 dependents need. Malformed identities, yanked versions and checksum mismatches
 stop immediately; an index that has not propagated times out visibly.
 
+### Typed model consumer checks
+
+Qualify the model workflows from the `.crate` archives for the release
+candidate, not from workspace path dependencies or a different cached release.
+Verify each archive's digest and recorded source revision before extracting it
+into a fresh directory. Point a separate consumer's dependencies at the
+extracted packages and resolve the other PurRDF crates against the same
+package set. Verify the resolved paths and run the consumer with a locked graph.
+Review the [model migration guide](MIGRATION-5.0.md#adopting-the-model-derive)
+against the same archive version.
+
+- Run the [Rust-first configuration](../crates/model/examples/wire_config.rs)
+  and [independent codec](../crates/model/examples/independent_codec.rs) as
+  standalone consumers of `purrdf-model`. Build the same configurations for
+  `wasm32-unknown-unknown`. Inspect `cargo tree -e normal,build --target all`
+  and the lockfile. The runtime, its host derive and JSON/CBOR consumer must
+  have no third-party Cargo packages.
+- Run the [SHACL resource model example](examples/shacl-rust-model/README.md)
+  as a consumer of the extracted `purrdf` package, following its archive
+  instructions. Its build script compiles the caller's shapes into Rust, and
+  its executable reads, follows a reference and writes a named graph with
+  the generated types. Both the build dependency and the normal dependency
+  must resolve to the same archive.
+- Run the [RDF fidelity example](../crates/purrdf/examples/model_fidelity.rs)
+  with only `purrdf` as a direct dependency. Assert that the plain-text
+  mapping refuses the directional literal at its declared field and that
+  the native mapping round-trips the value.
+  Record third-party packages inherited by the actual RDF adapter and the
+  umbrella separately from the standalone consumer.
+- Run the [typed JSON comparison](examples/model-comparison/README.md)
+  separately and save both the timing and allocation evidence with build
+  and host conditions. Point the manifest's `purrdf-model`,
+  `purrdf-testkit` and `purrdf-alloc-probe` paths at the extracted candidate
+  archives, not at checkout directories, and confirm with `cargo metadata`
+  that all three resolve to those archives before measuring. Its
+  comparison-only dependencies must not appear in the release-package graphs.
+
 ## Linux CLI packages
 
 The Rust release builds one static musl CLI for Linux `x86_64` and one for
@@ -442,7 +481,7 @@ git push origin rust-v0.1.5
 
 The workflow refuses before publication if any release crate lacks its record
 or publishing lock, or the bootstrap ledger has not been reconciled with the
-registry. See [bootstrap status](#outstanding-bootstrap-purrdf-regex-purrdf-model-derive-purrdf-model-and-purrdf-capnp).
+registry. See [bootstrap status](#outstanding-bootstrap-purrdf-regex-purrdf-model-derive-purrdf-model-purrdf-capnp-and-purrdf-org).
 The workflow publishes functional crates in the declared dependency order and
 skips a version already present. Retry failed jobs with
 `gh run rerun <run-id> --failed`. The publish job
