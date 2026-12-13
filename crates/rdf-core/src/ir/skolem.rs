@@ -73,7 +73,7 @@ use purrdf_hash::hex::nibble_canonical;
 use crate::{DatasetView, RdfLiteral, TermGuard};
 
 use super::builder::RdfDatasetBuilder;
-use super::dataset::{QuadHandle, RdfDataset, TermRef};
+use super::dataset::{QuadHandle, QuadIds, RdfDataset, TermRef};
 use super::term::{BlankScope, TermId};
 use super::term_walk::{Nested, try_fold_nested, visit_nested};
 
@@ -644,11 +644,63 @@ pub(crate) fn rebuild_dataset<M: TermMapper>(
 /// [`ViewRebuildError::ForeignId`].
 pub(crate) fn rebuild_view<D: DatasetView, M: TermMapper<D::Id>>(
     view: &D,
-    mut builder: RdfDatasetBuilder,
+    builder: RdfDatasetBuilder,
     location: impl Fn(QuadHandle) -> Option<crate::RdfLocation>,
     mapper: &mut M,
 ) -> Result<RdfDataset, ViewRebuildError<M::Error, D::ReadError>> {
-    for (index, q) in view.quads().enumerate() {
+    rebuild_rows(
+        view,
+        builder,
+        RowSource {
+            quads: view
+                .quads()
+                .enumerate()
+                .map(|(index, q)| (q, location(QuadHandle::from_index(index as u32)))),
+            reifiers: view.reifier_quads().map(|q| (q.s, q.o, q.g)),
+            annotations: view.annotation_quads().map(|q| (q.s, q.p, q.o, q.g)),
+            graphs: view
+                .supports_named_graphs()
+                .then(|| view.named_graphs())
+                .into_iter()
+                .flatten(),
+        },
+        mapper,
+    )
+}
+
+/// The statement rows [`rebuild_rows`] replays, each surface in frozen order.
+pub(crate) struct RowSource<Q, R, A, G> {
+    /// Quads with their source locations.
+    pub(crate) quads: Q,
+    /// `(reifier, triple term, graph)` bindings.
+    pub(crate) reifiers: R,
+    /// `(reifier, predicate, object, graph)` annotations.
+    pub(crate) annotations: A,
+    /// Declared named graphs; empty for a view without graph support.
+    pub(crate) graphs: G,
+}
+
+/// The one replay [`rebuild_view`] and the consuming rebuilds share: `view`
+/// resolves terms, `rows` supplies the statements. An owning `rows` may release
+/// each row as it is replayed.
+///
+/// # Errors
+/// As [`rebuild_view`].
+pub(crate) fn rebuild_rows<D, M, Q, R, A, G>(
+    view: &D,
+    mut builder: RdfDatasetBuilder,
+    rows: RowSource<Q, R, A, G>,
+    mapper: &mut M,
+) -> Result<RdfDataset, ViewRebuildError<M::Error, D::ReadError>>
+where
+    D: DatasetView,
+    M: TermMapper<D::Id>,
+    Q: Iterator<Item = (QuadIds<D::Id>, Option<crate::RdfLocation>)>,
+    R: Iterator<Item = (D::Id, D::Id, Option<D::Id>)>,
+    A: Iterator<Item = (D::Id, D::Id, D::Id, Option<D::Id>)>,
+    G: Iterator<Item = D::Id>,
+{
+    for (q, loc) in rows.quads {
         let s = reintern(view, &mut builder, q.s, mapper, false)?;
         let p = reintern(view, &mut builder, q.p, mapper, true)?;
         let o = reintern(view, &mut builder, q.o, mapper, false)?;
@@ -659,14 +711,14 @@ pub(crate) fn rebuild_view<D: DatasetView, M: TermMapper<D::Id>>(
         let handle = builder
             .push_quad_with_handle(s, p, o, g)
             .map_err(mapper_error)?;
-        if let Some(loc) = location(QuadHandle::from_index(index as u32)) {
+        if let Some(loc) = loc {
             builder.attach_location(handle, loc);
         }
     }
-    for q in view.reifier_quads() {
-        let r = reintern(view, &mut builder, q.s, mapper, false)?;
-        let t = reintern(view, &mut builder, q.o, mapper, false)?;
-        let g = match q.g {
+    for (reifier, target, graph) in rows.reifiers {
+        let r = reintern(view, &mut builder, reifier, mapper, false)?;
+        let t = reintern(view, &mut builder, target, mapper, false)?;
+        let g = match graph {
             Some(g) => Some(reintern(view, &mut builder, g, mapper, false)?),
             None => None,
         };
@@ -675,11 +727,11 @@ pub(crate) fn rebuild_view<D: DatasetView, M: TermMapper<D::Id>>(
             .map_err(mapper_error)?;
     }
     mapper.record_reifier_predicate(&builder);
-    for q in view.annotation_quads() {
-        let r = reintern(view, &mut builder, q.s, mapper, false)?;
-        let p = reintern(view, &mut builder, q.p, mapper, true)?;
-        let o = reintern(view, &mut builder, q.o, mapper, false)?;
-        let g = match q.g {
+    for (reifier, predicate, object, graph) in rows.annotations {
+        let r = reintern(view, &mut builder, reifier, mapper, false)?;
+        let p = reintern(view, &mut builder, predicate, mapper, true)?;
+        let o = reintern(view, &mut builder, object, mapper, false)?;
+        let g = match graph {
             Some(g) => Some(reintern(view, &mut builder, g, mapper, false)?),
             None => None,
         };
@@ -687,11 +739,9 @@ pub(crate) fn rebuild_view<D: DatasetView, M: TermMapper<D::Id>>(
             .push_annotation_in_graph(r, p, o, g)
             .map_err(mapper_error)?;
     }
-    if view.supports_named_graphs() {
-        for g in view.named_graphs() {
-            let g = reintern(view, &mut builder, g, mapper, false)?;
-            builder.declare_named_graph(g).map_err(mapper_error)?;
-        }
+    for g in rows.graphs {
+        let g = reintern(view, &mut builder, g, mapper, false)?;
+        builder.declare_named_graph(g).map_err(mapper_error)?;
     }
     if let Some(error) = view.read_error() {
         return Err(ViewRebuildError::Read(error));
