@@ -194,7 +194,11 @@ fn counter(text: &str) -> Option<usize> {
     let inner = text.strip_prefix("[@")?;
     let close = inner.find(']')?;
     let body = &inner[..close];
-    let body = body.strip_prefix("start:").unwrap_or(body);
+    let body = if starts(body, "start:") {
+        &body[6..]
+    } else {
+        body
+    };
     let valid = match body.as_bytes() {
         [b] => b.is_ascii_alphanumeric(),
         digits => !digits.is_empty() && digits.iter().all(u8::is_ascii_digit),
@@ -273,7 +277,8 @@ fn property(line: &str) -> Option<(&str, &str)> {
         .split_once(SPACE)
         .unwrap_or_else(|| (line, &line[line.len()..]));
     let key = word.strip_prefix(':')?.strip_suffix(':')?;
-    (!key.is_empty()).then(|| (key, rest.trim_matches(SPACE)))
+    (!key.is_empty() && !key.contains(class::is_syntax_space))
+        .then(|| (key, rest.trim_matches(SPACE)))
 }
 
 fn ordinary(line: &str, raw: &str, after_heading: bool) -> Kind {
@@ -290,13 +295,9 @@ fn ordinary(line: &str, raw: &str, after_heading: bool) -> Kind {
         Kind::Planning
     } else if line.starts_with('|') {
         Kind::Table
-    } else if line.starts_with("%%(") {
+    } else if raw.starts_with("%%(") {
         Kind::Diary
-    } else if line
-        .strip_prefix("#+")
-        .and_then(|k| k.split_once(':'))
-        .is_some_and(|(key, _)| !key.is_empty() && !key.contains(SPACE))
-    {
+    } else if line.strip_prefix("#+").is_some_and(is_keyword) {
         Kind::Directive
     } else if lead == "#" || lead.starts_with("# ") {
         Kind::Comment
@@ -312,16 +313,65 @@ fn ordinary(line: &str, raw: &str, after_heading: bool) -> Kind {
     }
 }
 
+/// Whether the text after `#+` is a keyword: a name of one or more characters
+/// without whitespace syntax, an optional bracketed option and a colon.
+fn is_keyword(rest: &str) -> bool {
+    let run = rest
+        .split(class::is_syntax_space)
+        .next()
+        .unwrap_or_default();
+    run.char_indices().skip(1).any(|(at, c)| match c {
+        ':' => true,
+        '[' => rest[at + 1..].contains("]:"),
+        _ => false,
+    })
+}
+
+/// A table.el border: a plus, then one or more runs of dashes each closed by a
+/// plus.
+fn is_border(line: &str) -> bool {
+    let Some(mut rest) = line.strip_prefix('+') else {
+        return false;
+    };
+    let mut cells = 0;
+    while !rest.is_empty() {
+        let dashes = rest.len() - rest.trim_start_matches('-').len();
+        if dashes == 0 || !rest[dashes..].starts_with('+') {
+            return false;
+        }
+        rest = &rest[dashes + 1..];
+        cells += 1;
+    }
+    cells > 0
+}
+
+/// Whether the text starting at a border line is a table.el table, and the
+/// length of the run of lines that start with a bar or a plus. A table.el
+/// table has more than one line in its run and ends with a border line; the
+/// run stops at a heading, a blank line or any other line.
+fn table_el(rest: &str) -> (bool, usize) {
+    let mut at = 0;
+    let (mut lines, mut last_border) = (0, false);
+    while at < rest.len() {
+        let (whole, raw) = take_line(&rest[at..]);
+        let lead = raw.trim_start_matches(SPACE);
+        if !lead.starts_with(['|', '+']) {
+            break;
+        }
+        last_border = is_border(lead.trim_end_matches(SPACE));
+        lines += 1;
+        at += whole.len();
+    }
+    (lines > 1 && last_border, at.max(1))
+}
+
 fn drawer_kind(line: &str) -> Option<Kind> {
     let name = line.strip_prefix(':')?.strip_suffix(':')?;
     if name.eq_ignore_ascii_case("PROPERTIES") {
         Some(Kind::Properties)
     } else if name.eq_ignore_ascii_case("LOGBOOK") {
         Some(Kind::Logbook)
-    } else if !name.is_empty()
-        && !name.eq_ignore_ascii_case("END")
-        && name.chars().all(class::is_drawer)
-    {
+    } else if !name.is_empty() && name.chars().all(class::is_drawer) {
         Some(Kind::Drawer)
     } else {
         None
@@ -371,6 +421,8 @@ struct Section<'t> {
     blocks: Vec<(&'t str, usize)>,
     /// Drawer end line offsets in source order.
     drawers: Vec<usize>,
+    /// Dynamic block end line offsets in source order.
+    dynamic: Vec<usize>,
 }
 
 impl<'t> Section<'t> {
@@ -382,6 +434,7 @@ impl<'t> Section<'t> {
         let mut section = Self {
             blocks: Vec::new(),
             drawers: Vec::new(),
+            dynamic: Vec::new(),
         };
         let mut at = from;
         while at < text.len() {
@@ -397,9 +450,11 @@ impl<'t> Section<'t> {
             let line = raw.trim_matches(SPACE);
             if starts(line, "#+end_") {
                 let name = &line[6..];
-                if !name.is_empty() && !name.contains(SPACE) {
+                if !name.is_empty() && !name.contains(class::is_syntax_space) {
                     memory.push(&mut section.blocks, (name, at))?;
                 }
+            } else if line.eq_ignore_ascii_case("#+end:") || line.eq_ignore_ascii_case("#+end") {
+                memory.push(&mut section.dynamic, at)?;
             } else if line.eq_ignore_ascii_case(":END:") {
                 memory.push(&mut section.drawers, at)?;
             }
@@ -420,6 +475,13 @@ impl<'t> Section<'t> {
             .get(at)
             .filter(|&&(n, o)| cmp_ci(n, name).is_eq() && o < limit)
             .map(|&(_, o)| o)
+    }
+
+    /// Offset of the first dynamic block end line after `after`.
+    fn dynamic_end(&self, after: usize) -> Option<usize> {
+        self.dynamic
+            .get(self.dynamic.partition_point(|&o| o <= after))
+            .copied()
     }
 
     /// Offset of the first drawer end after `after`.
@@ -444,6 +506,11 @@ pub(super) fn parse(text: &str, profile: &Profile<'_>) -> Result<Vec<Node>, OrgE
     // Kind, owner line and closing line offset of the open drawer.
     let mut drawer: Option<(Kind, usize, usize)> = None;
     let mut section: Option<Section<'_>> = None;
+    // End offset of the table.el table in progress, and the offset before which
+    // a border line is known not to start one.
+    let (mut table_el_end, mut table_el_none) = (0, 0);
+    // Offset of the line that closes the open dynamic block.
+    let mut dynamic_close = usize::MAX;
     // Whether a property drawer or a planning line may come next.
     // The zeroth section may open with comments and then a property drawer.
     let (mut props_ok, mut planning_ok) = (true, false);
@@ -481,6 +548,7 @@ pub(super) fn parse(text: &str, profile: &Profile<'_>) -> Result<Vec<Node>, OrgE
             arena.heading(raw, level, profile.tasks, index)?;
             drawer = None;
             section = None;
+            table_el_end = 0;
             (props_ok, planning_ok) = (true, true);
             leading = false;
             continue;
@@ -490,9 +558,29 @@ pub(super) fn parse(text: &str, profile: &Profile<'_>) -> Result<Vec<Node>, OrgE
             std::mem::take(&mut props_ok),
             std::mem::take(&mut planning_ok),
         );
+        if pos < table_el_end {
+            let index = arena.add(Kind::Table, whole, parent, true)?;
+            arena.details(Kind::Table, line, index)?;
+            leading = false;
+            continue;
+        }
+        if is_border(line) && pos >= table_el_none && drawer.is_none() {
+            let (rows, run_end) = table_el(&text[pos..]);
+            if rows {
+                table_el_end = pos + run_end;
+                let index = arena.add(Kind::Table, whole, parent, true)?;
+                arena.details(Kind::Table, line, index)?;
+                leading = false;
+                continue;
+            }
+            table_el_none = pos + run_end;
+        }
         let is_begin = starts(line, "#+begin_") && line.len() > 8;
         if is_begin {
-            let name = first_word(&line[8..]);
+            let name = line[8..]
+                .split(class::is_syntax_space)
+                .next()
+                .unwrap_or_default();
             if !name.is_empty() {
                 if section.is_none() {
                     section = Some(Section::scan(text, pos, &mut arena.memory)?);
@@ -548,7 +636,26 @@ pub(super) fn parse(text: &str, profile: &Profile<'_>) -> Result<Vec<Node>, OrgE
             ordinary(line, raw, planning_here)
         };
         // An opener without a closing line before the next heading is text.
-        let kind = if is_begin && kind == Kind::Directive {
+        let dynamic_open = starts(line, "#+begin:")
+            && line[8..]
+                .trim_start_matches(SPACE)
+                .chars()
+                .next()
+                .is_some_and(|c| !class::is_syntax_space(c));
+        let kind = if dynamic_open && kind == Kind::Directive {
+            if section.is_none() {
+                section = Some(Section::scan(text, pos, &mut arena.memory)?);
+            }
+            match section.as_ref().and_then(|s| s.dynamic_end(pos)) {
+                Some(end) => {
+                    dynamic_close = end;
+                    kind
+                }
+                None => Kind::Text,
+            }
+        } else if pos == dynamic_close && kind == Kind::Text {
+            Kind::Directive
+        } else if is_begin && kind == Kind::Directive {
             Kind::Text
         } else {
             kind
