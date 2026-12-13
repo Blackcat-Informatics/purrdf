@@ -37,7 +37,7 @@ fn the_four_profiles_publish_these_exact_defaults() {
             profile
                 .budgets()
                 .iter()
-                .all(|budget| budget.ceiling <= u64::from(u32::MAX))
+                .all(|budget| u32::try_from(budget.ceiling).is_ok())
         );
     }
 }

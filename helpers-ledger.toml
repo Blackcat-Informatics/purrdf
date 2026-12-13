@@ -4640,3 +4640,33 @@ enforced = true
 constants = []
 fingerprints = []
 names = ['^(escape_xml_into|xml_escape_into|escape_xml_chars|escape_xml_body|push_xml_escaped|push_escaped_xml|write_xml_escaped)$']
+
+[[distinct]]
+members = [
+    "purrdf_native::py_shex::register",
+    "purrdf_native::secure_profile::register",
+]
+kind = "body"
+criterion = "layering"
+anchor = "purrdf_native::py_shex::register"
+reason = "Each registers its own pyfunctions on the unified native module; the registered function set is the surface and differs per module, so the shared shape is PyO3 module wiring and not a body."
+
+[[distinct]]
+members = [
+    "purrdf_native::secure_profile::secure_profiles",
+    "purrdf_wasm::secure_profile::secure_profiles",
+]
+kind = "shim"
+criterion = "layering"
+anchor = "purrdf_validate::profile::describe_all_json"
+reason = "Both bindings forward to the one describe_all_json engine call; the PyO3 and wasm-bindgen attributes that expose it cannot be shared across the two host runtimes."
+
+[[distinct]]
+members = [
+    "purrdf_sparql_eval::plan_memory::projected",
+    "purrdf_validate::profile::size",
+]
+kind = "shim"
+criterion = "layering"
+anchor = "purrdf_validate::profile::size"
+reason = "Each narrows a wide counter to usize with saturation at the crate boundary; the SPARQL evaluator does not depend on the validation boundary crate, and the two quantities (plan memory total and budget value) have different widths."
