@@ -659,7 +659,10 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{file} is listed but cannot be read: {error}"));
             let declared = source.lines().any(|line| {
                 let trimmed = line.trim_start();
-                let body = trimmed.strip_prefix("pub(crate) ").unwrap_or(trimmed);
+                let body = match trimmed.strip_prefix("pub(") {
+                    Some(rest) => rest.split_once(") ").map_or(trimmed, |(_, body)| body),
+                    None => trimmed,
+                };
                 body.strip_prefix("static ").is_some_and(|rest| {
                     rest.starts_with(name) && rest[name.len()..].starts_with(':')
                 })
