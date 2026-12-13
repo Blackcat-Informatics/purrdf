@@ -1276,6 +1276,53 @@ pub(super) fn manifest_failures(
     Ok((failures, manifests))
 }
 
+/// Workspace roots that carry no lock: the clean-room oracle template declares
+/// no dependency and is never built in place, so Cargo never writes its lock.
+const LOCKLESS_WORKSPACE_ROOTS: &[&str] = &["scripts/cleanroom/oracle_template/Cargo.toml"];
+
+/// Each workspace root in `roots` must have its sibling `Cargo.lock` in
+/// `locks`, unless it is a named lockless root. A lock lost from the tracked
+/// listing, or discovery that narrowed, then fails even when every package in
+/// the lost lock also appears in another lock.
+fn lock_pairing_failures(roots: &[&str], locks: &[String], lockless: &[&str]) -> Vec<String> {
+    roots
+        .iter()
+        .filter(|manifest| !lockless.contains(manifest))
+        .filter_map(|manifest| {
+            let lock = manifest
+                .strip_suffix("Cargo.toml")
+                .map(|dir| format!("{dir}Cargo.lock"))?;
+            (!locks.contains(&lock)).then(|| {
+                format!(
+                    "FAIL: {manifest} declares a `[workspace]` root but {lock} is not among the \
+                     committed lockfiles; a lost or undiscovered lock would go unscanned"
+                )
+            })
+        })
+        .collect()
+}
+
+/// The lock-discovery cross-check on this checkout: every tracked workspace
+/// root has its lock in `locks`.
+pub(super) fn lock_coverage_failures(
+    evidence: &mut Evidence,
+    locks: &[String],
+) -> Result<Vec<String>, Error> {
+    let tracked = evidence.tracked()?;
+    let manifests = with_basename(tracked.iter().map(String::as_str), "Cargo.toml");
+    let mut roots = Vec::new();
+    for manifest in &manifests {
+        if evidence.toml(manifest)?.contains_key("workspace") {
+            roots.push(manifest.as_str());
+        }
+    }
+    Ok(lock_pairing_failures(
+        &roots,
+        locks,
+        LOCKLESS_WORKSPACE_ROOTS,
+    ))
+}
+
 /// The scan's coverage on this checkout: every root member and every
 /// excluded root manifest is read, so a direct ban there cannot pass silently.
 pub(super) fn coverage_failures(
@@ -1331,7 +1378,7 @@ pub(super) fn coverage_failures(
 }
 
 fn parsed(text: &str) -> TomlTable {
-    crate::toml::parse(text).unwrap_or_default()
+    super::fixture_toml(text)
 }
 
 fn set(names: &[&str]) -> BTreeSet<String> {
@@ -1340,6 +1387,24 @@ fn set(names: &[&str]) -> BTreeSet<String> {
 
 /// Each refusal beside the valid neighbour that must still pass.
 pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
+    let owned =
+        |names: &[&str]| -> Vec<String> { names.iter().map(|name| (*name).to_owned()).collect() };
+    let pairing_cases = [(
+        "bans: a workspace root whose lock was lost is flagged beside a paired root and a named lockless root",
+        lock_pairing_failures(
+            &["Cargo.toml", "fuzz/Cargo.toml", "tpl/Cargo.toml"],
+            &owned(&["Cargo.lock"]),
+            &["tpl/Cargo.toml"],
+        )
+        .len()
+            == 1
+            && lock_pairing_failures(
+                &["Cargo.toml", "fuzz/Cargo.toml"],
+                &owned(&["Cargo.lock", "fuzz/Cargo.lock"]),
+                &[],
+            )
+            .is_empty(),
+    )];
     let declared = |text: &str| manifest_banned_declarations(&parsed(text), banned).1;
     let direct_variants = [
         "[dependencies]\nhex = { version = \"0.4\" }\n",
@@ -1385,7 +1450,7 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
     );
     let clean_lock = "[[package]]\nname = \"purrdf-regex\"\nversion = \"1.0.0\"\n";
     let fuzz_lock = "[[package]]\nname = \"cc\"\nversion = \"1.0.0\"\n[[package]]\nname = \"libfuzzer-sys\"\nversion = \"1.0.0\"\n";
-    vec![
+    let mut cases = vec![
         (
             "bans: a banned package in a lock is flagged and a clean lock is not",
             any_edge_offenders(
@@ -1497,5 +1562,7 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
                 )
                 .is_ok_and(|found| found == set(&["crates/gts/fuzz/Cargo.toml"])),
         ),
-    ]
+    ];
+    cases.extend(pairing_cases);
+    cases
 }

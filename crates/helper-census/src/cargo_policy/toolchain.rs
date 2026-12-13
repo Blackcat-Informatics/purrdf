@@ -253,7 +253,7 @@ pub(super) fn check(evidence: &mut Evidence) -> Result<Outcome, Error> {
 }
 
 fn pin(channel: &str) -> TomlTable {
-    crate::toml::parse(&format!("[toolchain]\nchannel = \"{channel}\"\n")).unwrap_or_default()
+    super::fixture_toml(&format!("[toolchain]\nchannel = \"{channel}\"\n"))
 }
 
 /// Each refusal beside the valid neighbour that must still pass.

@@ -142,6 +142,8 @@ pub(crate) enum Error {
     },
     /// A committed file could not be read.
     Read { path: PathBuf, cause: io::Error },
+    /// A file the policy regenerates could not be written.
+    Write { path: PathBuf, cause: io::Error },
     /// A committed TOML file is malformed.
     Toml { path: String, cause: toml::Error },
     /// The fuzz workspace graph broke its isolation policy.
@@ -193,6 +195,9 @@ impl fmt::Display for Error {
                  than guessed around"
             ),
             Self::Read { path, cause } => write!(output, "{}: {cause}", path.display()),
+            Self::Write { path, cause } => {
+                write!(output, "{}: cannot write: {cause}", path.display())
+            }
             Self::Toml { path, cause } => write!(output, "{path}: {cause}"),
             Self::Fuzz { lock, cause } => write!(output, "{lock}: {cause}"),
             Self::Invariant(message) => output.write_str(message),
@@ -203,7 +208,9 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Spawn { cause, .. } | Self::Read { cause, .. } => Some(cause),
+            Self::Spawn { cause, .. } | Self::Read { cause, .. } | Self::Write { cause, .. } => {
+                Some(cause)
+            }
             Self::Json { cause, .. } => Some(cause),
             Self::Toml { cause, .. } => Some(cause),
             Self::Fuzz { cause, .. } => Some(cause),
@@ -234,6 +241,10 @@ impl StructuredError for Error {
             "expected" => Text(expected),
         },
         Read { path, cause } => "cargo-policy-read" {
+            "path" => Bytes(path.as_os_str().as_encoded_bytes()),
+            "cause" => Cause(cause),
+        },
+        Write { path, cause } => "cargo-policy-write" {
             "path" => Bytes(path.as_os_str().as_encoded_bytes()),
             "cause" => Cause(cause),
         },

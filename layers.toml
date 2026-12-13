@@ -32,7 +32,7 @@
 #     pending edge or crate that now exists — flip it to present;
 #   * a cycle in the declared graph, pending edges included.
 #
-# `cargo run -q -p helper-census -- --cargo-policy home-for A B …` prints the crate closest to
+# `cargo run -q --locked -p helper-census -- --cargo-policy home-for A B …` prints the crate closest to
 # A, B, … that every one of them reaches over the declared graph (pending edges
 # included): the lowest place one implementation shared by all of them can live.
 

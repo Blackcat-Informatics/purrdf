@@ -783,7 +783,7 @@ pub(super) fn update_metrics(evidence: &mut Evidence) -> Result<super::Outcome, 
     let (rows, skeletons, stale) = updated(&packages(&document)?, &facts);
     let path = evidence.root().join(LEDGER);
     std::fs::write(&path, head(&text) + &render(&rows))
-        .map_err(|cause| Error::Read { path, cause })?;
+        .map_err(|cause| Error::Write { path, cause })?;
     let mut lines: Vec<String> = skeletons
         .iter()
         .map(|name| format!("NEW: `{name}` added as an {UNCATEGORIZED} skeleton; categorize it"))
@@ -903,7 +903,7 @@ fn fixture_lock(extra: &[(&str, &str)]) -> TomlTable {
             "\n[[package]]\nname = \"{name}\"\nversion = \"{version}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
         );
     }
-    crate::toml::parse(&text).unwrap_or_default()
+    super::fixture_toml(&text)
 }
 
 fn fixture_facts(extra: &[(&str, &str)]) -> Option<Facts> {

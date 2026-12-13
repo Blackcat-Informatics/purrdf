@@ -165,6 +165,7 @@ fn banned_deps(evidence: &mut Evidence) -> Result<Outcome, Error> {
     let (manifest_failures, scanned) = bans::manifest_failures(evidence)?;
     failures.extend(manifest_failures);
     failures.extend(bans::coverage_failures(evidence, &scanned)?);
+    failures.extend(bans::lock_coverage_failures(evidence, &locks)?);
     let (ledger_failures, rows) = ledger::failures(evidence, &facts)?;
     failures.extend(ledger_failures);
     if !failures.is_empty() {
@@ -351,6 +352,26 @@ pub(crate) fn run(arguments: &[String]) -> ExitCode {
 }
 
 /// Every seeded fixture case of the Cargo policy checks.
+/// Parse a self-test fixture. A fixture that does not parse would otherwise
+/// become an empty table and let a refusal case pass without testing anything,
+/// so it stops the self-test.
+///
+/// # Panics
+///
+/// When `text` is not valid TOML.
+#[allow(
+    clippy::panic,
+    reason = "a malformed self-test fixture must fail the gate, not pass it"
+)]
+pub(super) fn fixture_toml(text: &str) -> evidence::TomlTable {
+    crate::toml::parse(text).unwrap_or_else(|error| {
+        panic!(
+            "self-test fixture is not valid TOML at line {}: {}\n{text}",
+            error.line, error.message
+        )
+    })
+}
+
 pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     let mut cases = toolchain::self_test_cases();
     cases.extend(shards::self_test_cases());
@@ -360,4 +381,17 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     cases.extend(homes::self_test_cases());
     cases.extend(ledger::self_test_cases());
     cases
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixture_toml;
+
+    /// A malformed fixture stops the self-test; a well-formed neighbour parses.
+    #[test]
+    fn a_malformed_self_test_fixture_fails_instead_of_becoming_empty() {
+        assert!(fixture_toml("[a]\nb = 1\n").contains_key("a"));
+        let refused = std::panic::catch_unwind(|| fixture_toml("[a\nb = = 1\n"));
+        assert!(refused.is_err());
+    }
 }
