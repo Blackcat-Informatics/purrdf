@@ -40,8 +40,21 @@ punctuation and original endings even for unrecognized syntax.
 Recognize unindented stars followed by a space as a heading. Its parent
 is the nearest preceding open heading with fewer stars. Record the
 level spelling, configured task word, priority cookie, title and individual
-trailing tags. Recognize planning keywords on the immediately following
-line. A tag character is an Emacs `[:alnum:]` character (Unicode 16.0 general
+trailing tags. A task word is followed by a space or the line end, not a tab. A
+priority cookie directly follows the task word, or the stars when there is
+none, and needs no separator after it. Org's element parser also finds a
+cookie later in the title and drops the words before it from the title;
+PurRDF reads a cookie only in that first position, so the title keeps every
+word. Tags are the last word when it is two colons around tag characters and
+colons, so `:a::b:` is the tags `a`, an empty one and `b`. A list counter
+(`[@3]`, `[@a]`, `[@start:3]`) may precede a checkbox. A planning keyword,
+in any letter case, starts the line after a heading and needs no separator
+after its colon. A directive is `#+` followed by a name without whitespace
+and a colon. A commented heading keeps `COMMENT` in its title. The other
+Org elements (fixed-width lines, babel calls, horizontal rules, clocks) are
+text or directives of the matching shape.
+The classification table `tests/data/boundaries.tsv` records what Org reads for these
+forms and is checked row by row. A tag character is an Emacs `[:alnum:]` character (Unicode 16.0 general
 category Letter, Mark, `Nd` or `Nl`) or one of `_@#%`, so a combining mark
 belongs to a tag and a superscript or enclosed digit does not. A drawer name
 character is a word constituent of the Org mode syntax table, `-` or `_`; the

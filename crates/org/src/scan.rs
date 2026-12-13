@@ -49,30 +49,33 @@ impl Arena<'_> {
         parent: usize,
     ) -> Result<(), OrgError> {
         self.detail(Kind::Level, &line[..level], parent)?;
-        let mut title = line[level..].trim_matches(SPACE);
-        let word = first_word(title);
+        let mut title = line[level..].trim_start_matches(SPACE);
+        // A task word is followed by a space or the line end, never a tab.
+        let word = title.split_once(' ').map_or(title, |(word, _)| word);
         if tasks.contains(&word) {
             self.detail(Kind::Todo, word, parent)?;
             title = title[word.len()..].trim_start_matches(SPACE);
         }
-        let word = first_word(title);
-        if let Some(p) = word.strip_prefix("[#").and_then(|s| s.strip_suffix(']'))
-            && class::is_priority(p)
+        // A priority cookie needs no separator after it.
+        if let Some(inner) = title.strip_prefix("[#")
+            && let Some(close) = inner.find(']')
+            && class::is_priority(&inner[..close])
         {
-            self.detail(Kind::Priority, word, parent)?;
-            title = title[word.len()..].trim_start_matches(SPACE);
+            let cookie = &title[..close + 3];
+            self.detail(Kind::Priority, cookie, parent)?;
+            title = title[cookie.len()..].trim_start_matches(SPACE);
         }
+        let title = title.trim_end_matches(SPACE);
         let tag = title.rsplit(SPACE).next().unwrap_or(title);
         let tags = tag
             .strip_prefix(':')
             .and_then(|s| s.strip_suffix(':'))
-            .filter(|s| {
-                s.split(':')
-                    .all(|t| !t.is_empty() && t.chars().all(class::is_tag))
-            });
-        if tags.is_some() {
-            title = title[..title.len() - tag.len()].trim_end_matches(SPACE);
-        }
+            .filter(|s| !s.is_empty() && s.chars().all(|c| c == ':' || class::is_tag(c)));
+        let title = if tags.is_some() {
+            title[..title.len() - tag.len()].trim_end_matches(SPACE)
+        } else {
+            title
+        };
         let owner = self.detail(Kind::Title, title, parent)?;
         self.inline(title, owner)?;
         if let Some(tags) = tags {
@@ -172,6 +175,7 @@ impl Arena<'_> {
             Kind::Planning => self.inline(line, index)?,
             Kind::ListItem => {
                 let rest = line[first_word(line).len()..].trim_start_matches(SPACE);
+                let rest = counter(rest).map_or(rest, |c| rest[c..].trim_start_matches(SPACE));
                 let boxed = matches!(rest.get(..3), Some("[ ]" | "[X]" | "[-]"));
                 if boxed && (rest[3..].is_empty() || rest[3..].starts_with(SPACE)) {
                     self.detail(Kind::Checkbox, &rest[..3], index)?;
@@ -183,6 +187,19 @@ impl Arena<'_> {
         }
         Ok(())
     }
+}
+
+/// Length of a leading `[@N]`, `[@start:N]` or `[@a]` list counter.
+fn counter(text: &str) -> Option<usize> {
+    let inner = text.strip_prefix("[@")?;
+    let close = inner.find(']')?;
+    let body = &inner[..close];
+    let body = body.strip_prefix("start:").unwrap_or(body);
+    let valid = match body.as_bytes() {
+        [b] => b.is_ascii_alphanumeric(),
+        digits => !digits.is_empty() && digits.iter().all(u8::is_ascii_digit),
+    };
+    valid.then_some(close + 3)
 }
 
 const SPACE: [char; 2] = [' ', '\t'];
@@ -210,11 +227,14 @@ fn date_prefix(bytes: &[u8]) -> bool {
 }
 
 fn planning(word: &str) -> Option<Kind> {
-    match word {
-        "SCHEDULED:" => Some(Kind::Scheduled),
-        "DEADLINE:" => Some(Kind::Deadline),
-        "CLOSED:" => Some(Kind::Closed),
-        _ => None,
+    if word.eq_ignore_ascii_case("SCHEDULED:") {
+        Some(Kind::Scheduled)
+    } else if word.eq_ignore_ascii_case("DEADLINE:") {
+        Some(Kind::Deadline)
+    } else if word.eq_ignore_ascii_case("CLOSED:") {
+        Some(Kind::Closed)
+    } else {
+        None
     }
 }
 
@@ -262,13 +282,21 @@ fn ordinary(line: &str, raw: &str, after_heading: bool) -> Kind {
     let token = first_word(line);
     if line.is_empty() {
         Kind::Blank
-    } else if after_heading && planning(token).is_some() {
+    } else if after_heading
+        && ["SCHEDULED:", "DEADLINE:", "CLOSED:"]
+            .iter()
+            .any(|k| starts(line, k))
+    {
         Kind::Planning
     } else if line.starts_with('|') {
         Kind::Table
     } else if line.starts_with("%%(") {
         Kind::Diary
-    } else if line.starts_with("#+") {
+    } else if line
+        .strip_prefix("#+")
+        .and_then(|k| k.split_once(':'))
+        .is_some_and(|(key, _)| !key.is_empty() && !key.contains(SPACE))
+    {
         Kind::Directive
     } else if lead == "#" || lead.starts_with("# ") {
         Kind::Comment

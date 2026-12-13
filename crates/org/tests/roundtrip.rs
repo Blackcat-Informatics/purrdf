@@ -127,7 +127,7 @@ fn blocks_and_drawers_need_a_closing_line_before_the_next_heading() {
         ),
         (
             "* A\n#+begin_src sh\n* B\n#+end_src\n",
-            vec![Heading, Text, Heading, Directive],
+            vec![Heading, Text, Heading, Text],
         ),
         (
             "* A\n#+begin_src sh\n#+end_example\n#+END_SRC\n",
@@ -176,7 +176,7 @@ fn blocks_and_drawers_need_a_closing_line_before_the_next_heading() {
         ),
         (
             "* A\n:note:\n#+begin_src\n:END:\n#+end_src\n",
-            vec![Heading, Drawer, Text, EndDrawer, Directive],
+            vec![Heading, Drawer, Text, EndDrawer, Text],
         ),
     ] {
         assert_eq!(line_kinds(text), expected, "{text:?}");

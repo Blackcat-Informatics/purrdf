@@ -19,20 +19,33 @@
 
 use purrdf_lex::terminals::in_ranges;
 use purrdf_regex::unicode::CATEGORIES;
-use std::sync::OnceLock;
 
-/// The general categories behind Emacs `[:alnum:]`.
-fn alnum_tables() -> &'static [&'static [(u32, u32)]; 4] {
-    static TABLES: OnceLock<[&'static [(u32, u32)]; 4]> = OnceLock::new();
-    TABLES.get_or_init(|| {
-        ["L", "M", "Nd", "Nl"].map(|name| {
-            CATEGORIES
-                .iter()
-                .find(|(n, _)| *n == name)
-                .map_or(&[][..], |(_, spans)| *spans)
-        })
-    })
+/// The table of the general category `name`; a missing name fails the build.
+const fn category(name: &str) -> &'static [(u32, u32)] {
+    let mut at = 0;
+    while at < CATEGORIES.len() {
+        let (found, spans) = CATEGORIES[at];
+        if found.len() == name.len() && same(found.as_bytes(), name.as_bytes()) {
+            return spans;
+        }
+        at += 1;
+    }
+    panic!("missing Unicode general category");
 }
+
+const fn same(a: &[u8], b: &[u8]) -> bool {
+    let mut at = 0;
+    while at < a.len() {
+        if a[at] != b[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+/// The general categories behind Emacs `[:alnum:]`: Letter, Mark, `Nd`, `Nl`.
+const ALNUM: [&[(u32, u32)]; 4] = [category("L"), category("M"), category("Nd"), category("Nl")];
 
 /// Emacs `[:alnum:]`: Letter, Mark, `Nd` and `Nl`.
 pub(crate) fn is_alnum(c: char) -> bool {
@@ -40,7 +53,7 @@ pub(crate) fn is_alnum(c: char) -> bool {
         return c.is_ascii_alphanumeric();
     }
     let point = u32::from(c);
-    alnum_tables().iter().any(|t| in_ranges(point, t))
+    ALNUM.iter().any(|t| in_ranges(point, t))
 }
 
 /// A tag character: `[:alnum:]` or one of `_@#%`.
