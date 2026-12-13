@@ -47,7 +47,7 @@ const MAX_JSON_LD_DOCUMENT_VALUES: usize = 33_554_432;
 ///
 /// A document read refuses a repeated member name under every bound
 /// (RFC 7493 section 2.3); these limits only narrow how large and how deep a document may
-/// be. A hosted input selects them through a secure profile; every other read uses
+/// be: a field above [`Self::DEFAULT`] is clamped to it, so no caller exceeds the fixed envelope. A hosted input selects them through a secure profile; every other read uses
 /// [`Self::DEFAULT`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JsonLdDocumentLimits {
@@ -69,6 +69,19 @@ impl JsonLdDocumentLimits {
         max_values: MAX_JSON_LD_DOCUMENT_VALUES,
         max_string_bytes: usize::MAX,
     };
+}
+
+impl JsonLdDocumentLimits {
+    /// Every field at most its [`Self::DEFAULT`] value, so a caller can only narrow.
+    pub(super) fn clamped(self) -> Self {
+        let ceiling = Self::DEFAULT;
+        Self {
+            max_bytes: self.max_bytes.min(ceiling.max_bytes),
+            max_depth: self.max_depth.min(ceiling.max_depth),
+            max_values: self.max_values.min(ceiling.max_values),
+            max_string_bytes: self.max_string_bytes.min(ceiling.max_string_bytes),
+        }
+    }
 }
 
 impl Default for JsonLdDocumentLimits {
@@ -1015,6 +1028,7 @@ pub(super) fn parse_document(
     bytes: &[u8],
     limits: &JsonLdDocumentLimits,
 ) -> Result<Value, RdfDiagnostic> {
+    let limits = (*limits).clamped();
     parse_strict_json(
         bytes,
         StrictJsonLimits {

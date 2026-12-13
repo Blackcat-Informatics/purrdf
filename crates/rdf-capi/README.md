@@ -152,7 +152,8 @@ The existing ABI `0.19.0` parse signature is unchanged by this additive pair.
 ABI `0.19.0` extends `purrdf_parse` with `const uint8_t *input_options` and
 `size_t input_options_len` after `source_name`. Recompile consumers against the
 generated header. Pass `NULL, 0` for existing default parsing; explicit options
-require YAML-LD input. See [YAML-LD input options](../../docs/YAML_INPUT_OPTIONS.md)
+carry either YAML-LD controls (YAML-LD input only) or a `secure_profile` member
+(any input format), never both. See [YAML-LD input options](../../docs/YAML_INPUT_OPTIONS.md)
 for the closed Basic schema, defaults and independent admission accounts.
 
 `purrdf_error_presentation_json(error)` returns a borrowed, nullable UTF-8 JSON

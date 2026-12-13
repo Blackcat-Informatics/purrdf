@@ -8,6 +8,7 @@
 use purrdf_core::governor::ResourceDimension;
 use purrdf_gts::cose::{SigningKeyRef, composite};
 use purrdf_gts::v2::{CompositeSigning, ReadCapacity, ReadGraph, SegmentWriter, read};
+use purrdf_lex::json::record::DecodeError;
 use purrdf_rdf::gts::{
     AuthenticatedGtsKeyAlgorithmV1, AuthenticatedGtsKeyV1, AuthenticatedGtsPolicyV1,
     AuthenticatedGtsSignaturePolicyV1, authenticated_gts_read_limits_v1,
@@ -15,10 +16,10 @@ use purrdf_rdf::gts::{
 };
 use purrdf_rdf::native_codecs::jsonld::parse_yamlld_with_options;
 use purrdf_sparql_eval::{ServiceCapabilities, ServiceCapability, ServiceProfile};
-use purrdf_validate::document::{Operation, execute};
+use purrdf_validate::document::{self, Operation, execute};
 use purrdf_validate::governors::from_parts;
 use purrdf_validate::profile::{
-    DOCUMENT_INGESTION, GTS_IMPORT, OFFLINE_REASONING, QUERY_EXECUTION, admit_json,
+    DOCUMENT_INGESTION, GTS_IMPORT, OFFLINE_REASONING, ProfileRefusal, QUERY_EXECUTION, admit_json,
 };
 use purrdf_validate::rdf_input;
 use purrdf_validate::{RegimeHost, materialize_to_nquads_string_with};
@@ -336,4 +337,81 @@ fn each_gts_rule_is_refused_beside_the_import_that_satisfies_it() {
     )
     .expect("a policy");
     assert!(authenticated_import_gts_v1(&bytes, &short).is_err());
+}
+
+fn document_request(extra: &str) -> Vec<u8> {
+    format!(
+        r#"{{"version":1,"format":"jsonld","secure_profile":{{"id":"{DOCUMENT_ID}","version":1{extra}}}}}"#
+    )
+    .into_bytes()
+}
+
+/// A document request with the profile alone is admitted; the profile beside `yaml_ld`
+/// or `expansion`, which it replaces, is refused.
+#[test]
+fn a_document_profile_refuses_the_controls_it_replaces() {
+    document::request(&document_request(""), Operation::Expand).expect("profile alone");
+    for control in [
+        r#""yaml_ld":{}"#,
+        r#""expansion":{"max_allocation_bytes":1024}"#,
+    ] {
+        let request = format!(
+            r#"{{"version":1,"format":"jsonld",{control},"secure_profile":{{"id":"{DOCUMENT_ID}","version":1}}}}"#
+        );
+        assert!(
+            document::request(request.as_bytes(), Operation::Expand).is_err(),
+            "{control}"
+        );
+        let without = request.replace(&format!("{control},"), "");
+        document::request(without.as_bytes(), Operation::Expand).expect("neighbour");
+    }
+}
+
+/// The `secure_profile` member admits a budget at its ceiling and lower, and refuses one
+/// above the ceiling, an unknown name and a non-integer value, on the document request
+/// and on the input options, keeping the typed refusal as the native cause.
+#[test]
+fn the_profile_member_never_raises_a_budget() {
+    let ceiling = 16 * 1024 * 1024_u64;
+    let in_document = |budgets: &str| {
+        document::request(
+            &document_request(&format!(r#","budgets":{budgets}"#)),
+            Operation::Expand,
+        )
+        .map(|_| ())
+    };
+    let in_options = |budgets: &str| rdf_input::options(&profile_options(budgets)).map(|_| ());
+    for refuse in [&in_document as &dyn Fn(&str) -> _, &in_options] {
+        refuse(&format!(r#"{{"input_bytes":{ceiling}}}"#)).expect("at the ceiling");
+        refuse(r#"{"input_bytes":1}"#).expect("lowered");
+        let above = refuse(&format!(r#"{{"input_bytes":{}}}"#, ceiling + 1))
+            .expect_err("above the ceiling");
+        let unknown = refuse(r#"{"no_such_budget":1}"#).expect_err("unknown budget");
+        let fractional = refuse(r#"{"input_bytes":1.5}"#).expect_err("not an integer");
+        let cause = |diagnostic: &purrdf_core::RdfDiagnostic| {
+            let decode = diagnostic
+                .native_cause()
+                .and_then(|cause| (cause as &dyn std::error::Error).downcast_ref::<DecodeError>())
+                .expect("the decode error is retained");
+            decode
+                .native_cause()
+                .and_then(|cause| {
+                    (cause as &dyn std::error::Error).downcast_ref::<ProfileRefusal>()
+                })
+                .expect("the typed profile refusal is the native cause")
+                .clone()
+        };
+        assert!(matches!(
+            cause(&above),
+            ProfileRefusal::BudgetAboveCeiling { requested, .. } if requested == ceiling + 1
+        ));
+        assert!(matches!(
+            cause(&unknown),
+            ProfileRefusal::UnknownBudget { .. }
+        ));
+        assert!(matches!(
+            cause(&fractional),
+            ProfileRefusal::BudgetNotUnsigned { .. }
+        ));
+    }
 }

@@ -1913,7 +1913,8 @@ fn parse_jsonld_into_scope_observed(
 
 /// [`parse_jsonld`] under explicit document and expansion limits.
 ///
-/// The limits narrow the fixed envelope [`parse_jsonld`] reads under: a document over
+/// The limits only narrow the fixed envelope [`parse_jsonld`] reads under (a larger field is
+/// clamped to it): a document over
 /// `document.max_bytes`, deeper or larger than `document`, or expanding past `expansion`
 /// is refused before any dataset is built. A repeated member name is refused under every
 /// limit.

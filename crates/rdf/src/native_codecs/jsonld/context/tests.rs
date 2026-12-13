@@ -1258,3 +1258,27 @@ fn compiled_context_is_safe_to_reuse_across_threads_and_options() {
         Some("https://example.org/item".to_owned())
     );
 }
+
+/// The document limits only narrow the fixed envelope: a request above it reads under the
+/// envelope, and a lowered request is refused one value past its bound while the document
+/// at the bound is admitted.
+#[test]
+fn document_limits_clamp_to_the_fixed_envelope_and_still_narrow() {
+    let raised = JsonLdDocumentLimits {
+        max_bytes: u64::MAX,
+        max_depth: usize::MAX,
+        max_values: usize::MAX,
+        max_string_bytes: usize::MAX,
+    };
+    assert_eq!(raised.clamped(), JsonLdDocumentLimits::DEFAULT);
+    let lowered = JsonLdDocumentLimits {
+        max_values: 3,
+        ..JsonLdDocumentLimits::DEFAULT
+    };
+    assert_eq!(lowered.clamped(), lowered);
+    // An object holding one array of one string is three value occurrences.
+    parse_document(br#"{"a":["b"]}"#, &lowered).expect("at the bound");
+    parse_document(br#"{"a":["b","c"]}"#, &lowered).expect_err("one past the bound");
+    parse_document(br#"{"a":["b","c"]}"#, &raised)
+        .expect("raised request reads under the envelope");
+}

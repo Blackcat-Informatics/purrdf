@@ -667,8 +667,9 @@ pub fn describe_all_json() -> String {
 /// defaults. This is the one entry point every non-Rust host calls.
 ///
 /// # Errors
-/// Any [`ProfileRefusal`]; a request that is not a JSON object of unsigned integers is
-/// [`ProfileRefusal::MalformedRequest`].
+/// Any [`ProfileRefusal`]. A request that is not a JSON object of unsigned integers is
+/// [`ProfileRefusal::RequestNotJson`], [`ProfileRefusal::RequestNotObject`],
+/// [`ProfileRefusal::BudgetNotUnsigned`] or [`ProfileRefusal::BudgetRepeated`].
 pub fn admit_json(id: &str, version: i64, request: &str) -> Result<String, ProfileRefusal> {
     let profile = SecureProfile::select(id, version)?;
     let request = parse_request(request)?;
@@ -725,7 +726,7 @@ pub(crate) fn decode_document_profile(
         };
         for (name, value) in budgets.iter() {
             let Some(value) = value.as_u64() else {
-                return Err(DecodeError::custom_native(
+                return Err(DecodeError::native_with_allocation(
                     ProfileRefusal::BudgetNotUnsigned { name: name.clone() },
                     Some(allocation),
                 )
@@ -736,7 +737,7 @@ pub(crate) fn decode_document_profile(
     }
     fields.deny_unknown()?;
     let profile = SecureProfile::select(&id, version)
-        .map_err(|refusal| DecodeError::custom_native(refusal, Some(allocation)))?;
+        .map_err(|refusal| DecodeError::native_with_allocation(refusal, Some(allocation)))?;
     if profile.kind != Kind::DocumentIngestion {
         return Err(DecodeError::custom_native(
             format_args!("{} does not govern document input", profile.id),
@@ -749,5 +750,5 @@ pub(crate) fn decode_document_profile(
         .collect();
     profile
         .admit(&pairs)
-        .map_err(|refusal| DecodeError::custom_native(refusal, Some(allocation)))
+        .map_err(|refusal| DecodeError::native_with_allocation(refusal, Some(allocation)))
 }

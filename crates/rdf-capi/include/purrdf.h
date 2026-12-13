@@ -3014,7 +3014,9 @@ int32_t purrdf_dataset_term_count(const PurrdfDataset *dataset, size_t *out);
  * Parse `len` bytes of `media_type` (e.g. `"text/turtle"`, `"application/n-quads"`)
  * into a fresh frozen dataset. `base_iri` and `source_name` may be null. On
  * `input_options` is nullable UTF-8 JSON with an explicit byte length. Null requires
- * length zero and retains default parsing. Present options require YAML-LD. On
+ * length zero and retains default parsing. Present options carry either the YAML-LD
+ * controls (`yaml_ld`, YAML-LD input only) or a `secure_profile` member that governs
+ * every input format, never both. On
  * success `*out_dataset` is a caller-owned handle (free with
  * `purrdf_dataset_free`); on failure `*out_error` is set.
  *
