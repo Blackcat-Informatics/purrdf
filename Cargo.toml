@@ -247,7 +247,7 @@ strip = "none"
 # `[profile.test]` section further down sets exactly one thing, `debug = 0`, and
 # must never set `opt-level`, `debug-assertions` or `overflow-checks`: those are
 # stated once, here, and a second place to change them is how the gate would
-# drift from what this block claims. `scripts/check-build-profiles.py` reads the
+# drift from what this block claims. `helper-census --cargo-policy build-profiles` reads the
 # resolved `test` graph, so the inheritance of those three is proven rather
 # than assumed.
 #
@@ -311,7 +311,7 @@ overflow-checks = true
 
 # DEPENDENCIES ONLY — Cargo excludes workspace members from `"*"`. They inherit
 # opt-level 3 from the base above, so it is stated once and proven for every unit
-# by `scripts/check-build-profiles.py` rather than restated here.
+# by `helper-census --cargo-policy build-profiles` rather than restated here.
 #
 # They keep the runtime checks too. Turning them off would buy build speed with
 # the internal sanity checks of the crypto, compression and columnar crates,
@@ -329,7 +329,7 @@ overflow-checks = true
 #
 # Only `debug` is set. `opt-level`, `debug-assertions` and `overflow-checks` are
 # inherited from `[profile.dev]`, which is deliberate and gated —
-# `scripts/check-build-profiles.py` asserts those three and pointedly does not
+# `helper-census --cargo-policy build-profiles` asserts those three and pointedly does not
 # assert `debug`, on the grounds that debug-info size is disk hygiene rather than
 # a correctness property.
 debug = 0

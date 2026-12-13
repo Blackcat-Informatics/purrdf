@@ -46,6 +46,16 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub(crate) fn parse(text: &str) -> Result<BTreeMap<String, Value>, Error> {
+    parse_with(text, false)
+}
+
+/// Parse a Cargo manifest: a float or date/time value is kept as its source
+/// text, because no check reads it and a valid manifest may carry one.
+pub(crate) fn parse_manifest(text: &str) -> Result<BTreeMap<String, Value>, Error> {
+    parse_with(text, true)
+}
+
+fn parse_with(text: &str, lenient: bool) -> Result<BTreeMap<String, Value>, Error> {
     let refusal = |error: TomlError| {
         let line = match &error {
             TomlError::Syntax { location, .. } | TomlError::Limit { location, .. } => location.line,
@@ -72,6 +82,7 @@ pub(crate) fn parse(text: &str) -> Result<BTreeMap<String, Value>, Error> {
                 Kind::Scalar(Scalar::String(text)) => Value::Str(text.clone()),
                 Kind::Scalar(Scalar::Integer(number)) => Value::Int(*number),
                 Kind::Scalar(Scalar::Boolean(flag)) => Value::Bool(*flag),
+                Kind::Scalar(_) if lenient => Value::Str(text[node.span.clone()].to_owned()),
                 Kind::Scalar(_) => return Err(Error {
                     line: text[..node.span.start]
                         .bytes()

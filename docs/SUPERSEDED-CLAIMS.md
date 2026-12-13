@@ -959,7 +959,7 @@ implementation beside it.
 derives), YAML is `purrdf_lex::yaml`, CBOR is `purrdf_lex::cbor`, XML is
 `purrdf_lex::xml`, Ed25519 is `purrdf-ed25519`, byte search is
 `purrdf_lex::scan::find_byte`/`find_byte2`, and benchmarks run on
-`purrdf_testkit::bench`. `scripts/check-banned-deps.py` refuses every one of these
+`purrdf_testkit::bench`. `helper-census --cargo-policy banned-deps` refuses every one of these
 packages and their closures on any edge (`memchr` as a direct dependency; `regex` is
 built without the prefilter that used it). `sha2` stays: it is the workspace's one SHA-2
 implementation. `dependency-ledger.toml` gives every remaining package a census verdict.

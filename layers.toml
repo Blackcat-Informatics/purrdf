@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 # The crate layering: which first-party crate may depend on which, read by
-# scripts/check-layers.py (in `make check`).
+# `helper-census --cargo-policy layers` (in `make check`).
 #
 # Only NORMAL dependency edges between workspace members are governed here;
 # dev- and build-dependencies are not layering (a test may reach any crate).
@@ -19,7 +19,7 @@
 #             name, or `{ name = "…", pending = true }` for a planned edge that
 #             is allowed but not yet present.
 #   external = present on a ring-fenced crate (the kernel ring-fence, checked
-#             by `make rdf-core-hygiene` through `check-layers.py --ring-fence`):
+#             by `make rdf-core-hygiene` through `--cargo-policy ring-fence`):
 #             every external package it may depend on, on any target. A
 #             ring-fenced crate's runtime dependencies are exactly its `deps`
 #             and its `external`; an empty `external` allows none. The root is
@@ -32,7 +32,7 @@
 #     pending edge or crate that now exists — flip it to present;
 #   * a cycle in the declared graph, pending edges included.
 #
-# `python3 scripts/check-layers.py --home-for A B …` prints the crate closest to
+# `cargo run -q --locked -p helper-census -- --cargo-policy home-for A B …` prints the crate closest to
 # A, B, … that every one of them reaches over the declared graph (pending edges
 # included): the lowest place one implementation shared by all of them can live.
 
@@ -87,7 +87,7 @@ deps = []
 
 [[crate]]
 name = "helper-census"
-deps = ["purrdf-regex", "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-testkit", "purrdf-toml"]
+deps = ["purrdf-regex", "purrdf-glob", "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-testkit", "purrdf-toml"]
 
 [[crate]]
 name = "purrdf-deflate"

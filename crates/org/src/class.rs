@@ -77,6 +77,27 @@ pub(crate) fn is_priority(p: &str) -> bool {
     }
 }
 
+/// Whether `c` has whitespace syntax in an Org mode buffer, the `\\s-` of Org's
+/// regular expressions: tab, line feed, form feed, carriage return, space,
+/// no-break space, U+2000 to U+200B, narrow no-break space, medium
+/// mathematical space and ideographic space (GNU Emacs 32.0.50, Org 9.8.13).
+/// Org's keyword, block, property and dynamic-block names end at the first of
+/// these, and its `[ \t]` separators are narrower.
+pub(crate) fn is_syntax_space(c: char) -> bool {
+    in_ranges(u32::from(c), WS)
+}
+
+const WS: &[(u32, u32)] = &[
+    (0x09, 0x0A),
+    (0x0C, 0x0D),
+    (0x20, 0x20),
+    (0xA0, 0xA0),
+    (0x2000, 0x200B),
+    (0x202F, 0x202F),
+    (0x205F, 0x205F),
+    (0x3000, 0x3000),
+];
+
 /// Inclusive ranges of drawer-name characters, in order.
 #[rustfmt::skip]
 const DRAWER: &[(u32, u32)] = &[
