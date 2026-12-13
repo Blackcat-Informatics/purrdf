@@ -1,0 +1,402 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The dependency-advisory gate: inventories every shipped lock and installed release tool,
+//! checks the advisory snapshots for freshness, applies the exception ledger to the scanners'
+//! native reports and binds release preparation to the exact audited lock state.
+//!
+//! ```text
+//! advisory-gate inventory --root DIR --out DIR
+//! advisory-gate lock-state --root DIR
+//! advisory-gate freshness --checkout DIR --revision SHA --max-age-days N --receipt FILE
+//! advisory-gate evaluate --exceptions FILE --manifest FILE --out FILE
+//!                        [--osv FILE]... [--cargo-deny FILE=LOCK]... [--registry FILE=LOCK]...
+//! advisory-gate verify-evidence --root DIR --evidence DIR
+//! ```
+
+mod date;
+mod exceptions;
+mod findings;
+mod inventory;
+#[path = "../../toml.rs"]
+mod toml;
+
+use date::Day;
+use findings::Finding;
+use purrdf_lex::json::{self, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+const LEDGER: &str = "advisory-exceptions.toml";
+const TOOLS: &str = ".github/advisory-tools.toml";
+const DOWNLOADS: &str = ".github/release-downloads.tsv";
+const TOOLS_STAGE: &str = "stage/tools/tools.cdx.json";
+
+type Outcome<T = ()> = Result<T, Vec<String>>;
+
+fn one<T>(result: Result<T, String>) -> Outcome<T> {
+    result.map_err(|message| vec![message])
+}
+
+struct Arguments(BTreeMap<String, Vec<String>>);
+
+impl Arguments {
+    fn parse(arguments: &[String]) -> Outcome<Self> {
+        let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut rest = arguments.iter();
+        while let Some(flag) = rest.next() {
+            let name = flag
+                .strip_prefix("--")
+                .ok_or_else(|| vec![format!("unexpected argument `{flag}`")])?;
+            let value = rest
+                .next()
+                .ok_or_else(|| vec![format!("`--{name}` needs a value")])?;
+            map.entry(name.to_owned()).or_default().push(value.clone());
+        }
+        Ok(Self(map))
+    }
+
+    fn all(&self, name: &str) -> &[String] {
+        self.0.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    fn one(&self, name: &str) -> Outcome<&str> {
+        match self.all(name) {
+            [value] => Ok(value),
+            _ => Err(vec![format!("expected exactly one `--{name}`")]),
+        }
+    }
+
+    fn root(&self) -> Outcome<PathBuf> {
+        Ok(PathBuf::from(
+            self.0.get("root").map_or(".", |values| values[0].as_str()),
+        ))
+    }
+}
+
+fn read(path: &Path) -> Outcome<String> {
+    one(fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display())))
+}
+
+fn write(path: &Path, text: &str) -> Outcome {
+    if let Some(parent) = path.parent() {
+        one(fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display())))?;
+    }
+    one(fs::write(path, text).map_err(|error| format!("{}: {error}", path.display())))
+}
+
+/// The locks, tools and state digest of one checkout.
+struct Audit {
+    locks: Vec<inventory::Lock>,
+    tools: Vec<inventory::Tool>,
+}
+
+impl Audit {
+    fn of(root: &Path) -> Outcome<Self> {
+        let paths = one(inventory::tracked(root))?;
+        let locks = one(inventory::locks(root, &paths))?;
+        let tools = inventory::tools(
+            root,
+            &read(&root.join(TOOLS))?,
+            &read(&root.join(DOWNLOADS))?,
+            &locks,
+        )?;
+        Ok(Self { locks, tools })
+    }
+
+    fn state(&self) -> String {
+        inventory::state(&self.locks, &self.tools)
+    }
+}
+
+fn inventory_command(arguments: &Arguments) -> Outcome {
+    let root = arguments.root()?;
+    let out = PathBuf::from(arguments.one("out")?);
+    let audit = Audit::of(&root)?;
+    let mut entries = Vec::new();
+    let mut staged = 0_u32;
+    for lock in &audit.locks {
+        let mut entry = vec![
+            ("path", Value::from(lock.path.as_str())),
+            ("kind", Value::from(lock.kind.label())),
+            ("sha256", Value::from(lock.sha256.as_str())),
+        ];
+        if lock.kind != inventory::Kind::Cargo {
+            staged += 1;
+            let relative = format!("stage/{staged}/{}", lock.kind.staged_name(&lock.path));
+            let bytes =
+                one(fs::read(root.join(&lock.path))
+                    .map_err(|error| format!("{}: {error}", lock.path)))?;
+            let target = out.join(&relative);
+            one(target
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .map_err(|error| format!("{}: {error}", target.display())))?;
+            one(
+                fs::write(&target, bytes).map_err(|error| format!("{}: {error}", target.display()))
+            )?;
+            entry.push(("staged", Value::from(relative)));
+        }
+        entries.push(Value::object(entry));
+    }
+    entries.push(Value::object([
+        ("path", Value::from(TOOLS)),
+        ("kind", Value::from("tools")),
+        ("staged", Value::from(TOOLS_STAGE)),
+    ]));
+    write(
+        &out.join(TOOLS_STAGE),
+        &(json::write_pretty(&inventory::sbom(&audit.tools)) + "\n"),
+    )?;
+    write(
+        &out.join("manifest.json"),
+        &(json::write_pretty(&Value::from(entries)) + "\n"),
+    )?;
+    write(&out.join("lock-state.txt"), &(audit.state() + "\n"))?;
+    Ok(())
+}
+
+fn freshness_command(arguments: &Arguments) -> Outcome {
+    let checkout = arguments.one("checkout")?;
+    let revision = arguments.one("revision")?;
+    let max_days: i128 = one(arguments
+        .one("max-age-days")?
+        .parse()
+        .map_err(|error| format!("`--max-age-days`: {error}")))?;
+    let output = one(Command::new("git")
+        .args(["-C", checkout, "log", "-1", "--format=%H %ct"])
+        .output()
+        .map_err(|error| format!("git log in {checkout}: {error}")))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let parsed = text
+        .split_once(' ')
+        .and_then(|(head, time)| Some((head, time.trim().parse::<i128>().ok()?)));
+    let (Some((head, committed)), true) = (parsed, output.status.success()) else {
+        return Err(vec![format!(
+            "unable to read the advisory snapshot at {checkout}; check that revision {revision} is available"
+        )]);
+    };
+    if head != revision {
+        return Err(vec![format!(
+            "advisory snapshot at {checkout} is {head}, not the pinned {revision}"
+        )]);
+    }
+    let today = Day::today().map_err(|error| vec![error])?;
+    let age = today.0 - committed.div_euclid(86_400);
+    if age < 0 || age > max_days {
+        return Err(vec![format!(
+            "advisory snapshot {revision} was committed {age} day(s) before today, outside its {max_days}-day validity; verify the upstream commit time and move the pin to a reviewed newer commit"
+        )]);
+    }
+    write(
+        Path::new(arguments.one("receipt")?),
+        &format!("{head} {committed}\n"),
+    )
+}
+
+fn pairs<'a>(arguments: &'a Arguments, name: &str) -> Outcome<Vec<(&'a str, &'a str)>> {
+    arguments
+        .all(name)
+        .iter()
+        .map(|value| {
+            value
+                .rsplit_once('=')
+                .ok_or_else(|| vec![format!("`--{name}` expects FILE=LOCK, got `{value}`")])
+        })
+        .collect()
+}
+
+fn evaluate_command(arguments: &Arguments) -> Outcome {
+    let today = match arguments.0.get("today") {
+        Some(values) => {
+            Day::parse(&values[0]).ok_or_else(|| vec!["`--today` must be YYYY-MM-DD".to_owned()])?
+        }
+        None => Day::today().map_err(|error| vec![error])?,
+    };
+    let ledger_text = read(Path::new(arguments.one("exceptions")?))?;
+    let accepted = exceptions::parse(&ledger_text, today).map_err(|problems| {
+        problems
+            .into_iter()
+            .map(|problem| format!("{LEDGER}: {problem}"))
+            .collect::<Vec<_>>()
+    })?;
+    let manifest = one(json::read(&read(Path::new(arguments.one("manifest")?))?)
+        .map_err(|error| format!("manifest: {error}")))?;
+    let entries: Vec<(String, Option<String>, String)> = manifest
+        .as_array()
+        .ok_or_else(|| vec!["manifest is not an array".to_owned()])?
+        .iter()
+        .filter_map(|entry| {
+            Some((
+                entry.get("path")?.as_str()?.to_owned(),
+                entry
+                    .get("staged")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                entry.get("kind")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    let lockfile_of = |source: &str| {
+        entries
+            .iter()
+            .find(|(_, staged, _)| {
+                staged
+                    .as_deref()
+                    .is_some_and(|staged| source.ends_with(staged))
+            })
+            .map(|(path, _, _)| path.clone())
+    };
+    let mut found: Vec<Finding> = Vec::new();
+    let mut problems = Vec::new();
+    for report in arguments.all("osv") {
+        match read(Path::new(report)).and_then(|text| one(findings::parse_osv(&text, &lockfile_of)))
+        {
+            Ok(mut more) => found.append(&mut more),
+            Err(mut more) => problems.append(&mut more),
+        }
+    }
+    let cargo = pairs(arguments, "cargo-deny")?;
+    let registry = pairs(arguments, "registry")?;
+    for (path, _, kind) in entries.iter().filter(|(_, _, kind)| kind == "cargo") {
+        let _ = kind;
+        for (name, flag) in [("cargo-deny", &cargo), ("registry", &registry)] {
+            if !flag.iter().any(|(_, lock)| lock == path) {
+                problems.push(format!(
+                    "no `--{name}` report for {path}; every Cargo lock must be audited"
+                ));
+            }
+        }
+    }
+    for (file, lock) in &cargo {
+        match read(Path::new(file)).and_then(|text| one(findings::parse_cargo_deny(&text, lock))) {
+            Ok(mut more) => found.append(&mut more),
+            Err(mut more) => problems.append(&mut more),
+        }
+    }
+    for (file, lock) in &registry {
+        match read(Path::new(file)).and_then(|text| one(findings::parse_yanks(&text, lock))) {
+            Ok(mut more) => found.append(&mut more),
+            Err(mut more) => problems.append(&mut more),
+        }
+    }
+    let mut used = vec![false; accepted.len()];
+    let mut excepted = Vec::new();
+    for finding in &found {
+        let matching = accepted
+            .iter()
+            .position(|exception| finding.excepted_by(exception));
+        match matching {
+            Some(index) => {
+                used[index] = true;
+                excepted.push(finding.describe());
+            }
+            None => problems.push(format!("unaccepted finding: {}", finding.describe())),
+        }
+    }
+    for (exception, used) in accepted.iter().zip(&used) {
+        if !used {
+            problems.push(format!(
+                "{LEDGER}: stale exception for {} {} {} (expires {}): no scanner reported it; remove it",
+                exception.advisory, exception.package, exception.version, exception.expires.render()
+            ));
+        }
+    }
+    let list =
+        |items: Vec<String>| Value::from(items.into_iter().map(Value::from).collect::<Vec<_>>());
+    let evaluation = Value::object([
+        ("evaluated_on", Value::from(today.render())),
+        (
+            "findings",
+            Value::from(i64::try_from(found.len()).unwrap_or(i64::MAX)),
+        ),
+        ("excepted", list(excepted)),
+        ("failures", list(problems.clone())),
+        ("exceptions", one(toml_json(&ledger_text))?),
+    ]);
+    write(
+        Path::new(arguments.one("out")?),
+        &(json::write_pretty(&evaluation) + "\n"),
+    )?;
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
+fn toml_json(text: &str) -> Result<Value, String> {
+    toml::parse(text)
+        .map(|root| toml::Value::Table(root).to_json())
+        .map_err(|error| format!("{LEDGER}: {error}"))
+}
+
+fn verify_command(arguments: &Arguments) -> Outcome {
+    let root = arguments.root()?;
+    let evidence = PathBuf::from(arguments.one("evidence")?);
+    let audited = read(&evidence.join("lock-state.txt"))?;
+    let revision = read(&evidence.join("source-revision.txt"))?;
+    let head = one(Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .map_err(|error| format!("git rev-parse: {error}")))?;
+    let head = String::from_utf8_lossy(&head.stdout);
+    let mut problems = Vec::new();
+    if revision.trim() != head.trim() {
+        problems.push(format!(
+            "the audit covered commit {}, not {}",
+            revision.trim(),
+            head.trim()
+        ));
+    }
+    let current = Audit::of(&root)?.state();
+    if audited.trim() != current {
+        problems.push(format!(
+            "the audited lock state {} differs from the tree's {current}",
+            audited.trim()
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
+fn run(arguments: &[String]) -> Outcome {
+    let [command, rest @ ..] = arguments else {
+        return Err(vec![
+            "usage: advisory-gate inventory|lock-state|freshness|evaluate|verify-evidence ..."
+                .to_owned(),
+        ]);
+    };
+    let parsed = Arguments::parse(rest)?;
+    match command.as_str() {
+        "inventory" => inventory_command(&parsed),
+        "lock-state" => {
+            println!("{}", Audit::of(&parsed.root()?)?.state());
+            Ok(())
+        }
+        "freshness" => freshness_command(&parsed),
+        "evaluate" => evaluate_command(&parsed),
+        "verify-evidence" => verify_command(&parsed),
+        other => Err(vec![format!("unknown command `{other}`")]),
+    }
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match run(&arguments) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problems) => {
+            for problem in problems {
+                eprintln!("advisory-gate: {problem}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}

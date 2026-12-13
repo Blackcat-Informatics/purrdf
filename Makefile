@@ -59,7 +59,7 @@ override CARGO_POLICY_FUZZ := crates/gts/fuzz
 # merge-base of this ref with HEAD. The pre-commit hook reads the same variable.
 PURRDF_RATCHET_BASE ?= origin/main
 
-.PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
+.PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags release-advisory-evidence w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
 	capi-build capi-header capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv miri geo-determinism geodtest
 
 # The changelog generator is pinned so the detailed CHANGELOG.md history stays
@@ -284,6 +284,7 @@ release-tags: ## Cut + push rust-v/py-v/npm-v tags for VERSION after coherence c
 		! git rev-parse --quiet --verify "refs/tags/$$tag" >/dev/null || { echo "ERROR: local tag $$tag already exists"; exit 1; }; \
 		! git ls-remote --exit-code --tags origin "refs/tags/$$tag" >/dev/null 2>&1 || { echo "ERROR: remote tag $$tag already exists"; exit 1; }; \
 	done
+	@$(MAKE) release-advisory-evidence
 	@echo "Running the complete release preflight before creating any tags..."
 	@$(MAKE) check
 	@$(MAKE) capi-check
@@ -305,6 +306,15 @@ release-tags: ## Cut + push rust-v/py-v/npm-v tags for VERSION after coherence c
 	git tag "npm-v$(VERSION)"
 	git push --atomic origin "rust-v$(VERSION)" "py-v$(VERSION)" "npm-v$(VERSION)"
 	@echo "OK: pushed rust-v$(VERSION), py-v$(VERSION), npm-v$(VERSION)"
+
+release-advisory-evidence: ## Require a successful dependency-advisory audit of HEAD whose lock state equals this tree's.
+	@head=$$(git rev-parse HEAD); \
+		run=$$(gh run list --workflow dependency-advisories.yaml --commit "$$head" --status success --json databaseId --jq '.[0].databaseId // empty') \
+		&& test -n "$$run" || { echo "ERROR: no successful dependency-advisories run exists for $$head; wait for the push run on main or dispatch the workflow, then retry"; exit 1; }; \
+		evidence="$(CURDIR)/target/advisory-evidence/$$run"; \
+		gh run download "$$run" --name advisory-evidence --dir "$$evidence" \
+		&& cargo run --locked --quiet -p helper-census --bin advisory-gate -- verify-evidence --root . --evidence "$$evidence" \
+		&& echo "OK: run $$run audited the exact lock state of $$head"
 
 binaryen-prerequisite: ## Require the pinned structural wasm validator used by wasm-link.
 	@test "$$(wasm-opt --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p')" = "$(BINARYEN_VERSION)" || { \

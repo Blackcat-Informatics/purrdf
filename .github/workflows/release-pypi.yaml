@@ -47,8 +47,15 @@ jobs:
       id-token: write
       attestations: write
 
+  advisories:
+    name: Audit dependency advisories
+    if: github.event_name == 'push' || (inputs.publish && !inputs.recover)
+    uses: ./.github/workflows/dependency-advisories.yaml
+    permissions:
+      contents: read
+
   publish-main:
-    needs: qualify
+    needs: [qualify, advisories]
     if: github.event_name == 'push' || (inputs.publish && !inputs.recover)
     runs-on: ubuntu-latest
     timeout-minutes: 10

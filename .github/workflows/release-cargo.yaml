@@ -242,10 +242,18 @@ jobs:
       source_sha: ${{ needs.source.outputs.sha }}
       release_tag: ${{ needs.source.outputs.tag }}
 
+  advisories:
+    name: Audit dependency advisories
+    if: github.event_name == 'push'
+    needs: source
+    uses: ./.github/workflows/dependency-advisories.yaml
+    permissions:
+      contents: read
+
   prepare:
     name: Prepare audited artifacts
     if: github.event_name == 'push'
-    needs: [source, cli]
+    needs: [source, cli, advisories]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:

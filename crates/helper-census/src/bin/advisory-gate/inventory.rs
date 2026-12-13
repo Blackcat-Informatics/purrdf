@@ -1,0 +1,427 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The audited inventory: every tracked lock, every installed release tool, and the digest of
+//! that exact state.
+
+use crate::toml::{self, Value};
+use purrdf_hash::{hex, sha2::Sha256};
+use purrdf_lex::json::Value as Json;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+/// The locks every checkout ships; a missing one fails the audit.
+const REQUIRED: [&str; 7] = [
+    "Cargo.lock",
+    "crates/capnp/codegen/Cargo.lock",
+    "crates/gts/fuzz/Cargo.lock",
+    "crates/jsonschema/tests/preserve_order_consumer/Cargo.lock",
+    "docs/examples/shacl-rust-model/Cargo.lock",
+    "bindings/python/uv.lock",
+    "crates/rdf-wasm/js/package-lock.json",
+];
+/// Lock formats with no advisory route in the audit; tracking one is a failure until a route exists.
+const UNROUTED: [&str; 12] = [
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "poetry.lock",
+    "Pipfile.lock",
+    "pdm.lock",
+    "go.sum",
+    "Gemfile.lock",
+    "composer.lock",
+    "bun.lock",
+    "bun.lockb",
+    "packages.lock.json",
+    "mix.lock",
+];
+
+/// How a lock is scanned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Scanned by cargo-deny against RustSec.
+    Cargo,
+    /// A npm lock, scanned by osv-scanner.
+    Npm,
+    /// A uv lock or a uv script lock, scanned by osv-scanner.
+    Uv,
+    /// A hashed requirements file, scanned by osv-scanner.
+    Requirements,
+}
+
+impl Kind {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Cargo => "cargo",
+            Self::Npm => "npm",
+            Self::Uv => "uv",
+            Self::Requirements => "requirements",
+        }
+    }
+
+    /// The file name the scanner recognises this lock by.
+    pub(crate) fn staged_name(self, path: &str) -> String {
+        match self {
+            Self::Cargo => "Cargo.lock".to_owned(),
+            Self::Npm => "package-lock.json".to_owned(),
+            Self::Uv => "uv.lock".to_owned(),
+            Self::Requirements => base(path).to_owned(),
+        }
+    }
+}
+
+fn base(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Classifies one tracked path: `Ok(None)` for a file that is not a lock.
+pub(crate) fn classify(path: &str) -> Result<Option<Kind>, String> {
+    let name = base(path);
+    if UNROUTED.contains(&name) {
+        return Err(format!(
+            "{path}: no advisory route exists for this lock format; add one to the audit before tracking it"
+        ));
+    }
+    Ok(match name {
+        "Cargo.lock" => Some(Kind::Cargo),
+        "package-lock.json" | "npm-shrinkwrap.json" => Some(Kind::Npm),
+        "uv.lock" => Some(Kind::Uv),
+        _ if name.ends_with(".py.lock") => Some(Kind::Uv),
+        _ if name.ends_with("requirements.txt") => Some(Kind::Requirements),
+        _ => None,
+    })
+}
+
+/// One audited lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Lock {
+    pub(crate) path: String,
+    pub(crate) kind: Kind,
+    pub(crate) sha256: String,
+}
+
+/// One installed release tool with an advisory route.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Tool {
+    pub(crate) ecosystem: String,
+    pub(crate) package: String,
+    pub(crate) version: String,
+}
+
+/// The tracked files of a checkout.
+pub(crate) fn tracked(root: &Path) -> Result<Vec<String>, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z"])
+        .output()
+        .map_err(|error| format!("git ls-files: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    String::from_utf8(output.stdout)
+        .map_err(|error| format!("git ls-files: non-UTF-8 path: {error}"))
+        .map(|text| {
+            text.split('\0')
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
+/// Every lock among `paths`, digested, in path order.
+pub(crate) fn locks(root: &Path, paths: &[String]) -> Result<Vec<Lock>, String> {
+    let mut found = Vec::new();
+    for path in paths {
+        let Some(kind) = classify(path)? else {
+            continue;
+        };
+        let file = root.join(path);
+        let metadata = fs::symlink_metadata(&file).map_err(|error| format!("{path}: {error}"))?;
+        if !metadata.is_file() {
+            return Err(format!("{path}: a lock must be an ordinary file"));
+        }
+        let bytes = fs::read(&file).map_err(|error| format!("{path}: {error}"))?;
+        found.push(Lock {
+            path: path.clone(),
+            kind,
+            sha256: hex::encode(&Sha256::digest(&bytes)),
+        });
+    }
+    found.sort_by(|left, right| left.path.cmp(&right.path));
+    for required in REQUIRED {
+        if !found.iter().any(|lock| lock.path == required) {
+            return Err(format!("required lock {required} is missing or untracked"));
+        }
+    }
+    Ok(found)
+}
+
+/// The tool inventory read from its ledger, checked against the release downloads.
+pub(crate) fn tools(
+    root: &Path,
+    ledger: &str,
+    downloads: &str,
+    locks: &[Lock],
+) -> Result<Vec<Tool>, Vec<String>> {
+    let document = toml::parse(ledger).map_err(|error| vec![format!("tool ledger: {error}")])?;
+    let mut problems = Vec::new();
+    let mut covered = BTreeSet::new();
+    let mut scanned = BTreeSet::new();
+    // Pins that live in the build files rather than in the download row's own source.
+    let pins = ["Makefile", "Cargo.toml"]
+        .map(|file| fs::read_to_string(root.join(file)).unwrap_or_default())
+        .concat();
+    let table = |entry: &Value| -> Option<std::collections::BTreeMap<String, String>> {
+        let Value::Table(fields) = entry else {
+            return None;
+        };
+        fields
+            .iter()
+            .map(|(name, value)| match value {
+                Value::Str(text) if !text.trim().is_empty() => Some((name.clone(), text.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let rows: &[Value] = match document.get("tool") {
+        Some(Value::Array(rows)) => rows,
+        _ => &[],
+    };
+    let rows_unscanned: &[Value] = match document.get("unscanned") {
+        Some(Value::Array(rows)) => rows,
+        _ => &[],
+    };
+    for key in document
+        .keys()
+        .filter(|key| !matches!(key.as_str(), "tool" | "unscanned"))
+    {
+        problems.push(format!("tool ledger: unknown top-level key `{key}`"));
+    }
+    for (index, row) in rows.iter().enumerate() {
+        let Some(fields) = table(row) else {
+            problems.push(format!(
+                "tool #{}: every field must be a nonempty string",
+                index + 1
+            ));
+            continue;
+        };
+        let get = |name: &str| fields.get(name).cloned().unwrap_or_default();
+        let (key, ecosystem, package, version) =
+            (get("key"), get("ecosystem"), get("package"), get("version"));
+        if fields.len() != 4
+            || [&key, &ecosystem, &package, &version]
+                .iter()
+                .any(|text| text.is_empty())
+        {
+            problems.push(format!(
+                "tool #{}: expected exactly key, ecosystem, package and version",
+                index + 1
+            ));
+            continue;
+        }
+        if !matches!(ecosystem.as_str(), "crates.io" | "npm" | "PyPI" | "Go") {
+            problems.push(format!("tool `{key}`: unsupported ecosystem `{ecosystem}`"));
+        }
+        let literal = version.split('+').next().unwrap_or(&version);
+        let in_source = downloads
+            .lines()
+            .filter(|line| line.split('\t').nth(1) == Some(key.as_str()))
+            .any(|line| {
+                let source = line.split('\t').nth(2).unwrap_or_default();
+                line.contains(literal)
+                    || fs::read_to_string(root.join(source))
+                        .is_ok_and(|text| text.contains(literal))
+                    || pins.contains(literal)
+            });
+        if !in_source {
+            problems.push(format!(
+                "tool `{key}`: version {version} does not appear in its release download row, source, the Makefile or Cargo.toml"
+            ));
+        }
+        covered.insert(key);
+        scanned.insert(Tool {
+            ecosystem,
+            package,
+            version,
+        });
+    }
+    for (index, row) in rows_unscanned.iter().enumerate() {
+        match table(row) {
+            Some(fields)
+                if fields.len() == 2
+                    && fields.contains_key("key")
+                    && fields
+                        .get("reason")
+                        .is_some_and(|reason| reason.chars().count() >= 30) =>
+            {
+                covered.insert(fields["key"].clone());
+            }
+            _ => problems.push(format!(
+                "unscanned #{}: expected a key and a reason of at least 30 characters",
+                index + 1
+            )),
+        }
+    }
+    let mut keys = BTreeSet::new();
+    for line in downloads
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+    {
+        let columns: Vec<&str> = line.split('\t').collect();
+        let [name, key, _, _, kind, value] = columns[..] else {
+            problems.push(format!("release downloads: malformed row `{line}`"));
+            continue;
+        };
+        keys.insert(key.to_owned());
+        if matches!(kind, "lockfile" | "source-lock") {
+            let path = value.split('|').next().unwrap_or(value);
+            if !locks.iter().any(|lock| lock.path == path) {
+                problems.push(format!(
+                    "release download `{name}`: lock {path} is not audited"
+                ));
+            }
+        } else if !covered.contains(key) {
+            problems.push(format!(
+                "release download `{name}`: acquisition key `{key}` has no entry in the tool ledger"
+            ));
+        }
+    }
+    for key in covered.difference(&keys) {
+        problems.push(format!("tool ledger: `{key}` names no release download"));
+    }
+    if problems.is_empty() {
+        Ok(scanned.into_iter().collect())
+    } else {
+        Err(problems)
+    }
+}
+
+/// The digest of the exact audited state.
+pub(crate) fn state(locks: &[Lock], tools: &[Tool]) -> String {
+    let mut lines: Vec<String> = locks
+        .iter()
+        .map(|lock| format!("lock {} {}\n", lock.sha256, lock.path))
+        .chain(tools.iter().map(|tool| {
+            format!(
+                "tool {} {} {}\n",
+                tool.ecosystem, tool.package, tool.version
+            )
+        }))
+        .collect();
+    lines.sort();
+    hex::encode(&Sha256::digest(lines.concat().as_bytes()))
+}
+
+fn purl(tool: &Tool) -> String {
+    let (kind, name) = match tool.ecosystem.as_str() {
+        "crates.io" => ("cargo", tool.package.clone()),
+        "npm" => ("npm", tool.package.clone()),
+        "PyPI" => ("pypi", tool.package.clone()),
+        _ => ("golang", tool.package.clone()),
+    };
+    let version = tool.version.split('+').next().unwrap_or(&tool.version);
+    format!("pkg:{kind}/{name}@{version}")
+}
+
+/// A CycloneDX document of the tools, for the scanner that reads SBOMs.
+pub(crate) fn sbom(tools: &[Tool]) -> Json {
+    Json::object([
+        ("bomFormat", Json::from("CycloneDX")),
+        ("specVersion", Json::from("1.5")),
+        ("version", Json::from(1_i64)),
+        (
+            "components",
+            tools
+                .iter()
+                .map(|tool| {
+                    Json::object([
+                        ("type", Json::from("library")),
+                        ("name", Json::from(tool.package.as_str())),
+                        (
+                            "version",
+                            Json::from(tool.version.split('+').next().unwrap_or(&tool.version)),
+                        ),
+                        ("purl", Json::from(purl(tool))),
+                    ])
+                })
+                .collect(),
+        ),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_shipped_lock_family_is_routed_and_an_unrouted_format_is_refused() {
+        for (path, kind) in [
+            ("crates/gts/fuzz/Cargo.lock", Kind::Cargo),
+            ("bindings/python/uv.lock", Kind::Uv),
+            ("scripts/csvw_oracle.py.lock", Kind::Uv),
+            ("crates/rdf-wasm/js/package-lock.json", Kind::Npm),
+            ("scripts/python-build-requirements.txt", Kind::Requirements),
+        ] {
+            assert_eq!(classify(path), Ok(Some(kind)), "{path}");
+        }
+        assert_eq!(classify("scripts/python-build-requirements.in"), Ok(None));
+        assert_eq!(classify("docs/lockfile.md"), Ok(None));
+        assert!(classify("web/yarn.lock").is_err());
+        assert!(classify("web/pnpm-lock.yaml").is_err());
+    }
+
+    #[test]
+    fn a_release_download_without_a_tool_entry_or_with_a_stale_version_fails_the_audit() {
+        let row = "uv\tuv-runtime\tnowhere.yml\tuv-0.13.10.tar.gz\tsha256\tabc\n";
+        let tool = "[[tool]]\nkey = \"uv-runtime\"\necosystem = \"PyPI\"\npackage = \"uv\"\nversion = \"0.13.10\"\n";
+        let root = Path::new("/nonexistent");
+        let accepted = tools(root, tool, row, &[]).expect("a covered download passes");
+        assert_eq!(accepted.len(), 1);
+        assert!(tools(root, "", row, &[]).is_err(), "no ledger entry");
+        assert!(
+            tools(root, &tool.replace("0.13.10", "0.9.0"), row, &[]).is_err(),
+            "stale version"
+        );
+        let unscanned = "[[unscanned]]\nkey = \"uv-runtime\"\nreason = \"No advisory data is published for this tool at all.\"\n";
+        assert_eq!(tools(root, unscanned, row, &[]).expect("explained"), []);
+    }
+
+    #[test]
+    fn the_state_digest_changes_with_a_lock_or_a_tool_and_ignores_order() {
+        let lock = |path: &str, digest: &str| Lock {
+            path: path.to_owned(),
+            kind: Kind::Cargo,
+            sha256: digest.to_owned(),
+        };
+        let tool = Tool {
+            ecosystem: "PyPI".to_owned(),
+            package: "uv".to_owned(),
+            version: "0.13.10".to_owned(),
+        };
+        let base = state(
+            &[lock("a", "1"), lock("b", "2")],
+            std::slice::from_ref(&tool),
+        );
+        assert_eq!(
+            base,
+            state(
+                &[lock("b", "2"), lock("a", "1")],
+                std::slice::from_ref(&tool)
+            )
+        );
+        assert_ne!(
+            base,
+            state(
+                &[lock("a", "1"), lock("b", "3")],
+                std::slice::from_ref(&tool)
+            )
+        );
+        assert_ne!(base, state(&[lock("a", "1"), lock("b", "2")], &[]));
+    }
+}

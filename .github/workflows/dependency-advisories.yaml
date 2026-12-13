@@ -4,9 +4,12 @@ name: Dependency advisories
 
 on:
   pull_request:
+  push:
+    branches: [main]
   schedule:
     - cron: "17 10 * * *"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -14,11 +17,13 @@ permissions:
 env:
   RUSTSEC_REVISION: 9af89d8dc6de67777f9d58b78106c8add835ea2b
   RUSTSEC_CHECKOUT: .advisory-input/advisory-dbs/advisory-db-3157b0e258782691
+  GHSA_REVISION: 17164833e91485af2f4a604145bfaa199fdeac07
+  GHSA_CHECKOUT: .advisory-input/github-advisory-database
 
 jobs:
   cargo-advisories:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -37,36 +42,58 @@ jobs:
           path: ${{ env.RUSTSEC_CHECKOUT }}
           persist-credentials: false
 
-      - name: Verify RustSec database revision and freshness
-        shell: bash
-        run: |
-          set -euo pipefail
-          receipt="$RUNNER_TEMP/advisory-evidence/rustsec-revision.txt"
-          if [[ ! -d "$RUSTSEC_CHECKOUT/.git" ]] ||
-              ! git -C "$RUSTSEC_CHECKOUT" log -1 --format='%H %ct' > "$receipt"; then
-            echo "::error::Unable to read the pinned RustSec checkout. Check availability of $RUSTSEC_REVISION."
-            exit 1
-          fi
-          read -r revision published < "$receipt"
-          if [[ "$revision" != "$RUSTSEC_REVISION" || ! "$published" =~ ^[0-9]+$ ]]; then
-            echo "::error::The pinned RustSec database is missing or has the wrong revision."
-            exit 1
-          fi
-          now=$(date -u +%s)
-          age=$((now - published))
-          # A fresh download of an old commit does not refresh its advisories.
-          if ((age < 0 || age > 7 * 24 * 60 * 60)); then
-            echo "::error::RustSec snapshot $revision is outside its seven-day validity window. Verify the upstream commit time and update RUSTSEC_REVISION."
-            exit 1
-          fi
+      - name: Check out the pinned GitHub advisory database
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: github/advisory-database
+          ref: ${{ env.GHSA_REVISION }}
+          path: ${{ env.GHSA_CHECKOUT }}
+          sparse-checkout: advisories/github-reviewed
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
         with:
           toolchain: nightly # keep in sync with rust-toolchain.toml
 
+      - name: Build the advisory gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p helper-census --bin advisory-gate
+          printf 'GATE=%s\n' "$PWD/target/debug/advisory-gate" >> "$GITHUB_ENV"
+
+      - name: Verify advisory database revisions and freshness
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/advisory-evidence"
+          # A fresh download of an old commit does not refresh its advisories.
+          for database in RUSTSEC GHSA; do
+            revision="${database}_REVISION"
+            checkout="${database}_CHECKOUT"
+            if ! "$GATE" freshness --checkout "${!checkout}" --revision "${!revision}" \
+                --max-age-days 7 --receipt "$evidence/${database,,}-revision.txt"; then
+              echo "::error::The ${database} advisory snapshot is unavailable, has the wrong revision or is outside its seven-day validity window. Update ${revision} to a reviewed commit of the upstream database."
+              exit 1
+            fi
+          done
+
       - name: Install the Cargo advisory checker
         uses: ./.github/actions/verified-cargo-deny
+
+      - name: Install the lockfile advisory scanner
+        uses: ./.github/actions/verified-osv-scanner
+
+      - name: Inventory the audited locks and release tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/advisory-evidence"
+          git rev-parse HEAD > "$evidence/source-revision.txt"
+          "$GATE" inventory --root . --out "$evidence/inventory"
+          cp "$evidence/inventory/lock-state.txt" "$evidence/lock-state.txt"
+          cp advisory-exceptions.toml "$evidence/advisory-exceptions.toml"
 
       - name: Audit every tracked Cargo lock
         shell: bash
@@ -77,19 +104,10 @@ jobs:
           evidence="$RUNNER_TEMP/advisory-evidence"
           inputs="$RUNNER_TEMP/advisory-input"
           mkdir -p "$inputs"
-          git rev-parse HEAD > "$evidence/source-revision.txt"
           cargo --version --verbose > "$evidence/cargo-version.txt"
           cargo-deny --version > "$evidence/scanner-version.txt"
-          for required in Cargo.lock crates/capnp/codegen/Cargo.lock crates/gts/fuzz/Cargo.lock \
-              crates/jsonschema/tests/preserve_order_consumer/Cargo.lock \
-              docs/examples/shacl-rust-model/Cargo.lock; do
-            if ! git ls-files --error-unmatch -- "$required" > /dev/null || [[ ! -f "$required" ]]; then
-              echo "::error::Required Cargo lock is missing or untracked at $required."
-              exit 1
-            fi
-          done
-          git ls-files -z -- Cargo.lock ':(glob)**/Cargo.lock' > "$inputs/locks"
-          mapfile -d '' -t locks < "$inputs/locks"
+          jq -r '.[] | select(.kind == "cargo") | .path' "$evidence/inventory/manifest.json" > "$inputs/locks"
+          mapfile -t locks < "$inputs/locks"
           for lock in "${locks[@]}"; do
             manifest="${lock%Cargo.lock}Cargo.toml"
             if [[ ! -f "$lock" || -L "$lock" || ! -f "$manifest" || -L "$manifest" ]]; then
@@ -97,7 +115,6 @@ jobs:
               exit 1
             fi
           done
-          sha256sum -- "${locks[@]}" > "$evidence/cargo-locks.sha256"
 
           retain_registry_records() {
             local graph="$1" destination="$2"
@@ -169,29 +186,90 @@ jobs:
             if ! retain_registry_records "$report/resolved-metadata.json" "$report"; then
               failed=1
             fi
-            if ! cargo-deny --locked --offline --all-features --workspace --format json \
-                    --manifest-path "$manifest" --metadata-path "$metadata" --config "$PWD/.github/cargo-advisories.toml" \
-                    check --audit-compatible-output -D index-failure -D yanked -D vulnerability \
-                    -D advisory-ignored -D yanked-ignored advisories \
-                    > "$report/rustsec.json" 2> "$report/cargo-deny.jsonl" ||
-                ! jq -es 'all(.[]; .fields.level != "ERROR" and .fields.severity != "error")' \
+            # Findings are judged against the exception ledger by the gate; the scanner
+            # itself runs without ignores and only vulnerability or yank diagnostics may
+            # be errors.
+            cargo-deny --locked --offline --all-features --workspace --format json \
+                --manifest-path "$manifest" --metadata-path "$metadata" --config "$PWD/.github/cargo-advisories.toml" \
+                check --audit-compatible-output -D index-failure advisories \
+                > "$report/rustsec.json" 2> "$report/cargo-deny.jsonl" || true
+            if ! jq -es 'all(.[]; .fields.level != "ERROR" and
+                  (.fields.severity != "error" or .fields.code == "vulnerability" or .fields.code == "yanked"))' \
                     "$report/cargo-deny.jsonl" > /dev/null ||
                 ! jq -es 'length == 1 and (.[0] |
                   .lockfile["dependency-count"] > 0 and .settings.ignore == [] and
-                  .vulnerabilities == [])' "$report/rustsec.json" > /dev/null ||
-                ! jq -es 'all(.[]; .yanked == false)' "$report/registry-versions.jsonl" > /dev/null; then
-              echo "::error::Advisory or yank checks failed for $lock. See the retained Cargo diagnostics."
+                  (.vulnerabilities | type == "array"))' "$report/rustsec.json" > /dev/null ||
+                ! test -s "$report/registry-versions.jsonl"; then
+              echo "::error::The Cargo advisory scan of $lock did not complete. See the retained Cargo diagnostics."
               failed=1
             fi
             echo "::endgroup::"
           done
-          sha256sum --check "$evidence/cargo-locks.sha256"
           exit "$failed"
+
+      - name: Audit the npm and Python locks and the installed release tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/advisory-evidence"
+          inventory="$evidence/inventory"
+          database="$RUNNER_TEMP/osv-database"
+          mkdir -p "$evidence/osv"
+          # The scanner reads the pinned GitHub advisory database, never the live service.
+          for ecosystem in npm PyPI crates.io Go; do
+            mkdir -p "$database/osv-scalibr/$ecosystem"
+            find "$GHSA_CHECKOUT/advisories/github-reviewed" -name '*.json' -print0 |
+              xargs -0 jq -r --arg ecosystem "$ecosystem" \
+                'select(any(.affected[]?; .package.ecosystem == $ecosystem)) | input_filename' |
+              LC_ALL=C sort | zip -X -q -j "$database/osv-scalibr/$ecosystem/all.zip" -@
+          done
+          (cd "$database" && sha256sum osv-scalibr/*/all.zip) > "$evidence/osv/database.sha256"
+          osv-scanner --version > "$evidence/osv/scanner-version.txt"
+          mapfile -t staged < <(jq -r '.[] | select(.staged != null and .kind != "tools") | .staged' "$inventory/manifest.json")
+          arguments=()
+          for file in "${staged[@]}"; do
+            arguments+=(-L "$inventory/$file")
+          done
+          status=0
+          OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="$database" osv-scanner scan source \
+            --offline-vulnerabilities --no-resolve --format json \
+            --output-file "$evidence/osv/report.json" "${arguments[@]}" \
+            --sbom "$inventory/stage/tools/tools.cdx.json" \
+            > "$evidence/osv/scan.log" 2>&1 || status=$?
+          # Exit status 1 reports vulnerabilities, which the gate judges; anything else is a scanner failure.
+          if ((status > 1)); then
+            echo "::error::osv-scanner failed with status $status. See osv/scan.log in the retained evidence."
+            exit 1
+          fi
+          # A lock that yielded no packages was not audited.
+          for file in "${staged[@]}" stage/tools/tools.cdx.json; do
+            if ! grep -F "/$file file and found" "$evidence/osv/scan.log" |
+                grep -Eq 'found [1-9][0-9]* packages'; then
+              echo "::error::osv-scanner did not read any packages from $file."
+              exit 1
+            fi
+          done
+
+      - name: Apply the exception ledger to every finding
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/advisory-evidence"
+          arguments=()
+          while IFS= read -r lock; do
+            report="$evidence/${lock%Cargo.lock}"
+            arguments+=(--cargo-deny "$report/rustsec.json=$lock" --registry "$report/registry-versions.jsonl=$lock")
+          done < <(jq -r '.[] | select(.kind == "cargo") | .path' "$evidence/inventory/manifest.json")
+          "$GATE" evaluate --exceptions advisory-exceptions.toml \
+            --manifest "$evidence/inventory/manifest.json" --osv "$evidence/osv/report.json" \
+            "${arguments[@]}" --out "$evidence/evaluation.json"
+          # The audit covers the lock state it started with.
+          test "$("$GATE" lock-state --root .)" = "$(cat "$evidence/lock-state.txt")"
 
       - name: Retain dependency advisory evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: cargo-advisory-evidence
+          name: advisory-evidence
           path: ${{ runner.temp }}/advisory-evidence
           if-no-files-found: error

@@ -30,25 +30,46 @@ stable Rust. The run artifact retains the sources, lockfile and both results.
 To check an older immutable release without publishing again, run
 **Check the published Rust quickstart** from `main` with its `rust-v` tag.
 
-## Cargo dependency advisories
+## Dependency advisories
 
 The [dependency advisory workflow](../.github/workflows/dependency-advisories.yaml)
-checks every tracked Cargo lock on pull requests and daily, and requires the
-workspace, Cap’n Proto codegen, GTS fuzz, and preserve-order consumer locks.
-Its [Cargo advisory policy](../.github/cargo-advisories.toml) scans the locked
-graph with all features and no platform filter. RustSec vulnerability
-matches, yanked versions, missing registry records, and scanner errors fail the
-job. The pinned database commit must be at most seven days old. Update
-`RUSTSEC_REVISION` to a reviewed commit from the
-[RustSec advisory database](https://github.com/RustSec/advisory-db) when the pin
-expires or when a newer snapshot must be assessed.
+audits every shipped lock and installed release tool on pull requests, on pushes
+to `main`, daily, and as a prerequisite job of each release workflow. The
+`advisory-gate` tool of `helper-census` inventories, checks and judges the
+scanners' native reports.
 
-The `cargo-advisory-evidence` Actions artifact retains the source revision,
-Cargo and scanner versions, RustSec revision and commit time, and the SHA-256
-digest of each Cargo lock. Each lockfile has a resolved graph, exact crates.io
-version records with yank flags and checksums, a native RustSec report, and the
-scanner diagnostics. Inspect the diagnostics for the affected package and
-dependency path before changing the lock.
+- **Cargo locks.** Every tracked `Cargo.lock` is scanned by cargo-deny against a
+  RustSec snapshot, with all features and no platform filter. Yanked versions
+  come from the retained crates.io index records.
+- **npm, Python and tool locks.** `package-lock.json`, `uv.lock`, uv script locks
+  and hashed requirements files are scanned by osv-scanner offline, against a
+  GitHub advisory database snapshot. Tracking a lock format with no advisory
+  route (for example `yarn.lock`) fails the audit.
+- **Installed release tools.** [`.github/advisory-tools.toml`](../.github/advisory-tools.toml)
+  maps each acquisition key of `release-downloads.tsv` to a package whose
+  advisories are checked, or states why no advisory data exists. A release
+  download missing from the ledger fails the audit.
+- **Snapshots.** Both databases are pinned by commit (`RUSTSEC_REVISION`,
+  `GHSA_REVISION`). A missing, mismatched or older-than-seven-days snapshot fails
+  the run; move the pin to a reviewed upstream commit.
+- **Exceptions.** [`advisory-exceptions.toml`](../advisory-exceptions.toml) is the
+  only way to accept a finding. Each entry names the advisory, package, version,
+  lock, dependency path, compensating control, owner and grant date, and expires
+  within 90 days. Pattern characters, expired entries and entries that no
+  scanner reports fail the run.
+
+The `advisory-evidence` Actions artifact retains the source revision, the lock
+state digest, snapshot revisions, scanner versions and reports, the resolved
+Cargo graphs, the registry records, the exception ledger and `evaluation.json`.
+
+### Release preparation
+
+The lock state digest covers the SHA-256 of every audited lock and the
+installed tool inventory. `make release-tags` runs `make release-advisory-evidence`,
+which requires a successful audit run of the exact `HEAD` commit and recomputes
+the digest from the tree (`advisory-gate verify-evidence`); any difference
+stops the release. Each release workflow also runs the audit on the tagged
+commit before it publishes.
 
 ## Cutting a release
 

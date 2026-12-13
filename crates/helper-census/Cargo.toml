@@ -13,6 +13,7 @@ rust-version.workspace = true
 keywords = ["purrdf", "clone-detection", "census"]
 categories = ["development-tools"]
 publish = false
+default-run = "helper-census"
 
 [lints]
 workspace = true
@@ -49,3 +50,6 @@ purrdf-regex.workspace = true
 purrdf-lex = { workspace = true }
 # The glossary gate uses the workspace's one bounded ECMA pattern evaluator.
 purrdf-jsonschema = { workspace = true }
+# The advisory gate reads and writes calendar dates through the shared day-count
+# law instead of a second copy.
+purrdf-xsd = { workspace = true }
