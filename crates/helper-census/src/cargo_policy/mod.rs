@@ -351,7 +351,6 @@ pub(crate) fn run(arguments: &[String]) -> ExitCode {
     }
 }
 
-/// Every seeded fixture case of the Cargo policy checks.
 /// Parse a self-test fixture. A fixture that does not parse would otherwise
 /// become an empty table and let a refusal case pass without testing anything,
 /// so it stops the self-test.
@@ -372,6 +371,7 @@ pub(super) fn fixture_toml(text: &str) -> evidence::TomlTable {
     })
 }
 
+/// Every seeded fixture case of the Cargo policy checks.
 pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     let mut cases = toolchain::self_test_cases();
     cases.extend(shards::self_test_cases());
