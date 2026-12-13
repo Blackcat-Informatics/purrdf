@@ -125,3 +125,7 @@ reason = "RustSec lists toolchain advisories under rust/, none newer than a fix 
 [[unscanned]]
 key = "published-crate"
 reason = "This row verifies the registry record of the crate just published; it installs no tool."
+
+[[unscanned]]
+key = "pypi-release-record"
+reason = "The PyPI release record is registry metadata read by the yank check, which is itself the advisory data for this download; no package is installed or scanned from it."
