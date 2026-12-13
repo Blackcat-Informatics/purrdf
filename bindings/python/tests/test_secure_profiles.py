@@ -44,7 +44,7 @@ def test_a_caller_selects_a_profile_and_may_lower_a_budget() -> None:
 
 
 @pytest.mark.parametrize(
-    ("id", "version", "request", "code"),
+    ("id", "version", "payload", "code"),
     [
         ("purrdf-secure-query-execution", 1, '{"fuel": 100000001}', "budget-above-ceiling"),
         ("purrdf-secure-query-execution", 1, '{"fuel": 1, "nope": 1}', "unknown-budget"),
@@ -55,10 +55,10 @@ def test_a_caller_selects_a_profile_and_may_lower_a_budget() -> None:
     ],
 )
 def test_a_refusal_raises_value_error_with_its_stable_code(
-    id: str, version: int, request: str | None, code: str
+    id: str, version: int, payload: str | None, code: str
 ) -> None:
     with pytest.raises(ValueError, match=f"^{code}: "):
-        purrdf.secure_profile_admit(id, version, request)
+        purrdf.secure_profile_admit(id, version, payload)
 
 
 def test_the_ceiling_itself_is_admitted() -> None:
