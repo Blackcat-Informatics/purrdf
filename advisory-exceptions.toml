@@ -25,3 +25,111 @@
 #   granted              = the review date, YYYY-MM-DD, not in the future.
 #   expires              = the last day the exception holds, YYYY-MM-DD, within 90
 #                          days after `granted`. An expired entry fails the audit.
+
+[[exception]]
+advisory = "GHSA-qwgh-2vcv-g2f7"
+ecosystem = "crates.io"
+package = "block-buffer"
+version = "0.12.0"
+lockfile = "cargo-c-0.10.23/Cargo.lock"
+dependency_path = "cargo-c > cargo > hmac > digest > block-buffer"
+compensating_control = "The buffer is reached only through cargo's registry token hashing, which the offline locked C bundle build never performs. The cargo-c release builder is ephemeral and runs only repository-pinned sources."
+owner = "release engineering"
+granted = "2026-12-13"
+expires = "2027-03-12"
+
+[[exception]]
+advisory = "GHSA-f26g-jm89-4g65"
+ecosystem = "crates.io"
+package = "gix"
+version = "0.81.0"
+lockfile = "cargo-c-0.10.23/Cargo.lock"
+dependency_path = "cargo-c > cargo > gix"
+compensating_control = "The build never opens a git repository or submodule: all sources are locked crates.io archives. The cargo-c release builder is ephemeral and runs only repository-pinned sources."
+owner = "release engineering"
+granted = "2026-12-13"
+expires = "2027-03-12"
+
+[[exception]]
+advisory = "GHSA-fr8x-3vfx-f45h"
+ecosystem = "crates.io"
+package = "gix"
+version = "0.81.0"
+lockfile = "cargo-c-0.10.23/Cargo.lock"
+dependency_path = "cargo-c > cargo > gix"
+compensating_control = "The build never opens a git repository or submodule: all sources are locked crates.io archives. The cargo-c release builder is ephemeral and runs only repository-pinned sources."
+owner = "release engineering"
+granted = "2026-12-13"
+expires = "2027-03-12"
+
+[[exception]]
+advisory = "GHSA-p3hw-mv63-rf9w"
+ecosystem = "crates.io"
+package = "gix"
+version = "0.81.0"
+lockfile = "cargo-c-0.10.23/Cargo.lock"
+dependency_path = "cargo-c > cargo > gix"
+compensating_control = "The build never opens a git repository or submodule: all sources are locked crates.io archives. The cargo-c release builder is ephemeral and runs only repository-pinned sources."
+owner = "release engineering"
+granted = "2026-12-13"
+expires = "2027-03-12"
+
+[[exception]]
+advisory = "GHSA-pg4w-g64p-qwhj"
+ecosystem = "crates.io"
+package = "gix"
+version = "0.81.0"
+lockfile = "cargo-c-0.10.23/Cargo.lock"
+dependency_path = "cargo-c > cargo > gix"
+compensating_control = "The build never opens a git repository or submodule: all sources are locked crates.io archives. The cargo-c release builder is ephemeral and runs only repository-pinned sources."
+owner = "release engineering"
+granted = "2026-12-13"
+expires = "2027-03-12"
+
+[[exception]]
+advisory = "GHSA-f89h-2fjh-2r9q"
+ecosystem = "crates.io"
+package = "gix-fs"
+version = "0.19.2"
+lockfile = "cargo-c-0.10.23/Cargo.lock"
+dependency_path = "cargo-c > cargo > gix > gix-fs"
+compensating_control = "The build never checks out a git worktree: all sources are locked crates.io archives. The cargo-c release builder is ephemeral and runs only repository-pinned sources."
+owner = "release engineering"
+granted = "2026-12-13"
+expires = "2027-03-12"
+
+[[exception]]
+advisory = "GHSA-x494-mj8g-cj27"
+ecosystem = "crates.io"
+package = "gix-pack"
+version = "0.68.0"
+lockfile = "cargo-c-0.10.23/Cargo.lock"
+dependency_path = "cargo-c > cargo > gix > gix-pack"
+compensating_control = "The build never reads git pack data: all sources are locked crates.io archives. The cargo-c release builder is ephemeral and runs only repository-pinned sources."
+owner = "release engineering"
+granted = "2026-12-13"
+expires = "2027-03-12"
+
+[[exception]]
+advisory = "GHSA-2vh6-hw4j-32ww"
+ecosystem = "crates.io"
+package = "gix-packetline"
+version = "0.21.4"
+lockfile = "cargo-c-0.10.23/Cargo.lock"
+dependency_path = "cargo-c > cargo > gix > gix-filter > gix-packetline"
+compensating_control = "The build opens no git network connection: the install runs offline on a digest-pinned archive. The cargo-c release builder is ephemeral and runs only repository-pinned sources."
+owner = "release engineering"
+granted = "2026-12-13"
+expires = "2027-03-12"
+
+[[exception]]
+advisory = "GHSA-9857-6mw7-fq2m"
+ecosystem = "crates.io"
+package = "gix-transport"
+version = "0.55.1"
+lockfile = "cargo-c-0.10.23/Cargo.lock"
+dependency_path = "cargo-c > cargo > gix > gix-transport"
+compensating_control = "The build opens no git network connection: the install runs offline on a digest-pinned archive. The cargo-c release builder is ephemeral and runs only repository-pinned sources."
+owner = "release engineering"
+granted = "2026-12-13"
+expires = "2027-03-12"
