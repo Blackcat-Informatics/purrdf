@@ -142,6 +142,8 @@ jobs:
             | sha256sum --strict --check -
           mkdir -p "$cargo_c_source"
           tar -xzf "$cargo_c_archive" -C "$cargo_c_source" --strip-components=1
+          # The release build moves the yanked pin-project-lite in this lock before it fetches.
+          bash scripts/move-cargo-c-yanked-pin.sh "$cargo_c_source"
 
       - name: Route the cargo-c lock through the Cargo audit
         shell: bash

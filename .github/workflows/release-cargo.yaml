@@ -315,6 +315,8 @@ jobs:
             | sha256sum --strict --check -
           mkdir -p "$cargo_c_source"
           tar -xzf "$cargo_c_archive" -C "$cargo_c_source" --strip-components=1
+          # The archive's lock names a yanked pin-project-lite; the audit applies the identical move.
+          bash scripts/move-cargo-c-yanked-pin.sh "$cargo_c_source"
           # release-download: cargo-c-dependencies
           CARGO_NET_OFFLINE=false cargo fetch --locked --manifest-path "$cargo_c_source/Cargo.toml"
           cargo install --offline --path "$cargo_c_source" --locked

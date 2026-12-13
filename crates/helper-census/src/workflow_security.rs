@@ -1803,6 +1803,7 @@ fn canonical_repository_build_transition(command: &str, artifact: &str) -> bool 
     matches!(
         words.as_slice(),
         ["make", "capi-bundle"]
+            | ["bash", "scripts/move-cargo-c-yanked-pin.sh", _]
             | ["python3", "scripts/package-text-lexicons.py"]
             | ["make", "w3c-earl", _]
             | [
