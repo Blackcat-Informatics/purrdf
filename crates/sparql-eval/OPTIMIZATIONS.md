@@ -39,7 +39,9 @@ contract; this file covers cost.
   one candidate row. Resident input can keep its row buffer while evaluating
   keys. Eligible sole-variable keys read their linked column directly.
   Resident keys store computed term identifiers or owned RDF values.
-  Key evaluation and projection still visit every input row.
+  Key expressions still run in input row and key order. The sparse heap
+  projects through the first key that rejects a candidate and prepares
+  the remaining keys of accepted candidates.
 - **Triple sort keys.** Component comparison uses an inline work list and
   admits extra scratch space for deeper keys.
 

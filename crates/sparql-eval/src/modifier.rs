@@ -612,22 +612,18 @@ impl OrderValues {
 
 /// Select a single winner with two projected rows of scratch. The key
 /// expressions have already run in input order.
-fn first_order_ordinal(
-    values: &[Option<ResidentOrderValue>],
-    expressions: &[OrderExpression],
-    scratch: &crate::scratch::ScratchInterner,
-    workspace: &crate::WorkspaceCapability,
+fn first_order_ordinal<'a>(
+    values: &'a [Option<ResidentOrderValue>],
+    projection: &ResidentOrderProjection<'a>,
 ) -> Result<usize, EvalError> {
-    let width = expressions.len();
-    let mut best = AdmittedVec::with_capacity(width, workspace)?;
-    let mut candidate = AdmittedVec::with_capacity(width, workspace)?;
+    let width = projection.expressions.len();
+    let mut best = AdmittedVec::with_capacity(width, projection.workspace)?;
+    let mut candidate = AdmittedVec::with_capacity(width, projection.workspace)?;
     let mut ordinal = 0;
     for (index, row) in values.chunks_exact(width).enumerate() {
-        project_resident_order_row(row, scratch, workspace, &mut candidate)?;
-        // Existing rows win ties, preserving stable input order.
-        if best.is_empty()
-            || compare_keys_admitted(&candidate, &best, expressions, workspace)?.is_lt()
-        {
+        if best.is_empty() {
+            projection.project_row(row, &mut best)?;
+        } else if projection.project_better(row, &best, &mut candidate, false)? {
             std::mem::swap(&mut best, &mut candidate);
             ordinal = index;
         }
@@ -636,33 +632,83 @@ fn first_order_ordinal(
     Ok(ordinal)
 }
 
-fn project_resident_order_row<'a>(
-    row: &'a [Option<ResidentOrderValue>],
+struct ResidentOrderProjection<'a> {
+    expressions: &'a [OrderExpression],
     scratch: &'a crate::scratch::ScratchInterner,
-    workspace: &crate::WorkspaceCapability,
-    keys: &mut AdmittedVec<OwnedSortKey<'a>>,
-) -> Result<(), EvalError> {
-    for cell in row {
-        let term = cell.as_ref().map(|value| value.term(scratch));
-        keys.push(project_admitted(term, workspace)?)?;
+    workspace: &'a crate::WorkspaceCapability,
+    #[cfg(test)]
+    comparisons: std::cell::Cell<usize>,
+    #[cfg(test)]
+    projections: std::cell::Cell<usize>,
+}
+
+impl<'a> ResidentOrderProjection<'a> {
+    fn project_cell(
+        &self,
+        cell: Option<&'a ResidentOrderValue>,
+    ) -> Result<OwnedSortKey<'a>, EvalError> {
+        #[cfg(test)]
+        self.projections.set(self.projections.get() + 1);
+        let term = cell.map(|value| value.term(self.scratch));
+        project_admitted(term, self.workspace)
     }
-    Ok(())
+
+    fn project_row(
+        &self,
+        row: &'a [Option<ResidentOrderValue>],
+        keys: &mut AdmittedVec<OwnedSortKey<'a>>,
+    ) -> Result<(), EvalError> {
+        for cell in row {
+            keys.push_reserved(self.project_cell(cell.as_ref())?);
+        }
+        Ok(())
+    }
+
+    /// Test the candidate against the current boundary. A losing prefix
+    /// settles the row before any remaining keys need projection.
+    fn project_better(
+        &self,
+        row: &'a [Option<ResidentOrderValue>],
+        boundary: &[OwnedSortKey<'a>],
+        candidate: &mut AdmittedVec<OwnedSortKey<'a>>,
+        reversed: bool,
+    ) -> Result<bool, EvalError> {
+        #[cfg(test)]
+        self.comparisons.set(self.comparisons.get() + 1);
+        let winner = if reversed {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
+        for (column, ((cell, incumbent), expression)) in
+            row.iter().zip(boundary).zip(self.expressions).enumerate()
+        {
+            let key = self.project_cell(cell.as_ref())?;
+            let order = compare_key_admitted(&key, incumbent, expression, self.workspace)?;
+            if order != Ordering::Equal && order != winner {
+                return Ok(false);
+            }
+            candidate.push_reserved(key);
+            if order == winner {
+                self.project_row(&row[column + 1..], candidate)?;
+                return Ok(true);
+            }
+        }
+        // The candidate has a later original ordinal, so wins a suffix tie.
+        Ok(reversed)
+    }
 }
 
 /// Retain projected keys for the heap slots and one candidate row.
 /// The original ordinal breaks ties independently of the slot assigned.
-fn projected_order_heap<'a, F>(
+fn projected_order_heap<'a>(
     values: &'a [Option<ResidentOrderValue>],
-    scratch: &'a crate::scratch::ScratchInterner,
-    workspace: &crate::WorkspaceCapability,
+    projection: &ResidentOrderProjection<'a>,
     page: std::ops::Range<usize>,
-    width: usize,
     reversed: bool,
-    mut compare: F,
-) -> Result<AdmittedVec<usize>, EvalError>
-where
-    F: FnMut(&[OwnedSortKey<'a>], &[OwnedSortKey<'a>]) -> Result<Ordering, EvalError>,
-{
+) -> Result<AdmittedVec<usize>, EvalError> {
+    let width = projection.expressions.len();
+    let workspace = projection.workspace;
     let keep = page.end;
     let cells = keep
         .checked_mul(width)
@@ -673,27 +719,30 @@ where
     let mut candidate = AdmittedVec::with_capacity(width, workspace)?;
     let slot_keys = |slot: usize| slot * width..(slot + 1) * width;
     let orient = |order: Ordering| if reversed { order.reverse() } else { order };
-    let compare_slots =
-        |compare: &mut F, keys: &[OwnedSortKey<'a>], ordinals: &[usize], left, right| {
-            compare(&keys[slot_keys(left)], &keys[slot_keys(right)])
-                .map(|order| orient(order.then_with(|| ordinals[left].cmp(&ordinals[right]))))
-        };
+    let compare_slots = |keys: &[OwnedSortKey<'a>], ordinals: &[usize], left, right| {
+        #[cfg(test)]
+        projection.comparisons.set(projection.comparisons.get() + 1);
+        compare_keys_admitted(
+            &keys[slot_keys(left)],
+            &keys[slot_keys(right)],
+            projection.expressions,
+            workspace,
+        )
+        .map(|order| orient(order.then_with(|| ordinals[left].cmp(&ordinals[right]))))
+    };
     for (ordinal, row) in values.chunks_exact(width).enumerate() {
         if heap.len() < keep {
-            project_resident_order_row(row, scratch, workspace, &mut retained)?;
-            heap.push(ordinals.len())?;
-            ordinals.push(ordinal)?;
+            projection.project_row(row, &mut retained)?;
+            heap.push_reserved(ordinals.len());
+            ordinals.push_reserved(ordinal);
             owners::window_sift_up(heap.as_mut_slice(), &mut |left, right| {
-                compare_slots(&mut compare, &retained, &ordinals, left, right)
+                compare_slots(&retained, &ordinals, left, right)
             })?;
             continue;
         }
-        project_resident_order_row(row, scratch, workspace, &mut candidate)?;
         let worst = heap[0];
         let range = slot_keys(worst);
-        // Later ordinals win equal keys only when selecting the suffix.
-        let order = compare(&candidate, &retained[range.clone()])?.then(Ordering::Greater);
-        if orient(order).is_lt() {
+        if projection.project_better(row, &retained[range.clone()], &mut candidate, reversed)? {
             for (old, new) in retained.as_mut_slice()[range]
                 .iter_mut()
                 .zip(candidate.as_mut_slice())
@@ -702,13 +751,13 @@ where
             }
             ordinals.as_mut_slice()[worst] = ordinal;
             owners::window_sift_down(heap.as_mut_slice(), &mut |left, right| {
-                compare_slots(&mut compare, &retained, &ordinals, left, right)
+                compare_slots(&retained, &ordinals, left, right)
             })?;
         }
         candidate.clear();
     }
     owners::sort_heap_page(heap.as_mut_slice(), page.start, &mut |left, right| {
-        compare_slots(&mut compare, &retained, &ordinals, left, right)
+        compare_slots(&retained, &ordinals, left, right)
     })?;
     for slot in heap.as_mut_slice() {
         *slot = ordinals[*slot];
@@ -932,32 +981,25 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
             && ctx.expression_barrier.observed().is_none()
             && let OrderValues::Resident(values) = &self.values
         {
-            #[cfg(test)]
-            let comparisons = std::cell::Cell::new(0);
-            let rows = if page.end == 1 {
-                let mut ordinal =
-                    first_order_ordinal(values, expressions, &ctx.scratch, &ctx.growth)?;
+            let projection = ResidentOrderProjection {
+                expressions,
+                scratch: &ctx.scratch,
+                workspace: &ctx.growth,
                 #[cfg(test)]
-                comparisons.set(rows.len() - 1);
+                comparisons: std::cell::Cell::new(0),
+                #[cfg(test)]
+                projections: std::cell::Cell::new(0),
+            };
+            let rows = if page.end == 1 {
+                let mut ordinal = first_order_ordinal(values, &projection)?;
                 rows.place_ordered_page_admitted(
                     0,
                     std::slice::from_mut(&mut ordinal),
                     &ctx.growth,
                 )?
             } else {
-                let mut order = projected_order_heap(
-                    values,
-                    &ctx.scratch,
-                    &ctx.growth,
-                    retained_page.clone(),
-                    width,
-                    reversed,
-                    |left, right| {
-                        #[cfg(test)]
-                        comparisons.set(comparisons.get() + 1);
-                        compare_keys_admitted(left, right, expressions, &ctx.growth)
-                    },
-                )?;
+                let mut order =
+                    projected_order_heap(values, &projection, retained_page.clone(), reversed)?;
                 let selected = &mut order.as_mut_slice()[retained_page];
                 if reversed {
                     selected.reverse();
@@ -969,8 +1011,8 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 let (windows, previous_comparisons, projections) = work.get();
                 work.set((
                     windows + 1,
-                    previous_comparisons + comparisons.get(),
-                    projections + values.len(),
+                    previous_comparisons + projection.comparisons.get(),
+                    projections + projection.projections.get(),
                 ));
             });
             return Ok(OrderStep::Complete(self.lift.attach(node).finish(
@@ -1730,15 +1772,26 @@ pub(crate) fn compare_keys_admitted(
     workspace: &crate::WorkspaceCapability,
 ) -> Result<Ordering, EvalError> {
     for ((left, right), expression) in left.iter().zip(right).zip(exprs) {
-        let mut order = total_order_admitted(&left.key, &right.key, workspace)?;
-        if matches!(expression, OrderExpression::Desc(_)) {
-            order = order.reverse();
-        }
+        let order = compare_key_admitted(left, right, expression, workspace)?;
         if order != Ordering::Equal {
             return Ok(order);
         }
     }
     Ok(Ordering::Equal)
+}
+
+fn compare_key_admitted(
+    left: &OwnedSortKey<'_>,
+    right: &OwnedSortKey<'_>,
+    expression: &OrderExpression,
+    workspace: &crate::WorkspaceCapability,
+) -> Result<Ordering, EvalError> {
+    let order = total_order_admitted(&left.key, &right.key, workspace)?;
+    Ok(if matches!(expression, OrderExpression::Desc(_)) {
+        order.reverse()
+    } else {
+        order
+    })
 }
 
 /// A literal's value-space **comparability class** — the coarsest partition under
@@ -7560,7 +7613,12 @@ mod tests {
                             "count={count}, order={order}, projection={projection}, offset={offset}, limit={limit}"
                         );
                         if limit != 0 {
-                            assert_eq!(work.2, count * width);
+                            assert!((count..=count * width).contains(&work.2));
+                            let sparse = matches!((offset, limit), (0, 1) | (3, 4))
+                                || (offset == count - 7 && limit == 3);
+                            if sparse && width > 1 {
+                                assert!(work.2 < count * width, "a losing prefix skips its keys");
+                            }
                         }
                         if limit > 0 && offset + limit <= 15 {
                             assert_eq!(work.0, 1, "ordinary SELECT must use its finite window");
@@ -7611,6 +7669,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn order_window_resumes_exists_before_reading_later_slots() {
+        let dataset = RdfDatasetBuilder::new().freeze().unwrap();
+        let parser = purrdf_sparql_algebra::SparqlParser::new();
+        let text = "SELECT ?row ?key WHERE {
+            VALUES (?row ?key) {
+                (0 UNDEF) (1 1) (2 2) (3 2) (4 4) (5 4) (6 6) (7 7)
+                (8 8) (9 9) (10 10) (11 11) (12 12) (13 13) (14 14) (15 15)
+            }
+        } ORDER BY DESC(EXISTS { VALUES ?hit { 2 4 } FILTER (?hit = ?key) }) ?key";
+        let reference = parser.parse_query(text).unwrap();
+        let page = parser
+            .parse_query(&format!("{text} LIMIT 2 OFFSET 1"))
+            .unwrap();
+        let reference = eval(reference.pattern(), &mut EvalCtx::new(dataset.as_ref())).unwrap();
+        ORDER_WINDOW_WORK.with(|work| work.set((0, 0, 0)));
+        let page = eval(page.pattern(), &mut EvalCtx::new(dataset.as_ref())).unwrap();
+        assert_eq!(&page.rows[..], &reference.rows[1..3]);
+        assert_eq!(ORDER_WINDOW_WORK.with(|work| work.replace((0, 0, 0))).0, 1);
     }
 
     #[test]

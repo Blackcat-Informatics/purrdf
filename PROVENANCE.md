@@ -325,6 +325,8 @@ partition reaches that bound.
 compares intermediate representations that retain positions or copy values.
 The resident finite-order path keeps computed term identifiers and borrows the
 corresponding arena values during key projection.
+Sparse heaps project candidate keys in comparison order and defer later
+keys until a candidate can reach the retained boundary.
 
 [Optimal Aggregation Algorithms for Middleware](https://doi.org/10.1006/jcss.2002.1854)
 derives a stopping threshold from sorted score access and monotone aggregation.
