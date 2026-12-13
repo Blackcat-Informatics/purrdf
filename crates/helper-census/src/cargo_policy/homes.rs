@@ -31,9 +31,9 @@ pub(super) fn is_rust_path(path: &str) -> bool {
     path.split("::").all(identifier)
 }
 
-/// `text` with line comments and (nested) block comments removed. String,
-/// raw string and character literals are copied through whole, so a comment
-/// marker inside one is not a comment. Newlines survive.
+/// `text` with line comments and (nested) block comments removed and string
+/// and raw string literals emptied, so neither a comment marker inside a
+/// literal nor an item spelled in one is taken for code.
 fn rust_code(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut code = String::with_capacity(text.len());
@@ -73,9 +73,20 @@ fn rust_code(text: &str) -> String {
                 }
                 copied = at;
             }
-            (b'"', _) => at = skip_string(bytes, at),
+            (b'"', _) => {
+                code.push_str(&text[copied..at]);
+                code.push_str("\"\"");
+                at = skip_string(bytes, at);
+                copied = at;
+            }
             (b'r', Some(b'"' | b'#')) if at == 0 || !is_word(bytes[at - 1]) => {
-                at = skip_raw_string(bytes, at);
+                let end = skip_raw_string(bytes, at);
+                if end > at + 1 {
+                    code.push_str(&text[copied..at]);
+                    code.push_str("\"\"");
+                    copied = end;
+                }
+                at = end;
             }
             (b'\'', _) => at = skip_character(bytes, at),
             _ => at += 1,
@@ -363,7 +374,7 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
     let files = [
         (
             "lib.rs",
-            "//! Mentions `mod json;` and `fn ghost` only in prose.\npub mod scan;\npub(crate) mod nested;\nmod json_escape;\npub mod bench;\npub use scan::find_byte as first_byte;\n/* outer /* inner */ fn commented_out() {} */\npub fn after_nested() {}\nconst OPEN: &str = \"/*\";\npub fn after_literal() {}\nhasher!(\n    /// A generated hasher.\n    FixedHasher,\n    Selected\n);\nfn body() {\n    println!(\"{}\", Phantom);\n}\n",
+            "//! Mentions `mod json;` and `fn ghost` only in prose.\npub mod scan;\npub(crate) mod nested;\nmod json_escape;\npub mod bench;\npub use scan::find_byte as first_byte;\n/* outer /* inner */ fn commented_out() {} */\npub fn after_nested() {}\nconst OPEN: &str = \"/*\";\npub fn after_literal() {}\nconst HELP: &str = \"fn in_literal() {}\";\nconst RAW: &str = r#\"fn in_raw() {}\"#;\nhasher!(\n    /// A generated hasher.\n    FixedHasher,\n    Selected\n);\nfn body() {\n    println!(\"{}\", Phantom);\n}\n",
         ),
         (
             "bench.rs",
@@ -401,6 +412,8 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
         ("fixture_lex::nested::deeper::Leaf::grow", true),
         ("fixture_lex::after_nested", true),
         ("fixture_lex::after_literal", true),
+        ("fixture_lex::in_literal", false),
+        ("fixture_lex::in_raw", false),
         ("fixture_lex::json", false),
         ("fixture_lex::scan::find_bytes", false),
         ("fixture_lex::ghost", false),

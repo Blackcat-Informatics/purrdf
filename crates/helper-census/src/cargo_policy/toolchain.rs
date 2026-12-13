@@ -110,7 +110,8 @@ fn steps(text: &str) -> Vec<(usize, String)> {
     for line in text.split_inclusive('\n') {
         let item = list_item(line);
         let content = !line.trim().is_empty();
-        if item.is_none() && content && leading_whitespace(line) < base {
+        let boundary = content && !line.trim_start().starts_with('#');
+        if item.is_none() && boundary && leading_whitespace(line) < base {
             if base != usize::MAX {
                 job += 1;
             }
@@ -187,6 +188,7 @@ fn audit(text: &str, channel: &str) -> Vec<String> {
             line.find("uses:").is_some_and(|at| {
                 line[at + "uses:".len()..]
                     .trim_start()
+                    .trim_start_matches(['"', '\''])
                     .starts_with("dtolnay/rust-toolchain@")
             })
         });
@@ -317,6 +319,20 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
             "toolchain: an adjacent job's escape does not excuse a drifting step",
             !audit(
                 &format!("{drifting}  b:\n    runs-on: x\n    steps:\n      - name: Check\n        run: true\n        env:\n          RUSTUP_TOOLCHAIN: \"1.98\"\n"),
+                "nightly",
+            )
+            .is_empty(),
+        ),
+        (
+            "toolchain: a quoted action reference is still an install step",
+            !audit(&drifting.replace("uses: dtolnay", "uses: \"dtolnay").replace("@abc", "@abc\""), "nightly")
+                .is_empty()
+                && audit(matching, "nightly").is_empty(),
+        ),
+        (
+            "toolchain: a job-level comment between steps does not end the lookahead",
+            audit(
+                &format!("{drifting}\n  # a comment at job-key depth\n      - name: Check\n        run: cargo check\n        env:\n          RUSTUP_TOOLCHAIN: \"1.98\"\n"),
                 "nightly",
             )
             .is_empty(),

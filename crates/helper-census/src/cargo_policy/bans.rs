@@ -1010,10 +1010,14 @@ pub(super) fn lock_failures(
 }
 
 /// Every real package name a dependency table declares: an alias's
-/// `package` value, otherwise its key.
+/// `package` value, otherwise its key. An inherited entry
+/// (`name.workspace = true`) names the package its workspace declaration
+/// does, which the `[workspace.dependencies]` scan of the owning manifest
+/// already judges, so it adds none here.
 fn declared_names(dependencies: Option<&Value>, names: &mut BTreeSet<String>) {
     for (alias, declaration) in table(dependencies).into_iter().flatten() {
         let package = match declaration {
+            Value::Table(fields) if fields.get("workspace") == Some(&Value::Bool(true)) => continue,
             Value::Table(fields) => string(fields, "package").unwrap_or(alias),
             _ => alias,
         };
@@ -1146,7 +1150,14 @@ fn expand(root: &Path, pattern: &str) -> Result<Vec<String>, Error> {
             let directory = root.join(base);
             let entries = match std::fs::read_dir(&directory) {
                 Ok(entries) => entries,
-                Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(cause)
+                    if matches!(
+                        cause.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    continue;
+                }
                 Err(cause) => {
                     return Err(Error::Read {
                         path: directory,
@@ -1562,6 +1573,27 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
                 && lock_failures(FUZZ_LOCK, fuzz_lock, &parsed(fuzz_lock), Some("changed")).len()
                     == 2
                 && lock_failures("Cargo.lock", fuzz_lock, &parsed(fuzz_lock), None).len() == 2,
+        ),
+        (
+            "bans: a glob over member directories steps over regular files",
+            purrdf_testkit::TempDir::for_unit_test().is_ok_and(|directory| {
+                let root = directory.path();
+                std::fs::create_dir_all(root.join("groups/one/a")).is_ok()
+                    && std::fs::write(root.join("groups/README.md"), "x").is_ok()
+                    && expand(root, "groups/*/*").is_ok_and(|found| found == ["groups/one/a"])
+                    && expand(root, "missing/*").is_ok_and(|found| found.is_empty())
+            }),
+        ),
+        (
+            "bans: an inherited alias is judged by its workspace declaration, not its local key",
+            declared("[dependencies]\nhex.workspace = true\n").is_empty()
+                && !declared("[dependencies]\nhex = { version = \"0.4\" }\n").is_empty()
+                && manifest_banned_declarations(
+                    &parsed("[workspace.dependencies]\nhex = { package = \"hex\", version = \"0.4\" }\n"),
+                    banned,
+                )
+                .0
+                .contains("hex"),
         ),
         (
             "bans: a replace key names its package in short and source-qualified form",

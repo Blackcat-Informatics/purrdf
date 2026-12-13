@@ -218,7 +218,11 @@ fn merge(facts: &mut Facts, lock: &TomlTable, full: &Graph<'_>, wasm: &Graph<'_>
                 &full.reach(Graph::members(&full.workspace), ALL_KINDS, Some(name)),
             );
             closure = reachable_external.difference(&kept).count();
-            let own = names_in(full, &full.reach(ids.iter().copied(), ALL_KINDS, None));
+            let seeds = ids.iter().copied().filter(|id| {
+                Graph::members(&full.workspace)
+                    .any(|member| full.edges[member].iter().any(|(dep, _)| dep == id))
+            });
+            let own = names_in(full, &full.reach(seeds, ALL_KINDS, None));
             facts
                 .closure_of_direct
                 .entry((*name).to_owned())
@@ -470,10 +474,18 @@ fn render(packages: &Packages) -> String {
     out
 }
 
-/// The authored head of the ledger, everything above the marker.
-fn head(text: &str) -> String {
-    let head = text.split_once(MARKER).map_or(text, |(head, _)| head);
-    format!("{}\n\n", head.trim_end_matches('\n'))
+/// The authored head of the ledger, everything above the marker. The marker
+/// must occur exactly once: without it the whole file would be taken for the
+/// head and the package tables appended a second time.
+fn head(text: &str) -> Result<String, Error> {
+    let count = text.matches(MARKER).count();
+    let Some((head, _)) = text.split_once(MARKER).filter(|_| count == 1) else {
+        return Err(Error::Invariant(format!(
+            "{LEDGER} holds the section marker {count} times; restore the single line `{MARKER}` \
+             above the rendered package tables before running update-metrics"
+        )));
+    };
+    Ok(format!("{}\n\n", head.trim_end_matches('\n')))
 }
 
 /// (new table, skeleton names added, stale names kept). A vanished package's
@@ -793,7 +805,7 @@ pub(super) fn update_metrics(evidence: &mut Evidence) -> Result<super::Outcome, 
     let document = evidence.toml(LEDGER)?;
     let (rows, skeletons, stale) = updated(&packages(&document)?, &facts);
     let path = evidence.root().join(LEDGER);
-    std::fs::write(&path, head(&text) + &render(&rows))
+    std::fs::write(&path, head(&text)? + &render(&rows))
         .map_err(|cause| Error::Write { path, cause })?;
     let mut lines: Vec<String> = skeletons
         .iter()
@@ -894,6 +906,64 @@ fn fixture_metadata(dev_on_wasm: bool, members: &[&str]) -> Option<Metadata> {
         dep("y", "null"),
     );
     Metadata::parse(purrdf_lex::json::read(&text).ok()?, "fixture").ok()
+}
+
+/// Facts for a workspace whose member `a` depends directly on `p` v1 and on
+/// `q`, while only `p` v2 (through `q`) reaches `leaf`.
+fn two_version_facts() -> Option<Facts> {
+    let package = |id: &str, name: &str, version: &str| {
+        let source = if id == "a" {
+            "null"
+        } else {
+            "\"registry+fixture\""
+        };
+        format!(
+            r#"{{"id":"{id}","name":"{name}","version":"{version}","source":{source},"publish":null,"targets":[{{"name":"{name}","kind":["lib"],"test":true,"src_path":"/{id}/src/lib.rs"}}]}}"#
+        )
+    };
+    let dep = |id: &str| format!(r#"{{"pkg":"{id}","dep_kinds":[{{"kind":null,"target":null}}]}}"#);
+    let node = |id: &str, deps: &[&str]| {
+        format!(
+            r#"{{"id":"{id}","deps":[{}]}}"#,
+            deps.iter().map(|id| dep(id)).collect::<Vec<_>>().join(",")
+        )
+    };
+    let text = format!(
+        r#"{{"workspace_members":["a"],"packages":[{}],"resolve":{{"nodes":[{}]}}}}"#,
+        [
+            package("a", "a", "0.1.0"),
+            package("p1", "p", "1.0.0"),
+            package("p2", "p", "2.0.0"),
+            package("q", "q", "1.0.0"),
+            package("leaf", "leaf", "1.0.0"),
+        ]
+        .join(","),
+        [
+            node("a", &["p1", "q"]),
+            node("p1", &[]),
+            node("q", &["p2"]),
+            node("p2", &["leaf"]),
+            node("leaf", &[]),
+        ]
+        .join(","),
+    );
+    let metadata = Metadata::parse(purrdf_lex::json::read(&text).ok()?, "fixture").ok()?;
+    let mut lock = "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"0.1.0\"\n".to_owned();
+    for (name, version) in [
+        ("p", "1.0.0"),
+        ("p", "2.0.0"),
+        ("q", "1.0.0"),
+        ("leaf", "1.0.0"),
+    ] {
+        let _ = write!(
+            lock,
+            "\n[[package]]\nname = \"{name}\"\nversion = \"{version}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+        );
+    }
+    let graph = Graph::new(&metadata, "fixture").ok()?;
+    let mut facts = Facts::default();
+    merge(&mut facts, &super::fixture_toml(&lock), &graph, &graph);
+    Some(facts)
 }
 
 fn fixture_lock(extra: &[(&str, &str)]) -> TomlTable {
@@ -1373,6 +1443,25 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
                 &[("y", "holder", text("d"))],
                 Some("not a direct dependency whose closure"),
             ),
+        ),
+        (
+            "ledger: a holder closure is seeded by the directly depended version only",
+            two_version_facts().is_some_and(|facts| {
+                let reaches = |holder: &str| {
+                    facts
+                        .closure_of_direct
+                        .get(holder)
+                        .is_some_and(|closure| closure.contains("leaf"))
+                };
+                !reaches("p") && reaches("q")
+            }),
+        ),
+        (
+            "ledger: update-metrics refuses a missing or repeated marker and keeps one",
+            head("authored\n").is_err()
+                && head(&format!("{MARKER}\n{MARKER}\n")).is_err()
+                && head(&format!("authored\n\n{MARKER}\ntables\n"))
+                    .is_ok_and(|head| head == "authored\n\n"),
         ),
         (
             "ledger: the gate's own resolver finds a STALE pending home and accepts an absent one",
