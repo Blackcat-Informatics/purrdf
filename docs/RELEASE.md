@@ -57,7 +57,13 @@ scanners' native reports.
   download missing from the ledger fails the audit.
 - **Snapshots.** Both databases are pinned by commit (`RUSTSEC_REVISION`,
   `GHSA_REVISION`). A missing, mismatched or older-than-seven-days snapshot fails
-  the run; move the pin to a reviewed upstream commit.
+  the run; move the pin to a reviewed upstream commit. A run for a tag judges
+  snapshot age and exception expiry at the tag's tagger date instead of the
+  current time, so every attempt and retry of one release, however late, agrees
+  with the moment the version was authorized, while a tag cut after the pins
+  expired fails at once. `make release-tags` creates annotated tags, and a tag
+  without a tagger date fails the audit. Runs for a branch, pull request,
+  schedule or dispatch use the current time.
 - **Exceptions.** [`advisory-exceptions.toml`](../advisory-exceptions.toml) is the
   only way to accept a finding. Each entry names the advisory, package, version,
   lock, dependency path, compensating control, owner and grant date, and expires

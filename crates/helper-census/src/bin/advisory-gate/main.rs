@@ -8,11 +8,12 @@
 //! ```text
 //! advisory-gate inventory --root DIR --out DIR [--tools-root DIR]
 //! advisory-gate lock-state --root DIR [--tools-root DIR]
-//! advisory-gate freshness --checkout DIR --revision SHA --max-age-days N --receipt FILE
+//! advisory-gate reference-time --checkout DIR --ref REF
+//! advisory-gate freshness --checkout DIR --revision SHA --max-age-days N --receipt FILE [--as-of SECONDS]
 //! advisory-gate pypi-pins --root DIR --out FILE
 //! advisory-gate evaluate --exceptions FILE --manifest FILE --out FILE --pypi FILE
 //!                        [--root DIR] [--osv FILE]... [--cargo-deny FILE=LOCK]... [--registry FILE=LOCK]...
-//! advisory-gate verify-evidence --root DIR --evidence DIR
+//! advisory-gate verify-evidence --root DIR --evidence DIR [--as-of SECONDS]
 //! ```
 
 mod date;
@@ -84,6 +85,19 @@ impl Arguments {
         self.0
             .get("tools-root")
             .map_or_else(|| self.root(), |values| Ok(PathBuf::from(&values[0])))
+    }
+
+    /// The day freshness and expiry are judged on: the UTC day of `--as-of` (Unix seconds) when
+    /// given, otherwise today.
+    fn reference_day(&self) -> Outcome<Day> {
+        match self.all("as-of") {
+            [] => Day::today().map_err(|error| vec![error]),
+            [seconds] => one(seconds
+                .parse::<i128>()
+                .map(|seconds| Day(seconds.div_euclid(86_400)))
+                .map_err(|error| format!("`--as-of` must be Unix seconds: {error}"))),
+            _ => Err(vec!["expected at most one `--as-of`".to_owned()]),
+        }
     }
 
     fn root(&self) -> Outcome<PathBuf> {
@@ -218,6 +232,44 @@ fn pypi_pins_command(arguments: &Arguments) -> Outcome {
     write(Path::new(arguments.one("out")?), &lines)
 }
 
+/// The Unix time a tag authorizes its release at: the tagger date in `listing`, the output of
+/// `git for-each-ref --format=%(taggerdate:unix)` for `reference`. A lightweight or missing tag
+/// has none.
+fn tagger_time(reference: &str, listing: &str) -> Result<i128, String> {
+    listing.trim().parse().map_err(|_| {
+        format!(
+            "{reference} has no tagger date: it is missing from the checkout or is a lightweight tag; create release tags with `git tag -a` and fetch the tag object"
+        )
+    })
+}
+
+/// Prints the instant freshness is judged at: the tag's tagger date for a tag reference, so
+/// every attempt of one release judges at the instant it was authorized, otherwise now.
+fn reference_time_command(arguments: &Arguments) -> Outcome {
+    let reference = arguments.one("ref")?;
+    if !reference.starts_with("refs/tags/") {
+        let now = one(std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| format!("the system clock is before 1970: {error}")))?;
+        println!("{}", now.as_secs());
+        return Ok(());
+    }
+    let output = one(Command::new("git")
+        .args(["-C", arguments.one("checkout")?, "for-each-ref"])
+        .arg("--format=%(taggerdate:unix)")
+        .arg(reference)
+        .output()
+        .map_err(|error| format!("git for-each-ref: {error}")))?;
+    println!(
+        "{}",
+        one(tagger_time(
+            reference,
+            &String::from_utf8_lossy(&output.stdout)
+        ))?
+    );
+    Ok(())
+}
+
 /// The age in days of a snapshot committed at `committed` seconds, when it is in the future or
 /// older than `max_days` on `today`; `None` when it is valid.
 fn outside_validity(committed: i128, today: Day, max_days: i128) -> Option<i128> {
@@ -269,7 +321,7 @@ fn freshness_command(arguments: &Arguments) -> Outcome {
             "advisory snapshot at {checkout} is {head}, not the pinned {revision}"
         )]);
     }
-    let today = Day::today().map_err(|error| vec![error])?;
+    let today = arguments.reference_day()?;
     if let Some(age) = outside_validity(committed, today, max_days) {
         return Err(vec![format!(
             "advisory snapshot {revision} was committed {age} day(s) before today, outside its {max_days}-day validity; verify the upstream commit time and move the pin to a reviewed newer commit"
@@ -504,7 +556,7 @@ fn verify_command(arguments: &Arguments) -> Outcome {
             audited.trim()
         ));
     }
-    let today = Day::today().map_err(|error| vec![error])?;
+    let today = arguments.reference_day()?;
     for database in ["rustsec", "ghsa"] {
         let receipt = read(&evidence.join(format!("{database}-revision.txt")))?;
         problems.extend(stale_receipt(database, &receipt, today));
@@ -526,7 +578,7 @@ fn verify_command(arguments: &Arguments) -> Outcome {
 fn run(arguments: &[String]) -> Outcome {
     let [command, rest @ ..] = arguments else {
         return Err(vec![
-            "usage: advisory-gate inventory|lock-state|pypi-pins|freshness|evaluate|verify-evidence ..."
+            "usage: advisory-gate inventory|lock-state|pypi-pins|reference-time|freshness|evaluate|verify-evidence ..."
                 .to_owned(),
         ]);
     };
@@ -541,6 +593,7 @@ fn run(arguments: &[String]) -> Outcome {
             Ok(())
         }
         "pypi-pins" => pypi_pins_command(&parsed),
+        "reference-time" => reference_time_command(&parsed),
         "freshness" => freshness_command(&parsed),
         "evaluate" => evaluate_command(&parsed),
         "verify-evidence" => verify_command(&parsed),
@@ -578,5 +631,24 @@ mod tests {
             stale_receipt("ghsa", "abc\n", today).is_some(),
             "no commit time"
         );
+    }
+
+    #[test]
+    fn a_tag_without_a_tagger_date_is_refused_and_an_annotated_one_gives_its_time() {
+        assert_eq!(
+            tagger_time("refs/tags/rust-v1", "1700000000\n"),
+            Ok(1_700_000_000)
+        );
+        assert!(tagger_time("refs/tags/rust-v1", "\n").is_err());
+    }
+
+    #[test]
+    fn freshness_is_judged_at_the_reference_instant() {
+        let arguments =
+            Arguments::parse(&["--as-of".to_owned(), "1000000000".to_owned()]).expect("arguments");
+        let reference = arguments.reference_day().expect("day");
+        let committed = |days_before: i128| (reference.0 - days_before) * 86_400 + 1;
+        assert!(outside_validity(committed(SNAPSHOT_DAYS), reference, SNAPSHOT_DAYS).is_none());
+        assert!(outside_validity(committed(SNAPSHOT_DAYS + 1), reference, SNAPSHOT_DAYS).is_some());
     }
 }

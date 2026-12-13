@@ -293,9 +293,9 @@ release-tags: ## Cut + push rust-v/py-v/npm-v tags for VERSION after coherence c
 		! git rev-parse --quiet --verify "refs/tags/$$tag" >/dev/null || { echo "ERROR: local tag $$tag appeared during release preflight"; exit 1; }; \
 		! git ls-remote --exit-code --tags origin "refs/tags/$$tag" >/dev/null 2>&1 || { echo "ERROR: remote tag $$tag appeared during release preflight"; exit 1; }; \
 	done
-	git tag "rust-v$(VERSION)"
-	git tag "py-v$(VERSION)"
-	git tag "npm-v$(VERSION)"
+	git tag -a "rust-v$(VERSION)" -m "rust-v$(VERSION)"
+	git tag -a "py-v$(VERSION)" -m "py-v$(VERSION)"
+	git tag -a "npm-v$(VERSION)" -m "npm-v$(VERSION)"
 	git push --atomic origin "rust-v$(VERSION)" "py-v$(VERSION)" "npm-v$(VERSION)"
 	@echo "OK: pushed rust-v$(VERSION), py-v$(VERSION), npm-v$(VERSION)"
 

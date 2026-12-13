@@ -94,15 +94,27 @@ jobs:
 
       - name: Verify advisory database revisions and freshness
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/advisory-evidence"
+          # A tag run judges freshness and exception expiry at the instant the version was
+          # authorized, its tagger date, so every attempt and retry of one release agrees. The
+          # checkout action keeps a tag only as a ref to the commit, so the tag object is fetched.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+              fetch --no-tags --force origin "+$GITHUB_REF:$GITHUB_REF"
+          fi
+          as_of="$("$GATE" reference-time --checkout . --ref "$GITHUB_REF")"
+          printf '%s\n' "$as_of" > "$evidence/as-of.txt"
+          printf 'AS_OF_DATE=%s\n' "$(date -u -d "@$as_of" +%F)" >> "$GITHUB_ENV"
           # A fresh download of an old commit does not refresh its advisories.
           for database in RUSTSEC GHSA; do
             revision="${database}_REVISION"
             checkout="${database}_CHECKOUT"
             if ! "$GATE" freshness --checkout "${!checkout}" --revision "${!revision}" \
-                --max-age-days 7 --receipt "$evidence/${database,,}-revision.txt"; then
+                --max-age-days 7 --as-of "$as_of" --receipt "$evidence/${database,,}-revision.txt"; then
               echo "::error::The ${database} advisory snapshot is unavailable, has the wrong revision or is outside its seven-day validity window. Update ${revision} to a reviewed commit of the upstream database."
               exit 1
             fi
@@ -362,7 +374,7 @@ jobs:
             report="$evidence/${lock%Cargo.lock}"
             arguments+=(--cargo-deny "$report/rustsec.json=$lock" --registry "$report/registry-versions.jsonl=$lock")
           done < <(jq -r '.[] | select(.kind == "cargo" or .kind == "archive-lock") | .path' "$evidence/inventory/manifest.json")
-          "$GATE" evaluate --root "$AUDITED" --exceptions advisory-exceptions.toml \
+          "$GATE" evaluate --root "$AUDITED" --exceptions advisory-exceptions.toml --today "$AS_OF_DATE" \
             --manifest "$evidence/inventory/manifest.json" --osv "$evidence/osv/report.json" \
             --pypi "$evidence/pypi/records.jsonl" \
             "${arguments[@]}" --out "$evidence/evaluation.json"
