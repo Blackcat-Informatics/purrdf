@@ -635,7 +635,7 @@ fn decode(
     let profile = fields
         .raw("secure_profile")?
         .map(|value| {
-            profile::decode_document_profile(value, allocation)
+            profile::decode_document_profile(value, allocation, memory)
                 .map_err(|error| error.within_native("secure_profile", Some(allocation)))
         })
         .transpose()?;

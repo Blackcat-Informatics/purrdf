@@ -9,6 +9,10 @@
 //! admitted profile. A budget may be lowered and never raised; a refusal throws an
 //! `Error` whose message begins with the refusal's stable code. No profile applies
 //! unless a caller selects one.
+//!
+//! Admission returns the limits and bounds no operation: the host passes the admitted
+//! ceilings to the query, reasoning or GTS import it runs. Only a document request or
+//! RDF input options that name the document ingestion profile apply it themselves.
 
 use wasm_bindgen::prelude::*;
 

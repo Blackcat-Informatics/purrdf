@@ -8,6 +8,10 @@
 //! [`PurrdfStatus::InvalidArgument`] whose message begins with the refusal's stable code
 //! (`unknown-profile`, `unsupported-version`, `unknown-budget`, `budget-above-ceiling`,
 //! `malformed-request`).
+//!
+//! Admission returns the limits and bounds no operation: the host passes the admitted
+//! ceilings to the query, reasoning or GTS import it runs. Only a document request or
+//! RDF input options that name the document ingestion profile apply it themselves.
 
 use std::os::raw::c_char;
 
@@ -76,9 +80,7 @@ pub unsafe extern "C" fn purrdf_secure_profile_admit(
             let id = cstr_to_str(id)?;
             let request = opt_cstr_to_str(request)?.unwrap_or("");
             let json = purrdf_validate::profile::admit_json(id, i64::from(version), request)
-                .map_err(|refusal| {
-                    PurrdfError::new(PurrdfStatus::InvalidArgument, refusal.to_string())
-                })?;
+                .map_err(PurrdfError::profile)?;
             *out_buffer = into_handle(PurrdfBuffer::from(json.into_bytes()));
             Ok(PurrdfStatus::Ok)
         })

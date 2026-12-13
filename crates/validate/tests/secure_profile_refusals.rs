@@ -232,24 +232,39 @@ fn an_unsupplied_import_is_refused_beside_the_supplied_one() {
     assert!(run(&[]).is_err());
 }
 
-fn signed_container(signer: &composite::SigningKey) -> (Vec<u8>, [u8; 32]) {
+fn signed_container(signers: &[&composite::SigningKey]) -> (Vec<u8>, [u8; 32]) {
     let mut writer = SegmentWriter::new(Vec::new()).expect("writer");
     writer.add_blob(b"profile fixture", None).expect("blob");
     let head = writer
         .add_signed_commit_with_mode(
-            &[SigningKeyRef::Composite(signer)],
+            &signers
+                .iter()
+                .map(|signer| SigningKeyRef::Composite(signer))
+                .collect::<Vec<_>>(),
             CompositeSigning::Deterministic,
         )
         .expect("signed commit");
     (writer.into_inner(), head)
 }
 
-fn pinned_key(bytes: &[u8], signer: &composite::SigningKey) -> AuthenticatedGtsKeyV1 {
+/// The key the container's `ordinal`th signature check names, with `signer`'s material.
+fn pinned_key(
+    bytes: &[u8],
+    ordinal: usize,
+    signer: &composite::SigningKey,
+) -> AuthenticatedGtsKeyV1 {
     let ReadGraph::Second(graph) = read(bytes, ReadCapacity::default()).expect("readable") else {
         panic!("the fixture is generation 2");
     };
     AuthenticatedGtsKeyV1::new(
-        graph.signatures[0].checks[0].key_id.to_vec(),
+        graph
+            .signatures
+            .iter()
+            .flat_map(|signature| signature.checks.iter())
+            .nth(ordinal)
+            .expect("the container carries that signature check")
+            .key_id
+            .to_vec(),
         AuthenticatedGtsKeyAlgorithmV1::Composite,
         signer.verifying_key().to_bytes().to_vec(),
     )
@@ -278,8 +293,8 @@ fn policy(
 #[test]
 fn each_gts_rule_is_refused_beside_the_import_that_satisfies_it() {
     let signer = composite::SigningKey::from_bytes(&[19; 64]).expect("key");
-    let (bytes, head) = signed_container(&signer);
-    let key = pinned_key(&bytes, &signer);
+    let (bytes, head) = signed_container(&[&signer]);
+    let key = pinned_key(&bytes, 0, &signer);
 
     let accepted = policy(vec![key.clone()], head, &[]).expect("a complete policy");
     authenticated_import_gts_v1(&bytes, &accepted).expect("trusted key, pinned head");
@@ -303,6 +318,17 @@ fn each_gts_rule_is_refused_beside_the_import_that_satisfies_it() {
     );
     let untrusted = policy(vec![impostor], head, &[]).expect("a policy");
     assert!(authenticated_import_gts_v1(&bytes, &untrusted).is_err());
+
+    // all-signatures-trusted, not any-trusted: one container signed by two keys is
+    // refused while only one is trusted and imported once both are.
+    let second = composite::SigningKey::from_bytes(&[29; 64]).expect("key");
+    let (pair, pair_head) = signed_container(&[&signer, &second]);
+    let first_key = pinned_key(&pair, 0, &signer);
+    let second_key = pinned_key(&pair, 1, &second);
+    let one_trusted = policy(vec![first_key.clone()], pair_head, &[]).expect("a policy");
+    assert!(authenticated_import_gts_v1(&pair, &one_trusted).is_err());
+    let both_trusted = policy(vec![first_key, second_key], pair_head, &[]).expect("a policy");
+    authenticated_import_gts_v1(&pair, &both_trusted).expect("every signature is trusted");
 
     // unbounded-limits-refused: an unbounded dimension never forms a policy.
     let mut unbounded = authenticated_gts_read_limits_v1(

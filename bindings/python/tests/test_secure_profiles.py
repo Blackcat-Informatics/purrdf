@@ -50,15 +50,20 @@ def test_a_caller_selects_a_profile_and_may_lower_a_budget() -> None:
         ("purrdf-secure-query-execution", 1, '{"fuel": 1, "nope": 1}', "unknown-budget"),
         ("purrdf-secure-query-execution", 2, None, "unsupported-version"),
         ("purrdf-secure-query-execution", -1, None, "unsupported-version"),
+        ("purrdf-secure-query-execution", 1 << 100, None, "unsupported-version"),
+        ("purrdf-secure-query-execution", -(1 << 100), None, "unsupported-version"),
         ("purrdf-secure-query", 1, None, "unknown-profile"),
         ("purrdf-secure-gts-import", 1, "[]", "malformed-request"),
+        ("purrdf-secure-query-execution", 1, '{"fuel":', "malformed-request"),
     ],
 )
-def test_a_refusal_raises_value_error_with_its_stable_code(
+def test_a_refusal_raises_value_error_with_its_stable_code_and_native_cause(
     id: str, version: int, payload: str | None, code: str
 ) -> None:
-    with pytest.raises(ValueError, match=f"^{code}: "):
+    with pytest.raises(ValueError, match=f"^{code}: ") as raised:
         purrdf.secure_profile_admit(id, version, payload)
+    assert raised.value.native_cause["code"].startswith("profile-")
+    assert json.loads(raised.value.native_cause_json)
 
 
 def test_the_ceiling_itself_is_admitted() -> None:

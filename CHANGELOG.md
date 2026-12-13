@@ -27,6 +27,17 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   malformed profile request is one of four typed `ProfileRefusal` variants that
   keep the reader's own error as `source()`; the host code stays
   `malformed-request`.
+  Admitting the query, offline reasoning or GTS import profile returns its
+  limits and bounds no operation; the host passes them to the query,
+  materialization or authenticated import it runs. A refusal keeps the native
+  cause on the Python exception (`native_cause`, `native_cause_json`) and the
+  C error handle, and a Python version beyond the 64-bit range is an
+  `unsupported-version` refusal.
+  Two public records gain a field: `JsonLdFramingLimits` gains `document` (the
+  JSON-LD source document limits) and `purrdf_validate::rdf_input::RdfInputOptions`
+  gains `profile` (the admitted document ingestion profile). A struct literal that
+  names every field must add the new one (`..JsonLdFramingLimits::DEFAULT` also
+  serves the framing record); `profile: None` keeps the earlier behavior.
 
 ### SPARQL
 

@@ -112,7 +112,10 @@ read the four versioned secure profiles (hostile document ingestion, hostile que
 execution, offline reasoning and authenticated GTS import) as JSON with their finite
 budgets and network policy, and admit a request that lowers budgets. A budget is never
 raised; a refusal is `PURRDF_STATUS_INVALID_ARGUMENT` whose message begins with its
-stable code. No profile applies unless a caller selects one.
+stable code. No profile applies unless a caller selects one. Admission returns the
+limits and bounds no operation: the host passes them to the query, reasoning or GTS
+import it runs, and only a document request or RDF input options that name the document
+ingestion profile apply it themselves.
 
 ABI `0.22.0` adds `purrdf_from_gts_authenticated_v1`, which admits either GTS
 generation only after caller-pinned keys, the explicit V1 all-trusted signature policy,

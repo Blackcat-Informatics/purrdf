@@ -62,7 +62,9 @@ def secure_profiles() -> str: ...
 # of budget names to values; returns the admitted profile as a JSON object. A
 # budget may be lowered, never raised. ValueError, beginning with a stable code
 # (`unknown-profile`, `unsupported-version`, `unknown-budget`,
-# `budget-above-ceiling`, `malformed-request`), refuses anything else.
+# `budget-above-ceiling`, `malformed-request`), refuses anything else. Admission
+# returns the limits and bounds no operation: pass them to the query, reasoning or
+# GTS import you run.
 def secure_profile_admit(
     id: str, version: int, request: str | None = None
 ) -> str: ...

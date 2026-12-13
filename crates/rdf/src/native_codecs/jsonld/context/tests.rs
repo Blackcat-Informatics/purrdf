@@ -908,6 +908,24 @@ fn fixed_limits_accept_exact_boundaries_and_reject_one_over() {
         Value::Null
     );
     assert!(parse_strict_json(b"null ", strict, "boundary").is_err());
+
+    // A bounded string refusal keeps the reader's own error as the native cause; the
+    // string at the exact bound is read.
+    let strings = StrictJsonLimits {
+        bytes: ByteLimit::new(64),
+        depth: 2,
+        values: 8,
+        string_bytes: 1,
+    };
+    parse_strict_json(br#"{"a":"b"}"#, strings, "strings").expect("exact string bound");
+    let refused =
+        parse_strict_json(br#"{"a":"bb"}"#, strings, "strings").expect_err("string one byte over");
+    assert_eq!(refused.code, "jsonld-json-input");
+    assert!(
+        std::error::Error::source(&refused)
+            .is_some_and(|cause| cause.downcast_ref::<purrdf_lex::json::Error>().is_some()),
+        "{refused:?}"
+    );
 }
 
 #[test]

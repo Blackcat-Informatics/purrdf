@@ -2339,7 +2339,8 @@ export function secureProfiles(): string;
  * budget names to values; returns the admitted profile as a JSON object. A budget may be
  * lowered, never raised. Throws an `Error` whose message begins with a stable code
  * (`unknown-profile`, `unsupported-version`, `unknown-budget`, `budget-above-ceiling`,
- * `malformed-request`) for anything else.
+ * `malformed-request`) for anything else. Admission returns the limits and bounds no
+ * operation: pass them to the query, reasoning or GTS import you run.
  */
 export function secureProfileAdmit(id: string, version: number, request?: string): string;
 

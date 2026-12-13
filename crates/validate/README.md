@@ -50,7 +50,9 @@ boundary the Python, WebAssembly and C surfaces share. The
 A host applies the document ingestion profile to document input with the
 `secure_profile` member (`id`, `version`, optional `budgets`) of a document request
 or of the RDF input options; the profile replaces the `yaml_ld` and `expansion`
-controls.
+controls. Admitting the query, offline reasoning or GTS import profile returns limits and
+bounds no operation: the host passes them to the query, materialization or authenticated
+import it runs.
 
 ## Usage
 

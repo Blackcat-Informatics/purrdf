@@ -8,7 +8,10 @@
 use std::ffi::{CStr, CString};
 
 use purrdf::buffer::{PurrdfBuffer, purrdf_buffer_data, purrdf_buffer_free};
-use purrdf::error::{PurrdfError, purrdf_error_code, purrdf_error_free, purrdf_error_message};
+use purrdf::error::{
+    PurrdfError, purrdf_error_code, purrdf_error_free, purrdf_error_message,
+    purrdf_error_native_cause_json,
+};
 use purrdf::secure_profile::{purrdf_secure_profile_admit, purrdf_secure_profiles};
 use purrdf::status::PurrdfStatus;
 
@@ -27,7 +30,11 @@ fn text(buffer: *mut PurrdfBuffer) -> String {
     String::from_utf8(bytes).expect("UTF-8 JSON")
 }
 
-fn admit(id: &str, version: u32, request: Option<&str>) -> Result<String, (i32, String)> {
+fn admit(
+    id: &str,
+    version: u32,
+    request: Option<&str>,
+) -> Result<String, (i32, String, Option<String>)> {
     let id = CString::new(id).expect("no NUL");
     let request = request.map(|request| CString::new(request).expect("no NUL"));
     let mut out: *mut PurrdfBuffer = std::ptr::null_mut();
@@ -49,17 +56,20 @@ fn admit(id: &str, version: u32, request: Option<&str>) -> Result<String, (i32, 
         return Ok(text(out));
     }
     // SAFETY: a failing call stored an error handle, released exactly once here.
-    let (code, message) = unsafe {
+    let (code, message, cause) = unsafe {
         let code = purrdf_error_code(error);
+        let cause = purrdf_error_native_cause_json(error);
+        let cause =
+            (!cause.is_null()).then(|| CStr::from_ptr(cause).to_str().expect("UTF-8").to_owned());
         let message = CStr::from_ptr(purrdf_error_message(error))
             .to_str()
             .expect("UTF-8")
             .to_owned();
         purrdf_error_free(error);
-        (code, message)
+        (code, message, cause)
     };
     assert_eq!(code, status);
-    Err((status, message))
+    Err((status, message, cause))
 }
 
 #[test]
@@ -106,9 +116,18 @@ fn a_lowered_budget_is_admitted_and_a_raised_one_is_refused_with_its_code() {
             Some("[]"),
             "malformed-request",
         ),
+        (
+            "purrdf-secure-query-execution",
+            1,
+            Some(r#"{"fuel":"#),
+            "malformed-request",
+        ),
     ] {
-        let (status, message) = admit(id, version, request).expect_err(code);
+        let (status, message, cause) = admit(id, version, request).expect_err(code);
         assert_eq!(status, PurrdfStatus::InvalidArgument as i32, "{code}");
+        // The refusal itself is the error handle's native cause, with its closed fields.
+        let cause = cause.unwrap_or_else(|| panic!("{code} keeps its native cause"));
+        assert!(cause.contains("profile-"), "{cause}");
         assert!(message.starts_with(&format!("{code}: ")), "{message}");
     }
 }

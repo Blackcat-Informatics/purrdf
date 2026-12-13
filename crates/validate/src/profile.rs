@@ -35,15 +35,32 @@
 //! and C surfaces call: the same identifiers, versions, budgets, network policies, rules and
 //! refusals on every host. A refusal's [`ProfileRefusal::code`] is stable.
 //!
+//! # Admission describes; the host applies
+//!
+//! Only the document ingestion profile is consumed by the operation it governs: a document
+//! request or the RDF input options name it in their `secure_profile` member, and the
+//! parse then runs under its limits. Admitting the query, offline reasoning or GTS import
+//! profile returns the limits and installs nothing. The host passes
+//! [`AdmittedProfile::governor_parts`] (or [`AdmittedProfile::update_governor_parts`]) to
+//! the governors of the query it runs, configures that query's transport from
+//! [`AdmittedProfile::network_profile`], passes [`AdmittedProfile::materialize_limits`] to
+//! the materialization it starts, and builds the authenticated import policy from
+//! [`AdmittedProfile::gts_read_limits`] beside the trusted keys and expected head it
+//! pins. An operation started without those values runs under the limits it was given, not
+//! the admitted ones, and admission is no evidence that the key, head or signature checks
+//! of an import ran.
+//!
 //! # What a profile does not govern
 //!
 //! A profile names no wall deadline: elapsed time is the host's clock, and the host
 //! supplies it as the evaluator's stop signal. A profile never performs a network exchange;
 //! the query profile's policy says which exchanges the host's transport may authorize.
 
+use std::cell::RefCell;
 use std::fmt;
 
 use purrdf_gts::reader::GtsReadLimits;
+use purrdf_lex::allocation::{Ceiling, Memory};
 use purrdf_lex::json::record::{DecodeError, Record, RecordAllocation, Within};
 use purrdf_lex::json::{self, Object, Value};
 use purrdf_lex::yaml::{SyntaxLimits, SyntaxProjectionLimits, SyntaxStreamLimits};
@@ -465,6 +482,9 @@ impl SecureProfile {
 ///
 /// The typed accessors return the engine's own budget type for the profile that was
 /// selected and `None` for any other.
+///
+/// Admission returns limits; it does not bound an operation. The host passes each limit to
+/// the operation it runs, as the module documentation states.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedProfile {
     profile: &'static SecureProfile,
@@ -558,7 +578,8 @@ impl AdmittedProfile {
 
     /// The query profile's governor ceilings, to pass to
     /// [`crate::governors::from_parts`]. Every dimension names a ceiling, so the call is
-    /// metered and bounded.
+    /// metered and bounded. The query is bounded only when the host passes these to the
+    /// governors of the query it runs.
     #[must_use]
     pub fn governor_parts(&self) -> Option<GovernorParts> {
         (self.profile.kind == Kind::QueryExecution).then(|| {
@@ -585,14 +606,16 @@ impl AdmittedProfile {
     }
 
     /// The query profile's network profile: an empty catalog that denies every
-    /// destination. The caller lists the destinations it authorizes.
+    /// destination. The caller lists the destinations it authorizes and configures the
+    /// transport of the query it runs from the result.
     #[must_use]
     pub fn network_profile(&self) -> Option<SecureHostNetworkProfileV1> {
         (self.profile.kind == Kind::QueryExecution)
             .then(|| SecureHostNetworkProfileV1::new(ServiceCatalog::default()))
     }
 
-    /// The reasoning profile's evaluation limits as spelled by `host`.
+    /// The reasoning profile's evaluation limits as spelled by `host`. The materialization
+    /// is bounded only when the host passes these to the one it starts.
     #[must_use]
     pub fn materialize_limits(&self, host: RegimeHost) -> Option<MaterializeLimits> {
         (self.profile.kind == Kind::OfflineReasoning).then(|| MaterializeLimits {
@@ -603,7 +626,9 @@ impl AdmittedProfile {
         })
     }
 
-    /// The GTS profile's whole-read limits; every dimension is finite.
+    /// The GTS profile's whole-read limits; every dimension is finite. The host builds
+    /// the authenticated import policy from them beside its trusted keys and expected
+    /// head; admission checks neither.
     #[must_use]
     pub fn gts_read_limits(&self) -> Option<GtsReadLimits> {
         (self.profile.kind == Kind::GtsImport).then(|| GtsReadLimits {
@@ -711,11 +736,14 @@ fn parse_request(text: &str) -> Result<Vec<(String, u64)>, ProfileRefusal> {
 pub(crate) fn decode_document_profile(
     value: &Value,
     allocation: &dyn RecordAllocation,
+    memory: &RefCell<Memory<'_, Ceiling>>,
 ) -> Result<AdmittedProfile, DecodeError> {
     let mut fields = Record::new_native(value, "secure profile object", Some(allocation))?;
     let id: String = fields.required_native("id")?;
     let version: i64 = fields.required_native("version")?;
-    let mut request = Vec::new();
+    // The budget names stay borrowed from `value`; the one storage this builds is the
+    // pairs vector, admitted through the options account before each pair is retained.
+    let mut pairs: Vec<(&str, u64)> = Vec::new();
     if let Some(budgets) = fields.raw("budgets")? {
         let Some(budgets) = budgets.as_object() else {
             return Err(DecodeError::custom_native(
@@ -732,7 +760,10 @@ pub(crate) fn decode_document_profile(
                 )
                 .within_native("budgets", Some(allocation)));
             };
-            request.push((name.clone(), value));
+            memory
+                .borrow_mut()
+                .push(&mut pairs, (name.as_str(), value))
+                .map_err(DecodeError::from_storage)?;
         }
     }
     fields.deny_unknown()?;
@@ -744,10 +775,6 @@ pub(crate) fn decode_document_profile(
             Some(allocation),
         ));
     }
-    let pairs: Vec<(&str, u64)> = request
-        .iter()
-        .map(|(name, value)| (name.as_str(), *value))
-        .collect();
     profile
         .admit(&pairs)
         .map_err(|refusal| DecodeError::native_with_allocation(refusal, Some(allocation)))

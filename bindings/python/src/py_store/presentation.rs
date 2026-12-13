@@ -36,6 +36,7 @@
 //! ([`presented_value_error`]).
 
 use purrdf_core::{DiagnosticPresentation, DiagnosticValue, RdfDiagnostic};
+use purrdf_lex::error::StructuredError;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -111,8 +112,24 @@ pub(crate) fn with_native_cause(
     refused: PyErr,
     diagnostic: &RdfDiagnostic,
 ) -> PyErr {
+    with_native_error(
+        py,
+        refused,
+        diagnostic
+            .native_cause()
+            .map(|cause| cause as &dyn StructuredError),
+    )
+}
+
+/// Attach `native_cause` and `native_cause_json` for an original native error, when one
+/// is retained, to an existing exception.
+pub(crate) fn with_native_error(
+    py: Python<'_>,
+    refused: PyErr,
+    cause: Option<&dyn StructuredError>,
+) -> PyErr {
     let attach = || -> PyResult<()> {
-        if let Some(cause) = diagnostic.native_cause() {
+        if let Some(cause) = cause {
             let fields = crate::py_native_fields::inspect(py, cause)?;
             let json = purrdf_validate::native_error::to_json(cause).map_err(|failure| {
                 pyo3::exceptions::PyRuntimeError::new_err(failure.to_string())

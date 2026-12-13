@@ -150,9 +150,19 @@ deadline, which is the host's clock. The query profile's network policy is the d
 host network profile: the caller lists each reachable destination and the host transport
 enforces the resolved-address boundary.
 
+Only the document ingestion profile is consumed by the operation it governs, through the
+`secure_profile` member. Admitting the other three returns their limits and installs
+nothing: the host passes the query ceilings to the governors of the query it runs and
+configures that query's transport from the network profile, passes the reasoning limits to
+the materialization it starts, and builds the authenticated import policy from the GTS read
+limits beside its trusted keys and expected head. Admission alone bounds no execution and
+is no evidence that a key, head or signature check ran.
+
 ## 11. Limits of this model
 
 - A secure profile binds a boundary to named budgets only for a host that selects it
-  (section 10 lists the four); a host that selects none chooses its own limits.
+  (section 10 lists the four); a host that selects none chooses its own limits. For the
+  query, reasoning and GTS profiles the host also passes the admitted limits to the
+  operation it runs.
 - The model describes what the library enforces. A host that bypasses a bounded entry point,
   trusts an unresolved key or discards a completeness interval is outside it.
