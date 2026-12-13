@@ -789,6 +789,33 @@ impl<'a> Ctx<'a> {
         match self.program.lead.first {
             Lead::Any => Ok(Some(start)),
             Lead::Set(first) => {
+                let rest = &self.input[start..];
+                // A flattened lead costs one step per scalar. Admit even the
+                // all-ASCII case before scanning, then debit only the examined
+                // scalars. Near the limit keep the exact first refusal below.
+                if rest.len() >= 64
+                    && self.budget.limits().limit(Resource::MatchSteps)
+                        - self.budget.used(Resource::MatchSteps)
+                        >= rest.len() as u64
+                {
+                    use purrdf_lex::scan::{find_byte, find_byte2};
+                    // An ASCII byte cannot occur inside another scalar.
+                    let hit = match *self.program.lead.scalars.as_slice() {
+                        [(a, b)] if a == b && a.is_ascii() => {
+                            Some(find_byte(rest.as_bytes(), a as u8))
+                        }
+                        [(a, b), (c, d)] if a == b && c == d && a.is_ascii() && c.is_ascii() => {
+                            Some(find_byte2(rest.as_bytes(), a as u8, c as u8))
+                        }
+                        _ => None,
+                    };
+                    if let Some(offset) = hit {
+                        let end = offset.map_or(rest.len(), |at| at + 1);
+                        self.budget
+                            .charge(Resource::MatchSteps, rest[..end].chars().count() as u64)?;
+                        return Ok(offset.map(|at| start + at));
+                    }
+                }
                 while let Some(ch) = self.input[start..].chars().next() {
                     if self.leads_with(first, ch)? {
                         return Ok(Some(start));
@@ -4189,6 +4216,31 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    #[test]
+    fn ascii_leads_preserve_scalar_charges_and_byte_offsets() {
+        let prefix = "é𐀀".repeat(64);
+        let input = format!("{prefix}zebra");
+        for source in ["zebra", "ant|zebra"] {
+            let program = pattern(Profile::Xpath31, source, "");
+            let mut vm = Vm::new(&program, &input, Limits::new());
+            assert_eq!(
+                vm.find_from(0).unwrap().unwrap().get(0),
+                Some(prefix.len()..input.len())
+            );
+            let steps = vm.budget().used(Resource::MatchSteps);
+            assert_eq!(steps, 128 + match_steps(&program, "zebra", true));
+            let exact = Limits::new().with(Resource::MatchSteps, steps);
+            assert!(program.find(&input, exact).unwrap().is_some());
+            assert!(matches!(
+                program.find(&input, exact.with(Resource::MatchSteps, steps - 1)),
+                Err(Error::Resource(Refusal {
+                    resource: Resource::MatchSteps,
+                    ..
+                }))
+            ));
+        }
     }
 
     #[test]

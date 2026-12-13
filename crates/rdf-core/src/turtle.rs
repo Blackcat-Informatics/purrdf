@@ -450,9 +450,13 @@ fn write_emitted_property(predicate: &str, object: &RdfTerm, out: &mut String) {
 #[must_use]
 pub fn emit_quad(quad: &RdfQuad) -> String {
     let mut out = String::new();
-    write_emitted_statement(&quad.subject, &quad.predicate, &quad.object, &mut out);
-    out.push_str(" .\n");
+    emit_quad_into(quad, &mut out);
     out
+}
+
+pub(crate) fn emit_quad_into(quad: &RdfQuad, out: &mut String) {
+    write_emitted_statement(&quad.subject, &quad.predicate, &quad.object, out);
+    out.push_str(" .\n");
 }
 
 /// Emit a reifier binding as `<reifier> rdf:reifies <<( s p o )>> ; <pred> <obj> ; … .`

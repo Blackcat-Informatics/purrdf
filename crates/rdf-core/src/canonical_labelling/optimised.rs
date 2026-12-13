@@ -24,6 +24,7 @@
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap};
+use std::rc::Rc;
 
 use super::certificate::{Certificate, Entry, entry_of};
 use super::lines::{Leaf, LineSet};
@@ -51,47 +52,98 @@ struct Inc {
     len: usize,
 }
 
-/// The incidences of a call: `[0]` of each node (its lines), `[1]` of each
-/// line (its free nodes).
-type Adj = [Vec<Vec<Inc>>; 2];
+/// Compressed rows. The two directions share the same occurrence labels.
+struct Rows {
+    offsets: Vec<usize>,
+    edges: Vec<Inc>,
+}
 
-/// The incidences of a top component, built once.
+impl Rows {
+    fn new(rows: usize, edges: usize) -> Self {
+        let mut offsets = Vec::with_capacity(rows + 1);
+        offsets.push(0);
+        Self {
+            offsets,
+            edges: Vec::with_capacity(edges),
+        }
+    }
+
+    fn end_row(&mut self) {
+        self.offsets.push(self.edges.len());
+    }
+
+    /// Transpose line rows by counting degrees, then filling each node row
+    /// in line order. The row ends double as cursors during the scatter.
+    fn with_transpose(self, nodes: usize) -> Rc<Adj> {
+        let mut offsets = vec![0; nodes + 1];
+        for edge in &self.edges {
+            offsets[edge.other + 1] += 1;
+        }
+        for i in 1..=nodes {
+            offsets[i] += offsets[i - 1];
+        }
+        let mut edges = vec![
+            Inc {
+                other: 0,
+                off: 0,
+                len: 0
+            };
+            self.edges.len()
+        ];
+        for line in (0..self.offsets.len() - 1).rev() {
+            for edge in &self[line] {
+                let end = &mut offsets[edge.other + 1];
+                *end -= 1;
+                edges[*end] = Inc {
+                    other: line,
+                    ..*edge
+                };
+            }
+        }
+        offsets.copy_within(1.., 0);
+        offsets[nodes] = edges.len();
+        Rc::new([Self { offsets, edges }, self])
+    }
+}
+
+impl std::ops::Index<usize> for Rows {
+    type Output = [Inc];
+
+    fn index(&self, row: usize) -> &[Inc] {
+        &self.edges[self.offsets[row]..self.offsets[row + 1]]
+    }
+}
+
+type Adj = [Rows; 2];
+
 struct Index {
     occ_nums: Vec<usize>,
-    adj: Adj,
+    adj: Rc<Adj>,
 }
 
 impl Index {
     fn new(comp: &Comp) -> Self {
-        let mut occ_nums = Vec::new();
-        let mut node_inc: Vec<Vec<Inc>> = vec![Vec::new(); comp.nodes.len()];
-        let mut line_inc: Vec<Vec<Inc>> = Vec::with_capacity(comp.lines.len());
-        for (l, occ) in comp.occ.iter().enumerate() {
-            let mut pairs: Vec<(usize, usize)> =
-                occ.iter().enumerate().map(|(i, &node)| (node, i)).collect();
+        let occurrences = comp.occ.iter().map(Vec::len).sum();
+        let mut occ_nums = Vec::with_capacity(occurrences);
+        let mut lines = Rows::new(comp.lines.len(), occurrences);
+        let mut pairs = Vec::new();
+        for occ in &comp.occ {
+            pairs.clear();
+            pairs.extend(occ.iter().enumerate().map(|(i, &node)| (node, i)));
             pairs.sort_unstable();
-            let mut row = Vec::new();
-            let mut at = 0;
-            while at < pairs.len() {
-                let node = pairs[at].0;
-                let off = occ_nums.len();
-                while at < pairs.len() && pairs[at].0 == node {
-                    occ_nums.push(pairs[at].1);
-                    at += 1;
-                }
-                let len = occ_nums.len() - off;
-                row.push(Inc {
-                    other: node,
-                    off,
-                    len,
+            for group in pairs.chunk_by(|a, b| a.0 == b.0) {
+                lines.edges.push(Inc {
+                    other: group[0].0,
+                    off: occ_nums.len(),
+                    len: group.len(),
                 });
-                node_inc[node].push(Inc { other: l, off, len });
+                occ_nums.extend(group.iter().map(|p| p.1));
             }
-            line_inc.push(row);
+            lines.end_row();
         }
         Self {
             occ_nums,
-            adj: [node_inc, line_inc],
+            adj: lines.with_transpose(comp.nodes.len()),
         }
     }
 }
@@ -102,9 +154,9 @@ impl Index {
 #[derive(Clone, Debug)]
 struct Side {
     elems: Vec<usize>,
-    pos: Vec<usize>,
-    start: Vec<usize>,
-    size: Vec<usize>,
+    pos: Box<[usize]>,
+    start: Box<[usize]>,
+    size: Box<[usize]>,
 }
 
 impl Side {
@@ -112,9 +164,9 @@ impl Side {
     fn from_cells(cells: impl IntoIterator<Item = Vec<usize>>, vertices: usize) -> Self {
         let mut side = Self {
             elems: Vec::with_capacity(vertices),
-            pos: vec![0; vertices],
-            start: vec![0; vertices],
-            size: vec![0; vertices],
+            pos: vec![0; vertices].into_boxed_slice(),
+            start: vec![0; vertices].into_boxed_slice(),
+            size: vec![0; vertices].into_boxed_slice(),
         };
         for cell in cells {
             let c = side.elems.len();
@@ -188,6 +240,12 @@ struct Scratch {
     touches: Vec<(usize, usize, usize, usize)>,
 }
 
+#[derive(Default)]
+struct SplitScratch {
+    touched: Vec<(usize, usize, usize)>,
+    fragments: Vec<(usize, usize)>,
+}
+
 /// A call's instance: its nodes and lines in compact local indices, their
 /// incidences, and the pair of partitions.
 #[derive(Clone)]
@@ -196,7 +254,7 @@ struct Inst {
     node_g: Vec<usize>,
     /// The top-component index of each local line.
     line_g: Vec<usize>,
-    adj: Adj,
+    adj: Rc<Adj>,
     pair: [Side; 2],
 }
 
@@ -209,11 +267,9 @@ fn refine(
     scratch: &mut Scratch,
 ) -> u64 {
     let mut units = 0u64;
-    // The new order of the members of the cell being split, from its first
-    // touched member on. It is as large as the cell, so it lives across the
-    // splits of one refinement: peeling a few members off a large cell again
-    // and again then requests no storage per split.
-    let mut order: Vec<usize> = Vec::new();
+    // The split buffers are live across queue pops, but no component has
+    // to retain them while another component is being searched.
+    let mut split = SplitScratch::default();
     while let Some((side, c)) = queue.pop() {
         let other = 1 - side;
         scratch.touches.clear();
@@ -246,7 +302,7 @@ fn refine(
                 occ_nums,
                 queue,
                 other,
-                &mut order,
+                &mut split,
             );
             at = end;
         }
@@ -264,10 +320,12 @@ fn split_cell(
     occ_nums: &[usize],
     queue: &mut Queue,
     side_index: usize,
-    order: &mut Vec<usize>,
+    scratch: &mut SplitScratch,
 ) {
     // The touched members, ascending, each with the range of its labels.
-    let mut touched: Vec<(usize, usize, usize)> = Vec::new();
+    let SplitScratch { touched, fragments } = scratch;
+    touched.clear();
+    fragments.clear();
     let mut at = 0;
     while at < run.len() {
         let y = run[at].1;
@@ -277,37 +335,9 @@ fn split_cell(
         }
         touched.push((y, from, at));
     }
-    let mut at_positions: Vec<usize> = touched.iter().map(|t| t.0).collect();
     let key = |t: &(usize, usize, usize)| run[t.1..t.2].iter().map(|r| &occ_nums[r.2..r.2 + r.3]);
-    touched.sort_by(|a, b| key(a).cmp(key(b)));
-    let size = side.size[cy];
-    let untouched = size - at_positions.len();
-    let mut groups = 1;
-    for pair in touched.windows(2) {
-        if key(&pair[0]).cmp(key(&pair[1])) != Ordering::Equal {
-            groups += 1;
-        }
-    }
-    if untouched == 0 && groups == 1 {
-        return;
-    }
-    // The members before the first touched one keep their place, so the new
-    // order is built from there: the untouched members after it in their
-    // order, then the touched groups.
-    for y in &mut at_positions {
-        *y = side.pos[*y];
-    }
-    at_positions.sort_unstable();
-    // INVARIANT: the one caller passes a run of at least one touched member.
-    let first = at_positions[0];
-    order.clear();
-    let mut from = first;
-    for &q in &at_positions {
-        order.extend_from_slice(&side.elems[from..q]);
-        from = q + 1;
-    }
-    order.extend_from_slice(&side.elems[from..cy + size]);
-    let mut fragments: Vec<(usize, usize)> = Vec::with_capacity(groups + 1);
+    touched.sort_unstable_by(|a, b| key(a).cmp(key(b)).then_with(|| a.0.cmp(&b.0)));
+    let untouched = side.size[cy] - touched.len();
     if untouched > 0 {
         fragments.push((cy, untouched));
     }
@@ -317,26 +347,31 @@ fn split_cell(
         while end < touched.len() && key(&touched[at]).cmp(key(&touched[end])) == Ordering::Equal {
             end += 1;
         }
-        fragments.push((first + order.len(), end - at));
-        order.extend(touched[at..end].iter().map(|t| t.0));
+        fragments.push((cy + untouched + at, end - at));
         at = end;
     }
-    for (i, &v) in order.iter().enumerate() {
-        side.elems[first + i] = v;
-        side.pos[v] = first + i;
+    if fragments.len() == 1 {
+        return;
     }
-    for &(colour, count) in &fragments {
+    // Only the order of cells matters. Branches sort by source before
+    // visiting. Place each touched member once, even if an earlier swap
+    // displaced it, leaving the untouched prefix in its original colour.
+    for (i, &(v, _, _)) in touched.iter().enumerate() {
+        let dest = cy + untouched + i;
+        let src = side.pos[v];
+        side.elems.swap(src, dest);
+        side.pos[side.elems[src]] = src;
+        side.pos[v] = dest;
+    }
+    for &(colour, count) in fragments.iter() {
         side.size[colour] = count;
-        // The untouched members already carry the colour of the cell.
-        if untouched > 0 && colour == cy {
-            continue;
-        }
-        for i in colour..colour + count {
-            let v = side.elems[i];
-            side.start[v] = colour;
+        if colour != cy {
+            for &v in &side.elems[colour..colour + count] {
+                side.start[v] = colour;
+            }
         }
     }
-    queue.after_split(side_index, cy, &fragments);
+    queue.after_split(side_index, cy, fragments);
 }
 
 /// Individualise node `v`: it leaves its cell for a cell of its own in front
@@ -389,7 +424,7 @@ struct Nest<'a> {
 /// A rule 3 call in progress: the walk of step 3(b) over its target cell, or
 /// the one child of the search-free run.
 struct Branch {
-    adj: Adj,
+    adj: Rc<Adj>,
     pair: [Side; 2],
     node_g: Vec<usize>,
     line_g: Vec<usize>,
@@ -524,7 +559,7 @@ impl<'a> Engine<'a> {
         let (n, m) = (comp.nodes.len(), comp.lines.len());
         let mut by_encoding: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
         for (j, &l) in comp.lines.iter().enumerate() {
-            let mut enc = Vec::new();
+            let mut enc = Vec::with_capacity(self.set.free_len(l) as usize);
             self.set.encode(l, |_| Leaf::Free, &mut enc);
             by_encoding.entry(enc).or_default().push(j);
         }
@@ -667,13 +702,15 @@ impl<'a> Engine<'a> {
         let s = fixed.len() as u64;
         let mut units = Units::default();
         let mut entries = Vec::new();
+        let mut positions = Vec::new();
         for &lg in call.line_g {
             // A line is complete when every occurrence has a path position.
-            let positions: Option<Vec<u64>> = self.comp.occ[lg]
-                .iter()
-                .map(|&x| self.fixed_pos[x])
-                .collect();
-            if let Some(positions) = positions {
+            positions.clear();
+            for &x in &self.comp.occ[lg] {
+                let Some(q) = self.fixed_pos[x] else { break };
+                positions.push(q);
+            }
+            if positions.len() == self.comp.occ[lg].len() {
                 let entry = entry_of(self.set, self.comp.lines[lg], &positions);
                 units.entries += 1 + (entry.encoding().len() as u64).div_ceil(8);
                 entries.push(entry);
@@ -706,7 +743,11 @@ impl<'a> Engine<'a> {
             .starts()
             .filter(|&c| call.pair[0].size[c] >= 2)
             .count();
-        let (components, split) = self.split(call);
+        let (components, split) = if free_nodes == 0 {
+            (Vec::new(), 0)
+        } else {
+            self.split(call)
+        };
         units.fix += split;
         self.explored = self.explored.saturating_add(units);
         self.charge_fixing(fix_sum, split)?;
@@ -777,7 +818,6 @@ impl<'a> Engine<'a> {
         let mut node_g: Vec<Vec<usize>> = vec![Vec::new(); count];
         let mut line_g: Vec<Vec<usize>> = vec![Vec::new(); count];
         let mut new_node = vec![usize::MAX; call.node_g.len()];
-        let mut new_line = vec![usize::MAX; call.line_g.len()];
         let mut last: Vec<usize> = vec![usize::MAX; count];
         for c in nodes.starts() {
             for &v in &nodes.elems[c..c + nodes.size[c]] {
@@ -813,44 +853,29 @@ impl<'a> Engine<'a> {
                     cell.1 += 1;
                 }
                 line_g[ci].push(call.line_g[l]);
-                new_line[l] = id;
             }
         }
-        let mut node_adj: Vec<Vec<Vec<Inc>>> = vec![Vec::new(); count];
-        let mut line_adj: Vec<Vec<Vec<Inc>>> = vec![Vec::new(); count];
-        for c in nodes.starts() {
-            for &v in &nodes.elems[c..c + nodes.size[c]] {
-                let ci = comp_of_node[v];
-                if ci == usize::MAX {
-                    continue;
-                }
-                node_adj[ci].push(
-                    call.adj[0][v]
-                        .iter()
-                        .map(|inc| Inc {
-                            other: new_line[inc.other],
-                            ..*inc
-                        })
-                        .collect(),
-                );
-            }
-        }
+        let mut line_adj: Vec<_> = line_g
+            .iter()
+            .map(|rows| Rows::new(rows.len(), rows.len()))
+            .collect();
         for c in lines.starts() {
             for &l in &lines.elems[c..c + lines.size[c]] {
                 let ci = comp_of_line[l];
                 if ci == usize::MAX {
                     continue;
                 }
-                line_adj[ci].push(
+                let rows = &mut line_adj[ci];
+                rows.edges.extend(
                     call.adj[1][l]
                         .iter()
                         .filter(|inc| comp_of_node[inc.other] != usize::MAX)
                         .map(|inc| Inc {
                             other: new_node[inc.other],
                             ..*inc
-                        })
-                        .collect(),
+                        }),
                 );
+                rows.end_row();
             }
         }
         let sizes: Vec<u64> = (0..count)
@@ -862,7 +887,7 @@ impl<'a> Engine<'a> {
             0
         };
         let mut out: Vec<(&'a [u8], Inst)> = Vec::with_capacity(count);
-        for ci in 0..count {
+        for (ci, rows) in line_adj.into_iter().enumerate() {
             let n = node_g[ci].len();
             let m = line_g[ci].len();
             let set = self.set;
@@ -878,10 +903,7 @@ impl<'a> Engine<'a> {
             let inst = Inst {
                 node_g: std::mem::take(&mut node_g[ci]),
                 line_g: std::mem::take(&mut line_g[ci]),
-                adj: [
-                    std::mem::take(&mut node_adj[ci]),
-                    std::mem::take(&mut line_adj[ci]),
-                ],
+                adj: rows.with_transpose(n),
                 pair,
             };
             out.push((source, inst));
@@ -1183,8 +1205,8 @@ fn identity_side(cells: &[(usize, usize)], n: usize) -> Side {
     let mut side = Side {
         elems: (0..n).collect(),
         pos: (0..n).collect(),
-        start: vec![0; n],
-        size: vec![0; n],
+        start: vec![0; n].into_boxed_slice(),
+        size: vec![0; n].into_boxed_slice(),
     };
     for &(c, k) in cells {
         side.size[c] = k;
@@ -1417,12 +1439,14 @@ pub(crate) fn working_bytes(set: &LineSet) -> Option<usize> {
     }
     let vertices = set.nodes.len().checked_add(set.lines.len())?;
     // Per occurrence: an incidence at each end (three words each), the label
-    // number and the copies a call and a child keep (sixteen words in all);
+    // number and refinement scratch (sixteen words in all). The top-level
+    // adjacency is shared across calls. Charge its header once per component.
     // per token: the line as a key of the twin test (four words); per vertex:
     // the two partitions, the maps and the queue (thirty-two words).
     // Per top component: the structs held for it while the engine runs.
     let per_component = size_of::<Comp>()
         .checked_add(size_of::<Index>())?
+        .checked_add(size_of::<Adj>() + 2 * word)?
         .checked_add(size_of::<Run<'static>>())?
         .checked_add(size_of::<Static>())?
         .checked_add(size_of::<Labelling>())?

@@ -15,6 +15,7 @@
 use std::cmp::Ordering;
 
 use crate::FastMap;
+use crate::hash::{hash_of, table::HashTable};
 
 /// The tag of an IRI leaf.
 pub(crate) const TAG_IRI: u8 = 0x01;
@@ -533,7 +534,12 @@ pub(crate) fn literal_encoding(
     language: Option<&[u8]>,
     direction: Option<Direction>,
 ) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(
+        19 + lexical.len()
+            + datatype.len()
+            + language.map_or(0, |s| 8 + s.len())
+            + usize::from(direction.is_some()),
+    );
     out.push(TAG_LITERAL);
     push_bytes(&mut out, lexical);
     push_bytes(&mut out, datatype);
@@ -561,41 +567,49 @@ pub(crate) fn literal_encoding(
 #[derive(Default)]
 pub(crate) struct Interner {
     pub(crate) set: LineSet,
-    const_index: FastMap<Box<[u8]>, usize>,
-    node_index: FastMap<Box<[u8]>, usize>,
+    const_index: ByteIndex,
+    node_index: ByteIndex,
+}
+
+/// Only the line set owns bytes. Term nodes are absent from these tables,
+/// so their deferred source assignment cannot change any indexed hash.
+#[derive(Default)]
+struct ByteIndex(HashTable<usize>);
+
+impl ByteIndex {
+    fn find(&self, bytes: &[u8], values: &[Box<[u8]>]) -> Option<usize> {
+        self.0
+            .find(hash_of(bytes), |&i| &*values[i] == bytes)
+            .copied()
+    }
+
+    fn intern(&mut self, bytes: &[u8], values: &mut Vec<Box<[u8]>>) -> usize {
+        let hash = hash_of(bytes);
+        if let Some(&i) = self.0.find(hash, |&i| &*values[i] == bytes) {
+            return i;
+        }
+        let i = values.len();
+        values.push(bytes.into());
+        self.0.insert_unique(hash, i, |&i| hash_of(&*values[i]));
+        i
+    }
 }
 
 impl Interner {
-    /// Whether the constant leaf of encoding `encoding` is already interned.
     pub(crate) fn has_constant(&self, encoding: &[u8]) -> bool {
-        self.const_index.contains_key(encoding)
+        self.const_index.find(encoding, &self.set.consts).is_some()
     }
 
-    /// Whether the blank node of source identifier `source` is already interned.
     pub(crate) fn has_node(&self, source: &[u8]) -> bool {
-        self.node_index.contains_key(source)
+        self.node_index.find(source, &self.set.nodes).is_some()
     }
 
-    /// The index of a constant leaf of encoding `encoding`.
     pub(crate) fn constant(&mut self, encoding: &[u8]) -> usize {
-        if let Some(&c) = self.const_index.get(encoding) {
-            return c;
-        }
-        let c = self.set.consts.len();
-        self.set.consts.push(encoding.into());
-        self.const_index.insert(encoding.into(), c);
-        c
+        self.const_index.intern(encoding, &mut self.set.consts)
     }
 
-    /// The index of the blank node of source identifier `source`.
     pub(crate) fn node(&mut self, source: &[u8]) -> usize {
-        if let Some(&b) = self.node_index.get(source) {
-            return b;
-        }
-        let b = self.set.nodes.len();
-        self.set.nodes.push(source.into());
-        self.node_index.insert(source.into(), b);
-        b
+        self.node_index.intern(source, &mut self.set.nodes)
     }
 
     /// The index of a new term node, whose source identifier the lowering
@@ -758,7 +772,7 @@ pub(crate) struct Admitter {
     pub(crate) interner: Interner,
     input: Option<InputReason>,
     /// Lines by their tokens without the count (W3).
-    seen: FastMap<Vec<Tok>, ()>,
+    seen: HashTable<(u64, usize)>,
     /// Graph terms carried by statement lines and held by empty-graph lines.
     carried: Vec<GraphTokens>,
     empties: Vec<GraphTokens>,
@@ -777,13 +791,27 @@ impl Admitter {
         if facts.zero_count {
             self.note(InputReason::Count);
         }
-        let uncounted: Vec<Tok> = tokens
-            .iter()
-            .filter(|t| !matches!(t, Tok::Count(_)))
-            .copied()
-            .collect();
-        if self.seen.insert(uncounted, ()).is_some() {
+        fn uncounted(tokens: &[Tok]) -> impl Iterator<Item = &Tok> {
+            tokens.iter().filter(|t| !matches!(t, Tok::Count(_)))
+        }
+        use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
+        let mut hasher = crate::hash::FastHasher::new().build_hasher();
+        for token in uncounted(&tokens) {
+            token.hash(&mut hasher);
+        }
+        let hash = hasher.finish();
+        let lines = &self.interner.set.lines;
+        if self
+            .seen
+            .find(hash, |&(h, i)| {
+                h == hash && uncounted(&lines[i]).eq(uncounted(&tokens))
+            })
+            .is_some()
+        {
             self.note(InputReason::Repeated);
+        } else {
+            self.seen
+                .insert_unique(hash, (hash, lines.len()), |entry| entry.0);
         }
         self.carried.extend(facts.carried);
         self.empties.extend(facts.held);

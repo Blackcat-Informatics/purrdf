@@ -38,7 +38,7 @@
 use purrdf_core::distance::{
     Arithmetic, Bound, Exact, Measure, Reassociated, Resolved, RowsRef, Scalar,
 };
-use purrdf_testkit::bench::{Bench, BenchmarkGroup, Throughput, bench_group, bench_main};
+use purrdf_testkit::bench::{Bench, BenchmarkGroup, Throughput, bench_group};
 use purrdf_testkit::rng::splitmix64_step;
 use std::hint::black_box;
 use std::time::Duration;
@@ -361,4 +361,65 @@ fn bench_distance(c: &mut Bench) {
 }
 
 bench_group!(benches, bench_distance);
-bench_main!(benches);
+
+// Amortize counter control over identical calls to the timed pair kernel.
+#[cfg(not(target_arch = "wasm32"))]
+fn count_pairs() {
+    use purrdf_testkit::bench::counter::{CountRows, run_prepared_count_rows};
+
+    const CALLS: usize = 4096;
+
+    fn repeat<Q: Scalar, T: Scalar>(law: Resolved<Exact>, query: &[Q], target: &[T]) -> u64 {
+        let mut bits = 0;
+        for _ in 0..CALLS {
+            let dot = law
+                .distance(
+                    Measure::NegativeDot,
+                    black_box(query),
+                    0.0,
+                    black_box(target),
+                    0.0,
+                )
+                .unwrap();
+            bits = black_box(dot.to_bits());
+        }
+        bits
+    }
+
+    let law = exact().resolved;
+    run_prepared_count_rows(
+        &CountRows {
+            bench: "distance_pair",
+            rows: &["f32xf32", "f64xf32", "f64xf64"],
+            size: ("PURRDF_DOT_DIMS", 384),
+            samples: "PURRDF_DOT_SAMPLES",
+        },
+        &|pair, dims, window| {
+            assert!(DIMS.contains(&dims));
+            let f = Fixture::new(dims);
+            let narrow = row(&f.rows_f32, dims, 1);
+            let wide = row(&f.rows_f64, dims, 1);
+            let expected = law
+                .distance(Measure::NegativeDot, &f.query_f64, 0.0, wide, 0.0)
+                .unwrap();
+            let result = window(Box::new(|| match pair {
+                "f32xf32" => repeat(law, &f.query_f32, narrow),
+                "f64xf32" => repeat(law, &f.query_f64, narrow),
+                "f64xf64" => repeat(law, &f.query_f64, wide),
+                _ => unreachable!(),
+            }));
+            assert_eq!(result.0, expected.to_bits());
+            result
+        },
+        &|work| (work(), format!("calls={CALLS} path={:?}", law.path())),
+    );
+}
+
+fn main() -> std::process::ExitCode {
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::env::args().any(|arg| arg == "--counts" || arg == "--child") {
+        count_pairs();
+        return std::process::ExitCode::SUCCESS;
+    }
+    purrdf_testkit::bench::main(option_env!("CARGO_TARGET_TMPDIR"), &[benches])
+}

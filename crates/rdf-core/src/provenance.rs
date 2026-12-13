@@ -28,11 +28,11 @@
 //! enum has no `Unknown` variant: the caller must supply a concrete kind or the
 //! provenance gate fails.
 
-use purrdf_lex::allocation::{CapacityError, CapacitySpace, Memory, Resident, StorageError};
+use purrdf_lex::allocation::{CapacityError, CapacitySpace, StorageError};
 use std::fmt;
 use std::hash::Hash;
 
-use crate::FastMap;
+use crate::hash::{hash_of, table::HashTable};
 use crate::ir::QuadHandle;
 
 // ─── Opaque ID newtypes ───────────────────────────────────────────────────────
@@ -275,30 +275,31 @@ impl OriginCapacity {
     }
 }
 
+// Each value lives in the dense column once. The index stores only typed
+// ids and compares the corresponding values on every candidate hit.
 fn intern_origin<K: Eq + Hash, V: Copy>(
     values: &mut Vec<K>,
-    index: &mut FastMap<K, V>,
+    index: &mut HashTable<V>,
     key: K,
     space: CapacitySpace,
     capacity: OriginCapacity,
-    mint: impl FnOnce(u32) -> V,
-    copy: impl FnOnce(&K, &mut Memory<'_, Resident>) -> Result<K, StorageError>,
+    mint: impl FnOnce(u32) -> Result<V, StorageError>,
+    offset: impl Fn(V) -> usize,
 ) -> Result<V, StorageError> {
-    if let Some(&found) = index.get(&key) {
+    let hash = hash_of(&key);
+    if let Some(&found) = index.find(hash, |&id| values[offset(id)] == key) {
         return Ok(found);
     }
     let slot = capacity.slot(values.len(), space)?;
+    let id = mint(slot)?;
     values
         .try_reserve(1)
         .map_err(|_| StorageError::AllocationFailed)?;
     index
-        .try_reserve(1)
+        .try_reserve(1, |&id| hash_of(&values[offset(id)]))
         .map_err(|_| StorageError::AllocationFailed)?;
-    let mut resident = Resident;
-    let duplicate = copy(&key, &mut Memory::new(&mut resident))?;
-    let id = mint(slot);
-    values.push(duplicate);
-    index.insert(key, id);
+    values.push(key);
+    index.insert_unique(hash, id, |&id| hash_of(&values[offset(id)]));
     Ok(id)
 }
 
@@ -314,7 +315,7 @@ pub struct UnitInterner {
     /// Dense table of unit names, addressed by `UnitId::index`.
     names: Vec<String>,
     /// Value → id index.
-    index: FastMap<String, UnitId>,
+    index: HashTable<UnitId>,
 }
 
 impl UnitInterner {
@@ -323,22 +324,32 @@ impl UnitInterner {
         Self {
             capacity: OriginCapacity::default(),
             names: Vec::new(),
-            index: FastMap::default(),
+            index: HashTable::default(),
         }
     }
 
     /// Intern a unit name, returning its (possibly existing) `UnitId`.
     /// Idempotent: equal names yield the same id.
     pub fn intern(&mut self, name: impl Into<String>) -> Result<UnitId, StorageError> {
-        let name = name.into();
+        self.intern_with(name.into(), || Ok(()))
+    }
+
+    fn intern_with(
+        &mut self,
+        name: String,
+        reserve_sidecar: impl FnOnce() -> Result<(), StorageError>,
+    ) -> Result<UnitId, StorageError> {
         intern_origin(
             &mut self.names,
             &mut self.index,
             name,
             CapacitySpace::ProvenanceUnits,
             self.capacity,
-            UnitId::from_index,
-            |key, memory| memory.string(key),
+            |slot| {
+                reserve_sidecar()?;
+                Ok(UnitId::from_index(slot))
+            },
+            UnitId::index,
         )
     }
 
@@ -370,7 +381,7 @@ pub struct ArtifactInterner {
     /// Dense table of artifact logical paths.
     paths: Vec<String>,
     /// Value → id index.
-    index: FastMap<String, ArtifactId>,
+    index: HashTable<ArtifactId>,
 }
 
 impl ArtifactInterner {
@@ -379,7 +390,7 @@ impl ArtifactInterner {
         Self {
             capacity: OriginCapacity::default(),
             paths: Vec::new(),
-            index: FastMap::default(),
+            index: HashTable::default(),
         }
     }
 
@@ -393,8 +404,8 @@ impl ArtifactInterner {
             path,
             CapacitySpace::Artifacts,
             self.capacity,
-            ArtifactId::from_index,
-            |key, memory| memory.string(key),
+            |slot| Ok(ArtifactId::from_index(slot)),
+            ArtifactId::index,
         )
     }
 
@@ -427,7 +438,7 @@ pub struct OriginSetInterner {
     /// Dense table of interned origin sets, as sorted `Vec`s.
     sets: Vec<Vec<(UnitId, ArtifactId)>>,
     /// Value → id index, keyed by the sorted set.
-    index: FastMap<Vec<(UnitId, ArtifactId)>, OriginSetId>,
+    index: HashTable<OriginSetId>,
 }
 
 impl OriginSetInterner {
@@ -436,7 +447,7 @@ impl OriginSetInterner {
         Self {
             capacity: OriginCapacity::default(),
             sets: Vec::new(),
-            index: FastMap::default(),
+            index: HashTable::default(),
         }
     }
 
@@ -455,8 +466,8 @@ impl OriginSetInterner {
             pairs,
             CapacitySpace::OriginSets,
             self.capacity,
-            OriginSetId::from_index,
-            |key, memory| memory.collect(key.iter().copied()),
+            |slot| Ok(OriginSetId::from_index(slot)),
+            OriginSetId::index,
         )
     }
 
@@ -528,18 +539,12 @@ impl DatasetProvenance {
         name: impl Into<String>,
         kind: OriginKind,
     ) -> Result<UnitId, StorageError> {
-        let name = name.into();
-        if let Some(&id) = self.units.index.get(&name) {
-            return Ok(id);
-        }
-        self.units
-            .capacity
-            .slot(self.units.len(), CapacitySpace::ProvenanceUnits)?;
         let before = self.units.len();
-        self.unit_kinds
-            .try_reserve(1)
-            .map_err(|_| StorageError::AllocationFailed)?;
-        let id = self.units.intern(name)?;
+        let id = self.units.intern_with(name.into(), || {
+            self.unit_kinds
+                .try_reserve(1)
+                .map_err(|_| StorageError::AllocationFailed)
+        })?;
         if self.units.len() > before {
             // New unit — record its kind at the corresponding index.
             self.unit_kinds.push(kind);

@@ -2213,46 +2213,43 @@ fn lookup_source_term(
         /// Look this source triple term up by its three components' answers.
         Assemble(LocalId),
     }
-    let mut steps: Vec<Step> = vec![Step::Enter(id)];
-    let mut answers: Vec<Option<LocalId>> = Vec::new();
-    while let Some(step) = steps.pop() {
-        let (id, found) = match step {
-            Step::Enter(id) => {
-                if let Some(found) = memo.get(&id) {
-                    answers.push(*found);
-                    continue;
+    use std::collections::hash_map::Entry;
+
+    // Start with the root alone. Only a triple has pending children or needs
+    // storage for partial answers. Scalar misses use the entry probe once.
+    let mut steps = Vec::new();
+    let mut answers = Vec::new();
+    let mut step = Step::Enter(id);
+    loop {
+        let found = match step {
+            Step::Enter(id) => match memo.entry(id) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let found = match source.resolve(id) {
+                        TermRef::Iri(iri) => target.lookup_iri(iri),
+                        TermRef::Blank { label, scope: old } => {
+                            scope(old).and_then(|scope| target.lookup_blank(label, scope))
+                        }
+                        TermRef::Literal {
+                            lexical,
+                            datatype,
+                            language,
+                            direction,
+                        } => {
+                            let TermRef::Iri(datatype) = source.resolve(datatype) else {
+                                unreachable!("native literal datatype is IRI")
+                            };
+                            target.lookup_literal(lexical, datatype, language, direction)
+                        }
+                        TermRef::Triple { s, p, o } => {
+                            steps.extend([Step::Assemble(id), Step::Enter(o), Step::Enter(p)]);
+                            step = Step::Enter(s);
+                            continue;
+                        }
+                    };
+                    *entry.insert(found)
                 }
-                match source.resolve(id) {
-                    TermRef::Iri(iri) => (id, target.lookup_iri(iri)),
-                    TermRef::Blank { label, scope: old } => (
-                        id,
-                        scope(old).and_then(|scope| target.lookup_blank(label, scope)),
-                    ),
-                    TermRef::Literal {
-                        lexical,
-                        datatype,
-                        language,
-                        direction,
-                    } => {
-                        let TermRef::Iri(datatype) = source.resolve(datatype) else {
-                            unreachable!("native literal datatype is IRI")
-                        };
-                        (
-                            id,
-                            target.lookup_literal(lexical, datatype, language, direction),
-                        )
-                    }
-                    TermRef::Triple { s, p, o } => {
-                        steps.extend([
-                            Step::Assemble(id),
-                            Step::Enter(o),
-                            Step::Enter(p),
-                            Step::Enter(s),
-                        ]);
-                        continue;
-                    }
-                }
-            }
+            },
             Step::Assemble(id) => {
                 let o = answers.pop().expect("a triple term's object is looked up");
                 let p = answers
@@ -2263,15 +2260,16 @@ fn lookup_source_term(
                     (Some(s), Some(p), Some(o)) => target.lookup_triple(s, p, o),
                     _ => None,
                 };
-                (id, found)
+                memo.insert(id, found);
+                found
             }
         };
-        memo.insert(id, found);
+        let Some(next) = steps.pop() else {
+            return found;
+        };
         answers.push(found);
+        step = next;
     }
-    answers
-        .pop()
-        .expect("the term's own answer is the last one found")
 }
 /// The dataset-independent value of the term `id` names in `view`, for an id `view`
 /// itself minted: [`DatasetView::term_value`], which cannot refuse such an id.

@@ -157,6 +157,7 @@
 //! expression rooted at `_:e`, an entailment warrant re-checked against the premise the
 //! caller passed.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::ops::ControlFlow;
@@ -548,9 +549,8 @@ impl ImportMap {
     /// apart by its own `links`.
     #[must_use]
     pub fn closure_with_links(&self, graph: &RdfDataset, links: &[String]) -> ImportClosure {
-        let mut queue: VecDeque<String> = links.iter().cloned().collect();
-        queue.extend(self.imported_iris(graph));
-        if queue.is_empty() {
+        let mut queue: VecDeque<_> = self.imported_iris(graph).into();
+        if links.is_empty() && queue.is_empty() {
             // The common case — a graph that imports nothing — costs one term lookup and
             // no survey of the graph's ontology declarations.
             return ImportClosure {
@@ -562,13 +562,16 @@ impl ImportMap {
         }
         let mut declared: BTreeSet<String> = self.loaded.clone();
         Self::declared_targets(graph, &mut declared);
-        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut seen = crate::FastSet::default();
         let mut documents: Vec<(String, Arc<RdfDataset>)> = Vec::new();
         let mut unsupplied: Vec<String> = Vec::new();
-        while let Some(iri) = queue.pop_front() {
+        // Initial links precede imports and remain borrowed through deduplication.
+        let mut links = links.iter().map(|link| Cow::Borrowed(link.as_str()));
+        while let Some(iri) = links.next().or_else(|| queue.pop_front().map(Cow::Owned)) {
             if !seen.insert(iri.clone()) {
                 continue;
             }
+            let iri = iri.into_owned();
             let Some(document) = self.get(&iri) else {
                 unsupplied.push(iri);
                 continue;
@@ -581,7 +584,7 @@ impl ImportMap {
         let unreached = self
             .documents
             .keys()
-            .filter(|iri| !seen.contains(*iri))
+            .filter(|iri| !seen.contains(iri.as_str()))
             .cloned()
             .collect();
         let conflicts = version_conflicts(graph, &self.loaded_iris(), &documents);
