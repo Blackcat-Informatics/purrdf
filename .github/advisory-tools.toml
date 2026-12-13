@@ -68,7 +68,7 @@ version = "0.13.10"
 [[tool]]
 key = "osv-scanner-runtime"
 ecosystem = "Go"
-package = "github.com/google/osv-scanner"
+package = "github.com/google/osv-scanner/v2"
 version = "2.7.1"
 
 [[tool]]
@@ -79,7 +79,11 @@ version = "1.42.3"
 
 [[unscanned]]
 key = "cargo-c-dependencies"
-reason = "The locked graph is inside the downloaded cargo-c source archive, which is digest-pinned; the cargo-c crate itself is scanned."
+reason = "The locked graph is inside the downloaded cargo-c source archive; the audit downloads the same digest-pinned archive and scans its Cargo.lock (cargo-c-lock-audit)."
+
+[[unscanned]]
+key = "cargo-c-lock-audit"
+reason = "This row is the audit's own download of the cargo-c source archive, whose Cargo.lock it scans."
 
 [[unscanned]]
 key = "binaryen"
@@ -103,15 +107,15 @@ reason = "The policy container is pinned by image digest; its contents are not e
 
 [[unscanned]]
 key = "rust-runtime"
-reason = "The Rust toolchain publishes no advisory data in an ecosystem the scanners read; the release is digest-pinned."
+reason = "RustSec lists toolchain advisories under rust/, none newer than a fix in 1.58.1, and the pinned toolchain is far newer; no scanner matches a toolchain version."
 
 [[unscanned]]
 key = "rust-policy-runtime"
-reason = "The Rust toolchain publishes no advisory data in an ecosystem the scanners read; the release is digest-pinned."
+reason = "RustSec lists toolchain advisories under rust/, none newer than a fix in 1.58.1, and the pinned toolchain is far newer; no scanner matches a toolchain version."
 
 [[unscanned]]
 key = "rust-standalone-runtime"
-reason = "The Rust toolchain publishes no advisory data in an ecosystem the scanners read; the release is digest-pinned."
+reason = "RustSec lists toolchain advisories under rust/, none newer than a fix in 1.58.1, and the pinned toolchain is far newer; no scanner matches a toolchain version."
 
 [[unscanned]]
 key = "published-crate"

@@ -40,7 +40,7 @@ scanners' native reports.
 
 - **Cargo locks.** Every tracked `Cargo.lock` is scanned by cargo-deny against a
   RustSec snapshot, with all features and no platform filter. Yanked versions
-  come from the retained crates.io index records.
+  come from the retained crates.io index records; PyPI and npm yanks are not checked. The cargo-c source archive that the Cargo release builds has its `Cargo.lock` scanned too.
 - **npm, Python and tool locks.** `package-lock.json`, `uv.lock`, uv script locks
   and hashed requirements files are scanned by osv-scanner offline, against a
   GitHub advisory database snapshot. Tracking a lock format with no advisory
@@ -68,8 +68,9 @@ The lock state digest covers the SHA-256 of every audited lock and the
 installed tool inventory. `make release-tags` runs `make release-advisory-evidence`,
 which requires a successful audit run of the exact `HEAD` commit and recomputes
 the digest from the tree (`advisory-gate verify-evidence`); any difference
-stops the release. Each release workflow also runs the audit on the tagged
-commit before it publishes.
+stops the release. Each tag-triggered release workflow also runs the audit on the tagged
+commit before it publishes; the recovery paths that republish an earlier
+qualified release do not.
 
 ## Cutting a release
 

@@ -207,12 +207,30 @@ jobs:
           done
           exit "$failed"
 
+      - name: Download the cargo-c source archive that the Cargo release builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_c_version='0.10.23+cargo-0.97.1'
+          cargo_c_archive="$RUNNER_TEMP/cargo-c-${cargo_c_version}.crate"
+          cargo_c_source="$RUNNER_TEMP/cargo-c-${cargo_c_version}"
+          # release-download: cargo-c-lock-audit
+          timeout 180 curl --fail --location --proto '=https' --tlsv1.2 \
+            --output "$cargo_c_archive" \
+            "https://crates.io/api/v1/crates/cargo-c/${cargo_c_version}/download"
+          echo "765f70795ad88866c93a6d2e0bed10131ff87596a228891337b9a2d9ceab8b10  $cargo_c_archive" \
+            | sha256sum --strict --check -
+          mkdir -p "$cargo_c_source"
+          tar -xzf "$cargo_c_archive" -C "$cargo_c_source" --strip-components=1
+
       - name: Audit the npm and Python locks and the installed release tools
         shell: bash
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/advisory-evidence"
           inventory="$evidence/inventory"
+          cargo_c_source="$RUNNER_TEMP/cargo-c-0.10.23+cargo-0.97.1"
+          mkdir -p "$inventory/stage/cargo-c"
           database="$RUNNER_TEMP/osv-database"
           mkdir -p "$evidence/osv"
           # The scanner reads the pinned GitHub advisory database, never the live service.
@@ -225,7 +243,12 @@ jobs:
           done
           (cd "$database" && sha256sum osv-scalibr/*/all.zip) > "$evidence/osv/database.sha256"
           osv-scanner --version > "$evidence/osv/scanner-version.txt"
-          mapfile -t staged < <(jq -r '.[] | select(.staged != null and .kind != "tools") | .staged' "$inventory/manifest.json")
+          cp "$cargo_c_source/Cargo.lock" "$inventory/stage/cargo-c/Cargo.lock"
+          jq '. + [{path: "cargo-c-0.10.23/Cargo.lock", kind: "archive-lock", staged: "stage/cargo-c/Cargo.lock"}]' \
+            "$inventory/manifest.json" > "$inventory/manifest.next"
+          mv "$inventory/manifest.next" "$inventory/manifest.json"
+          jq -r '.[] | select(.staged != null and .kind != "tools") | .staged' "$inventory/manifest.json" > "$inventory/staged.txt"
+          mapfile -t staged < "$inventory/staged.txt"
           arguments=()
           for file in "${staged[@]}"; do
             arguments+=(-L "$inventory/$file")
@@ -244,7 +267,7 @@ jobs:
           # A lock that yielded no packages was not audited.
           for file in "${staged[@]}" stage/tools/tools.cdx.json; do
             if ! grep -F "/$file file and found" "$evidence/osv/scan.log" |
-                grep -Eq 'found [1-9][0-9]* packages'; then
+                grep -Eq 'found [1-9][0-9]* packages?'; then
               echo "::error::osv-scanner did not read any packages from $file."
               exit 1
             fi
@@ -264,7 +287,10 @@ jobs:
             --manifest "$evidence/inventory/manifest.json" --osv "$evidence/osv/report.json" \
             "${arguments[@]}" --out "$evidence/evaluation.json"
           # The audit covers the lock state it started with.
-          test "$("$GATE" lock-state --root .)" = "$(cat "$evidence/lock-state.txt")"
+          if [[ "$("$GATE" lock-state --root .)" != "$(cat "$evidence/lock-state.txt")" ]]; then
+            echo "::error::The audited locks changed while the audit ran."
+            exit 1
+          fi
 
       - name: Retain dependency advisory evidence
         if: always()

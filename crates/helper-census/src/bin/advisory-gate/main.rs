@@ -258,6 +258,9 @@ fn evaluate_command(arguments: &Arguments) -> Outcome {
             Err(mut more) => problems.append(&mut more),
         }
     }
+    if arguments.all("osv").is_empty() {
+        problems.push("no `--osv` report: the npm, Python and tool audits did not run".to_owned());
+    }
     let cargo = pairs(arguments, "cargo-deny")?;
     let registry = pairs(arguments, "registry")?;
     for (path, _, kind) in entries.iter().filter(|(_, _, kind)| kind == "cargo") {
