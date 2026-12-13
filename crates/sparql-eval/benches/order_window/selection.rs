@@ -70,6 +70,31 @@ fn select<const COUNT: bool>(
             }
             buffer
         }
+        "chunk" => {
+            // Independent local partitions followed by a deterministic
+            // merge. Include all local work and scratch in the comparison.
+            let mut winners = Vec::with_capacity(keep);
+            let mut local = Vec::with_capacity(8192);
+            admitted = 0;
+            loop {
+                local.clear();
+                local.extend(ranks.by_ref().take(8192));
+                if local.is_empty() {
+                    break;
+                }
+                if local.len() > keep {
+                    local.select_nth_unstable(keep - 1);
+                    local.truncate(keep);
+                }
+                admitted += local.len();
+                winners.extend_from_slice(&local);
+                if winners.len() > keep {
+                    winners.select_nth_unstable(keep - 1);
+                    winners.truncate(keep);
+                }
+            }
+            winners
+        }
         "nth" => {
             let mut all: Vec<_> = ranks.collect();
             admitted = input.len();
@@ -122,7 +147,7 @@ pub(super) fn compare(bench: &mut Bench) {
                 .into_iter()
                 .filter(|&k| k < size)
             {
-                for mode in ["heap", "buffer", "nth", "full"] {
+                for mode in ["heap", "buffer", "chunk", "nth", "full"] {
                     let id = format!("{shape}_{size}_{keep}_{mode}");
                     let mut sampled = false;
                     group.bench_function(&id, |b| {

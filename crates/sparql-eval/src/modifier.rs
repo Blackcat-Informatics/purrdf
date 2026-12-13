@@ -101,6 +101,7 @@
 
 mod compact_order;
 pub(crate) mod owners;
+pub(crate) mod top_k;
 use crate::workspace::AdmittedVec;
 pub(crate) use owners::order_permutation;
 use owners::{DedupKey, DedupState};
@@ -446,6 +447,29 @@ fn dedup<I: ViewTermId, const ADJACENT: bool>(
     if coalesce || seq.rows.may_have_evidence_attachment() {
         let mut state = DedupState::<(RetainedRow<I>, usize), ADJACENT>::new(workspace);
         dedup_with_state(seq, &mut state, workspace)
+    } else if seq.rows.is_plain_resident(workspace) {
+        // In a complete bag the output owns every survivor for the entire
+        // probe sequence. Only a delivery stream needs independent keys.
+        let mut rows = RowsBuilder::new(workspace);
+        let mut index = ResidentIndex::default();
+        for row in seq.rows {
+            let duplicate = if ADJACENT {
+                rows.last() == Some(&row)
+            } else {
+                index
+                    .probe(purrdf_hash::fixed::hash_one(&row), rows.len(), |i| {
+                        rows[i] == row
+                    })?
+                    .is_some()
+            };
+            if !duplicate {
+                rows.push_row(row)?;
+            }
+        }
+        Ok(SolutionSeq {
+            schema: seq.schema,
+            rows: rows.finish()?,
+        })
     } else {
         let mut state = DedupState::<RetainedRow<I>, ADJACENT>::new(workspace);
         dedup_with_state(seq, &mut state, workspace)
@@ -510,6 +534,9 @@ pub(crate) fn finish_slice<D: DatasetView + Sync>(
         }
     } else {
         let limit = length.unwrap_or(usize::MAX);
+        if start == 0 && limit >= seq.rows.len() && unobserved_rows(ctx, &seq.rows) {
+            return Ok(lift.finish(seq));
+        }
         let count = seq.rows.len().saturating_sub(start).min(limit);
         rows = RowsBuilder::for_exact_len(count, &ctx.growth)?;
         for row in seq.rows.into_iter().skip(start).take(limit) {
@@ -778,6 +805,7 @@ fn projected_order_heap<'a>(
     reason = "the ORDER sequence moves into the driver's admitted frame"
 )]
 pub(crate) enum OrderStart<'e, I: ViewTermId> {
+    Page(Evaluated<I>),
     Complete(Evaluated<I>),
     Sequence(OrderSequence<'e, I>),
 }
@@ -787,17 +815,22 @@ pub(crate) enum OrderStart<'e, I: ViewTermId> {
     reason = "the suspended ORDER sequence already has an admitted owner"
 )]
 pub(crate) enum OrderStep<'e, 'd, I: ViewTermId> {
+    Page(Evaluated<I>),
     Complete(Evaluated<I>),
     Suspend(OrderSequence<'e, I>, crate::vm::Suspend<'d>),
 }
 
-fn unobserved_window<D: DatasetView + Sync>(
+pub(crate) fn unobserved_rows<D: DatasetView + Sync>(
     ctx: &EvalCtx<'_, D>,
     rows: &crate::solution::RowBag<D::Id>,
 ) -> bool {
     rows.is_plain_resident(&ctx.growth)
         && rows.search_evidence().is_virtual()
-        && ctx.governors.is_none()
+        && unobserved_context(ctx)
+}
+
+fn unobserved_context<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> bool {
+    ctx.governors.is_none()
         && ctx.ledger.is_none()
         && ctx.exact_deferral.is_none()
         && ctx.candidate_scope.is_none()
@@ -831,7 +864,7 @@ pub(crate) fn begin_order_child_with_owner<'e, D: DatasetView + Sync>(
     // values after expression evaluation ends so no arena borrow crosses a
     // suspended expression. Retain the original admission path for governed
     // and fallible workspaces.
-    let reuse_computed = window.is_some() && unobserved_window(ctx, &seq.rows);
+    let reuse_computed = window.is_some() && unobserved_rows(ctx, &seq.rows);
     let mut linked = AdmittedVec::with_capacity(expressions.len(), &ctx.growth)?;
     if let OrderLink::Borrowed(original) = owner
         && !std::ptr::eq(*original, expressions)
@@ -872,10 +905,10 @@ pub(crate) fn begin_order_child_with_owner<'e, D: DatasetView + Sync>(
         && let Some(mut order) =
             compact_order::select(ctx, &seq.rows, expressions, &linked, page.clone())?
     {
-        let rows =
-            seq.rows
-                .place_ordered_page_admitted(page.start, order.as_mut_slice(), &ctx.growth)?;
-        return Ok(OrderStart::Complete(lift.finish(SolutionSeq {
+        let rows = seq
+            .rows
+            .place_ordered_page_admitted(order.as_mut_slice(), &ctx.growth)?;
+        return Ok(OrderStart::Page(lift.finish(SolutionSeq {
             schema: seq.schema,
             rows,
         })));
@@ -964,7 +997,7 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 && (rows.can_order_sparse_page(page.end, &ctx.growth)
                     || page.end <= rows.len() / 2);
             let narrow_page = page.start != 0 && page.len() <= rows.len() / 8;
-            (prefix || narrow_page) && unobserved_window(ctx, &rows)
+            (prefix || narrow_page) && unobserved_rows(ctx, &rows)
         });
         let heap_page = |page: &std::ops::Range<usize>| {
             let length = rows.len();
@@ -997,11 +1030,7 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
             };
             let rows = if page.end == 1 {
                 let mut ordinal = first_order_ordinal(values, &projection)?;
-                rows.place_ordered_page_admitted(
-                    0,
-                    std::slice::from_mut(&mut ordinal),
-                    &ctx.growth,
-                )?
+                rows.place_ordered_page_admitted(std::slice::from_mut(&mut ordinal), &ctx.growth)?
             } else {
                 let mut order =
                     projected_order_heap(values, &projection, retained_page.clone(), reversed)?;
@@ -1009,7 +1038,7 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 if reversed {
                     selected.reverse();
                 }
-                rows.place_ordered_page_admitted(page.start, selected, &ctx.growth)?
+                rows.place_ordered_page_admitted(selected, &ctx.growth)?
             };
             #[cfg(test)]
             ORDER_WINDOW_WORK.with(|work| {
@@ -1020,7 +1049,7 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                     projections + projection.projections.get(),
                 ));
             });
-            return Ok(OrderStep::Complete(self.lift.attach(node).finish(
+            return Ok(OrderStep::Page(self.lift.attach(node).finish(
                 SolutionSeq {
                     schema: self.schema,
                     rows,
@@ -1057,18 +1086,13 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 &ctx.growth,
             )
         };
-        #[cfg(test)]
         let has_window = window.is_some();
         let rows = if let Some(page) = window {
             // Numeric and output observers retain the original full sort. The
             // earlier numeric phase is unchanged here, but no governor, ledger
             // or deferred account can mistake its merge bound for heap work.
             let mut order = owners::window_order(rows.len(), page.clone(), &ctx.growth, compare)?;
-            rows.place_ordered_page_admitted(
-                page.start,
-                &mut order.as_mut_slice()[page],
-                &ctx.growth,
-            )?
+            rows.place_ordered_page_admitted(&mut order.as_mut_slice()[page], &ctx.growth)?
         } else {
             let order = order_permutation(rows.len(), &ctx.growth, compare)?;
             rows.ordered_admitted(order, &ctx.growth)?
@@ -1087,12 +1111,15 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 Truncation::barred_at(node, tripped, self.schema),
             )));
         }
-        Ok(OrderStep::Complete(self.lift.attach(node).finish(
-            SolutionSeq {
-                schema: self.schema,
-                rows,
-            },
-        )))
+        let done = self.lift.attach(node).finish(SolutionSeq {
+            schema: self.schema,
+            rows,
+        });
+        Ok(if has_window {
+            OrderStep::Page(done)
+        } else {
+            OrderStep::Complete(done)
+        })
     }
 }
 
@@ -3733,6 +3760,35 @@ fn materialized_groups<D: DatasetView + Sync>(
     Ok(groups)
 }
 
+/// The result owns the cells. Cache the hash for table growth and compare
+/// against the original survivor on collisions, including unbound cells.
+#[derive(Default)]
+struct ResidentIndex(purrdf_core::hash::table::HashTable<(u64, usize)>);
+
+impl ResidentIndex {
+    fn probe(
+        &mut self,
+        hash: u64,
+        next: usize,
+        equal: impl Fn(usize) -> bool,
+    ) -> Result<Option<usize>, EvalError> {
+        if let Some(&(_, ordinal)) = self
+            .0
+            .find(hash, |&(stored, ordinal)| stored == hash && equal(ordinal))
+        {
+            return Ok(Some(ordinal));
+        }
+        self.0
+            .try_reserve(1, |&(stored, _)| stored)
+            .map_err(|_| EvalError::AllocationFailed {
+                construct: "resident row index",
+            })?;
+        self.0
+            .insert_unique(hash, (hash, next), |&(stored, _)| stored);
+        Ok(None)
+    }
+}
+
 /// Group the rows of a workspace that admits nothing. Each key is hashed once and
 /// probed once, and the index holds a group's ordinal beside its hash instead of a
 /// second copy of the key, so a growing table never reads a row again. Groups keep
@@ -3742,32 +3798,25 @@ fn resident_groups<I: ViewTermId>(
     key_cols: &[Option<usize>],
     workspace: &crate::WorkspaceCapability,
 ) -> Result<MaterializedGroups<I>, EvalError> {
-    let mut index = purrdf_core::hash::table::HashTable::<(u64, usize)>::new();
+    use std::hash::{Hash, Hasher};
+    let mut index = ResidentIndex::default();
     let mut groups: MaterializedGroups<I> = AdmittedVec::new(workspace);
     for (idx, row) in seq.rows.iter().enumerate() {
-        let key = RetainedRow::from_cells(
-            key_cols.len(),
-            key_cols.iter().map(|c| c.and_then(|c| row[c])),
-            workspace,
-        )?;
-        let hash = purrdf_hash::fixed::hash_one(&key);
-        let found = index
-            .find(hash, |&(stored, ordinal)| {
-                stored == hash && groups[ordinal].1 == key
-            })
-            .map(|&(_, ordinal)| ordinal);
+        let cells = || key_cols.iter().map(|c| c.and_then(|c| row[c]));
+        let mut hash = purrdf_hash::fixed::FixedHasher::default();
+        for cell in cells() {
+            cell.hash(&mut hash);
+        }
+        let found = index.probe(hash.finish(), groups.len(), |i| {
+            groups[i].1.iter().copied().eq(cells())
+        })?;
         if let Some(ordinal) = found {
             groups.as_mut_slice()[ordinal].2.push(idx)?;
         } else {
             let ordinal = groups.len();
             let mut members = AdmittedVec::new(workspace);
             members.push(idx)?;
-            index.try_reserve(1, |&(stored, _)| stored).map_err(|_| {
-                EvalError::AllocationFailed {
-                    construct: "admitted native table",
-                }
-            })?;
-            index.insert_unique(hash, (hash, ordinal), |&(stored, _)| stored);
+            let key = RetainedRow::from_cells(key_cols.len(), cells(), workspace)?;
             groups.push((ordinal, key, members))?;
         }
     }
@@ -8101,6 +8150,52 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn distinct_and_grouped_aliases_preserve_unbound_cells_across_spills() {
+        use purrdf_core::{SparqlEngine, SparqlRequest, SparqlResult};
+        let dataset = RdfDatasetBuilder::new().freeze().unwrap();
+        let engine = crate::NativeSparqlEngine::new();
+        let run = |projection: &str, tail: &str| {
+            let query = format!(
+                "SELECT {projection} ?v ?a ?b ?c ?d WHERE {{
+                    VALUES ?v {{ 3 3 UNDEF 3 UNDEF }}
+                    BIND(?v AS ?a) BIND(?a AS ?b) BIND(?b AS ?c) BIND(?c AS ?d)
+                }} {tail}"
+            );
+            let SparqlResult::Solutions { rows, .. } = engine
+                .query(
+                    &dataset,
+                    SparqlRequest {
+                        query: &query,
+                        base_iri: None,
+                        substitutions: &[],
+                    },
+                )
+                .unwrap()
+            else {
+                panic!("SELECT solutions")
+            };
+            rows
+        };
+        let three = Some(TermValue::integer(3));
+        let bound = vec![three.clone(); 5];
+        let missing = vec![None; 5];
+        for modifier in ["DISTINCT", "REDUCED"] {
+            assert_eq!(run(modifier, ""), [bound.clone(), missing.clone()]);
+        }
+        let groups = run(
+            "(COUNT(*) AS ?n)",
+            "GROUP BY ?v ?a ?b ?c ?d ORDER BY DESC(?n)",
+        );
+        assert_eq!(
+            groups,
+            [
+                [vec![three], bound].concat(),
+                [vec![Some(TermValue::integer(2))], missing].concat()
+            ]
+        );
     }
 
     #[test]

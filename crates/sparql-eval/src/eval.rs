@@ -3976,6 +3976,7 @@ enum OrdinaryAfter<'a, I: ViewTermId, P: Copy + Send + Sync> {
         lift: crate::governor::lift::DetachedLift,
     },
     Order {
+        selected: bool,
         lift: crate::governor::lift::DetachedLift,
     },
     Unfold {
@@ -4036,6 +4037,7 @@ enum OrdinaryExpression<'a, I: ViewTermId> {
     reason = "inline handoff preserves the driver admitted frame ownership without another allocation"
 )]
 enum ExpressionStep<'a, 'd, I: ViewTermId> {
+    OrderedPage(Evaluated<I>),
     Complete(Evaluated<I>),
     Suspend(OrdinaryExpression<'a, I>, crate::vm::Suspend<'d>),
     GroupBlock(crate::modifier::ContextualGroupSequence<'a, I>, bool),
@@ -4191,6 +4193,7 @@ impl<'a, I: ViewTermId> OrdinaryExpression<'a, I> {
             };
             return match sequence.step(node, expression, ctx)? {
                 crate::modifier::OrderStep::Complete(done) => Ok(ExpressionStep::Complete(done)),
+                crate::modifier::OrderStep::Page(done) => Ok(ExpressionStep::OrderedPage(done)),
                 crate::modifier::OrderStep::Suspend(sequence, request) => {
                     Ok(ExpressionStep::Suspend(Self::Order(sequence), request))
                 }
@@ -5879,6 +5882,14 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
         for frame in self.pending.iter().rev().chain(self.first.iter()) {
             let parent = frame.position.pattern();
             match (&frame.after, parent) {
+                (OrdinaryAfter::Order { .. }, GraphPattern::OrderBy { inner, .. })
+                    if matches!(
+                        child,
+                        GraphPattern::Bgp { .. } | GraphPattern::Values { .. }
+                    ) && std::ptr::eq(inner.as_ref(), child) =>
+                {
+                    child = parent;
+                }
                 (
                     OrdinaryAfter::Project { .. },
                     GraphPattern::Project { inner, .. } | GraphPattern::ProjectStar { inner, .. },
@@ -5921,6 +5932,70 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
         }
         None
     }
+    /// Only a direct ORDER child can replace its complete bag by a page.
+    fn try_order_leaf<D: DatasetView<Id = I> + Sync>(
+        &mut self,
+        leaf: &GraphPattern,
+        ctx: &mut EvalCtx<'_, D>,
+    ) -> Result<Option<Evaluated<I>>, EvalError> {
+        let Some(window) = self.order_window(leaf) else {
+            return Ok(None);
+        };
+        let Some(parent) = self
+            .pending
+            .as_mut_slice()
+            .last_mut()
+            .or(self.first.as_mut())
+        else {
+            return Ok(None);
+        };
+        let (OrdinaryAfter::Order { selected, .. }, GraphPattern::OrderBy { expression, .. }) =
+            (&mut parent.after, parent.position.pattern())
+        else {
+            return Ok(None);
+        };
+        let Some(seq) = crate::modifier::top_k::select_leaf(leaf, expression, window, ctx)? else {
+            return Ok(None);
+        };
+        *selected = true;
+        Ok(Some(Evaluated::Complete(seq)))
+    }
+
+    /// The dense page already excludes the offset. Leave the certified
+    /// slice in place for its output limit and delivery bookkeeping.
+    fn consume_order_offset(&mut self) -> Result<(), EvalError> {
+        for frame in self
+            .pending
+            .as_mut_slice()
+            .iter_mut()
+            .rev()
+            .chain(self.first.iter_mut())
+        {
+            match &mut frame.after {
+                OrdinaryAfter::Project { .. } => {}
+                OrdinaryAfter::Slice { start, .. } => {
+                    *start = 0;
+                    return Ok(());
+                }
+                OrdinaryAfter::Stream { state, .. } => match &mut state.kind {
+                    StreamKind::Project { .. } => {}
+                    StreamKind::Slice {
+                        start,
+                        index: 0,
+                        kept: 0,
+                        ..
+                    } => {
+                        *start = 0;
+                        return Ok(());
+                    }
+                    _ => break,
+                },
+                _ => break,
+            }
+        }
+        Err(EvalError::internal("ordered page lost its enclosing slice"))
+    }
+
     fn reserve_child(
         &mut self,
         position: &OrdinaryPosition<'a>,
@@ -6112,6 +6187,10 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                     return Ok(OrdinaryAdvance::Consumed(stopped));
                 }
                 ExpressionStep::Complete(done) => return Ok(OrdinaryAdvance::Complete(done)),
+                ExpressionStep::OrderedPage(done) => {
+                    self.consume_order_offset()?;
+                    return Ok(OrdinaryAdvance::Complete(done));
+                }
                 ExpressionStep::Suspend(mut pending, crate::vm::Suspend::Exists(site)) => {
                     let (decision, record) = pending.prepare_exists(site, node, ctx)?;
                     match decision {
@@ -7560,6 +7639,27 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     }
                     Ok(crate::shapes::ShapeStart::Declined) => {}
                 }
+                if !literal
+                    && !special_operand
+                    && matches!(
+                        current_pattern,
+                        GraphPattern::Bgp { .. } | GraphPattern::Values { .. }
+                    )
+                    && runner.state.active.as_ref().is_some_and(|boundary| {
+                        !boundary.awaiting_delivery() && boundary.physical.is_none()
+                    })
+                    && let Some(result) = runner
+                        .state
+                        .try_order_leaf(current_pattern, runner.ctx)
+                        .transpose()
+                {
+                    break finish_ordinary_active(
+                        &mut runner.state.active,
+                        runner.ctx,
+                        current_pattern,
+                        result,
+                    );
+                }
                 if matches!(current_pattern, GraphPattern::Group { .. })
                     && !literal
                     && !special_operand
@@ -8000,6 +8100,7 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     )
                     .map(|lift| {
                         Some(OrdinaryAfter::Order {
+                            selected: false,
                             lift: lift.detach(),
                         })
                     }),
@@ -9368,7 +9469,14 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         }
                     }
                 })(),
-                (OrdinaryAfter::Order { lift }, Ok(child)) => (|| {
+                (OrdinaryAfter::Order { lift, selected }, Ok(child)) => (|| {
+                    if selected {
+                        runner.state.consume_order_offset()?;
+                        runner
+                            .ctx
+                            .note_cursor_buffer(CursorBufferReason::OrderedInput);
+                        return Ok(Some(child));
+                    }
                     let GraphPattern::OrderBy { expression, .. } = pattern else {
                         return Err(EvalError::internal("ORDER continuation lost its node"));
                     };
@@ -9393,6 +9501,10 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         runner.ctx,
                     )? {
                         crate::modifier::OrderStart::Complete(done) => Ok(Some(done)),
+                        crate::modifier::OrderStart::Page(done) => {
+                            runner.state.consume_order_offset()?;
+                            Ok(Some(done))
+                        }
                         crate::modifier::OrderStart::Sequence(sequence) => {
                             match runner.state.advance_expression(
                                 position.clone(),

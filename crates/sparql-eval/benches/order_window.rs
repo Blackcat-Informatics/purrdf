@@ -109,7 +109,116 @@ fn order_window(bench: &mut Bench) {
     }
 }
 
+fn operator_costs(bench: &mut Bench) {
+    let mut group = bench.benchmark_group("operators");
+    group.sample_size(10);
+    let mut builder = RdfDatasetBuilder::new();
+    let score = builder.intern_iri("https://example.org/score").unwrap();
+    let item = builder.intern_iri("https://example.org/item").unwrap();
+    let ranks = permute(&(0..1024).collect::<Vec<_>>(), 0x5757_1200);
+    for (i, rank) in ranks.into_iter().enumerate() {
+        let subject = builder
+            .intern_iri(&format!("https://example.org/{i:07}"))
+            .unwrap();
+        let key = builder
+            .intern_literal(RdfLiteral::typed(
+                rank.to_string(),
+                purrdf_xsd::datatype::XSD_INTEGER,
+            ))
+            .unwrap();
+        builder.push_quad(subject, score, key, None).unwrap();
+        for j in 0..64 {
+            let object = builder
+                .intern_iri(&format!("https://example.org/item/{j:02}"))
+                .unwrap();
+            builder.push_quad(subject, item, object, None).unwrap();
+        }
+    }
+    let dataset = builder.freeze().unwrap();
+    let engine = NativeSparqlEngine::new();
+    let body = "?row <https://example.org/score> ?key . ?row <https://example.org/item> ?item";
+    let wide = "BIND(?item AS ?i) BIND(?item AS ?j) BIND(?item AS ?k) BIND(?item AS ?l)";
+    for (name, select, extra, tail, count) in [
+        ("driver_rank", "*", "", "ORDER BY ?key LIMIT 10", 10),
+        (
+            "joined_rank",
+            "*",
+            "",
+            "ORDER BY ?item DESC(?key) LIMIT 100",
+            100,
+        ),
+        (
+            "duplicate",
+            "?row",
+            "",
+            "ORDER BY STRLEN(STR(?key)) DESC(?row) LIMIT 10 OFFSET 20",
+            10,
+        ),
+        (
+            "project",
+            "?item",
+            "",
+            "ORDER BY ?key ?item LIMIT 10 OFFSET 64000",
+            10,
+        ),
+        (
+            "group",
+            "?item ?i ?j ?k ?l (COUNT(*) AS ?count)",
+            wide,
+            "GROUP BY ?item ?i ?j ?k ?l",
+            64,
+        ),
+        (
+            "distinct",
+            "DISTINCT ?row ?item ?i ?j ?k ?l",
+            wide,
+            "LIMIT 100",
+            100,
+        ),
+        (
+            "distinct_repeated",
+            "DISTINCT ?item ?i ?j ?k ?l",
+            wide,
+            "",
+            64,
+        ),
+        ("filter", "?item", "FILTER(?key > 1000)", "", 23 * 64),
+    ] {
+        let query = format!("SELECT {select} WHERE {{ {body} {extra} }} {tail}");
+        let run = || {
+            let SparqlResult::Solutions { rows, .. } = engine
+                .query(
+                    &dataset,
+                    SparqlRequest {
+                        query: &query,
+                        base_iri: None,
+                        substitutions: &[],
+                    },
+                )
+                .unwrap()
+            else {
+                panic!("SELECT results")
+            };
+            rows
+        };
+        let mut sampled = false;
+        group.bench_function(name, |b| {
+            if !sampled {
+                let expected = run();
+                assert_eq!(expected.len(), count);
+                let window = WholeProcessWindow::open();
+                let answer = run();
+                let stats = window.close();
+                assert_eq!(answer, expected);
+                eprintln!("{name} {stats:?}");
+                sampled = true;
+            }
+            b.iter(run);
+        });
+    }
+}
+
 #[path = "order_window/selection.rs"]
 mod selection;
-bench_group!(benches, order_window, selection::compare);
+bench_group!(benches, order_window, selection::compare, operator_costs);
 bench_main!(benches);

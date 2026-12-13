@@ -359,7 +359,10 @@ sort expression requires evaluation to establish its value order.
 and [Optimal Algorithms for Ranked Enumeration of Answers to Full Conjunctive Queries](https://www.vldb.org/pvldb/vol13/p1582-tziavelis.pdf)
 motivate checking whether a join can emit a ranked prefix. PurRDF's cardinality
 estimates bound neither the score of an unseen witness nor its position among
-ties. The evaluator preserves every match and assigns ordinals in child order.
+ties. The evaluator preserves child order among candidates. A forward
+selection can skip a join branch only when its fixed leading sort keys
+already rank strictly behind the retained boundary. Every extension keeps
+those bindings, and the boundary can only improve.
 The [vectorized execution study](https://www.cidrdb.org/cidr2005/papers/P19.pdf)
 motivates testing compact batches separately from row construction.
 

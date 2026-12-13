@@ -85,6 +85,10 @@ fn ordinary_select_cursor_resumes_on_workers_in_completed_row_order() {
             Vec::new(),
         ),
         (
+            "SELECT ?value WHERE { VALUES ?value { 16 2 3 5 4 1 6 9 8 10 11 7 12 15 13 14 } } ORDER BY DESC(?value) LIMIT 2 OFFSET 14",
+            Vec::new(),
+        ),
+        (
             "SELECT (COUNT(?value) AS ?count) WHERE { ?value <http://example.org/p> ?value }",
             Vec::new(),
         ),

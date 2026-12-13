@@ -454,6 +454,12 @@ pub const LEDGER: &[ThreadLocal] = &[
         reason: TEST_ONLY,
     },
     ThreadLocal {
+        file: "crates/sparql-eval/src/modifier/top_k.rs",
+        name: "STREAM_WORK",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
         file: "crates/sparql-eval/benches/order_window/selection.rs",
         name: "COMPARISONS",
         safety: Safety::NotCompiledIn,

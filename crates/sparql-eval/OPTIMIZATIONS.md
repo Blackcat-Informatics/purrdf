@@ -27,8 +27,19 @@ contract; this file covers cost.
   skips the expression walk (`benches/prebind_seed_fast_path.rs`).
 - **Inline solution rows.** A solution row is a `SmallVec` with inline capacity 4, so the
   common query binds without a per-row heap allocation (`benches/solution_row.rs`).
-  Plain resident projections can reuse an identical column layout. Other resident
-  projections and ordinary slices reserve their exact output length.
+  A direct variable alias on plain owned rows appends the source cell
+  in place. A spill reserves up to one inline row of new capacity for
+  consecutive aliases. Plain resident projections can reuse an identical
+  column layout. Other resident
+  projections and ordinary slices reserve their exact output length. A slice
+  covering an unobserved resident bag passes the bag through unchanged.
+- **Resident grouping and duplicate removal.** The grouping index hashes
+  the selected cells of a borrowed input row. Only a new group owns a key.
+  For a complete resident bag, `DISTINCT` and ordinary `REDUCED` index
+  survivors by hash and output position. Collisions compare all cells.
+  An application with adjacent reduction compares with the last survivor.
+  Delivery across blocks keeps independent keys, and
+  evidence coalescing retains the original survivor and workspace grants.
 - **Counting bound arguments.** An ungoverned resident `COUNT(expr)` over an
   infallible view counts bound arguments after any `DISTINCT` check. This avoids
   copying RDF terms into the group. A scratch observer or a fallible source
@@ -36,12 +47,42 @@ contract; this file covers cost.
 - **Streaming joins.** Indexed BGP sources and `VALUES` yield rows directly; `FILTER`, `BIND`,
   `UNION` and slices forward row units; joins retain their factors and stream the product.
   `buffering_report()` on a cursor lists the retaining operators selected so far.
+- **Streaming order windows.** A finite slice above plain projections and
+  `ORDER BY` can select directly from `VALUES` or the last expansion of a
+  flat, single-graph basic graph pattern. The selector compares borrowed
+  bindings against the worst retained row. A winner reuses that row's
+  storage. Input position resolves ties, including when selecting from the
+  end. Earlier join stages and the query's term arena keep their usual
+  storage. The final expansion needs space proportional to the smaller
+  of `OFFSET + LIMIT` and the certified population bound minus `OFFSET`.
+  Only a single pattern or an inline table supplies a population bound.
+  Without one, selection retains a prefix. For a forward page, a join
+  driver can skip its extensions if its bound leading keys already lose.
+  An unbound key ends that proof.
+
+  Up to 16 retained rows use a sorted index. Longer streaming windows
+  use a heap of row positions. Selection admits at most 16,384 positions
+  and at most one eighth of a known population bound. Above 128 positions
+  it requires a known bound at least 32 times the retained count.
+  For a single pattern ordered by multiple direct columns, a window
+  above 32 positions uses resident selection to avoid repeated heap
+  repairs on improving runs. Only the actual row count determines
+  the final page.
+
+  Direct columns keep their original term identities beside compact ranks.
+  A value outside the encoding uses the RDF comparator. For a variable
+  `?v`, `STR(?v)` borrows lexical text, `STRLEN(STR(?v))` counts Unicode
+  scalar values and `SHA256(STR(?v))` compares fixed-length digests in
+  byte order. These operations leave non-stringable terms unbound.
+  Governed execution, observable evidence, fallible reads and general
+  expressions retain the ordinary evaluation path.
 - **Finite order windows.** An ordinary resident `ORDER BY` with a suitable finite
   slice selects ordinals with a heap or partitioning. It orders the visible page
   and keeps input order for equal keys. Partitioning needs one full ordinal array
   and merge scratch sized to the page. Page placement follows disjoint paths
-  and cycles in linear time using the selected ordinals as scratch. Rows past
-  the page are discarded before projection. Ungoverned resident windows without row evidence can borrow
+  and cycles in linear time using the selected ordinals as scratch. Only
+  the dense page reaches projection, even for a large offset. Ungoverned
+  resident windows without row evidence can borrow
   computed key values from the query arena after expression evaluation.
   Small heap windows keep projected keys for a retained prefix or suffix and
   one candidate row. Resident input can keep its row buffer while evaluating

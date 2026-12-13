@@ -575,6 +575,10 @@ fn every_required_query_form_and_operator_propagates_page_failure() {
         ),
         ("SELECT", "SELECT * WHERE { ?s ?p ?o }"),
         (
+            "ordered page",
+            "SELECT ?s WHERE { ?s ?p ?o } ORDER BY STR(?s) LIMIT 1",
+        ),
+        (
             "CONSTRUCT",
             "CONSTRUCT { ?s <http://example.org/copy> ?o } WHERE { ?s ?p ?o }",
         ),

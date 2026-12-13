@@ -18,7 +18,7 @@ enum Encoding<I> {
     Iri(Vec<u8>),
 }
 
-struct Column<I> {
+pub(super) struct Column<I> {
     slot: usize,
     descending: bool,
     encoding: Encoding<I>,
@@ -34,6 +34,20 @@ impl<I: ViewTermId> Column<I> {
         let Some(SolutionTerm::Existing(first)) = rows[0][slot] else {
             return Ok(None);
         };
+        let last = match rows[rows.len() - 1][slot] {
+            Some(SolutionTerm::Existing(id)) => Some(id),
+            _ => None,
+        };
+        Self::from_ids(ctx, first, last, slot, descending)
+    }
+
+    pub(super) fn from_ids<D: DatasetView<Id = I> + Sync>(
+        ctx: &EvalCtx<'_, D>,
+        first: I,
+        last: Option<I>,
+        slot: usize,
+        descending: bool,
+    ) -> Result<Option<Self>, EvalError> {
         let resolve = |id| {
             ctx.dataset
                 .resolve(id)
@@ -52,7 +66,7 @@ impl<I: ViewTermId> Column<I> {
                 Encoding::Integer(datatype, kind)
             }
             TermRef::Iri(iri) => {
-                let Some(SolutionTerm::Existing(last)) = rows[rows.len() - 1][slot] else {
+                let Some(last) = last else {
                     return Ok(None);
                 };
                 let guard = resolve(last)?;
@@ -78,7 +92,7 @@ impl<I: ViewTermId> Column<I> {
         }))
     }
 
-    fn encode(&self, term: TermRef<'_, I>) -> Option<u64> {
+    pub(super) fn encode(&self, term: TermRef<'_, I>) -> Option<u64> {
         let word = match (&self.encoding, term) {
             (
                 Encoding::Integer(id, kind),
@@ -357,9 +371,19 @@ mod tests {
                 let full = run(&text);
                 for (start, length) in [(0, 1), (3, 9), (64, 65), (0, 255), (235, 8), (255, 3)] {
                     super::ADMISSIONS.with(|counter| counter.set((0, 0)));
+                    super::super::top_k::STREAM_WORK.with(|work| work.set((0, 0, 0)));
                     super::super::ORDER_WINDOW_WORK.with(|work| work.set((0, 0, 0)));
                     let page = run(&format!("{text} LIMIT {length} OFFSET {start}"));
                     assert_eq!(page, full[start..(start + length).min(256)]);
+                    let (seen, admitted, retained) =
+                        super::super::top_k::STREAM_WORK.with(std::cell::Cell::get);
+                    let keep = (start + length).min(256 - start);
+                    if bindings.is_empty() && keep <= 32 {
+                        assert_eq!(seen, 256);
+                        assert_eq!(retained, keep);
+                        assert!((keep..=seen).contains(&admitted));
+                        continue;
+                    }
                     let (admissions, evictions) = super::ADMISSIONS.with(std::cell::Cell::get);
                     assert_eq!(admissions != 0, !outlier, "{keys} {start} {length}");
                     if !outlier {

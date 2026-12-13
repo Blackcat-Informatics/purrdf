@@ -1095,12 +1095,41 @@ impl<I: ViewTermId> RowBag<I> {
             && matches!(self.storage, BagStorage::Resident(_))
     }
 
-    /// Move distinct original ordinals into the page beginning at `start`.
+    /// Append an existing binding to each owned row, including an unbound
+    /// source. Decline shared storage before mutating any input.
+    pub(crate) fn append_alias(&mut self, source: usize) -> Result<bool, crate::EvalError> {
+        let BagStorage::Resident(rows) = &mut self.storage else {
+            return Ok(false);
+        };
+        if rows
+            .iter()
+            .any(|row| !matches!(row.storage, RowStorage::Resident(_)))
+        {
+            return Ok(false);
+        }
+        for row in rows {
+            let RowStorage::Resident(cells) = &mut row.storage else {
+                unreachable!("all row owners checked before extension");
+            };
+            if cells.len() == cells.capacity() {
+                // Consecutive BINDs share one spill. Limit spare capacity
+                // to one inline row even for very wide input schemas.
+                cells.try_reserve_exact(INLINE_CELLS).map_err(|_| {
+                    crate::EvalError::AllocationFailed {
+                        construct: "BIND alias cells",
+                    }
+                })?;
+            }
+            cells.push(cells[source]);
+        }
+        Ok(true)
+    }
+
+    /// Move distinct original ordinals into a dense page at the front.
     /// Callers must prove only the selected page can be observed and that its
     /// destinations and original ordinals are valid row positions.
     pub(crate) fn place_ordered_page_admitted(
         mut self,
-        start: usize,
         order: &mut [usize],
         workspace: &crate::WorkspaceCapability,
     ) -> Result<Self, crate::EvalError> {
@@ -1120,7 +1149,7 @@ impl<I: ViewTermId> RowBag<I> {
         const INCOMING: usize = 1 << (usize::BITS - 1);
         for position in 0..order.len() {
             let source = order[position] & !INCOMING;
-            if let Some(next) = order.get_mut(source.wrapping_sub(start)) {
+            if let Some(next) = order.get_mut(source) {
                 *next |= INCOMING;
             }
         }
@@ -1135,17 +1164,16 @@ impl<I: ViewTermId> RowBag<I> {
                 let mut position = root;
                 while let Some(next) = order.get_mut(position) {
                     let source = std::mem::replace(next, usize::MAX) & !INCOMING;
-                    if source == start + root {
+                    if source == root {
                         break;
                     }
-                    rows.swap(start + position, source);
-                    position = source.wrapping_sub(start);
+                    rows.swap(position, source);
+                    position = source;
                 }
             }
         }
         // Only plain projections can intervene before the certified slice.
-        // Keep its offset intact and release any wide rows beyond its end.
-        rows.truncate(start + order.len());
+        rows.truncate(order.len());
         Ok(self)
     }
 }
