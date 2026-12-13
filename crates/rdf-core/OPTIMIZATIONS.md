@@ -114,11 +114,9 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   segment as soon as its last row is replayed into the output. The term
   dictionary stays until the rewrite ends. Over 2,000,512 quads on a small term
   pool, with a 512-blank chain, the peak of live bytes falls from 97,307,120 to
-  68,440,352 (29.7 percent), against an input of 32,151,102 bytes. The peak of
-  the consuming run is the output builder and its freeze, reached after the
-  input rows are gone. Cutting the segments makes the allocator see
-  1,723,077,857 requested bytes against 1,218,944,015 for the borrowing run,
-  from shrinking the input table in place at each cut; allocation counts are
+  68,440,352 (29.7 percent), against an input of 32,151,102 bytes. Shrinking the input table at each cut
+  makes the allocator see 1,723,077,857 requested bytes against 1,218,944,015
+  for the borrowing run; allocation counts are
   4,746,333 against 4,746,266. Measured with `--bench consuming_relabel_alloc`
   on an AMD Ryzen AI Max+ 395, Linux 7.3.8, `bench` profile, one thread, the
   counting allocator of `purrdf-alloc-probe` over the whole process. Use it when

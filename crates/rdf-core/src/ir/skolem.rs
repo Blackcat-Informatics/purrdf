@@ -656,13 +656,18 @@ pub(crate) fn rebuild_view<D: DatasetView, M: TermMapper<D::Id>>(
                 .quads()
                 .enumerate()
                 .map(|(index, q)| (q, location(QuadHandle::from_index(index as u32)))),
-            reifiers: view.reifier_quads().map(|q| (q.s, q.o, q.g)),
-            annotations: view.annotation_quads().map(|q| (q.s, q.p, q.o, q.g)),
-            graphs: view
-                .supports_named_graphs()
-                .then(|| view.named_graphs())
-                .into_iter()
-                .flatten(),
+            // Each surface is opened only when its replay starts, as the
+            // sequential loops did, so a view's per-surface work and read
+            // failures keep their order.
+            reifiers: std::iter::once(())
+                .flat_map(|()| view.reifier_quads())
+                .map(|q| (q.s, q.o, q.g)),
+            annotations: std::iter::once(())
+                .flat_map(|()| view.annotation_quads())
+                .map(|q| (q.s, q.p, q.o, q.g)),
+            graphs: std::iter::once(())
+                .filter(|()| view.supports_named_graphs())
+                .flat_map(|()| view.named_graphs()),
         },
         mapper,
     )
