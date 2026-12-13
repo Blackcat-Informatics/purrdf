@@ -165,7 +165,9 @@ mod rendering;
 
 use purrdf_lex::allocation::{Admission, Memory};
 use purrdf_lex::walk::WorkList;
+mod consuming;
 mod control;
+pub use consuming::canonical_relabel_consuming;
 pub mod labelled;
 mod memo;
 mod related;
@@ -1403,6 +1405,25 @@ fn rebuild_with_labels<'a, D: DatasetView>(
     record: impl FnMut(RelabelSource<'_, D::Id>, TermId),
     run: &'a SearchRun<'a>,
 ) -> Result<RdfDataset, CanonError<D::ReadError>> {
+    let mut relabeler = relabeler_for(view, label_count, labels, record, run)?;
+    let result = super::skolem::rebuild_view(view, builder, location, &mut relabeler);
+    finish_rebuild(result, run)
+}
+
+/// Prepare the [`canonical_relabel`] mapper over `view`: collect the
+/// declaration-only blank graphs and admit the continuation labels, then enter
+/// the output phase.
+fn relabeler_for<'a, D: DatasetView, R, L>(
+    view: &D,
+    label_count: usize,
+    labels: L,
+    record: R,
+    run: &'a SearchRun<'a>,
+) -> Result<CanonicalRelabeler<'a, D::Id, R, L>, CanonError<D::ReadError>>
+where
+    R: FnMut(RelabelSource<'_, D::Id>, TermId),
+    L: Fn(D::Id) -> Option<&'a str>,
+{
     // Declaration-only blank graphs are invisible to canonicalization (they own
     // no statement), so continue the canonical numbering over them in a
     // value-deterministic order.
@@ -1434,20 +1455,23 @@ fn rebuild_with_labels<'a, D: DatasetView>(
         memory.reserve_string(&mut continuation_label, CANON_PREFIX.len() + width)?;
     }
     run.phase(CanonPhase::Output);
-    let result = super::skolem::rebuild_view(
-        view,
-        builder,
-        location,
-        &mut CanonicalRelabeler {
-            labels,
-            unseen,
-            label_count,
-            continuation_label,
-            record,
-            stop: run.stop(),
-        },
-    )
-    .map_err(|error| match error {
+    Ok(CanonicalRelabeler {
+        labels,
+        unseen,
+        label_count,
+        continuation_label,
+        record,
+        stop: run.stop(),
+    })
+}
+
+/// Map a finished rebuild's failure to the canonical error and honour a stop
+/// requested while it ran.
+fn finish_rebuild<R>(
+    result: Result<RdfDataset, super::skolem::ViewRebuildError<CanonError, R>>,
+    run: &SearchRun<'_>,
+) -> Result<RdfDataset, CanonError<R>> {
+    let result = result.map_err(|error| match error {
         super::skolem::ViewRebuildError::Mapper(error) => error.with_read_error(),
         super::skolem::ViewRebuildError::Read(error) => CanonError::Read(error),
         super::skolem::ViewRebuildError::ForeignId => CanonError::SourceInconsistent,
