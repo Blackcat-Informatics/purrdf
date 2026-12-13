@@ -104,6 +104,7 @@ fn prepared_row_cursor_keeps_worker_state_and_latches_late_source_failure() {
     for governors in [
         purrdf_sparql_eval::QueryGovernors::UNBOUNDED,
         purrdf_sparql_eval::QueryGovernors::UNBOUNDED.with_max_answers(1),
+        purrdf_sparql_eval::QueryGovernors::UNBOUNDED.with_max_live_bytes(8_000_000),
     ] {
         let paged = two_page_faulting_dataset(ScriptedFault::Provider);
         let view = paged.query_view(PagedQueryLimits::UNBOUNDED);

@@ -57,15 +57,20 @@ impl<E: std::fmt::Display> AdmissionError<E> {
 /// Fixed governor/report scaffolding is admitted before constructing its heap
 /// owner. Resident monomorphs retain the same zero-sized no-op reservation.
 pub(crate) enum ReportingWorkspace<R, E> {
-    Resident { _reservation: R },
-    Bounded(QueryWorkspace<E>),
+    Resident {
+        _reservation: R,
+    },
+    Bounded {
+        owner: QueryWorkspace<E>,
+        _reservation: Option<R>,
+    },
 }
 
 impl<R, E: Clone + std::error::Error + Send + Sync + 'static> ReportingWorkspace<R, E> {
     pub(super) fn capability(&self) -> crate::WorkspaceCapability {
         match self {
             Self::Resident { .. } => crate::WorkspaceCapability::default(),
-            Self::Bounded(owner) => owner.capability(),
+            Self::Bounded { owner, .. } => owner.capability(),
         }
     }
     /// Reporting and execution charge the same account and latch the same
@@ -73,13 +78,13 @@ impl<R, E: Clone + std::error::Error + Send + Sync + 'static> ReportingWorkspace
     pub(crate) fn execution(&self) -> QueryWorkspace<E> {
         match self {
             Self::Resident { .. } => QueryWorkspace::resident(),
-            Self::Bounded(owner) => owner.clone(),
+            Self::Bounded { owner, .. } => owner.clone(),
         }
     }
     pub(super) fn failure(&self) -> Option<E> {
         match self {
             Self::Resident { .. } => None,
-            Self::Bounded(owner) => owner.take_failure(),
+            Self::Bounded { owner, .. } => owner.take_failure(),
         }
     }
 }
@@ -90,44 +95,72 @@ pub(super) fn reserve_reporting<D: DatasetView>(
     D,
     ReportingWorkspace<impl WorkspaceReservation<Error = D::ReadError> + '_, D::ReadError>,
 > {
-    reserve_reporting_with(view, || view.reserve_workspace(0))
+    reserve_reporting_with(view, || view.reserve_workspace(0), None)
 }
 
-/// Preserve the original reporting permit while a cursor moves between workers.
-pub(super) fn reserve_cursor_reporting<D: purrdf_core::CursorDatasetView>(
-    view: &D,
+pub(super) fn reserve_governed_reporting<'a, D: DatasetView>(
+    view: &'a D,
+    governors: &crate::QueryGovernors,
 ) -> AdmissionResult<
     D,
-    ReportingWorkspace<impl WorkspaceReservation<Error = D::ReadError> + Send + '_, D::ReadError>,
+    ReportingWorkspace<impl WorkspaceReservation<Error = D::ReadError> + 'a, D::ReadError>,
 > {
-    reserve_reporting_with(view, || view.cursor_reserve_workspace(0))
+    reserve_reporting_with(view, || view.reserve_workspace(0), live_limit(governors))
+}
+
+pub(super) fn reserve_governed_cursor_reporting<'a, D: purrdf_core::CursorDatasetView>(
+    view: &'a D,
+    governors: Option<&crate::QueryGovernors>,
+) -> AdmissionResult<
+    D,
+    ReportingWorkspace<impl WorkspaceReservation<Error = D::ReadError> + Send + 'a, D::ReadError>,
+> {
+    reserve_reporting_with(
+        view,
+        || view.cursor_reserve_workspace(0),
+        governors.and_then(live_limit),
+    )
+}
+
+fn live_limit(governors: &crate::QueryGovernors) -> Option<u64> {
+    governors.caller_ceiling(purrdf_core::ResourceDimension::LiveBytes)
 }
 
 fn reserve_reporting_with<D: DatasetView, R>(
     view: &D,
     reserve: impl FnOnce() -> Result<R, D::ReadError>,
+    live_limit: Option<u64>,
 ) -> AdmissionResult<D, ReportingWorkspace<R, D::ReadError>> {
     if view.storage_live_budget().is_none() {
-        return reserve()
-            .map(|reservation| ReportingWorkspace::Resident {
+        let reservation = reserve().map_err(AdmissionError::Operational)?;
+        return match live_limit {
+            None => Ok(ReportingWorkspace::Resident {
                 _reservation: reservation,
-            })
-            .map_err(AdmissionError::Operational);
+            }),
+            Some(limit) => Ok(ReportingWorkspace::Bounded {
+                owner: QueryWorkspace::owned_with_live_limit(
+                    purrdf_core::dataset_view::NoopReservation::owned(),
+                    0,
+                    Some(limit),
+                )?,
+                _reservation: Some(reservation),
+            }),
+        };
     }
     // Only concrete engine controls belong to this initial certificate. The
     // provider's owned factory self-accounts its erased reservation box. Variable
     // request metadata and invocation records use child grants before growth.
-    let total = QueryWorkspace::<D::ReadError>::control_bytes()?;
+    let total = QueryWorkspace::<D::ReadError>::control_bytes_with_live(live_limit.is_some())?;
     let reservation = view
         .reserve_owned_workspace(total)
         .ok_or(EvalError::WorkspaceUnpriced(
             "a view without owned reporting admission",
         ))?
         .map_err(AdmissionError::Operational)?;
-    Ok(ReportingWorkspace::Bounded(QueryWorkspace::owned(
-        reservation,
-        0,
-    )?))
+    Ok(ReportingWorkspace::Bounded {
+        owner: QueryWorkspace::owned_with_live_limit(reservation, 0, live_limit)?,
+        _reservation: None,
+    })
 }
 
 /// A scoped execution permit. Bounded execution shares the original reporting

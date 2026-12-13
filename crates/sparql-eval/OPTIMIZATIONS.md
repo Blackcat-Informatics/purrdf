@@ -29,6 +29,11 @@ contract; this file covers cost.
 - **Streaming joins.** Indexed BGP sources and `VALUES` yield rows directly; `FILTER`, `BIND`,
   `UNION` and slices forward row units; joins retain their factors and stream the product.
   `buffering_report()` on a cursor lists the retaining operators selected so far.
+- **Finite order windows.** An ordinary resident `ORDER BY` with a suitable finite
+  slice selects ordinals with a heap or partitioning. It orders the visible page
+  and keeps input order for equal keys. Partitioning needs one full ordinal array
+  and merge scratch sized to the page. A sparse page moves only selected rows
+  into place. Key evaluation and projection still visit every input row.
 
 ## Opt-in
 
@@ -40,7 +45,7 @@ contract; this file covers cost.
   `open_select_cursor_fallible_view` is the variant for backends whose reads can fail.
 - **Governors.** `QueryGovernors` has no `Default`; name `UNBOUNDED` or `METERED`, then add
   `with_fuel`, `with_max_answers`, `with_max_intermediate_cells`, `with_max_scratch_bytes`,
-  `with_max_remote_requests`, `with_max_udf_depth`, `with_stop_signal`. Run with
+  `with_max_remote_requests`, `with_max_live_bytes`, `with_max_udf_depth`, `with_stop_signal`. Run with
   `query_prepared_governed_view`; a trip is a `GovernedOutcome`, not an error, whose
   `PartialAnswers` is a certified lower bound (`Certain`), a certified upper bound (`AtMost`)
   or no rows (`Unknown`).
@@ -91,6 +96,10 @@ let result = engine.query_prepared(&dataset, &plan, &[], &QueryOptions::EMPTY)?;
   ends the cursor returns `SelectStreamError::Incomplete`; the caller checks the result and
   discards the target, since CSV and TSV carry no tail that would mark the document cut short. See the [`purrdf-sparql-results` notes](../sparql-results/OPTIMIZATIONS.md) for the writer.
 - Bound the answer and scratch with `with_max_answers` and `with_max_scratch_bytes`.
+  For native prepared SELECT, set `with_max_live_bytes` to bound simultaneously
+  admitted evaluator workspace. That ceiling uses the existing reservation,
+  runs allocation-bearing work sequentially, and reports the granted peak.
+  `METERED` alone leaves live workspace accounting disengaged.
 - Shrink `CacheLimits` to cap retained plans; a plan held by a caller stays alive after
   eviction, so drop `Arc<PreparedQuery>` handles you do not need.
 - `PreparedQuery::retained_size_bytes` and `PlanMemoryObserver` report admitted plan payload;

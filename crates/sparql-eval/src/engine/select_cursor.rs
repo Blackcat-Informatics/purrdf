@@ -692,7 +692,7 @@ impl NativeSparqlEngine {
         D: CursorDatasetView + purrdf_core::FallibleDatasetView,
     {
         super::preflight_fallible_view(dataset)?;
-        let reporting = bounded_workspace::reserve_cursor_reporting(dataset)
+        let reporting = bounded_workspace::reserve_governed_cursor_reporting(dataset, governors)
             .map_err(|failure| super::fallible_admission_failure(dataset, failure))?;
         let owner = reporting
             .execution()
@@ -708,19 +708,13 @@ impl NativeSparqlEngine {
         let publication = crate::user_fn::RefusalPublication::default();
         let opened = (|| match governors {
             Some(governors) => {
-                let state = crate::workspace::SharedWorkspace::new_admitted(
-                    crate::governor::GovernorState::with_workspace(
-                        governors,
-                        execution.capability(),
-                    ),
-                    &execution.capability(),
-                )?;
+                let state = super::admit_live_select_state(governors, &execution.capability())?;
                 self.select_cursor_governed_admitted(
                     dataset,
                     prepared,
                     substitutions,
                     options,
-                    state,
+                    &state,
                     &execution,
                     &publication,
                     source,
@@ -862,22 +856,17 @@ impl NativeSparqlEngine {
         let publication = crate::user_fn::RefusalPublication::default();
         let (execution, coordinates, identity, workspace, reporting) =
             checked_query_read(dataset, &publication, || {
-                let reporting = bounded_workspace::reserve_cursor_reporting(dataset)
-                    .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
+                let reporting =
+                    bounded_workspace::reserve_governed_cursor_reporting(dataset, Some(governors))
+                        .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
                 let workspace = reporting.execution();
-                let state = crate::workspace::SharedWorkspace::new_admitted(
-                    crate::governor::GovernorState::with_workspace(
-                        governors,
-                        workspace.capability(),
-                    ),
-                    &workspace.capability(),
-                )?;
+                let state = super::admit_live_select_state(governors, &workspace.capability())?;
                 let (execution, coordinates, identity) = self.select_cursor_governed_admitted(
                     dataset,
                     prepared,
                     substitutions,
                     options,
-                    state,
+                    &state,
                     &workspace,
                     &publication,
                     source,
@@ -905,7 +894,7 @@ impl NativeSparqlEngine {
         prepared: &'q PreparedQuery,
         substitutions: &[(String, TermValue)],
         options: &QueryOptions<'d, 'd>,
-        state: crate::workspace::SharedWorkspace<crate::governor::GovernorState>,
+        state: &crate::workspace::SharedWorkspace<crate::governor::GovernorState>,
         workspace: &crate::workspace::QueryWorkspace<D::ReadError>,
         publication: &crate::user_fn::RefusalPublication,
         source: Option<&'d dyn crate::EvidenceSource<D::Id>>,
@@ -918,7 +907,6 @@ impl NativeSparqlEngine {
         ),
         EvaluationFailure,
     > {
-        RequestParameters::none().check_admitted(prepared, options, &workspace.capability())?;
         if !matches!(
             prepared.query(),
             purrdf_sparql_algebra::Query::Select { .. }
@@ -927,56 +915,88 @@ impl NativeSparqlEngine {
                 crate::EvalError::config("an ordinary row cursor requires a SELECT query").into(),
             );
         }
-        let mut identity = super::relation_identity(
-            prepared,
-            options.property_functions(),
+        let live = state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes);
+        let startup_trip = live.then(|| state.tripped()).flatten();
+        let mut identity = None;
+        let active = (|| {
+            if startup_trip.is_some() {
+                return Ok(None);
+            }
+            RequestParameters::none().check_admitted(prepared, options, &workspace.capability())?;
+            identity = Some(super::relation_identity(
+                prepared,
+                options.property_functions(),
+                &workspace.capability(),
+            )?);
+            let identity = identity.as_mut().expect("registry identity just admitted");
+            if let Some(refused) = self.admit_refusal(
+                dataset,
+                prepared.query(),
+                super::PlanSurveyContext::new(options, !substitutions.is_empty(), source.is_some()),
+                &state,
+                &mut identity.value,
+                workspace,
+            ) {
+                return Ok(Some(Err(refused?)));
+            }
+            self.select_cursor_admitted(
+                dataset,
+                prepared,
+                substitutions,
+                options,
+                workspace,
+                publication,
+                source,
+                answer,
+                Some(state.clone()),
+            )
+            .map(|active| Some(Ok(active)))
+        })();
+        let exhausted = match active {
+            Ok(Some(Ok((cursor, coordinates)))) => {
+                return Ok((
+                    PreparedCursorExecution::Active(cursor),
+                    coordinates,
+                    identity.expect("an active cursor has a registry identity"),
+                ));
+            }
+            Ok(Some(Err(exhausted))) => exhausted,
+            Ok(None) => super::live_select_budget(
+                &state,
+                startup_trip.expect("only a startup trip skips evaluation"),
+                QueryCoordinates::NotStarted,
+            ),
+            Err(EvaluationFailure::Evaluation(crate::EvalError::WorkspaceStopped)) => {
+                let Some(tripped) = state.record_live_denial() else {
+                    return Err(crate::EvalError::WorkspaceStopped.into());
+                };
+                super::live_select_budget(&state, tripped, QueryCoordinates::NotStarted)
+            }
+            Err(error) => return Err(error),
+        };
+        let identity = identity.unwrap_or_else(|| super::AdmittedRelationIdentity {
+            value: super::RelationIdentity::EMPTY,
+            frame: crate::workspace::LexicalFrame::new(&workspace.capability()),
+        });
+        let schema = crate::eval::syntactic_schema_admitted(
+            super::query_pattern(prepared.query()),
             &workspace.capability(),
         )?;
-        if let Some(refused) = self.admit_refusal(
-            dataset,
-            prepared.query(),
-            super::PlanSurveyContext::new(options, !substitutions.is_empty(), source.is_some()),
-            &state,
-            &mut identity.value,
-            workspace,
-        ) {
-            let exhausted = refused?;
-            let schema = crate::eval::syntactic_schema_admitted(
-                super::query_pattern(prepared.query()),
+        let schema = crate::blank_scope::without_joined_blanks_admitted(
+            prepared.restore_solution_layout(
+                crate::solution::SolutionSeq::<D::Id>::empty(schema),
                 &workspace.capability(),
-            )?;
-            let schema = crate::blank_scope::without_joined_blanks_admitted(
-                prepared.restore_solution_layout(
-                    crate::solution::SolutionSeq::<D::Id>::empty(schema),
-                    &workspace.capability(),
-                )?,
-                &workspace.capability(),
-            )?
-            .schema;
-            return Ok((
-                PreparedCursorExecution::Refused {
-                    exhausted,
-                    answer_requested: answer.is_some(),
-                    schema,
-                },
-                QueryCoordinates::NotStarted,
-                identity,
-            ));
-        }
-        let (cursor, coordinates) = self.select_cursor_admitted(
-            dataset,
-            prepared,
-            substitutions,
-            options,
-            workspace,
-            publication,
-            source,
-            answer,
-            Some(state),
-        )?;
+            )?,
+            &workspace.capability(),
+        )?
+        .schema;
         Ok((
-            PreparedCursorExecution::Active(cursor),
-            coordinates,
+            PreparedCursorExecution::Refused {
+                exhausted,
+                answer_requested: answer.is_some(),
+                schema,
+            },
+            QueryCoordinates::NotStarted,
             identity,
         ))
     }

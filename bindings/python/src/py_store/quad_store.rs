@@ -319,7 +319,9 @@ impl PyQuadStore {
     /// `max_scratch_bytes` the per-query scratch arena, and `max_remote_requests`
     /// host fetches (each `SERVICE` request and each fetch of a `LOAD`, the first fetch
     /// and each redirect hop, counts one; a redirect the host follows itself is part of
-    /// its fetch). Every ceiling is **inclusive**: consumption equal to it is admitted,
+    /// its fetch). `max_live_bytes` bounds the evaluator workspace a `SELECT` holds live
+    /// at once; the outcome reports the peak granted and a lower ceiling returns an
+    /// incomplete outcome, and a query form other than `SELECT` raises. Every ceiling is **inclusive**: consumption equal to it is admitted,
     /// and zero is a valid ceiling that trips on the first charged unit of work. `cancel` takes a `CancellationToken` another thread can flip
     /// while this call runs. `no_ceiling=True` declines all ceilings and accounting, retaining
     /// deadline and cancellation signals; combining it with any resource cap raises
@@ -355,6 +357,7 @@ impl PyQuadStore {
         max_intermediate_cells=None,
         max_scratch_bytes=None,
         max_remote_requests=None,
+        max_live_bytes=None,
         max_udf_depth=None,
         unlimited_udf_depth=false,
         no_ceiling=false,
@@ -388,6 +391,7 @@ impl PyQuadStore {
         max_intermediate_cells: Option<u64>,
         max_scratch_bytes: Option<u64>,
         max_remote_requests: Option<u64>,
+        max_live_bytes: Option<u64>,
         max_udf_depth: Option<u64>,
         unlimited_udf_depth: bool,
         no_ceiling: bool,
@@ -413,6 +417,7 @@ impl PyQuadStore {
                 max_intermediate_cells,
                 max_scratch_bytes,
                 max_remote_requests,
+                max_live_bytes,
                 max_udf_depth,
                 unlimited_udf_depth,
                 no_ceiling,
@@ -597,6 +602,7 @@ impl PyQuadStore {
                 max_intermediate_cells,
                 max_scratch_bytes,
                 max_remote_requests,
+                max_live_bytes: None,
                 max_udf_depth,
                 unlimited_udf_depth,
                 no_ceiling,
@@ -902,6 +908,7 @@ impl PyQuadStore {
                 max_intermediate_cells,
                 max_scratch_bytes,
                 max_remote_requests,
+                max_live_bytes: None,
                 max_udf_depth,
                 unlimited_udf_depth,
                 no_ceiling,

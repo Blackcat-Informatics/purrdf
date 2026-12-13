@@ -698,9 +698,10 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
         }
         // Slice itself uses skip/take and remains valid when its conceptual
         // prefix cannot fit usize. Such a query retains the full-sort path.
-        let window = self
-            .window
-            .and_then(|(start, length)| start.checked_add(length));
+        let window = self.window.and_then(|(start, length)| {
+            let end = start.checked_add(length)?.min(rows.len());
+            (start < end).then_some(start..end)
+        });
         let cost = sort_keys_numeric_cost_admitted(
             &keys.iter().map(|key| &key.key),
             keys.len(),
@@ -716,10 +717,13 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 Truncation::barred_at(node, tripped, self.schema),
             )));
         }
-        let window = window.filter(|&keep| {
-            keep < rows.len()
+        let window = window.filter(|page| {
+            let prefix = page.end < rows.len()
+                && (rows.can_order_sparse_page(page.end, &ctx.growth)
+                    || page.end <= rows.len() / 4);
+            let narrow_page = page.start != 0 && page.len() <= rows.len() / 8;
+            (prefix || narrow_page)
                 && rows.can_order_window(&ctx.growth)
-                && (rows.can_order_prefix(keep, &ctx.growth) || keep <= rows.len() / 4)
                 && rows.search_evidence().is_virtual()
                 && ctx.governors.is_none()
                 && ctx.ledger.is_none()
@@ -744,13 +748,26 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 &ctx.growth,
             )
         };
-        let rows = if let Some(keep) = window {
+        #[cfg(test)]
+        let has_window = window.is_some();
+        let rows = if let Some(page) = window {
             // Numeric and output observers retain the original full sort. The
             // earlier numeric phase is unchanged here, but no governor, ledger
             // or deferred account can mistake its merge bound for heap work.
-            match owners::window_order(rows.len(), keep, &ctx.growth, compare)? {
-                owners::WindowOrder::Prefix(order) => {
-                    rows.prefix_ordered_admitted(order, &ctx.growth)?
+            match owners::window_order(rows.len(), page.clone(), &ctx.growth, compare)? {
+                owners::WindowOrder::Prefix(mut order) => rows.place_ordered_page_admitted(
+                    page.start,
+                    &mut order.as_mut_slice()[page],
+                    &ctx.growth,
+                )?,
+                owners::WindowOrder::Permutation(mut order)
+                    if rows.can_order_sparse_page(page.len(), &ctx.growth) =>
+                {
+                    rows.place_ordered_page_admitted(
+                        page.start,
+                        &mut order.as_mut_slice()[page],
+                        &ctx.growth,
+                    )?
                 }
                 owners::WindowOrder::Permutation(order) => {
                     rows.ordered_admitted(order, &ctx.growth)?
@@ -764,7 +781,7 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
         ORDER_WINDOW_WORK.with(|work| {
             let (windows, previous_comparisons, projections) = work.get();
             work.set((
-                windows + usize::from(window.is_some()),
+                windows + usize::from(has_window),
                 previous_comparisons + comparisons.get(),
                 projections + keys.len(),
             ));
@@ -7241,6 +7258,9 @@ mod tests {
                         (3, 4),
                         (7, 8),
                         (0, count / 8),
+                        (count / 8, 3),
+                        (count / 2, 3),
+                        (count - 2, 4),
                         (0, count / 2),
                         (0, count),
                         (count + 1, 4),
@@ -7269,8 +7289,10 @@ mod tests {
                                 work.1 < reference_work.1,
                                 "window={work:?}, full={reference_work:?}"
                             );
-                        } else if limit == count / 8 {
-                            assert_eq!(work.0, 1, "middle windows must use partition selection");
+                        } else if limit == count / 8
+                            || (offset >= count / 8 && offset < count && limit <= 4)
+                        {
+                            assert_eq!(work.0, 1, "large offsets must use partition selection");
                         } else {
                             assert_eq!(work.0, 0);
                         }
@@ -7463,37 +7485,47 @@ mod tests {
                 "selection=full, rows={count}, comparisons={}, resources={resources:?}",
                 comparisons.get()
             );
-            for keep in [1, 8, count / 8, count / 2, count] {
+            for (skip, keep) in [
+                (0, 1),
+                (0, 8),
+                (4, 8),
+                (0, count / 8),
+                (count / 8 - 3, count / 8),
+                (0, count / 2),
+                (0, count),
+            ] {
                 comparisons.set(0);
                 let window = purrdf_alloc_probe::CurrentThreadWindow::open();
-                let heap = owners::window_permutation(count, keep, &workspace, |left, right| {
-                    comparisons.set(comparisons.get() + 1);
-                    Ok(keys[left].cmp(&keys[right]))
-                })
-                .unwrap();
+                let heap =
+                    owners::window_permutation(count, skip..keep, &workspace, |left, right| {
+                        comparisons.set(comparisons.get() + 1);
+                        Ok(keys[left].cmp(&keys[right]))
+                    })
+                    .unwrap();
                 let resources = window.close();
-                assert_eq!(&heap[..], &reference[..keep]);
+                assert_eq!(&heap[skip..], &reference[skip..keep]);
                 assert!(
                     resources.peak_working_bytes <= (keep * 64 + 4096) as i64,
                     "{resources:?}"
                 );
                 eprintln!(
-                    "selection=heap, rows={count}, keep={keep}, comparisons={}, resources={resources:?}",
+                    "selection=heap, rows={count}, skip={skip}, keep={keep}, comparisons={}, resources={resources:?}",
                     comparisons.get()
                 );
                 drop(heap);
 
                 comparisons.set(0);
                 let window = purrdf_alloc_probe::CurrentThreadWindow::open();
-                let partition = owners::window_partition(count, keep, &workspace, |left, right| {
-                    comparisons.set(comparisons.get() + 1);
-                    Ok(keys[left].cmp(&keys[right]))
-                })
-                .unwrap();
+                let partition =
+                    owners::window_partition(count, skip..keep, &workspace, |left, right| {
+                        comparisons.set(comparisons.get() + 1);
+                        Ok(keys[left].cmp(&keys[right]))
+                    })
+                    .unwrap();
                 let resources = window.close();
-                assert_eq!(&partition[..keep], &reference[..keep]);
+                assert_eq!(&partition[skip..keep], &reference[skip..keep]);
                 eprintln!(
-                    "selection=partition, rows={count}, keep={keep}, comparisons={}, resources={resources:?}",
+                    "selection=partition, rows={count}, skip={skip}, keep={keep}, comparisons={}, resources={resources:?}",
                     comparisons.get()
                 );
             }
@@ -7507,9 +7539,9 @@ mod tests {
                 Err(EvalError::config("original comparison refusal"))
             };
             let result = if partition {
-                owners::window_partition(64, 4, &workspace, compare)
+                owners::window_partition(64, 0..4, &workspace, compare)
             } else {
-                owners::window_permutation(64, 4, &workspace, compare)
+                owners::window_permutation(64, 0..4, &workspace, compare)
             };
             assert!(
                 result

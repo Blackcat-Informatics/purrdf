@@ -1535,6 +1535,8 @@ pub(super) struct GovernorArgs {
     pub(super) max_scratch_bytes: Option<u64>,
     /// Requests issued to remote or federated endpoints.
     pub(super) max_remote_requests: Option<u64>,
+    /// Evaluator workspace bytes simultaneously admitted by a native `SELECT`.
+    pub(super) max_live_bytes: Option<u64>,
     /// Inclusive logical depth; omitted keeps the native default.
     pub(super) max_udf_depth: Option<u64>,
     /// Remove the logical depth ceiling.
@@ -1564,6 +1566,7 @@ impl GovernorArgs {
         parts.max_intermediate_cells = self.max_intermediate_cells;
         parts.max_scratch_bytes = self.max_scratch_bytes;
         parts.max_remote_requests = self.max_remote_requests;
+        parts.max_live_bytes = self.max_live_bytes;
         parts.max_udf_depth = self.max_udf_depth;
         parts.unlimited_udf_depth = self.unlimited_udf_depth;
         parts.no_ceiling = self.no_ceiling;

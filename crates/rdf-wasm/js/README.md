@@ -333,7 +333,7 @@ ownership, and all limits. Complete examples are in
 - `QueryEngine.queryGoverned(dataset, sparql, options?)` /
   `updateGoverned(dataset, sparql, options?)` — the same evaluator under caller-supplied
   execution governors: `fuel`, `deadlineMs`, `maxAnswers`, `maxIntermediateCells`,
-  `maxScratchBytes`, `maxRemoteRequests`, `maxUdfDepth`, `unlimitedUdfDepth`, and a
+  `maxScratchBytes`, `maxRemoteRequests`, `maxLiveBytes`, `maxUdfDepth`, `unlimitedUdfDepth`, and a
   `CancellationToken`. Every ceiling is
   inclusive, and `0` is a valid ceiling that trips on the first charged unit of work.
   Omitted resource caps use the engine's `METERED` baseline: every dimension is

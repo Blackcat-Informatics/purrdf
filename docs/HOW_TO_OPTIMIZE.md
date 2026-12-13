@@ -93,7 +93,8 @@ per-package pages name the exact entry points.
   limits, evaluation limits for Datalog and entailment, `RuleLimits` for
   validation.
 - **Governors and cooperative stop.** SPARQL `QueryGovernors` (named
-  `UNBOUNDED` or `METERED`, with fuel, deadline and answer ceilings), the
+  `UNBOUNDED` or `METERED`, with fuel, deadline and answer ceilings, and a live-workspace ceiling for a
+  native prepared SELECT that trades parallel allocation for a bounded peak), the
   matching shapes governors, and stop signals polled between rounds and stages.
   The command line, the C interface, the WebAssembly package and the Python
   package expose the same governors.
@@ -164,7 +165,7 @@ Cost on each frontier:
 | `purrdf-columnar` | [crates/columnar/OPTIMIZATIONS.md](../crates/columnar/OPTIMIZATIONS.md) | `WriteOptions` compression and encoding, per-column overrides, bloom filters, streaming and blob-streaming writes |
 | `purrdf-gts` | [crates/gts/OPTIMIZATIONS.md](../crates/gts/OPTIMIZATIONS.md) | Read limits for untrusted input, `read_to_sink` without a final union graph, stream readers, direct canonical writing and single-pass compaction of a complete segment, per-frame zstd for live generation 2 writers (`SegmentWriter::compressed`), recorded frame positions and `forward::read_frame_at` for single-frame reads, a bounded persistent term table for live row appends (`SegmentWriter::with_term_table`, `intern_term`, `add_lines`), live packs of a chosen size (`SegmentWriter::add_pack`) |
 | `purrdf-sparql-algebra` | [crates/sparql-algebra/OPTIMIZATIONS.md](../crates/sparql-algebra/OPTIMIZATIONS.md) | `parse_query_admitted` and the `_with_memory` twins of lexer, walkers and validators |
-| `purrdf-sparql-eval` | [crates/sparql-eval/OPTIMIZATIONS.md](../crates/sparql-eval/OPTIMIZATIONS.md) | Prepared plans, row cursor, `QueryGovernors`, plan-cache sizing, fixed coordinates |
+| `purrdf-sparql-eval` | [crates/sparql-eval/OPTIMIZATIONS.md](../crates/sparql-eval/OPTIMIZATIONS.md) | Prepared plans, row cursor, finite order windows, `QueryGovernors`, plan-cache sizing, fixed coordinates |
 | `purrdf-sparql-results` | [crates/sparql-results/OPTIMIZATIONS.md](../crates/sparql-results/OPTIMIZATIONS.md) | `serialize_into` streaming, `SolutionsWriter` row-at-a-time output; no tuning options |
 | `purrdf-shapes` | [crates/shapes/OPTIMIZATIONS.md](../crates/shapes/OPTIMIZATIONS.md) | `PreparedShapes`, change-path validation, prepared product, governors, cooperative stop, schema coverage memory limit and sparse form, shared field definitions and LinkML slots, schema import expansion limit |
 | `purrdf-shex` | [crates/shex/OPTIMIZATIONS.md](../crates/shex/OPTIMIZATIONS.md) | `XPathValidator` pattern reuse, `MatcherLimits`, XPath-law selection |

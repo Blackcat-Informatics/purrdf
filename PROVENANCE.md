@@ -312,6 +312,15 @@ Cutover staging:
   prerequisites (including the `purrdf-datalog` crates.io bootstrap), and the
   per-layer port order with its seams.
 
+## SPARQL order windows
+
+The [SPARQL solution sequence rules](https://www.w3.org/TR/sparql12-query/#solutionModifiers)
+define the sequence observed by ordering and slicing.
+[Introspective Sorting and Selection Algorithms](https://www.cs.rpi.edu/~musser/gp/introsort.ps)
+describes limiting quickselect partition depth. The evaluator uses a depth bound
+when selecting the page boundaries and sorts the full sequence when either
+partition reaches that bound.
+
 ## RIF rules and groups
 
 [RIF Core 1.0 rule syntax](https://www.w3.org/TR/2013/REC-rif-core-20130205/#part-rule-language)

@@ -298,6 +298,22 @@ if let SparqlResult::Solutions { rows, .. } = result {
 Serialize results to SPARQL JSON/XML/CSV/TSV with the sibling
 [`purrdf-sparql-results`](https://crates.io/crates/purrdf-sparql-results) crate.
 
+## Live workspace ceiling
+
+Set `QueryGovernors::with_max_live_bytes` for a per-call native SELECT.
+The query-text entry prepares the plan before enforcing the ceiling.
+The owned and cursor entry points enforce the inclusive ceiling for resident and
+fallible views. The receipt reports the peak granted workspace bytes. A refused
+grow leaves the peak unchanged. The workspace also enforces the backend's
+reservation and returns its original operational error if that reservation fails.
+
+A budget trip yields an incomplete outcome. When the surviving rows have no
+certified bound, the outcome is `Unknown` and names the algebra node that
+withheld them. The backend reservation continues to admit allocations that
+publish the typed outcome and cursor schema after a trip. The measured peak
+covers the evaluator workspace during evaluation and delivery. Caller-owned
+input, plan storage, and the backend's own allocations fall outside that measure.
+
 ## Dated native XPath expressions
 
 `NativeSparqlEngine::with_xpath_regex(profile, limits)` selects a dated native

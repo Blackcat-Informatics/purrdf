@@ -157,10 +157,28 @@ pub(crate) fn order_permutation(
     if length < 2 {
         return Ok(order);
     }
-    let mut scratch = AdmittedVec::with_capacity(length, workspace)?;
-    for _ in 0..length {
-        scratch.push(0)?;
+    let mut scratch = ordinal_scratch(length, workspace)?;
+    if merge_ordinals(order.as_mut_slice(), scratch.as_mut_slice(), &mut compare)? {
+        std::mem::swap(&mut order, &mut scratch);
     }
+    Ok(order)
+}
+
+fn ordinal_scratch(
+    length: usize,
+    workspace: &WorkspaceCapability,
+) -> Result<AdmittedVec<usize>, EvalError> {
+    AdmittedVec::from_iter_admitted(std::iter::repeat_n(0, length), workspace)
+}
+
+/// Return whether the final pass wrote to the original scratch buffer.
+fn merge_ordinals<'a>(
+    mut order: &'a mut [usize],
+    mut scratch: &'a mut [usize],
+    compare: &mut impl FnMut(usize, usize) -> Result<Ordering, EvalError>,
+) -> Result<bool, EvalError> {
+    let length = order.len();
+    let mut in_scratch = false;
     let mut run = 1usize;
     while run < length {
         let step = run
@@ -179,30 +197,31 @@ pub(crate) fn order_permutation(
             let (mut left, mut right, mut output) = (begin, middle, begin);
             while left < middle && right < end {
                 if compare(order[left], order[right])? != Ordering::Greater {
-                    scratch.as_mut_slice()[output] = order[left];
+                    scratch[output] = order[left];
                     left += 1;
                 } else {
-                    scratch.as_mut_slice()[output] = order[right];
+                    scratch[output] = order[right];
                     right += 1;
                 }
                 output += 1;
             }
             while left < middle {
-                scratch.as_mut_slice()[output] = order[left];
+                scratch[output] = order[left];
                 left += 1;
                 output += 1;
             }
             while right < end {
-                scratch.as_mut_slice()[output] = order[right];
+                scratch[output] = order[right];
                 right += 1;
                 output += 1;
             }
             begin = end;
         }
         std::mem::swap(&mut order, &mut scratch);
+        in_scratch = !in_scratch;
         run = step;
     }
-    Ok(order)
+    Ok(in_scratch)
 }
 
 fn ordinal_array(
@@ -223,24 +242,27 @@ pub(crate) enum WindowOrder {
 
 pub(crate) fn window_order(
     length: usize,
-    keep: usize,
+    page: std::ops::Range<usize>,
     workspace: &WorkspaceCapability,
     compare: impl FnMut(usize, usize) -> Result<Ordering, EvalError>,
 ) -> Result<WindowOrder, EvalError> {
-    if keep.checked_mul(keep).is_some_and(|work| work <= length) {
-        window_permutation(length, keep, workspace, compare).map(WindowOrder::Prefix)
+    if page
+        .end
+        .checked_mul(page.end)
+        .is_some_and(|work| work <= length)
+    {
+        window_permutation(length, page, workspace, compare).map(WindowOrder::Prefix)
     } else {
-        window_partition(length, keep, workspace, compare).map(WindowOrder::Permutation)
+        window_partition(length, page, workspace, compare).map(WindowOrder::Permutation)
     }
 }
 
-/// Partition an admitted ordinal owner, then use the original stable merge
-/// only for its retained prefix. The suffix is a permutation, not ordered.
-/// An introspective depth bound releases the partition owner before invoking
-/// the original full sort, keeping hostile pivot sequences bounded.
+/// Partition an admitted ordinal array at the page boundaries, then sort
+/// only the visible page using scratch proportional to its length. The
+/// skipped ordinals and the suffix remain an unordered permutation.
 pub(crate) fn window_partition(
     length: usize,
-    keep: usize,
+    page: std::ops::Range<usize>,
     workspace: &WorkspaceCapability,
     mut compare: impl FnMut(usize, usize) -> Result<Ordering, EvalError>,
 ) -> Result<AdmittedVec<usize>, EvalError> {
@@ -248,15 +270,42 @@ pub(crate) fn window_partition(
         compare(left, right).map(|order| order.then_with(|| left.cmp(&right)))
     };
     let mut order = ordinal_array(length, workspace)?;
-    if keep == 0 {
+    if page.is_empty() {
         return Ok(order);
     }
-    let (mut start, mut end) = (0, length);
-    let mut depth = 2 * purrdf_xsd::exact::cost::sort_rounds(length);
-    while end - start > 1 && keep < length {
+    if (page.end < length && !partition_at(order.as_mut_slice(), page.end, &mut compare)?)
+        || (page.start != 0
+            && !partition_at(
+                &mut order.as_mut_slice()[..page.end],
+                page.start,
+                &mut compare,
+            )?)
+    {
+        // Release the partition owner before allocating for the full sort.
+        drop(order);
+        return order_permutation(length, workspace, compare);
+    }
+    if page.len() > 1 {
+        let mut scratch = ordinal_scratch(page.len(), workspace)?;
+        let page = &mut order.as_mut_slice()[page];
+        if merge_ordinals(page, scratch.as_mut_slice(), &mut compare)? {
+            page.copy_from_slice(&scratch);
+        }
+    }
+    Ok(order)
+}
+
+/// Return false when pivot depth calls for a stable full sort.
+fn partition_at(
+    order: &mut [usize],
+    rank: usize,
+    compare: &mut impl FnMut(usize, usize) -> Result<Ordering, EvalError>,
+) -> Result<bool, EvalError> {
+    let (mut start, mut end) = (0, order.len());
+    let mut depth = 2 * purrdf_xsd::exact::cost::sort_rounds(order.len());
+    while end - start > 1 {
         if depth == 0 {
-            drop(order);
-            return order_permutation(length, workspace, compare);
+            return Ok(false);
         }
         depth -= 1;
         // Median-of-three avoids repeatedly choosing an extreme class on
@@ -276,45 +325,37 @@ pub(crate) fn window_partition(
         }
         let pivot_index = middle;
         let pivot = order[pivot_index];
-        order.as_mut_slice().swap(pivot_index, end - 1);
+        order.swap(pivot_index, end - 1);
         let mut split = start;
         for index in start..end - 1 {
             if compare(order[index], pivot)?.is_lt() {
-                order.as_mut_slice().swap(index, split);
+                order.swap(index, split);
                 split += 1;
             }
         }
-        order.as_mut_slice().swap(split, end - 1);
-        match split.cmp(&(keep - 1)) {
+        order.swap(split, end - 1);
+        match split.cmp(&rank) {
             Ordering::Equal => break,
             Ordering::Less => start = split + 1,
             Ordering::Greater => end = split,
         }
     }
-    let keep = keep.min(length);
-    let prefix = order_permutation(keep, workspace, |left, right| {
-        compare(order[left], order[right])
-    })?;
-    let mut sorted = AdmittedVec::with_capacity(keep, workspace)?;
-    for &index in &prefix {
-        sorted.push(order[index])?;
-    }
-    order.as_mut_slice()[..keep].copy_from_slice(&sorted);
-    Ok(order)
+    Ok(true)
 }
 
 /// Keep only the best input ordinals in a max heap. Original ordinals decide
 /// otherwise equal keys, retaining the full stable sort's tie order. The same
-/// admitted array becomes the sorted result; heap sorting needs no scratch.
+/// admitted array holds the sorted page and unordered skipped ordinals.
 pub(crate) fn window_permutation(
     length: usize,
-    keep: usize,
+    page: std::ops::Range<usize>,
     workspace: &WorkspaceCapability,
     mut compare: impl FnMut(usize, usize) -> Result<Ordering, EvalError>,
 ) -> Result<AdmittedVec<usize>, EvalError> {
     let mut compare = |left: usize, right: usize| {
         compare(left, right).map(|order| order.then_with(|| left.cmp(&right)))
     };
+    let keep = page.end;
     let mut heap = AdmittedVec::with_capacity(keep.min(length), workspace)?;
     for ordinal in 0..length {
         if heap.len() < keep {
@@ -333,9 +374,11 @@ pub(crate) fn window_permutation(
             window_sift_down(heap.as_mut_slice(), &mut compare)?;
         }
     }
-    for end in (1..heap.len()).rev() {
+    for end in (page.start.max(1)..heap.len()).rev() {
         heap.as_mut_slice().swap(0, end);
-        window_sift_down(&mut heap.as_mut_slice()[..end], &mut compare)?;
+        if end > page.start {
+            window_sift_down(&mut heap.as_mut_slice()[..end], &mut compare)?;
+        }
     }
     Ok(heap)
 }

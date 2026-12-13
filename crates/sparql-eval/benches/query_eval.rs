@@ -540,6 +540,7 @@ fn bench_query_eval(c: &mut Bench) {
     for (limit, offset) in [
         (1, 0),
         (100, 20),
+        (10, PEOPLE / 8),
         (PEOPLE / 8, 0),
         (PEOPLE / 2, 0),
         (PEOPLE, 0),

@@ -107,6 +107,12 @@ export interface GovernorOptions {
   readonly maxScratchBytes?: GovernorCeiling | null;
   /** Requests issued to remote or federated endpoints. */
   readonly maxRemoteRequests?: GovernorCeiling | null;
+  /**
+   * Evaluator workspace bytes a SELECT holds live at once, inclusive. The outcome's
+   * evidence reports the peak granted; a lower ceiling returns an incomplete outcome.
+   * Refused for a query form other than SELECT.
+   */
+  readonly maxLiveBytes?: GovernorCeiling | null;
   /** Inclusive logical user-function depth; the default is thirty-two. */
   readonly maxUdfDepth?: GovernorCeiling | null;
   /** Remove the logical depth ceiling. Cannot be combined with maxUdfDepth. */

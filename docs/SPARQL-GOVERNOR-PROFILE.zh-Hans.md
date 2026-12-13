@@ -3,9 +3,9 @@
 
 # `purrdf-sparql-governors` — SPARQL 执行 governor profile
 
-[English](SPARQL-GOVERNOR-PROFILE.md) | 简体中文（profile v23）
+[English](SPARQL-GOVERNOR-PROFILE.md) | 简体中文（profile v24）
 
-**Profile 标识符：** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile 版本：** 23
+**Profile 标识符：** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile 版本：** 24
 &nbsp;·&nbsp; **编辑：** Patrick Audley，Blackcat Informatics® Inc.
 
 本文中的各个值都可以从库中读取，而不只是出现在文档里：`purrdf_sparql_eval::GOVERNOR_PROFILE_ID`、`GOVERNOR_PROFILE_VERSION`、`GOVERNOR_PROFILE_DIGEST`、`GOVERNOR_CORPUS_DIGEST`、`CHARGE_SCHEDULE`、`STOP_POLL_FUEL`。使用方因此可以断言，自己链接的构建实现的正是所固定的 profile，而不必仅凭文档判断。
@@ -30,6 +30,7 @@
 | `scratch-bytes` | 是——由相同的固定输入决定 |
 | `remote-requests` | 是——由相同的固定输入决定 |
 | `udf-depth` | 是——由调用方策略约束的最大逻辑调用深度 |
+| `live-bytes` | 是——由预备查询、视图和上限决定；预备查询的首次执行还会准入其延迟构建的状态，因此应在重复执行时测量峰值 |
 | **挂钟时间截止期限** | **否。对此不作确定性保证。** |
 
 这里的“确定性”是指：相同查询在相同数据和相同上限下，消耗完全相同的数量，并在完全相同的位置触发上限，不受工作线程数、线程调度、散列种子、机器或构建 profile 的影响。并行求值保留这一性质，是因为计费先在分块内部累计：每个输入行一条记录，没有原子操作，也没有共享状态；随后再按**源输入项顺序**归并。因此，报告的触发点仅由 `(query, data, ceilings)` 决定。如果按整块粒度归并，触发点就会依赖 `purrdf_par::current_num_threads()`；采用此归并方式正是为了避免这种错误。
@@ -67,8 +68,9 @@
 | `udf-depth` | 用户定义函数调用的嵌套深度 | **最大值** | 是——默认为 32，可显式取消 |
 | `pages` | 按需分页操作可以准入的不同页面 | 求和 | 通过 `PagedQueryLimits` |
 | `bytes` | 提供方报告的已准入页面字节费用 | 求和 | 通过 `PagedQueryLimits` |
+| `live-bytes` | 原生预备 `SELECT` 同时准入的求值器工作区字节 | **峰值** | 是——`with_max_live_bytes`，仅限原生预备 `SELECT` |
 
-两个维度取最大值而非总和，其理由相同，只是体现方式不同。`intermediate-cells` 限制**某一个**算子实例的多重集大小；如果求和，就无法区分一个很长但便宜的查询与一次灾难性的笛卡尔积，而它正是为防止后者而设。`udf-depth` 是**深度**：查询在深度一调用函数一千次，达到的深度仍是一，而非一千。
+三个维度取最大值或峰值而非总和，其理由相同，只是体现方式不同。`intermediate-cells` 限制**某一个**算子实例的多重集大小；如果求和，就无法区分一个很长但便宜的查询与一次灾难性的笛卡尔积，而它正是为防止后者而设。`udf-depth` 是**深度**：查询在深度一调用函数一千次，达到的深度仍是一，而非一千。`live-bytes` 是**水位**：已准入又释放的工作区并不同时被占用，因此它的消耗量是曾经同时占用的最大总量。
 
 `udf-depth` 是包含边界的逻辑调用深度上限。普通查询选项和 `METERED` 默认为 32：允许深度 32，拒绝深度 33。Rust 调用方可用 `with_max_udf_depth` 设置有限值，或用 `without_udf_depth_limit` 取消限制。共享宿主解码器接受 `max_udf_depth` 和 `unlimited_udf_depth`，同时提供两者会产生带类型的冲突错误。`no_ceiling` 取消深度及其他资源上限，并拒绝同时提供有限深度。求值器把挂起的 UDF 工作保存在堆上；取消逻辑上限不取消内存准入、取消信号或宿主回调处的物理栈检查。
 
@@ -95,6 +97,14 @@
 普通计算输出在算子提交边界设置检查点，此时才知道存储区的精确增长量。报告的消耗可以比上限多出该算子的一次增长量。如果要在产生值之前准入 `CONCAT`、`REPLACE`、聚合和扩展函数的输出，就必须猜测尚不存在的值的字节数。
 
 具体的源输入预留，以及每次新空节点分配，都会立即设置检查点。有状态的用户函数子执行保留并计费自己的预留副本。耗尽仍然是带类型的 governor 结果：不完整的表达式行和模板／列表／SERVICE 输出不会交付；UPDATE 请求会在发布之前中止其暂存修改。这些检查点在首次触发之后停止进一步分配，但不会撤销在触发之前已经到达的、经过认证的 WHERE 前缀。
+
+### 3.3 `live-bytes` 是实测峰值，不是计费点
+
+`live-bytes` 不是 `CHARGE_SCHEDULE` 的计费点，也不消耗 fuel。原生预备 `SELECT` 通过宿主的预留来准入其求值器工作区；设置 `live-bytes` 上限后，同一账户还对同时占用的字节数执行包含边界的上限，回执把已授予的峰值报告为该维度的消耗量。会超过上限的增长被拒绝，且不改变峰值，因此等于所报告峰值的上限可以完成，低一个字节的上限则触发。启用上限期间，涉及分配的工作按顺序执行，因为同时存在的所有者必须按同一顺序计价。
+
+触发是带类型的不完整结果。算子能够给出界限时，保留的行带有已认证的界限；否则答案完整性为 `Unknown`，并指明扣留这些行的算子。若上限无法容纳游标的启动工作区，游标仍以完整的结果模式打开，并以截断状态结算；已经成立的停止信号优先于该上限被报告，次序见 §6。触发之后，用于发布带类型结果的分配仍由宿主自己的预留准入。调用方持有的输入、计划存储和宿主自身的分配不在计量范围内。
+
+受管控的查询文本入口先预备 `SELECT`，再执行该上限。其他查询形式以及没有单次调用 SELECT 工作区的入口会返回配置错误。单独使用 `METERED` 时该账户不启用，因此除非调用方设置上限，此维度读数为零。
 
 ## 4. 计费规则（规范性）
 
@@ -171,7 +181,7 @@
 1. 真正的 `EvalError`：**优先于任何 governor**；在合并求值结果处比较，而非在优先级函数内部比较。
 2. `Stopped { cause: Cancelled }`：显式取消是一项决定。
 3. `Stopped { cause: Deadline }`：截止期限信号触发；挂钟实现基于经过的时间，调用方也可以注入确定性信号。
-4. 所有 `Refused { .. }`，按维度顺序排列：`IntermediateCells`、`Fuel`、`AnswerRows`、`ScratchBytes`、`RemoteRequests`、`UdfDepth`、`Pages`、`Bytes`。**准入拒绝**在首次计费之前决定，因此它是任何数值 governor 所能到达的最早判定，并解释为何没有开始执行。
+4. 所有 `Refused { .. }`，按维度顺序排列：`IntermediateCells`、`Fuel`、`AnswerRows`、`ScratchBytes`、`RemoteRequests`、`UdfDepth`、`Pages`、`Bytes`、`LiveBytes`。**准入拒绝**在首次计费之前决定，因此它是任何数值 governor 所能到达的最早判定，并解释为何没有开始执行。
 5. 所有 `Budget { .. }`，采用同一维度顺序。`IntermediateCells` 最先，是因为它防止不可恢复的分配失败；`Pages` 和 `Bytes` 属于按需分页层，通常作为该层自己的带类型错误暴露，但仍在这里排序，使共享顺序完整覆盖所有情况。
 
 停止信号每隔 `STOP_POLL_FUEL` 个单位轮询一次，因此 fuel 可以在两次轮询**之间**超过上限。规则是：在每个计费点，对**此时已经成立**的条件按优先级处理，绝不把将来可能成立的条件纳入比较。
@@ -249,7 +259,7 @@ governor 状态**仅属于一次操作**。每次执行都应创建一个：消�
 | 常量 | 值／读取方式 |
 |---|---|
 | `GOVERNOR_PROFILE_ID` | `purrdf-sparql-governors` |
-| `GOVERNOR_PROFILE_VERSION` | `23` |
+| `GOVERNOR_PROFILE_VERSION` | `24` |
 | `GOVERNOR_PROFILE_DIGEST` | 由内容导出，见下文 |
 | `STOP_POLL_FUEL` | `4093` |
 
@@ -258,7 +268,7 @@ governor 状态**仅属于一次操作**。每次执行都应创建一个：消�
 摘要是逐行编码原像的 SHA-256，以小写十六进制表示：先是 profile 标识符，再是版本，然后按表格顺序为 `CHARGE_SCHEDULE` 的每一项写入一行 `label\tcost`，每行均以 `\n` 结尾。标签不能包含制表符和换行，因此一项不会有多种编码，不同规则也不会得到同一编码。使用方仅凭本文即可重新计算：
 
 ```sh
-{ printf 'purrdf-sparql-governors\n23\n'
+{ printf 'purrdf-sparql-governors\n24\n'
   printf '%s\t1\n' algebra-node-entry committed-output-row bgp-candidate-quad \
     path-frontier-expansion row-expression-evaluation user-function-invocation \
     remote-request-issued remote-row-ingested update-mutated-quad \
@@ -267,7 +277,7 @@ governor 状态**仅属于一次操作**。每次执行都应创建一个：消�
     exists-probe-answered exists-definition-answered \
     exists-inner-solutions-consumed property-function-work native-function-work
 } | sha256sum
-# a1c8cc382893eba81e02ef816982aa52be2612bb1e1295d6a719bf0e1abef44b
+# 79b12a2b5f4c09d3e397c93bb930aeaa47917ca48a9564d9dd37fe5a2a704eee
 ```
 
 PurRDF 使用 `purrdf_hash::sha2::Sha256` 推导此标识。摘要计算不依赖宿主熵源，在包括 `wasm32-unknown-unknown` 在内的所有目标上均可复现。
@@ -349,6 +359,7 @@ sha256sum scripts/conformance-frozen/vectors-sparql-governors.sha256
 | **21** | 规则不变。算子、函数或聚合计算出的十进制数，呈现时带小数点和小数位（如 `4.0`）；`SECONDS` 返回词法形式的秒字段，并保留前导零（`05.5`、`00`）。更长的文本会移动临时内存计费和固定成本；即使数值不变，也应重新测量临时内存上限。 |
 | **22** | 规则不变。`SECONDS` 按原样复制参数词法形式中的秒字段（`05.500`），而不呈现解析后的值，因此计入该字段的字节，不再计十进制呈现工作。一元加号按原样返回操作数项，不为该一元操作或呈现计费。计算出的十进制数若取整数值且超出内联表示，其呈现计费包含 `.0`，比以前多两个字节。即使答案不变，也应重新测量 fuel 和临时内存上限。 |
 | **23** | 计费点名称和价格不变。逻辑 UDF 深度由调用方设置，普通查询和 `METERED` 默认限制为 32；`UNBOUNDED` 或显式取消策略移除此限制。挂起的函数和算子在堆上保留已准入的延续状态。应根据重新生成的语料证据重新测量临时内存及截断边界，并显式选择较大或无限深度来测量深递归。 |
+| **24** | 规则不变。`live-bytes` 加入受管控的维度：在 live-byte 上限下运行的原生预备 `SELECT`，按包含边界的上限准入其求值器工作区，涉及分配的工作按顺序执行，并报告已授予的峰值；触发是带类型的不完整结果。未设置 live-byte 上限的查询，其计费和触发位置与 v23 完全相同。应根据同一预备查询重复执行所报告的峰值来确定上限。 |
 
 版本 **15** 保持计费规则不变。携带证据的 `EXISTS`／`NOT EXISTS` 求值原始主体，保留每个备选见证，以及归一化时可能丢失声明的代数节点。它不进入普通定义路径中合成的首次见证 `Slice`；节点进入与输出计费描述实际执行的主体。在两个固定的空属性函数用例中，答案、提供方调用、临时内存和输出计费不变，而 fuel 从 11 降为 10，因为不再进入一个合成节点。仅仅安装了但未使用的关系注册表，不会选择这条执行路径。应重新测量携带证据查询的 fuel 上限和停止截断点。
 
@@ -356,8 +367,8 @@ sha256sum scripts/conformance-frozen/vectors-sparql-governors.sha256
 
 版本递增不能直接当作无需迁移的升级。下面清单的每项，都涉及一个固定数字可能悄悄失去原有含义的情况：
 
-1. **重新读取 `GOVERNOR_PROFILE_VERSION`**，确认它现在为 `23`，即本节描述、下列步骤针对的版本；然后**重新读取 `GOVERNOR_PROFILE_DIGEST`**，确认它匹配预期采用的计费规则。如果摘要变化而版本未变，这个构建的声明就是不实的，必须拒绝，不能自行调和。
-2. 针对自己的代表性查询，在 `QueryGovernors::METERED` 下**重新测量每个 fuel 上限**。旧版本设定的上限针对的工作，当前构建可能不再执行（v3、v11）、现在才执行（v4、v5、v6、v7、v8、v13），或改用不同顺序执行（v9、v11）。**也要重新测量中间单元格上限**：v11 携带传入列，并预测带传入绑定的执行及关系局部连接域。**也要重新测量临时内存上限**：v10 独立计算保留量，并立即检查具体身份分配；v13 对每次任意精度操作的工作字节作准入。不要按比例缩放旧数字。
+1. **重新读取 `GOVERNOR_PROFILE_VERSION`**，确认它现在为 `24`，即本节描述、下列步骤针对的版本；然后**重新读取 `GOVERNOR_PROFILE_DIGEST`**，确认它匹配预期采用的计费规则。如果摘要变化而版本未变，这个构建的声明就是不实的，必须拒绝，不能自行调和。
+2. 针对自己的代表性查询，在 `QueryGovernors::METERED` 下**重新测量每个 fuel 上限**。旧版本设定的上限针对的工作，当前构建可能不再执行（v3、v11）、现在才执行（v4、v5、v6、v7、v8、v13），或改用不同顺序执行（v9、v11）。**也要重新测量中间单元格上限**：v11 携带传入列，并预测带传入绑定的执行及关系局部连接域。**也要重新测量临时内存上限**：v10 独立计算保留量，并立即检查具体身份分配；v13 对每次任意精度操作的工作字节作准入。应根据同一预备查询重复执行所报告的峰值来确定 `live-bytes` 上限（v24）。不要按比例缩放旧数字。
 3. **重新检查设在边界处或接近边界的上限。** 上限包含边界，因此过去恰好等于实测成本的上限可以完成；版本递增后可能差一个单位。
 4. **重新读取 `GOVERNOR_CORPUS_DIGEST`**，并针对链接的构建重新执行语料库。没有语料证据的 profile 版本只是声明，不是执行记录。
 5. 若 §6 变化，**重新检查同时触发的处理**：查询同时超过两个上限时，调用方观察到哪个 governor，也是本契约的一部分。
@@ -371,7 +382,7 @@ sha256sum scripts/conformance-frozen/vectors-sparql-governors.sha256
 | 字段 | 来源 |
 |---|---|
 | profile 标识符 | `purrdf_sparql_eval::GOVERNOR_PROFILE_ID` → `purrdf-sparql-governors` |
-| profile 版本 | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `22` |
+| profile 版本 | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `24` |
 | profile 摘要 | `purrdf_sparql_eval::GOVERNOR_PROFILE_DIGEST`（§10） |
 | 停止轮询间隔 | `purrdf_sparql_eval::STOP_POLL_FUEL` → `4093` |
 | 语料库摘要 | `purrdf_sparql_eval::GOVERNOR_CORPUS_DIGEST`（§11.1） |

@@ -1076,9 +1076,9 @@ impl<I: ViewTermId> RowBag<I> {
         }
     }
 
-    /// Sparse prefix movement is useful only while its at-most quadratic
+    /// Sparse page movement is useful while its at-most quadratic
     /// integer bookkeeping stays within the already retained input length.
-    pub(crate) fn can_order_prefix(
+    pub(crate) fn can_order_sparse_page(
         &self,
         length: usize,
         workspace: &crate::WorkspaceCapability,
@@ -1095,37 +1095,39 @@ impl<I: ViewTermId> RowBag<I> {
             && matches!(self.storage, BagStorage::Resident(_))
     }
 
-    /// Place distinct selected original ordinals at the front without a full
-    /// permutation or another row owner. The unselected suffix is unspecified;
-    /// callers must prove that only the selected prefix can be observed.
-    pub(crate) fn prefix_ordered_admitted(
+    /// Move distinct original ordinals into the page beginning at `start`.
+    /// Callers must prove only the selected page can be observed and that its
+    /// destinations and original ordinals are valid row positions.
+    pub(crate) fn place_ordered_page_admitted(
         mut self,
-        mut order: crate::workspace::AdmittedVec<usize>,
+        start: usize,
+        order: &mut [usize],
         workspace: &crate::WorkspaceCapability,
     ) -> Result<Self, crate::EvalError> {
-        if !self.can_order_prefix(order.len(), workspace) {
+        if !self.can_order_sparse_page(order.len(), workspace) {
             return Err(crate::EvalError::internal(
-                "prefix ordering requires an unbounded resident bag and a bounded sparse window",
+                "page ordering requires an unbounded resident bag and a sparse window",
             ));
         }
         let BagStorage::Resident(rows) = &mut self.storage else {
             return Err(crate::EvalError::internal(
-                "prefix ordering lost its resident owner",
+                "page ordering lost its resident owner",
             ));
         };
-        for destination in 0..order.len() {
-            let source = order[destination];
+        for position in 0..order.len() {
+            let destination = start + position;
+            let source = order[position];
             if source == destination {
                 continue;
             }
             rows.swap(destination, source);
             // Remaining selected positions are distinct. Only the one naming
             // the displaced destination can have moved; its new slot is source.
-            if let Some(position) = order.as_mut_slice()[destination + 1..]
+            if let Some(displaced) = order[position + 1..]
                 .iter_mut()
-                .find(|position| **position == destination)
+                .find(|ordinal| **ordinal == destination)
             {
-                *position = source;
+                *displaced = source;
             }
         }
         Ok(self)
