@@ -396,6 +396,12 @@ against the same archive version.
   `wasm32-unknown-unknown`. Inspect `cargo tree -e normal,build --target all`
   and the lockfile. The runtime, its host derive and JSON/CBOR consumer must
   have no third-party Cargo packages.
+- Run the [SHACL resource model example](examples/shacl-rust-model/README.md)
+  as a consumer of the extracted `purrdf` package, following its archive
+  instructions. Its build script compiles the caller's shapes into Rust, and
+  its executable reads, follows a reference and writes a named graph with
+  the generated types. Both the build dependency and the normal dependency
+  must resolve to the same archive.
 - Run the [RDF fidelity example](../crates/purrdf/examples/model_fidelity.rs)
   with only `purrdf` as a direct dependency. Assert that the plain-text
   mapping refuses the directional literal at its declared field and that
