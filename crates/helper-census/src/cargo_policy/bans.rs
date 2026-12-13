@@ -1041,6 +1041,15 @@ fn direct_dependency_names(manifest: &TomlTable) -> BTreeSet<String> {
     names
 }
 
+/// The package name of a `[replace]` key: `name:version`, or a source
+/// qualified package ID such as `https://host/path#name@version`.
+fn replace_key_name(key: &str) -> &str {
+    if let Some((_, fragment)) = key.rsplit_once('#') {
+        return fragment.split_once('@').map_or(fragment, |(name, _)| name);
+    }
+    key.split_once(':').map_or(key, |(name, _)| name)
+}
+
 /// Every package a manifest's `[patch]` and `[replace]` tables name.
 fn manifest_override_names(manifest: &TomlTable) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
@@ -1051,11 +1060,7 @@ fn manifest_override_names(manifest: &TomlTable) -> BTreeSet<String> {
         declared_names(Some(patches), &mut names);
     }
     for (key, declaration) in table(manifest.get("replace")).into_iter().flatten() {
-        names.insert(
-            key.split_once(':')
-                .map_or(key.as_str(), |(name, _)| name)
-                .to_owned(),
-        );
+        names.insert(replace_key_name(key).to_owned());
         if let Value::Table(fields) = declaration
             && let Some(package) = string(fields, "package")
         {
@@ -1139,8 +1144,15 @@ fn expand(root: &Path, pattern: &str) -> Result<Vec<String>, Error> {
                 continue;
             };
             let directory = root.join(base);
-            let Ok(entries) = std::fs::read_dir(&directory) else {
-                continue;
+            let entries = match std::fs::read_dir(&directory) {
+                Ok(entries) => entries,
+                Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(cause) => {
+                    return Err(Error::Read {
+                        path: directory,
+                        cause,
+                    });
+                }
             };
             let mut names = Vec::new();
             for entry in entries {
@@ -1198,7 +1210,7 @@ fn declared_member_manifests(
 /// own `[workspace]` table. This half does not depend on git, so a member
 /// not yet added is still scanned.
 fn declared_manifests(evidence: &mut Evidence) -> Result<BTreeSet<String>, Error> {
-    let root_manifest = evidence.toml("Cargo.toml")?;
+    let root_manifest = evidence.manifest("Cargo.toml")?;
     let workspace = table(root_manifest.get("workspace"));
     let root = evidence.root().to_owned();
     let mut manifests = BTreeSet::from(["Cargo.toml".to_owned()]);
@@ -1216,7 +1228,7 @@ fn declared_manifests(evidence: &mut Evidence) -> Result<BTreeSet<String>, Error
             // An excluded directory may hold no crate at all; nothing to ban.
             continue;
         }
-        let document = evidence.toml(&manifest)?;
+        let document = evidence.manifest(&manifest)?;
         manifests.insert(manifest);
         manifests.extend(declared_member_manifests(
             &root,
@@ -1250,7 +1262,7 @@ pub(super) fn manifest_failures(
     let manifests = first_party_manifests(evidence)?;
     let mut offenders: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for path in &manifests {
-        let manifest = evidence.toml(path)?;
+        let manifest = evidence.manifest(path)?;
         let (workspace, declared) = manifest_banned_declarations(&manifest, banned);
         for name in workspace {
             offenders
@@ -1312,7 +1324,7 @@ pub(super) fn lock_coverage_failures(
     let manifests = with_basename(tracked.iter().map(String::as_str), "Cargo.toml");
     let mut roots = Vec::new();
     for manifest in &manifests {
-        if evidence.toml(manifest)?.contains_key("workspace") {
+        if evidence.manifest(manifest)?.contains_key("workspace") {
             roots.push(manifest.as_str());
         }
     }
@@ -1329,7 +1341,7 @@ pub(super) fn coverage_failures(
     evidence: &mut Evidence,
     scanned: &[String],
 ) -> Result<Vec<String>, Error> {
-    let root_manifest = evidence.toml("Cargo.toml")?;
+    let root_manifest = evidence.manifest("Cargo.toml")?;
     let workspace = table(root_manifest.get("workspace"));
     let mut failures = Vec::new();
     let members: Vec<&str> = match workspace.and_then(|table| table.get("members")) {
@@ -1550,6 +1562,17 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
                 && lock_failures(FUZZ_LOCK, fuzz_lock, &parsed(fuzz_lock), Some("changed")).len()
                     == 2
                 && lock_failures("Cargo.lock", fuzz_lock, &parsed(fuzz_lock), None).len() == 2,
+        ),
+        (
+            "bans: a replace key names its package in short and source-qualified form",
+            replace_key_name("hex:0.4.3") == "hex"
+                && replace_key_name("https://example.org/index#hex@0.4.3") == "hex"
+                && replace_key_name("hex") == "hex",
+        ),
+        (
+            "bans: a manifest float is kept while a ledger float is refused",
+            crate::toml::parse_manifest("[package.metadata]\nratio = 0.5\n").is_ok()
+                && crate::toml::parse("[package.metadata]\nratio = 0.5\n").is_err(),
         ),
         (
             "bans: `.` and trailing-`.` member directories fold to one manifest",

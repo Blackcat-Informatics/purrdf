@@ -32,6 +32,7 @@ mod toolchain;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use purrdf_glob::{CompiledGlob, Mode};
 use purrdf_lex::json::{self, Value};
@@ -153,7 +154,12 @@ fn banned_deps(evidence: &mut Evidence) -> Result<Outcome, Error> {
     let facts = ledger::collect(evidence)?;
     let mut failures = Vec::new();
     for lock in &locks {
-        let text = evidence.text(lock)?;
+        let text = if lock == bans::FUZZ_LOCK {
+            // The receipt compares against the file as it is now.
+            Rc::from(evidence.fresh_text(lock)?)
+        } else {
+            evidence.text(lock)?
+        };
         let parsed = evidence.toml(lock)?;
         failures.extend(bans::lock_failures(
             lock,

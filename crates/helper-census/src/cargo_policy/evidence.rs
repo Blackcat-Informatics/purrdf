@@ -519,6 +519,7 @@ pub(crate) struct Evidence {
     unit_graphs: BTreeMap<&'static str, Rc<Value>>,
     texts: BTreeMap<String, Rc<str>>,
     tomls: BTreeMap<String, Rc<TomlTable>>,
+    manifests: BTreeMap<String, Rc<TomlTable>>,
     tracked: Option<Rc<[String]>>,
     counts: Counts,
 }
@@ -536,6 +537,7 @@ impl Evidence {
             unit_graphs: BTreeMap::new(),
             texts: BTreeMap::new(),
             tomls: BTreeMap::new(),
+            manifests: BTreeMap::new(),
             tracked: None,
             counts: Counts::default(),
         })
@@ -662,6 +664,23 @@ impl Evidence {
             cause,
         })?);
         self.tomls.insert(relative.to_owned(), Rc::clone(&table));
+        Ok(table)
+    }
+
+    /// A committed Cargo manifest, parsed once. Values of types the checks
+    /// never read (floats, dates) are kept as text instead of refused.
+    pub(crate) fn manifest(&mut self, relative: &str) -> Result<Rc<TomlTable>, Error> {
+        if let Some(found) = self.manifests.get(relative) {
+            return Ok(Rc::clone(found));
+        }
+        let text = self.text(relative)?;
+        self.counts.toml += 1;
+        let table = Rc::new(toml::parse_manifest(&text).map_err(|cause| Error::Toml {
+            path: relative.to_owned(),
+            cause,
+        })?);
+        self.manifests
+            .insert(relative.to_owned(), Rc::clone(&table));
         Ok(table)
     }
 

@@ -96,27 +96,40 @@ fn list_item(line: &str) -> Option<usize> {
 /// A workflow split into YAML sequence items. An item ends at the next item
 /// at the same or a shallower indent, or at the next non-blank line indented
 /// no deeper than its marker.
-fn steps(text: &str) -> Vec<String> {
+///
+/// Each block carries the number of the job it belongs to. The number
+/// advances at a non-blank, non-item line indented shallower than the
+/// shallowest item marker seen so far in the job: that is where one job's
+/// `steps:` list ends and the next job's keys begin.
+fn steps(text: &str) -> Vec<(usize, String)> {
     let mut blocks = Vec::new();
-    let mut current: Option<String> = None;
+    let mut current: Option<(usize, String)> = None;
     let mut indent = 0;
+    let mut base = usize::MAX;
+    let mut job = 0;
     for line in text.split_inclusive('\n') {
         let item = list_item(line);
-        if let Some(open) = current.take() {
+        let content = !line.trim().is_empty();
+        if item.is_none() && content && leading_whitespace(line) < base {
+            if base != usize::MAX {
+                job += 1;
+            }
+            base = usize::MAX;
+        }
+        if let Some((owner, open)) = current.take() {
             let ends = item.is_some_and(|depth| depth <= indent)
-                || (!line.trim().is_empty()
-                    && leading_whitespace(line) <= indent
-                    && item.is_none());
+                || (content && leading_whitespace(line) <= indent && item.is_none());
             if ends {
-                blocks.push(open);
+                blocks.push((owner, open));
             } else {
-                current = Some(open);
+                current = Some((owner, open));
             }
         }
         if let Some(depth) = item {
-            current = Some(line.to_owned());
+            current = Some((job, line.to_owned()));
             indent = depth;
-        } else if let Some(open) = current.as_mut() {
+            base = base.min(depth);
+        } else if let Some((_, open)) = current.as_mut() {
             open.push_str(line);
         }
     }
@@ -132,10 +145,13 @@ fn keyed_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
             .strip_prefix(key)?
             .strip_prefix(':')?
             .trim_start();
-        let value = value.strip_prefix('"').unwrap_or(value);
+        let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
         let end = value
             .find(|character: char| {
-                character == '"' || character == '#' || character.is_whitespace()
+                character == '"'
+                    || character == '\''
+                    || character == '#'
+                    || character.is_whitespace()
             })
             .unwrap_or(value.len());
         (end > 0).then(|| &value[..end])
@@ -166,7 +182,7 @@ fn audit(text: &str, channel: &str) -> Vec<String> {
     let blocks = steps(text);
     let file_escape = workflow_escape(text);
     let mut problems = Vec::new();
-    for (index, body) in blocks.iter().enumerate() {
+    for (index, (job, body)) in blocks.iter().enumerate() {
         let installs = body.lines().any(|line| {
             line.find("uses:").is_some_and(|at| {
                 line[at + "uses:".len()..]
@@ -187,7 +203,11 @@ fn audit(text: &str, channel: &str) -> Vec<String> {
         if name == channel {
             continue;
         }
-        let following: String = blocks[index + 1..blocks.len().min(index + 4)].concat();
+        let following: String = blocks[index + 1..blocks.len().min(index + 4)]
+            .iter()
+            .take_while(|(next, _)| next == job)
+            .map(|(_, text)| text.as_str())
+            .collect();
         let escape = keyed_value(body, "RUSTUP_TOOLCHAIN")
             .or_else(|| keyed_value(&following, "RUSTUP_TOOLCHAIN"))
             .or(file_escape);
@@ -292,6 +312,18 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
         (
             "toolchain: a distant job's env does not excuse a drifting step",
             !audit(&far_away, "nightly").is_empty(),
+        ),
+        (
+            "toolchain: an adjacent job's escape does not excuse a drifting step",
+            !audit(
+                &format!("{drifting}  b:\n    runs-on: x\n    steps:\n      - name: Check\n        run: true\n        env:\n          RUSTUP_TOOLCHAIN: \"1.98\"\n"),
+                "nightly",
+            )
+            .is_empty(),
+        ),
+        (
+            "toolchain: single-quoted values compare unquoted",
+            audit(&drifting.replace("\"1.98\"", "'nightly'"), "nightly").is_empty(),
         ),
         (
             "toolchain: an implicit stable install is caught",

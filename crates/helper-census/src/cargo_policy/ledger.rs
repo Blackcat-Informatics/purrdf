@@ -382,12 +382,23 @@ pub(super) fn packages(document: &TomlTable) -> Result<Packages, Error> {
 }
 
 fn toml_string(value: &str) -> String {
-    let escaped = value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\t', "\\t");
-    format!("\"{escaped}\"")
+    let mut escaped = String::with_capacity(value.len() + 2);
+    escaped.push('"');
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\t' => escaped.push_str("\\t"),
+            '\r' => escaped.push_str("\\r"),
+            control if control.is_control() => {
+                escaped.extend(format!("\\u{:04X}", u32::from(control)).chars());
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped.push('"');
+    escaped
 }
 
 fn toml_value(value: &Value) -> String {
@@ -1236,6 +1247,12 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
                     == Some(UNCATEGORIZED),
         ),
         ("ledger: the rendered section round-trips", round_trip),
+        (
+            "ledger: carriage returns and control characters survive a rewrite",
+            crate::toml::parse(&format!("k = {}\n", toml_string("a\rb\u{1}c\\d\"e"))).is_ok_and(
+                |document| document.get("k") == Some(&Value::Str("a\rb\u{1}c\\d\"e".to_owned())),
+            ),
+        ),
         (
             "ledger: no verdict fails",
             verdict(&[("x", "distinct", None)], Some("no census verdict")),

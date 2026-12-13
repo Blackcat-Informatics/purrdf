@@ -31,34 +31,107 @@ pub(super) fn is_rust_path(path: &str) -> bool {
     path.split("::").all(identifier)
 }
 
-/// `text` with block comments and then line comments removed.
+/// `text` with line comments and (nested) block comments removed. String,
+/// raw string and character literals are copied through whole, so a comment
+/// marker inside one is not a comment. Newlines survive.
 fn rust_code(text: &str) -> String {
-    let mut without_blocks = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find("/*") {
-        without_blocks.push_str(&rest[..start]);
-        match rest[start + 2..].find("*/") {
-            Some(end) => rest = &rest[start + 2 + end + 2..],
-            None => {
-                without_blocks.push_str(&rest[start..]);
-                rest = "";
-            }
-        }
-    }
-    without_blocks.push_str(rest);
-    let mut code = String::with_capacity(without_blocks.len());
-    for line in without_blocks.split_inclusive('\n') {
-        match line.find("//") {
-            Some(start) => {
-                code.push_str(&line[..start]);
-                if line.ends_with('\n') {
-                    code.push('\n');
+    let bytes = text.as_bytes();
+    let mut code = String::with_capacity(text.len());
+    let mut at = 0;
+    let mut copied = 0;
+    while at < bytes.len() {
+        match (bytes[at], bytes.get(at + 1).copied()) {
+            (b'/', Some(b'/')) => {
+                code.push_str(&text[copied..at]);
+                while at < bytes.len() && bytes[at] != b'\n' {
+                    at += 1;
                 }
+                copied = at;
             }
-            None => code.push_str(line),
+            (b'/', Some(b'*')) => {
+                code.push_str(&text[copied..at]);
+                let mut depth = 0_usize;
+                while at < bytes.len() {
+                    match (bytes[at], bytes.get(at + 1).copied()) {
+                        (b'/', Some(b'*')) => {
+                            depth += 1;
+                            at += 2;
+                        }
+                        (b'*', Some(b'/')) => {
+                            depth -= 1;
+                            at += 2;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        (b'\n', _) => {
+                            code.push('\n');
+                            at += 1;
+                        }
+                        _ => at += 1,
+                    }
+                }
+                copied = at;
+            }
+            (b'"', _) => at = skip_string(bytes, at),
+            (b'r', Some(b'"' | b'#')) if at == 0 || !is_word(bytes[at - 1]) => {
+                at = skip_raw_string(bytes, at);
+            }
+            (b'\'', _) => at = skip_character(bytes, at),
+            _ => at += 1,
         }
     }
+    code.push_str(&text[copied..]);
     code
+}
+
+const fn is_word(byte: u8) -> bool {
+    byte == b'_' || byte.is_ascii_alphanumeric()
+}
+
+/// The index after the string literal opening at `at`.
+fn skip_string(bytes: &[u8], at: usize) -> usize {
+    let mut index = at + 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 2,
+            b'"' => return index + 1,
+            _ => index += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// The index after the raw string literal whose `r` is at `at`; `at + 1`
+/// when the `r` does not open one.
+fn skip_raw_string(bytes: &[u8], at: usize) -> usize {
+    let hashes = bytes[at + 1..]
+        .iter()
+        .take_while(|&&byte| byte == b'#')
+        .count();
+    if bytes.get(at + 1 + hashes) != Some(&b'"') {
+        return at + 1;
+    }
+    let mut closing = vec![b'"'];
+    closing.extend(std::iter::repeat_n(b'#', hashes));
+    let body = at + 2 + hashes;
+    bytes[body..]
+        .windows(closing.len())
+        .position(|window| window == closing.as_slice())
+        .map_or(bytes.len(), |end| body + end + closing.len())
+}
+
+/// The index after the character literal opening at `at`; `at + 1` for a
+/// lifetime, which has no closing quote.
+fn skip_character(bytes: &[u8], at: usize) -> usize {
+    match (bytes.get(at + 1), bytes.get(at + 2), bytes.get(at + 3)) {
+        (Some(b'\\'), _, _) => bytes[at + 2..]
+            .iter()
+            .position(|&byte| byte == b'\'')
+            .map_or(at + 1, |end| at + 2 + end + 1),
+        (Some(_), Some(b'\''), _) => at + 3,
+        _ => at + 1,
+    }
 }
 
 fn pattern(source: &str, multi_line: bool, dot_all: bool) -> Result<Regex, Error> {
@@ -290,7 +363,7 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
     let files = [
         (
             "lib.rs",
-            "//! Mentions `mod json;` and `fn ghost` only in prose.\npub mod scan;\npub(crate) mod nested;\nmod json_escape;\npub mod bench;\npub use scan::find_byte as first_byte;\n/* fn commented_out() {} */\nhasher!(\n    /// A generated hasher.\n    FixedHasher,\n    Selected\n);\nfn body() {\n    println!(\"{}\", Phantom);\n}\n",
+            "//! Mentions `mod json;` and `fn ghost` only in prose.\npub mod scan;\npub(crate) mod nested;\nmod json_escape;\npub mod bench;\npub use scan::find_byte as first_byte;\n/* outer /* inner */ fn commented_out() {} */\npub fn after_nested() {}\nconst OPEN: &str = \"/*\";\npub fn after_literal() {}\nhasher!(\n    /// A generated hasher.\n    FixedHasher,\n    Selected\n);\nfn body() {\n    println!(\"{}\", Phantom);\n}\n",
         ),
         (
             "bench.rs",
@@ -326,6 +399,8 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
         ("fixture_lex::bench_group", true),
         ("fixture_lex::bench::local_only", true),
         ("fixture_lex::nested::deeper::Leaf::grow", true),
+        ("fixture_lex::after_nested", true),
+        ("fixture_lex::after_literal", true),
         ("fixture_lex::json", false),
         ("fixture_lex::scan::find_bytes", false),
         ("fixture_lex::ghost", false),
