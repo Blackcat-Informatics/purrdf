@@ -325,10 +325,10 @@ fn each_gts_rule_is_refused_beside_the_import_that_satisfies_it() {
     let (pair, pair_head) = signed_container(&[&signer, &second]);
     let first_key = pinned_key(&pair, 0, &signer);
     let second_key = pinned_key(&pair, 1, &second);
-    let one_trusted = policy(vec![first_key.clone()], pair_head, &[]).expect("a policy");
-    assert!(authenticated_import_gts_v1(&pair, &one_trusted).is_err());
-    let both_trusted = policy(vec![first_key, second_key], pair_head, &[]).expect("a policy");
-    authenticated_import_gts_v1(&pair, &both_trusted).expect("every signature is trusted");
+    let single_key_policy = policy(vec![first_key.clone()], pair_head, &[]).expect("a policy");
+    assert!(authenticated_import_gts_v1(&pair, &single_key_policy).is_err());
+    let two_key_policy = policy(vec![first_key, second_key], pair_head, &[]).expect("a policy");
+    authenticated_import_gts_v1(&pair, &two_key_policy).expect("every signature is trusted");
 
     // unbounded-limits-refused: an unbounded dimension never forms a policy.
     let mut unbounded = authenticated_gts_read_limits_v1(
