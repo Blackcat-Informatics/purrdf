@@ -516,6 +516,24 @@ fn edit_refusals_name_their_fault() {
     let wrong_kind = one(Kind::Heading, "plain text");
     let misplaced = one(Kind::Property, ":LATE: v");
     let ok_property = one(Kind::Property, ":NEW: v");
+    let drawer = |id: &'static str| {
+        [
+            NewLine {
+                kind: Kind::Properties,
+                text: ":PROPERTIES:",
+            },
+            NewLine {
+                kind: Kind::Property,
+                text: id,
+            },
+            NewLine {
+                kind: Kind::EndDrawer,
+                text: ":END:",
+            },
+        ]
+    };
+    let repeated_id = drawer(":ID: x");
+    let fresh_id = drawer(":ID: z");
     let multi = [
         NewLine {
             kind: Kind::Text,
@@ -559,10 +577,58 @@ fn edit_refusals_name_their_fault() {
             vec![replace(title, Kind::Title, "Pay")],
         ),
         (
-            "protected heading line",
+            "heading replacement that changes the level",
+            vec![replace(heading, Kind::Heading, "** TODO other")],
+            (heading, EditFault::Protected(Kind::Level)),
             vec![replace(heading, Kind::Heading, "* TODO other")],
-            (heading, EditFault::Protected(Kind::Heading)),
-            vec![replace(text, Kind::Text, "other note")],
+        ),
+        (
+            "id value changed through its line",
+            vec![replace(
+                nth(&doc, Kind::Property, 0),
+                Kind::Property,
+                ":ID: y",
+            )],
+            (nth(&doc, Kind::Id, 0), EditFault::IdentityChanged),
+            vec![replace(
+                nth(&doc, Kind::Property, 1),
+                Kind::Property,
+                ":CUSTOM: w",
+            )],
+        ),
+        (
+            "id key renamed",
+            vec![replace(
+                nth(&doc, Kind::Property, 0),
+                Kind::Property,
+                ":CUSTOM_ID: x",
+            )],
+            (nth(&doc, Kind::Id, 0), EditFault::IdentityChanged),
+            vec![replace(
+                nth(&doc, Kind::Property, 1),
+                Kind::Property,
+                ":CUSTOM: w",
+            )],
+        ),
+        (
+            "id line removed",
+            vec![remove(nth(&doc, Kind::Property, 0), Kind::Property)],
+            (nth(&doc, Kind::Id, 0), EditFault::IdentityChanged),
+            vec![remove(nth(&doc, Kind::Property, 1), Kind::Property)],
+        ),
+        (
+            "inserted id repeats an existing one",
+            vec![Edit::Insert {
+                before: doc.nodes().len(),
+                under: Some(second),
+                lines: &repeated_id,
+            }],
+            (doc.nodes().len() + 3, EditFault::RepeatedId),
+            vec![Edit::Insert {
+                before: doc.nodes().len(),
+                under: Some(second),
+                lines: &fresh_id,
+            }],
         ),
         (
             "line break in a value",
@@ -663,12 +729,7 @@ fn edit_refusals_name_their_fault() {
             "removal that orphans a drawer line",
             vec![remove(properties, Kind::Properties)],
             (nth(&doc, Kind::Property, 0), EditFault::Restructured),
-            vec![
-                remove(properties, Kind::Properties),
-                remove(nth(&doc, Kind::Property, 0), Kind::Property),
-                remove(nth(&doc, Kind::Property, 1), Kind::Property),
-                remove(end_drawer, Kind::EndDrawer),
-            ],
+            vec![remove(nth(&doc, Kind::Property, 1), Kind::Property)],
         ),
         (
             "inserted heading that takes over the note",
@@ -848,4 +909,77 @@ fn integer_refusals_keep_their_cause() {
     }
     let same = rewrite(&data, |q| on("byteLength", integer("15"))(q));
     assert!(decode_document(&same, doc.id(), &p).is_ok());
+}
+
+const RENAMED: &str = "urn:purrdf:org:ffff";
+
+// The decoder refuses a graph whose revision name is not the content address
+// of the text it carries, a draft line whose type is not an IRI, and counts
+// beyond the profile's byte and node limits. Each valid neighbour decodes.
+#[test]
+fn decoder_and_author_limit_and_identity_refusals() {
+    let p = profile();
+    let doc = analyze(SOURCE, b"* TODO Inspect\n", &p).unwrap();
+    let data = project(&doc, &p).unwrap();
+    let id = doc.id().to_owned();
+    assert!(decode_document(&data, &id, &p).is_ok());
+    // Revision name that is not the content address.
+    let renamed = rewrite(&data, |q| {
+        if q.subject == RdfTerm::iri(id.as_str()) {
+            q.subject = RdfTerm::iri(RENAMED);
+        }
+        if q.object == RdfTerm::iri(id.as_str()) {
+            q.object = RdfTerm::iri(RENAMED);
+        }
+        true
+    });
+    assert_eq!(
+        graph_fault(decode_document(&renamed, RENAMED, &p)),
+        GraphFault::RevisionMismatch
+    );
+    // Declared length above the byte limit.
+    let long = rewrite(&data, |q| {
+        if q.predicate == format!("{BASE}byteLength") {
+            q.object = integer("70000");
+        }
+        true
+    });
+    assert!(matches!(
+        decode_document(&long, &id, &p),
+        Err(OrgError::Limit("bytes", 65536))
+    ));
+    // More line statements than the node limit admits.
+    let narrow = Profile::new(BASE, &[], Limits { nodes: 2, ..LIMITS }).unwrap();
+    let two = analyze(SOURCE, b"x\ny", &narrow).unwrap();
+    let two_data = project(&two, &narrow).unwrap();
+    assert!(decode_document(&two_data, two.id(), &narrow).is_ok());
+    let mut b = RdfDatasetBuilder::new();
+    b.push_dataset(&two_data).unwrap();
+    let node = b.intern_iri("https://example.org/extra").unwrap();
+    let verbatim = b.intern_iri(&format!("{BASE}verbatim")).unwrap();
+    let text = b.intern_literal(RdfLiteral::simple("z")).unwrap();
+    b.push_quad(node, verbatim, text, None).unwrap();
+    assert!(matches!(
+        decode_document(&b.freeze().unwrap(), two.id(), &narrow),
+        Err(OrgError::Limit("nodes", 2))
+    ));
+    // A draft line type that is not an IRI.
+    let typed = draft("* ok", "1", false);
+    assert!(author(&typed, SOURCE, &p).is_ok());
+    let literal_type = rewrite(&typed, |q| {
+        if q.predicate == TYPE {
+            q.object = string("Heading");
+        }
+        true
+    });
+    assert_eq!(
+        graph_fault(author(&literal_type, SOURCE, &p)),
+        GraphFault::LineTypeNotIri
+    );
+    // More draft lines than the node limit.
+    let one = Profile::new(BASE, &[], Limits { nodes: 1, ..LIMITS }).unwrap();
+    assert!(matches!(
+        author(&draft("* ok", "1", false), SOURCE, &one),
+        Err(OrgError::Limit("nodes", 1))
+    ));
 }

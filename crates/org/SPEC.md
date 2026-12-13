@@ -43,8 +43,13 @@ level spelling, configured task word, priority cookie, title and individual
 trailing tags. Recognize planning keywords on the immediately following
 line. Preserve drawer and logbook boundaries and property keys and values.
 A heading closes the preceding drawer context. A property drawer is
-recognized only directly after a heading or its planning line; the same
-lines elsewhere form a generic drawer without identities. Recognize table rows,
+recognized only directly after a heading or its planning line, or at the
+start of the zeroth section, optionally after comment lines and with no
+blank line or other element before it; the same lines elsewhere form a
+generic drawer without identities. An ID in a zeroth-section drawer names
+no heading. A property name is the first word between its first and last
+colon; a link path and description contain no bracket pair that closes
+them early. Recognize table rows,
 numeric and bullet list items, checkboxes, bracket links, attachment links,
 citations and active or inactive date-shaped timestamps with simple
 repeaters. Timestamp recognition is lexical. Validate calendar semantics
@@ -106,8 +111,13 @@ Edits are in source order and do not overlap. Every byte outside the edited
 ranges is copied unchanged, including the line endings of untouched lines.
 Inserted lines use the ending that precedes them, else the first ending, else
 the last, else LF. Inserting at the end of a document whose last line has no
-ending first appends that ending. A byte order mark stays first. Heading
-lines, levels, property keys and IDs are protected. Reparse the result and
+ending first appends that ending. A byte order mark stays first. A heading
+replacement keeps the star count and re-derives its state, priority, title
+and tags; clearing a keyword or cookie through its detail rewrites the line,
+and the first text of an empty title or property value gains the separators
+it needs. Levels, property keys and ID details are protected. An edit keeps
+the authored ID of every surviving heading and never makes an ID value
+repeat. Reparse the result and
 require untouched lines and details to keep their kind, parent and spelling,
 and edited and inserted occurrences to parse as stated. Details of a replaced
 line may differ. Use a new revision for further edits. Retain the prior
@@ -124,8 +134,8 @@ text.
 | Error | Distinguishes |
 | --- | --- |
 | Profile | namespace length, namespace suffix, task count, zero limit, empty, overlong, whitespace-bearing and repeated task words; an invalid namespace IRI is an IRI error |
-| Identity | empty, missing and repeated authored IDs |
-| Edit | unknown ordinal, wrong kind, line against detail, protected field, line break, overlap, wrong order, restructured untouched syntax and misparsed edited syntax |
+| Identity | empty, missing, repeated and zeroth-section authored IDs |
+| Edit | unknown ordinal, wrong kind, line against detail, protected field or level change, line break, overlap, wrong order, changed or repeated ID, restructured untouched syntax and misparsed edited syntax |
 | Graph | named graph, reifier and annotation isolation; each missing, conflicting, mistyped or noncanonical field; cover, count and statement mismatches; and each draft rule |
 | Utf8 | the native cause: valid prefix length, and an incomplete or an invalid sequence |
 | Integer | the carrier field and the native parse cause, syntax or range |

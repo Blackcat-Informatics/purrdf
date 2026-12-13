@@ -151,6 +151,30 @@ fn blocks_and_drawers_need_a_closing_line_before_the_next_heading() {
             vec![Heading, Text, Drawer, Text, EndDrawer],
         ),
         (
+            ":PROPERTIES:\n:ID: file-id\n:END:\n#+title: x\n* H\n",
+            vec![Properties, Property, EndDrawer, Directive, Heading],
+        ),
+        (
+            "# c\n# d\n:PROPERTIES:\n:ID: f\n:END:\n",
+            vec![Comment, Comment, Properties, Property, EndDrawer],
+        ),
+        (
+            "text\n:PROPERTIES:\n:ID: f\n:END:\n",
+            vec![Text, Drawer, Text, EndDrawer],
+        ),
+        (
+            "\n:PROPERTIES:\n:ID: f\n:END:\n",
+            vec![Blank, Drawer, Text, EndDrawer],
+        ),
+        (
+            "#+title: x\n:PROPERTIES:\n:ID: f\n:END:\n",
+            vec![Directive, Drawer, Text, EndDrawer],
+        ),
+        (
+            "* A\n# c\n:PROPERTIES:\n:ID: f\n:END:\n",
+            vec![Heading, Comment, Drawer, Text, EndDrawer],
+        ),
+        (
             "* A\n:note:\n#+begin_src\n:END:\n#+end_src\n",
             vec![Heading, Drawer, Text, EndDrawer, Directive],
         ),
@@ -174,6 +198,11 @@ fn only_a_property_drawer_under_its_heading_names_an_identity() {
             })
     };
     assert_eq!(id("* A\n:PROPERTIES:\n:ID: x\n:END:\n"), Ok(0));
+    // A file-level ID names no heading.
+    assert_eq!(
+        id(":PROPERTIES:\n:ID: x\n:END:\n* A\n"),
+        Err(IdentityFault::Unowned)
+    );
     for text in [
         "* A\n:PROPERTIES:\n:ID: x\n* B\n",
         "* A\nbody\n:PROPERTIES:\n:ID: x\n:END:\n",
@@ -286,4 +315,33 @@ fn portable_bounds_are_inclusive_and_structure_is_iterative() {
         decode_document(&project(&doc, &p).unwrap(), doc.id(), &p).unwrap(),
         text
     );
+}
+
+/// Org word-constituent drawer names, property names with colons, links that
+/// never span a bracket, and an empty property value that takes a value.
+#[test]
+fn drawer_property_and_link_forms_follow_org() {
+    use Kind::*;
+    assert_eq!(
+        line_kinds("* A\n:ÄRGER:\nx\n:END:\n"),
+        [Heading, Drawer, Text, EndDrawer]
+    );
+    assert_eq!(
+        line_kinds("* A\n:PROPERTIES:\n:a:b: v\n:END:\n"),
+        [Heading, Properties, Property, EndDrawer]
+    );
+    let p = profile();
+    let kinds = |text: &str| {
+        analyze(SOURCE, text.as_bytes(), &p)
+            .unwrap()
+            .nodes()
+            .iter()
+            .filter(|n| !n.line)
+            .map(|n| n.kind)
+            .collect::<Vec<_>>()
+    };
+    // The unclosed opener does not swallow the later link.
+    assert_eq!(kinds("x [[ y [[a]] z"), [Link]);
+    assert_eq!(kinds("x [[a][b]] [[c]]"), [Link, Link]);
+    assert_eq!(kinds("x [[a][b [[c]]"), [Link]);
 }

@@ -3,7 +3,7 @@
 
 use super::{Document, GraphFault, OrgError, Profile, analyze, bounded_append};
 use purrdf_core::{
-    ContentDigest, DatasetView, GraphMatch, RdfLiteral, TermRef,
+    ContentDigest, DatasetView, GraphMatch, TermRef,
     cover::{VerbatimSpan, reconstruct},
     ir::{RdfDataset, RdfDatasetBuilder, TermId},
     vocab::rdf::TYPE,
@@ -23,6 +23,19 @@ fn literal(
         builder.intern_literal_parts_with_memory(text, Some(XSD_STRING), None, None, memory)?;
     builder.push_quad(s, p, value, None)?;
     Ok(())
+}
+
+/// Intern a canonical XSD integer without allocating outside the account.
+fn integer(
+    builder: &mut RdfDatasetBuilder,
+    value: usize,
+    memory: &mut Memory<'_, Resident>,
+) -> Result<TermId, OrgError> {
+    let text = memory.format(&value)?;
+    let term =
+        builder.intern_literal_parts_with_memory(&text, Some(XSD_INTEGER), None, None, memory);
+    memory.release_string(text)?;
+    Ok(term?)
 }
 
 /// Project one document into a self-contained RDF 1.2 default graph.
@@ -63,10 +76,7 @@ pub fn project(doc: &Document<'_>, profile: &Profile<'_>) -> Result<Arc<RdfDatas
         literal(&mut builder, root, p, &hex, &mut memory)?;
         memory.release_string(hex)?;
     }
-    let size = builder.intern_literal(RdfLiteral::typed(
-        memory.format(&doc.text.len())?,
-        XSD_INTEGER,
-    ))?;
+    let size = integer(&mut builder, doc.text.len(), &mut memory)?;
     builder.push_quad(root, length, size, None)?;
     let mut ids = Vec::new();
     for (index, node) in doc.nodes.iter().enumerate() {
@@ -84,8 +94,7 @@ pub fn project(doc: &Document<'_>, profile: &Profile<'_>) -> Result<Arc<RdfDatas
             (start, node.span.start),
             (end, node.span.end),
         ] {
-            let number =
-                builder.intern_literal(RdfLiteral::typed(memory.format(&n)?, XSD_INTEGER))?;
+            let number = integer(&mut builder, n, &mut memory)?;
             builder.push_quad(subject, p, number, None)?;
         }
         literal(
@@ -210,10 +219,11 @@ fn compare(data: &RdfDataset, expected: &RdfDataset) -> Result<(), OrgError> {
                 language,
                 direction,
             } => {
-                let TermRef::Iri(ty) = expected.resolve(datatype) else {
-                    return Err(OrgError::Graph(GraphFault::LiteralDatatype));
-                };
-                data.term_id_by_literal(lexical, ty, language, direction)
+                // The regenerated projection types every literal with an IRI.
+                match expected.resolve(datatype) {
+                    TermRef::Iri(ty) => data.term_id_by_literal(lexical, ty, language, direction),
+                    _ => None,
+                }
             }
             _ => None,
         }
@@ -357,11 +367,10 @@ pub fn author(data: &RdfDataset, source: &str, profile: &Profile<'_>) -> Result<
         bounded_append(&mut result, "\n", profile, &mut memory)?;
     }
     let model = analyze(source, result.as_bytes(), profile)?;
-    let mut actual = model.nodes.iter().filter(|n| n.line);
-    for (_, kind, _) in lines {
-        let node = actual
-            .next()
-            .ok_or(OrgError::Graph(GraphFault::MissingRenderedLine))?;
+    // Every value is free of line breaks and ends in one LF, so the rendered
+    // text has exactly one physical line per draft line, in order.
+    let actual = model.nodes.iter().filter(|n| n.line);
+    for ((_, kind, _), node) in lines.into_iter().zip(actual) {
         let expected = memory.format(&format_args!("{}{:?}", profile.base, node.kind))?;
         let same = kind == expected;
         memory.release_string(expected)?;

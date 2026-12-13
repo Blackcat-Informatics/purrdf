@@ -309,45 +309,230 @@ fn line_content_replacement_keeps_endings() {
     }
 }
 
-/// Removing a note, or a drawer with all its lines, deletes whole lines and
+/// Removing a note, or a block with all its lines, deletes whole lines and
 /// leaves the others byte for byte.
 #[test]
-fn removing_lines_and_drawers() {
+fn removing_lines_and_blocks() {
     for nl in ENDINGS {
         let text = notebook(nl);
         let p = profile();
         let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
-        let heading = doc.heading("rent").unwrap();
-        let start = line(&doc, ":PROPERTIES:", heading);
-        let id = line(&doc, ":ID:", start);
-        let end = line(&doc, ":END:", id);
+        let open = line(&doc, "#+begin_quote", 0);
+        let body = line(&doc, "Keep it green", open);
+        let close = line(&doc, "#+end_quote", body);
         let note = line(&doc, "Call the landlord", 0);
         let out = run(
             &text,
             &[
                 Edit::Remove {
-                    index: start,
-                    kind: Kind::Properties,
-                },
-                Edit::Remove {
-                    index: id,
-                    kind: Kind::Property,
-                },
-                Edit::Remove {
-                    index: end,
-                    kind: Kind::EndDrawer,
-                },
-                Edit::Remove {
                     index: note,
                     kind: Kind::Text,
                 },
+                Edit::Remove {
+                    index: open,
+                    kind: Kind::Block,
+                },
+                Edit::Remove {
+                    index: body,
+                    kind: Kind::Body,
+                },
+                Edit::Remove {
+                    index: close,
+                    kind: Kind::EndBlock,
+                },
             ],
         );
-        let expected = text.replacen(
-            &format!(":PROPERTIES:{nl}:ID: rent{nl}:END:{nl}Call the landlord{nl}"),
-            "",
-            1,
-        );
+        let expected = text
+            .replacen(&format!("Call the landlord{nl}"), "", 1)
+            .replacen(
+                &format!("#+begin_quote{nl}Keep it green{nl}#+end_quote{nl}"),
+                "",
+                1,
+            );
         assert_eq!(out, expected);
     }
+}
+
+/// Setting or clearing state, priority and tags, and changing the title of a
+/// heading, replace the heading line at its level; the surrounding lines and
+/// the heading's authored ID are untouched.
+#[test]
+fn heading_lines_take_state_priority_tags_and_links() {
+    for nl in ["\n", "\r\n"] {
+        let tail = format!("{nl}note{nl}");
+        for (from, to) in [
+            ("* Buy milk", "* TODO Buy milk"),
+            ("* TODO Buy milk", "* Buy milk"),
+            ("* TODO Buy milk", "* DONE Buy milk"),
+            ("* Buy milk", "* Buy milk :home:errand:"),
+            ("* Buy milk :home:", "* Buy milk"),
+            ("* Buy milk", "* [#A] Buy milk"),
+            ("* Buy milk", "* Buy [[https://example.org/m][milk]]"),
+        ] {
+            let text = format!("{from}{tail}");
+            let out = run(
+                &text,
+                &[Edit::Replace {
+                    index: 0,
+                    kind: Kind::Heading,
+                    value: to,
+                }],
+            );
+            assert_eq!(out, format!("{to}{tail}"), "{from:?}");
+        }
+        let with_id = format!("* Buy milk{nl}:PROPERTIES:{nl}:ID: m{nl}:END:{nl}note{nl}");
+        let p = profile();
+        let doc = analyze(SOURCE, with_id.as_bytes(), &p).unwrap();
+        let out = run(
+            &with_id,
+            &[Edit::Replace {
+                index: 0,
+                kind: Kind::Heading,
+                value: "* NEXT [#B] Buy milk :home:",
+            }],
+        );
+        assert_eq!(
+            out,
+            with_id.replacen("* Buy milk", "* NEXT [#B] Buy milk :home:", 1)
+        );
+        let after = analyze(SOURCE, out.as_bytes(), &p).unwrap();
+        assert_eq!(after.heading("m").unwrap(), doc.heading("m").unwrap());
+    }
+}
+
+/// Dropping a keyword or cookie through its own detail rewrites the heading
+/// line, and giving an empty title its first text adds the separators.
+#[test]
+fn clearing_details_and_filling_an_empty_title() {
+    let p = profile();
+    let replace_detail = |text: &str, kind, value| {
+        let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+        let index = detail(&doc, 0, kind);
+        run(text, &[Edit::Replace { index, kind, value }])
+    };
+    assert_eq!(
+        replace_detail("* TODO Buy milk\nnote\n", Kind::Todo, ""),
+        "* Buy milk\nnote\n"
+    );
+    assert_eq!(
+        replace_detail("* TODO [#A] Buy milk\nnote\n", Kind::Priority, ""),
+        "* TODO Buy milk\nnote\n"
+    );
+    assert_eq!(
+        replace_detail("* TODO\nnote\n", Kind::Title, "Call"),
+        "* TODO Call\nnote\n"
+    );
+    assert_eq!(
+        replace_detail("* TODO :a:\nnote\n", Kind::Title, "Call"),
+        "* TODO Call :a:\nnote\n"
+    );
+    assert_eq!(
+        replace_detail("* TODO Buy\nnote\n", Kind::Title, "Sell"),
+        "* TODO Sell\nnote\n"
+    );
+}
+
+/// An empty property takes a value through its value detail, and a new
+/// authored ID may be added to a heading without one.
+#[test]
+fn empty_property_value_and_new_identity() {
+    let text = "* A\n:PROPERTIES:\n:KEY:\n:END:\n* B\n";
+    let p = profile();
+    let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+    let key = line(&doc, ":KEY:", 0);
+    let out = run(
+        text,
+        &[Edit::Replace {
+            index: detail(&doc, key, Kind::Value),
+            kind: Kind::Value,
+            value: "v",
+        }],
+    );
+    assert_eq!(out, "* A\n:PROPERTIES:\n:KEY: v\n:END:\n* B\n");
+    let b = line(&doc, "* B", 0);
+    let drawer = [
+        NewLine {
+            kind: Kind::Properties,
+            text: ":PROPERTIES:",
+        },
+        NewLine {
+            kind: Kind::Property,
+            text: ":ID: b-id",
+        },
+        NewLine {
+            kind: Kind::EndDrawer,
+            text: ":END:",
+        },
+    ];
+    let out = run(
+        text,
+        &[Edit::Insert {
+            before: doc.nodes().len(),
+            under: Some(b),
+            lines: &drawer,
+        }],
+    );
+    assert_eq!(out, format!("{text}:PROPERTIES:\n:ID: b-id\n:END:\n"));
+    assert_eq!(
+        analyze(SOURCE, out.as_bytes(), &p)
+            .unwrap()
+            .heading("b-id")
+            .unwrap(),
+        b
+    );
+}
+
+/// A batch that edits or removes an unterminated last line and appends after
+/// it, appending alone, and inserting into a document of only a byte order
+/// mark all succeed with exact output.
+#[test]
+fn unterminated_last_line_and_bom_only_documents() {
+    for nl in ["\n", "\r\n", "\r"] {
+        let text = format!("* A{nl}last");
+        let p = profile();
+        let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+        let last = line(&doc, "last", 0);
+        let tail = [NewLine {
+            kind: Kind::Text,
+            text: "tail",
+        }];
+        let append = Edit::Insert {
+            before: doc.nodes().len(),
+            under: Some(0),
+            lines: &tail,
+        };
+        let replace = Edit::Replace {
+            index: last,
+            kind: Kind::Text,
+            value: "last2",
+        };
+        let remove = Edit::Remove {
+            index: last,
+            kind: Kind::Text,
+        };
+        assert_eq!(
+            run(&text, &[replace, append]),
+            format!("* A{nl}last2{nl}tail{nl}")
+        );
+        assert_eq!(run(&text, &[remove, append]), format!("* A{nl}tail{nl}"));
+        assert_eq!(run(&text, &[append]), format!("* A{nl}last{nl}tail{nl}"));
+    }
+    let p = profile();
+    let doc = analyze(SOURCE, "\u{feff}".as_bytes(), &p).unwrap();
+    let note = [NewLine {
+        kind: Kind::Text,
+        text: "x",
+    }];
+    let out = doc
+        .edit(
+            doc.id(),
+            &[Edit::Insert {
+                before: 0,
+                under: None,
+                lines: &note,
+            }],
+            &p,
+        )
+        .unwrap();
+    assert_eq!(out, "\u{feff}x\n");
 }

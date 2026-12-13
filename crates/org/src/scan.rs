@@ -90,7 +90,7 @@ impl Arena<'_> {
     fn inline(&mut self, mut rest: &str, parent: usize) -> Result<(), OrgError> {
         // A failed search proves no later opener can close, which keeps a line
         // of unclosed brackets linear.
-        let (mut no_link_end, mut no_bracket_end, mut no_angle_end) = (false, false, false);
+        let (mut no_bracket_end, mut no_angle_end, mut no_pair) = (false, false, false);
         while let Some(start) = rest.find(['[', '<']) {
             if self.nodes[parent].kind == Kind::Planning {
                 let word = rest[..start].trim_matches(SPACE);
@@ -100,9 +100,7 @@ impl Arena<'_> {
             }
             rest = &rest[start..];
             let (kind, end) = if let Some(link) = rest.strip_prefix("[[") {
-                let stop = if no_link_end { None } else { link.find("]]") };
-                let Some(stop) = stop else {
-                    no_link_end = true;
+                let Some(len) = link_len(link, &mut no_pair) else {
                     rest = &rest[1..];
                     continue;
                 };
@@ -111,7 +109,7 @@ impl Arena<'_> {
                 } else {
                     Kind::Link
                 };
-                (kind, stop + 4)
+                (kind, len + 2)
             } else if rest.starts_with("[cite:") || rest.starts_with("[cite/") {
                 let stop = if no_bracket_end { None } else { rest.find(']') };
                 let Some(stop) = stop else {
@@ -224,10 +222,42 @@ fn planning(word: &str) -> Option<Kind> {
     }
 }
 
+/// Length of a bracket link body after its opening `[[`, including the
+/// closing brackets. The path holds no bracket; the description runs to the
+/// first closing pair.
+fn link_len(after: &str, no_pair: &mut bool) -> Option<usize> {
+    let path = after.find(['[', ']'])?;
+    if after.as_bytes()[path] == b'[' {
+        return None;
+    }
+    let tail = &after[path + 1..];
+    if tail.starts_with(']') {
+        return Some(path + 2);
+    }
+    let description = tail.strip_prefix('[')?;
+    // A failed search proves no later description can close.
+    let close = if *no_pair {
+        None
+    } else {
+        description.find("]]")
+    };
+    let Some(close) = close else {
+        *no_pair = true;
+        return None;
+    };
+    Some(path + close + 4)
+}
+
+/// A property line: a colon-delimited name without whitespace, then an
+/// optional value after whitespace. The name is everything up to the last
+/// colon of the first word.
 fn property(line: &str) -> Option<(&str, &str)> {
-    let (key, rest) = line.strip_prefix(':')?.split_once(':')?;
-    (!key.is_empty() && !key.contains(SPACE) && (rest.is_empty() || rest.starts_with(SPACE)))
-        .then(|| (key, rest.trim_matches(SPACE)))
+    // The empty value stays a subslice of the line, as every part must.
+    let (word, rest) = line
+        .split_once(SPACE)
+        .unwrap_or_else(|| (line, &line[line.len()..]));
+    let key = word.strip_prefix(':')?.strip_suffix(':')?;
+    (!key.is_empty()).then(|| (key, rest.trim_matches(SPACE)))
 }
 
 fn ordinary(line: &str, indented: bool, after_heading: bool) -> Kind {
@@ -265,8 +295,8 @@ fn drawer_kind(line: &str) -> Option<Kind> {
     } else if !name.is_empty()
         && !name.eq_ignore_ascii_case("END")
         && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
     {
         Some(Kind::Drawer)
     } else {
@@ -377,7 +407,9 @@ pub(super) fn parse(text: &str, profile: &Profile<'_>) -> Result<Vec<Node>, OrgE
     let mut drawer: Option<(Kind, usize, usize)> = None;
     let mut section: Option<Section<'_>> = None;
     // Whether a property drawer or a planning line may come next.
-    let (mut props_ok, mut planning_ok) = (false, false);
+    // The zeroth section may open with comments and then a property drawer.
+    let (mut props_ok, mut planning_ok) = (true, false);
+    let mut leading = true;
     let mut rest = text;
     while !rest.is_empty() {
         let pos = text.len() - rest.len();
@@ -412,6 +444,7 @@ pub(super) fn parse(text: &str, profile: &Profile<'_>) -> Result<Vec<Node>, OrgE
             drawer = None;
             section = None;
             (props_ok, planning_ok) = (true, true);
+            leading = false;
             continue;
         }
         let parent = drawer.map(|d| d.1).or_else(|| headings.last().map(|h| h.1));
@@ -435,6 +468,7 @@ pub(super) fn parse(text: &str, profile: &Profile<'_>) -> Result<Vec<Node>, OrgE
                         Kind::Block
                     };
                     block = Some((arena.add(kind, whole, parent, true)?, end));
+                    leading = false;
                     continue;
                 }
             }
@@ -462,6 +496,7 @@ pub(super) fn parse(text: &str, profile: &Profile<'_>) -> Result<Vec<Node>, OrgE
             let end = opener.and(section.as_ref()).and_then(|s| s.drawer_end(pos));
             if let (Some(open), Some(end)) = (opener, end) {
                 drawer = Some((open, arena.add(open, whole, parent, true)?, end));
+                leading = false;
                 continue;
             }
             ordinary(line, raw.starts_with(SPACE), planning_here)
@@ -472,9 +507,10 @@ pub(super) fn parse(text: &str, profile: &Profile<'_>) -> Result<Vec<Node>, OrgE
         } else {
             kind
         };
-        if kind == Kind::Planning {
+        if kind == Kind::Planning || (leading && kind == Kind::Comment) {
             props_ok = properties_here;
         }
+        leading &= kind == Kind::Comment;
         let index = arena.add(kind, whole, parent, true)?;
         arena.details(kind, line, index)?;
     }

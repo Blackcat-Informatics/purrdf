@@ -22,3 +22,6 @@ The scanner finds the closing lines of blocks and drawers once per section
 and keeps them in a sorted index, so an opener costs a binary search. A
 document of many unclosed openers stays linear. The index holds one entry per
 closing line of the current section and is dropped at the next heading.
+
+An edit also checks authored IDs in one pass: it sorts the IDs of both
+revisions and compares them by binary search.

@@ -349,7 +349,8 @@ impl Document<'_> {
     ///
     /// # Errors
     /// [`OrgError::Identity`] with [`IdentityFault::Empty`] for an empty ID,
-    /// `Missing` when no property carries it and `Repeated` when several do.
+    /// `Missing` when no property carries it, `Repeated` when several do and
+    /// `Unowned` when the one property is in the zeroth section.
     pub fn heading(&self, id: &str) -> Result<usize, OrgError> {
         let fault = |f| Err(OrgError::Identity(f));
         if id.is_empty() {
@@ -372,10 +373,8 @@ impl Document<'_> {
             }
             index = self.nodes[i].parent;
         }
-        // An ID property occurs only inside a property drawer, which the scanner
-        // opens only directly under a heading, so the chain above always ends
-        // at a heading; this arm is unreachable for an `Id` occurrence.
-        fault(IdentityFault::Missing)
+        // The property sits in the zeroth section, above every heading.
+        fault(IdentityFault::Unowned)
     }
 }
 

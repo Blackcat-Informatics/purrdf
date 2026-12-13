@@ -7,7 +7,7 @@ use super::{
     Document, Edit, EditFault, Kind, NewLine, Node, OrgError, Profile, analyze, bounded_append,
 };
 use purrdf_lex::allocation::{Memory, Resident};
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 const BOM: &str = "\u{feff}";
 
@@ -37,6 +37,14 @@ fn first_ending(text: &str) -> Option<&'static str> {
     })
 }
 
+/// An authored ID as (heading ordinal, value, ordinal).
+type IdEntry<'d> = (Option<usize>, &'d str, usize);
+
+/// Leading star count of a heading spelling.
+fn stars(text: &str) -> usize {
+    text.len() - text.trim_start_matches('*').len()
+}
+
 /// What an edit did, in source order, for verification after the reparse.
 enum Plan<'a> {
     Insert {
@@ -48,7 +56,7 @@ enum Plan<'a> {
     /// A replaced line content, or a removed line when the value is none.
     Line {
         line: usize,
-        value: Option<&'a str>,
+        value: Option<Cow<'a, str>>,
     },
     Detail {
         index: usize,
@@ -70,6 +78,45 @@ fn fail<T>(at: usize, fault: EditFault) -> Result<T, OrgError> {
 }
 
 impl Document<'_> {
+    /// Byte range of a line without its ending and byte order mark.
+    fn content_range(&self, node: &Node) -> Range<usize> {
+        let end = node.span.end - ending(&self.text[node.span.clone()]).len();
+        self.line_start(node)..end
+    }
+
+    /// The splice text of a detail replacement. Giving an empty title or value
+    /// its first text adds the separators the syntax needs around it.
+    fn separated<'v>(
+        &self,
+        node: &Node,
+        kind: Kind,
+        value: &'v str,
+        state: &mut Splice<'_, '_, '_>,
+    ) -> Result<Cow<'v, str>, OrgError> {
+        if !(node.span.is_empty() && !value.is_empty() && matches!(kind, Kind::Title | Kind::Value))
+        {
+            return Ok(Cow::Borrowed(value));
+        }
+        let blank = |c: char| matches!(c, ' ' | '\t');
+        let mut text = String::new();
+        if !self.text[..node.span.start]
+            .chars()
+            .next_back()
+            .is_some_and(blank)
+        {
+            state.memory.push_str(&mut text, " ")?;
+        }
+        state.memory.push_str(&mut text, value)?;
+        if self.text[node.span.end..]
+            .chars()
+            .next()
+            .is_some_and(|c| !blank(c) && !matches!(c, '\r' | '\n'))
+        {
+            state.memory.push_str(&mut text, " ")?;
+        }
+        Ok(Cow::Owned(text))
+    }
+
     fn line_start(&self, node: &Node) -> usize {
         if node.span.start == 0 && self.text.starts_with(BOM) {
             BOM.len()
@@ -137,25 +184,42 @@ impl Document<'_> {
                     if value.contains(['\r', '\n']) {
                         return fail(index, EditFault::LineBreak);
                     }
-                    let (range, step) = if node.line {
-                        if kind == Kind::Heading {
-                            return fail(index, EditFault::Protected(kind));
+                    let (range, text, step) = if node.line {
+                        let old = self.content_range(node);
+                        if kind == Kind::Heading && stars(value) != stars(&self.text[old.clone()]) {
+                            return fail(index, EditFault::Protected(Kind::Level));
                         }
-                        let end = node.span.end - ending(&self.text[node.span.clone()]).len();
-                        (
-                            self.line_start(node)..end,
-                            Plan::Line {
-                                line: index,
-                                value: Some(value),
-                            },
-                        )
+                        let step = Plan::Line {
+                            line: index,
+                            value: Some(Cow::Borrowed(value)),
+                        };
+                        (old, Cow::Borrowed(value), step)
+                    } else if matches!(kind, Kind::Id | Kind::Level | Kind::Key) {
+                        return fail(index, EditFault::Protected(kind));
+                    } else if matches!(kind, Kind::Todo | Kind::Priority) && value.is_empty() {
+                        // Dropping a keyword or cookie rewrites its heading line.
+                        let owner = node.parent.unwrap_or(index);
+                        let line = self.content_range(&self.nodes[owner]);
+                        let tail =
+                            self.text[node.span.end..line.end].trim_start_matches([' ', '\t']);
+                        let mut rewritten = String::new();
+                        let head = &self.text[line.start..node.span.start];
+                        state.memory.push_str(&mut rewritten, head)?;
+                        state.memory.push_str(&mut rewritten, tail)?;
+                        let step = Plan::Line {
+                            line: owner,
+                            value: Some(Cow::Owned(rewritten.clone())),
+                        };
+                        (line, Cow::Owned(rewritten), step)
                     } else {
-                        if matches!(kind, Kind::Id | Kind::Level | Kind::Key) {
-                            return fail(index, EditFault::Protected(kind));
-                        }
-                        (node.span.clone(), Plan::Detail { index, value })
+                        let step = Plan::Detail { index, value };
+                        (
+                            node.span.clone(),
+                            self.separated(node, kind, value, &mut state)?,
+                            step,
+                        )
                     };
-                    self.splice(&mut state, index, range, value)?;
+                    self.splice(&mut state, index, range, &text)?;
                     state.memory.push(&mut plan, step)?;
                 }
                 Edit::Remove { index, kind } => {
@@ -184,7 +248,15 @@ impl Document<'_> {
                     }
                     let end = self.ending_at(offset);
                     let mut block = String::new();
-                    if offset == self.text.len() && ending(self.text).is_empty() && offset != 0 {
+                    // The output so far must end a line before inserted text.
+                    let pending = self.text.get(state.cursor..offset).unwrap_or("");
+                    let so_far = if pending.is_empty() {
+                        state.result.as_str()
+                    } else {
+                        pending
+                    };
+                    let bare = so_far.is_empty() || (so_far == BOM && state.result.is_empty());
+                    if !lines.is_empty() && !bare && ending(so_far).is_empty() {
                         state.memory.push_str(&mut block, end)?;
                     }
                     for line in lines {
@@ -350,17 +422,32 @@ impl Document<'_> {
                 k += 1;
             }
             let parent = node.parent.map(|p| map[p]);
+            // A document of only a byte order mark has one empty line that
+            // vanishes as soon as anything follows the mark.
+            if i == 0 && self.text == BOM && new.text != BOM {
+                i = k;
+                continue;
+            }
             match plan.get(e) {
                 Some(Plan::Line { line, value }) if *line == i => {
                     e += 1;
-                    if let Some(value) = *value {
+                    if let Some(value) = value {
                         let Some(n) = new_line(j) else {
                             return fail(i, EditFault::Restructured);
                         };
                         let old_end = ending(&self.text[node.span.clone()]);
+                        // An unterminated last line gains the ending an append adds.
+                        let appended = match plan.last() {
+                            Some(Plan::Insert {
+                                line, ending: end, ..
+                            }) if *line == old.len() && old_end.is_empty() => Some(*end),
+                            _ => None,
+                        };
                         if n.kind != node.kind
                             || n.parent != parent
-                            || content(n).strip_prefix(value) != Some(old_end)
+                            || !content(n)
+                                .strip_prefix(&**value)
+                                .is_some_and(|t| t == old_end || appended == Some(t))
                         {
                             return fail(i, EditFault::Misparsed);
                         }
@@ -414,6 +501,71 @@ impl Document<'_> {
         }
         if j != nn.len() || e != plan.len() {
             return fail(old.len(), EditFault::Restructured);
+        }
+        self.verify_identity(new, &map, memory)
+    }
+
+    /// Authored IDs of `doc` as (heading ordinal, value, ordinal), by heading
+    /// then value.
+    fn ids<'d>(
+        doc: &'d Document<'_>,
+        memory: &mut Memory<'_, Resident>,
+    ) -> Result<Vec<IdEntry<'d>>, OrgError> {
+        let mut ids = Vec::new();
+        for (i, node) in doc.nodes.iter().enumerate() {
+            if node.kind != Kind::Id {
+                continue;
+            }
+            let mut at = node.parent;
+            while let Some(p) = at.filter(|&p| doc.nodes[p].kind != Kind::Heading) {
+                at = doc.nodes[p].parent;
+            }
+            memory.push(&mut ids, (at, &doc.text[node.span.clone()], i))?;
+        }
+        ids.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        Ok(ids)
+    }
+
+    /// An edit keeps the authored ID of every surviving heading and never
+    /// makes an ID value repeat.
+    fn verify_identity(
+        &self,
+        new: &Document<'_>,
+        map: &[usize],
+        memory: &mut Memory<'_, Resident>,
+    ) -> Result<(), OrgError> {
+        let before = Self::ids(self, memory)?;
+        let after = Self::ids(new, memory)?;
+        for &(owner, value, index) in &before {
+            let mapped = match owner {
+                Some(h) if map[h] == usize::MAX => continue,
+                Some(h) => Some(map[h]),
+                None => None,
+            };
+            if after
+                .binary_search_by(|x| (x.0, x.1).cmp(&(mapped, value)))
+                .is_err()
+            {
+                return fail(index, EditFault::IdentityChanged);
+            }
+        }
+        let mut old_values = Vec::new();
+        for &(_, value, _) in &before {
+            memory.push(&mut old_values, value)?;
+        }
+        old_values.sort_unstable();
+        let count = |value: &str| {
+            old_values.partition_point(|v| *v <= value) - old_values.partition_point(|v| *v < value)
+        };
+        let mut by_value = Vec::new();
+        for &(_, value, index) in &after {
+            memory.push(&mut by_value, (value, index))?;
+        }
+        by_value.sort_unstable();
+        for run in by_value.chunk_by(|a, b| a.0 == b.0) {
+            if run.len() > 1 && run.len() > count(run[0].0) {
+                return fail(run[run.len() - 1].1, EditFault::RepeatedId);
+            }
         }
         Ok(())
     }

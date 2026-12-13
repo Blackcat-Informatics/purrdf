@@ -48,6 +48,8 @@ pub enum IdentityFault {
     Empty,
     /// No property carries the ID.
     Missing,
+    /// The one property sits in the zeroth section, not under a heading.
+    Unowned,
     /// More than one property carries the ID.
     Repeated,
 }
@@ -57,6 +59,7 @@ impl IdentityFault {
         match self {
             Self::Empty => "empty",
             Self::Missing => "missing",
+            Self::Unowned => "unowned",
             Self::Repeated => "repeated",
         }
     }
@@ -73,8 +76,8 @@ pub enum EditFault {
     /// The occurrence is a line where only a detail applies, or a detail where
     /// only a line applies.
     LineMismatch,
-    /// The field or line is protected: an ID, a heading level, a property key
-    /// or a whole heading.
+    /// The field is protected, or a heading replacement changes the level: an
+    /// ID, a heading level or a property key.
     Protected(Kind),
     /// A replacement or line contains a carriage return or line feed.
     LineBreak,
@@ -82,6 +85,10 @@ pub enum EditFault {
     Overlap,
     /// The edit starts before an earlier edit.
     Unordered,
+    /// The edit changes or removes the authored ID of a surviving heading.
+    IdentityChanged,
+    /// The edit makes an authored ID appear on more than one property.
+    RepeatedId,
     /// An untouched line or detail reparses with a different kind, parent or
     /// spelling, or the line sequence differs from the expected one.
     Restructured,
@@ -100,6 +107,8 @@ impl EditFault {
             Self::LineBreak => "line-break",
             Self::Overlap => "overlap",
             Self::Unordered => "unordered",
+            Self::IdentityChanged => "identity-changed",
+            Self::RepeatedId => "repeated-id",
             Self::Restructured => "restructured",
             Self::Misparsed => "misparsed",
         }
@@ -140,8 +149,6 @@ pub enum GraphFault {
     RevisionMismatch,
     /// The statement count differs from the regenerated projection.
     StatementCount,
-    /// A projected literal has no datatype IRI.
-    LiteralDatatype,
     /// A regenerated term is absent from the graph.
     MissingReparsedTerm,
     /// A regenerated statement is absent from the graph.
@@ -154,8 +161,6 @@ pub enum GraphFault {
     DraftStatements,
     /// The draft ordinals are not the integers from zero.
     NoncontiguousOrdinals,
-    /// The rendered draft has fewer lines than the graph.
-    MissingRenderedLine,
     /// A rendered line parses as a different kind than its draft type.
     RenderedTypeChanged,
 }
@@ -178,14 +183,12 @@ impl GraphFault {
             Self::IncompleteCover => "incomplete-cover",
             Self::RevisionMismatch => "revision-mismatch",
             Self::StatementCount => "statement-count",
-            Self::LiteralDatatype => "literal-datatype",
             Self::MissingReparsedTerm => "missing-reparsed-term",
             Self::InconsistentStatement => "inconsistent-statement",
             Self::LineTypeNotIri => "line-type-not-iri",
             Self::LineBreakInValue => "line-break-in-value",
             Self::DraftStatements => "draft-statements",
             Self::NoncontiguousOrdinals => "noncontiguous-ordinals",
-            Self::MissingRenderedLine => "missing-rendered-line",
             Self::RenderedTypeChanged => "rendered-type-changed",
         }
     }
