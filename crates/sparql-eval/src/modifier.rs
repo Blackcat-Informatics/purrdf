@@ -536,11 +536,106 @@ pub(crate) struct OrderSequence<'e, I: ViewTermId> {
     row: Option<RetainedRow<I>>,
     linked: AdmittedVec<Option<crate::vm::Linked<'e, I>>>,
     active: Option<crate::vm::RowExpressionFrame<'e, I>>,
-    values: AdmittedVec<Option<crate::WorkspaceTerm>>,
+    values: OrderValues,
     search_evidence: crate::evidence_exec::RowEvidence,
     lift: crate::governor::lift::DetachedLift,
     key: usize,
     window: Option<(usize, usize)>,
+}
+
+enum ResidentOrderValue {
+    Computed(crate::scratch::ScratchId),
+    Owned(crate::WorkspaceTerm),
+}
+
+impl ResidentOrderValue {
+    fn term<'a>(&'a self, scratch: &'a crate::scratch::ScratchInterner) -> &'a TermValue {
+        match self {
+            Self::Computed(id) => scratch.computed_value(*id),
+            Self::Owned(term) => term,
+        }
+    }
+}
+
+enum OrderValues {
+    Owned(AdmittedVec<Option<crate::WorkspaceTerm>>),
+    Resident(AdmittedVec<Option<ResidentOrderValue>>),
+}
+
+impl OrderValues {
+    fn push<D: DatasetView + Sync>(
+        &mut self,
+        term: Option<SolutionTerm<D::Id>>,
+        ctx: &EvalCtx<'_, D>,
+    ) -> Result<(), EvalError> {
+        let own = |term| {
+            ctx.scratch
+                .try_owned_value_of(ctx.dataset, term, &ctx.growth, |error| {
+                    ctx.workspace.source_error(error)
+                })
+        };
+        match self {
+            Self::Owned(values) => values.push(term.map(own).transpose()?),
+            Self::Resident(values) => values.push(
+                term.map(|term| match term {
+                    SolutionTerm::Computed(id) => Ok(ResidentOrderValue::Computed(id)),
+                    SolutionTerm::Existing(_) => own(term).map(ResidentOrderValue::Owned),
+                })
+                .transpose()?,
+            ),
+        }
+    }
+
+    fn project<'a>(
+        &'a self,
+        scratch: &'a crate::scratch::ScratchInterner,
+        workspace: &crate::WorkspaceCapability,
+    ) -> Result<AdmittedVec<OwnedSortKey<'a>>, EvalError> {
+        match self {
+            Self::Owned(values) => AdmittedVec::try_from_iter_admitted(
+                values
+                    .iter()
+                    .map(|value| project_admitted(value.as_deref(), workspace)),
+                workspace,
+            ),
+            Self::Resident(values) => AdmittedVec::try_from_iter_admitted(
+                values.iter().map(|value| {
+                    let term = value.as_ref().map(|value| value.term(scratch));
+                    project_admitted(term, workspace)
+                }),
+                workspace,
+            ),
+        }
+    }
+}
+
+/// Select a single winner with two projected rows of scratch. The key
+/// expressions have already run in input order.
+fn first_order_ordinal(
+    values: &[Option<ResidentOrderValue>],
+    expressions: &[OrderExpression],
+    scratch: &crate::scratch::ScratchInterner,
+    workspace: &crate::WorkspaceCapability,
+) -> Result<usize, EvalError> {
+    let width = expressions.len();
+    let mut best = AdmittedVec::with_capacity(width, workspace)?;
+    let mut candidate = AdmittedVec::with_capacity(width, workspace)?;
+    let mut ordinal = 0;
+    for (index, row) in values.chunks_exact(width).enumerate() {
+        for cell in row {
+            let term = cell.as_ref().map(|value| value.term(scratch));
+            candidate.push(project_admitted(term, workspace)?)?;
+        }
+        // Existing rows win ties, preserving stable input order.
+        if best.is_empty()
+            || compare_keys_admitted(&candidate, &best, expressions, workspace)?.is_lt()
+        {
+            std::mem::swap(&mut best, &mut candidate);
+            ordinal = index;
+        }
+        candidate.clear();
+    }
+    Ok(ordinal)
 }
 
 #[expect(
@@ -580,6 +675,17 @@ pub(crate) fn begin_order_child_with_owner<'e, D: DatasetView + Sync>(
         .len()
         .checked_mul(expressions.len())
         .ok_or(EvalError::WorkspaceBoundOverflow)?;
+    // Computed ids refer to immutable values in the query arena. Borrow those
+    // values after expression evaluation ends so no arena borrow crosses a
+    // suspended expression. Retain the original admission path for governed
+    // and fallible workspaces.
+    let reuse_computed = window.is_some()
+        && seq.rows.can_order_window(&ctx.growth)
+        && ctx.governors.is_none()
+        && ctx.ledger.is_none()
+        && ctx.exact_deferral.is_none()
+        && seq.rows.search_evidence().is_virtual()
+        && !ctx.may_have_evidence();
     let mut linked = AdmittedVec::with_capacity(expressions.len(), &ctx.growth)?;
     if let OrderLink::Borrowed(original) = owner
         && !std::ptr::eq(*original, expressions)
@@ -614,7 +720,11 @@ pub(crate) fn begin_order_child_with_owner<'e, D: DatasetView + Sync>(
         row: None,
         linked,
         active: None,
-        values: AdmittedVec::with_capacity(cells, &ctx.growth)?,
+        values: if reuse_computed {
+            OrderValues::Resident(AdmittedVec::with_capacity(cells, &ctx.growth)?)
+        } else {
+            OrderValues::Owned(AdmittedVec::with_capacity(cells, &ctx.growth)?)
+        },
         lift: lift.detach(),
         key: 0,
         window,
@@ -667,17 +777,7 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 crate::vm::VmStep::Value(value) => {
                     let (linked, row, term, _evidence) = frame.finish_term(value)?;
                     self.linked[self.key] = Some(linked);
-                    self.values.push(
-                        term.map(|term| {
-                            ctx.scratch.try_owned_value_of(
-                                ctx.dataset,
-                                term,
-                                &ctx.growth,
-                                |error| ctx.workspace.source_error(error),
-                            )
-                        })
-                        .transpose()?,
-                    )?;
+                    self.values.push(term, ctx)?;
                     self.key += 1;
                     if self.key == expressions.len() {
                         self.rows.push_row(row)?;
@@ -692,31 +792,12 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
         let mut rows = self.rows.finish()?;
         rows.retain_search_evidence(self.search_evidence);
         let width = expressions.len();
-        let mut keys = AdmittedVec::with_capacity(self.values.len(), &ctx.growth)?;
-        for value in &self.values {
-            keys.push(project_admitted(value.as_deref(), &ctx.growth)?)?;
-        }
         // Slice itself uses skip/take and remains valid when its conceptual
         // prefix cannot fit usize. Such a query retains the full-sort path.
         let window = self.window.and_then(|(start, length)| {
             let end = start.checked_add(length)?.min(rows.len());
             (start < end).then_some(start..end)
         });
-        let cost = sort_keys_numeric_cost_admitted(
-            &keys.iter().map(|key| &key.key),
-            keys.len(),
-            width,
-            &ctx.growth,
-        )?;
-        if !crate::expr::numeric_step_admitted(ctx, cost) {
-            let tripped = ctx
-                .expression_barrier
-                .observed()
-                .expect("a refused numeric charge records its trip");
-            return Ok(OrderStep::Complete(Evaluated::Truncated(
-                Truncation::barred_at(node, tripped, self.schema),
-            )));
-        }
         let window = window.filter(|page| {
             let prefix = page.end < rows.len()
                 && (rows.can_order_sparse_page(page.end, &ctx.growth)
@@ -736,6 +817,52 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 && ctx.evidence_stop.is_none()
                 && !ctx.may_have_evidence()
         });
+        // A single result needs only the best row's projected keys and one
+        // candidate row. Work observers keep the original preparation phase.
+        if width != 0
+            && window.as_ref().is_some_and(|page| page.end == 1)
+            && !crate::expr::observes_numeric_cost(ctx)
+            && ctx.expression_barrier.observed().is_none()
+            && let OrderValues::Resident(values) = &self.values
+        {
+            let mut ordinal = first_order_ordinal(values, expressions, &ctx.scratch, &ctx.growth)?;
+            #[cfg(test)]
+            ORDER_WINDOW_WORK.with(|work| {
+                let (windows, comparisons, projections) = work.get();
+                work.set((
+                    windows + 1,
+                    comparisons + rows.len() - 1,
+                    projections + values.len(),
+                ));
+            });
+            let rows = rows.place_ordered_page_admitted(
+                0,
+                std::slice::from_mut(&mut ordinal),
+                &ctx.growth,
+            )?;
+            return Ok(OrderStep::Complete(self.lift.attach(node).finish(
+                SolutionSeq {
+                    schema: self.schema,
+                    rows,
+                },
+            )));
+        }
+        let keys = self.values.project(&ctx.scratch, &ctx.growth)?;
+        let cost = sort_keys_numeric_cost_admitted(
+            &keys.iter().map(|key| &key.key),
+            keys.len(),
+            width,
+            &ctx.growth,
+        )?;
+        if !crate::expr::numeric_step_admitted(ctx, cost) {
+            let tripped = ctx
+                .expression_barrier
+                .observed()
+                .expect("a refused numeric charge records its trip");
+            return Ok(OrderStep::Complete(Evaluated::Truncated(
+                Truncation::barred_at(node, tripped, self.schema),
+            )));
+        }
         #[cfg(test)]
         let comparisons = std::cell::Cell::new(0usize);
         let compare = |left, right| {
@@ -1954,14 +2081,21 @@ pub(crate) fn total_order_admitted<V: std::borrow::Borrow<XsdValue>>(
     if !matches!((a, b), (SortKey::Triple(_), SortKey::Triple(_))) {
         return shallow_order_admitted(a, b, workspace);
     }
-    let mut pending = AdmittedVec::new(workspace);
-    pending.push((a, b))?;
+    let mut frame = crate::workspace::LexicalFrame::new(workspace);
+    let mut memory = purrdf_lex::allocation::Memory::new(&mut frame);
+    let mut pending: purrdf_lex::walk::WorkList<_, 8> = purrdf_lex::walk::WorkList::with((a, b));
     while let Some((a, b)) = pending.pop() {
         match (a, b) {
             (SortKey::Triple(x), SortKey::Triple(y)) => {
-                pending.push((&x[2], &y[2]))?;
-                pending.push((&x[1], &y[1]))?;
-                pending.push((&x[0], &y[0]))?;
+                for pair in [(&x[2], &y[2]), (&x[1], &y[1]), (&x[0], &y[0])] {
+                    pending
+                        .try_push_admitted(pair, &mut memory)
+                        .map_err(|error| {
+                            memory
+                                .admission_mut()
+                                .storage_error(error, "triple sort comparison")
+                        })?;
+                }
             }
             _ => match shallow_order_admitted(a, b, workspace)? {
                 Ordering::Equal => {}

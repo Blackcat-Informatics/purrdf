@@ -33,7 +33,12 @@ contract; this file covers cost.
   slice selects ordinals with a heap or partitioning. It orders the visible page
   and keeps input order for equal keys. Partitioning needs one full ordinal array
   and merge scratch sized to the page. A sparse page moves only selected rows
-  into place. Key evaluation and projection still visit every input row.
+  into place. Ungoverned resident windows without row evidence can borrow
+  computed key values from the query arena after expression evaluation.
+  A single-winner window retains two rows of projected keys. Key evaluation
+  and projection still visit every input row.
+- **Triple sort keys.** Component comparison uses an inline work list and
+  admits extra scratch space for deeper keys.
 
 ## Opt-in
 

@@ -321,6 +321,11 @@ describes limiting quickselect partition depth. The evaluator uses a depth bound
 when selecting the page boundaries and sorts the full sequence when either
 partition reaches that bound.
 
+[Materialization Strategies in a Column-Oriented DBMS](https://doi.org/10.1109/ICDE.2007.367892)
+compares intermediate representations that retain positions or copy values.
+The resident finite-order path keeps computed term identifiers and borrows the
+corresponding arena values during key projection.
+
 ## RIF rules and groups
 
 [RIF Core 1.0 rule syntax](https://www.w3.org/TR/2013/REC-rif-core-20130205/#part-rule-language)

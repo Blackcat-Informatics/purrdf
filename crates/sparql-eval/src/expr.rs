@@ -8767,7 +8767,7 @@ pub(crate) fn arithmetic_step<D: DatasetView + Sync>(
 /// ordered worker journal, or a test charge trace. Actual allocations still
 /// go through their admitted workspace frame without a logical observer.
 #[inline]
-fn observes_numeric_cost<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> bool {
+pub(crate) fn observes_numeric_cost<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> bool {
     #[cfg(test)]
     if crate::vm::charge_trace::is_recording() {
         return true;

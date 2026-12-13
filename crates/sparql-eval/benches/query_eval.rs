@@ -551,6 +551,16 @@ fn bench_query_eval(c: &mut Bench) {
             bencher.iter(|| std::hint::black_box(run(&engine, &ds, &query)));
         });
     }
+    for (label, key) in [
+        ("g_order_window_computed_key", "STR(?p)"),
+        ("g_order_window_triple_key", "TRIPLE(?p, ex:age, ?a)"),
+    ] {
+        let query = Q_G.replace("?p LIMIT", &format!("{key} LIMIT"));
+        assert_eq!(run(&engine, &ds, &query), 10);
+        group.bench_function(label, |bencher| {
+            bencher.iter(|| std::hint::black_box(run(&engine, &ds, &query)));
+        });
+    }
     group.finish();
 }
 
