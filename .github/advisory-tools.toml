@@ -9,7 +9,10 @@
 #
 # [[tool]]: key = the acquisition key; ecosystem = crates.io, npm, PyPI or Go;
 # package = the ecosystem's package name; version = the installed version, which
-# must appear in the download row, its source file, the Makefile or Cargo.toml.
+# must appear in the download row or its source file. A source that reads the
+# version at run time from a pin instead names it in `pin = "path|prefix"`: the
+# source file must contain the prefix, and the file at path must hold a line that
+# starts with the prefix followed by the version.
 
 [[tool]]
 key = "cargo-deny-runtime"
@@ -34,12 +37,14 @@ key = "mdbook-i18n"
 ecosystem = "crates.io"
 package = "mdbook-i18n-helpers"
 version = "0.4.0"
+pin = "Makefile|MDBOOK_I18N_HELPERS_VERSION := "
 
 [[tool]]
 key = "wasm-bindgen-cli"
 ecosystem = "crates.io"
 package = "wasm-bindgen-cli"
 version = "0.2.130"
+pin = "Cargo.toml|wasm-bindgen = \"="
 
 [[tool]]
 key = "npm-cli"

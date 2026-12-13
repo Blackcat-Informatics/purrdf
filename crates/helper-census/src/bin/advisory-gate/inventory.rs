@@ -223,13 +223,14 @@ pub(crate) fn tools(
         let get = |name: &str| fields.get(name).cloned().unwrap_or_default();
         let (key, ecosystem, package, version) =
             (get("key"), get("ecosystem"), get("package"), get("version"));
-        if fields.len() != 4
+        let pin = fields.get("pin");
+        if fields.len() != 4 + usize::from(pin.is_some())
             || [&key, &ecosystem, &package, &version]
                 .iter()
                 .any(|text| text.is_empty())
         {
             problems.push(format!(
-                "tool #{}: expected exactly key, ecosystem, package and version",
+                "tool #{}: expected key, ecosystem, package, version and optionally pin",
                 index + 1
             ));
             continue;
@@ -243,9 +244,11 @@ pub(crate) fn tools(
             .filter(|line| line.split('\t').nth(1) == Some(key.as_str()))
             .any(|line| {
                 let source = line.split('\t').nth(2).unwrap_or_default();
-                has_version(line, literal)
-                    || fs::read_to_string(root.join(source))
-                        .is_ok_and(|text| has_version(&text, literal))
+                let text = fs::read_to_string(root.join(source)).unwrap_or_default();
+                match pin {
+                    Some(pin) => pinned(root, pin, literal, &text),
+                    None => has_version(line, literal) || has_version(&text, literal),
+                }
             });
         if !in_source {
             problems.push(format!(
@@ -308,6 +311,32 @@ pub(crate) fn tools(
     } else {
         Err(problems)
     }
+}
+
+/// Whether the downloading source reads its version from a pin and the pin holds `version`.
+///
+/// `pin` is `path|prefix`: the source `text` must contain `prefix`, which is how it reads the pin
+/// at run time, and the file `path` below `root` must hold a line that starts with `prefix`
+/// followed directly by the complete `version`.
+fn pinned(root: &Path, pin: &str, version: &str, text: &str) -> bool {
+    let Some((path, prefix)) = pin.split_once('|') else {
+        return false;
+    };
+    let relative = Path::new(path);
+    if prefix.is_empty()
+        || !relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        || !text.contains(prefix)
+    {
+        return false;
+    }
+    fs::read_to_string(root.join(relative)).is_ok_and(|file| {
+        file.lines().any(|line| {
+            line.strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with(version) && has_version(rest, version))
+        })
+    })
 }
 
 /// Whether `text` holds `version` as a complete version, not as the front or tail of a longer
@@ -430,6 +459,60 @@ mod tests {
         );
         let unscanned = "[[unscanned]]\nkey = \"uv-runtime\"\nreason = \"No advisory data is published for this tool at all.\"\n";
         assert_eq!(tools(root, unscanned, row, &[]).expect("explained"), []);
+    }
+
+    #[test]
+    fn a_pinned_tool_is_bound_to_the_pin_its_source_reads_and_to_no_other_text() {
+        let dir = std::env::temp_dir().join(format!("advisory-pin-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("scratch directory");
+        fs::write(
+            dir.join("action.yml"),
+            "wb=$(grep -oP 'tool = \"=\\K[0-9.]+' Cargo.toml)\n",
+        )
+        .expect("source");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "# tool = \"=0.2.9\"\ntool = \"=0.2.130\"\n",
+        )
+        .expect("pin file");
+        let row = "t\tkey\taction.yml\tx\tsha256\tabc\n";
+        let ledger = |version: &str, pin: &str| {
+            format!(
+                "[[tool]]\nkey = \"key\"\necosystem = \"crates.io\"\npackage = \"t\"\nversion = \"{version}\"\npin = \"{}\"\n",
+                pin.replace('"', "\\\"")
+            )
+        };
+        let pin = "Cargo.toml|tool = \"=";
+        assert!(
+            tools(&dir, &ledger("0.2.130", pin), row, &[]).is_ok(),
+            "the pinned version"
+        );
+        assert!(
+            tools(&dir, &ledger("0.2.131", pin), row, &[]).is_err(),
+            "a version off the pin"
+        );
+        assert!(
+            tools(&dir, &ledger("0.2.13", pin), row, &[]).is_err(),
+            "a prefix of the pin"
+        );
+        assert!(
+            tools(&dir, &ledger("0.2.9", pin), row, &[]).is_err(),
+            "a comment is not the pin"
+        );
+        assert!(
+            tools(&dir, &ledger("0.2.130", "Cargo.toml|other = \"="), row, &[]).is_err(),
+            "the source does not read that pin"
+        );
+        assert!(
+            tools(
+                &dir,
+                &ledger("0.2.130", "../Cargo.toml|tool = \"="),
+                row,
+                &[]
+            )
+            .is_err(),
+            "a pin outside the checkout"
+        );
     }
 
     #[test]
