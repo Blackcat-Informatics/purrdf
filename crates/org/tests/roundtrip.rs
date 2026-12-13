@@ -7,6 +7,9 @@ use purrdf_org::{
     Edit, IdentityFault, Kind, Limits, OrgError, Profile, analyze, decode_document, project,
 };
 
+mod support;
+use support::profile;
+
 const BASE: &str = "https://example.org/org#";
 const SOURCE: &str = "https://example.org/notebook";
 const LIMITS: Limits = Limits {
@@ -14,9 +17,6 @@ const LIMITS: Limits = Limits {
     nodes: 4096,
     depth: 512,
 };
-fn profile() -> Profile<'static> {
-    Profile::new(BASE, &["TODO", "NEXT", "DONE"], LIMITS).expect("profile")
-}
 
 const EMACS: &str = concat!(
     "\u{feff}#+title: Example\r\n# comment\r\n* TODO [#A] Find λ  :work:@desk:\r\n",

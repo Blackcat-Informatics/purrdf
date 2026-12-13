@@ -492,13 +492,17 @@ retained results and SELECT cursors.
 
 ### `purrdf-org`
 
+**What it is.** A lossless, bidirectional carrier for Org notebooks: every
+line of a document is kept verbatim, with headings, planning, links,
+properties and other fields exposed as an RDF graph.
+
 **Why use it.** Keep the exact layout of an Org notebook while making
 headings, planning, links, properties and other fields queryable.
 
 **Its job inside PurRDF.** The `purrdf::org` facade exposes the Org
 document carrier. The kernel checks coverage and content identity.
 
-**How to use it.** Choose a vocabulary and bounds with `Profile::new`.
+Choose a vocabulary and bounds with `Profile::new`.
 Use `analyze` to inspect a document and `project` to store its graph.
 Use `decode_document` to verify an existing revision, `Document::edit`
 to change fields and `author` to turn a graph of typed lines into

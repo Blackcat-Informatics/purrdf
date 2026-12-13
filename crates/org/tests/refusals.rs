@@ -16,6 +16,9 @@ use purrdf_org::{
 use purrdf_xsd::datatype::XSD_INTEGER;
 use std::sync::Arc;
 
+mod support;
+use support::profile;
+
 const BASE: &str = "https://example.org/org#";
 const SOURCE: &str = "https://example.org/notebook";
 const LIMITS: Limits = Limits {
@@ -23,10 +26,6 @@ const LIMITS: Limits = Limits {
     nodes: 4096,
     depth: 512,
 };
-
-fn profile() -> Profile<'static> {
-    Profile::new(BASE, &["TODO", "DONE"], LIMITS).expect("profile")
-}
 
 // Profile::new refusals: each cause has its own variant, and the boundary
 // value one step inside it is accepted.
@@ -159,14 +158,6 @@ fn rewrite(data: &RdfDataset, change: impl Fn(&mut RdfQuad) -> bool) -> Arc<RdfD
 
 type Change = Box<dyn Fn(&mut RdfQuad) -> bool>;
 
-fn integer(text: &str) -> RdfTerm {
-    RdfTerm::Literal(RdfLiteral::typed(text, XSD_INTEGER))
-}
-
-fn string(text: &str) -> RdfTerm {
-    RdfTerm::Literal(RdfLiteral::simple(text))
-}
-
 /// Replace the object of every statement with a carrier predicate.
 fn on(name: &'static str, object: RdfTerm) -> Change {
     Box::new(move |q| {
@@ -289,42 +280,51 @@ fn forged_carrier_statements_name_their_rule() {
         ),
         (
             "noncanonical length",
-            on("byteLength", integer("015")),
+            on(
+                "byteLength",
+                RdfTerm::Literal(RdfLiteral::typed("015", XSD_INTEGER)),
+            ),
             GraphFault::NoncanonicalInteger("byteLength"),
         ),
         (
             "untyped length",
-            on("byteLength", string("15")),
+            on("byteLength", RdfTerm::Literal(RdfLiteral::simple("15"))),
             GraphFault::FieldType("byteLength"),
         ),
         (
             "length beyond the lines",
-            on("byteLength", integer("99")),
+            on(
+                "byteLength",
+                RdfTerm::Literal(RdfLiteral::typed("99", XSD_INTEGER)),
+            ),
             GraphFault::IncompleteCover,
         ),
         (
             "length within the lines",
-            on("byteLength", integer("3")),
+            on(
+                "byteLength",
+                RdfTerm::Literal(RdfLiteral::typed("3", XSD_INTEGER)),
+            ),
             GraphFault::ExcessCover,
         ),
         (
             "profile",
-            on("profile", string("0")),
+            on("profile", RdfTerm::Literal(RdfLiteral::simple("0"))),
             GraphFault::ProfileMismatch,
         ),
         (
             "digest",
-            on("digest", string("zz")),
+            on("digest", RdfTerm::Literal(RdfLiteral::simple("zz"))),
             GraphFault::InvalidDigest,
         ),
         (
             "source",
-            on("source", string("literal")),
+            on("source", RdfTerm::Literal(RdfLiteral::simple("literal"))),
             GraphFault::SourceNotIri,
         ),
         (
             "unknown spelling",
-            on("value", string("other")),
+            on("value", RdfTerm::Literal(RdfLiteral::simple("other"))),
             GraphFault::MissingReparsedTerm,
         ),
     ];
@@ -357,8 +357,10 @@ fn forged_carrier_statements_name_their_rule() {
     );
     // Damaged line text fails the digest of the shared cover law.
     let damaged = rewrite(&data, |q| {
-        if q.predicate == local("verbatim") && q.object == string("* TODO Inspect\n") {
-            q.object = string("* DONE Inspect\n");
+        if q.predicate == local("verbatim")
+            && q.object == RdfTerm::Literal(RdfLiteral::simple("* TODO Inspect\n"))
+        {
+            q.object = RdfTerm::Literal(RdfLiteral::simple("* DONE Inspect\n"));
         }
         true
     });
@@ -895,7 +897,12 @@ fn integer_refusals_keep_their_cause() {
         ("abc", IntErrorKind::InvalidDigit),
         ("4294967296", IntErrorKind::PosOverflow),
     ] {
-        let changed = rewrite(&data, |q| on("byteLength", integer(text))(q));
+        let changed = rewrite(&data, |q| {
+            on(
+                "byteLength",
+                RdfTerm::Literal(RdfLiteral::typed(text, XSD_INTEGER)),
+            )(q)
+        });
         let err = decode_document(&changed, doc.id(), &p).unwrap_err();
         let OrgError::Integer(field, cause) = &err else {
             panic!("{err:?}")
@@ -907,7 +914,12 @@ fn integer_refusals_keep_their_cause() {
                 .is_some_and(|c| c.kind() == &kind)
         );
     }
-    let same = rewrite(&data, |q| on("byteLength", integer("15"))(q));
+    let same = rewrite(&data, |q| {
+        on(
+            "byteLength",
+            RdfTerm::Literal(RdfLiteral::typed("15", XSD_INTEGER)),
+        )(q)
+    });
     assert!(decode_document(&same, doc.id(), &p).is_ok());
 }
 
@@ -940,7 +952,7 @@ fn decoder_and_author_limit_and_identity_refusals() {
     // Declared length above the byte limit.
     let long = rewrite(&data, |q| {
         if q.predicate == format!("{BASE}byteLength") {
-            q.object = integer("70000");
+            q.object = RdfTerm::Literal(RdfLiteral::typed("70000", XSD_INTEGER));
         }
         true
     });
@@ -968,7 +980,7 @@ fn decoder_and_author_limit_and_identity_refusals() {
     assert!(author(&typed, SOURCE, &p).is_ok());
     let literal_type = rewrite(&typed, |q| {
         if q.predicate == TYPE {
-            q.object = string("Heading");
+            q.object = RdfTerm::Literal(RdfLiteral::simple("Heading"));
         }
         true
     });
@@ -1113,4 +1125,56 @@ fn structured_errors_expose_their_fields() {
         OrgError::Edit(7, EditFault::WrongKind(Kind::Title, Kind::Todo)).to_string(),
         "Org occurrence 7: stated kind Title but the occurrence is Todo"
     );
+}
+
+// The one-ID rule follows each heading through insertions and removals: a
+// shifted ordinal neither hides a second ID nor raises a false refusal.
+#[test]
+fn one_id_rule_follows_shifted_headings() {
+    let p = profile();
+    let text = "* A\n:PROPERTIES:\n:ID: a1\n:ID: a2\n:END:\n* B\n:PROPERTIES:\n:ID: b1\n:END:\n";
+    let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+    let first = |kind| nth(&doc, kind, 0);
+    let a = nth(&doc, Kind::Heading, 0);
+    let b_end = nth(&doc, Kind::EndDrawer, 1);
+    let b_props = nth(&doc, Kind::Properties, 1);
+    let b2 = [NewLine {
+        kind: Kind::Property,
+        text: ":ID: b2",
+    }];
+    let other = [NewLine {
+        kind: Kind::Property,
+        text: ":OTHER: b",
+    }];
+    let drop_a = [
+        remove(a, Kind::Heading),
+        remove(first(Kind::Properties), Kind::Properties),
+        remove(nth(&doc, Kind::Property, 0), Kind::Property),
+        remove(nth(&doc, Kind::Property, 1), Kind::Property),
+        remove(first(Kind::EndDrawer), Kind::EndDrawer),
+    ];
+    let insert = |lines| Edit::Insert {
+        before: b_end,
+        under: Some(b_props),
+        lines,
+    };
+    let mut missed = drop_a.to_vec();
+    missed.push(insert(&b2));
+    assert_eq!(
+        edit_fault(&doc, &missed).unwrap_err().1,
+        EditFault::MultipleIds
+    );
+    let mut fine = drop_a.to_vec();
+    fine.push(insert(&other));
+    assert_eq!(edit_fault(&doc, &fine), Ok(()));
+    let title = [NewLine {
+        kind: Kind::Directive,
+        text: "#+title: t",
+    }];
+    let shifted = Edit::Insert {
+        before: a,
+        under: None,
+        lines: &title,
+    };
+    assert_eq!(edit_fault(&doc, &[shifted]), Ok(()));
 }

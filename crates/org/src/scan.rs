@@ -176,8 +176,8 @@ impl Arena<'_> {
             Kind::Planning => self.inline(line, index)?,
             Kind::ListItem => {
                 let rest = line[first_word(line).len()..].trim_start_matches(SPACE);
-                let cookie = first_word(rest);
-                if rest.starts_with("[ ]") || matches!(cookie, "[X]" | "[-]") {
+                let boxed = matches!(rest.get(..3), Some("[ ]" | "[X]" | "[-]"));
+                if boxed && (rest[3..].is_empty() || rest[3..].starts_with(SPACE)) {
                     self.detail(Kind::Checkbox, &rest[..3], index)?;
                 }
                 self.inline(rest, index)?;

@@ -258,7 +258,7 @@ impl Document<'_> {
                     } else {
                         pending
                     };
-                    let bare = so_far.is_empty() || (so_far == BOM && state.result.is_empty());
+                    let bare = so_far.is_empty() || so_far == BOM;
                     if !lines.is_empty() && !bare && ending(so_far).is_empty() {
                         state.memory.push_str(&mut block, end)?;
                     }
@@ -556,11 +556,21 @@ impl Document<'_> {
             }
         }
         // A heading carries at most one ID.
-        let owners = |ids: &[IdEntry<'_>], owner: Option<usize>| {
-            ids.partition_point(|x| x.0 <= owner) - ids.partition_point(|x| x.0 < owner)
+        // Old IDs counted per heading of the new revision.
+        let mut carried = Vec::new();
+        for &(owner, _, _) in &before {
+            match owner {
+                Some(h) if map[h] == usize::MAX => {}
+                Some(h) => memory.push(&mut carried, Some(map[h]))?,
+                None => memory.push(&mut carried, None)?,
+            }
+        }
+        carried.sort_unstable();
+        let owners = |owner: Option<usize>| {
+            carried.partition_point(|x| *x <= owner) - carried.partition_point(|x| *x < owner)
         };
         for run in after.chunk_by(|a, b| a.0 == b.0) {
-            if run.len() > 1 && run.len() > owners(&before, run[0].0) {
+            if run.len() > 1 && run.len() > owners(run[0].0) {
                 return fail(run[run.len() - 1].2, EditFault::MultipleIds);
             }
         }

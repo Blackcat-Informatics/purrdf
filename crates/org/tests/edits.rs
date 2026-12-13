@@ -6,19 +6,12 @@
 //! changed only where the edit applies, so every untouched byte range,
 //! including the line endings of untouched lines, is proved preserved.
 
-use purrdf_org::{Document, Edit, Kind, Limits, NewLine, Profile, analyze};
+use purrdf_org::{Document, Edit, Kind, NewLine, analyze};
 
-const BASE: &str = "https://example.org/org#";
+mod support;
+use support::profile;
+
 const SOURCE: &str = "https://example.org/notebook";
-const LIMITS: Limits = Limits {
-    bytes: 65536,
-    nodes: 4096,
-    depth: 512,
-};
-
-fn profile() -> Profile<'static> {
-    Profile::new(BASE, &["TODO", "NEXT", "DONE"], LIMITS).expect("profile")
-}
 
 /// The notebook with every line ended by `nl` and no final ending.
 fn notebook(nl: &str) -> String {
@@ -570,4 +563,72 @@ fn an_empty_id_can_be_filled() {
             .unwrap(),
         0
     );
+}
+
+/// Removing the first line of a document that starts with a byte order mark,
+/// then inserting after it or appending, keeps the mark first and writes no
+/// stray line ending.
+#[test]
+fn byte_order_mark_survives_removing_the_first_line() {
+    for nl in ["\n", "\r\n"] {
+        let p = profile();
+        let note = [NewLine {
+            kind: Kind::Text,
+            text: "new",
+        }];
+        let text = format!("\u{feff}a{nl}b{nl}");
+        let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+        let second = line(&doc, "b", 0);
+        let out = run(
+            &text,
+            &[
+                Edit::Remove {
+                    index: 0,
+                    kind: Kind::Text,
+                },
+                Edit::Insert {
+                    before: second,
+                    under: None,
+                    lines: &note,
+                },
+            ],
+        );
+        assert_eq!(out, format!("\u{feff}new{nl}b{nl}"));
+        let single = format!("\u{feff}a{nl}");
+        let doc = analyze(SOURCE, single.as_bytes(), &p).unwrap();
+        let out = run(
+            &single,
+            &[
+                Edit::Remove {
+                    index: 0,
+                    kind: Kind::Text,
+                },
+                Edit::Insert {
+                    before: doc.nodes().len(),
+                    under: None,
+                    lines: &note,
+                },
+            ],
+        );
+        assert_eq!(out, format!("\u{feff}new{nl}"));
+        // The same batch without the mark.
+        let plain = format!("a{nl}b{nl}");
+        let doc = analyze(SOURCE, plain.as_bytes(), &p).unwrap();
+        let second = line(&doc, "b", 0);
+        let out = run(
+            &plain,
+            &[
+                Edit::Remove {
+                    index: 0,
+                    kind: Kind::Text,
+                },
+                Edit::Insert {
+                    before: second,
+                    under: None,
+                    lines: &note,
+                },
+            ],
+        );
+        assert_eq!(out, format!("new{nl}b{nl}"));
+    }
 }
