@@ -6,10 +6,11 @@
 //! native reports and binds release preparation to the exact audited lock state.
 //!
 //! ```text
-//! advisory-gate inventory --root DIR --out DIR
-//! advisory-gate lock-state --root DIR
+//! advisory-gate inventory --root DIR --out DIR [--tools-root DIR]
+//! advisory-gate lock-state --root DIR [--tools-root DIR]
 //! advisory-gate freshness --checkout DIR --revision SHA --max-age-days N --receipt FILE
-//! advisory-gate evaluate --exceptions FILE --manifest FILE --out FILE
+//! advisory-gate pypi-pins --root DIR --out FILE
+//! advisory-gate evaluate --exceptions FILE --manifest FILE --out FILE --pypi FILE
 //!                        [--root DIR] [--osv FILE]... [--cargo-deny FILE=LOCK]... [--registry FILE=LOCK]...
 //! advisory-gate verify-evidence --root DIR --evidence DIR
 //! ```
@@ -19,6 +20,7 @@ mod exceptions;
 mod findings;
 mod graph;
 mod inventory;
+mod pypi;
 // The shared TOML module also serves the library's manifest parser; this binary
 // uses only `parse` and `Value`, so its `parse_manifest` is unused here.
 #[path = "../../toml.rs"]
@@ -31,7 +33,7 @@ mod toml;
 use date::Day;
 use findings::Finding;
 use purrdf_lex::json::{self, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -76,6 +78,14 @@ impl Arguments {
         }
     }
 
+    /// The checkout that carries the tool ledger; the audited root unless `--tools-root` says
+    /// otherwise.
+    fn tools_root(&self) -> Outcome<PathBuf> {
+        self.0
+            .get("tools-root")
+            .map_or_else(|| self.root(), |values| Ok(PathBuf::from(&values[0])))
+    }
+
     fn root(&self) -> Outcome<PathBuf> {
         Ok(PathBuf::from(
             self.0.get("root").map_or(".", |values| values[0].as_str()),
@@ -94,21 +104,25 @@ fn write(path: &Path, text: &str) -> Outcome {
     one(fs::write(path, text).map_err(|error| format!("{}: {error}", path.display())))
 }
 
-/// The locks, tools and state digest of one checkout.
+/// The locks of the audited source, and the tools of the workflow's own revision.
 struct Audit {
     locks: Vec<inventory::Lock>,
     tools: Vec<inventory::Tool>,
 }
 
 impl Audit {
-    fn of(root: &Path) -> Outcome<Self> {
+    /// Audits the locks tracked in `root`. The tool ledger, the release downloads and the set of
+    /// locks every checkout must ship come from `tools_root`, the revision that runs the audit;
+    /// they are the same checkout unless a workflow audits an earlier qualified source.
+    fn of(root: &Path, tools_root: &Path) -> Outcome<Self> {
         let paths = one(inventory::tracked(root))?;
         let locks = one(inventory::locks(root, &paths))?;
+        let anchor = one(inventory::required_locks(tools_root))?;
         let tools = inventory::tools(
-            root,
-            &read(&root.join(TOOLS))?,
-            &read(&root.join(DOWNLOADS))?,
-            &locks,
+            tools_root,
+            &read(&tools_root.join(TOOLS))?,
+            &read(&tools_root.join(DOWNLOADS))?,
+            &anchor,
         )?;
         Ok(Self { locks, tools })
     }
@@ -120,8 +134,9 @@ impl Audit {
 
 fn inventory_command(arguments: &Arguments) -> Outcome {
     let root = arguments.root()?;
+    let tools_root = arguments.tools_root()?;
     let out = PathBuf::from(arguments.one("out")?);
-    let audit = Audit::of(&root)?;
+    let audit = Audit::of(&root, &tools_root)?;
     let mut entries = Vec::new();
     let mut staged = 0_u32;
     for lock in &audit.locks {
@@ -163,6 +178,46 @@ fn inventory_command(arguments: &Arguments) -> Outcome {
     )?;
     write(&out.join("lock-state.txt"), &(audit.state() + "\n"))?;
     Ok(())
+}
+
+/// Every registry version pinned by the Python locks among `locks`, keyed by lock.
+fn python_pins<'a>(
+    root: &Path,
+    locks: impl Iterator<Item = (&'a str, inventory::Kind)>,
+) -> Outcome<BTreeSet<(String, pypi::Pin)>> {
+    let mut pinned = BTreeSet::new();
+    for (path, kind) in locks {
+        if !matches!(kind, inventory::Kind::Uv | inventory::Kind::Requirements) {
+            continue;
+        }
+        let text = read(&root.join(path))?;
+        for pin in one(pypi::pins(kind, &text).map_err(|error| format!("{path}: {error}")))? {
+            pinned.insert((path.to_owned(), pin));
+        }
+    }
+    Ok(pinned)
+}
+
+/// Lists the pinned Python versions, one JSON object per line, for the registry lookup.
+fn pypi_pins_command(arguments: &Arguments) -> Outcome {
+    let root = arguments.root()?;
+    let paths = one(inventory::tracked(&root))?;
+    let locks = one(inventory::locks(&root, &paths))?;
+    let pinned = python_pins(
+        &root,
+        locks.iter().map(|lock| (lock.path.as_str(), lock.kind)),
+    )?;
+    let lines: String = pinned
+        .iter()
+        .map(|(lockfile, (name, version))| {
+            json::write_compact(&Value::object([
+                ("lockfile", Value::from(lockfile.as_str())),
+                ("name", Value::from(name.as_str())),
+                ("version", Value::from(version.as_str())),
+            ])) + "\n"
+        })
+        .collect();
+    write(Path::new(arguments.one("out")?), &lines)
 }
 
 fn freshness_command(arguments: &Arguments) -> Outcome {
@@ -326,6 +381,18 @@ fn evaluate_command(arguments: &Arguments) -> Outcome {
         }
     }
     let root = arguments.root()?;
+    let expected = python_pins(
+        &root,
+        entries.iter().filter_map(|(path, _, kind)| {
+            Some((path.as_str(), inventory::Kind::from_label(kind)?))
+        }),
+    )?;
+    match read(Path::new(arguments.one("pypi")?))
+        .and_then(|text| pypi::parse_records(&text, &expected))
+    {
+        Ok(mut more) => found.append(&mut more),
+        Err(mut more) => problems.append(&mut more),
+    }
     let manifest_dir = Path::new(arguments.one("manifest")?)
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
@@ -338,16 +405,7 @@ fn evaluate_command(arguments: &Arguments) -> Outcome {
         }
     }
     for finding in found.iter().filter(|finding| !finding.paths.is_empty()) {
-        let mut unaccepted = Vec::new();
-        for path in &finding.paths {
-            match accepted
-                .iter()
-                .position(|exception| finding.excepted_by(exception, path))
-            {
-                Some(index) => used[index] = true,
-                None => unaccepted.push(path.as_str()),
-            }
-        }
+        let unaccepted = finding.unaccepted(&accepted, &mut used);
         if unaccepted.is_empty() {
             excepted.push(finding.describe());
         } else {
@@ -397,6 +455,7 @@ fn toml_json(text: &str) -> Result<Value, String> {
 
 fn verify_command(arguments: &Arguments) -> Outcome {
     let root = arguments.root()?;
+    let tools_root = arguments.tools_root()?;
     let evidence = PathBuf::from(arguments.one("evidence")?);
     let audited = read(&evidence.join("lock-state.txt"))?;
     let revision = read(&evidence.join("source-revision.txt"))?;
@@ -415,7 +474,7 @@ fn verify_command(arguments: &Arguments) -> Outcome {
             head.trim()
         ));
     }
-    let current = Audit::of(&root)?.state();
+    let current = Audit::of(&root, &tools_root)?.state();
     if audited.trim() != current {
         problems.push(format!(
             "the audited lock state {} differs from the tree's {current}",
@@ -432,7 +491,7 @@ fn verify_command(arguments: &Arguments) -> Outcome {
 fn run(arguments: &[String]) -> Outcome {
     let [command, rest @ ..] = arguments else {
         return Err(vec![
-            "usage: advisory-gate inventory|lock-state|freshness|evaluate|verify-evidence ..."
+            "usage: advisory-gate inventory|lock-state|pypi-pins|freshness|evaluate|verify-evidence ..."
                 .to_owned(),
         ]);
     };
@@ -440,9 +499,13 @@ fn run(arguments: &[String]) -> Outcome {
     match command.as_str() {
         "inventory" => inventory_command(&parsed),
         "lock-state" => {
-            println!("{}", Audit::of(&parsed.root()?)?.state());
+            println!(
+                "{}",
+                Audit::of(&parsed.root()?, &parsed.tools_root()?)?.state()
+            );
             Ok(())
         }
+        "pypi-pins" => pypi_pins_command(&parsed),
         "freshness" => freshness_command(&parsed),
         "evaluate" => evaluate_command(&parsed),
         "verify-evidence" => verify_command(&parsed),

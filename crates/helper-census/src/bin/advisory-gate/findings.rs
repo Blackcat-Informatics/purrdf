@@ -30,6 +30,21 @@ impl Finding {
             && exception.dependency_path == path
     }
 
+    /// The paths of this finding that no exception accepts; marks each exception that accepted one.
+    pub(crate) fn unaccepted(&self, accepted: &[Exception], used: &mut [bool]) -> Vec<&str> {
+        let mut unaccepted = Vec::new();
+        for path in &self.paths {
+            match accepted
+                .iter()
+                .position(|exception| self.excepted_by(exception, path))
+            {
+                Some(index) => used[index] = true,
+                None => unaccepted.push(path.as_str()),
+            }
+        }
+        unaccepted
+    }
+
     pub(crate) fn describe(&self) -> String {
         format!(
             "{} {} {} {} in {}",

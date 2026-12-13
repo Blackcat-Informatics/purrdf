@@ -41,12 +41,35 @@ jobs:
       - name: Install the lockfile advisory scanner
         uses: ./.github/actions/verified-osv-scanner
 
-      # The audited commit replaces the workflow's own checkout only after the local tooling is installed.
+      # The audit tooling, the exception ledger and the tool ledger belong to the revision that runs
+      # this workflow. The audited commit is checked out beside them and is only read.
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: nightly # keep in sync with rust-toolchain.toml
+
+      - name: Build the advisory gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p helper-census --bin advisory-gate
+          printf 'GATE=%s\n' "$PWD/target/debug/advisory-gate" >> "$GITHUB_ENV"
+
       - name: Check out the audited commit
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ inputs.revision }}
+          path: audited-source
           persist-credentials: false
+
+      - name: Move the audited commit out of the gate's Cargo workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Cargo resolves a manifest against the nearest enclosing workspace, so the audited
+          # source must not sit below this repository's own root manifest.
+          mv audited-source "$RUNNER_TEMP/audited-source"
+          printf 'AUDITED=%s\n' "$RUNNER_TEMP/audited-source" >> "$GITHUB_ENV"
 
       - name: Prepare evidence directory
         shell: bash
@@ -69,18 +92,6 @@ jobs:
           sparse-checkout: advisories/github-reviewed
           persist-credentials: false
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
-        with:
-          toolchain: nightly # keep in sync with rust-toolchain.toml
-
-      - name: Build the advisory gate
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo build --locked -p helper-census --bin advisory-gate
-          printf 'GATE=%s\n' "$PWD/target/debug/advisory-gate" >> "$GITHUB_ENV"
-
       - name: Verify advisory database revisions and freshness
         shell: bash
         run: |
@@ -102,8 +113,8 @@ jobs:
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/advisory-evidence"
-          git rev-parse HEAD > "$evidence/source-revision.txt"
-          "$GATE" inventory --root . --out "$evidence/inventory"
+          git -C "$AUDITED" rev-parse HEAD > "$evidence/source-revision.txt"
+          "$GATE" inventory --root "$AUDITED" --tools-root . --out "$evidence/inventory"
           cp "$evidence/inventory/lock-state.txt" "$evidence/lock-state.txt"
           cp advisory-exceptions.toml "$evidence/advisory-exceptions.toml"
 
@@ -155,7 +166,7 @@ jobs:
             if [[ "$1" == "cargo-c-0.10.23/Cargo.lock" ]]; then
               printf '%s/' "$cargo_c_source"
             else
-              printf '%s' "${1%Cargo.lock}"
+              printf '%s/%s' "$AUDITED" "${1%Cargo.lock}"
             fi
           }
           for lock in "${locks[@]}"; do
@@ -302,6 +313,45 @@ jobs:
             fi
           done
 
+      - name: Check the pinned PyPI releases for yanks
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/advisory-evidence"
+          mkdir -p "$evidence/pypi"
+          "$GATE" pypi-pins --root "$AUDITED" --out "$evidence/pypi/pins.jsonl"
+          : > "$evidence/pypi/records.jsonl"
+          # PyPI records a yank (PEP 592) on the release; osv-scanner does not report it.
+          while IFS= read -r pin; do
+            name="$(jq -r .name <<< "$pin")"
+            version="$(jq -r .version <<< "$pin")"
+            if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ || ! "$version" =~ ^[A-Za-z0-9][A-Za-z0-9.!+_-]*$ ]]; then
+              echo "::error::Invalid PyPI name or version in a Python lock: $name $version"
+              exit 1
+            fi
+            release=
+            for attempt in 1 2 3; do
+              # The record is registry metadata, not code: nothing from it is executed.
+              if release="$(timeout 120 python3 -I -c 'import sys, urllib.request; sys.stdout.write(urllib.request.urlopen(sys.argv[1], timeout=60).read().decode())' \
+                  "https://pypi.org/pypi/$name/$version/json")"; then
+                break
+              fi
+              release=
+            done
+            if [[ -z "$release" ]]; then
+              echo "::error::Unable to read the PyPI release record of $name $version."
+              exit 1
+            fi
+            if ! jq -ce --argjson pin "$pin" '
+                if (.info.yanked | type == "boolean") and (.urls | type == "array")
+                then $pin + {yanked: (.info.yanked or any(.urls[]; .yanked == true))}
+                else error("malformed PyPI release record")
+                end' <<< "$release" >> "$evidence/pypi/records.jsonl"; then
+              echo "::error::The PyPI release record of $name $version is malformed."
+              exit 1
+            fi
+          done < "$evidence/pypi/pins.jsonl"
+
       - name: Apply the exception ledger to every finding
         shell: bash
         run: |
@@ -312,11 +362,12 @@ jobs:
             report="$evidence/${lock%Cargo.lock}"
             arguments+=(--cargo-deny "$report/rustsec.json=$lock" --registry "$report/registry-versions.jsonl=$lock")
           done < <(jq -r '.[] | select(.kind == "cargo" or .kind == "archive-lock") | .path' "$evidence/inventory/manifest.json")
-          "$GATE" evaluate --root . --exceptions advisory-exceptions.toml \
+          "$GATE" evaluate --root "$AUDITED" --exceptions advisory-exceptions.toml \
             --manifest "$evidence/inventory/manifest.json" --osv "$evidence/osv/report.json" \
+            --pypi "$evidence/pypi/records.jsonl" \
             "${arguments[@]}" --out "$evidence/evaluation.json"
           # The audit covers the lock state it started with.
-          if [[ "$("$GATE" lock-state --root .)" != "$(cat "$evidence/lock-state.txt")" ]]; then
+          if [[ "$("$GATE" lock-state --root "$AUDITED" --tools-root .)" != "$(cat "$evidence/lock-state.txt")" ]]; then
             echo "::error::The audited locks changed while the audit ran."
             exit 1
           fi

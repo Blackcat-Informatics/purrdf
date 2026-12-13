@@ -2,10 +2,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! The dependency paths of one package in a Cargo lock. An exception names one path, so a
-//! finding is accepted only when every path that reaches the package has its own exception.
+//! finding is accepted only when every path that reaches the package has its own exception. A
+//! package with more paths than a reviewer can judge one by one is refused.
 
 use crate::toml::{self, Value};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The most dependency paths one package may have. Above it the audit fails, because an exception
+/// per path no longer lets a reviewer judge each route.
+const MAX_PATHS: usize = 128;
+/// The most dependents the walk visits, so a pathological graph fails instead of running away.
+const MAX_STEPS: usize = 1_000_000;
 
 struct Package {
     name: String,
@@ -13,9 +20,9 @@ struct Package {
     dependencies: Vec<usize>,
 }
 
-/// The reverse reachability of `name version`: for each distinct package that depends on it, the
-/// shortest chain from a workspace root, rendered as `root > ... > name`. Roots are the packages
-/// without a registry or git source.
+/// Every dependency path of `name version`: each simple chain from a workspace root, rendered as
+/// `root > ... > name`, so an exception covers exactly the route it names. Roots are the packages
+/// without a registry or git source. More than [`MAX_PATHS`] paths is an error.
 pub(crate) fn affected_paths(lock: &str, name: &str, version: &str) -> Result<Vec<String>, String> {
     let document = toml::parse(lock).map_err(|error| format!("Cargo lock: {error}"))?;
     let Some(Value::Array(entries)) = document.get("package") else {
@@ -92,32 +99,6 @@ pub(crate) fn affected_paths(lock: &str, name: &str, version: &str) -> Result<Ve
     for (package, edges) in packages.iter_mut().zip(resolved) {
         package.dependencies = edges;
     }
-    // Shortest chains from the roots, breadth first in lock order.
-    let mut parent: Vec<Option<usize>> = vec![None; packages.len()];
-    let mut reached = vec![false; packages.len()];
-    let mut queue: VecDeque<usize> = VecDeque::new();
-    for &root in &roots {
-        reached[root] = true;
-        queue.push_back(root);
-    }
-    while let Some(current) = queue.pop_front() {
-        for &next in &packages[current].dependencies {
-            if !reached[next] {
-                reached[next] = true;
-                parent[next] = Some(current);
-                queue.push_back(next);
-            }
-        }
-    }
-    let chain = |mut node: usize| {
-        let mut names = vec![packages[node].name.as_str()];
-        while let Some(up) = parent[node] {
-            names.push(packages[up].name.as_str());
-            node = up;
-        }
-        names.reverse();
-        names
-    };
     let targets: Vec<usize> = by_name
         .get(name)
         .into_iter()
@@ -130,12 +111,60 @@ pub(crate) fn affected_paths(lock: &str, name: &str, version: &str) -> Result<Ve
             "Cargo lock: {name} {version} is not locked exactly once"
         ));
     };
-    let mut paths = BTreeSet::new();
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); packages.len()];
     for (index, package) in packages.iter().enumerate() {
-        if reached[index] && package.dependencies.contains(&target) {
-            let mut names = chain(index);
-            names.push(name);
+        for &dependency in &package.dependencies {
+            dependents[dependency].push(index);
+        }
+    }
+    // Every simple chain from a workspace root, found by walking the dependents upward from the
+    // package. A root that another root depends on starts a chain of its own and the walk goes on.
+    let too_many = || {
+        format!(
+            "Cargo lock: {name} {version} is reached through more than {MAX_PATHS} dependency paths; an exception cannot name each one. Move to a fixed version instead of excepting it"
+        )
+    };
+    let mut is_root = vec![false; packages.len()];
+    for &root in &roots {
+        is_root[root] = true;
+    }
+    let mut paths = BTreeSet::new();
+    let mut on_chain = vec![false; packages.len()];
+    let mut chain = vec![target];
+    let mut cursor = vec![0_usize];
+    on_chain[target] = true;
+    let mut steps = 0_usize;
+    let mut enter = true;
+    while let Some(&node) = chain.last() {
+        if enter && is_root[node] {
+            let names: Vec<&str> = chain
+                .iter()
+                .rev()
+                .map(|&at| packages[at].name.as_str())
+                .collect();
             paths.insert(names.join(" > "));
+            if paths.len() > MAX_PATHS {
+                return Err(too_many());
+            }
+        }
+        enter = false;
+        let top = chain.len() - 1;
+        if let Some(&parent) = dependents[node].get(cursor[top]) {
+            cursor[top] += 1;
+            steps += 1;
+            if steps > MAX_STEPS {
+                return Err(too_many());
+            }
+            if !on_chain[parent] {
+                on_chain[parent] = true;
+                chain.push(parent);
+                cursor.push(0);
+                enter = true;
+            }
+        } else {
+            on_chain[node] = false;
+            chain.pop();
+            cursor.pop();
         }
     }
     if paths.is_empty() {
@@ -149,6 +178,7 @@ pub(crate) fn affected_paths(lock: &str, name: &str, version: &str) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     const LOCK: &str = r#"
 [[package]]
@@ -178,6 +208,109 @@ name = "foo"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 "#;
+
+    const TWO_ROOTS: &str = r#"
+[[package]]
+name = "app"
+version = "1.0.0"
+dependencies = ["parser"]
+
+[[package]]
+name = "server"
+version = "1.0.0"
+dependencies = ["parser"]
+
+[[package]]
+name = "parser"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = ["foo"]
+
+[[package]]
+name = "foo"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+
+    #[test]
+    fn a_shared_intermediate_reached_from_two_roots_yields_a_path_per_root() {
+        assert_eq!(
+            affected_paths(TWO_ROOTS, "foo", "1.2.3").expect("paths"),
+            ["app > parser > foo", "server > parser > foo"]
+        );
+    }
+
+    #[test]
+    fn each_route_to_a_vulnerable_package_needs_its_own_exception() {
+        let entry = |path: &str| {
+            format!(
+                "[[exception]]\nadvisory = \"RUSTSEC-2099-0001\"\necosystem = \"crates.io\"\npackage = \"foo\"\nversion = \"1.2.3\"\nlockfile = \"Cargo.lock\"\ndependency_path = \"{path}\"\ncompensating_control = \"Only the command line reaches the parser.\"\nowner = \"release engineering\"\ngranted = \"2026-12-01\"\nexpires = \"2027-01-15\"\n\n"
+            )
+        };
+        let today = crate::date::Day::parse("2026-12-12").expect("date");
+        let finding = crate::findings::Finding {
+            advisory: "RUSTSEC-2099-0001".to_owned(),
+            aliases: Vec::new(),
+            ecosystem: "crates.io".to_owned(),
+            package: "foo".to_owned(),
+            version: "1.2.3".to_owned(),
+            lockfile: "Cargo.lock".to_owned(),
+            paths: affected_paths(TWO_ROOTS, "foo", "1.2.3").expect("paths"),
+        };
+        let one_route =
+            crate::exceptions::parse(&entry("app > parser > foo"), today).expect("ledger");
+        let mut used = vec![false; one_route.len()];
+        assert_eq!(
+            finding.unaccepted(&one_route, &mut used),
+            ["server > parser > foo"],
+            "an exception for one route does not accept the other"
+        );
+        let both = crate::exceptions::parse(
+            &(entry("app > parser > foo") + &entry("server > parser > foo")),
+            today,
+        )
+        .expect("ledger");
+        let mut used = vec![false; both.len()];
+        assert_eq!(finding.unaccepted(&both, &mut used), [] as [&str; 0]);
+        assert_eq!(used, [true, true]);
+    }
+
+    /// A chain of `width` layers of two packages each, so the paths double per layer.
+    fn ladder(layers: usize) -> String {
+        let registry = "registry+https://github.com/rust-lang/crates.io-index";
+        let mut lock = String::from(
+            "[[package]]\nname = \"app\"\nversion = \"1.0.0\"\ndependencies = [\"a0\", \"b0\"]\n",
+        );
+        for layer in 0..layers {
+            let next = if layer + 1 == layers {
+                "\"foo\"".to_owned()
+            } else {
+                format!("\"a{0}\", \"b{0}\"", layer + 1)
+            };
+            for side in ["a", "b"] {
+                write!(
+                    lock,
+                    "\n[[package]]\nname = \"{side}{layer}\"\nversion = \"1.0.0\"\nsource = \"{registry}\"\ndependencies = [{next}]\n"
+                )
+                .expect("a string accepts text");
+            }
+        }
+        write!(
+            lock,
+            "\n[[package]]\nname = \"foo\"\nversion = \"1.2.3\"\nsource = \"{registry}\"\n"
+        )
+        .expect("a string accepts text");
+        lock
+    }
+
+    #[test]
+    fn more_paths_than_the_bound_fail_and_a_count_at_the_bound_succeeds() {
+        // Seven layers give 2^7 = 128 paths, the bound; eight give 256.
+        let at_bound = affected_paths(&ladder(7), "foo", "1.2.3").expect("at the bound");
+        assert_eq!(at_bound.len(), MAX_PATHS);
+        let error = affected_paths(&ladder(8), "foo", "1.2.3").expect_err("over the bound");
+        assert!(error.contains("foo 1.2.3"), "{error}");
+    }
 
     #[test]
     fn every_route_into_one_version_is_a_path_and_another_version_is_not_confused_with_it() {

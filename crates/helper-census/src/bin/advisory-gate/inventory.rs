@@ -61,6 +61,13 @@ impl Kind {
         }
     }
 
+    /// The kind a manifest label names, the inverse of [`Self::label`].
+    pub(crate) fn from_label(label: &str) -> Option<Self> {
+        [Self::Cargo, Self::Npm, Self::Uv, Self::Requirements]
+            .into_iter()
+            .find(|kind| kind.label() == label)
+    }
+
     /// The file name the scanner recognises this lock by.
     pub(crate) fn staged_name(self, path: &str) -> String {
         match self {
@@ -134,7 +141,7 @@ pub(crate) fn tracked(root: &Path) -> Result<Vec<String>, String> {
         })
 }
 
-/// Every lock among `paths`, digested, in path order.
+/// Every lock among `paths`, digested, in path order. A path that is not a lock is skipped.
 pub(crate) fn locks(root: &Path, paths: &[String]) -> Result<Vec<Lock>, String> {
     let mut found = Vec::new();
     for path in paths {
@@ -154,6 +161,12 @@ pub(crate) fn locks(root: &Path, paths: &[String]) -> Result<Vec<Lock>, String> 
         });
     }
     found.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(found)
+}
+
+/// Every lock of `root`, which must track each lock that a checkout ships.
+pub(crate) fn required_locks(root: &Path) -> Result<Vec<Lock>, String> {
+    let found = locks(root, &tracked(root)?)?;
     for required in REQUIRED {
         if !found.iter().any(|lock| lock.path == required) {
             return Err(format!("required lock {required} is missing or untracked"));

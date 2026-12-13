@@ -40,11 +40,17 @@ scanners' native reports.
 
 - **Cargo locks.** Every tracked `Cargo.lock` is scanned by cargo-deny against a
   RustSec snapshot, with all features and no platform filter. Yanked versions
-  come from the retained crates.io index records; PyPI and npm yanks are not checked. The cargo-c source archive that the Cargo release builds has its `Cargo.lock` scanned too.
+  come from the retained crates.io index records. The cargo-c source archive that the
+  Cargo release builds has its `Cargo.lock` scanned too.
 - **npm, Python and tool locks.** `package-lock.json`, `uv.lock`, uv script locks
   and hashed requirements files are scanned by osv-scanner offline, against a
   GitHub advisory database snapshot. Tracking a lock format with no advisory
   route (for example `yarn.lock`) fails the audit.
+- **PyPI yanks.** `advisory-gate pypi-pins` lists every registry version that the
+  uv locks and hashed requirements files pin. The audit reads the PyPI release
+  record of each (the `yanked` state of the release and of its files) and fails
+  on a yanked version or a pin without a record. npm has deprecation notices
+  but no yank, so npm locks have no yank check.
 - **Installed release tools.** [`.github/advisory-tools.toml`](../.github/advisory-tools.toml)
   maps each acquisition key of `release-downloads.tsv` to a package whose
   advisories are checked, or states why no advisory data exists. A release
@@ -56,7 +62,10 @@ scanners' native reports.
   only way to accept a finding. Each entry names the advisory, package, version,
   lock, dependency path, compensating control, owner and grant date, and expires
   within 90 days. Pattern characters, expired entries and entries that no
-  scanner reports fail the run.
+  scanner reports fail the run. A Cargo finding is reached through every simple
+  chain from a workspace root to the package, and each chain needs its own
+  entry: an entry for one route does not accept another. A package with more
+  than 128 such chains fails the audit; move to a fixed version instead.
 
 The `advisory-evidence` Actions artifact retains the source revision, the lock
 state digest, snapshot revisions, scanner versions and reports, the resolved
@@ -71,6 +80,14 @@ the digest from the tree (`advisory-gate verify-evidence`); any difference
 stops the release. Each tag-triggered release workflow also runs the audit on the tagged
 commit before it publishes; the recovery paths that republish an earlier
 qualified release do not.
+
+The audit tooling, the exception ledger and the tool ledger always come from the
+revision that runs the workflow; the audited source is checked out beside them
+and is only read. A protected-`main` dispatch of the Python release with
+`publish` enabled therefore audits the qualified 5.0.1 source with the gate and
+ledgers of `main`. The locks that the audited source tracks are audited; the set
+of locks that every checkout must ship is enforced on the revision that runs the
+workflow.
 
 ## Cutting a release
 
@@ -576,7 +593,9 @@ The workflow compares the remote `py-v5.0.1` tag with the pinned commit and
 builds all wheel candidates from that locked checkout. The dispatch rehearses
 the build and verification by default. Enable `publish` to add the missing
 wheels while preserving the four original PyPI files and their recorded
-digests.
+digests. A publishing dispatch first runs the dependency advisory audit on the
+pinned commit with the gate and ledgers of the dispatching `main`, because that
+commit predates them.
 The backfill installs the already published shadow wheel in every platform
 lane after verifying its pinned digest. Rehearsals have a separate concurrency
 group from publication.
