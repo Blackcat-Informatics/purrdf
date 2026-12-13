@@ -19,6 +19,14 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   `secure_profile_admit`), WebAssembly (`secureProfiles`, `secureProfileAdmit`)
   and C (`purrdf_secure_profiles`, `purrdf_secure_profile_admit`, ABI 0.23.0)
   report the same identifiers, versions, budgets and refusal codes.
+  The document ingestion profile binds the document entry points on every
+  surface through one `secure_profile` member (`id`, `version`, optional
+  `budgets`) of the document request and of the RDF input options: its input,
+  depth, value and string budgets and the expansion allocation reach the
+  JSON-LD parse and expansion, which refuse a repeated member name. A
+  malformed profile request is one of four typed `ProfileRefusal` variants that
+  keep the reader's own error as `source()`; the host code stays
+  `malformed-request`.
 
 ### SPARQL
 

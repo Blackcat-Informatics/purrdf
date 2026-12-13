@@ -47,6 +47,10 @@ policy and a version. A caller selects one by identifier and version
 request may lower it and never raise it. `describe_all_json` and `admit_json` are the string
 boundary the Python, WebAssembly and C surfaces share. The
 [threat model](../../docs/THREAT-MODEL.md) lists each profile.
+A host applies the document ingestion profile to document input with the
+`secure_profile` member (`id`, `version`, optional `budgets`) of a document request
+or of the RDF input options; the profile replaces the `yaml_ld` and `expansion`
+controls.
 
 ## Usage
 

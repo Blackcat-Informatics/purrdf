@@ -3,7 +3,7 @@
 
 //! Closed structural document operations shared by every host, without RDF lowering.
 
-use crate::{json_config, rdf_input};
+use crate::{json_config, profile, rdf_input};
 use purrdf_core::RdfDiagnostic;
 use purrdf_lex::allocation::{Ceiling, Memory};
 use purrdf_lex::json::record::{DecodeError, FromJsonNative, Record, RecordAllocation, Within};
@@ -11,11 +11,11 @@ use purrdf_lex::json::{self, Object, Value};
 use purrdf_lex::walk::WorkList;
 use purrdf_rdf::native_codecs::jsonld::{
     CompiledJsonLdContext, JsonLdCompactionLimits, JsonLdCompactionPolicy, JsonLdContextLimits,
-    JsonLdContextRegistry, JsonLdEmbed, JsonLdExpansionLimits, JsonLdFlattenLimits,
-    JsonLdFramingBase, JsonLdFramingLimits, JsonLdFramingPolicy, YamlLdOptions,
-    compact_expanded_with_context, expand_jsonld_document_with_context,
+    JsonLdContextRegistry, JsonLdDocumentLimits, JsonLdEmbed, JsonLdExpansionLimits,
+    JsonLdFlattenLimits, JsonLdFramingBase, JsonLdFramingLimits, JsonLdFramingPolicy,
+    YamlLdOptions, compact_expanded_with_context, expand_jsonld_document_with_limits,
     expand_yamlld_document_with_context, flatten_expanded, frame_jsonld_with_context,
-    frame_yamlld_with_context, jsonld_document_max_bytes,
+    frame_yamlld_with_context,
 };
 use purrdf_rdf::native_codecs::{NativeRdfFormat, classify};
 use std::cell::RefCell;
@@ -127,6 +127,7 @@ pub struct Request {
     context_supplied: bool,
     yaml_ld: YamlLdOptions,
     expansion: JsonLdExpansionLimits,
+    document: JsonLdDocumentLimits,
     output: OutputLimits,
     original_base: Option<String>,
     action: Action,
@@ -147,7 +148,7 @@ impl Request {
         if self.format == NativeRdfFormat::YamlLd {
             self.yaml_ld.syntax.syntax.max_input_bytes
         } else {
-            usize::try_from(jsonld_document_max_bytes()).unwrap_or(usize::MAX)
+            usize::try_from(self.document.max_bytes).unwrap_or(usize::MAX)
         }
     }
 }
@@ -158,7 +159,9 @@ struct Decoded {
     frame_context: Option<Value>,
     registry: Vec<rdf_input::Registration>,
     yaml_ld: Option<YamlLdOptions>,
+    profile_yaml_ld: Option<YamlLdOptions>,
     expansion: JsonLdExpansionLimits,
+    document: JsonLdDocumentLimits,
     output: OutputLimits,
     action: Action,
 }
@@ -394,6 +397,7 @@ fn framing(
     allocation: &dyn RecordAllocation,
     memory: &RefCell<Memory<'_, Ceiling>>,
     expansion: JsonLdExpansionLimits,
+    document: JsonLdDocumentLimits,
 ) -> Result<(Framing, Value), DecodeError> {
     let context = fields
         .raw("frame_context")?
@@ -450,6 +454,7 @@ fn framing(
         },
         JsonLdFramingLimits {
             expansion,
+            document,
             node_map,
             compaction: compaction_limits,
             ..JsonLdFramingLimits::DEFAULT
@@ -610,7 +615,7 @@ fn decode(
         })
         .transpose()
         .map_err(|error| error.within_native("yaml_ld", Some(allocation)))?;
-    let expansion = fields
+    let explicit_expansion = fields
         .raw("expansion")?
         .map(|value| {
             let mut expansion = JsonLdExpansionLimits::DEFAULT;
@@ -626,8 +631,36 @@ fn decode(
             Ok::<_, DecodeError>(expansion)
         })
         .transpose()
-        .map_err(|error| error.within_native("expansion", Some(allocation)))?
-        .unwrap_or(JsonLdExpansionLimits::DEFAULT);
+        .map_err(|error| error.within_native("expansion", Some(allocation)))?;
+    let profile = fields
+        .raw("secure_profile")?
+        .map(|value| {
+            profile::decode_document_profile(value, allocation)
+                .map_err(|error| error.within_native("secure_profile", Some(allocation)))
+        })
+        .transpose()?;
+    if profile.is_some() && (yaml_ld.is_some() || explicit_expansion.is_some()) {
+        return Err(DecodeError::custom_native(
+            "secure_profile replaces the yaml_ld and expansion controls; lower its budgets instead",
+            Some(allocation),
+        ));
+    }
+    let (document, expansion, profile_yaml_ld) = match &profile {
+        Some(admitted) => (
+            admitted
+                .jsonld_document_limits()
+                .expect("a decoded document profile is the document ingestion profile"),
+            admitted
+                .jsonld_expansion_limits()
+                .expect("a decoded document profile is the document ingestion profile"),
+            admitted.yaml_ld_options(),
+        ),
+        None => (
+            JsonLdDocumentLimits::DEFAULT,
+            explicit_expansion.unwrap_or(JsonLdExpansionLimits::DEFAULT),
+            None,
+        ),
+    };
     let output = fields
         .raw("output")?
         .map(|value| {
@@ -679,7 +712,7 @@ fn decode(
             Action::Flatten(compaction, flattening)
         }
         Operation::Frame => {
-            let (framing, context) = framing(&mut fields, allocation, memory, expansion)?;
+            let (framing, context) = framing(&mut fields, allocation, memory, expansion, document)?;
             frame_context = Some(context);
             Action::Frame(framing)
         }
@@ -692,7 +725,9 @@ fn decode(
         frame_context,
         registry,
         yaml_ld,
+        profile_yaml_ld,
         expansion,
+        document,
         output,
         action,
     })
@@ -778,8 +813,12 @@ pub fn request(bytes: &[u8], operation: Operation) -> Result<Request, RdfDiagnos
         context,
         frame_context,
         context_supplied,
-        yaml_ld: decoded.yaml_ld.unwrap_or_default(),
+        yaml_ld: decoded
+            .yaml_ld
+            .or(decoded.profile_yaml_ld)
+            .unwrap_or_default(),
         expansion: decoded.expansion,
+        document: decoded.document,
         output: decoded.output,
         original_base: decoded.base,
         action: decoded.action,
@@ -800,9 +839,12 @@ pub fn execute_decoded(source: &[u8], request: &Request) -> Result<String, RdfDi
         ));
     }
     let expanded = match request.format {
-        NativeRdfFormat::JsonLd => {
-            expand_jsonld_document_with_context(source, &request.context, &request.expansion)?
-        }
+        NativeRdfFormat::JsonLd => expand_jsonld_document_with_limits(
+            source,
+            &request.context,
+            &request.expansion,
+            &request.document,
+        )?,
         NativeRdfFormat::YamlLd => expand_yamlld_document_with_context(
             source,
             &request.context,

@@ -13,6 +13,7 @@ pub(super) struct StrictJsonLimits {
     pub(super) bytes: ByteLimit,
     pub(super) depth: usize,
     pub(super) values: usize,
+    pub(super) string_bytes: usize,
 }
 
 pub(super) fn parse_strict_json(
@@ -27,8 +28,13 @@ pub(super) fn parse_strict_json(
             limits.bytes
         )));
     }
-    crate::json_number::parse_strict(bytes, limits.values, limits.depth)
-        .map_err(|source| error(format!("parse {description}: {source}")))
+    crate::json_number::parse_strict_bounded(
+        bytes,
+        limits.values,
+        limits.depth,
+        limits.string_bytes,
+    )
+    .map_err(|source| error(format!("parse {description}: {source}")))
 }
 
 fn error(message: impl Into<String>) -> RdfDiagnostic {

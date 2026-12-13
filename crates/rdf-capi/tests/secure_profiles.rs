@@ -112,3 +112,42 @@ fn a_lowered_budget_is_admitted_and_a_raised_one_is_refused_with_its_code() {
         assert!(message.starts_with(&format!("{code}: ")), "{message}");
     }
 }
+
+/// The document request's `secure_profile` member reaches the C document entry point: the
+/// profile's input budget refuses a document one byte over, and the document at the exact
+/// budget is expanded.
+#[test]
+fn the_document_profile_binds_the_c_document_entry_point() {
+    use purrdf::document_expansion::purrdf_document_expand;
+    const SOURCE: &[u8] = br#"{"urn:p":"c"}"#;
+    let run = |budget: usize| {
+        let request = format!(
+            r#"{{"version":1,"format":"jsonld","secure_profile":{{"id":"purrdf-secure-document-ingestion","version":1,"budgets":{{"input_bytes":{budget}}}}}}}"#
+        );
+        let mut output: *mut PurrdfBuffer = std::ptr::null_mut();
+        let mut error: *mut PurrdfError = std::ptr::null_mut();
+        // SAFETY: both inputs are readable for their lengths; both out slots are writable,
+        // empty and distinct.
+        let status = unsafe {
+            purrdf_document_expand(
+                SOURCE.as_ptr(),
+                SOURCE.len(),
+                request.as_ptr(),
+                request.len(),
+                &raw mut output,
+                &raw mut error,
+            )
+        };
+        if status == PurrdfStatus::Ok as i32 {
+            return Ok(text(output));
+        }
+        // SAFETY: a failing call stored an error handle, released exactly once here.
+        unsafe { purrdf_error_free(error) };
+        Err(status)
+    };
+    assert_eq!(
+        run(SOURCE.len()).expect("the exact budget"),
+        r#"[{"urn:p":[{"@value":"c"}]}]"#
+    );
+    assert!(run(SOURCE.len() - 1).is_err());
+}

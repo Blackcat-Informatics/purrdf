@@ -901,6 +901,7 @@ fn fixed_limits_accept_exact_boundaries_and_reject_one_over() {
         bytes: ByteLimit::new(4),
         depth: 1,
         values: 1,
+        string_bytes: usize::MAX,
     };
     assert_eq!(
         parse_strict_json(b"null", strict, "boundary").expect("exact strict limits"),

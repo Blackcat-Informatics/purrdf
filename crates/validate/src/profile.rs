@@ -10,7 +10,7 @@
 //!
 //! | Identifier | Composes |
 //! |---|---|
-//! | [`DOCUMENT_INGESTION_ID`] | the JSON reader limits, the YAML-LD admission controls and the JSON-LD expansion allocation |
+//! | [`DOCUMENT_INGESTION_ID`] | the JSON-LD source document limits, the YAML-LD admission controls and the JSON-LD expansion allocation |
 //! | [`QUERY_EXECUTION_ID`] | the SPARQL execution governors and the deny-by-default host network profile |
 //! | [`OFFLINE_REASONING_ID`] | the entailment-regime evaluation limits |
 //! | [`GTS_IMPORT_ID`] | the GTS whole-read limits and the caller-pinned authenticated import |
@@ -44,9 +44,12 @@
 use std::fmt;
 
 use purrdf_gts::reader::GtsReadLimits;
+use purrdf_lex::json::record::{DecodeError, Record, RecordAllocation, Within};
 use purrdf_lex::json::{self, Object, Value};
 use purrdf_lex::yaml::{SyntaxLimits, SyntaxProjectionLimits, SyntaxStreamLimits};
-use purrdf_rdf::native_codecs::jsonld::{JsonLdExpansionLimits, YamlLdOptions};
+use purrdf_rdf::native_codecs::jsonld::{
+    JsonLdDocumentLimits, JsonLdExpansionLimits, YamlLdOptions,
+};
 use purrdf_sparql_eval::{
     SECURE_HOST_NETWORK_PROFILE_V1, SecureHostNetworkProfileV1, ServiceCatalog,
 };
@@ -242,10 +245,22 @@ pub enum ProfileRefusal {
         /// The ceiling the profile publishes.
         ceiling: u64,
     },
-    /// The request is not a JSON object of unsigned integer budgets.
-    MalformedRequest {
-        /// What was wrong with it.
-        reason: String,
+    /// The request text is not valid JSON.
+    RequestNotJson {
+        /// The reader's own refusal, with its kind and byte offset.
+        source: json::Error,
+    },
+    /// The request is valid JSON but not an object of budget names.
+    RequestNotObject,
+    /// A budget's value is not an unsigned integer.
+    BudgetNotUnsigned {
+        /// The budget name as supplied.
+        name: String,
+    },
+    /// The request names one budget more than once.
+    BudgetRepeated {
+        /// The budget name as supplied.
+        name: String,
     },
 }
 
@@ -258,7 +273,10 @@ impl ProfileRefusal {
             Self::UnsupportedVersion { .. } => "unsupported-version",
             Self::UnknownBudget { .. } => "unknown-budget",
             Self::BudgetAboveCeiling { .. } => "budget-above-ceiling",
-            Self::MalformedRequest { .. } => "malformed-request",
+            Self::RequestNotJson { .. }
+            | Self::RequestNotObject
+            | Self::BudgetNotUnsigned { .. }
+            | Self::BudgetRepeated { .. } => "malformed-request",
         }
     }
 }
@@ -295,12 +313,55 @@ impl fmt::Display for ProfileRefusal {
                 f,
                 "{id} budget {name} was requested at {requested}, above its ceiling {ceiling}"
             ),
-            Self::MalformedRequest { reason } => f.write_str(reason),
+            Self::RequestNotJson { source } => write!(f, "not valid JSON: {source}"),
+            Self::RequestNotObject => {
+                f.write_str("the request must be a JSON object of budget names")
+            }
+            Self::BudgetNotUnsigned { name } => {
+                write!(f, "budget {name:?} must be an unsigned integer")
+            }
+            Self::BudgetRepeated { name } => {
+                write!(f, "budget {name:?} is named more than once")
+            }
         }
     }
 }
 
-impl std::error::Error for ProfileRefusal {}
+impl std::error::Error for ProfileRefusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::RequestNotJson { source } => Some(source),
+            Self::UnknownProfile { .. }
+            | Self::UnsupportedVersion { .. }
+            | Self::UnknownBudget { .. }
+            | Self::BudgetAboveCeiling { .. }
+            | Self::RequestNotObject
+            | Self::BudgetNotUnsigned { .. }
+            | Self::BudgetRepeated { .. } => None,
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ProfileRefusal {
+    purrdf_hash::error_visit! {
+        UnknownProfile { id } => "profile-unknown" { "id" => Text(id) },
+        UnsupportedVersion { id, requested } => "profile-unsupported-version" {
+            "id" => Code(id), "requested" => Signed(i128::from(*requested)),
+        },
+        UnknownBudget { id, name } => "profile-unknown-budget" {
+            "id" => Code(id), "name" => Text(name),
+        },
+        BudgetAboveCeiling { id, name, requested, ceiling } => "profile-budget-above-ceiling" {
+            "id" => Code(id), "name" => Code(name),
+            "requested" => Unsigned(u128::from(*requested)),
+            "ceiling" => Unsigned(u128::from(*ceiling)),
+        },
+        RequestNotJson { source } => "profile-request-not-json" { "cause" => Record(source) },
+        RequestNotObject => "profile-request-not-object" {},
+        BudgetNotUnsigned { name } => "profile-budget-not-unsigned" { "name" => Text(name) },
+        BudgetRepeated { name } => "profile-budget-repeated" { "name" => Text(name) },
+    }
+}
 
 impl SecureProfile {
     /// The profile's stable identifier.
@@ -372,8 +433,8 @@ impl SecureProfile {
                 .iter()
                 .any(|&(earlier, _)| earlier == name)
             {
-                return Err(ProfileRefusal::MalformedRequest {
-                    reason: format!("budget {name:?} is named more than once"),
+                return Err(ProfileRefusal::BudgetRepeated {
+                    name: name.to_owned(),
                 });
             }
             let Some(index) = self.budgets.iter().position(|budget| budget.name == name) else {
@@ -439,15 +500,16 @@ impl AdmittedProfile {
         self.budget(name).unwrap_or(0)
     }
 
-    /// The JSON reader's limits: finite depth, value and string ceilings, and a repeated
-    /// member name refused ([`json::Limits::unique_members`]).
+    /// The JSON-LD source document limits: the input ceiling and finite depth, value and
+    /// string bounds. A JSON-LD document read refuses a repeated member name under every
+    /// bound.
     #[must_use]
-    pub fn json_limits(&self) -> Option<json::Limits> {
-        (self.profile.kind == Kind::DocumentIngestion).then(|| json::Limits {
+    pub fn jsonld_document_limits(&self) -> Option<JsonLdDocumentLimits> {
+        (self.profile.kind == Kind::DocumentIngestion).then(|| JsonLdDocumentLimits {
+            max_bytes: self.value("input_bytes"),
             max_depth: size(self.value("json_max_depth")),
-            max_values: self.value("json_max_values"),
+            max_values: size(self.value("json_max_values")),
             max_string_bytes: size(self.value("json_max_string_bytes")),
-            unique_members: true,
         })
     }
 
@@ -618,7 +680,6 @@ pub fn admit_json(id: &str, version: i64, request: &str) -> Result<String, Profi
 }
 
 fn parse_request(text: &str) -> Result<Vec<(String, u64)>, ProfileRefusal> {
-    let malformed = |reason: String| ProfileRefusal::MalformedRequest { reason };
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -627,11 +688,9 @@ fn parse_request(text: &str) -> Result<Vec<(String, u64)>, ProfileRefusal> {
         ..json::Limits::with_depth(2)
     };
     let value = json::read_with(text, limits)
-        .map_err(|error| malformed(format!("not valid JSON: {error}")))?;
+        .map_err(|source| ProfileRefusal::RequestNotJson { source })?;
     let Some(object) = value.as_object() else {
-        return Err(malformed(
-            "the request must be a JSON object of budget names".to_owned(),
-        ));
+        return Err(ProfileRefusal::RequestNotObject);
     };
     object
         .iter()
@@ -639,7 +698,56 @@ fn parse_request(text: &str) -> Result<Vec<(String, u64)>, ProfileRefusal> {
             value
                 .as_u64()
                 .map(|value| (name.clone(), value))
-                .ok_or_else(|| malformed(format!("budget {name:?} must be an unsigned integer")))
+                .ok_or_else(|| ProfileRefusal::BudgetNotUnsigned { name: name.clone() })
         })
         .collect()
+}
+
+/// Decode the `secure_profile` member of a document request or input-options object: an
+/// object with the profile's `id`, its `version` and an optional `budgets` object of
+/// lowered values, the same names [`admit_json`] reads and the admitted description
+/// carries. The profile must be the document ingestion profile.
+pub(crate) fn decode_document_profile(
+    value: &Value,
+    allocation: &dyn RecordAllocation,
+) -> Result<AdmittedProfile, DecodeError> {
+    let mut fields = Record::new_native(value, "secure profile object", Some(allocation))?;
+    let id: String = fields.required_native("id")?;
+    let version: i64 = fields.required_native("version")?;
+    let mut request = Vec::new();
+    if let Some(budgets) = fields.raw("budgets")? {
+        let Some(budgets) = budgets.as_object() else {
+            return Err(DecodeError::custom_native(
+                "secure profile budgets must be an object of budget names",
+                Some(allocation),
+            )
+            .within_native("budgets", Some(allocation)));
+        };
+        for (name, value) in budgets.iter() {
+            let Some(value) = value.as_u64() else {
+                return Err(DecodeError::custom_native(
+                    ProfileRefusal::BudgetNotUnsigned { name: name.clone() },
+                    Some(allocation),
+                )
+                .within_native("budgets", Some(allocation)));
+            };
+            request.push((name.clone(), value));
+        }
+    }
+    fields.deny_unknown()?;
+    let profile = SecureProfile::select(&id, version)
+        .map_err(|refusal| DecodeError::custom_native(refusal, Some(allocation)))?;
+    if profile.kind != Kind::DocumentIngestion {
+        return Err(DecodeError::custom_native(
+            format_args!("{} does not govern document input", profile.id),
+            Some(allocation),
+        ));
+    }
+    let pairs: Vec<(&str, u64)> = request
+        .iter()
+        .map(|(name, value)| (name.as_str(), *value))
+        .collect();
+    profile
+        .admit(&pairs)
+        .map_err(|refusal| DecodeError::custom_native(refusal, Some(allocation)))
 }

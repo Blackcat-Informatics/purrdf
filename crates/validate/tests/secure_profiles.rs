@@ -119,9 +119,11 @@ fn the_json_boundary_refuses_malformed_requests_beside_a_valid_neighbour() {
 #[test]
 fn the_document_profile_composes_finite_reader_limits_and_refuses_aliases() {
     let admitted = DOCUMENT_INGESTION.admit(&[]).expect("defaults");
-    let json = admitted.json_limits().expect("document profile");
-    assert_eq!((json.max_depth, json.max_values), (64, 1 << 20));
-    assert!(json.unique_members);
+    let document = admitted.jsonld_document_limits().expect("document profile");
+    assert_eq!(
+        (document.max_bytes, document.max_depth, document.max_values),
+        (16 << 20, 64, 1 << 20)
+    );
     let yaml = admitted.yaml_ld_options().expect("document profile");
     assert!(!yaml.syntax.syntax.aliases);
     assert_eq!(yaml.syntax.syntax.max_input_bytes, 16 << 20);
@@ -131,13 +133,6 @@ fn the_document_profile_composes_finite_reader_limits_and_refuses_aliases() {
             .expect("document")
             .max_allocation_bytes,
         1 << 30
-    );
-    // A duplicate member is refused at the profile's limits; the unique neighbour reads.
-    assert!(purrdf_lex::json::read_with(r#"{"a":1,"a":2}"#, json).is_err());
-    assert!(purrdf_lex::json::read_with(r#"{"a":1,"b":2}"#, json).is_ok());
-    assert!(purrdf_lex::json::read_with(&"[".repeat(65), json).is_err());
-    assert!(
-        purrdf_lex::json::read_with(&format!("{}{}", "[".repeat(64), "]".repeat(64)), json).is_ok()
     );
     // The typed views of another profile are absent.
     assert!(admitted.governor_parts().is_none() && admitted.gts_read_limits().is_none());
@@ -211,10 +206,15 @@ fn every_typed_field_reads_its_own_budget() {
         profile.admit(&request).expect("one is below every ceiling")
     };
     let document = ones(&DOCUMENT_INGESTION);
-    let json = document.json_limits().expect("document");
+    let json = document.jsonld_document_limits().expect("document");
     assert_eq!(
-        (json.max_depth, json.max_values, json.max_string_bytes),
-        (1, 1, 1)
+        (
+            json.max_bytes,
+            json.max_depth,
+            json.max_values,
+            json.max_string_bytes
+        ),
+        (1, 1, 1, 1)
     );
     let yaml = document.yaml_ld_options().expect("document");
     assert_eq!(
@@ -289,4 +289,39 @@ fn a_budget_named_twice_is_refused_beside_the_single_naming() {
     QUERY_EXECUTION
         .admit(&[("fuel", 1), ("max_answers", 2)])
         .expect("distinct names");
+}
+
+/// Each malformed-request condition is its own typed refusal that keeps its data, and the
+/// reader's own refusal stays reachable as the native cause.
+#[test]
+fn malformed_requests_keep_their_condition_data_and_native_cause() {
+    use std::error::Error as _;
+    let refuse = |request: &str| admit_json(QUERY_EXECUTION_ID, 1, request).expect_err(request);
+    let not_json = refuse("{");
+    assert!(matches!(not_json, ProfileRefusal::RequestNotJson { .. }));
+    assert!(not_json.source().is_some());
+    let repeated = refuse(r#"{"fuel":1,"fuel":2}"#);
+    assert!(matches!(
+        repeated,
+        ProfileRefusal::RequestNotJson { source }
+            if source.kind() == purrdf_lex::json::ErrorKind::DuplicateMember
+    ));
+    assert_eq!(refuse("[]"), ProfileRefusal::RequestNotObject);
+    assert_eq!(
+        refuse(r#"{"fuel":1.5}"#),
+        ProfileRefusal::BudgetNotUnsigned {
+            name: "fuel".to_owned()
+        }
+    );
+    assert_eq!(
+        QUERY_EXECUTION
+            .admit(&[("fuel", 1), ("fuel", 2)])
+            .expect_err("twice"),
+        ProfileRefusal::BudgetRepeated {
+            name: "fuel".to_owned()
+        }
+    );
+    assert!(refuse("[]").source().is_none());
+    // Every condition keeps the one host-facing code, and a valid request is admitted.
+    admit_json(QUERY_EXECUTION_ID, 1, r#"{"fuel":1}"#).expect("neighbour");
 }

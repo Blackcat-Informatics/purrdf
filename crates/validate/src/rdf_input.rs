@@ -4,14 +4,16 @@
 //! Closed input configuration shared by native and foreign RDF callers.
 
 use crate::json_config::{field, portable};
+use crate::profile::{self, AdmittedProfile};
 use purrdf_core::RdfDiagnostic;
 use purrdf_lex::allocation::{Ceiling, Memory};
 use purrdf_lex::json::record::{DecodeError, Record, RecordAllocation, Within};
 use purrdf_lex::json::{Object, Value};
 use purrdf_rdf::native_codecs::jsonld::{
     CompiledJsonLdContext, JsonLdContextFormat, JsonLdContextLimits, JsonLdContextRegistry,
-    YamlLdOptions,
+    YamlLdOptions, parse_jsonld_with_limits, parse_yamlld_with_limits,
 };
+use purrdf_rdf::native_codecs::{NativeRdfFormat, classify};
 use purrdf_rdf::{ParseOptions, ParseOutcome, parse_dataset_with};
 use std::cell::RefCell;
 
@@ -29,9 +31,19 @@ pub struct RdfInputOptions {
     pub context: Option<Value>,
     /// Caller-supplied original context document bytes and explicit formats.
     pub registry: JsonLdContextRegistry,
+    /// The admitted document ingestion profile, when the options select one. Its budgets
+    /// replace the YAML-LD controls and bound every input format's bytes.
+    pub profile: Option<AdmittedProfile>,
 }
 
 pub(crate) type Registration = (String, Vec<u8>, JsonLdContextFormat);
+
+type DecodedOptions = (
+    YamlLdOptions,
+    Option<Value>,
+    Vec<Registration>,
+    Option<AdmittedProfile>,
+);
 
 fn syntax(
     value: &Value,
@@ -156,7 +168,7 @@ fn decode(
     value: &Value,
     allocation: &dyn RecordAllocation,
     memory: &RefCell<Memory<'_, Ceiling>>,
-) -> Result<(YamlLdOptions, Option<Value>, Vec<Registration>), DecodeError> {
+) -> Result<DecodedOptions, DecodeError> {
     let mut envelope = Record::new_native(value, "RDF input options object", Some(allocation))?;
     let version: u32 = envelope.required_native("version")?;
     if version != 1 {
@@ -165,30 +177,51 @@ fn decode(
             Some(allocation),
         ));
     }
-    let decoded = envelope.required_with("yaml_ld", |value| {
-        let mut fields = Record::new_native(value, "YAML-LD input object", Some(allocation))?;
-        let options = basic_fields(&mut fields, allocation)?;
-        let context = fields
-            .raw("context")?
-            .map(|value| value.clone_with_memory(&mut memory.borrow_mut()))
-            .transpose()
-            .map_err(DecodeError::from_storage)?;
-        let registry = fields
-            .raw("registry")?
-            .map(|value| {
-                purrdf_lex::json::record::items_with_memory(
-                    value,
-                    memory,
-                    Some(allocation),
-                    |value| registration(value, allocation),
-                )
-                .map_err(|error| error.within_native("registry", Some(allocation)))
-            })
-            .transpose()?
-            .unwrap_or_default();
-        fields.deny_unknown()?;
-        Ok::<_, DecodeError>((options, context, registry))
-    })?;
+    let profile = envelope
+        .raw("secure_profile")?
+        .map(|value| {
+            profile::decode_document_profile(value, allocation)
+                .map_err(|error| error.within_native("secure_profile", Some(allocation)))
+        })
+        .transpose()?;
+    let decoded = if let Some(profile) = profile {
+        if envelope.raw("yaml_ld")?.is_some() {
+            return Err(DecodeError::custom_native(
+                "secure_profile replaces the yaml_ld controls; lower its budgets instead",
+                Some(allocation),
+            ));
+        }
+        let options = profile
+            .yaml_ld_options()
+            .expect("a decoded document profile is the document ingestion profile");
+        (options, None, Vec::new(), Some(profile))
+    } else {
+        let (options, context, registry) = envelope.required_with("yaml_ld", |value| {
+            let mut fields = Record::new_native(value, "YAML-LD input object", Some(allocation))?;
+            let options = basic_fields(&mut fields, allocation)?;
+            let context = fields
+                .raw("context")?
+                .map(|value| value.clone_with_memory(&mut memory.borrow_mut()))
+                .transpose()
+                .map_err(DecodeError::from_storage)?;
+            let registry = fields
+                .raw("registry")?
+                .map(|value| {
+                    purrdf_lex::json::record::items_with_memory(
+                        value,
+                        memory,
+                        Some(allocation),
+                        |value| registration(value, allocation),
+                    )
+                    .map_err(|error| error.within_native("registry", Some(allocation)))
+                })
+                .transpose()?
+                .unwrap_or_default();
+            fields.deny_unknown()?;
+            Ok::<_, DecodeError>((options, context, registry))
+        })?;
+        (options, context, registry, None)
+    };
     envelope.deny_unknown()?;
     Ok(decoded)
 }
@@ -200,7 +233,7 @@ fn decode(
 /// Refuses oversized, malformed, duplicate, unknown, null or mistyped records.
 pub fn options(bytes: &[u8]) -> Result<RdfInputOptions, RdfDiagnostic> {
     let limits = JsonLdContextLimits::DEFAULT;
-    let (yaml_ld, context, registry) = crate::json_config::decode(
+    let (yaml_ld, context, registry, profile) = crate::json_config::decode(
         bytes,
         "rdf-input-options",
         MAX_OPTIONS_BYTES,
@@ -218,6 +251,7 @@ pub fn options(bytes: &[u8]) -> Result<RdfInputOptions, RdfDiagnostic> {
         yaml_ld,
         context,
         registry: JsonLdContextRegistry::new_with_formats(registry)?,
+        profile,
     })
 }
 
@@ -232,6 +266,12 @@ pub fn parse(
     input_options: Option<&[u8]>,
 ) -> Result<ParseOutcome, RdfDiagnostic> {
     let configuration = input_options.map(options).transpose()?;
+    if let Some(profile) = configuration
+        .as_ref()
+        .and_then(|options| options.profile.as_ref())
+    {
+        return parse_under_profile(bytes, media_type, base, profile);
+    }
     let empty = Value::Object(Object::new());
     let compiled = configuration
         .as_ref()
@@ -254,6 +294,53 @@ pub fn parse(
             yaml_ld_context: compiled.as_ref(),
         },
     )
+}
+
+/// Parse under the document ingestion profile's budgets: every format is refused past
+/// `input_bytes`; JSON-LD reads under the profile's document and expansion limits and
+/// YAML-LD under its admission controls and expansion limit. The other formats carry the
+/// byte ceiling only.
+fn parse_under_profile(
+    bytes: &[u8],
+    media_type: &str,
+    base: Option<&str>,
+    profile: &AdmittedProfile,
+) -> Result<ParseOutcome, RdfDiagnostic> {
+    let ceiling = profile
+        .input_bytes()
+        .expect("an admitted options profile is the document ingestion profile");
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > ceiling {
+        return Err(RdfDiagnostic::error(
+            "secure-profile-input-limit",
+            format!(
+                "input is {} bytes; {} admits at most {ceiling}",
+                bytes.len(),
+                profile.profile().id()
+            ),
+        ));
+    }
+    let expansion = profile
+        .jsonld_expansion_limits()
+        .expect("an admitted options profile is the document ingestion profile");
+    match classify(media_type)? {
+        NativeRdfFormat::JsonLd => parse_jsonld_with_limits(
+            bytes,
+            base,
+            &profile
+                .jsonld_document_limits()
+                .expect("an admitted options profile is the document ingestion profile"),
+            &expansion,
+        ),
+        NativeRdfFormat::YamlLd => parse_yamlld_with_limits(
+            bytes,
+            base,
+            &profile
+                .yaml_ld_options()
+                .expect("an admitted options profile is the document ingestion profile"),
+            &expansion,
+        ),
+        _ => parse_dataset_with(bytes, media_type, base, &ParseOptions::default()),
+    }
 }
 
 #[cfg(test)]

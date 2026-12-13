@@ -137,7 +137,7 @@ identifier and version.
 
 | Profile | Boundary | Composes | Network policy |
 |---|---|---|---|
-| `purrdf-secure-document-ingestion` | Document ingestion | The shared JSON reader limits with repeated member names refused, YAML-LD admission controls with aliases refused, the JSON-LD expansion allocation. JSON-LD document parsing keeps its own fixed limits | Denied |
+| `purrdf-secure-document-ingestion` | Document ingestion | The JSON-LD source document limits (input bytes, depth, values, string bytes) with repeated member names refused, YAML-LD admission controls with aliases refused, the JSON-LD expansion allocation. A host selects it with the `secure_profile` member of a document request or of the RDF input options; the profile replaces the `yaml_ld` and `expansion` controls, and formats other than JSON-LD and YAML-LD take the input byte ceiling only | Denied |
 | `purrdf-secure-query-execution` | Query and update | The SPARQL execution governors, every dimension named; an `UPDATE` takes the same ceilings without the answer cap | Catalog, deny by default |
 | `purrdf-secure-offline-reasoning` | Offline reasoning | The entailment-regime stored-fact, join-step and term-arena limits | Denied |
 | `purrdf-secure-gts-import` | GTS container, signatures | The GTS whole-read limits, finite in every dimension, beside the caller-pinned authenticated import | Denied |
@@ -145,7 +145,7 @@ identifier and version.
 A published budget is the largest value a caller may select under the profile. A request may
 lower a budget and may not raise it, name an unknown budget, or select an unknown identifier
 or version; each refusal has a stable code (`unknown-profile`, `unsupported-version`,
-`unknown-budget`, `budget-above-ceiling`, `malformed-request`). A profile names no wall
+`unknown-budget`, `budget-above-ceiling`, `malformed-request`; the last has four typed causes in Rust). A profile names no wall
 deadline, which is the host's clock. The query profile's network policy is the deny-by-default
 host network profile: the caller lists each reachable destination and the host transport
 enforces the resolved-address boundary.
