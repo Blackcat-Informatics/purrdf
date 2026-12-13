@@ -75,3 +75,40 @@ still live when the window closes. Report allocation requests, total requested
 bytes, retained bytes and peak working bytes per operation. Neither result
 includes fixture construction or a cost for compatibility outside the
 shared JSON workload.
+
+## Recorded results
+
+Conditions: `rustc 1.102.0-nightly (2026-11-16)`, x86_64 Linux 7.3, AMD
+Ryzen AI Max+ 395 with 32 logical CPUs and the `performance` governor,
+`serde 1.0.230` and `serde_json 1.0.157`, the `[profile.bench]` above
+(`opt-level = 3`, fat LTO, one codegen unit). The process was not pinned to a
+CPU. Each timing value is the median of 100 samples. The allocation figures
+are exact counts for one operation of each executable's counting allocator.
+
+Throughput is bytes of JSON per second. Decode borrows each host name from
+the input, and encode writes into a fresh buffer.
+
+| Operation | Records | Derived | Handwritten | Serde |
+| --- | ---: | ---: | ---: | ---: |
+| Decode | 16 | 111.5 MiB/s | 105.5 MiB/s | 895.4 MiB/s |
+| Decode | 256 | 110.7 MiB/s | 102.7 MiB/s | 901.0 MiB/s |
+| Encode | 16 | 230.6 MiB/s | 139.8 MiB/s | 1.148 GiB/s |
+| Encode | 256 | 145.2 MiB/s | 153.9 MiB/s | 1.594 GiB/s |
+
+Allocation requests, requested bytes, retained bytes and peak working bytes
+for one operation:
+
+| Operation | Records | Derived | Handwritten | Serde |
+| --- | ---: | --- | --- | --- |
+| Decode | 16 | 53, 9896, 384, 968 | 53, 9896, 384, 968 | 3, 672, 384, 384 |
+| Decode | 256 | 777, 155816, 6144, 6728 | 777, 155816, 6144, 6728 | 7, 12192, 6144, 6144 |
+| Encode | 16 | 121, 11816, 1024, 1807 | 121, 11816, 1024, 1807 | 8, 2040, 1024, 1024 |
+| Encode | 256 | 1805, 182456, 16384, 17167 | 1805, 182456, 16384, 17167 | 12, 32760, 16384, 16384 |
+
+The derived and handwritten PurRDF mappings request identical allocations,
+and both retain the same bytes as Serde: the difference is in transient
+requests and in time. In this workload the PurRDF decoder takes about eight
+times as long as Serde and requests about 110 times as many allocations at 256
+records. The derive costs nothing measurable over the handwritten mapping.
+The comparison does not isolate the cause of the gap with a compiled-in
+Serde visitor.

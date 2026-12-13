@@ -47,6 +47,22 @@ inspection and `purrdf-lex` for fallible storage. `purrdf-model-derive` runs on
 the compiler host and adds no runtime library. The closure contains no external
 Cargo packages or build scripts.
 
+A consumer outside the PurRDF workspace that depends only on `purrdf-model`
+and runs the [wire configuration example](examples/wire_config.rs) resolves
+exactly five packages: the consumer, `purrdf-model`, `purrdf-model-derive`,
+`purrdf-hash` and `purrdf-lex`. `cargo tree -e normal,build --target all`
+lists no external package for the consumer, the runtime or the derive. The
+derive alone resolves `purrdf-hash`. The consumer builds in release
+mode natively and for the `wasm32-unknown-unknown` target, and the native run
+exits with status 0. Recorded with `rustc 1.102.0-nightly
+(2026-11-16)` on x86_64 Linux.
+
+Adding the model to the umbrella leaves the external packages of `purrdf`
+unchanged: before and after, `purrdf` and `purrdf-rdf` each resolve `cfg-if`,
+`getrandom`, `libc`, `r-efi`, `windows-link` and `windows-sys`, and
+`purrdf-toml` resolves `libc`, `windows-link` and `windows-sys`. The model
+contributes none of them.
+
 Vectors map to sequences, including vectors of octets. Use a borrowed slice
 or `Cow<[u8]>` for a binary scalar. For text, use a borrowed string slice
 when the codec can borrow, `Cow<str>` when it may transform the input, or
@@ -139,10 +155,19 @@ an explicit representation and decode its result when checking a round trip.
 
 | Adapter | Native representation | Requires another application representation |
 | --- | --- | --- |
-| `json::Json` | Records and text-keyed maps, sequences, finite numbers, exact integer lexemes and borrowed unescaped text. `null` represents unit or absence in the selected model. | Binary scalars, non-text map keys, a present option whose value encodes as `null`, non-finite floats and enum compounds. |
-| `cbor::Cbor` | Typed keys, distinct text and byte strings, wide integers, floats and explicit option arrays. Definite text and byte strings can borrow the input. | Enum compounds and tags with no native typed representation. |
-| `yaml::Yaml` | Single documents and streams, Core scalar map keys, records, sequences, finite numbers, null and bounded alias expansion. | Binary scalars, collection keys, enum compounds, non-Core tags and a present option whose value encodes as null. |
+| `json::Json` | Records and text-keyed maps, sequences, finite numbers, exact integer lexemes and borrowed unescaped text. `null` represents unit or absence in the selected model. | Binary scalars, temporal values, non-text map keys, a present option whose value encodes as `null`, non-finite floats and enum compounds. |
+| `cbor::Cbor` | Typed keys, distinct text and byte strings, wide integers, floats and explicit option arrays. Definite text and byte strings can borrow the input. | Temporal values, enum compounds and tags with no native typed representation. |
+| `yaml::Yaml` | Single documents and streams, Core scalar map keys, records, sequences, finite numbers, null and bounded alias expansion. | Binary scalars, temporal values, collection keys, enum compounds, non-Core tags and a present option whose value encodes as null. |
+| `purrdf_toml::typed::Toml` | Tables and text-keyed maps, arrays, exact integers, finite floats and the four TOML date and time kinds with their validated spelling. Absent keys are absent options. | A null, a present option that encodes as null and a map or array element with no TOML spelling. |
+| `xml::Xml` | Elements and attributes under an explicit layout, with namespace-aware names and repeated children as sequences. | Any field the layout does not place. See [the XML mapping guide](XML.md). |
 | `purrdf::resource` | Caller-mapped named or default graph resources, canonical XSD values, RDF lists and references. Native fields retain original RDF term identity and statement metadata stays in a separate layer. | Mapping a directional, language-tagged or noncanonical literal to a plain Rust string or number. Select a native `TermValue` field to retain the original RDF term. |
+
+A TOML local date-time decoded into the typed `LocalDateTime` is refused by
+the JSON and CBOR writers at its field path. Encode its validated spelling as
+text to carry the value. The `purrdf-toml` typed test
+`json_and_cbor_require_an_explicit_temporal_representation` asserts the
+refusal with `check_encoding`, the text representation, and the parse back to
+the original kind.
 
 See the umbrella
 [literal fidelity example](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/purrdf/examples/model_fidelity.rs)
