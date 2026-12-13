@@ -277,6 +277,7 @@ dependencies = [
  "purrdf-core",
  "purrdf-hash",
  "purrdf-lex",
+ "purrdf-regex",
  "purrdf-xsd",
 ]
 

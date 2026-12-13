@@ -444,14 +444,26 @@ fn tag_characters_are_the_emacs_alphanumerics() {
     }
 }
 
-/// Drawer names use the same alphanumerics with `_` and `-`.
+/// Drawer names are the word constituents of the Org syntax table plus `-`
+/// and `_`: superscripts, apostrophes, symbols and emoji belong to a name, and
+/// the modifier letters and feminine ordinal that Emacs treats as punctuation
+/// do not.
 #[test]
-fn drawer_names_are_the_emacs_alphanumerics() {
+fn drawer_names_are_org_word_constituents() {
     for (name, drawer) in [
         ("NOTE\u{301}", true),
         ("NOTE_a-b", true),
-        ("NOTE\u{b2}", false),
+        ("NOTE\u{b2}", true),
+        ("Bob's", true),
+        ("a$b", true),
+        ("a\u{b7}b", true),
+        ("a\u{1f600}", true),
         ("NOTE@", false),
+        ("a\u{aa}", false),
+        ("a\u{2d0}", false),
+        ("a\u{e46}", false),
+        ("a\u{1fbf0}", false),
+        ("a b", false),
     ] {
         let text = format!("* T\n:{name}:\nx\n:END:\n");
         let doc = analyze("https://example.org/notebook", text.as_bytes(), &profile()).unwrap();

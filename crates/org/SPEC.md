@@ -41,10 +41,12 @@ Recognize unindented stars followed by a space as a heading. Its parent
 is the nearest preceding open heading with fewer stars. Record the
 level spelling, configured task word, priority cookie, title and individual
 trailing tags. Recognize planning keywords on the immediately following
-line. A tag character is an Emacs `[:alnum:]` character (general category
-Letter, Mark, `Nd` or `Nl`) or one of `_@#%`, so a combining mark belongs
-to a tag and a superscript or enclosed digit does not. A drawer name uses
-the same alphanumerics with `_` and `-`. A priority cookie holds one ASCII
+line. A tag character is an Emacs `[:alnum:]` character (Unicode 16.0 general
+category Letter, Mark, `Nd` or `Nl`) or one of `_@#%`, so a combining mark
+belongs to a tag and a superscript or enclosed digit does not. A drawer name
+character is a word constituent of the Org mode syntax table, `-` or `_`; the
+enumerated set, with the Emacs and Org versions it was read from, is in
+the crate source. A priority cookie holds one ASCII
 letter of either case or a number from 0 to 64 without a leading zero.
 Preserve drawer and logbook boundaries and property keys and values.
 A heading closes the preceding drawer context. A property drawer is

@@ -1197,3 +1197,17 @@ fn document_id_is_protected() {
     );
     assert_eq!(edit_fault(&doc, &[remove(other, Kind::Property)]), Ok(()));
 }
+
+// A comment needs a space or the line end after its hash. The leading comment
+// lets a zeroth-section property drawer carry the document ID; a hash and a
+// tab is a paragraph, so the drawer is generic and names nothing.
+#[test]
+fn a_hash_and_tab_is_not_a_comment() {
+    let p = profile();
+    for (lead, protected) in [("# \n", true), ("#\n", true), ("#\t\n", false)] {
+        let text = format!("{lead}:PROPERTIES:\n:ID: file\n:END:\n* H\n");
+        let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+        let drawer = (0..doc.nodes().len()).any(|i| doc.nodes()[i].kind == Kind::Id);
+        assert_eq!(drawer, protected, "{lead:?}");
+    }
+}

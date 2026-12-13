@@ -256,7 +256,9 @@ fn property(line: &str) -> Option<(&str, &str)> {
     (!key.is_empty()).then(|| (key, rest.trim_matches(SPACE)))
 }
 
-fn ordinary(line: &str, indented: bool, after_heading: bool) -> Kind {
+fn ordinary(line: &str, raw: &str, after_heading: bool) -> Kind {
+    let indented = raw.starts_with(SPACE);
+    let lead = raw.trim_start_matches(SPACE);
     let token = first_word(line);
     if line.is_empty() {
         Kind::Blank
@@ -268,7 +270,7 @@ fn ordinary(line: &str, indented: bool, after_heading: bool) -> Kind {
         Kind::Diary
     } else if line.starts_with("#+") {
         Kind::Directive
-    } else if line == "#" || line.starts_with("# ") {
+    } else if lead == "#" || lead.starts_with("# ") {
         Kind::Comment
     } else if matches!(token, "-" | "+")
         || (indented && token == "*")
@@ -488,7 +490,7 @@ pub(super) fn parse(text: &str, profile: &Profile<'_>) -> Result<Vec<Node>, OrgE
             } else if open == Kind::Properties && property(line).is_some() {
                 Kind::Property
             } else {
-                ordinary(line, raw.starts_with(SPACE), false)
+                ordinary(line, raw, false)
             }
         } else {
             let opener = drawer_kind(line).map(|k| {
@@ -515,7 +517,7 @@ pub(super) fn parse(text: &str, profile: &Profile<'_>) -> Result<Vec<Node>, OrgE
                 leading = false;
                 continue;
             }
-            ordinary(line, raw.starts_with(SPACE), planning_here)
+            ordinary(line, raw, planning_here)
         };
         // An opener without a closing line before the next heading is text.
         let kind = if is_begin && kind == Kind::Directive {
