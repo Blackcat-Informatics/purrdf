@@ -37,7 +37,9 @@ contract; this file covers cost.
   computed key values from the query arena after expression evaluation.
   Small heap windows keep projected keys for a retained prefix or suffix and
   one candidate row. Resident input can keep its row buffer while evaluating
-  keys. Key evaluation and projection still visit every input row.
+  keys. Eligible sole-variable keys read their linked column directly.
+  Resident keys store computed term identifiers or owned RDF values.
+  Key evaluation and projection still visit every input row.
 - **Triple sort keys.** Component comparison uses an inline work list and
   admits extra scratch space for deeper keys.
 

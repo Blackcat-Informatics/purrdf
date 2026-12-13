@@ -543,7 +543,7 @@ pub(crate) struct OrderSequence<'e, I: ViewTermId> {
 
 enum ResidentOrderValue {
     Computed(crate::scratch::ScratchId),
-    Owned(crate::WorkspaceTerm),
+    Owned(TermValue),
 }
 
 impl ResidentOrderValue {
@@ -577,7 +577,10 @@ impl OrderValues {
             Self::Resident(values) => values.push(
                 term.map(|term| match term {
                     SolutionTerm::Computed(id) => Ok(ResidentOrderValue::Computed(id)),
-                    SolutionTerm::Existing(_) => own(term).map(ResidentOrderValue::Owned),
+                    SolutionTerm::Existing(_) => own(term)?
+                        .into_resident()
+                        .map(ResidentOrderValue::Owned)
+                        .map_err(|_| EvalError::internal("resident ORDER received a bounded term")),
                 })
                 .transpose()?,
             ),
@@ -809,6 +812,22 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
         self.key
     }
 
+    fn accept_key<D: DatasetView<Id = I> + Sync>(
+        &mut self,
+        row: RetainedRow<I>,
+        term: Option<SolutionTerm<I>>,
+        ctx: &EvalCtx<'_, D>,
+    ) -> Result<(), EvalError> {
+        self.values.push(term, ctx)?;
+        self.key += 1;
+        if self.key == self.linked.len() {
+            self.rows.put_back(row)?;
+        } else {
+            self.row = Some(row);
+        }
+        Ok(())
+    }
+
     pub(crate) fn step<'d, D: DatasetView<Id = I> + Sync>(
         mut self,
         node: &GraphPattern,
@@ -818,6 +837,9 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
         if expressions.len() != self.linked.len() {
             return Err(EvalError::internal("ORDER changed its key count"));
         }
+        let direct = matches!(&self.values, OrderValues::Resident(_))
+            && ctx.expression_barrier.observed().is_none()
+            && !crate::expr::observes_numeric_cost(ctx);
         loop {
             let mut frame = if let Some(frame) = self.active.take() {
                 frame
@@ -836,8 +858,17 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                     self.rows.put_back(row)?;
                     continue;
                 }
+                let linked = &mut self.linked[self.key];
+                if direct
+                    && let Some(term) = linked
+                        .as_ref()
+                        .and_then(|linked| linked.sole_variable(&row))
+                {
+                    self.accept_key(row, term, ctx)?;
+                    continue;
+                }
                 crate::vm::RowExpressionFrame::begin(
-                    self.linked[self.key].take().expect("one ORDER key link"),
+                    linked.take().expect("one ORDER key link"),
                     row,
                     ctx,
                 )?
@@ -850,13 +881,7 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
                 crate::vm::VmStep::Value(value) => {
                     let (linked, row, term, _evidence) = frame.finish_term(value)?;
                     self.linked[self.key] = Some(linked);
-                    self.values.push(term, ctx)?;
-                    self.key += 1;
-                    if self.key == expressions.len() {
-                        self.rows.put_back(row)?;
-                    } else {
-                        self.row = Some(row);
-                    }
+                    self.accept_key(row, term, ctx)?;
                 }
             }
         }
@@ -7641,7 +7666,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         let text = format!(
-            "SELECT ?row WHERE {{ VALUES ?row {{ {values} }} }} ORDER BY <urn:order:first>(?row) <urn:order:second>(?row)"
+            "SELECT ?row WHERE {{ VALUES ?row {{ {values} }} }} ORDER BY <urn:order:first>(?row) ?row <urn:order:second>(?row)"
         );
         let parse = |suffix: &str| {
             purrdf_sparql_algebra::SparqlParser::new()
