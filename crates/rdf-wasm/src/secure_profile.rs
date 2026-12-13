@@ -49,6 +49,10 @@ pub(crate) fn admit(id: &str, version: f64, request: Option<&str>) -> Result<Str
 /// Throws for an unknown identifier or version, an unknown budget, a budget above its
 /// ceiling and a malformed request.
 #[wasm_bindgen(js_name = secureProfileAdmit)]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen receives the optional JavaScript string by value across the FFI boundary"
+)]
 pub fn secure_profile_admit(
     id: &str,
     version: f64,
