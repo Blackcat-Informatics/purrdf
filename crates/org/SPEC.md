@@ -50,7 +50,8 @@ colons, so `:a::b:` is the tags `a`, an empty one and `b`. A list counter
 (`[@3]`, `[@a]`, `[@start:3]`) may precede a checkbox. A planning keyword,
 in any letter case, starts the line after a heading and needs no separator
 after its colon. A directive is `#+` followed by a name without whitespace
-and a colon. A commented heading keeps `COMMENT` in its title. The other
+and a colon. Whitespace in these names is Emacs whitespace syntax. A table.el table (border lines of plus and dash
+runs, closed by a border line) is table text, and a `#+begin:` line with a closing `#+end:` line is a dynamic block. A commented heading keeps `COMMENT` in its title. The other
 Org elements (fixed-width lines, babel calls, horizontal rules, clocks) are
 text or directives of the matching shape.
 The classification table `tests/data/boundaries.tsv` records what Org reads for these

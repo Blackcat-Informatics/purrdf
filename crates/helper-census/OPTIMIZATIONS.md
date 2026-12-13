@@ -3,7 +3,8 @@
 # Optimizing runs of `helper-census`
 
 `helper-census` is a host tool: the structural census of the workspace's Rust, the
-checker behind `scripts/check-shared-helpers.py`, and the non-Rust ratchet. It is not
+checker behind `scripts/check-shared-helpers.py`, the Cargo policy checks and the
+non-Rust ratchet. It is not
 shipped and is not a production path. It has no README; `helper-census --help` prints
 the modes, and the crate documentation is `src/main.rs`.
 
@@ -14,6 +15,12 @@ the modes, and the crate documentation is `src/main.rs`.
   and borrow spellings is found as one group.
 - The non-Rust ratchet compares the target tree with the merge-base by path, with no
   rename detection.
+- `--cargo-policy` acquires each Cargo request, git listing and committed file once per
+  invocation and shares it between the checks that read it. Requests that differ in
+  any argument (the full graph, a `--filter-platform` graph, an `--all-features`
+  graph, `--no-deps` and each `--unit-graph`) stay separate inputs. Nothing is kept
+  between invocations, so no stored state has to be proved current. Each run prints
+  its cargo, git, JSON, TOML and file-read counts on standard error.
 
 ## Opt-in
 
@@ -22,6 +29,11 @@ the modes, and the crate documentation is `src/main.rs`.
   `--non-rust-ratchet`, `--wasm-imports FILE`, `--job-homes`, `--dump-ledger` and
   others listed by `--help`.
 - **Narrow the root.** `--root DIR` and `--ledger FILE` select the tree and ledger.
+- **Group or select Cargo checks.** `--cargo-policy` with no check name runs every
+  Cargo policy check over one evidence owner; naming checks (`toolchain`,
+  `build-profiles`, `banned-deps`, `ledger-complete`, `layers`, `ring-fence`,
+  `test-shards`) runs only those. `toolchain` needs no Cargo invocation at all, and
+  `build-profiles` is the only check that asks for unit graphs.
 - **Ratchet target.** `--non-rust-ratchet` takes `--base REV` or `--merge-base-with
   REF` and `--target (index | worktree | rev:REV)`. Use `--target index` to check only
   staged files:
