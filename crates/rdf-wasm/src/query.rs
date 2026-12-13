@@ -1804,7 +1804,6 @@ impl QueryEngine {
         max_intermediate_cells: Option<i64>,
         max_scratch_bytes: Option<i64>,
         max_remote_requests: Option<i64>,
-        max_live_bytes: Option<i64>,
         max_udf_depth: Option<i64>,
         unlimited_udf_depth: Option<bool>,
         cancel: Option<CancellationToken>,
@@ -1812,6 +1811,7 @@ impl QueryEngine {
         xpath_regex: Option<String>,
         now: Option<JsValue>,
         entropy_seed: Option<JsValue>,
+        max_live_bytes: Option<i64>,
     ) -> Result<QueryOutcome, JsValue> {
         let args = decode_governor_args(
             fuel,
@@ -1900,7 +1900,6 @@ impl QueryEngine {
         max_intermediate_cells: Option<i64>,
         max_scratch_bytes: Option<i64>,
         max_remote_requests: Option<i64>,
-        max_live_bytes: Option<i64>,
         max_udf_depth: Option<i64>,
         unlimited_udf_depth: Option<bool>,
         cancel: Option<CancellationToken>,
@@ -1908,6 +1907,7 @@ impl QueryEngine {
         xpath_regex: Option<String>,
         now: Option<JsValue>,
         entropy_seed: Option<JsValue>,
+        max_live_bytes: Option<i64>,
     ) -> Result<EntailmentQueryOutcome, JsValue> {
         let args = decode_governor_args(
             fuel,
@@ -1992,7 +1992,6 @@ impl QueryEngine {
         max_intermediate_cells: Option<i64>,
         max_scratch_bytes: Option<i64>,
         max_remote_requests: Option<i64>,
-        max_live_bytes: Option<i64>,
         max_udf_depth: Option<i64>,
         unlimited_udf_depth: Option<bool>,
         cancel: Option<CancellationToken>,
@@ -2000,6 +1999,7 @@ impl QueryEngine {
         xpath_regex: Option<String>,
         now: Option<JsValue>,
         entropy_seed: Option<JsValue>,
+        max_live_bytes: Option<i64>,
     ) -> Result<UpdateOutcome, JsValue> {
         let args = decode_governor_args(
             fuel,

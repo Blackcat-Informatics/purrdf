@@ -1355,7 +1355,6 @@ export async function ready(wasmBytesOrUrl) {
           o.maxIntermediateCells,
           o.maxScratchBytes,
           o.maxRemoteRequests,
-          o.maxLiveBytes,
           o.maxUdfDepth,
           o.unlimitedUdfDepth,
           o.cancel,
@@ -1363,6 +1362,7 @@ export async function ready(wasmBytesOrUrl) {
           o.xpathRegex,
           o.now,
           o.entropySeed,
+          o.maxLiveBytes,
         ),
       );
     };
@@ -1394,7 +1394,6 @@ export async function ready(wasmBytesOrUrl) {
           o.maxIntermediateCells,
           o.maxScratchBytes,
           o.maxRemoteRequests,
-          o.maxLiveBytes,
           o.maxUdfDepth,
           o.unlimitedUdfDepth,
           o.cancel,
@@ -1402,6 +1401,7 @@ export async function ready(wasmBytesOrUrl) {
           o.xpathRegex,
           o.now,
           o.entropySeed,
+          o.maxLiveBytes,
         ),
       );
     };
@@ -1423,7 +1423,6 @@ export async function ready(wasmBytesOrUrl) {
           o.maxIntermediateCells,
           o.maxScratchBytes,
           o.maxRemoteRequests,
-          o.maxLiveBytes,
           o.maxUdfDepth,
           o.unlimitedUdfDepth,
           o.cancel,
@@ -1431,6 +1430,7 @@ export async function ready(wasmBytesOrUrl) {
           o.xpathRegex,
           o.now,
           o.entropySeed,
+          o.maxLiveBytes,
         ),
       );
     };
