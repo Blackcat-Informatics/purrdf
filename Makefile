@@ -144,14 +144,11 @@ workspace-gate: ## Run the compiler and hygiene checks behind the hosted `worksp
 	cargo run -q --locked -p helper-census -- --workflow-security
 	cargo run -q --locked -p helper-census -- --crate-docs
 	$(MAKE) cargo-source-policy CARGO_POLICY_HELPER="$(CARGO_TARGET_DIR)/debug/helper-census"
-	python3 scripts/check-toolchain-pin.py
-	python3 scripts/check-toolchain-pin.py --self-test
+	cargo run -q --locked -p helper-census -- --cargo-policy
 	python3 scripts/check-gate-parity.py --self-test
 	python3 scripts/check-gate-parity.py
 	python3 scripts/check-stream-chunk.py --self-test
 	python3 scripts/check-stream-chunk.py
-	python3 scripts/check-build-profiles.py --self-test
-	python3 scripts/check-build-profiles.py
 	python3 scripts/check-iri-resolver-singleton.py
 	python3 scripts/check-serializer-rewinds.py --self-test
 	python3 scripts/check-serializer-rewinds.py
@@ -171,11 +168,6 @@ workspace-gate: ## Run the compiler and hygiene checks behind the hosted `worksp
 	python3 scripts/build-private-wasm.py --self-test
 	python3 bindings/python/purrdf_build_backend.py --self-test
 	python3 scripts/package-licenses.py --check
-	python3 scripts/check-banned-deps.py --self-test
-	python3 scripts/check-banned-deps.py
-	python3 scripts/check-banned-deps.py --ledger-complete
-	python3 scripts/check-layers.py --self-test
-	python3 scripts/check-layers.py
 	cargo run -q --locked -p helper-census -- --self-test
 	cargo run -q --locked -p helper-census -- --non-rust-ratchet --merge-base-with $(PURRDF_RATCHET_BASE) --target worktree
 	python3 scripts/check-shared-helpers.py --self-test
@@ -213,8 +205,6 @@ workspace-gate: ## Run the compiler and hygiene checks behind the hosted `worksp
 	python3 scripts/cleanroom/provenance.py --self-test
 	python3 scripts/check-tracked-paths.py --self-test
 	python3 scripts/check-tracked-paths.py
-	python3 scripts/check-test-shards.py --self-test
-	python3 scripts/check-test-shards.py
 	python3 scripts/benchmark-acquire.py --self-test
 	python3 scripts/watdiv-queries.py --offline-self-test
 	python3 scripts/lubm-queries.py --offline-self-test
@@ -673,8 +663,8 @@ cargo-source-policy: ## Check locked dependency versions and admitted sources.
 
 
 layer-hygiene: ## Prove every first-party crate edge is one layers.toml allows, and the table is exact.
-	python3 scripts/check-layers.py --self-test
-	python3 scripts/check-layers.py
+	cargo run -q --locked -p helper-census -- --self-test
+	cargo run -q --locked -p helper-census -- --cargo-policy layers
 
 helpers-hygiene: ## Prove helpers-ledger.toml holds (one home per job, no forbidden copy, no stale exemption, no cross-crate #[path]) and every hash domain is a unique, prefix-free purrdf_hash::Domain.
 	cargo run -q --locked -p helper-census -- --self-test
@@ -700,8 +690,8 @@ thread-local-hygiene: ## Prove every thread_local! in crates/ is in the wasm int
 	python3 scripts/check-thread-locals.py
 
 build-profile-hygiene: ## Prove the gate really compiles at opt-level 3 with debug-assertions and overflow-checks on.
-	python3 scripts/check-build-profiles.py --self-test
-	python3 scripts/check-build-profiles.py
+	cargo run -q --locked -p helper-census -- --self-test
+	cargo run -q --locked -p helper-census -- --cargo-policy build-profiles
 
 rdf-core-hygiene: ## Prove the kernel ring-fence: no PyO3 in purrdf-core; the root and the ring-fenced crates depend only on what layers.toml lists.
 	@tree=$$(cargo tree --locked --color never -p purrdf-core --edges normal -f "{p}") || { echo "FAIL: cargo tree errored"; exit 1; }; \
@@ -713,7 +703,7 @@ rdf-core-hygiene: ## Prove the kernel ring-fence: no PyO3 in purrdf-core; the ro
 	@# The root (`root` in layers.toml) must have zero runtime dependencies, and
 	@# every crate whose row carries `external` may depend only on its row's
 	@# `deps` and `external`, counting every target's normal edges.
-	python3 scripts/check-layers.py --ring-fence
+	cargo run -q --locked -p helper-census -- --cargo-policy ring-fence
 
 cnschema-probe: ## Reproduce the pinned cnSchema 4.0 round-trip evidence (fetches by digest; not a CI gate).
 	python3 scripts/cnschema-probe.py --self-test

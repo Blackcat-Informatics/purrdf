@@ -117,7 +117,7 @@ INVOCATION = re.compile(  # noqa: E501
 )
 HELPER_POLICY_INVOCATION = re.compile(
     r"\bcargo\s+run\b[^\n;&|#]*?\s(?:-p|--package)\s+helper-census\s+--\s+"
-    r"(--(?:no-features|python-binding-tests|glossary-gate|self-test|check-job-homes))([^\n;&|#]*)",
+    r"(--(?:no-features|python-binding-tests|glossary-gate|self-test|check-job-homes|cargo-policy))([^\n;&|#]*)",
     re.MULTILINE,
 )
 
@@ -597,7 +597,7 @@ def self_test() -> int:
     # And the neighbour for that rule: an argument-identical pair is NOT refused.
     # Without this, "refuse whenever the strings differ at all" would pass above
     # while refusing every correctly paired gate.
-    if any("check-banned-deps" in problem for problem in divergence(real_makefile, real_workflows)):
+    if any("check-shared-helpers" in problem for problem in divergence(real_makefile, real_workflows)):
         print("SELF-TEST FAIL: a correctly paired gate with two argument forms was refused")
         ok = False
     else:

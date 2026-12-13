@@ -51,6 +51,7 @@ name = "helper-census"
 version = "5.1.2"
 dependencies = [
  "proc-macro2",
+ "purrdf-glob",
  "purrdf-hash",
  "purrdf-jsonschema",
  "purrdf-lex",

@@ -23,7 +23,7 @@
 #   sites             = scripts/simd-asm-manifest.toml site ids; every symbol a
 #                       site measures must lie in the home crate.
 #   replaces_external = external packages the home replaces; each must be banned
-#                       in scripts/check-banned-deps.py.
+#                       by `helper-census --cargo-policy banned-deps`.
 #   enforced          = true: a forbidden match outside the home fails the gate.
 #                       false: the job still has copies; --census and --count
 #                       report them. A job with no copies left must be enforced.
