@@ -56,7 +56,7 @@ fn no_profile_applies_unless_selected_and_selection_is_exact() {
         "PURRDF-SECURE-QUERY-EXECUTION",
         " purrdf-secure-query-execution",
     ] {
-        let refusal = SecureProfile::select(id, VERSION).expect_err(id);
+        let refusal = SecureProfile::select(id, i64::from(VERSION)).expect_err(id);
         assert_eq!(refusal.code(), "unknown-profile");
     }
     for version in [-1, 0, 2, i64::from(u32::MAX) + 2] {
