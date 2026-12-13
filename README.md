@@ -584,6 +584,7 @@ surfaces install no federation resolver, and the core ships no HTTP client.
 | [`purrdf-json`](./crates/json/) | Ordered JSON byte-cover codec. |
 | [`purrdf-toml`](./crates/toml/) | Lossless TOML 1.1 model and verified RDF byte-cover codec. |
 | [`purrdf-mime`](./crates/mime/) | Lossless original-byte MIME codec with ordered occurrences and shared cover verification. |
+| [`purrdf-org`](./crates/org/) | Org notebooks with verified byte coverage, graph authoring and typed edits. |
 | [`purrdf-glob`](./crates/glob/) | Compiled Unicode glob matching with explicit surfaces and metered execution. |
 | [`purrdf-jsonschema`](./crates/jsonschema/) | Native JSON Schema drafts 2020-12, 2019-09 and 07. |
 | [`purrdf-slice`](./crates/slice/) | Slice catalogs, artifact ownership and dependencies. |

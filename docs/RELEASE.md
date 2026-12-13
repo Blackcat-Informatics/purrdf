@@ -170,6 +170,7 @@ workflow, the bootstrap script and the crates.io preflight all source, and which
 - `purrdf-conformance-kit`
 - `purrdf-markdown`
 - `purrdf-mime`
+- `purrdf-org`
 - `purrdf-json`
 - `purrdf-toml`
 - `purrdf-yaml`
@@ -258,13 +259,14 @@ first tagged run can publish the complete workspace in dependency order.
    records; deleting a crate would undo the setup. Yank can be reversed with
    `cargo yank --undo --version 0.0.0 "$new_crate"`.
 
-### Outstanding bootstrap: `purrdf-regex`, `purrdf-model-derive`, `purrdf-model`, and `purrdf-capnp`
+### Outstanding bootstrap: `purrdf-regex`, `purrdf-model-derive`, `purrdf-model`, `purrdf-capnp`, and `purrdf-org`
 
-Four crates are in the release set above without crates.io records.
+Five crates are in the release set above without crates.io records.
 `purrdf-regex` is the **third** crate in the publish order.
 `purrdf-model-derive` is the **eighth** crate in the publish order.
 `purrdf-model` is the **ninth** crate in the publish order.
 `purrdf-capnp` is the **twenty-eighth** crate in the publish order.
+`purrdf-org` is the **thirty-sixth** crate in the publish order.
 Create their empty registry records and configure Trusted Publishing before
 cutting the release tag. The strict preflight verifies **Require trusted
 publishing** on every release record (`trustpub_only=true`).
@@ -479,7 +481,7 @@ git push origin rust-v0.1.5
 
 The workflow refuses before publication if any release crate lacks its record
 or publishing lock, or the bootstrap ledger has not been reconciled with the
-registry. See [bootstrap status](#outstanding-bootstrap-purrdf-regex-purrdf-model-derive-purrdf-model-and-purrdf-capnp).
+registry. See [bootstrap status](#outstanding-bootstrap-purrdf-regex-purrdf-model-derive-purrdf-model-purrdf-capnp-and-purrdf-org).
 The workflow publishes functional crates in the declared dependency order and
 skips a version already present. Retry failed jobs with
 `gh run rerun <run-id> --failed`. The publish job

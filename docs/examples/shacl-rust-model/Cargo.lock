@@ -45,6 +45,7 @@ dependencies = [
  "purrdf-markdown",
  "purrdf-mime",
  "purrdf-model",
+ "purrdf-org",
  "purrdf-rdf",
  "purrdf-regex",
  "purrdf-retrieval",
@@ -268,6 +269,17 @@ name = "purrdf-model-derive"
 version = "5.1.2"
 dependencies = [
  "purrdf-hash",
+]
+
+[[package]]
+name = "purrdf-org"
+version = "5.1.2"
+dependencies = [
+ "purrdf-core",
+ "purrdf-hash",
+ "purrdf-lex",
+ "purrdf-regex",
+ "purrdf-xsd",
 ]
 
 [[package]]

@@ -79,6 +79,7 @@ purrdf-validate = { workspace = true }
 purrdf-markdown = { workspace = true }
 purrdf-mime.workspace = true
 purrdf-model.workspace = true
+purrdf-org.workspace = true
 
 # Ordered JSON is an always-available data carrier over the shared IR.
 purrdf-json.workspace = true

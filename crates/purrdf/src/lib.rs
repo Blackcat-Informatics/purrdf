@@ -27,6 +27,7 @@
 //! | [`glob`] | [`purrdf_glob`] (compiled, metered Unicode glob matching) |
 //! | [`regex`] | [`purrdf_regex`] (UTF-8 patterns and ordered captures) |
 //! | [`markdown`] | [`purrdf_markdown`] (structural Markdown slicer under the shipped specification) |
+//! | [`org`] | [`purrdf_org`] (lossless Org notebooks and typed edits) |
 //! | [`slice`](mod@slice) | [`purrdf_slice`] |
 //! | [`viz`] | [`purrdf_rdf::viz`] |
 //! | [`xsd`] | [`purrdf_xsd`] |
@@ -420,6 +421,11 @@ pub mod mime {
 pub mod model {
     pub use purrdf_model::*;
     pub use purrdf_rdf::model::*;
+}
+
+/// Lossless Org document analysis, RDF projection, authoring and edits.
+pub mod org {
+    pub use purrdf_org::*;
 }
 
 /// Ordered JSON as a verified RDF 1.2 byte cover with queryable occurrences.
