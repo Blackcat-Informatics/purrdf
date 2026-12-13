@@ -1314,10 +1314,18 @@ impl<'e, I: purrdf_core::ViewTermId> Linked<'e, I> {
         &self,
         row: &[Option<SolutionTerm<I>>],
     ) -> Option<Option<SolutionTerm<I>>> {
+        self.sole_variable_slot()
+            .map(|slot| slot.and_then(|column| row[column]))
+    }
+
+    /// A direct read can name a variable absent from this input schema.
+    #[expect(
+        clippy::option_option,
+        reason = "distinguish an absent column from a non-variable program"
+    )]
+    pub(crate) fn sole_variable_slot(&self) -> Option<Option<usize>> {
         match self.program.ops.as_slice() {
-            [Op::Var(slot)] if self.evidence.is_none() => {
-                Some(self.slots[*slot as usize].and_then(|column| row[column]))
-            }
+            [Op::Var(slot)] if self.evidence.is_none() => Some(self.slots[*slot as usize]),
             _ => None,
         }
     }

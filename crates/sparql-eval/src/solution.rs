@@ -1076,20 +1076,20 @@ impl<I: ViewTermId> RowBag<I> {
         }
     }
 
-    /// Sparse page movement is useful while its at-most quadratic
-    /// integer bookkeeping stays within the already retained input length.
+    /// Keep a projected heap for small prefixes and suffixes. Larger windows
+    /// partition ordinals to avoid repeated projected-key heap comparisons.
     pub(crate) fn can_order_sparse_page(
         &self,
         length: usize,
         workspace: &crate::WorkspaceCapability,
     ) -> bool {
-        self.can_order_window(workspace)
+        self.is_plain_resident(workspace)
             && length
                 .checked_mul(length)
                 .is_some_and(|work| work <= self.len())
     }
 
-    pub(crate) fn can_order_window(&self, workspace: &crate::WorkspaceCapability) -> bool {
+    pub(crate) fn is_plain_resident(&self, workspace: &crate::WorkspaceCapability) -> bool {
         !workspace.is_bounded()
             && !self.may_have_row_attachments
             && matches!(self.storage, BagStorage::Resident(_))
@@ -1104,9 +1104,9 @@ impl<I: ViewTermId> RowBag<I> {
         order: &mut [usize],
         workspace: &crate::WorkspaceCapability,
     ) -> Result<Self, crate::EvalError> {
-        if !self.can_order_sparse_page(order.len(), workspace) {
+        if !self.is_plain_resident(workspace) {
             return Err(crate::EvalError::internal(
-                "page ordering requires an unbounded resident bag and a sparse window",
+                "page ordering requires an unbounded resident bag",
             ));
         }
         let BagStorage::Resident(rows) = &mut self.storage else {
@@ -1114,22 +1114,38 @@ impl<I: ViewTermId> RowBag<I> {
                 "page ordering lost its resident owner",
             ));
         };
+        // Distinct sources form disjoint paths ending outside the page and
+        // cycles within it. A row index fits below the top bit because the
+        // nonzero-sized resident vector occupies at most isize::MAX bytes.
+        const INCOMING: usize = 1 << (usize::BITS - 1);
         for position in 0..order.len() {
-            let destination = start + position;
-            let source = order[position];
-            if source == destination {
-                continue;
-            }
-            rows.swap(destination, source);
-            // Remaining selected positions are distinct. Only the one naming
-            // the displaced destination can have moved; its new slot is source.
-            if let Some(displaced) = order[position + 1..]
-                .iter_mut()
-                .find(|ordinal| **ordinal == destination)
-            {
-                *displaced = source;
+            let source = order[position] & !INCOMING;
+            if let Some(next) = order.get_mut(source.wrapping_sub(start)) {
+                *next |= INCOMING;
             }
         }
+        // Start paths at destinations whose original row is disposable.
+        // Then an arbitrary remaining destination starts each cycle. Each
+        // swap carries the root row to the next slot, closing a cycle for free.
+        for paths in [true, false] {
+            for root in 0..order.len() {
+                if order[root] == usize::MAX || (paths && order[root] & INCOMING != 0) {
+                    continue;
+                }
+                let mut position = root;
+                while let Some(next) = order.get_mut(position) {
+                    let source = std::mem::replace(next, usize::MAX) & !INCOMING;
+                    if source == start + root {
+                        break;
+                    }
+                    rows.swap(start + position, source);
+                    position = source.wrapping_sub(start);
+                }
+            }
+        }
+        // Only plain projections can intervene before the certified slice.
+        // Keep its offset intact and release any wide rows beyond its end.
+        rows.truncate(start + order.len());
         Ok(self)
     }
 }
@@ -1357,6 +1373,19 @@ impl<I: ViewTermId> RowsBuilder<I> {
             workspace: workspace.clone(),
             may_have_row_attachments: false,
         }
+    }
+
+    /// Reserve a known output length once. Bounded execution admits each
+    /// growth at its original row to preserve the refusal point.
+    pub(crate) fn for_exact_len(
+        length: usize,
+        workspace: &crate::WorkspaceCapability,
+    ) -> Result<Self, crate::EvalError> {
+        let mut builder = Self::new(workspace);
+        if !workspace.is_bounded() {
+            builder.rows.reserve_total(length)?;
+        }
+        Ok(builder)
     }
     pub(crate) fn from_storage(
         rows: crate::workspace::AdmittedVec<RetainedRow<I>>,

@@ -448,6 +448,18 @@ pub const LEDGER: &[ThreadLocal] = &[
         reason: TEST_ONLY,
     },
     ThreadLocal {
+        file: "crates/sparql-eval/src/modifier/compact_order.rs",
+        name: "ADMISSIONS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/sparql-eval/benches/order_window/selection.rs",
+        name: "COMPARISONS",
+        safety: Safety::NotCompiledIn,
+        reason: "Only the native selection benchmark counts comparisons.",
+    },
+    ThreadLocal {
         file: "crates/sparql-eval/src/modifier/value_order/qualification.rs",
         name: "VALUE_ORDER_WORK",
         safety: Safety::NotCompiledIn,

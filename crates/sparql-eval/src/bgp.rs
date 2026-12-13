@@ -2802,6 +2802,13 @@ fn visit_slots_admitted<I: ViewTermId>(
     workspace: &crate::WorkspaceCapability,
     visit: &mut impl FnMut(usize) -> Result<bool, EvalError>,
 ) -> Result<bool, EvalError> {
+    // The driving row probes each position of a flat pattern. Only a quoted
+    // triple needs a traversal stack and its associated allocation frame.
+    match position {
+        Pos::Bound(_) => return Ok(false),
+        Pos::Slot(column) => return visit(*column),
+        Pos::Triple(_) => {}
+    }
     let mut storage = crate::workspace::LexicalFrame::new(workspace);
     let mut pending = purrdf_lex::walk::WorkList::<&Pos<I>, 8>::new();
     let mut memory = purrdf_lex::allocation::Memory::new(&mut storage);

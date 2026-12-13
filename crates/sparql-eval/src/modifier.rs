@@ -99,6 +99,7 @@
 //! (`None`), the same unbound-for-error reading `AVG`/`SAMPLE` already use for
 //! their own empty-group `error` case.
 
+mod compact_order;
 pub(crate) mod owners;
 use crate::workspace::AdmittedVec;
 pub(crate) use owners::order_permutation;
@@ -305,9 +306,7 @@ macro_rules! eval_project_sequence {
         for variable in out.vars() {
             src.push(seq.schema.index_of(variable))?;
         }
-        // Reserve the exact row count, then use Vec's bulk extension so row capacity
-        // and final length publication stay outside the per-row projection work.
-        let mut rows = RowsBuilder::new(workspace);
+        let mut rows = RowsBuilder::for_exact_len(seq.rows.len(), workspace)?;
         if tracking {
             eval_project_rows!(seq, src, rows, workspace, &evidence_columns, true);
         } else {
@@ -348,8 +347,18 @@ pub(crate) fn finish_project<D: DatasetView + Sync>(
         let schema = layout()?;
         return Ok(lift.finish(SolutionSeq::empty(schema)));
     };
-    let projected =
-        eval_project_sequence!(&seq, layout()?, &workspace, ctx.evidence_input.is_some());
+    let out = layout()?;
+    if seq.schema.vars() == out.vars()
+        && seq.rows.is_plain_resident(&workspace)
+        && seq.rows.search_evidence().is_virtual()
+        && !ctx.may_have_evidence()
+    {
+        return Ok(lift.finish(SolutionSeq {
+            schema: out,
+            rows: seq.rows,
+        }));
+    }
+    let projected = eval_project_sequence!(&seq, out, &workspace, ctx.evidence_input.is_some());
     Ok(lift.finish(projected))
 }
 
@@ -476,8 +485,9 @@ pub(crate) fn finish_slice<D: DatasetView + Sync>(
     let Some(seq) = lift.absorb(0, child) else {
         return Ok(lift.withheld());
     };
-    let mut rows = RowsBuilder::new(&ctx.growth);
+    let mut rows;
     if ctx.candidate_scope.is_some() {
+        rows = RowsBuilder::new(&ctx.growth);
         // Unknown membership belongs to the separate evidence partition. It
         // neither consumes an established offset/depth nor disappears because
         // an established prefix is full. Keep the original interleaving.
@@ -499,12 +509,10 @@ pub(crate) fn finish_slice<D: DatasetView + Sync>(
             }
         }
     } else {
-        for row in seq
-            .rows
-            .into_iter()
-            .skip(start)
-            .take(length.unwrap_or(usize::MAX))
-        {
+        let limit = length.unwrap_or(usize::MAX);
+        let count = seq.rows.len().saturating_sub(start).min(limit);
+        rows = RowsBuilder::for_exact_len(count, &ctx.growth)?;
+        for row in seq.rows.into_iter().skip(start).take(limit) {
             rows.push_row(row)?;
         }
     }
@@ -538,7 +546,7 @@ pub(crate) struct OrderSequence<'e, I: ViewTermId> {
     values: OrderValues,
     lift: crate::governor::lift::DetachedLift,
     key: usize,
-    window: Option<(usize, usize)>,
+    window: Option<std::ops::Range<usize>>,
 }
 
 enum ResidentOrderValue {
@@ -783,6 +791,23 @@ pub(crate) enum OrderStep<'e, 'd, I: ViewTermId> {
     Suspend(OrderSequence<'e, I>, crate::vm::Suspend<'d>),
 }
 
+fn unobserved_window<D: DatasetView + Sync>(
+    ctx: &EvalCtx<'_, D>,
+    rows: &crate::solution::RowBag<D::Id>,
+) -> bool {
+    rows.is_plain_resident(&ctx.growth)
+        && rows.search_evidence().is_virtual()
+        && ctx.governors.is_none()
+        && ctx.ledger.is_none()
+        && ctx.exact_deferral.is_none()
+        && ctx.candidate_scope.is_none()
+        && ctx.evidence_answer.is_none()
+        && ctx.evidence_search.is_none()
+        && ctx.evidence_verdict.is_none()
+        && ctx.evidence_stop.is_none()
+        && !ctx.may_have_evidence()
+}
+
 pub(crate) fn begin_order_child_with_owner<'e, D: DatasetView + Sync>(
     node: &GraphPattern,
     expressions: &[OrderExpression],
@@ -806,13 +831,7 @@ pub(crate) fn begin_order_child_with_owner<'e, D: DatasetView + Sync>(
     // values after expression evaluation ends so no arena borrow crosses a
     // suspended expression. Retain the original admission path for governed
     // and fallible workspaces.
-    let reuse_computed = window.is_some()
-        && seq.rows.can_order_window(&ctx.growth)
-        && ctx.governors.is_none()
-        && ctx.ledger.is_none()
-        && ctx.exact_deferral.is_none()
-        && seq.rows.search_evidence().is_virtual()
-        && !ctx.may_have_evidence();
+    let reuse_computed = window.is_some() && unobserved_window(ctx, &seq.rows);
     let mut linked = AdmittedVec::with_capacity(expressions.len(), &ctx.growth)?;
     if let OrderLink::Borrowed(original) = owner
         && !std::ptr::eq(*original, expressions)
@@ -838,6 +857,28 @@ pub(crate) fn begin_order_child_with_owner<'e, D: DatasetView + Sync>(
             )?,
         };
         linked.push(Some(key))?;
+    }
+    // A finite slice can hide every row outside its page only in the
+    // absence of output observers. Overflow retains the full ordering.
+    let window = window.and_then(|(start, length)| {
+        let end = start.checked_add(length)?.min(seq.rows.len());
+        (start < end && reuse_computed).then_some(start..end)
+    });
+    if let Some(page) = &window
+        && (1..=8).contains(&expressions.len())
+        && crate::engine::Sequencing::for_view::<D>() == crate::engine::Sequencing::Free
+        && !crate::expr::observes_numeric_cost(ctx)
+        && ctx.expression_barrier.observed().is_none()
+        && let Some(mut order) =
+            compact_order::select(ctx, &seq.rows, expressions, &linked, page.clone())?
+    {
+        let rows =
+            seq.rows
+                .place_ordered_page_admitted(page.start, order.as_mut_slice(), &ctx.growth)?;
+        return Ok(OrderStart::Complete(lift.finish(SolutionSeq {
+            schema: seq.schema,
+            rows,
+        })));
     }
     Ok(OrderStart::Sequence(OrderSequence {
         schema: seq.schema,
@@ -936,30 +977,13 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
         }
         let rows = self.rows.finish()?;
         let width = expressions.len();
-        // Slice itself uses skip/take and remains valid when its conceptual
-        // prefix cannot fit usize. Such a query retains the full-sort path.
-        let window = self.window.and_then(|(start, length)| {
-            let end = start.checked_add(length)?.min(rows.len());
-            (start < end).then_some(start..end)
-        });
-        let window = window.filter(|page| {
+        // Recheck the owner and observers after any expression suspension.
+        let window = self.window.filter(|page| {
             let prefix = page.end < rows.len()
                 && (rows.can_order_sparse_page(page.end, &ctx.growth)
                     || page.end <= rows.len() / 2);
             let narrow_page = page.start != 0 && page.len() <= rows.len() / 8;
-            (prefix || narrow_page)
-                && rows.can_order_window(&ctx.growth)
-                && rows.search_evidence().is_virtual()
-                && ctx.governors.is_none()
-                && ctx.ledger.is_none()
-                && ctx.exact_deferral.is_none()
-                && ctx.candidate_scope.is_none()
-                && ctx.evidence_input.is_none()
-                && ctx.evidence_answer.is_none()
-                && ctx.evidence_search.is_none()
-                && ctx.evidence_verdict.is_none()
-                && ctx.evidence_stop.is_none()
-                && !ctx.may_have_evidence()
+            (prefix || narrow_page) && unobserved_window(ctx, &rows)
         });
         let heap_page = |page: &std::ops::Range<usize>| {
             let length = rows.len();
@@ -1023,20 +1047,22 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
             )));
         }
         let keys = self.values.project(&ctx.scratch, &ctx.growth)?;
-        let cost = sort_keys_numeric_cost_admitted(
-            &keys.iter().map(|key| &key.key),
-            keys.len(),
-            width,
-            &ctx.growth,
-        )?;
-        if !crate::expr::numeric_step_admitted(ctx, cost) {
-            let tripped = ctx
-                .expression_barrier
-                .observed()
-                .expect("a refused numeric charge records its trip");
-            return Ok(OrderStep::Complete(Evaluated::Truncated(
-                Truncation::barred_at(node, tripped, self.schema),
-            )));
+        if crate::expr::observes_numeric_cost(ctx) || ctx.growth.is_bounded() {
+            let cost = sort_keys_numeric_cost_admitted(
+                &keys.iter().map(|key| &key.key),
+                keys.len(),
+                width,
+                &ctx.growth,
+            )?;
+            if !crate::expr::numeric_step_admitted(ctx, cost) {
+                let tripped = ctx
+                    .expression_barrier
+                    .observed()
+                    .expect("a refused numeric charge records its trip");
+                return Ok(OrderStep::Complete(Evaluated::Truncated(
+                    Truncation::barred_at(node, tripped, self.schema),
+                )));
+            }
         }
         #[cfg(test)]
         let comparisons = std::cell::Cell::new(0usize);
@@ -1056,25 +1082,12 @@ impl<'e, I: ViewTermId> OrderSequence<'e, I> {
             // Numeric and output observers retain the original full sort. The
             // earlier numeric phase is unchanged here, but no governor, ledger
             // or deferred account can mistake its merge bound for heap work.
-            match owners::window_order(rows.len(), page.clone(), &ctx.growth, compare)? {
-                owners::WindowOrder::Prefix(mut order) => rows.place_ordered_page_admitted(
-                    page.start,
-                    &mut order.as_mut_slice()[page],
-                    &ctx.growth,
-                )?,
-                owners::WindowOrder::Permutation(mut order)
-                    if rows.can_order_sparse_page(page.len(), &ctx.growth) =>
-                {
-                    rows.place_ordered_page_admitted(
-                        page.start,
-                        &mut order.as_mut_slice()[page],
-                        &ctx.growth,
-                    )?
-                }
-                owners::WindowOrder::Permutation(order) => {
-                    rows.ordered_admitted(order, &ctx.growth)?
-                }
-            }
+            let mut order = owners::window_order(rows.len(), page.clone(), &ctx.growth, compare)?;
+            rows.place_ordered_page_admitted(
+                page.start,
+                &mut order.as_mut_slice()[page],
+                &ctx.growth,
+            )?
         } else {
             let order = order_permutation(rows.len(), &ctx.growth, compare)?;
             rows.ordered_admitted(order, &ctx.growth)?
@@ -2487,7 +2500,7 @@ pub(crate) struct BuiltinAggregateSequence<'e, I: ViewTermId> {
     ordinal: usize,
     checkpoint: crate::row_checkpoint::RowCheckpoint,
     seen: Option<crate::AdmittedMap<SolutionTerm<I>, ()>>,
-    survivors: AggregateSurvivors,
+    survivors: BuiltinInputs,
 }
 
 #[expect(
@@ -2550,7 +2563,7 @@ impl<'e, I: ViewTermId> BuiltinAggregateSequence<'e, I> {
                 ChargePoint::AggregateAccumulation,
             ),
             seen: aggregate.distinct.then(crate::AdmittedMap::default),
-            survivors: AggregateSurvivors::new(&ctx.growth),
+            survivors: BuiltinInputs::new(aggregate, ctx),
         }))
     }
 
@@ -2642,48 +2655,108 @@ impl<'e, I: ViewTermId> BuiltinAggregateSequence<'e, I> {
                 }
                 let _ = seen.insert_admitted(term, (), &ctx.growth)?;
             }
-            if exact {
-                self.survivors.reserve_exact(indices.len())?;
-            } else {
-                self.survivors.reserve_next()?;
-            }
-            let value = if resident {
-                resident_aggregate_value(ctx.dataset, &ctx.scratch, term, |error| {
-                    ctx.workspace.source_error(error)
-                })?
-            } else {
-                ctx.scratch
-                    .try_owned_value_of(ctx.dataset, term, &ctx.growth, |error| {
-                        ctx.workspace.source_error(error)
-                    })?
-            };
-            if let Err(tripped) = ctx.charge_amount(
-                purrdf_core::ResourceDimension::ScratchBytes,
-                crate::scratch::value_bytes(&value),
-            ) {
-                ctx.record_barrier(tripped);
+            if !self
+                .survivors
+                .retain(term, resident, exact.then_some(indices.len()), ctx)?
+            {
                 return Ok(self.complete(None));
             }
-            self.survivors.push(value)?;
         }
         let value = finish_builtin_aggregate(aggregate, &self.survivors, ctx)?;
         Ok(self.complete(value))
     }
 }
 
+/// After argument evaluation, checkpoints and DISTINCT, COUNT needs only
+/// cardinality. An observable source read or scratch charge requires the
+/// original term materialization even for COUNT.
+enum BuiltinInputs {
+    Count(usize),
+    Terms(AggregateSurvivors),
+}
+
+impl BuiltinInputs {
+    fn new<D: DatasetView + Sync>(agg: &AggregateExpression, ctx: &EvalCtx<'_, D>) -> Self {
+        if matches!(agg.function(), AggregateFunction::Count)
+            && crate::engine::Sequencing::for_view::<D>() == crate::engine::Sequencing::Free
+            && !ctx.growth.is_bounded()
+            && ctx.ledger.is_none()
+            && !crate::expr::observes_numeric_cost(ctx)
+            && !ctx.may_have_evidence()
+        {
+            Self::Count(0)
+        } else {
+            Self::Terms(AggregateSurvivors::new(&ctx.growth))
+        }
+    }
+
+    fn retain<D: DatasetView + Sync>(
+        &mut self,
+        term: SolutionTerm<D::Id>,
+        resident: bool,
+        exact: Option<usize>,
+        ctx: &EvalCtx<'_, D>,
+    ) -> Result<bool, EvalError> {
+        let survivors = match self {
+            Self::Count(count) => {
+                // Each accepted argument belongs to a distinct row index in
+                // the group, so the count is bounded by the index slice.
+                *count += 1;
+                return Ok(true);
+            }
+            Self::Terms(values) => values,
+        };
+        if let Some(members) = exact {
+            survivors.reserve_exact(members)?;
+        } else {
+            survivors.reserve_next()?;
+        }
+        let value = if resident {
+            resident_aggregate_value(ctx.dataset, &ctx.scratch, term, |error| {
+                ctx.workspace.source_error(error)
+            })?
+        } else {
+            ctx.scratch
+                .try_owned_value_of(ctx.dataset, term, &ctx.growth, |error| {
+                    ctx.workspace.source_error(error)
+                })?
+        };
+        if let Err(tripped) = ctx.charge_amount(
+            purrdf_core::ResourceDimension::ScratchBytes,
+            crate::scratch::value_bytes(&value),
+        ) {
+            ctx.record_barrier(tripped);
+            return Ok(false);
+        }
+        survivors.push(value)?;
+        Ok(true)
+    }
+}
+
 fn finish_builtin_aggregate<D: DatasetView + Sync>(
     agg: &AggregateExpression,
-    survivors: &AggregateSurvivors,
+    inputs: &BuiltinInputs,
     ctx: &mut EvalCtx<'_, D>,
 ) -> Result<Option<SolutionTerm<D::Id>>, EvalError> {
+    let survivors = match inputs {
+        BuiltinInputs::Count(count) => {
+            let value = ctx
+                .growth
+                .literal(count, purrdf_xsd::datatype::XSD_INTEGER)?;
+            return ctx.intern_workspace_term(value);
+        }
+        BuiltinInputs::Terms(values) => values,
+    };
     // The exact tower's share of the fold, priced from the survivors' lexical forms
     // before any of it runs: a chain of additions whose running total takes the
     // largest scale it meets, a quotient under the query's policy and its
     // rendering, or the comparisons of a running extreme.
-    if !crate::expr::numeric_step_admitted(
-        ctx,
-        aggregate_numeric_cost(agg.function(), survivors, ctx.division),
-    ) {
+    if crate::expr::observes_numeric_cost(ctx)
+        && !crate::expr::numeric_step_admitted(
+            ctx,
+            aggregate_numeric_cost(agg.function(), survivors, ctx.division),
+        )
+    {
         return Ok(None);
     }
 
@@ -5234,10 +5307,7 @@ fn complete_inline_aggregate<D: DatasetView + Sync, M: GroupDomain>(
     // instead of trusting the invariant with an `unreachable!()`.
     let mut seen: Option<crate::AdmittedMap<SolutionTerm<D::Id>, ()>> =
         agg.distinct.then(crate::AdmittedMap::default);
-    // Without `DISTINCT` every bound row survives, so `idxs.len()` is the exact upper
-    // bound: one allocation instead of doubling growth. `DISTINCT` starts empty since
-    // its survivor count is unknowable up front.
-    let mut survivors = AggregateSurvivors::new(&ctx.growth);
+    let mut survivors = BuiltinInputs::new(agg, ctx);
     if let Some(first_arg) = links[..agg.args().len()].first_mut() {
         // Phase 1: evaluate every row's argument expression against `ctx`, charge
         // `AggregateAccumulation` for each one, apply `DISTINCT`, and charge
@@ -5304,25 +5374,9 @@ fn complete_inline_aggregate<D: DatasetView + Sync, M: GroupDomain>(
                 }
                 let _ = seen.insert_admitted(term, (), &ctx.growth)?;
             }
-            survivors.reserve_next()?;
-            let value = if resident {
-                resident_aggregate_value(ctx.dataset, &ctx.scratch, term, |error| {
-                    ctx.workspace.source_error(error)
-                })?
-            } else {
-                ctx.scratch
-                    .try_owned_value_of(ctx.dataset, term, &ctx.growth, |error| {
-                        ctx.workspace.source_error(error)
-                    })?
-            };
-            if let Err(tripped) = ctx.charge_amount(
-                purrdf_core::ResourceDimension::ScratchBytes,
-                crate::scratch::value_bytes(&value),
-            ) {
-                ctx.record_barrier(tripped);
+            if !survivors.retain(term, resident, None, ctx)? {
                 return Ok(None);
             }
-            survivors.push(value)?;
         }
     }
 
@@ -7671,6 +7725,52 @@ mod tests {
         }
     }
 
+    /// A float rounds 16777217 down to 2^24. Pairwise promotion would tie
+    /// that float with two distinct integers and break selection transitivity.
+    #[test]
+    fn order_window_preserves_exact_numeric_ranks_across_float_precision() {
+        use purrdf_core::{SparqlEngine, SparqlRequest, SparqlResult};
+        use purrdf_xsd::datatype::{XSD_DOUBLE, XSD_FLOAT, XSD_INTEGER};
+
+        let dataset = RdfDatasetBuilder::new().freeze().unwrap();
+        let engine = crate::NativeSparqlEngine::new();
+        let text = format!(
+            r#"SELECT ?row WHERE {{ VALUES (?row ?key) {{
+                (0 16777217) (1 "16777217"^^<{XSD_FLOAT}>) (2 16777216)
+                (3 16777216.5) (4 16777217e0) (5 16777218)
+                (6 "NaN"^^<{XSD_DOUBLE}>) (7 "INF"^^<{XSD_FLOAT}>)
+                (8 "-INF"^^<{XSD_DOUBLE}>) (9 -0e0) (10 0) (11 0.0)
+                (12 16777215) (13 16777216.0) (14 16777216e0) (15 16777217.0)
+            }} }} ORDER BY ?key"#
+        );
+        let run = |query: &str| {
+            let SparqlResult::Solutions { rows, .. } = engine
+                .query(
+                    &dataset,
+                    SparqlRequest {
+                        query,
+                        base_iri: None,
+                        substitutions: &[],
+                    },
+                )
+                .unwrap()
+            else {
+                panic!("SELECT must produce solution rows");
+            };
+            rows
+        };
+        let reference = run(&text);
+        let expected = [8, 9, 10, 11, 12, 1, 2, 13, 14, 3, 0, 4, 15, 5, 7, 6]
+            .map(|row| vec![Some(TermValue::typed_literal(row.to_string(), XSD_INTEGER))]);
+        assert_eq!(reference, expected);
+        for (offset, limit) in [(0, 1), (1, 3), (0, 8), (8, 2), (14, 2)] {
+            ORDER_WINDOW_WORK.with(|work| work.set((0, 0, 0)));
+            let page = run(&format!("{text} LIMIT {limit} OFFSET {offset}"));
+            assert_eq!(page, reference[offset..offset + limit]);
+            assert_eq!(ORDER_WINDOW_WORK.with(|work| work.get().0), 1);
+        }
+    }
+
     #[test]
     fn order_window_defers_triple_projections_through_the_native_query_entry() {
         use crate::NativeSparqlEngine;
@@ -8011,6 +8111,44 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn order_window_count_bound_and_distinct_arguments_preserve_bag_multiplicity() {
+        use purrdf_core::{SparqlEngine, SparqlRequest, SparqlResult};
+        let dataset = RdfDatasetBuilder::new().freeze().unwrap();
+        let engine = crate::NativeSparqlEngine::new();
+        let input = "(0 1) (0 1) (0 2) (0 UNDEF) (1 UNDEF) ".repeat(512);
+        let query = format!(
+            "SELECT ?g (COUNT(?v) AS ?all) (COUNT(DISTINCT ?v) AS ?unique)
+             WHERE {{ VALUES (?g ?v) {{ {input} }} }} GROUP BY ?g ORDER BY ?g LIMIT 2"
+        );
+        let run = || {
+            let SparqlResult::Solutions { rows, .. } = engine
+                .query(
+                    &dataset,
+                    SparqlRequest {
+                        query: &query,
+                        base_iri: None,
+                        substitutions: &[],
+                    },
+                )
+                .unwrap()
+            else {
+                panic!("SELECT must produce solution rows");
+            };
+            rows
+        };
+        drop(run());
+        let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+        let answer = run();
+        let stats = window.close();
+        eprintln!("count bound and distinct {stats:?}");
+        assert_eq!(
+            answer,
+            [[0, 1536, 2], [1, 0, 0]]
+                .map(|row| { row.map(|value| Some(TermValue::integer(value))).to_vec() })
+        );
     }
 
     #[test]

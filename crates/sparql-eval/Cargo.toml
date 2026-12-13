@@ -154,6 +154,10 @@ name = "query_eval"
 harness = false
 
 [[bench]]
+name = "order_window"
+harness = false
+
+[[bench]]
 name = "native_first_query"
 harness = false
 

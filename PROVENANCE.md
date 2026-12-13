@@ -328,11 +328,32 @@ corresponding arena values during key projection.
 Sparse heaps project candidate keys in comparison order and defer later
 keys until a candidate can reach the retained boundary.
 
-[Optimal Aggregation Algorithms for Middleware](https://doi.org/10.1006/jcss.2002.1854)
+[Implementing Sorting in Database Systems](https://doi.org/10.1145/1132960.1132964)
+discusses normalized sort keys. The evaluator checks that each integer or IRI
+fits an exact encoding before relying on unsigned word order.
+[Time Bounds for Selection](https://doi.org/10.1016/S0022-0000%2873%2980033-9)
+establishes linear selection. Rust's
+[`select_nth_unstable_by`](https://doc.rust-lang.org/std/primitive.slice.html#method.select_nth_unstable_by)
+partitions the encoded ranks, with the input ordinal breaking ties. The
+general RDF comparator can return a typed refusal and uses fallible partitioning.
+
+The [buffered selector](https://github.com/google/guava/blob/master/guava/src/com/google/common/collect/TopKSelector.java)
+illustrates filtering against a retained boundary between partitions. The
+[TopN operator](https://github.com/duckdb/duckdb/blob/main/src/execution/operator/order/physical_top_n.cpp)
+illustrates sharing a boundary with upstream filters.
+[Optimal Aggregation Algorithms for Middleware](https://doi.org/10.1016/S0022-0000%2803%2900026-6)
 derives a stopping threshold from sorted score access and monotone aggregation.
-Subject scans certify dataset identity order. An arbitrary sort expression
-requires evaluation to establish its value order, so finite order selection
-operates on the child sequence.
+[RDF-3X](https://www.vldb.org/pvldb/vol1/1453927.pdf) uses multiple physical
+index orders. PurRDF subject scans certify dataset identity order. An arbitrary
+sort expression requires evaluation to establish its value order.
+
+[Efficient Execution of Top-K SPARQL Queries](https://doi.org/10.1007/978-3-642-35176-1_22)
+and [Optimal Algorithms for Ranked Enumeration of Answers to Full Conjunctive Queries](https://www.vldb.org/pvldb/vol13/p1582-tziavelis.pdf)
+motivate checking whether a join can emit a ranked prefix. PurRDF's cardinality
+estimates bound neither the score of an unseen witness nor its position among
+ties. The evaluator preserves every match and assigns ordinals in child order.
+The [vectorized execution study](https://www.cidrdb.org/cidr2005/papers/P19.pdf)
+motivates testing compact batches separately from row construction.
 
 ## RIF rules and groups
 

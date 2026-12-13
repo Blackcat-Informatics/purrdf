@@ -235,25 +235,20 @@ fn ordinal_array(
     Ok(order)
 }
 
-pub(crate) enum WindowOrder {
-    Prefix(AdmittedVec<usize>),
-    Permutation(AdmittedVec<usize>),
-}
-
 pub(crate) fn window_order(
     length: usize,
     page: std::ops::Range<usize>,
     workspace: &WorkspaceCapability,
     compare: impl FnMut(usize, usize) -> Result<Ordering, EvalError>,
-) -> Result<WindowOrder, EvalError> {
+) -> Result<AdmittedVec<usize>, EvalError> {
     if page
         .end
         .checked_mul(page.end)
         .is_some_and(|work| work <= length)
     {
-        window_permutation(length, page, workspace, compare).map(WindowOrder::Prefix)
+        window_permutation(length, page, workspace, compare)
     } else {
-        window_partition(length, page, workspace, compare).map(WindowOrder::Permutation)
+        window_partition(length, page, workspace, compare)
     }
 }
 

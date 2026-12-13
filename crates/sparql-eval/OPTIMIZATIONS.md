@@ -16,6 +16,7 @@ contract; this file covers cost.
   order cache. Both default to 4096 entries and 64 MiB of charged payload with LRU eviction.
 - **Cost-based BGP ordering.** Basic graph patterns are ordered by estimated cost, not source
   order (`benches/cost_based_bgp_planner.rs`).
+  Flat positions visit their slots directly. Quoted triples use an admitted traversal stack.
 - **`EXISTS` decorrelation.** With `EvalOptions::exists_memo` (default `true`) the inner
   pattern of `FILTER (NOT) EXISTS` is evaluated and indexed once per site, then probed per
   outer row (`benches/exists_decorrelation.rs`).
@@ -26,14 +27,21 @@ contract; this file covers cost.
   skips the expression walk (`benches/prebind_seed_fast_path.rs`).
 - **Inline solution rows.** A solution row is a `SmallVec` with inline capacity 4, so the
   common query binds without a per-row heap allocation (`benches/solution_row.rs`).
+  Plain resident projections can reuse an identical column layout. Other resident
+  projections and ordinary slices reserve their exact output length.
+- **Counting bound arguments.** An ungoverned resident `COUNT(expr)` over an
+  infallible view counts bound arguments after any `DISTINCT` check. This avoids
+  copying RDF terms into the group. A scratch observer or a fallible source
+  retains the materialization and charge schedule.
 - **Streaming joins.** Indexed BGP sources and `VALUES` yield rows directly; `FILTER`, `BIND`,
   `UNION` and slices forward row units; joins retain their factors and stream the product.
   `buffering_report()` on a cursor lists the retaining operators selected so far.
 - **Finite order windows.** An ordinary resident `ORDER BY` with a suitable finite
   slice selects ordinals with a heap or partitioning. It orders the visible page
   and keeps input order for equal keys. Partitioning needs one full ordinal array
-  and merge scratch sized to the page. A sparse page moves only selected rows
-  into place. Ungoverned resident windows without row evidence can borrow
+  and merge scratch sized to the page. Page placement follows disjoint paths
+  and cycles in linear time using the selected ordinals as scratch. Rows past
+  the page are discarded before projection. Ungoverned resident windows without row evidence can borrow
   computed key values from the query arena after expression evaluation.
   Small heap windows keep projected keys for a retained prefix or suffix and
   one candidate row. Resident input can keep its row buffer while evaluating
@@ -42,6 +50,18 @@ contract; this file covers cost.
   Key expressions still run in input row and key order. The sparse heap
   projects through the first key that rejects a candidate and prepares
   the remaining keys of accepted candidates.
+- **Compact order keys.** Up to eight direct dataset columns can use one word
+  per key when each column holds integers of one datatype fitting `i64` or
+  IRIs with a shared byte prefix and up to eight nonzero suffix bytes.
+  Only infallible, unobserved variable reads qualify. Each candidate carries
+  its original ordinal. A losing first key skips trailing reads. A required
+  key outside the domain restarts ordinary ordering before any row moves.
+  A single winner fits in the rejection boundary. Larger windows buffer up
+  to twice the smaller prefix or suffix length, capped at the input length.
+  Near-full pages can sort the whole buffer to avoid partitioning an
+  almost complete result. The child bag
+  remains resident. See `benches/order_window.rs` for timing and allocation
+  workloads and `benches/order_window/selection.rs` for algorithm comparisons.
 - **Triple sort keys.** Component comparison uses an inline work list and
   admits extra scratch space for deeper keys.
 
