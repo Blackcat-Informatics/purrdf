@@ -1194,6 +1194,67 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             ),
         )
     };
+    let registry_inventory = "PyPI release record\tpypi-release\tworkflow.yaml\thttps://pypi.org/pypi/$name/$version/json\tregistry-metadata\thttps://pypi.org/pypi/\n";
+    let registry_workflow = |marker: &str, url: &str, extra: &str, consumer: &str| {
+        format!(
+            "run: |\n  release=\n  for attempt in 1 2 3; do\n    if\n      {marker}\n      release=\"$(timeout 120 curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --max-time 60 {extra}\"{url}\")\"\n    then\n      break\n    fi\n    release=\n  done\n  {consumer}\n"
+        )
+    };
+    let registry_consumer = "jq -ce '.info.yanked' <<< \"$release\" > out.json";
+    let registry_valid = acquisition_fixture_findings(
+        registry_inventory,
+        &registry_workflow(
+            "# release-download: pypi-release",
+            "https://pypi.org/pypi/$name/$version/json",
+            "",
+            registry_consumer,
+        ),
+    );
+    let registry_other_host = acquisition_fixture_findings(
+        registry_inventory,
+        &registry_workflow(
+            "# release-download: pypi-release",
+            "https://example.org/pypi/$name/$version/json",
+            "",
+            registry_consumer,
+        ),
+    );
+    let registry_no_marker = acquisition_fixture_findings(
+        registry_inventory,
+        &registry_workflow(
+            "# not a marker",
+            "https://pypi.org/pypi/$name/$version/json",
+            "",
+            registry_consumer,
+        ),
+    );
+    let registry_executed = acquisition_fixture_findings(
+        registry_inventory,
+        &registry_workflow(
+            "# release-download: pypi-release",
+            "https://pypi.org/pypi/$name/$version/json",
+            "",
+            "eval \"$release\"",
+        ),
+    );
+    let registry_written = acquisition_fixture_findings(
+        registry_inventory,
+        &registry_workflow(
+            "# release-download: pypi-release",
+            "https://pypi.org/pypi/$name/$version/json",
+            "--output tool.sh ",
+            registry_consumer,
+        ),
+    );
+    let registry_unlisted_prefix = acquisition_fixture_findings(
+        "tool\tpypi-release\tworkflow.yaml\thttps://example.org/pypi/$name/$version/json\tregistry-metadata\thttps://example.org/pypi/\n",
+        &registry_workflow(
+            "# release-download: pypi-release",
+            "https://example.org/pypi/$name/$version/json",
+            "",
+            registry_consumer,
+        ),
+    );
     let review_seven_cases = [
         (
             "workflow security rejects command-capable artifact pipeline tails",
@@ -2091,6 +2152,32 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         (
             "workflow security requires a standalone acquisition before crediting later proof",
             compound_acquisition.len() == 1 && sha_epoch("tar -xf \"$artifact\"").is_empty(),
+        ),
+    ]);
+    cases.extend([
+        (
+            "workflow security accepts a marked, jq-only PyPI release-record fetch",
+            registry_valid.is_empty(),
+        ),
+        (
+            "workflow security refuses a registry-metadata fetch of another host",
+            !registry_other_host.is_empty(),
+        ),
+        (
+            "workflow security refuses a PyPI release-record fetch without its marker",
+            !registry_no_marker.is_empty(),
+        ),
+        (
+            "workflow security refuses a registry-metadata response that is executed",
+            !registry_executed.is_empty(),
+        ),
+        (
+            "workflow security refuses a registry-metadata fetch written to a file",
+            !registry_written.is_empty(),
+        ),
+        (
+            "workflow security refuses a registry-metadata record for an unlisted host",
+            !registry_unlisted_prefix.is_empty(),
         ),
     ]);
     cases.extend(review_seven_cases);

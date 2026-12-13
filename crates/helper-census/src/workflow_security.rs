@@ -214,6 +214,11 @@ fn record_is_bound(
     step: &RunStep<'_>,
 ) -> bool {
     let command = shell_code(&commands[acquisition].1);
+    if record.kind == "registry-metadata" {
+        // The fetch is a command substitution, which the general grammar refuses;
+        // this kind checks its own, narrower grammar.
+        return registry_metadata_proof(command, commands, acquisition, record);
+    }
     let parsed = ParsedShell::new(command);
     if !parsed.separators.is_empty()
         || parsed
@@ -286,6 +291,149 @@ fn record_is_bound(
         }
         _ => false,
     }
+}
+
+/// The only registry metadata endpoints a `registry-metadata` record may name.
+const REGISTRY_METADATA_PREFIXES: &[&str] = &["https://pypi.org/pypi/"];
+
+/// The token with any surrounding quote removed.
+fn bare_shell_token(token: &str) -> &str {
+    token.trim_matches(['"', '\''])
+}
+
+/// Whether a `curl` fetch reads only registry metadata that jq alone consumes.
+///
+/// The fetch must be an HTTPS-only `curl` of one URL under the record's allowed
+/// prefix, assigned to a variable, with no output file, config file or
+/// redirection. It must be the only network command in its step, and the
+/// variable may afterwards be tested for emptiness, reset, or given to jq as a
+/// here-string, and nothing else.
+fn registry_metadata_proof(
+    command: &str,
+    commands: &[(usize, String)],
+    acquisition: usize,
+    record: &InventoryRecord<'_>,
+) -> bool {
+    let prefix = record.verification;
+    if !REGISTRY_METADATA_PREFIXES.contains(&prefix) {
+        return false;
+    }
+    let code = shell_code(command);
+    if code.contains(['>', '<', '`', '|', ';', '&', '\n', '\\']) || code.contains("${{") {
+        return false;
+    }
+    let Some((variable, rest)) = code.split_once("=\"$(") else {
+        return false;
+    };
+    let Some(inner) = rest.strip_suffix(")\"") else {
+        return false;
+    };
+    if variable.is_empty()
+        || !variable
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        || inner.contains(")\"")
+        || inner.contains("$(")
+    {
+        return false;
+    }
+    let tokens = shell_tokens(inner);
+    let bare: Vec<&str> = tokens.iter().map(|token| bare_shell_token(token)).collect();
+    let curl = match bare.as_slice() {
+        ["curl", ..] => 0,
+        ["timeout", seconds, "curl", ..]
+            if !seconds.is_empty() && seconds.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            2
+        }
+        _ => return false,
+    };
+    let arguments = &bare[curl + 1..];
+    let urls: Vec<&str> = arguments
+        .iter()
+        .copied()
+        .filter(|token| token.contains("://") || token.starts_with("--url"))
+        .collect();
+    let [url] = urls.as_slice() else {
+        return false;
+    };
+    if !inner.contains(record.selector)
+        || !url.starts_with(prefix)
+        || url.contains(['@', ' '])
+        || url.contains("$(")
+    {
+        return false;
+    }
+    let https_only = arguments
+        .windows(2)
+        .any(|pair| pair[0] == "--proto" && pair[1] == "=https")
+        || arguments.contains(&"--proto=https");
+    if !https_only || !arguments.contains(&"--fail") {
+        return false;
+    }
+    const FORBIDDEN_LONG: &[&str] = &[
+        "--output",
+        "--output-dir",
+        "--remote-name",
+        "--remote-name-all",
+        "--remote-header-name",
+        "--config",
+        "--upload-file",
+        "--next",
+        "--url",
+        "--create-dirs",
+        "--proto-redir",
+        "--insecure",
+    ];
+    let forbidden_flag = arguments.iter().any(|token| {
+        FORBIDDEN_LONG
+            .iter()
+            .any(|flag| token == flag || token.starts_with(&format!("{flag}=")))
+            || (token.starts_with('-')
+                && !token.starts_with("--")
+                && token
+                    .bytes()
+                    .skip(1)
+                    .any(|byte| matches!(byte, b'o' | b'O' | b'K' | b'T' | b'k' | b'J')))
+    });
+    if forbidden_flag {
+        return false;
+    }
+    let plain = format!("${variable}");
+    let braced = format!("${{{variable}}}");
+    commands.iter().enumerate().all(|(index, (_, other))| {
+        if index == acquisition {
+            return true;
+        }
+        let other = shell_code(other);
+        if other.is_empty() {
+            return true;
+        }
+        if acquires_code(other) {
+            return false;
+        }
+        let uses = other.matches(&plain).count() + other.matches(&braced).count();
+        if index < acquisition || uses == 0 {
+            return true;
+        }
+        if uses != 1 || nested_shell_execution(other) {
+            return false;
+        }
+        let tokens = shell_tokens(other);
+        let words: Vec<&str> = tokens.iter().map(|token| bare_shell_token(token)).collect();
+        let reference = [plain.as_str(), braced.as_str()];
+        let jq_here_string = words.contains(&"jq")
+            && words
+                .windows(2)
+                .any(|pair| pair[0] == "<<<" && reference.contains(&pair[1]));
+        let emptiness_test = words.windows(4).any(|quad| {
+            quad[0] == "[["
+                && matches!(quad[1], "-z" | "-n")
+                && reference.contains(&quad[2])
+                && quad[3] == "]]"
+        });
+        jq_here_string || emptiness_test
+    })
 }
 
 fn digest_proof_before_use(
@@ -4154,6 +4302,16 @@ fn check_inventory_records(
                 if !valid {
                     findings.push(format!(
                         "{INVENTORY}:{line}: {name} lacks a selected source lock in {source}"
+                    ));
+                }
+            }
+            "registry-metadata" => {
+                if !REGISTRY_METADATA_PREFIXES.contains(&verification)
+                    || !selector.starts_with(verification)
+                    || !source_text.contains(verification)
+                {
+                    findings.push(format!(
+                        "{INVENTORY}:{line}: {name} names no allowed registry metadata endpoint prefix selecting its fetch in {source}"
                     ));
                 }
             }

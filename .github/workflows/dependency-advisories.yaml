@@ -340,9 +340,11 @@ jobs:
             fi
             release=
             for attempt in 1 2 3; do
-              # The record is registry metadata, not code: nothing from it is executed.
-              if release="$(timeout 120 python3 -I -c 'import sys, urllib.request; sys.stdout.write(urllib.request.urlopen(sys.argv[1], timeout=60).read().decode())' \
-                  "https://pypi.org/pypi/$name/$version/json")"; then
+              # The record is registry metadata, not code: only jq reads it.
+              if
+                # release-download: pypi-release-record
+                release="$(timeout 120 curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --max-time 60 "https://pypi.org/pypi/$name/$version/json")"
+              then
                 break
               fi
               release=
