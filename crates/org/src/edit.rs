@@ -373,7 +373,14 @@ impl Document<'_> {
         plan: &[Plan<'_>],
         memory: &mut Memory<'_, Resident>,
     ) -> Result<(), OrgError> {
-        let (old, nn) = (&self.nodes, &new.nodes);
+        // A text of only a byte order mark has no line of its own: the one
+        // empty line the reparse shows is the mark.
+        let nn = if new.text == BOM {
+            &new.nodes[..0]
+        } else {
+            &new.nodes[..]
+        };
+        let old = &self.nodes;
         let mut map = Vec::new();
         for _ in old {
             memory.push(&mut map, usize::MAX)?;

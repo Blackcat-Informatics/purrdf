@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc.
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use super::{Kind, Node, OrgError, Profile};
+use super::{Kind, Node, OrgError, Profile, class};
 use purrdf_lex::allocation::{Memory, Resident};
 
 struct Arena<'a> {
@@ -57,10 +57,7 @@ impl Arena<'_> {
         }
         let word = first_word(title);
         if let Some(p) = word.strip_prefix("[#").and_then(|s| s.strip_suffix(']'))
-            && ((p.len() == 1 && p.as_bytes()[0].is_ascii_uppercase())
-                || (p.len() <= 2
-                    && p.bytes().all(|b| b.is_ascii_digit())
-                    && p.parse::<u8>().is_ok_and(|v| v <= 64)))
+            && class::is_priority(p)
         {
             self.detail(Kind::Priority, word, parent)?;
             title = title[word.len()..].trim_start_matches(SPACE);
@@ -70,9 +67,8 @@ impl Arena<'_> {
             .strip_prefix(':')
             .and_then(|s| s.strip_suffix(':'))
             .filter(|s| {
-                s.split(':').all(|t| {
-                    !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || "_@#%".contains(c))
-                })
+                s.split(':')
+                    .all(|t| !t.is_empty() && t.chars().all(class::is_tag))
             });
         if tags.is_some() {
             title = title[..title.len() - tag.len()].trim_end_matches(SPACE);
@@ -294,9 +290,7 @@ fn drawer_kind(line: &str) -> Option<Kind> {
         Some(Kind::Logbook)
     } else if !name.is_empty()
         && !name.eq_ignore_ascii_case("END")
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+        && name.chars().all(class::is_drawer)
     {
         Some(Kind::Drawer)
     } else {

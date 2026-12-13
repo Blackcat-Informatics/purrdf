@@ -21,4 +21,5 @@ workspace = true
 purrdf-core.workspace = true
 purrdf-hash.workspace = true
 purrdf-lex.workspace = true
+purrdf-regex.workspace = true
 purrdf-xsd.workspace = true

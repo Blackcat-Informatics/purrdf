@@ -246,7 +246,7 @@ deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-xsd"]
 
 [[crate]]
 name = "purrdf-org"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-xsd"]
+deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-regex", "purrdf-xsd"]
 
 [[crate]]
 name = "purrdf-shex"

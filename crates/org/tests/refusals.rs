@@ -1178,3 +1178,22 @@ fn one_id_rule_follows_shifted_headings() {
     };
     assert_eq!(edit_fault(&doc, &[shifted]), Ok(()));
 }
+
+// The ID of the zeroth-section drawer names the document and is protected
+// like a heading's: removing it is refused, and a neighbouring edit that keeps
+// it is applied.
+#[test]
+fn document_id_is_protected() {
+    let p = profile();
+    let text = ":PROPERTIES:\n:ID: file\n:OTHER: x\n:END:\n* H\n";
+    let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+    let id = nth(&doc, Kind::Property, 0);
+    let other = nth(&doc, Kind::Property, 1);
+    assert_eq!(
+        edit_fault(&doc, &[remove(id, Kind::Property)])
+            .unwrap_err()
+            .1,
+        EditFault::IdentityChanged
+    );
+    assert_eq!(edit_fault(&doc, &[remove(other, Kind::Property)]), Ok(()));
+}

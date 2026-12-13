@@ -41,7 +41,12 @@ Recognize unindented stars followed by a space as a heading. Its parent
 is the nearest preceding open heading with fewer stars. Record the
 level spelling, configured task word, priority cookie, title and individual
 trailing tags. Recognize planning keywords on the immediately following
-line. Preserve drawer and logbook boundaries and property keys and values.
+line. A tag character is an Emacs `[:alnum:]` character (general category
+Letter, Mark, `Nd` or `Nl`) or one of `_@#%`, so a combining mark belongs
+to a tag and a superscript or enclosed digit does not. A drawer name uses
+the same alphanumerics with `_` and `-`. A priority cookie holds one ASCII
+letter of either case or a number from 0 to 64 without a leading zero.
+Preserve drawer and logbook boundaries and property keys and values.
 A heading closes the preceding drawer context. A property drawer is
 recognized only directly after a heading or its planning line, or at the
 start of the zeroth section, optionally after comment lines and with no
@@ -49,7 +54,7 @@ blank line or other element before it; the same lines elsewhere form a
 generic drawer without identities. Every line between the opener and the end
 must be a property line, a name between colons followed by a space or the end of
 the line; otherwise the whole drawer is generic. An ID in a zeroth-section drawer names
-no heading. A property name is the first word between its first and last
+the document, not a heading. A property name is the first word between its first and last
 colon; a link has a nonempty path without brackets and, if present, a nonempty
 description that runs to the first closing pair. A comment has a space or the
 line end after its hash. Recognize table rows,
@@ -66,7 +71,8 @@ the end keyword must precede the drawer's own end line. Treat every line
 inside a block as opaque. An unclosed bracket, citation or date bracket
 does not stop recognition of later forms on its line. Never evaluate includes, links, macros, source blocks,
 diary expressions or local variables. The profile provides structural
-access to these forms and exact coverage for other syntax. It does not
+access to links, and exact coverage for the other forms and all other
+syntax: a macro is text and a local-variables block is comment lines. It does not
 implement an Org evaluator, inline markup nesting or a calendar engine.
 
 ## Exact carrier
@@ -119,7 +125,8 @@ replacement keeps the star count and re-derives its state, priority, title
 and tags; clearing a keyword or cookie through its detail rewrites the line,
 and the first text of an empty title or property value gains the separators
 it needs. Levels, property keys and ID details are protected. An edit keeps
-the authored ID of every surviving heading, never makes an ID value repeat
+the authored ID of every surviving heading and the document's own
+zeroth-section ID, which other documents cite as a stable identity, never makes an ID value repeat
 and never leaves a heading with more than one ID. An empty ID names nothing
 and may be filled. Reparse the result and
 require untouched lines and details to keep their kind, parent and spelling,

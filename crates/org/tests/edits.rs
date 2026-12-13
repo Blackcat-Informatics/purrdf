@@ -632,3 +632,95 @@ fn byte_order_mark_survives_removing_the_first_line() {
         assert_eq!(out, format!("new{nl}b{nl}"));
     }
 }
+
+/// Orgzly Revived writes planning and drawers indented, aligns property
+/// values with padding and keeps a blank line before the body. Marking an item
+/// done inserts an indented CLOSED line and a property value is replaced in
+/// place, leaving every other byte as it was.
+#[test]
+fn indented_orgzly_layout_edits() {
+    for nl in ENDINGS {
+        let text = [
+            "* TODO Water plants",
+            "  SCHEDULED: <2026-12-12 Sat>",
+            "  :PROPERTIES:",
+            "  :CREATED:  [2026-01-01 Thu 10:00]",
+            "  :ID:       water",
+            "  :END:",
+            "",
+            "  Use the can.",
+            "",
+        ]
+        .join(nl);
+        let p = profile();
+        let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+        let heading = doc.heading("water").unwrap();
+        let drawer = line(&doc, "  :PROPERTIES:", heading);
+        let created = line(&doc, "  :CREATED:", drawer);
+        let out = run(
+            &text,
+            &[
+                Edit::Replace {
+                    index: detail(&doc, heading, Kind::Todo),
+                    kind: Kind::Todo,
+                    value: "DONE",
+                },
+                Edit::Replace {
+                    index: line(&doc, "  SCHEDULED:", heading),
+                    kind: Kind::Planning,
+                    value: "  SCHEDULED: <2026-12-12 Sat> CLOSED: [2026-12-13 Sun 08:00]",
+                },
+                Edit::Replace {
+                    index: detail(&doc, created, Kind::Value),
+                    kind: Kind::Value,
+                    value: "[2026-02-02 Mon 11:00]",
+                },
+            ],
+        );
+        let expected = text
+            .replacen("* TODO", "* DONE", 1)
+            .replacen(
+                "<2026-12-12 Sat>",
+                "<2026-12-12 Sat> CLOSED: [2026-12-13 Sun 08:00]",
+                1,
+            )
+            .replacen("[2026-01-01 Thu 10:00]", "[2026-02-02 Mon 11:00]", 1);
+        assert_eq!(out, expected);
+        let after = analyze(SOURCE, out.as_bytes(), &p).unwrap();
+        assert_eq!(after.heading("water").unwrap(), heading);
+    }
+}
+
+/// Removing every line of a byte order mark document leaves the mark alone,
+/// as the same removal leaves an empty plain document.
+#[test]
+fn byte_order_mark_survives_removing_every_line() {
+    for (text, count) in [
+        ("\u{feff}a", 1),
+        ("\u{feff}a\n", 1),
+        ("\u{feff}a\nb\n", 2),
+        ("\u{feff}a\r\nb\r\n", 2),
+    ] {
+        let p = profile();
+        let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+        let all: Vec<Edit<'_>> = lines_of(&doc)
+            .into_iter()
+            .take(count)
+            .map(|index| Edit::Remove {
+                index,
+                kind: Kind::Text,
+            })
+            .collect();
+        assert_eq!(run(text, &all), "\u{feff}", "{text:?}");
+        let plain = text.strip_prefix('\u{feff}').unwrap();
+        let doc = analyze(SOURCE, plain.as_bytes(), &p).unwrap();
+        let all: Vec<Edit<'_>> = lines_of(&doc)
+            .into_iter()
+            .map(|index| Edit::Remove {
+                index,
+                kind: Kind::Text,
+            })
+            .collect();
+        assert_eq!(run(plain, &all), "", "{text:?}");
+    }
+}

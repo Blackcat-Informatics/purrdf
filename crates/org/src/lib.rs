@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+mod class;
 mod edit;
 mod error;
 mod graph;

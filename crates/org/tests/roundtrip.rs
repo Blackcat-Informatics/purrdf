@@ -416,3 +416,69 @@ fn empty_link_parts_and_hash_without_space() {
         [Kind::Text, Kind::Comment, Kind::Comment]
     );
 }
+
+/// Whether the document holds a node of `kind` spelled `text`.
+fn has(text: &str, kind: Kind, spelling: &str) -> bool {
+    let doc = analyze("https://example.org/notebook", text.as_bytes(), &profile()).unwrap();
+    (0..doc.nodes().len()).any(|i| doc.nodes()[i].kind == kind && doc.spelling(i) == Some(spelling))
+}
+
+/// Tags use Emacs `[:alnum:]`, which is Letter, Mark, `Nd` and `Nl`: a
+/// combining mark and a letter number belong to a tag, a superscript and an
+/// enclosed digit do not.
+#[test]
+fn tag_characters_are_the_emacs_alphanumerics() {
+    for (tag, tagged) in [
+        ("cafe\u{301}", true),
+        ("caf\u{e9}", true),
+        ("\u{2160}", true),
+        ("a\u{663}", true),
+        ("a_@#%", true),
+        ("x\u{b2}", false),
+        ("\u{2460}", false),
+        ("a-b", false),
+    ] {
+        let text = format!("* T :{tag}:\n");
+        assert_eq!(has(&text, Kind::Tag, tag), tagged, "{tag:?}");
+        assert_eq!(has(&text, Kind::Title, "T"), tagged, "{tag:?}");
+    }
+}
+
+/// Drawer names use the same alphanumerics with `_` and `-`.
+#[test]
+fn drawer_names_are_the_emacs_alphanumerics() {
+    for (name, drawer) in [
+        ("NOTE\u{301}", true),
+        ("NOTE_a-b", true),
+        ("NOTE\u{b2}", false),
+        ("NOTE@", false),
+    ] {
+        let text = format!("* T\n:{name}:\nx\n:END:\n");
+        let doc = analyze("https://example.org/notebook", text.as_bytes(), &profile()).unwrap();
+        let found = (0..doc.nodes().len()).any(|i| doc.nodes()[i].kind == Kind::Drawer);
+        assert_eq!(found, drawer, "{name:?}");
+    }
+}
+
+/// A priority is one ASCII letter of either case or 0 to 64 without a
+/// leading zero.
+#[test]
+fn priority_cookies_follow_org() {
+    for (cookie, priority) in [
+        ("A", true),
+        ("a", true),
+        ("0", true),
+        ("64", true),
+        ("65", false),
+        ("01", false),
+        ("AB", false),
+        ("\u{e9}", false),
+    ] {
+        let text = format!("* [#{cookie}] x\n");
+        assert_eq!(
+            has(&text, Kind::Priority, &format!("[#{cookie}]")),
+            priority,
+            "{cookie:?}"
+        );
+    }
+}

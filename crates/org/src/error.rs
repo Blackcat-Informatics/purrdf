@@ -59,7 +59,8 @@ pub enum EditFault {
     Overlap,
     /// The edit starts before an earlier edit.
     Unordered,
-    /// The edit changes or removes the authored ID of a surviving heading.
+    /// The edit changes or removes the authored ID of a surviving heading or
+    /// of the zeroth-section drawer, which names the document.
     IdentityChanged,
     /// The edit makes an authored ID appear on more than one property.
     RepeatedId,
