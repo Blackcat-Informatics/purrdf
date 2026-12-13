@@ -14,6 +14,9 @@
 //! against it. `scripts/check-shared-helpers.py` is the gate built on it; see
 //! [`USAGE`] for the modes.
 //!
+//! It hosts the Cargo graph, manifest and build-policy checks
+//! (`--cargo-policy`, [`cargo_policy`]).
+//!
 //! It also hosts the non-Rust ratchet (`--non-rust-ratchet`, [`non_rust`]): the
 //! repository-hygiene check that keeps tooling and tests in Rust, run by the
 //! pre-commit hook, `make check` and CI.
@@ -22,6 +25,7 @@ mod asm_reports;
 mod book_guides;
 mod capacity;
 mod cargo_fuzz_policy;
+mod cargo_policy;
 mod cargo_source_policy;
 mod census;
 mod crate_docs;
@@ -54,7 +58,8 @@ Usage: helper-census [--root DIR] [--ledger FILE] <mode>
                      [--glossary FILE] [--self-test] [--inventory FILE]
        helper-census --wasm-package-hosts
        helper-census --cargo-source-policy ROOT CONSUMER [CARGO_HOME ROOT_JSON CONSUMER_JSON]
-       helper-census --cargo-fuzz-edge-policy ROOT < FUZZ_JSON
+       helper-census [--root DIR] --cargo-policy [CHECK ... | update-metrics | report
+                     | home-for CRATE ... | shared-helper-evidence]
        helper-census --wasm-imports FILE
        helper-census [--root DIR] --non-rust-ratchet
                      (--base REV | --merge-base-with REF)
@@ -101,6 +106,13 @@ Modes:
   --non-rust-ratchet fail when TARGET adds a non-Rust file without a
                      `Why not Rust:` explanation, or grows a legacy one under
                      a ratcheted root, compared with BASE (see AGENTS.md)
+  --cargo-policy     run the Cargo graph, manifest and build-policy checks
+                     named after it (toolchain, build-profiles, banned-deps,
+                     ledger-complete, layers, ring-fence, test-shards), every
+                     check but ledger-complete when none is named, acquiring
+                     each Cargo and manifest input once; or one command:
+                     update-metrics, report, home-for CRATE ...,
+                     shared-helper-evidence
   --help, -h         print this text
 
 Non-Rust ratchet options:
@@ -274,14 +286,8 @@ fn main() -> ExitCode {
             "cargo-source-policy",
             cargo_source_policy::run(&args).map_err(|error| error.to_string()),
         ))
-    } else if args
-        .first()
-        .is_some_and(|arg| arg == "--cargo-fuzz-edge-policy")
-    {
-        Some((
-            "cargo-fuzz-edge-policy",
-            cargo_fuzz_policy::run(&args).map_err(|error| error.to_string()),
-        ))
+    } else if args.iter().any(|arg| arg == "--cargo-policy") {
+        return cargo_policy::run(&args);
     } else if args.iter().any(|arg| arg == "--wasm-package-hosts") {
         Some(("wasm-package", wasm_package::run(&args)))
     } else if args.iter().any(|arg| arg == "--wasm-imports") {
@@ -970,6 +976,7 @@ fn self_test_cases() -> Vec<(&'static str, bool)> {
     cases.extend(policy::self_test_cases());
     cases.extend(asm_reports::self_test_cases());
     cases.extend(workflow_security::self_test_cases());
+    cases.extend(cargo_policy::self_test_cases());
     cases
 }
 

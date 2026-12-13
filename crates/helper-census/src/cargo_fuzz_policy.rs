@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! Keep the GTS fuzz runtime and its native build inputs out of shipped graphs.
+//! The dependency ban validates the fuzz workspace's locked graph here before
+//! it accepts that lock's native build closure.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
-use std::{fmt, io};
 
 use purrdf_hash::error::{ErrorValue, StructuredError};
-use purrdf_lex::json::{self, Value};
+use purrdf_lex::json::Value;
 
 pub(crate) const WORKSPACE: &str = "crates/gts/fuzz";
 
@@ -60,13 +62,6 @@ const EDGES: [Edge; 6] = [
 
 #[derive(Debug)]
 pub(crate) enum Error {
-    Usage,
-    ResolveRoot {
-        root: PathBuf,
-        cause: io::Error,
-    },
-    ReadMetadata(io::Error),
-    ParseMetadata(json::Error),
     MissingField {
         field: &'static str,
     },
@@ -188,15 +183,6 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage => output
-                .write_str("expected --cargo-fuzz-edge-policy ROOT and Cargo metadata on stdin"),
-            Self::ResolveRoot { root, cause } => write!(
-                output,
-                "cannot resolve policy root {}: {cause}",
-                root.display()
-            ),
-            Self::ReadMetadata(cause) => write!(output, "cannot read Cargo metadata: {cause}"),
-            Self::ParseMetadata(cause) => write!(output, "cannot parse Cargo metadata: {cause}"),
             Self::MissingField { field } => write!(output, "Cargo metadata is missing {field}"),
             Self::InvalidFieldType { field, expected } => {
                 let description = match expected {
@@ -258,25 +244,10 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::ResolveRoot { cause, .. } | Self::ReadMetadata(cause) => Some(cause),
-            Self::ParseMetadata(cause) => Some(cause),
-            _ => None,
-        }
-    }
-}
+impl std::error::Error for Error {}
 
 impl StructuredError for Error {
     purrdf_hash::error_visit! {
-        Usage => "cargo-fuzz-usage" {},
-        ResolveRoot { root, cause } => "cargo-fuzz-resolve-root" {
-            "root" => Bytes(root.as_os_str().as_encoded_bytes()),
-            "cause" => Cause(cause),
-        },
-        ReadMetadata(cause) => "cargo-fuzz-read-metadata" { "cause" => Cause(cause) },
-        ParseMetadata(cause) => "cargo-fuzz-parse-metadata" { "cause" => Cause(cause) },
         MissingField { field } => "cargo-fuzz-missing-field" { "field" => Code(field) },
         InvalidFieldType { field, expected } => "cargo-fuzz-invalid-field-type" {
             "field" => Code(field),
@@ -570,29 +541,6 @@ pub(crate) fn validate(graph: &Value, root: &Path, workspace: &Path) -> Result<(
     Ok(())
 }
 
-/// Classify the exact fuzz graph provided by the locked dependency gate.
-pub(crate) fn run(arguments: &[String]) -> Result<(), Error> {
-    let [_, root] = arguments else {
-        return Err(Error::Usage);
-    };
-    let root = Path::new(root)
-        .canonicalize()
-        .map_err(|cause| Error::ResolveRoot {
-            root: PathBuf::from(root),
-            cause,
-        })?;
-    let text = io::read_to_string(io::stdin()).map_err(Error::ReadMetadata)?;
-    let graph = json::read_slice(
-        text.as_bytes(),
-        json::Limits {
-            unique_members: true,
-            ..json::Limits::DEFAULT
-        },
-    )
-    .map_err(Error::ParseMetadata)?;
-    validate(&graph, &root, &root.join(WORKSPACE))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Error, REGISTRY, WORKSPACE, validate};
@@ -635,7 +583,7 @@ mod tests {
 
     fn case(contents: &str, workspace: &Path) -> Result<(), Error> {
         let graph = purrdf_lex::json::read(&contents.replace("REGISTRY", REGISTRY))
-            .map_err(Error::ParseMetadata)?;
+            .expect("fixture metadata is JSON");
         validate(&graph, Path::new("/repo"), workspace)
     }
 

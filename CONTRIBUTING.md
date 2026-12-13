@@ -143,7 +143,7 @@ sees. The *source* uses
 zero nightly (unstable) features: there are no `#![feature(...)]` attributes anywhere in the workspace
 and adding one is rejected, which is exactly what the MSRV job proves on every PR.
 Release artifacts are built on stable. If you have `rustup` installed, the pin
-applies automatically; `scripts/check-toolchain-pin.py` (part of `make check`)
+applies automatically; `helper-census --cargo-policy toolchain` (part of `make check`)
 fails if a CI workflow ever drifts from it.
 
 **Changelog.** Write **conventional-commit messages** (`type(scope): summary`, e.g.

@@ -87,7 +87,7 @@ fi
 
 # Whole-tree hygiene gates that finish quickly, in parallel over the snapshot.
 gates=(
-    check-toolchain-pin
+    cargo-policy
     check-gate-parity
     check-stream-chunk
     check-iri-resolver-singleton
@@ -96,7 +96,6 @@ gates=(
     check-thread-locals
     check-shapes-parser-drops
     check-licenses
-    check-layers
     check-corpus-frozen
     check-brand-casing
     glossary-gate
@@ -105,13 +104,15 @@ gates=(
     check-entailment-surface
     check-python-stub-parity
     check-tracked-paths
-    check-test-shards
 )
 pids=()
 for gate in "${gates[@]}"; do
     if [ "$gate" = glossary-gate ]; then
         cargo run -q --locked -p helper-census -- --glossary-gate \
             --root "$snapshot" >"$logs/$gate" 2>&1 &
+    elif [ "$gate" = cargo-policy ]; then
+        cargo run -q --locked -p helper-census -- --root "$snapshot" \
+            --cargo-policy toolchain layers test-shards >"$logs/$gate" 2>&1 &
     else
         python3 "$snapshot/scripts/$gate.py" >"$logs/$gate" 2>&1 &
     fi

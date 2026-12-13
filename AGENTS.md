@@ -215,15 +215,15 @@ holds the detail):
 | `purrdf-cli` | The `purrdf` command |
 | `purrdf-testkit`, `purrdf-alloc-probe`, `purrdf-conformance-kit` | Published development libraries: goldens, properties, benches; allocation measurement; conformance grading |
 | `purrdf-sparql-conformance`, `purrdf-shacl-conformance`, `purrdf-hash-conformance` | Conformance harnesses |
-| `helper-census`, `wasm-link`, `purrdf-bench`, `purrdf-envelope-probe` | Host tools: the structural census and non-Rust ratchet, the wasm post-link step, the scale corpus, the hardware envelope |
+| `helper-census`, `wasm-link`, `purrdf-bench`, `purrdf-envelope-probe` | Host tools: the structural census, the Cargo policy checks and the non-Rust ratchet, the wasm post-link step, the scale corpus, the hardware envelope |
 
 Three files are authoritative and are checked, so read them instead of a copy
 here: `layers.toml` (which crate may depend on which, and the external packages
 each ring-fenced crate may use), `helpers-ledger.toml` (the one home of every
 shared job, its specification, vectors and sanctioned variants) and
 `dependency-ledger.toml` (every external package, its reason and its verdict).
-`scripts/check-banned-deps.py` lists the packages the native homes replaced and
-refuses them on every edge.
+`helper-census --cargo-policy banned-deps` lists the packages the native homes
+replaced and refuses them on every edge.
 
 ## 2. Hard constraints (violating these fails CI or review)
 
@@ -255,11 +255,11 @@ refuses them on every edge.
 * **Kernel ring-fence.** `purrdf-core` never depends on PyO3. `purrdf-hash`
   has zero runtime dependencies. Each ring-fenced crate depends only on what
   its `layers.toml` row lists (`make rdf-core-hygiene`,
-  `scripts/check-layers.py`).
+  `helper-census --cargo-policy layers ring-fence`).
 * **One home per job.** Call the home `helpers-ledger.toml` names; never write
   a second body. `scripts/check-shared-helpers.py` fails on an unresolvable
   home, a forbidden copy, a stale exemption or a `#[path]` include that leaves
-  its crate. `scripts/check-layers.py --home-for A B` names where an
+  its crate. `helper-census --cargo-policy home-for A B` names where an
   implementation shared by those callers belongs. Editing
   `crates/rdf-core/src/dataset_view.rs`, anything under
   `crates/rdf-core/src/ir/` or `crates/lex/src/allocation.rs` stales ledger
@@ -346,7 +346,7 @@ features: no `#![feature(...)]`. The MSRV is `rust-version` in `Cargo.toml`, a
 lower floor on stable, checked by the `msrv` job; never align it with the
 development channel. Release lanes build on stable. Only `RUSTUP_TOOLCHAIN`
 outranks the toolchain file, which is why those jobs set it
-(`scripts/check-toolchain-pin.py`). Do not change compiler selection to hide a
+(`helper-census --cargo-policy toolchain`). Do not change compiler selection to hide a
 diagnostic.
 
 ## 4. Performance discipline

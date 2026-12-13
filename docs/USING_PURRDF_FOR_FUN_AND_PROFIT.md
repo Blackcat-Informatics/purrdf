@@ -1015,7 +1015,7 @@ retained results and SELECT cursors.
 
 **What it is.** The workspace's structural census and repository-hygiene tool, a host binary named `helper-census`.
 
-**Why use it.** It finds functionality written more than once: isomorphic function bodies, thin forwarders, integer constants compared by value and hex tables. It checks them against `helpers-ledger.toml`, which names the one home of each shared job. The same binary hosts other gates as modes: `--no-features`, `--non-rust-ratchet`, `--glossary-gate`, `--workflow-security`, `--wasm-imports`, `--python-binding-tests`, `--check-job-homes` and `--self-test`.
+**Why use it.** It finds functionality written more than once: isomorphic function bodies, thin forwarders, integer constants compared by value and hex tables. It checks them against `helpers-ledger.toml`, which names the one home of each shared job. The same binary hosts other gates as modes: `--cargo-policy` (the toolchain pin, effective build profiles, banned dependencies and the dependency ledger, the crate layering and ring-fence, and the CI test shards), `--no-features`, `--non-rust-ratchet`, `--glossary-gate`, `--workflow-security`, `--wasm-imports`, `--python-binding-tests`, `--check-job-homes` and `--self-test`.
 
 **Its job inside PurRDF.** It is the gate behind `make check`, the commit hooks and CI, and `scripts/check-shared-helpers.py` reads its `--index` output. It is never published, and no crate depends on it as a library.
 
@@ -1024,6 +1024,7 @@ retained results and SELECT cursors.
 - A Rust workspace can adopt `--check` with its own ledger to refuse a second copy of a shared helper.
 - A repository can run `--non-rust-ratchet` with `--merge-base-with` to keep new tooling in Rust, or `--wasm-imports FILE` to prove a WebAssembly module imports nothing.
 - A project can run `--workflow-security` to refuse mutable third-party actions in privileged CI jobs.
+- A Cargo workspace can read its effective build profiles from Cargo's unit graph, as `--cargo-policy build-profiles` does, rather than trusting its manifest.
 
 **Pairs with.** [`purrdf-hash`](#purrdf-hash) for the zero-dependency home of shared kernels it polices, [`purrdf-testkit`](#purrdf-testkit) for its own tests, [`wasm-link`](#wasm-link) for the sibling host build tool, [`purrdf-conformance-kit`](#purrdf-conformance-kit) for the sibling quality gates.
 

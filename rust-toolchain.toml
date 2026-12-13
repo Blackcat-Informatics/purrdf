@@ -31,7 +31,7 @@
 #
 # Every CI job that runs a workspace gate must name the same channel this file
 # names. A job left on another channel while developers run this one makes a
-# failure impossible to attribute; `scripts/check-toolchain-pin.py` enforces the
+# failure impossible to attribute; `helper-census --cargo-policy toolchain` enforces the
 # agreement.
 #
 # `targets` are the standard libraries the cross-target gates build against:
