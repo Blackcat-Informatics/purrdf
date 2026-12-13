@@ -65,7 +65,7 @@ struct OwnedLabels {
     text: String,
     /// The end of each label in `text`, by issue ordinal.
     ends: Box<[usize]>,
-    /// The issue ordinal of each blank by dictionary index; [`Self::NONE`] for
+    /// The ordinal at which each blank was labelled, by dictionary index; [`Self::NONE`] for
     /// a term that was issued no label.
     ordinals: Box<[u32]>,
 }
