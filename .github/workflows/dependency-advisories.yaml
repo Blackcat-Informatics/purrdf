@@ -94,8 +94,6 @@ jobs:
 
       - name: Verify advisory database revisions and freshness
         shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/advisory-evidence"
@@ -103,8 +101,7 @@ jobs:
           # authorized, its tagger date, so every attempt and retry of one release agrees. The
           # checkout action keeps a tag only as a ref to the commit, so the tag object is fetched.
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
-              fetch --no-tags --force origin "+$GITHUB_REF:$GITHUB_REF"
+            git fetch --no-tags --force origin "+$GITHUB_REF:$GITHUB_REF"
           fi
           as_of="$("$GATE" reference-time --checkout . --ref "$GITHUB_REF")"
           printf '%s\n' "$as_of" > "$evidence/as-of.txt"
