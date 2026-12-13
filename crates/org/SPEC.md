@@ -46,10 +46,13 @@ A heading closes the preceding drawer context. A property drawer is
 recognized only directly after a heading or its planning line, or at the
 start of the zeroth section, optionally after comment lines and with no
 blank line or other element before it; the same lines elsewhere form a
-generic drawer without identities. An ID in a zeroth-section drawer names
+generic drawer without identities. Every line between the opener and the end
+must be a property line, a name between colons followed by a space or the end of
+the line; otherwise the whole drawer is generic. An ID in a zeroth-section drawer names
 no heading. A property name is the first word between its first and last
-colon; a link path and description contain no bracket pair that closes
-them early. Recognize table rows,
+colon; a link has a nonempty path without brackets and, if present, a nonempty
+description that runs to the first closing pair. A comment has a space or the
+line end after its hash. Recognize table rows,
 numeric and bullet list items, checkboxes, bracket links, attachment links,
 citations and active or inactive date-shaped timestamps with simple
 repeaters. Timestamp recognition is lexical. Validate calendar semantics
@@ -116,8 +119,9 @@ replacement keeps the star count and re-derives its state, priority, title
 and tags; clearing a keyword or cookie through its detail rewrites the line,
 and the first text of an empty title or property value gains the separators
 it needs. Levels, property keys and ID details are protected. An edit keeps
-the authored ID of every surviving heading and never makes an ID value
-repeat. Reparse the result and
+the authored ID of every surviving heading, never makes an ID value repeat
+and never leaves a heading with more than one ID. An empty ID names nothing
+and may be filled. Reparse the result and
 require untouched lines and details to keep their kind, parent and spelling,
 and edited and inserted occurrences to parse as stated. Details of a replaced
 line may differ. Use a new revision for further edits. Retain the prior
@@ -129,13 +133,15 @@ never edits an existing one.
 ## Errors
 
 Every refusal has its own typed variant, and no diagnostic carries document
-text.
+text. Each fault reports its semantic fields through the structured error
+protocol: the field name, task word position, limit name, and the stated and
+found kinds.
 
 | Error | Distinguishes |
 | --- | --- |
 | Profile | namespace length, namespace suffix, task count, zero limit, empty, overlong, whitespace-bearing and repeated task words; an invalid namespace IRI is an IRI error |
 | Identity | empty, missing, repeated and zeroth-section authored IDs |
-| Edit | unknown ordinal, wrong kind, line against detail, protected field or level change, line break, overlap, wrong order, changed or repeated ID, restructured untouched syntax and misparsed edited syntax |
+| Edit | unknown ordinal, wrong kind, line against detail, protected field or level change, line break, overlap, wrong order, changed, repeated or doubled ID, restructured untouched syntax and misparsed edited syntax |
 | Graph | named graph, reifier and annotation isolation; each missing, conflicting, mistyped or noncanonical field; cover, count and statement mismatches; and each draft rule |
 | Utf8 | the native cause: valid prefix length, and an incomplete or an invalid sequence |
 | Integer | the carrier field and the native parse cause, syntax or range |

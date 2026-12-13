@@ -259,7 +259,7 @@ fn forged_carrier_statements_name_their_rule() {
     ] {
         let mut b = RdfDatasetBuilder::new();
         b.push_dataset(&data).unwrap();
-        let node = b.intern_iri(&format!("{id}#0")).unwrap();
+        let node = b.intern_iri(&[id.as_str(), "#", "0"].concat()).unwrap();
         let pred = b.intern_iri(&local(field)).unwrap();
         let forged = b.intern_literal(RdfLiteral::simple("forged")).unwrap();
         b.push_quad(node, pred, forged, None).unwrap();
@@ -982,4 +982,135 @@ fn decoder_and_author_limit_and_identity_refusals() {
         author(&draft("* ok", "1", false), SOURCE, &one),
         Err(OrgError::Limit("nodes", 1))
     ));
+}
+
+// A heading ends with at most one authored ID; the first ID of a heading
+// without one is accepted.
+#[test]
+fn a_heading_never_gains_a_second_id() {
+    let p = profile();
+    let text = "* A\n:PROPERTIES:\n:ID: a\n:END:\n* B\n";
+    let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+    let end = nth(&doc, Kind::EndDrawer, 0);
+    let properties = nth(&doc, Kind::Properties, 0);
+    let second = [NewLine {
+        kind: Kind::Property,
+        text: ":ID: b",
+    }];
+    let other = [NewLine {
+        kind: Kind::Property,
+        text: ":OTHER: b",
+    }];
+    let insert = |lines| Edit::Insert {
+        before: end,
+        under: Some(properties),
+        lines,
+    };
+    let fault = edit_fault(&doc, &[insert(&second)]).unwrap_err().1;
+    assert_eq!(fault, EditFault::MultipleIds);
+    assert_eq!(edit_fault(&doc, &[insert(&other)]), Ok(()));
+    let b = nth(&doc, Kind::Heading, 1);
+    let drawer = [
+        NewLine {
+            kind: Kind::Properties,
+            text: ":PROPERTIES:",
+        },
+        NewLine {
+            kind: Kind::Property,
+            text: ":ID: b",
+        },
+        NewLine {
+            kind: Kind::EndDrawer,
+            text: ":END:",
+        },
+    ];
+    let first = Edit::Insert {
+        before: doc.nodes().len(),
+        under: Some(b),
+        lines: &drawer,
+    };
+    assert_eq!(edit_fault(&doc, &[first]), Ok(()));
+}
+
+// Every fault family reports its semantic fields through the visitor.
+#[test]
+fn structured_errors_expose_their_fields() {
+    use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+    #[derive(Default)]
+    struct Collect(Vec<String>);
+    impl<'e> ErrorVisitor<'e> for Collect {
+        fn variant(&mut self, code: &'static str) {
+            self.0.push(format!("variant {code}"));
+        }
+        fn value(&mut self, name: Option<&'static str>, value: ErrorValue<'e>) {
+            let shown = match value {
+                ErrorValue::Code(c) => c.to_owned(),
+                ErrorValue::Unsigned(n) => n.to_string(),
+                ErrorValue::Record(r) | ErrorValue::Cause(r) => {
+                    let mut inner = Self::default();
+                    r.visit(&mut inner);
+                    inner.0.join(",")
+                }
+                _ => String::from("other"),
+            };
+            self.0.push(format!("{}={shown}", name.unwrap_or("-")));
+        }
+        fn begin_list(&mut self, _: Option<&'static str>, _: usize) {}
+        fn end_list(&mut self) {}
+        fn begin_record(&mut self, _: Option<&'static str>, _: &'static str) {}
+        fn end_record(&mut self) {}
+    }
+    let seen = |error: &OrgError| {
+        let mut c = Collect::default();
+        error.visit(&mut c);
+        c.0
+    };
+    assert_eq!(
+        seen(&OrgError::Profile(ProfileFault::TaskDuplicate(2))),
+        [
+            "variant org-profile",
+            "fault=variant task-duplicate,position=2"
+        ]
+    );
+    assert_eq!(
+        seen(&OrgError::Profile(ProfileFault::ZeroLimit("nodes"))),
+        [
+            "variant org-profile",
+            "fault=variant zero-limit,limit=nodes"
+        ]
+    );
+    assert_eq!(
+        seen(&OrgError::Graph(GraphFault::MissingField("byteLength"))),
+        [
+            "variant org-graph",
+            "fault=variant missing-field,field=byteLength"
+        ]
+    );
+    assert_eq!(
+        seen(&OrgError::Edit(
+            7,
+            EditFault::WrongKind(Kind::Title, Kind::Todo)
+        )),
+        [
+            "variant org-edit",
+            "at=7",
+            "fault=variant wrong-kind,stated=Title,found=Todo"
+        ]
+    );
+    assert_eq!(
+        seen(&OrgError::Edit(1, EditFault::Protected(Kind::Id))),
+        [
+            "variant org-edit",
+            "at=1",
+            "fault=variant protected,kind=Id"
+        ]
+    );
+    assert_eq!(
+        seen(&OrgError::Identity(IdentityFault::Repeated)),
+        ["variant org-identity", "fault=variant repeated"]
+    );
+    assert_eq!(
+        OrgError::Edit(7, EditFault::WrongKind(Kind::Title, Kind::Todo)).to_string(),
+        "Org occurrence 7: stated kind Title but the occurrence is Todo"
+    );
 }

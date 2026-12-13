@@ -64,12 +64,12 @@ impl std::fmt::Display for OrgError {
             Self::Storage(e) => e.fmt(f),
             Self::Utf8(e) => write!(f, "invalid Org UTF-8 at byte {}", e.valid_up_to()),
             Self::Integer(field, e) => write!(f, "invalid Org integer field {field}: {e}"),
-            Self::Profile(fault) => write!(f, "invalid Org profile: {fault:?}"),
+            Self::Profile(fault) => write!(f, "invalid Org profile: {fault}"),
             Self::Limit(resource, limit) => write!(f, "Org {resource} exceeds {limit}"),
-            Self::Graph(fault) => write!(f, "invalid Org graph: {fault:?}"),
-            Self::Identity(fault) => write!(f, "Org ID does not identify one heading: {fault:?}"),
+            Self::Graph(fault) => write!(f, "invalid Org graph: {fault}"),
+            Self::Identity(fault) => write!(f, "Org ID does not identify one heading: {fault}"),
             Self::Stale => f.write_str("Org revision changed"),
-            Self::Edit(at, fault) => write!(f, "Org occurrence {at}: {fault:?}"),
+            Self::Edit(at, fault) => write!(f, "Org occurrence {at}: {fault}"),
         }
     }
 }
@@ -96,12 +96,12 @@ impl purrdf_hash::error::StructuredError for OrgError {
         Storage(e) => "org-storage" { "cause" => Cause(e) },
         Utf8(e) => "org-utf8" { "cause" => Cause(e) },
         Integer(field, e) => "org-integer" { "field" => Code(field), "cause" => Cause(e) },
-        Profile(fault) => "org-profile" { "fault" => Code(fault.code()) },
+        Profile(fault) => "org-profile" { "fault" => Record(fault) },
         Limit(resource, limit) => "org-limit" { "resource" => Code(resource), "limit" => Unsigned(*limit as u128) },
-        Graph(fault) => "org-graph" { "fault" => Code(fault.code()) },
-        Identity(fault) => "org-identity" { "fault" => Code(fault.code()) },
+        Graph(fault) => "org-graph" { "fault" => Record(fault) },
+        Identity(fault) => "org-identity" { "fault" => Record(fault) },
         Stale => "org-stale" {},
-        Edit(at, fault) => "org-edit" { "at" => Unsigned(*at as u128), "fault" => Code(fault.code()) },
+        Edit(at, fault) => "org-edit" { "at" => Unsigned(*at as u128), "fault" => Record(fault) },
     }
 }
 
@@ -258,6 +258,50 @@ pub enum Kind {
     Text,
     /// Blank line.
     Blank,
+}
+
+impl Kind {
+    /// The variant name, which is also the local name of its RDF class.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Heading => "Heading",
+            Self::Level => "Level",
+            Self::Todo => "Todo",
+            Self::Priority => "Priority",
+            Self::Title => "Title",
+            Self::Tag => "Tag",
+            Self::Planning => "Planning",
+            Self::Scheduled => "Scheduled",
+            Self::Deadline => "Deadline",
+            Self::Closed => "Closed",
+            Self::Drawer => "Drawer",
+            Self::Properties => "Properties",
+            Self::Logbook => "Logbook",
+            Self::EndDrawer => "EndDrawer",
+            Self::Property => "Property",
+            Self::Key => "Key",
+            Self::Value => "Value",
+            Self::Id => "Id",
+            Self::Timestamp => "Timestamp",
+            Self::Repeater => "Repeater",
+            Self::Link => "Link",
+            Self::Attachment => "Attachment",
+            Self::Citation => "Citation",
+            Self::ListItem => "ListItem",
+            Self::Checkbox => "Checkbox",
+            Self::Table => "Table",
+            Self::Source => "Source",
+            Self::Block => "Block",
+            Self::Body => "Body",
+            Self::EndBlock => "EndBlock",
+            Self::Comment => "Comment",
+            Self::Directive => "Directive",
+            Self::Diary => "Diary",
+            Self::Text => "Text",
+            Self::Blank => "Blank",
+        }
+    }
 }
 
 /// A physical line covers its ending. Detail spans cover their exact lexical form.

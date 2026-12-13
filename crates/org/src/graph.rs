@@ -4,7 +4,7 @@
 use super::{Document, GraphFault, OrgError, Profile, analyze, bounded_append};
 use purrdf_core::{
     ContentDigest, DatasetView, GraphMatch, TermRef,
-    cover::{VerbatimSpan, reconstruct},
+    cover::{VerbatimSpan, reconstruct_with_memory},
     ir::{RdfDataset, RdfDatasetBuilder, TermId},
     vocab::rdf::TYPE,
 };
@@ -83,7 +83,7 @@ pub fn project(doc: &Document<'_>, profile: &Profile<'_>) -> Result<Arc<RdfDatas
         let iri = memory.format(&format_args!("{}#{index}", doc.id()))?;
         let subject = builder.intern_iri(&iri)?;
         memory.release_string(iri)?;
-        let iri = memory.format(&format_args!("{}{:?}", profile.base, node.kind))?;
+        let iri = memory.format(&format_args!("{}{}", profile.base, node.kind.name()))?;
         let kind = builder.intern_iri(&iri)?;
         memory.release_string(iri)?;
         builder.push_quad(subject, ty, kind, None)?;
@@ -305,7 +305,7 @@ pub fn decode_document(
     if remaining != 0 {
         return Err(OrgError::Graph(GraphFault::IncompleteCover));
     }
-    let text = reconstruct(u64::from(length), &digest, &spans)?;
+    let text = reconstruct_with_memory(u64::from(length), &digest, &spans, &mut memory)?;
     let doc = analyze(source, text.as_bytes(), profile)?;
     if doc.id() != revision {
         return Err(OrgError::Graph(GraphFault::RevisionMismatch));
@@ -371,7 +371,7 @@ pub fn author(data: &RdfDataset, source: &str, profile: &Profile<'_>) -> Result<
     // text has exactly one physical line per draft line, in order.
     let actual = model.nodes.iter().filter(|n| n.line);
     for ((_, kind, _), node) in lines.into_iter().zip(actual) {
-        let expected = memory.format(&format_args!("{}{:?}", profile.base, node.kind))?;
+        let expected = memory.format(&format_args!("{}{}", profile.base, node.kind.name()))?;
         let same = kind == expected;
         memory.release_string(expected)?;
         if !same {

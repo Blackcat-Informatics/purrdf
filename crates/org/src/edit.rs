@@ -93,7 +93,9 @@ impl Document<'_> {
         value: &'v str,
         state: &mut Splice<'_, '_, '_>,
     ) -> Result<Cow<'v, str>, OrgError> {
-        if !(node.span.is_empty() && !value.is_empty() && matches!(kind, Kind::Title | Kind::Value))
+        if !(node.span.is_empty()
+            && !value.is_empty()
+            && matches!(kind, Kind::Title | Kind::Value | Kind::Id))
         {
             return Ok(Cow::Borrowed(value));
         }
@@ -184,17 +186,16 @@ impl Document<'_> {
                     if value.contains(['\r', '\n']) {
                         return fail(index, EditFault::LineBreak);
                     }
-                    let (range, text, step) = if node.line {
+                    let (range, text, owner) = if node.line {
                         let old = self.content_range(node);
                         if kind == Kind::Heading && stars(value) != stars(&self.text[old.clone()]) {
                             return fail(index, EditFault::Protected(Kind::Level));
                         }
-                        let step = Plan::Line {
-                            line: index,
-                            value: Some(Cow::Borrowed(value)),
-                        };
-                        (old, Cow::Borrowed(value), step)
-                    } else if matches!(kind, Kind::Id | Kind::Level | Kind::Key) {
+                        (old, Cow::Borrowed(value), Some(index))
+                    } else if matches!(kind, Kind::Level | Kind::Key)
+                        || (kind == Kind::Id && !node.span.is_empty())
+                    {
+                        // An empty ID names nothing yet and may be filled.
                         return fail(index, EditFault::Protected(kind));
                     } else if matches!(kind, Kind::Todo | Kind::Priority) && value.is_empty() {
                         // Dropping a keyword or cookie rewrites its heading line.
@@ -206,20 +207,22 @@ impl Document<'_> {
                         let head = &self.text[line.start..node.span.start];
                         state.memory.push_str(&mut rewritten, head)?;
                         state.memory.push_str(&mut rewritten, tail)?;
-                        let step = Plan::Line {
-                            line: owner,
-                            value: Some(Cow::Owned(rewritten.clone())),
-                        };
-                        (line, Cow::Owned(rewritten), step)
+                        (line, Cow::Owned(rewritten), Some(owner))
                     } else {
-                        let step = Plan::Detail { index, value };
                         (
                             node.span.clone(),
                             self.separated(node, kind, value, &mut state)?,
-                            step,
+                            None,
                         )
                     };
                     self.splice(&mut state, index, range, &text)?;
+                    let step = match owner {
+                        Some(line) => Plan::Line {
+                            line,
+                            value: Some(text),
+                        },
+                        None => Plan::Detail { index, value },
+                    };
                     state.memory.push(&mut plan, step)?;
                 }
                 Edit::Remove { index, kind } => {
@@ -520,7 +523,10 @@ impl Document<'_> {
             while let Some(p) = at.filter(|&p| doc.nodes[p].kind != Kind::Heading) {
                 at = doc.nodes[p].parent;
             }
-            memory.push(&mut ids, (at, &doc.text[node.span.clone()], i))?;
+            // An empty ID names nothing.
+            if !node.span.is_empty() {
+                memory.push(&mut ids, (at, &doc.text[node.span.clone()], i))?;
+            }
         }
         ids.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
         Ok(ids)
@@ -547,6 +553,15 @@ impl Document<'_> {
                 .is_err()
             {
                 return fail(index, EditFault::IdentityChanged);
+            }
+        }
+        // A heading carries at most one ID.
+        let owners = |ids: &[IdEntry<'_>], owner: Option<usize>| {
+            ids.partition_point(|x| x.0 <= owner) - ids.partition_point(|x| x.0 < owner)
+        };
+        for run in after.chunk_by(|a, b| a.0 == b.0) {
+            if run.len() > 1 && run.len() > owners(&before, run[0].0) {
+                return fail(run[run.len() - 1].2, EditFault::MultipleIds);
             }
         }
         let mut old_values = Vec::new();

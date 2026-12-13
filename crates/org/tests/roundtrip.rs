@@ -345,3 +345,74 @@ fn drawer_property_and_link_forms_follow_org() {
     assert_eq!(kinds("x [[a][b]] [[c]]"), [Link, Link]);
     assert_eq!(kinds("x [[a][b [[c]]"), [Link]);
 }
+
+/// A property drawer needs every line between its opener and its end to be a
+/// property line, as in Org; any other line makes a generic drawer whose
+/// `:ID:` is no identity. The text round trips either way.
+#[test]
+fn a_property_drawer_holds_only_property_lines() {
+    use Kind::*;
+    let p = profile();
+    for (text, kinds) in [
+        (
+            "* A\n:PROPERTIES:\nnote\n:ID: x\n:END:\n",
+            vec![Heading, Drawer, Text, Text, EndDrawer],
+        ),
+        (
+            "* A\n:PROPERTIES:\n\n:ID: x\n:END:\n",
+            vec![Heading, Drawer, Blank, Text, EndDrawer],
+        ),
+        (
+            "* A\n:PROPERTIES:\n# c\n:ID: x\n:END:\n",
+            vec![Heading, Drawer, Comment, Text, EndDrawer],
+        ),
+        (
+            "* A\n:PROPERTIES:\n:ID:x\n:ID: x\n:END:\n",
+            vec![Heading, Drawer, Text, Text, EndDrawer],
+        ),
+        (
+            "* A\n:PROPERTIES:\n  :ID: x\n:NAME+: v\n:EMPTY:\n:END:\n",
+            vec![Heading, Properties, Property, Property, Property, EndDrawer],
+        ),
+    ] {
+        assert_eq!(line_kinds(text), kinds, "{text:?}");
+        let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+        let data = project(&doc, &p).unwrap();
+        assert_eq!(decode_document(&data, doc.id(), &p).unwrap(), text);
+        assert_eq!(doc.heading("x").is_ok(), kinds[1] == Properties, "{text:?}");
+    }
+    // Many generic drawers stay linear.
+    let wide = Profile::new(
+        BASE,
+        &[],
+        Limits {
+            bytes: 1 << 22,
+            nodes: 1 << 20,
+            depth: 8,
+        },
+    )
+    .unwrap();
+    let many = "* A\n:PROPERTIES:\nx\n:END:\n".repeat(20_000);
+    assert!(analyze(SOURCE, many.as_bytes(), &wide).is_ok());
+}
+
+/// Links need a nonempty path and description, and a comment needs a space or
+/// the end of the line after its hash.
+#[test]
+fn empty_link_parts_and_hash_without_space() {
+    let p = profile();
+    let details = |text: &str| {
+        analyze(SOURCE, text.as_bytes(), &p)
+            .unwrap()
+            .nodes()
+            .iter()
+            .filter(|n| !n.line)
+            .map(|n| n.kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(details("x [[]] [[a][]] [[a][b]]"), [Kind::Link]);
+    assert_eq!(
+        line_kinds("#\tc\n# c\n#\n"),
+        [Kind::Text, Kind::Comment, Kind::Comment]
+    );
+}

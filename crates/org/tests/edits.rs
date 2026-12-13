@@ -536,3 +536,38 @@ fn unterminated_last_line_and_bom_only_documents() {
         .unwrap();
     assert_eq!(out, "\u{feff}x\n");
 }
+
+/// An empty ID names nothing, so it can be filled in place by detail or by
+/// line; a nonempty ID stays protected.
+#[test]
+fn an_empty_id_can_be_filled() {
+    let text = "* A\n:PROPERTIES:\n:ID:\n:END:\n";
+    let p = profile();
+    let doc = analyze(SOURCE, text.as_bytes(), &p).unwrap();
+    let id = line(&doc, ":ID:", 0);
+    let by_detail = run(
+        text,
+        &[Edit::Replace {
+            index: detail(&doc, id, Kind::Id),
+            kind: Kind::Id,
+            value: "a",
+        }],
+    );
+    assert_eq!(by_detail, "* A\n:PROPERTIES:\n:ID: a\n:END:\n");
+    let by_line = run(
+        text,
+        &[Edit::Replace {
+            index: id,
+            kind: Kind::Property,
+            value: ":ID: a",
+        }],
+    );
+    assert_eq!(by_line, by_detail);
+    assert_eq!(
+        analyze(SOURCE, by_line.as_bytes(), &p)
+            .unwrap()
+            .heading("a")
+            .unwrap(),
+        0
+    );
+}

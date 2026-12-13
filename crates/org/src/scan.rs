@@ -227,7 +227,7 @@ fn planning(word: &str) -> Option<Kind> {
 /// first closing pair.
 fn link_len(after: &str, no_pair: &mut bool) -> Option<usize> {
     let path = after.find(['[', ']'])?;
-    if after.as_bytes()[path] == b'[' {
+    if path == 0 || after.as_bytes()[path] == b'[' {
         return None;
     }
     let tail = &after[path + 1..];
@@ -245,7 +245,7 @@ fn link_len(after: &str, no_pair: &mut bool) -> Option<usize> {
         *no_pair = true;
         return None;
     };
-    Some(path + close + 4)
+    (close > 0).then_some(path + close + 4)
 }
 
 /// A property line: a colon-delimited name without whitespace, then an
@@ -272,7 +272,7 @@ fn ordinary(line: &str, indented: bool, after_heading: bool) -> Kind {
         Kind::Diary
     } else if line.starts_with("#+") {
         Kind::Directive
-    } else if token == "#" {
+    } else if line == "#" || line.starts_with("# ") {
         Kind::Comment
     } else if matches!(token, "-" | "+")
         || (indented && token == "*")
@@ -302,6 +302,20 @@ fn drawer_kind(line: &str) -> Option<Kind> {
     } else {
         None
     }
+}
+
+/// Whether every line of `text` from `from` up to the offset `end` is a
+/// property line.
+fn all_properties(text: &str, from: usize, end: usize) -> bool {
+    let mut at = from;
+    while at < end {
+        let (whole, raw) = take_line(&text[at..]);
+        if property(raw.trim_matches(SPACE)).is_none() {
+            return false;
+        }
+        at += whole.len();
+    }
+    true
 }
 
 fn take_line(rest: &str) -> (&str, &str) {
@@ -495,6 +509,14 @@ pub(super) fn parse(text: &str, profile: &Profile<'_>) -> Result<Vec<Node>, OrgE
             }
             let end = opener.and(section.as_ref()).and_then(|s| s.drawer_end(pos));
             if let (Some(open), Some(end)) = (opener, end) {
+                // Org accepts a property drawer only when every line inside is
+                // a property line.
+                let open =
+                    if open == Kind::Properties && !all_properties(text, pos + whole.len(), end) {
+                        Kind::Drawer
+                    } else {
+                        open
+                    };
                 drawer = Some((open, arena.add(open, whole, parent, true)?, end));
                 leading = false;
                 continue;
