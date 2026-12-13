@@ -70,7 +70,9 @@ contract; this file covers cost.
   the final page.
 
   Direct columns keep their original term identities beside compact ranks.
-  A value outside the encoding uses the RDF comparator. For a variable
+  A value outside the encoding uses the RDF comparator, and a literal
+  retained as the worst row keeps its parsed projection for each column, so
+  a run of losing candidates does not copy and parse it again. For a variable
   `?v`, `STR(?v)` borrows lexical text, `STRLEN(STR(?v))` counts Unicode
   scalar values and `SHA256(STR(?v))` compares fixed-length digests in
   byte order. These operations leave non-stringable terms unbound.

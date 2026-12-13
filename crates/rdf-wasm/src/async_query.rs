@@ -3727,6 +3727,7 @@ impl AsyncOperationKind {
                     "maxIntermediateCells",
                     "maxScratchBytes",
                     "maxRemoteRequests",
+                    "maxLiveBytes",
                     "maxUdfDepth",
                     "unlimitedUdfDepth",
                     "program",
@@ -3758,6 +3759,7 @@ impl AsyncOperationKind {
                     "maxIntermediateCells",
                     "maxScratchBytes",
                     "maxRemoteRequests",
+                    "maxLiveBytes",
                     "maxUdfDepth",
                     "unlimitedUdfDepth",
                     "accept",
@@ -5214,6 +5216,28 @@ mod tests {
                         .is_engaged(),
                     !no_ceiling
                 );
+                if !no_ceiling {
+                    // The valid neighbour of the conflict below: every ceiling key,
+                    // `maxLiveBytes` included, is a known option of every governed kind.
+                    for key in [
+                        "fuel",
+                        "maxAnswers",
+                        "maxIntermediateCells",
+                        "maxScratchBytes",
+                        "maxRemoteRequests",
+                        "maxLiveBytes",
+                        "maxUdfDepth",
+                    ] {
+                        // An UPDATE has no answers to bound; it refuses that key by name.
+                        if kind == AsyncOperationKind::UpdateGoverned && key == "maxAnswers" {
+                            continue;
+                        }
+                        assert!(
+                            input.clone().ceiling(key, 1024).validate(kind).is_ok(),
+                            "{kind:?} {key}"
+                        );
+                    }
+                }
                 if no_ceiling {
                     for key in [
                         "fuel",

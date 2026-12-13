@@ -12,6 +12,8 @@ use super::{
     AdmittedVec, EvalCtx, EvalError, RetainedRow, SolutionSeq, SolutionTerm, VarSchema,
     compact_order::Column, owners,
 };
+use super::{LiteralKey, SortKey};
+use crate::parsed_value::ParsedValue;
 use crate::solution::Solution;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,6 +48,65 @@ struct Field<I> {
     descending: bool,
     operation: Operation,
     encoding: Option<Column<I>>,
+    /// The projection of the retained key that candidates last lost to.
+    pinned: Pin<I>,
+}
+
+/// A retained literal's owning projection. A run of candidates compared with one
+/// retained key reuses it instead of copying and parsing the retained term for
+/// every candidate; a long decimal would otherwise cost its length per row.
+struct Pinned {
+    value: crate::WorkspaceTerm,
+    class: super::ValueClass,
+    parsed: Option<ParsedValue>,
+}
+
+impl Pinned {
+    /// The retained term's key, borrowing the stored value. `None` when the
+    /// stored term is not a literal, which needs no cache to project cheaply.
+    fn key(&self) -> Option<SortKey<'_, ParsedValue>> {
+        let TermValue::Literal {
+            lexical_form,
+            datatype,
+            language,
+            ..
+        } = &*self.value
+        else {
+            return None;
+        };
+        Some(SortKey::Literal(LiteralKey {
+            class: self.class,
+            value: self.parsed.clone(),
+            datatype,
+            language: language.as_deref(),
+            lexical: lexical_form,
+        }))
+    }
+}
+
+/// The retained term the cache describes, with its projection when it is
+/// worth keeping.
+type Pin<I> = Option<(SolutionTerm<I>, Option<Pinned>)>;
+
+fn pin_projection<D: DatasetView + Sync>(
+    ctx: &EvalCtx<'_, D>,
+    term: SolutionTerm<D::Id>,
+) -> Result<Option<Pinned>, EvalError> {
+    #[cfg(test)]
+    PIN_PROJECTIONS.with(|count| count.set(count.get() + 1));
+    let value = crate::expr::owned_value_of(ctx, term)?;
+    let (class, parsed) = {
+        let key = super::project_admitted(Some(&value), &ctx.growth)?;
+        match key.key {
+            SortKey::Literal(literal) => (literal.class, literal.value),
+            _ => return Ok(None),
+        }
+    };
+    Ok(Some(Pinned {
+        value,
+        class,
+        parsed,
+    }))
 }
 
 #[derive(Clone, Copy)]
@@ -161,6 +222,7 @@ fn compare_direct<D: DatasetView + Sync>(
     ctx: &EvalCtx<'_, D>,
     left: SolutionTerm<D::Id>,
     right: SolutionTerm<D::Id>,
+    retained: Option<&mut Pin<D::Id>>,
 ) -> Result<Ordering, EvalError> {
     if let (SolutionTerm::Existing(a), SolutionTerm::Existing(b)) = (left, right) {
         let resolve = |id| {
@@ -189,6 +251,18 @@ fn compare_direct<D: DatasetView + Sync>(
             _ => {}
         }
     }
+    if let Some(pin) = retained {
+        if pin.as_ref().is_none_or(|(term, _)| *term != right) {
+            *pin = Some((right, pin_projection(ctx, right)?));
+        }
+        if let Some((_, Some(pinned))) = pin
+            && let Some(key) = pinned.key()
+        {
+            return with_projected(ctx, left, |a| {
+                super::total_order_admitted(&a.key, &key, &ctx.growth)
+            });
+        }
+    }
     with_projected(ctx, left, |a| {
         with_projected(ctx, right, |b| {
             super::total_order_admitted(&a.key, &b.key, &ctx.growth)
@@ -202,6 +276,7 @@ impl<I: ViewTermId> Key<I> {
         &self,
         other: &Self,
         ctx: &EvalCtx<'_, D>,
+        retained: Option<&mut Pin<I>>,
     ) -> Result<Ordering, EvalError> {
         Ok(match (self, other) {
             (Self::Unbound, Self::Unbound) => Ordering::Equal,
@@ -213,7 +288,7 @@ impl<I: ViewTermId> Key<I> {
             (
                 Self::Direct(a, _) | Self::Integer(a, _),
                 Self::Direct(b, _) | Self::Integer(b, _),
-            ) => compare_direct(ctx, *a, *b)?,
+            ) => compare_direct(ctx, *a, *b, retained)?,
             (Self::Text(a), Self::Text(b)) => {
                 lexical(ctx, *a, |a| lexical(ctx, *b, |b| a.cmp(&b)))??
             }
@@ -322,6 +397,7 @@ impl<I: ViewTermId> TopK<I> {
                 descending: matches!(expr, OrderExpression::Desc(_)) ^ reverse,
                 operation,
                 encoding: None,
+                pinned: None,
             });
         }
         let ws = &ctx.growth;
@@ -366,7 +442,7 @@ impl<I: ViewTermId> TopK<I> {
             let width = fields.len();
             for (index, field) in fields.iter().enumerate() {
                 let order =
-                    keys[left * width + index].compare(&keys[right * width + index], ctx)?;
+                    keys[left * width + index].compare(&keys[right * width + index], ctx, None)?;
                 if !order.is_eq() {
                     return Ok(if field.descending {
                         order.reverse()
@@ -395,7 +471,11 @@ impl<I: ViewTermId> TopK<I> {
             if row[field.slot].is_none() {
                 break;
             }
-            let order = field.read(row, ctx)?.compare(&self.keys[base + i], ctx)?;
+            let order = field.read(row, ctx)?.compare(
+                &self.keys[base + i],
+                ctx,
+                Some(&mut field.pinned),
+            )?;
             if !order.is_eq() {
                 return Ok(order.is_gt() ^ field.descending);
             }
@@ -429,7 +509,8 @@ impl<I: ViewTermId> TopK<I> {
                 self.reads += 1;
             }
             if tied {
-                let order = key.compare(&self.keys[worst * width + i], ctx)?;
+                let order =
+                    key.compare(&self.keys[worst * width + i], ctx, Some(&mut field.pinned))?;
                 if !order.is_eq() {
                     if order.is_gt() ^ field.descending {
                         return Ok(());
@@ -526,6 +607,12 @@ impl<I: ViewTermId> TopK<I> {
 
 #[cfg(test)]
 std::thread_local! {
+    /// Owning projections of a retained key built on this thread.
+    static PIN_PROJECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+std::thread_local! {
     pub(super) static STREAM_WORK: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0,0,0)) };
 }
 
@@ -581,7 +668,7 @@ pub(crate) fn select_leaf<D: DatasetView + Sync>(
 
 #[cfg(test)]
 mod tests {
-    use super::STREAM_WORK;
+    use super::{PIN_PROJECTIONS, STREAM_WORK};
     use crate::NativeSparqlEngine;
     use purrdf_core::{RdfDatasetBuilder, RdfLiteral, SparqlEngine, SparqlRequest, SparqlResult};
 
@@ -636,6 +723,58 @@ mod tests {
                 assert_eq!(STREAM_WORK.with(|work| work.get().0), 125);
             }
         }
+    }
+
+    /// A long negative decimal that keeps winning is projected once, not once per
+    /// losing candidate, and the page is the exact one.
+    #[test]
+    fn order_window_projects_a_retained_long_decimal_once() {
+        let mut builder = RdfDatasetBuilder::new();
+        let p = builder.intern_iri("https://example.org/p").unwrap();
+        let long = format!("-{}.5", "9".repeat(4096));
+        for i in 0..200 {
+            let subject = builder
+                .intern_iri(&format!("https://example.org/{i:03}"))
+                .unwrap();
+            let lexical = if i == 0 {
+                long.clone()
+            } else {
+                format!("{i}.25")
+            };
+            let value = builder
+                .intern_literal(RdfLiteral::typed(
+                    lexical,
+                    purrdf_xsd::datatype::XSD_DECIMAL,
+                ))
+                .unwrap();
+            builder.push_quad(subject, p, value, None).unwrap();
+        }
+        let dataset = builder.freeze().unwrap();
+        let engine = NativeSparqlEngine::new();
+        let run = |query: &str| {
+            let SparqlResult::Solutions { rows, .. } = engine
+                .query(
+                    &dataset,
+                    SparqlRequest {
+                        query,
+                        base_iri: None,
+                        substitutions: &[],
+                    },
+                )
+                .unwrap()
+            else {
+                panic!("SELECT solutions")
+            };
+            rows
+        };
+        let text = "SELECT ?v WHERE { ?s <https://example.org/p> ?v } ORDER BY ?v";
+        let all = run(text);
+        PIN_PROJECTIONS.with(|count| count.set(0));
+        STREAM_WORK.with(|work| work.set((0, 0, 0)));
+        let page = run(&format!("{text} LIMIT 1"));
+        assert_eq!(page, all[..1]);
+        assert_eq!(STREAM_WORK.with(|work| work.get().0), 200, "streamed");
+        assert_eq!(PIN_PROJECTIONS.with(std::cell::Cell::get), 1);
     }
 
     #[test]

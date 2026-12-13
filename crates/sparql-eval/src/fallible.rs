@@ -77,6 +77,9 @@ pub enum QueryControlFailure {
     DiagnosticFormatting,
     /// The shared account stopped after retaining its original source cause.
     WorkspaceStopped,
+    /// The supplied configuration is invalid for this entry and no allocation
+    /// owner exists to retain a rendered diagnostic.
+    Configuration(&'static str),
 }
 
 impl QueryControlFailure {
@@ -90,19 +93,25 @@ impl QueryControlFailure {
         }
     }
 
-    fn as_eval_error(self) -> crate::EvalError {
+    /// The evaluator error a physical failure stands for; a configuration
+    /// refusal carries its own static text and has none.
+    fn as_eval_error(self) -> Option<crate::EvalError> {
         match self {
-            Self::Unpriced(value) => crate::EvalError::WorkspaceUnpriced(value),
-            Self::LayoutOverflow => crate::EvalError::WorkspaceBoundOverflow,
-            Self::DiagnosticFormatting => crate::EvalError::UnstableNativeDiagnostic,
-            Self::WorkspaceStopped => crate::EvalError::WorkspaceStopped,
+            Self::Configuration(_) => None,
+            Self::Unpriced(value) => Some(crate::EvalError::WorkspaceUnpriced(value)),
+            Self::LayoutOverflow => Some(crate::EvalError::WorkspaceBoundOverflow),
+            Self::DiagnosticFormatting => Some(crate::EvalError::UnstableNativeDiagnostic),
+            Self::WorkspaceStopped => Some(crate::EvalError::WorkspaceStopped),
         }
     }
 
     /// Stable machine-readable identity without a rendered allocation.
     #[must_use]
     pub fn diagnostic_code(self) -> &'static str {
-        self.as_eval_error()
+        let Some(error) = self.as_eval_error() else {
+            return "native-sparql-config-refused";
+        };
+        error
             .diagnostic_code()
             .expect("every static control failure has a diagnostic code")
     }
@@ -110,7 +119,13 @@ impl QueryControlFailure {
 
 impl std::fmt::Display for QueryControlFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.as_eval_error(), f)
+        match (self, self.as_eval_error()) {
+            (_, Some(error)) => std::fmt::Display::fmt(&error, f),
+            (Self::Configuration(message), None) => {
+                write!(f, "invalid evaluation configuration: {message}")
+            }
+            (_, None) => Ok(()),
+        }
     }
 }
 
@@ -122,6 +137,7 @@ impl purrdf_hash::error::StructuredError for QueryControlFailure {
         LayoutOverflow => "sparql-control-layout-overflow" {},
         DiagnosticFormatting => "sparql-control-diagnostic-formatting" {},
         WorkspaceStopped => "sparql-control-workspace-stopped" {},
+        Configuration(message) => "sparql-control-configuration" { "message" => Text(message) },
     }
 }
 

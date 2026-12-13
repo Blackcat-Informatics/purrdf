@@ -31,6 +31,7 @@ fn initial_control_outcome_clone_and_render_require_no_allocator() {
         QueryControlFailure::LayoutOverflow,
         QueryControlFailure::DiagnosticFormatting,
         QueryControlFailure::WorkspaceStopped,
+        QueryControlFailure::Configuration("a static configuration refusal"),
     ] {
         let window = CurrentThreadWindow::open();
         let error: FallibleSparqlError<std::convert::Infallible, ()> =

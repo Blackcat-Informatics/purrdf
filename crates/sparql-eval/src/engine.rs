@@ -6146,6 +6146,16 @@ where
                 finish_fallible_read::<D, ()>(dataset, Err(diagnostic.into()), None)
                     .expect_err("a diagnostic cannot publish success")
             }
+            // A bounded view has no allocation owner to retain a rendered
+            // configuration diagnostic, so the refusal keeps its static text.
+            bounded_workspace::AdmissionError::Evaluation(crate::EvalError::Config(message))
+                if message == LIVE_SELECT_REQUIRED && dataset.storage_live_budget().is_some() =>
+            {
+                FallibleSparqlError::ControlFailure {
+                    failure: crate::QueryControlFailure::Configuration(LIVE_SELECT_REQUIRED),
+                    evidence,
+                }
+            }
             bounded_workspace::AdmissionError::Evaluation(error) => {
                 finish_fallible_read::<D, ()>(dataset, Err(error.into()), None)
                     .expect_err("an admission failure cannot publish success")
@@ -6381,6 +6391,14 @@ where
                             };
                         }
                         Err(error) => {
+                            // Publication grows after the snapshot above; a resize it
+                            // was granted can have raised the live peak.
+                            let governors =
+                                if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+                                    state.evidence()
+                                } else {
+                                    governors
+                                };
                             return Err(error.map_evidence(|view| {
                                 GovernedEvidence::new(view, governors)
                                     .with_coordinates(capture.clone())

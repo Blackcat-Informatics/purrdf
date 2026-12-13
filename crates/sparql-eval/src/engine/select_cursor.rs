@@ -306,29 +306,26 @@ impl NativeSparqlEngine {
         D: CursorDatasetView<ReadError = std::convert::Infallible>,
     {
         let publication = crate::user_fn::RefusalPublication::default();
-        let (cursor, coordinates, workspace, permit) =
-            checked_query_read(dataset, &publication, || {
-                let workspace = bounded_workspace::reserve_cursor(dataset)
-                    .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
-                RequestParameters::none().check_admitted(
-                    prepared,
-                    options,
-                    &workspace.capability(),
-                )?;
-                let (cursor, coordinates) = self.select_cursor_admitted(
-                    dataset,
-                    prepared,
-                    substitutions,
-                    options,
-                    &workspace,
-                    &publication,
-                    source,
-                    answer,
-                    None,
-                )?;
-                let (workspace, permit) = workspace.into_parts();
-                Ok::<_, EvaluationFailure>((cursor, coordinates, workspace, permit))
-            })?;
+        let mut coordinates = QueryCoordinates::NotStarted;
+        let (cursor, workspace, permit) = checked_query_read(dataset, &publication, || {
+            let workspace = bounded_workspace::reserve_cursor(dataset)
+                .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
+            RequestParameters::none().check_admitted(prepared, options, &workspace.capability())?;
+            let cursor = self.select_cursor_admitted(
+                dataset,
+                prepared,
+                substitutions,
+                options,
+                &workspace,
+                &publication,
+                source,
+                answer,
+                None,
+                &mut coordinates,
+            )?;
+            let (workspace, permit) = workspace.into_parts();
+            Ok::<_, EvaluationFailure>((cursor, workspace, permit))
+        })?;
         Ok(PreparedSelectCursor {
             execution: PreparedCursorExecution::Active(cursor),
             coordinates,
@@ -354,7 +351,8 @@ impl NativeSparqlEngine {
         source: Option<&'d dyn crate::EvidenceSource<D::Id>>,
         answer: Option<purrdf_core::evidence::AnswerRequest>,
         state: Option<crate::workspace::SharedWorkspace<crate::governor::GovernorState>>,
-    ) -> Result<(SelectCursor<'q, 'd, D>, QueryCoordinates), EvaluationFailure> {
+        capture: &mut QueryCoordinates,
+    ) -> Result<SelectCursor<'q, 'd, D>, EvaluationFailure> {
         let mut context = match state {
             Some(state) => self.governed_ctx(dataset, state, options, workspace)?,
             None => self.query_ctx(dataset, options, workspace)?,
@@ -364,7 +362,15 @@ impl NativeSparqlEngine {
         if let Some(owner) = options.user_function_admission {
             context = context.with_user_function_admission(Some(publication.admission(owner)));
         }
-        let coordinates = coordinates::capture_query(
+        // The coordinates are retained from the moment the context exists, so a
+        // later fallible setup step reports them rather than `NotStarted`.
+        *capture = QueryCoordinates::started(
+            &context.now,
+            context.rng_state,
+            options.now.is_some(),
+            options.entropy_seed.is_some(),
+        )?;
+        *capture = coordinates::capture_query(
             &context,
             prepared,
             Prebindings::Owned(substitutions),
@@ -396,7 +402,7 @@ impl NativeSparqlEngine {
         };
         let mut cursor = SelectCursor::from_admitted_query(query, kept, context)?;
         cursor.set_prepared_layout(prepared)?;
-        Ok((cursor, coordinates))
+        Ok(cursor)
     }
 }
 
@@ -603,6 +609,12 @@ mod tests {
             PreparedCursorExecution::Refused { .. }
         ));
         assert_eq!(refused.relation_identity().unwrap(), Some(original));
+        // The context existed and the observer saw it before the schema was refused.
+        assert!(matches!(
+            refused.coordinates(),
+            QueryCoordinates::Started(_)
+        ));
+        assert!(matches!(active.coordinates(), QueryCoordinates::Started(_)));
     }
 }
 
@@ -935,6 +947,7 @@ impl NativeSparqlEngine {
                     options,
                     &execution.capability(),
                 )?;
+                let mut coordinates = QueryCoordinates::NotStarted;
                 self.select_cursor_admitted(
                     dataset,
                     prepared,
@@ -945,10 +958,9 @@ impl NativeSparqlEngine {
                     source,
                     answer,
                     None,
+                    &mut coordinates,
                 )
-                .map(|(cursor, coordinates)| {
-                    (PreparedCursorExecution::Active(cursor), coordinates, None)
-                })
+                .map(|cursor| (PreparedCursorExecution::Active(cursor), coordinates, None))
             }
         })();
         let ((cursor_execution, coordinates, identity), _evidence) = publication.finish(
@@ -1125,6 +1137,7 @@ impl NativeSparqlEngine {
         let live = state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes);
         let startup_trip = live.then(|| state.tripped()).flatten();
         let mut identity = None;
+        let mut capture = QueryCoordinates::NotStarted;
         let active = (|| {
             if startup_trip.is_some() {
                 return Ok(None);
@@ -1156,14 +1169,15 @@ impl NativeSparqlEngine {
                 source,
                 answer,
                 Some(state.clone()),
+                &mut capture,
             )
-            .map(|active| Some(Ok(active)))
+            .map(|cursor| Some(Ok(cursor)))
         })();
         let exhausted = match active {
-            Ok(Some(Ok((cursor, coordinates)))) => {
+            Ok(Some(Ok(cursor))) => {
                 return Ok((
                     PreparedCursorExecution::Active(cursor),
-                    coordinates,
+                    capture,
                     identity.expect("an active cursor has a registry identity"),
                 ));
             }
@@ -1183,7 +1197,7 @@ impl NativeSparqlEngine {
                     .map_or(crate::RelationIdentity::EMPTY, |identity| {
                         std::mem::take(&mut identity.value)
                     });
-                super::live_select_budget(state, tripped, QueryCoordinates::NotStarted, relations)
+                super::live_select_budget(state, tripped, capture.clone(), relations)
             }
             Err(error) => return Err(error),
         };
@@ -1209,7 +1223,7 @@ impl NativeSparqlEngine {
                 answer_requested: answer.is_some(),
                 schema,
             },
-            QueryCoordinates::NotStarted,
+            capture,
             identity,
         ))
     }
