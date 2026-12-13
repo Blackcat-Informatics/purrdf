@@ -514,11 +514,11 @@ fn a_reused_handle_answers_and_charges_exactly_as_a_fresh_one_does() {
 /// admitted controls and buffers; the pin measures their combined marginal cost,
 /// rather than treating the former raw-buffer cost as an allocation allowance.
 /// Iterative projection and FILTER share one pending continuation buffer beyond
-/// the inline parent, adding one allocation to the previous 50.
+/// the inline parent.
 ///
 /// None of it is the plan: the numbered tree and the `FILTER`'s compiled program are
 /// the admitted plan's, built on its first evaluation and shared by every later one.
-const PREPARED_PLAN_CALL_ALLOCATIONS: u64 = 51;
+const PREPARED_PLAN_CALL_ALLOCATIONS: u64 = 50;
 
 /// The query [`PREPARED_PLAN_CALL_ALLOCATIONS`] is measured over.
 ///
