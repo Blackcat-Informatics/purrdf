@@ -34,6 +34,7 @@ pub mod canon;
 // equality oracle for importer equivalence.
 pub mod compare;
 pub mod composite;
+mod consume;
 // Compact, allocation-free probe cursors shared by the layered views.
 mod cursor;
 pub mod dataset;

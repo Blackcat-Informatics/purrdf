@@ -544,12 +544,34 @@ impl<'a> CanonicalizationControl<'a> {
         read_error: impl FnOnce(D::ReadError) -> E,
         operation: impl FnOnce(&SearchRun<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
+        self.run_with_workspace(
+            || view.reserve_workspace(0),
+            request,
+            storage_error,
+            read_error,
+            operation,
+        )
+    }
+
+    /// [`Self::run_in_view`] over the workspace capability itself, for an
+    /// operation that owns the source and so cannot keep a view borrowed.
+    pub(super) fn run_with_workspace<R, T, E>(
+        &mut self,
+        reserve: impl FnOnce() -> Result<R, R::Error>,
+        request: SearchRequest<'_>,
+        storage_error: impl Fn(StorageError) -> E,
+        read_error: impl FnOnce(R::Error) -> E,
+        operation: impl FnOnce(&SearchRun<'_>) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        R: crate::WorkspaceReservation,
+    {
         if !self.admit.search_state() || !matches!(request, SearchRequest::Rdfc { .. }) {
             return self.run(request, storage_error, operation);
         }
         let started = Cell::new(false);
         let succeeded = Cell::new(false);
-        let mut grant = super::rendering::ScratchGrant::deferred(|| view.reserve_workspace(0));
+        let mut grant = super::rendering::ScratchGrant::deferred(reserve);
         let result = self.run_with_receipt_storage(request, &mut grant, &storage_error, |run| {
             started.set(true);
             let outcome = operation(run);
