@@ -68,6 +68,7 @@ pub mod recursion;
 pub mod report;
 pub(crate) mod result_annotations;
 pub mod rules;
+pub mod rust_model;
 mod schema_catalog;
 pub mod schema_import;
 mod schema_surface;
@@ -138,8 +139,8 @@ pub use rules::{
     entail_dataset, infer, run_rules, run_rules_with_options,
 };
 pub use schema_import::{
-    ImportedShapes, SchemaDatatypeMap, SchemaImportConfig, SchemaImportError,
-    import_compiled_schema, import_json_schema,
+    DEFAULT_ENUMERATION_EXPANSION_LIMIT, ImportedShapes, SchemaDatatypeMap, SchemaImportConfig,
+    SchemaImportError, import_compiled_schema, import_json_schema,
 };
 pub use srl::{Explanation, Inference};
 pub use typescript::{

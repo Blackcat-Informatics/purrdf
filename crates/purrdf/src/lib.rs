@@ -25,6 +25,7 @@
 //! | [`validate`](mod@validate) | [`purrdf_validate`] (SARIF 2.1.0 reporting boundary) |
 //! | [`json`] | [`purrdf_json`] (byte-identical ordered JSON codec) |
 //! | [`glob`] | [`purrdf_glob`] (compiled, metered Unicode glob matching) |
+//! | [`regex`] | [`purrdf_regex`] (UTF-8 patterns and ordered captures) |
 //! | [`markdown`] | [`purrdf_markdown`] (structural Markdown slicer under the shipped specification) |
 //! | [`slice`](mod@slice) | [`purrdf_slice`] |
 //! | [`viz`] | [`purrdf_rdf::viz`] |
@@ -39,6 +40,10 @@
 //! [`SchemaSurfaceMode`], [`compile_schema`], and the anonymous
 //! class-expression manifest of [`compile_schema_with_class_expressions`]) is
 //! also available at the root.
+//!
+//! Typed Rust resource models generated from SHACL, and SHACL emitted from a
+//! Rust resource mapping, live in [`shapes::rust_model`]
+//! (`compile_rust_models`, `emit_resource_shapes`, `validate_resource_graph`).
 //!
 //! # Example
 //!
@@ -448,6 +453,11 @@ pub mod yaml {
 /// Compiled, explicitly metered Unicode glob matching over literal and IRI surfaces.
 pub mod glob {
     pub use purrdf_glob::*;
+}
+
+/// Unicode regular expressions, capture spans and replacement templates.
+pub mod regex {
+    pub use purrdf_regex::*;
 }
 
 /// The common umbrella surface, for `use purrdf::prelude::*;`.

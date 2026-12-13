@@ -4885,13 +4885,7 @@ _CHANGE_PATH_PIN_SOURCES: dict[str, Path] = {"REPETITIONS": _MEASURED_SUPPORT}
 def load_change_path_pins() -> dict[str, int]:
     """The change-path suite's pinned sizes and allocation constants, plus its scope.
 
-    ``cases`` is the length of ``CASES`` — one entry per constraint kind and path form
-    the change path must keep cheap — and ``excluded`` the length of
-    ``ALLOCATION_EXCLUSIONS``, the cases held out of the two exact-equality comparisons
-    for a named third-party cause. The products design document states both in one
-    sentence ("across the **N** measured constraint and path cases, all but one of
-    which are held to exact equality"), and that sentence said 36 while the file
-    carried 39: adding a case is exactly the edit that leaves it behind.
+    Both allocation comparisons measure the entire constraint and path table.
     """
     text = _read(_CHANGE_PATH_TEST)
     rel = _CHANGE_PATH_TEST.relative_to(_REPO)
@@ -4914,25 +4908,15 @@ def load_change_path_pins() -> dict[str, int]:
             f"check-doc-claims: parsed zero `ConstraintCase` entries out of {rel}; the "
             f"measured-case count would be documented against nothing"
         )
-    # The list closes on `)];` when its last entry is a multi-line tuple and on `];`
-    # otherwise. Both are accepted; anchoring on only one of them walked past the list
-    # to the next `];` in the file and counted five exclusions where there is one.
-    exclusions = re.search(
-        r"const ALLOCATION_EXCLUSIONS: &\[\(&str, &str\)\] = &\[(.*?)\n\)?\];",
-        text,
-        re.DOTALL,
-    )
-    if not exclusions:
-        raise SystemExit(
-            f"check-doc-claims: no `ALLOCATION_EXCLUSIONS` list in {rel}; the "
-            f"'all but one' qualifier in the design document cannot be checked"
+    for comparison in ("conforming", "violating"):
+        body = re.search(
+            rf"^fn {comparison}_change_path_allocation_\w+\(\) \{{(.*?)^\}}",
+            text, re.MULTILINE | re.DOTALL,
         )
-    pins["excluded"] = len(re.findall(r'\(\s*"[a-z_]+",', exclusions.group(1)))
-    if pins["excluded"] == 0:
-        raise SystemExit(
-            f"check-doc-claims: parsed zero entries out of `ALLOCATION_EXCLUSIONS` in "
-            f"{rel}; an empty list would document a qualifier the suite does not carry"
-        )
+        if not body or "for case in CASES {" not in body[1] or "continue;" in body[1]:
+            raise SystemExit(
+                f"check-doc-claims: {rel} must measure every case in the {comparison} comparison"
+            )
     return pins
 
 
@@ -5239,13 +5223,10 @@ def change_path_pin_claims(pins: dict[str, int]) -> list[Claim]:
     )
     return [
         Claim(
-            "the measured constraint-and-path case count and its one exclusion",
+            "the number of constraint and path cases checked for exact equality",
             _PRODUCTS_DESIGN,
-            _flow(
-                r"across the \*\*(?P<cases>\d+)\*\* measured constraint and path cases, "
-                r"all but (?P<excluded>[a-z]+) of which are held to exact equality"
-            ),
-            {"cases": pins["cases"], "excluded": pins["excluded"]},
+            _flow(r"checks exact equality across all \*\*(?P<cases>\d+)\*\* measured constraint and path cases"),
+            {"cases": pins["cases"]},
             src,
         ),
         Claim(

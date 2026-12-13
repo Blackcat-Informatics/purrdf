@@ -7,7 +7,7 @@
 
 //! COLD cost of the shared XSD/XPath `regExp` translator,
 //! [`purrdf_core::xsd_regex::compile`] — translation **plus** the underlying
-//! `regex` build, with no cache in front of it.
+//! `purrdf-regex` build, with no cache in front of it.
 //!
 //! A translation step sits in front of every regex compilation used by
 //! SHACL `sh:pattern`, SPARQL `REGEX`/`REPLACE` and ShEx `PATTERN`. Those
@@ -24,7 +24,7 @@
 //!   the literal's, found without the engine, so the engine is not built until
 //!   a caller asks for it.
 //! * `unicode_category` — `^\p{L}+$`, a general-category escape passed
-//!   through to `regex-syntax` after an allowlist membership test.
+//!   to the shared parser after XSD category validation.
 //! * `xml_name_escape` — `^\i\c*$`, the expansion-heavy construct: `\i`/`\c`
 //!   splice a large enumerated XML-name set in place of two characters.
 //! * `xml_name_escape_i` — the same pattern under the `i` flag, which takes
@@ -34,18 +34,14 @@
 //! * `block_first` / `block_last` — `\p{IsBasicLatin}` and the LAST block in
 //!   the generated table, `\p{IsSupplementaryPrivateUseArea-B}`. The two
 //!   bracket the binary search that replaced a linear scan over 338 rows.
-//! * `class_subtraction` — `^[a-z-[aeiou]]+$`, rewritten to the `regex`
-//!   crate's `--` set difference.
+//! * `class_subtraction` — `^[a-z-[aeiou]]+$`, rewritten to the
+//!   shared parser's `--` set difference.
 //! * `x_flag` / `q_flag` — the two flags whose handling is a source rewrite
 //!   (`x` strips whitespace before translation; `q` escapes a literal).
 //!
-//! A second group, `xsd_regex_match`, measures MATCHING: the `regex` crate is
-//! built without its literal prefilter, and [`CompiledPattern::is_match`]
-//! (`purrdf_core::xsd_regex::CompiledPattern`) runs the required-literal
-//! prefilter in front of the engine instead. Each case is timed twice, through
-//! `is_match` (`prefiltered/…`) and through the engine alone
-//! (`as_regex().is_match`, `engine/…`), so the prefilter's effect is read off
-//! one run:
+//! The `xsd_regex_match` group compares `CompiledPattern::is_match`
+//! (`prefiltered/…`) with the shared engine alone (`engine/…`). The
+//! difference measures the effect of the XSD window and affix tests.
 //!
 //! * `long_*` — one 64 KiB haystack of lowercase filler with the match in its
 //!   last bytes, the case a prefilter exists for: `needle` (a literal),
@@ -71,7 +67,7 @@
 //! the compatibility and native programs retain their distinct contracts.
 
 use purrdf_core::xsd_regex::{compile, xpath};
-use purrdf_testkit::bench::{Bench, BenchmarkId, Throughput, bench_group, bench_main, black_box};
+use purrdf_testkit::bench::{Bench, BenchmarkId, Throughput, bench_group, black_box};
 use purrdf_testkit::rng::SplitMix64;
 use purrdf_testkit::text::lowercase_filler as filler;
 
@@ -295,6 +291,18 @@ fn bench_native_xpath_execute(c: &mut Bench) {
     group.finish();
 }
 
+const SEARCHES: [(&str, &str); 5] = [
+    ("literal", "needle"),
+    ("choice", "needle|haystack"),
+    ("anchored", "^needle"),
+    ("leading_run", ".*needle"),
+    ("no_lead", "(?:)needle"),
+];
+
+fn search_text(bytes: usize) -> String {
+    filler(&mut SplitMix64::new(0x0047_2600_BE4C_0002), bytes)
+}
+
 /// Ordinary large inputs at the production default limits.
 ///
 /// `run/*` and `general/*` match the same 32 KiB run of letters: `[a-z]+`
@@ -350,21 +358,20 @@ fn bench_native_xpath_large(c: &mut Bench) {
             bencher.iter(|| black_box(program.find(black_box(input), limits).unwrap()));
         });
     }
-    let mut rng = SplitMix64::new(0x0047_2600_BE4C_0002);
-    let haystack = filler(&mut rng, 1024 * 1024);
-    for (label, source) in [
-        ("search/literal", "needle"),
-        ("search/choice", "needle|haystack"),
-        ("search/anchored", "^needle"),
-        ("search/leading_run", ".*needle"),
-        ("search/no_lead", "(?:)needle"),
-    ] {
+    let haystack = search_text(1024 * 1024);
+    for (label, source) in SEARCHES {
         let program = compiled(source);
         assert!(!program.is_match(&haystack, limits).unwrap(), "{label}");
         group.throughput(Throughput::Bytes(haystack.len() as u64));
-        group.bench_function(label, |bencher| {
+        group.bench_function(format!("search/{label}"), |bencher| {
             bencher.iter(|| black_box(program.is_match(black_box(&haystack), limits).unwrap()));
         });
+        if label == "literal" {
+            assert!(program.find(&haystack, limits).unwrap().is_none());
+            group.bench_function("search/capture", |bencher| {
+                bencher.iter(|| black_box(program.find(black_box(&haystack), limits).unwrap()));
+            });
+        }
     }
     let text = purrdf_testkit::text::word_prose(1024 * 1024);
     let words = text.trim_end();
@@ -400,7 +407,7 @@ fn bench_native_xpath_large(c: &mut Bench) {
             compatibility
                 .as_regex()
                 .find(input)
-                .map(|span| span.range()),
+                .map(purrdf_regex::Match::range),
             "{label}"
         );
         group.throughput(Throughput::Bytes(input.len() as u64));
@@ -718,4 +725,46 @@ bench_group!(
     bench_native_xpath_execute,
     bench_native_xpath_large
 );
-bench_main!(benches);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn count_searches() {
+    use purrdf_testkit::bench::counter::{CountRows, run_prepared_count_rows};
+
+    let limits = xpath::Limits::new();
+    run_prepared_count_rows(
+        &CountRows {
+            bench: "native_xpath_large",
+            rows: &["capture", "choice", "literal", "no_lead"],
+            size: ("PURRDF_XPATH_BYTES", 1024 * 1024),
+            samples: "PURRDF_XPATH_SAMPLES",
+        },
+        &|label, bytes, window| {
+            assert!(bytes > 0);
+            let input = search_text(bytes);
+            let pattern = if label == "capture" { "literal" } else { label };
+            let (_, source) = SEARCHES.iter().find(|(name, _)| *name == pattern).unwrap();
+            let program = xpath::compile(xpath::Profile::Xpath31, source, "", limits).unwrap();
+            let search = || {
+                if label == "capture" {
+                    program.find(black_box(&input), limits).unwrap().is_some()
+                } else {
+                    program.is_match(black_box(&input), limits).unwrap()
+                }
+            };
+            assert!(!search());
+            let result = window(Box::new(|| u64::from(black_box(search()))));
+            assert_eq!(result.0, 0);
+            result
+        },
+        &|work| (work(), "calls=1".to_owned()),
+    );
+}
+
+fn main() -> std::process::ExitCode {
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::env::args().any(|arg| arg == "--counts" || arg == "--child") {
+        count_searches();
+        return std::process::ExitCode::SUCCESS;
+    }
+    purrdf_testkit::bench::main(option_env!("CARGO_TARGET_TMPDIR"), &[benches])
+}

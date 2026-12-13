@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Digest throughput at 64 B, 1 KiB and 1 MiB, per algorithm and per path the
-//! host can run; base16 at 8 B to 1 MiB per encoding path
-//! and through every public entry point (the length switch included), and the
-//! 64-digit content-address readers. Report-only; not a gate.
+//! Digest throughput at 64 B, 1 KiB and 1 MiB per available path, SHAKE
+//! streaming, base16 codecs, content addresses, word IDs and multisets.
 
 #![allow(missing_docs)] // a bench target is not public API
 
@@ -13,12 +11,12 @@ use std::hint::black_box;
 use purrdf_hash::Backend as _;
 use purrdf_hash::backend::{Crc32Backend, HexBackend, Sha1Backend};
 use purrdf_hash::hex::{
-    Lower, decode, decode_32, decode_32_canonical, decode_canonical, encode, encode_into,
-    encode_to_slice, encode_upper_to_slice,
+    Lower, decode, decode_32, decode_32_canonical, decode_canonical, decode_to_slice, decoded_len,
+    encode, encode_into, encode_to_slice, encode_upper_to_slice,
 };
 use purrdf_hash::md5::Md5;
 use purrdf_hash::sha2::{Sha256, Sha512};
-use purrdf_hash::sha3::{Sha3_224, Sha3_256, Sha3_384, Sha3_512};
+use purrdf_hash::sha3::{Sha3_224, Sha3_256, Sha3_384, Sha3_512, Shake, ShakeReader};
 use purrdf_testkit::bench::{Bench, BenchmarkId, Throughput, bench_group};
 use purrdf_testkit::rng::xorshift64_next;
 
@@ -62,6 +60,54 @@ fn digests(c: &mut Bench) {
             backend.checksum(data).map_or(0, |crc| crc as u8)
         });
     }
+}
+
+fn squeeze<const SECURITY: usize, const BYTES: usize, const WIDTH: usize>(
+    start: &ShakeReader<SECURITY>,
+    out: &mut [u8; BYTES],
+) {
+    const { assert!(BYTES.is_multiple_of(WIDTH)) }
+    let mut reader = black_box(start).clone();
+    for chunk in out.as_chunks_mut::<WIDTH>().0 {
+        reader.squeeze(chunk);
+    }
+    black_box(out);
+}
+
+fn shake(c: &mut Bench) {
+    use purrdf_testkit::bench::BenchmarkGroup;
+    use std::time::Duration;
+
+    fn stream<const SECURITY: usize, const BYTES: usize, const WIDTH: usize>(
+        group: &mut BenchmarkGroup<'_>,
+    ) {
+        let mut sponge = Shake::<SECURITY>::new();
+        sponge.update(&input(34));
+        let start = sponge.finalize();
+        let mut out = [0; BYTES];
+        group.throughput(Throughput::Bytes(BYTES as u64));
+        let id = BenchmarkId::new(format!("shake{SECURITY}/{BYTES}"), WIDTH);
+        group.bench_function(id, |b| {
+            b.iter(|| squeeze::<SECURITY, BYTES, WIDTH>(&start, &mut out));
+        });
+    }
+
+    let mut group = c.benchmark_group("shake");
+    group
+        .sample_size(40)
+        .warm_up_time(Duration::from_millis(200))
+        .measurement_time(Duration::from_millis(600));
+    // Measure sampler reads within the first rate block, then include permutations.
+    stream::<256, 136, 1>(&mut group);
+    stream::<128, 168, 3>(&mut group);
+    stream::<256, 128, 128>(&mut group);
+    stream::<256, 3072, 1>(&mut group);
+    stream::<128, 3072, 3>(&mut group);
+    stream::<256, 3072, 8>(&mut group);
+    stream::<256, 3072, 128>(&mut group);
+    stream::<128, 3072, 3072>(&mut group);
+    stream::<256, 3072, 3072>(&mut group);
+    group.finish();
 }
 
 /// The length classes base16 is selected over: 8 bytes, a 16-, 20- and
@@ -120,15 +166,35 @@ fn hex(c: &mut Bench) {
             });
         });
         let digits = encode(&data);
+        group.bench_with_input(
+            BenchmarkId::new("decoded_len", len),
+            &digits,
+            |b, digits| {
+                b.iter(|| decoded_len(black_box(digits)));
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("decode_to_slice", len),
+            &digits,
+            |b, digits| b.iter(|| decode_to_slice(black_box(digits), black_box(&mut out))),
+        );
         group.bench_with_input(BenchmarkId::new("decode", len), &digits, |b, digits| {
-            b.iter(|| decode(black_box(digits)).map(|bytes| bytes.len()));
+            b.iter(|| decode(black_box(digits)));
         });
         group.bench_with_input(
             BenchmarkId::new("decode_canonical", len),
             &digits,
             |b, digits| {
-                b.iter(|| decode_canonical(black_box(digits)).map(|bytes| bytes.len()));
+                b.iter(|| decode_canonical(black_box(digits)));
             },
+        );
+        let mut invalid = digits;
+        invalid.replace_range(..1, "!");
+        group.throughput(Throughput::Elements(1));
+        group.bench_with_input(
+            BenchmarkId::new("reject_first", len),
+            &invalid,
+            |b, digits| b.iter(|| decode(black_box(digits))),
         );
     }
     // The content-address readers: exactly 64 digits.
@@ -245,7 +311,11 @@ fn word_ids(c: &mut Bench) {
             lookup.bucket(word.as_bytes())
         );
     }
-    let reference = Reference::Full(Digest32::new([0x5a; 32]));
+    let digest = Digest32::new([0x5a; 32]);
+    let reference = Reference::Full(digest);
+    let prefix_reference = Reference::from_digest(digest, 2).unwrap();
+    let prefix = prefix_reference.to_text().unwrap();
+    let overlong = format!("b3p1: {}", "z".repeat(4096));
     let text = reference.to_text().unwrap();
     let mut bad = text.clone().into_bytes();
     *bad.last_mut().unwrap() = b'z';
@@ -297,11 +367,24 @@ fn word_ids(c: &mut Bench) {
     group.bench_function("encode_buffer", |b| {
         b.iter(|| black_box(reference.encode(black_box(&mut output))).unwrap());
     });
+    group.bench_function("encode_exact", |b| {
+        let exact = &mut output[..text.len()];
+        b.iter(|| black_box(reference.encode(black_box(&mut *exact))).unwrap());
+    });
+    group.bench_function("encode_prefix_2", |b| {
+        b.iter(|| black_box(prefix_reference.encode(black_box(&mut output))).unwrap());
+    });
     group.bench_function("encode_owned", |b| {
         b.iter(|| black_box(reference.to_text()).unwrap());
     });
     group.bench_function("decode_valid", |b| {
         b.iter(|| black_box(word_id::decode(black_box(text.as_bytes()))).unwrap());
+    });
+    group.bench_function("decode_prefix_2", |b| {
+        b.iter(|| black_box(word_id::decode(black_box(prefix.as_bytes()))).unwrap());
+    });
+    group.bench_function("decode_overlong", |b| {
+        b.iter(|| black_box(word_id::decode(black_box(overlong.as_bytes()))).unwrap_err());
     });
     group.bench_function("decode_invalid", |b| {
         b.iter(|| black_box(word_id::decode(black_box(&bad))));
@@ -338,15 +421,65 @@ fn word_ids(c: &mut Bench) {
     });
 }
 
-bench_group!(benches, digests, hex, blake3, blake3_backends, word_ids);
+fn multiset(c: &mut Bench) {
+    use purrdf_hash::{Domain, multiset::Multiset256};
+
+    const ROWS: Domain = Domain::new(b"purrdf-hash/bench/rows/v1");
+    let data = input(1024 * 32);
+    let members = data.as_chunks::<32>().0;
+    let mut full = Multiset256::default();
+    for &member in members {
+        full.insert(member).unwrap();
+    }
+    let mut group = c.benchmark_group("multiset");
+    group.throughput(Throughput::Elements(members.len() as u64));
+    group.bench_function("insert", |b| {
+        b.iter(|| {
+            let mut sum = Multiset256::default();
+            for &member in black_box(members) {
+                sum.insert(member).unwrap();
+            }
+            sum
+        });
+    });
+    group.bench_function("remove", |b| {
+        b.iter(|| {
+            let mut sum = black_box(full);
+            for &member in black_box(members) {
+                sum.remove(member).unwrap();
+            }
+            sum
+        });
+    });
+    group.throughput(Throughput::Elements(1));
+    group.bench_function("accounting_check", |b| {
+        b.iter(|| black_box(&full).accounting_check(black_box(ROWS)));
+    });
+    group.finish();
+}
+
+bench_group!(
+    benches,
+    digests,
+    shake,
+    hex,
+    blake3,
+    blake3_backends,
+    word_ids,
+    multiset
+);
 
 #[cfg(target_os = "linux")]
 #[path = "support/blake3_instructions.rs"]
 mod blake3_instructions;
 
+#[cfg(target_os = "linux")]
+#[path = "support/instructions.rs"]
+mod instructions;
+
 fn main() -> std::process::ExitCode {
     #[cfg(target_os = "linux")]
-    if blake3_instructions::dispatch() {
+    if instructions::dispatch() {
         return std::process::ExitCode::SUCCESS;
     }
     purrdf_testkit::bench::main(option_env!("CARGO_TARGET_TMPDIR"), &[benches])

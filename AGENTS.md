@@ -21,6 +21,10 @@ below or a release plan.
   other axes.
 * **MAXIMAL:** support the broadest functionality possible after the other
   choices are made.
+* **OPTIMALITY over SEMVER:** solutions that are OPTIMAL are always preferred
+  over keeping APIs. If an API MUST be kept, the reason must be deeply
+  justified and the future work fully specified as issues that correct the
+  SEMVER suboptimality.
 
 Project commitments:
 
@@ -112,10 +116,11 @@ Project commitments:
 
 ### Builds, waiting and evidence
 
-* Cargo runs through the managed wrapper; do not work around it. Serialize
-  every heavy command (cargo, a test suite, a gate, a commit whose hook
-  builds) through one lock, `flock .stage/build.lock`, so that one runs at a
-  time across all agents of a session.
+* Cargo runs through the managed wrapper; do not work around it. Ordinary
+  managed Cargo builds and tests, commits whose hook builds, and `ghprsq` run
+  without a shared build lock, because cargo serializes its own build
+  directory. Serialize only the merge, shared-output and measurement steps,
+  each through its named lock. Keep every lock file, hook and gate as it is.
 * Do not watch. No `tail -f`, `sleep`, process listing or polling loop to
   learn that something finished. Run the command in the foreground with a
   timeout that fits it, or in the background and act on its completion notice.
@@ -140,6 +145,16 @@ Project commitments:
 * A reviewer gets the change and the requirement, never your conclusion. Its
   verdict counts only for the exact head it names, with what it read and what
   it did not read. Every review item is addressed before merge.
+* **Every review item is read in full, not inferred from a gate.** Before a
+  merge, read the complete body of every review, issue comment and inline
+  thread on the pull request, bot output included. A review body can carry
+  findings that no inline thread shows: architecture findings, nitpicks and
+  outside-diff comments. A green `stagectl preflight` shows that dispositions
+  exist, not that the feedback was read or that each disposition is right.
+  Check each finding against the head being merged, record its disposition
+  with the evidence. Resolve its thread when one exists. Reply to a declined
+  finding before merge. This applies to every pull request merged, one by one,
+  never to a sampled few.
 * What a sub-agent reports is a claim. Read the evidence before you repeat it
   or build on it. Judge a coder by its diff, logs and the hook.
 * Before merging, the session that merges reads the merging diff itself, after
@@ -190,6 +205,7 @@ holds the detail):
 | `purrdf-validate` | The string boundary every language binding and host routes through |
 | `purrdf-hash` | The zero-dependency root: digests, the fixed-key table hasher, shared small kernels, error inspection |
 | `purrdf-lex` | Lexical layer: terminals, scanners, JSON, YAML, CBOR, XML, escapers, Unicode normalization |
+| `purrdf-regex` | Unicode regular expressions, Boolean search, ordered captures and replacement |
 | `purrdf-iri`, `purrdf-xsd`, `purrdf-events`, `purrdf-cdt` | IRIs and W3C vocabulary terms; XSD values and exact arithmetic; the event protocol; composite datatypes |
 | `purrdf-deflate`, `purrdf-zstd`, `purrdf-ed25519`, `purrdf-aes` | Native DEFLATE and gzip; Zstandard; Ed25519; AES-256-GCM and AES-256-GCM-SIV |
 | `purrdf-stack` | Remaining stack and running a computation on a stack of a stated size |
@@ -211,12 +227,6 @@ refuses them on every edge.
 
 ## 2. Hard constraints (violating these fails CI or review)
 
-* **Preserve the v4 compatibility baseline.** Follow
-  [Compatibility after 4.0](./docs/MIGRATION-4.0.md#compatibility-after-40):
-  existing signatures, variant payloads, ownership, trait requirements, host
-  behavior and valid v4 artifact readers stay. Non-exhaustiveness permits
-  additions, not replacement. New semantic and identity laws carry explicit
-  versions. Fixed C layouts grow by additive handles and entry points.
 * **No semantic Cargo features, ever.** The sole exception is the empty
   `purrdf-capi:capi = []` marker that `cargo-c` requires; it gates no code and
   never appears in `cfg(feature = ...)` (`helper-census --no-features`). No

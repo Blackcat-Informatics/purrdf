@@ -273,6 +273,12 @@ is a tagged enum and never a numeric threshold.
   `s`/`p`/`o` slots. The implementer resolves a filter value to its internal handle
   without minting; a value interned in neither base nor delta matches nothing.
 
+`MutableDataset::apply_record_patch` applies explicit physical record changes
+by value in one existing graph. A named graph must contain a row before and
+after the patch. The operation admits record terms and all table growth before
+publishing membership. On refusal it discards the attempted delta term suffix
+without changing any existing record or reclassifying its physical role.
+
 ### C7 — capabilities
 
 `RdfStoreCapabilities` is the capability probe a view exposes for its backing

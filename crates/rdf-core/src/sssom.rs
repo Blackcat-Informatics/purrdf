@@ -1094,15 +1094,6 @@ const TSV_FIELDS: crate::csv::FieldWriter = crate::csv::FieldWriter::new(crate::
     ..crate::csv::Dialect::SSSOM_TSV
 });
 
-/// One table line (no line break) of `fields`.
-fn tsv_line(fields: &[String]) -> String {
-    let mut line = String::new();
-    TSV_FIELDS.write_record(fields, &mut line);
-    // The record terminator is the one line break `serialize_tsv` joins with.
-    line.pop();
-    line
-}
-
 /// Serialize a mapping set back to canonical PurRDF SSSOM TSV.
 ///
 /// Emits the metadata header, before-table provenance, the retained or inferred
@@ -1112,7 +1103,8 @@ fn tsv_line(fields: &[String]) -> String {
 /// Physical line endings are canonical LF. IDs are kept as authored (CURIEs are
 /// not expanded).
 pub fn serialize_tsv(set: &SssomMappingSet) -> String {
-    let mut lines: Vec<String> = Vec::new();
+    use std::fmt::Write as _;
+    let mut lines = String::new();
     let meta = &set.meta;
 
     push_scalar(&mut lines, "mapping_set_id", meta.mapping_set_id.as_ref());
@@ -1131,12 +1123,12 @@ pub fn serialize_tsv(set: &SssomMappingSet) -> String {
     push_scalar(&mut lines, "mapping_date", meta.mapping_date.as_ref());
     push_scalar(&mut lines, "comment", meta.comment.as_ref());
     for (key, value) in &meta.extra {
-        lines.push(format!("# {key}: {value}"));
+        writeln!(lines, "# {key}: {value}").expect("writing to a String is infallible");
     }
     if !meta.curie_map.is_empty() {
-        lines.push("# curie_map:".to_owned());
+        lines.push_str("# curie_map:\n");
         for (prefix, uri) in &meta.curie_map {
-            lines.push(format!("#   {prefix}: {uri}"));
+            writeln!(lines, "#   {prefix}: {uri}").expect("writing to a String is infallible");
         }
     }
 
@@ -1145,11 +1137,12 @@ pub fn serialize_tsv(set: &SssomMappingSet) -> String {
         .iter()
         .filter(|comment| comment.placement() == SssomCommentPlacement::BeforeTable)
     {
-        lines.push(comment.raw_line().to_owned());
+        lines.push_str(comment.raw_line());
+        lines.push('\n');
     }
 
     let columns = serialization_columns(set);
-    lines.push(tsv_line(&columns));
+    TSV_FIELDS.write_record(&columns, &mut lines);
 
     let mut sorted: Vec<&SssomMapping> = set.mappings.iter().collect();
     sorted.sort_by(|a, b| {
@@ -1159,9 +1152,21 @@ pub fn serialize_tsv(set: &SssomMappingSet) -> String {
             &b.object_id,
         ))
     });
+    let mut confidence = String::new();
     for mapping in sorted {
-        let row: Vec<String> = columns.iter().map(|col| cell(mapping, col)).collect();
-        lines.push(tsv_line(&row));
+        confidence.clear();
+        if let Some(value) = mapping.confidence {
+            write!(confidence, "{value}").expect("writing to a String is infallible");
+            if !confidence.contains('.') {
+                confidence.push_str(".0");
+            }
+        }
+        TSV_FIELDS.write_record(
+            columns
+                .iter()
+                .map(|column| cell(mapping, column, &confidence)),
+            &mut lines,
+        );
     }
 
     for comment in set
@@ -1169,17 +1174,16 @@ pub fn serialize_tsv(set: &SssomMappingSet) -> String {
         .iter()
         .filter(|comment| comment.placement() == SssomCommentPlacement::AfterTable)
     {
-        lines.push(comment.raw_line().to_owned());
+        lines.push_str(comment.raw_line());
+        lines.push('\n');
     }
 
-    let mut out = lines.join("\n");
-    out.push('\n');
-    out
+    lines
 }
 
 /// Choose retained or inferred columns, appending newly introduced data in a
 /// deterministic order without discarding a parsed zero-row declaration.
-fn serialization_columns(set: &SssomMappingSet) -> Vec<String> {
+fn serialization_columns(set: &SssomMappingSet) -> Vec<&str> {
     let mut populated = [false; SSSOM_ORDER.len()];
     let mut extra_columns = BTreeSet::new();
     for mapping in &set.mappings {
@@ -1203,24 +1207,27 @@ fn serialization_columns(set: &SssomMappingSet) -> Vec<String> {
         extra_columns.extend(mapping.extras.keys().map(String::as_str));
     }
 
-    let mut columns = if set.column_layout.is_inferred() {
+    let mut columns: Vec<&str> = if set.column_layout.is_inferred() {
         SSSOM_ORDER
             .iter()
             .enumerate()
             .filter_map(|(index, column)| {
                 (SSSOM_ALWAYS.contains(column) || populated[index]).then_some(*column)
             })
-            .map(str::to_owned)
             .collect()
     } else {
-        set.column_layout.columns().to_vec()
+        set.column_layout
+            .columns()
+            .iter()
+            .map(String::as_str)
+            .collect()
     };
 
     // A caller may populate a known field that was absent from a retained source
     // layout. Append such fields in the canonical SSSOM order.
     for (index, column) in SSSOM_ORDER.iter().enumerate() {
         if populated[index] && !columns.iter().any(|candidate| candidate == column) {
-            columns.push((*column).to_owned());
+            columns.push(column);
         }
     }
 
@@ -1228,46 +1235,33 @@ fn serialization_columns(set: &SssomMappingSet) -> Vec<String> {
     // fields in lexical order. Presence in `extras` is itself a declared caller
     // intent, even when every current value is blank.
     for column in extra_columns {
-        if !columns.iter().any(|candidate| candidate == column) {
-            columns.push(column.to_owned());
+        if !columns.contains(&column) {
+            columns.push(column);
         }
     }
     columns
 }
 
 /// Push a `# key: value` header line when the scalar is present.
-fn push_scalar(lines: &mut Vec<String>, key: &str, value: Option<&String>) {
+fn push_scalar(lines: &mut String, key: &str, value: Option<&String>) {
+    use std::fmt::Write as _;
     if let Some(value) = value {
-        lines.push(format!("# {key}: {value}"));
+        writeln!(lines, "# {key}: {value}").expect("writing to a String is infallible");
     }
 }
 
 /// The serialized TSV cell for a named column, including any preserved extra.
-fn cell(mapping: &SssomMapping, column: &str) -> String {
+fn cell<'a>(mapping: &'a SssomMapping, column: &str, confidence: &'a str) -> &'a str {
     match column {
-        "subject_id" => mapping.subject_id.clone(),
-        "subject_label" => mapping.subject_label.clone().unwrap_or_default(),
-        "predicate_id" => mapping.predicate_id.clone(),
-        "object_id" => mapping.object_id.clone(),
-        "object_label" => mapping.object_label.clone().unwrap_or_default(),
-        "mapping_justification" => mapping.mapping_justification.clone(),
-        "confidence" => mapping.confidence.map_or_default(format_confidence),
-        "comment" => mapping.comment.clone().unwrap_or_default(),
-        other => mapping.extras.get(other).cloned().unwrap_or_default(),
-    }
-}
-
-/// Format a confidence as the shortest round-trip-stable decimal (`0.7`, not
-/// `0.70`), matching the PurRDF writer.
-fn format_confidence(value: f64) -> String {
-    // Rust's default float formatting already drops trailing zeros and prints the
-    // shortest decimal that round-trips, so `0.7_f64` → "0.7" and `1.0` → "1".
-    // Preserve a decimal point for whole confidences so the column stays numeric.
-    let text = value.to_string();
-    if text.contains('.') {
-        text
-    } else {
-        format!("{text}.0")
+        "subject_id" => &mapping.subject_id,
+        "subject_label" => mapping.subject_label.as_deref().unwrap_or_default(),
+        "predicate_id" => &mapping.predicate_id,
+        "object_id" => &mapping.object_id,
+        "object_label" => mapping.object_label.as_deref().unwrap_or_default(),
+        "mapping_justification" => &mapping.mapping_justification,
+        "confidence" => confidence,
+        "comment" => mapping.comment.as_deref().unwrap_or_default(),
+        other => mapping.extras.get(other).map_or("", String::as_str),
     }
 }
 

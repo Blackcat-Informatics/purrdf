@@ -41,7 +41,7 @@ pub mod cdt_blank;
 // Which scalars an `IRIREF` writer must escape, and the emission: the lexical
 // layer's one implementation, re-exported at its long-standing path.
 pub use purrdf_lex::iri_escape;
-pub mod xml_escape;
+pub use purrdf_lex::xml::escape as xml_escape;
 // The arity-generic binding-pattern adornment lattice shared by the Datalog
 // evaluator's demand keying and the SPARQL property-function access-pattern
 // feasibility check.
@@ -170,7 +170,7 @@ pub mod turtle_render;
 // XSD/XPath regular-expression dialect translation shared by `sh:pattern`
 // (SHACL), SPARQL `REGEX`/`REPLACE`, and ShEx `PATTERN`:
 // `xsd_regex::compile` translates the `regExp` grammar of XML Schema Part 2
-// Appendix G into `regex`-crate syntax. `pub` because its consumers
+// Appendix G into the syntax of `purrdf-regex`. `pub` because its consumers
 // (`purrdf-shapes`, `purrdf-sparql-eval`, `purrdf-shex`) are other crates,
 // not `purrdf-core` internals.
 pub mod xsd_regex;

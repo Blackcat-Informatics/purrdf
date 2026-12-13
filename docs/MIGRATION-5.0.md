@@ -1007,6 +1007,27 @@ to detect such a term inspects the term instead, through
 `purrdf_gts::model::Term::is_bare_triple` for a bare term. A writer that wants the
 term to state a triple writes `tt`.
 
+## Regular expressions
+
+PurRDF compiles and runs every regular expression in `purrdf-regex`. The
+`regex`, `regex-syntax` and `regex-automata` packages leave every dependency
+graph, and the dependency checker refuses them.
+
+- **`CompiledPattern::as_regex`** in `purrdf-core`'s `xsd_regex` returns
+  `&purrdf_regex::Regex`. Replace `regex::Regex` and `regex::Captures` in
+  caller code with the `purrdf_regex` types. `find`, `captures`, splitting and
+  replacement keep their `regex` names and leftmost-first results.
+- **`XsdRegexError::Compile`** carries a `purrdf_regex::Error`. Its structured
+  form reports the pattern `offset` where it reported a `message`. Match on
+  the error kind or read the offset; render the message with `Display`.
+- **Shared match budget.** A JSON Schema `pattern` or `patternProperties` search
+  consumes the caller's shared `MatchLimits` steps. Earlier releases did not
+  charge ordinary patterns, so a document that matched a very long string
+  against a pattern now fails with a typed budget error once the budget is
+  spent. Raise `MatchLimits.steps` for such workloads.
+- **Capture count.** Groups that sit under a `{0}` repetition count toward
+  the capture total and never participate in a match.
+
 ## Hosts
 
 - **Labels and receipts.** Every host returns `_:N` labels. Receipts name the

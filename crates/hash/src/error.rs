@@ -131,6 +131,19 @@ impl StructuredError for core::num::ParseIntError {
     }
 }
 
+impl StructuredError for core::num::ParseFloatError {
+    fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
+        // The standard error exposes no kind; its identity is the variant.
+        visitor.variant("std-float-parse");
+    }
+}
+
+impl StructuredError for core::str::ParseBoolError {
+    fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
+        visitor.variant("std-bool-parse");
+    }
+}
+
 impl StructuredError for core::str::Utf8Error {
     fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
         visitor.variant("std-utf8");

@@ -166,6 +166,50 @@ fn resolve_unified<D: DatasetView>(
     Ok(u)
 }
 
+/// Contiguous posting lists. Counts become write cursors, then exclusive
+/// ends. Positions arrive in increasing order as required by the delta codec.
+struct Postings {
+    ends: Vec<usize>,
+    positions: Vec<u64>,
+}
+
+impl Postings {
+    fn new(keys: usize) -> Self {
+        Self {
+            ends: vec![0; keys],
+            positions: Vec::new(),
+        }
+    }
+
+    fn allocate(&mut self) {
+        let mut total = 0;
+        for count in &mut self.ends {
+            total += std::mem::replace(count, total);
+        }
+        self.positions.resize(total, 0);
+    }
+
+    fn push(&mut self, key: usize, pos: u64) {
+        let cursor = &mut self.ends[key];
+        self.positions[*cursor] = pos;
+        *cursor += 1;
+    }
+
+    fn encode(self) -> (Vec<u8>, Vec<u64>, Vec<u64>) {
+        let mut data = Vec::with_capacity(self.positions.len());
+        let mut offsets = Vec::with_capacity(self.ends.len());
+        let mut counts = Vec::with_capacity(self.ends.len());
+        let mut start = 0;
+        for end in self.ends {
+            offsets.push(data.len() as u64);
+            counts.push((end - start) as u64);
+            write_delta_list(&mut data, &self.positions[start..end]);
+            start = end;
+        }
+        (data, offsets, counts)
+    }
+}
+
 /// Encode ONE partition's already-collected `(s_uni, p_uni, o_uni)` triples into
 /// its self-contained byte block. `graph_id` is `None` for the default-graph
 /// partition (stored as the `0` sentinel — safe since unified ids are 1-based)
@@ -218,15 +262,19 @@ fn encode_partition(graph_id: Option<PackTermId>, triples: &[(u64, u64, u64)]) -
     let mut so = IntVector::with_width(bits_for(n_o.saturating_sub(1) as u64));
     let mut bo = BitVec::new();
 
-    // FoQ raw collectors, indexed by local predicate/object id. Each `Sp`
-    // position `i` is pushed onto `pred_positions[Sp[i]]` exactly once (when the
-    // position is created) and onto `obj_positions[o]` once per distinct object
-    // reached at that position — both in strictly ascending `Sp`-position order
-    // by construction (the single pass below visits positions in increasing
-    // order), which is exactly what `write_delta_list` requires.
-    let mut pred_positions: Vec<Vec<u64>> = vec![Vec::new(); n_p];
+    // Count each posting before scattering. Each (s, p) group contributes
+    // one predicate position and one position per distinct object.
+    let mut predicates = Postings::new(n_p);
+    let mut objects = Postings::new(n_o);
+    for group in sorted.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+        predicates.ends[group[0].1 as usize] += 1;
+        for &(_, _, o) in group {
+            objects.ends[o as usize] += 1;
+        }
+    }
+    predicates.allocate();
+    objects.allocate();
     let mut pred_totals: Vec<u64> = vec![0; n_p];
-    let mut obj_positions: Vec<Vec<u64>> = vec![Vec::new(); n_o];
 
     let mut i = 0usize;
     while i < sorted.len() {
@@ -236,13 +284,13 @@ fn encode_partition(graph_id: Option<PackTermId>, triples: &[(u64, u64, u64)]) -
             let p = sorted[j].1;
             let sp_pos = sp.len() as u64;
             sp.push(p);
-            pred_positions[p as usize].push(sp_pos);
+            predicates.push(p as usize, sp_pos);
 
             let mut k = j;
             while k < sorted.len() && sorted[k].0 == s && sorted[k].1 == p {
                 let o = sorted[k].2;
                 so.push(o);
-                obj_positions[o as usize].push(sp_pos);
+                objects.push(o as usize, sp_pos);
                 pred_totals[p as usize] += 1;
                 let last_in_pair_group =
                     k + 1 == sorted.len() || sorted[k + 1].0 != s || sorted[k + 1].1 != p;
@@ -260,23 +308,8 @@ fn encode_partition(graph_id: Option<PackTermId>, triples: &[(u64, u64, u64)]) -
     let local_p = IntVector::from_values(&p_set);
     let local_o = IntVector::from_values(&o_set);
 
-    let mut pred_index_data = Vec::new();
-    let mut pred_offsets = Vec::with_capacity(n_p);
-    let mut pred_counts = Vec::with_capacity(n_p);
-    for positions in &pred_positions {
-        pred_offsets.push(pred_index_data.len() as u64);
-        pred_counts.push(positions.len() as u64);
-        write_delta_list(&mut pred_index_data, positions);
-    }
-
-    let mut obj_index_data = Vec::new();
-    let mut obj_offsets = Vec::with_capacity(n_o);
-    let mut obj_counts = Vec::with_capacity(n_o);
-    for positions in &obj_positions {
-        obj_offsets.push(obj_index_data.len() as u64);
-        obj_counts.push(positions.len() as u64);
-        write_delta_list(&mut obj_index_data, positions);
-    }
+    let (pred_index_data, pred_offsets, pred_counts) = predicates.encode();
+    let (obj_index_data, obj_offsets, obj_counts) = objects.encode();
 
     let mut out = Vec::new();
     out.extend_from_slice(&graph_id.unwrap_or(0).to_le_bytes());
@@ -347,20 +380,27 @@ impl Triples {
         dict: &PackDict,
         view: &D,
     ) -> Result<Self, TermLookupError<D::ReadError>> {
-        view.checked_read(|view| {
-            let mut cache: FastMap<D::Id, PackTermId> = FastMap::default();
+        let mut cache = FastMap::default();
+        Self::encode_using(view, |id| resolve_unified(view, dict, &mut cache, id))
+            .map(|bytes| Self { bytes })
+    }
 
+    pub(super) fn encode_using<D: DatasetView>(
+        view: &D,
+        mut resolve: impl FnMut(D::Id) -> Result<PackTermId, TermLookupError<D::ReadError>>,
+    ) -> Result<Vec<u8>, TermLookupError<D::ReadError>> {
+        view.checked_read(|view| {
             let mut default_triples: Vec<(u64, u64, u64)> = Vec::new();
             let mut named: BTreeMap<PackTermId, Vec<(u64, u64, u64)>> = BTreeMap::new();
 
             for q in view.quads() {
-                let s_uni = resolve_unified(view, dict, &mut cache, q.s)?;
-                let p_uni = resolve_unified(view, dict, &mut cache, q.p)?;
-                let o_uni = resolve_unified(view, dict, &mut cache, q.o)?;
+                let s_uni = resolve(q.s)?;
+                let p_uni = resolve(q.p)?;
+                let o_uni = resolve(q.o)?;
                 match q.g {
                     None => default_triples.push((s_uni, p_uni, o_uni)),
                     Some(g) => {
-                        let g_uni = resolve_unified(view, dict, &mut cache, g)?;
+                        let g_uni = resolve(g)?;
                         named.entry(g_uni).or_default().push((s_uni, p_uni, o_uni));
                     }
                 }
@@ -375,7 +415,7 @@ impl Triples {
             // declarations were carried.
             let mut declared: Vec<PackTermId> = Vec::new();
             for g in view.named_graphs() {
-                let g_uni = resolve_unified(view, dict, &mut cache, g)?;
+                let g_uni = resolve(g)?;
                 if !named.contains_key(&g_uni) {
                     declared.push(g_uni);
                 }
@@ -387,7 +427,7 @@ impl Triples {
                     .filter_map(|q| q.g)
                     .chain(view.annotation_quads().filter_map(|q| q.g))
                 {
-                    side_graphs.insert(resolve_unified(view, dict, &mut cache, g)?);
+                    side_graphs.insert(resolve(g)?);
                 }
                 for g_uni in declared {
                     if !side_graphs.contains(&g_uni) {
@@ -408,7 +448,7 @@ impl Triples {
                 frame_le(&mut out, &bytes);
             }
 
-            Ok(Self { bytes: out })
+            Ok(out)
         })
         .map_err(TermLookupError::Read)?
     }

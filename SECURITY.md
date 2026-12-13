@@ -45,6 +45,9 @@ The most relevant security surface for this project is **parsing untrusted data*
   PyPI, and the release/CI workflows that produce them (both use OIDC trusted
   publishing with build-provenance attestations and SPDX SBOMs).
 
+The [threat model](docs/THREAT-MODEL.md) defines the assets, trust boundaries and claim classes
+behind this list, and which entry points suit hostile input.
+
 ## What to expect
 
 - acknowledgment within 48 hours

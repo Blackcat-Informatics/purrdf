@@ -37,6 +37,7 @@ purrdf-lex = { workspace = true }
 purrdf-hash = { workspace = true }
 
 [dev-dependencies]
+purrdf-alloc-probe = { workspace = true }
 # Round-trip / idempotency property tests (parse -> serialize, normalize twice)
 # on the shared property harness. Path-only and unpublished, so it is stripped
 # from the packaged manifest.
@@ -44,4 +45,8 @@ purrdf-testkit = { workspace = true }
 
 [[bench]]
 name = "parse"
+harness = false
+
+[[bench]]
+name = "resolve_alloc"
 harness = false

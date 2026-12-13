@@ -120,16 +120,18 @@ format or allocate an intermediate document. Text and bytes can borrow from
 the original input.
 
 **Its job inside PurRDF.** Defines shared value shapes and provides typed
-JSON, CBOR and YAML adapters over the native lexical codecs. The YAML adapter
-reads single documents and complete streams under the Lex Core profile.
+JSON, CBOR, YAML and [XML](../crates/model/XML.md) adapters over the native
+lexical codecs. YAML reads single documents and complete streams under the
+Lex Core profile. XML maps expanded names and ordered content.
 These document adapters do not depend on the RDF engine.
 
 **Outside PurRDF.** Implement `Encode`, `Decode` and `Describe` for an
 application type. Use `json::Json` for text-keyed records and maps,
 `cbor::Cbor` for typed keys and distinct text and byte strings, and `yaml::Yaml`
-for scalar map keys and located YAML errors. An independent `Codec` reads
-borrowed input and writes into a caller-owned `Sink`.
-An umbrella-only consumer reaches the same APIs through `purrdf::model`.
+for scalar map keys and located YAML errors. Use `xml::Xml` with an explicit
+element layout. An independent `Codec` reads borrowed input and writes into a
+caller-owned `Sink`. An umbrella-only consumer reaches the same APIs through
+`purrdf::model`.
 
 **Pairs with.** [`purrdf-lex`](#purrdf-lex) for its native document grammars.
 
@@ -170,6 +172,26 @@ application type. A crate-path setting supports a renamed runtime dependency.
 **Pairs with.** [`purrdf-iri`](#purrdf-iri) for IRI parsing built on these terminals; [`purrdf-hash`](#purrdf-hash) for the digest root it depends on; [`purrdf-xsd`](#purrdf-xsd) for typed values that parse lexical forms with it; [`purrdf-rdf`](#purrdf-rdf) for the text codecs that scan with it.
 
 **Performance page.** [OPTIMIZATIONS](../crates/lex/OPTIMIZATIONS.md)
+
+### `purrdf-regex`
+
+**What it is.** A Unicode regular expression engine for UTF-8 strings.
+
+**Why use it.** Share a compiled program across workers, test for a match,
+or read ordered captures as byte spans of the original string.
+
+**Its job inside PurRDF.** The XSD and JSON Schema translators target this
+engine. CSVW formats, SHACL templates and the prefix lint also use it.
+Testkit builds its string generators from the same parsed patterns.
+
+**Outside PurRDF.** Compile a pattern with `Regex::new`, check a string with
+`is_match` or append replacement text from groups with `replace_with`.
+The umbrella exposes the same types through `purrdf::regex`.
+
+**Pairs with.** [`purrdf-core`](#purrdf-core) for XPath dialects and
+[`purrdf-jsonschema`](#purrdf-jsonschema) for Unicode ECMA patterns.
+
+**Performance page.** [OPTIMIZATIONS](../crates/regex/OPTIMIZATIONS.md)
 
 ### `purrdf-stack`
 
@@ -443,6 +465,7 @@ retained results and SELECT cursors.
 **Outside PurRDF.**
 
 - Read a config file with comments preserved and located: `analyze(source, &profile)` then `Document::statements()` and `keys()`. You supply the bytes and a `Profile`.
+- Read or write a Rust configuration as TOML: pass `purrdf_toml::typed::Toml` to `purrdf_model::decode` or `purrdf_model::encode`. You supply the application mapping and select its defaults.
 - Make a one-field edit that leaves every other byte intact by splicing the span of one `Node`. You supply the new value text.
 - Query jobs or settings with SPARQL after `project`; the README shows a query over `t:kind` and `t:key`. You supply the engine.
 
@@ -560,6 +583,10 @@ retained results and SELECT cursors.
   The caller supplies class and predicate IRIs. Native terms preserve their
   lexical form and statement metadata, and typed references follow only on
   request.
+- Open a typed resource for editing with `resource::open_resource_edit`.
+  Apply its planned field changes to a mutable dataset. Changed field facts
+  are checked against the dataset before publication, and original claims
+  stay attached to their original statements.
 - Render a graph as a deterministic SVG with `viz::render_dataset_svg` over a `VizSpec`, for documentation or review.
 - Export a graph to a property-graph or research-object format such as GraphML or RO-Crate through its carrier APIs, with a loss ledger of what did not carry.
 
@@ -693,6 +720,8 @@ retained results and SELECT cursors.
 - A data pipeline can run `validate_complete_dataset` as a quality gate on incoming records and fail the build on a violation report; you supply the data and a shapes graph.
 - A rule author can use `purrdf_shapes::srl` to parse, check, stratify and run SPARQL 1.2 RL rule sets that derive new facts from data; you supply the rules.
 - An LLM or ingestion workflow can treat extracted statements as claims and validate them against `PreparedShapes` before accepting them; you supply the shapes.
+- A Rust service can generate typed resource models from its SHACL shapes with `rust_model::compile_rust_models`: you choose the storage of each field, and the generator refuses a field it cannot store faithfully at the original shape and path. Original SHACL validation stays available through `validate_resource_graph`.
+- A Rust service that already has a resource mapping can emit its SHACL with `rust_model::emit_resource_shapes`; you supply the shape identities and any cross-field constraints.
 
 **Pairs with.** [purrdf-shex](#purrdf-shex) is the alternative schema language; [purrdf-datalog](#purrdf-datalog) runs its rules; [purrdf-sparql-eval](#purrdf-sparql-eval) evaluates its SPARQL constraints; [purrdf-entail](#purrdf-entail) closes data before validation when you want inferred types.
 

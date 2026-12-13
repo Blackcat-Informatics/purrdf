@@ -443,7 +443,7 @@ def _suite_shex_validation() -> SuiteResult:
 
 _SPARQL_NAME = "SPARQL 1.0/1.1/1.2 evaluation (full corpus)"
 _SPARQL10_UNLISTED_NAME = "SPARQL 1.0 unlisted vendored files"
-_SPARQL10_SUPERSEDED_NAME = "SPARQL 1.0 cases superseded by RDF 1.2"
+_SPARQL10_SUPERSEDED_NAME = "SPARQL 1.0 sort order under RDF 1.2"
 _SPARQL10_UNLISTED_SOURCE = "W3C data-r2 files no upstream manifest lists"
 
 

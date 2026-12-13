@@ -7,6 +7,15 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 
 ## Automatic
 
+- **CSVW patterns.** Table annotation visits one column at a time. The
+  first component that needs a regular format compiles it. All rows and
+  list components in that column share the result, including a compile
+  error. The next column starts with no retained program. Field strings
+  move into the output cells, but the source rows keep their field slots
+  during annotation. This traversal trades row locality for a bound of one
+  live format program regardless of table width. Measure a wide table with
+  the `csvw_pattern_columns` case in the `projections` bench.
+
 - **Chunk-parallel N-Triples and N-Quads.** `parse_dataset` routes those two
   formats through a chunk-parallel tokenizer (`purrdf-par`) when the input is at least
   1 MiB; below that it stays sequential with no added overhead. Chunks are
@@ -51,6 +60,11 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   layer. Writing stages complete fields and returns a fresh owned dataset.
   Reifier assertion checks use native IDs carried through freeze instead of
   looking up the quoted values again.
+- **Typed field edits.** Open a resource for editing with
+  `resource::open_resource_edit`. A plan checks the exact facts of changed
+  fields and publishes only its admitted physical record changes to the
+  mutable delta. Changing a list builds a new spine without rewriting shared
+  old cells.
 - **Governed parsing.** `parse_dataset_controlled` parses Turtle 1.2 or TriG
   under an `Admission` and a `Progress` for caller-owned storage, work and stop
   authority. It refuses every other format and always retains the source

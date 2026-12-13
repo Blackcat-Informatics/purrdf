@@ -52,7 +52,15 @@ per-package pages name the exact entry points.
   a build, so it never serves as a stored identity.
 - **Interned values and borrowed views.** `purrdf-core` stores each term once
   and quad rows are copyable ids; reads of resident datasets hand out borrowed
-  terms and allocate nothing. Parsers in `purrdf-lex` and `purrdf-iri` return
+  terms and allocate nothing. Pack construction shares the dictionary’s term ids
+  across sections. Canonical labelling shares incidence rows and moves only
+  touched members during refinement. A fold of a single triple with leaf
+  components needs no traversal allocation for a small answer. Segmented
+  visibility checks stop translating a row as soon as one of its terms is
+  absent from the removal dictionary. Composite views allocate traversal
+  stacks only for triple terms. Provenance tables index the original
+  values by id. Import closure borrows linked roots and the FnO writer
+  streams quads into the output. Parsers in `purrdf-lex` and `purrdf-iri` return
   borrowed results where no escape forces a copy.
 - **Cached plans and join orders.** `purrdf-sparql-eval` memoizes parsed plans
   and basic-graph-pattern join orders in bounded caches, orders patterns by
@@ -158,7 +166,7 @@ Cost on each frontier:
 | `purrdf-sparql-algebra` | [crates/sparql-algebra/OPTIMIZATIONS.md](../crates/sparql-algebra/OPTIMIZATIONS.md) | `parse_query_admitted` and the `_with_memory` twins of lexer, walkers and validators |
 | `purrdf-sparql-eval` | [crates/sparql-eval/OPTIMIZATIONS.md](../crates/sparql-eval/OPTIMIZATIONS.md) | Prepared plans, row cursor, `QueryGovernors`, plan-cache sizing, fixed coordinates |
 | `purrdf-sparql-results` | [crates/sparql-results/OPTIMIZATIONS.md](../crates/sparql-results/OPTIMIZATIONS.md) | `serialize_into` streaming, `SolutionsWriter` row-at-a-time output; no tuning options |
-| `purrdf-shapes` | [crates/shapes/OPTIMIZATIONS.md](../crates/shapes/OPTIMIZATIONS.md) | `PreparedShapes`, change-path validation, prepared product, governors, cooperative stop, schema coverage memory limit and sparse form |
+| `purrdf-shapes` | [crates/shapes/OPTIMIZATIONS.md](../crates/shapes/OPTIMIZATIONS.md) | `PreparedShapes`, change-path validation, prepared product, governors, cooperative stop, schema coverage memory limit and sparse form, shared field definitions and LinkML slots, schema import expansion limit |
 | `purrdf-shex` | [crates/shex/OPTIMIZATIONS.md](../crates/shex/OPTIMIZATIONS.md) | `XPathValidator` pattern reuse, `MatcherLimits`, XPath-law selection |
 | `purrdf-datalog` | [crates/datalog/OPTIMIZATIONS.md](../crates/datalog/OPTIMIZATIONS.md) | Compile once with `seminaive::compile`, evaluation limits, `StopSignal`, demand-driven and incremental evaluation, acyclic chase |
 | `purrdf-entail` | [crates/entail/OPTIMIZATIONS.md](../crates/entail/OPTIMIZATIONS.md) | `materialize_with` limits, `Reasoner` preparation budget, `prepare_explanations`, resumable RDFS session, `PositiveWorld` |
@@ -172,16 +180,17 @@ Cost on each frontier:
 | `purrdf-yaml` | [crates/yaml/OPTIMIZATIONS.md](../crates/yaml/OPTIMIZATIONS.md) | `analyze` without projecting RDF, per-phase `Bounds` |
 | `purrdf-toml` | [crates/toml/OPTIMIZATIONS.md](../crates/toml/OPTIMIZATIONS.md) | `analyze` without projecting RDF, `Bounds` on input, nodes and retained model |
 | `purrdf-markdown` | [crates/markdown/OPTIMIZATIONS.md](../crates/markdown/OPTIMIZATIONS.md) | `analyze` then `render` only when triples are needed, `SyntaxLimits`, parse once and project several profiles |
-| `purrdf-mime` | [crates/mime/OPTIMIZATIONS.md](../crates/mime/OPTIMIZATIONS.md) | `analyze` for structure only, on-demand attachment decoding, `Limits` |
+| `purrdf-mime` | [crates/mime/OPTIMIZATIONS.md](../crates/mime/OPTIMIZATIONS.md) | `analyze` for structure only, on-demand attachment decoding, canonical span decoding, `Limits` |
 | `purrdf-jsonschema` | [crates/jsonschema/OPTIMIZATIONS.md](../crates/jsonschema/OPTIMIZATIONS.md) | Shared `Metaschemas`, `is_valid` verdict only, regex `MatchLimits` |
 | `purrdf-glob` | [crates/glob/OPTIMIZATIONS.md](../crates/glob/OPTIMIZATIONS.md) | Compile once with `CompiledGlob` or `CompiledGlobSet`, `max_work`, `compile_with_storage` |
 | `purrdf-validate` | [crates/validate/OPTIMIZATIONS.md](../crates/validate/OPTIMIZATIONS.md) | Pack shapes once with `pack_shapes_product`, validate edits only, `RuleLimits` |
-| `purrdf-hash` | [crates/hash/OPTIMIZATIONS.md](../crates/hash/OPTIMIZATIONS.md) | `FixedState` map hasher, caller-scheduled `hash_with_join`, `RecordHasher`, `Multiset256` |
-| `purrdf-lex` | [crates/lex/OPTIMIZATIONS.md](../crates/lex/OPTIMIZATIONS.md) | JSON pull reading and admission, CBOR verdicts and compound extent indexes, YAML stream limits |
-| `purrdf-model` | [crates/model/OPTIMIZATIONS.md](../crates/model/OPTIMIZATIONS.md) | Borrowed scalars, streaming JSON events, linked CBOR output pieces, caller-owned sinks |
+| `purrdf-hash` | [crates/hash/OPTIMIZATIONS.md](../crates/hash/OPTIMIZATIONS.md) | `FixedState` map hasher, caller-scheduled `hash_with_join`, `RecordHasher`, caller buffers for SHAKE, hex and word IDs, `Multiset256` accounting |
+| `purrdf-lex` | [crates/lex/OPTIMIZATIONS.md](../crates/lex/OPTIMIZATIONS.md) | JSON pull validation and admission, NFC quick check, percent decoding, XML attribute checks and egress, CBOR extent indexes, YAML stream limits |
+| `purrdf-regex` | [crates/regex/OPTIMIZATIONS.md](../crates/regex/OPTIMIZATIONS.md) | Shared programs, Boolean bitsets, ordered captures, execution budgets |
+| `purrdf-model` | [crates/model/OPTIMIZATIONS.md](../crates/model/OPTIMIZATIONS.md) | Borrowed scalars, streaming JSON events, linked CBOR output pieces, caller-owned sinks, bounded XML staging |
 | `purrdf-model-derive` | [crates/model-derive/OPTIMIZATIONS.md](../crates/model-derive/OPTIMIZATIONS.md) | Compiler-native generation, typed field slots and flatten routing |
 | `purrdf-capnp` | [crates/capnp/OPTIMIZATIONS.md](../crates/capnp/OPTIMIZATIONS.md) | Borrowed terms, shared wire references, bounded result pages, direct builder writes |
-| `purrdf-iri` | [crates/iri/OPTIMIZATIONS.md](../crates/iri/OPTIMIZATIONS.md) | Allocation-free `absolute_verdict`, borrowed `components`, `BaseIri`, `*_with_memory` variants |
+| `purrdf-iri` | [crates/iri/OPTIMIZATIONS.md](../crates/iri/OPTIMIZATIONS.md) | Allocation-free `absolute_verdict`, borrowed `components`, single-allocation resolution without dot segments, `BaseIri::relativize`, `*_with_memory` variants |
 | `purrdf-xsd` | [crates/xsd/OPTIMIZATIONS.md](../crates/xsd/OPTIMIZATIONS.md) | `XsdDatatype::from_iri` once, memory-admitted parsing, prepared coefficients, explicit XSD 1.0 parsing |
 | `purrdf-events` | [crates/rdf-events/OPTIMIZATIONS.md](../crates/rdf-events/OPTIMIZATIONS.md) | Batch `quads` rows, skip forward-reference buffering, cancel early |
 | `purrdf-cdt` | [crates/cdt/OPTIMIZATIONS.md](../crates/cdt/OPTIMIZATIONS.md) | Fallible-storage parsing, datatype dispatch once, total value order |
@@ -202,7 +211,7 @@ Cost on each frontier:
 | `purrdf-conformance-kit` | [crates/conformance-kit/OPTIMIZATIONS.md](../crates/conformance-kit/OPTIMIZATIONS.md) | Bounded solution comparison, explicit `GraphMatch` selection |
 | `purrdf-sparql-conformance` | [crates/sparql-conformance/OPTIMIZATIONS.md](../crates/sparql-conformance/OPTIMIZATIONS.md) | Select the corpus, libtest filter and threads, community corpus runner |
 | `purrdf-shacl-conformance` | [crates/shacl-conformance/OPTIMIZATIONS.md](../crates/shacl-conformance/OPTIMIZATIONS.md) | No speed or memory option; choose the corpus and cases to grade |
-| `purrdf-hash-conformance` | [crates/hash-conformance/OPTIMIZATIONS.md](../crates/hash-conformance/OPTIMIZATIONS.md) | Digest and hasher bench targets, instruction counts |
+| `purrdf-hash-conformance` | [crates/hash-conformance/OPTIMIZATIONS.md](../crates/hash-conformance/OPTIMIZATIONS.md) | Digest, SHAKE, hex, word ID, multiset and hasher benchmarks, instruction counts |
 | `purrdf-bench` | [crates/bench/OPTIMIZATIONS.md](../crates/bench/OPTIMIZATIONS.md) | `--shard K --shards N`, `--manifest`, streamed scale-corpus lane |
 | `purrdf-envelope-probe` | [crates/envelope-probe/OPTIMIZATIONS.md](../crates/envelope-probe/OPTIMIZATIONS.md) | Profile selection (`smoke` and larger) and `--groups N` |
 | `helper-census` | [crates/helper-census/OPTIMIZATIONS.md](../crates/helper-census/OPTIMIZATIONS.md) | Run one mode, narrow with `--root` and `--ledger` |

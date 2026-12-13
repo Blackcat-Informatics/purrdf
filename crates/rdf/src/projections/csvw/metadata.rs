@@ -7,8 +7,8 @@ use super::table::temporal_datatype;
 use std::collections::{BTreeMap, BTreeSet};
 
 use purrdf_lex::json::{Object, Value};
+use purrdf_regex::Regex;
 use purrdf_xsd::{XsdDatatype, parse as parse_xsd, value_cmp};
-use regex::Regex;
 
 use purrdf_core::RdfTextDirection;
 use purrdf_iri::BaseIri;

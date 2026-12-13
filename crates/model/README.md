@@ -30,6 +30,8 @@ types and functions from [`purrdf::model`](https://docs.rs/purrdf/latest/purrdf/
 In that case set `#[model(crate = ::purrdf::model)]` on derived application
 types so generated code names the re-exported runtime.
 
+Use [the XML mapping guide](XML.md) for namespace-aware application documents.
+
 ## Build and test
 
 ```bash

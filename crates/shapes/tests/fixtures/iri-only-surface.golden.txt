@@ -23,297 +23,13 @@
           ]
         },
         "ex:label": {
-          "anyOf": [
-            {
-              "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-              "anyOf": [
-                {
-                  "properties": {
-                    "@id": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@id"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@list": {
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "@list"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "$ref": "#/$defs/Literal"
-                }
-              ]
-            },
-            {
-              "items": {
-                "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                "anyOf": [
-                  {
-                    "properties": {
-                      "@id": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@id"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@list": {
-                        "type": "array"
-                      }
-                    },
-                    "required": [
-                      "@list"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "$ref": "#/$defs/Literal"
-                  }
-                ]
-              },
-              "type": "array"
-            }
-          ]
+          "$ref": "#/$defs/OntologyField1"
         },
         "ex:name": {
-          "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
-          "anyOf": [
-            {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:normalizedString"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:token"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:language"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:Name"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:NCName"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:NMTOKEN"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                }
-              ]
-            },
-            {
-              "properties": {
-                "@id": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "@id"
-              ],
-              "type": "object"
-            }
-          ]
+          "$ref": "#/$defs/OntologyField2"
         },
         "ex:nick": {
-          "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
-          "anyOf": [
-            {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:normalizedString"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:token"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:language"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:Name"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:NCName"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:NMTOKEN"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                }
-              ]
-            },
-            {
-              "properties": {
-                "@id": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "@id"
-              ],
-              "type": "object"
-            }
-          ]
+          "$ref": "#/$defs/OntologyField3"
         }
       },
       "type": "object"
@@ -381,71 +97,7 @@
           ]
         },
         "ex:label": {
-          "anyOf": [
-            {
-              "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-              "anyOf": [
-                {
-                  "properties": {
-                    "@id": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@id"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@list": {
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "@list"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "$ref": "#/$defs/Literal"
-                }
-              ]
-            },
-            {
-              "items": {
-                "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                "anyOf": [
-                  {
-                    "properties": {
-                      "@id": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@id"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@list": {
-                        "type": "array"
-                      }
-                    },
-                    "required": [
-                      "@list"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "$ref": "#/$defs/Literal"
-                  }
-                ]
-              },
-              "type": "array"
-            }
-          ]
+          "$ref": "#/$defs/OntologyField1"
         }
       },
       "type": "object"
@@ -1255,6 +907,299 @@
       "title": "A single discriminated PURRDF instance node",
       "type": "object"
     },
+    "OntologyField1": {
+      "anyOf": [
+        {
+          "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
+          "anyOf": [
+            {
+              "properties": {
+                "@id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@id"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "@list": {
+                  "type": "array"
+                }
+              },
+              "required": [
+                "@list"
+              ],
+              "type": "object"
+            },
+            {
+              "$ref": "#/$defs/Literal"
+            }
+          ]
+        },
+        {
+          "items": {
+            "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
+            "anyOf": [
+              {
+                "properties": {
+                  "@id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@id"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "@list": {
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "@list"
+                ],
+                "type": "object"
+              },
+              {
+                "$ref": "#/$defs/Literal"
+              }
+            ]
+          },
+          "type": "array"
+        }
+      ]
+    },
+    "OntologyField2": {
+      "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "properties": {
+                "@type": {
+                  "const": "xsd:normalizedString"
+                },
+                "@value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@value",
+                "@type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "@type": {
+                  "const": "xsd:token"
+                },
+                "@value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@value",
+                "@type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "@type": {
+                  "const": "xsd:language"
+                },
+                "@value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@value",
+                "@type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "@type": {
+                  "const": "xsd:Name"
+                },
+                "@value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@value",
+                "@type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "@type": {
+                  "const": "xsd:NCName"
+                },
+                "@value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@value",
+                "@type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "@type": {
+                  "const": "xsd:NMTOKEN"
+                },
+                "@value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@value",
+                "@type"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        {
+          "properties": {
+            "@id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "@id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "OntologyField3": {
+      "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "properties": {
+                "@type": {
+                  "const": "xsd:normalizedString"
+                },
+                "@value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@value",
+                "@type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "@type": {
+                  "const": "xsd:token"
+                },
+                "@value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@value",
+                "@type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "@type": {
+                  "const": "xsd:language"
+                },
+                "@value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@value",
+                "@type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "@type": {
+                  "const": "xsd:Name"
+                },
+                "@value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@value",
+                "@type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "@type": {
+                  "const": "xsd:NCName"
+                },
+                "@value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@value",
+                "@type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "@type": {
+                  "const": "xsd:NMTOKEN"
+                },
+                "@value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "@value",
+                "@type"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        {
+          "properties": {
+            "@id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "@id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Org": {
       "properties": {
         "@annotation": {
@@ -1346,71 +1291,7 @@
           ]
         },
         "ex:label": {
-          "anyOf": [
-            {
-              "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-              "anyOf": [
-                {
-                  "properties": {
-                    "@id": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@id"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@list": {
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "@list"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "$ref": "#/$defs/Literal"
-                }
-              ]
-            },
-            {
-              "items": {
-                "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                "anyOf": [
-                  {
-                    "properties": {
-                      "@id": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@id"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@list": {
-                        "type": "array"
-                      }
-                    },
-                    "required": [
-                      "@list"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "$ref": "#/$defs/Literal"
-                  }
-                ]
-              },
-              "type": "array"
-            }
-          ]
+          "$ref": "#/$defs/OntologyField1"
         },
         "ex:member": {
           "anyOf": [
@@ -1500,230 +1381,10 @@
           ]
         },
         "ex:name": {
-          "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
-          "anyOf": [
-            {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:normalizedString"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:token"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:language"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:Name"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:NCName"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:NMTOKEN"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                }
-              ]
-            },
-            {
-              "properties": {
-                "@id": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "@id"
-              ],
-              "type": "object"
-            }
-          ]
+          "$ref": "#/$defs/OntologyField2"
         },
         "ex:nick": {
-          "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
-          "anyOf": [
-            {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:normalizedString"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:token"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:language"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:Name"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:NCName"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:NMTOKEN"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                }
-              ]
-            },
-            {
-              "properties": {
-                "@id": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "@id"
-              ],
-              "type": "object"
-            }
-          ]
+          "$ref": "#/$defs/OntologyField3"
         },
         "ex:payload": {
           "anyOf": [
@@ -2619,71 +2280,7 @@
           ]
         },
         "ex:label": {
-          "anyOf": [
-            {
-              "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-              "anyOf": [
-                {
-                  "properties": {
-                    "@id": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@id"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@list": {
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "@list"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "$ref": "#/$defs/Literal"
-                }
-              ]
-            },
-            {
-              "items": {
-                "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                "anyOf": [
-                  {
-                    "properties": {
-                      "@id": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@id"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@list": {
-                        "type": "array"
-                      }
-                    },
-                    "required": [
-                      "@list"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "$ref": "#/$defs/Literal"
-                  }
-                ]
-              },
-              "type": "array"
-            }
-          ]
+          "$ref": "#/$defs/OntologyField1"
         },
         "ex:memberOf": {
           "anyOf": [
@@ -2787,117 +2384,7 @@
           ]
         },
         "ex:nick": {
-          "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
-          "anyOf": [
-            {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:normalizedString"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:token"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:language"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:Name"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:NCName"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@type": {
-                      "const": "xsd:NMTOKEN"
-                    },
-                    "@value": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@value",
-                    "@type"
-                  ],
-                  "type": "object"
-                }
-              ]
-            },
-            {
-              "properties": {
-                "@id": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "@id"
-              ],
-              "type": "object"
-            }
-          ]
+          "$ref": "#/$defs/OntologyField3"
         }
       },
       "required": [
@@ -2927,71 +2414,7 @@
           ]
         },
         "ex:label": {
-          "anyOf": [
-            {
-              "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-              "anyOf": [
-                {
-                  "properties": {
-                    "@id": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "@id"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "properties": {
-                    "@list": {
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "@list"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "$ref": "#/$defs/Literal"
-                }
-              ]
-            },
-            {
-              "items": {
-                "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                "anyOf": [
-                  {
-                    "properties": {
-                      "@id": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@id"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@list": {
-                        "type": "array"
-                      }
-                    },
-                    "required": [
-                      "@list"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "$ref": "#/$defs/Literal"
-                  }
-                ]
-              },
-              "type": "array"
-            }
-          ]
+          "$ref": "#/$defs/OntologyField1"
         }
       },
       "type": "object"
@@ -3058,297 +2481,13 @@
             ]
           },
           "ex:label": {
-            "anyOf": [
-              {
-                "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                "anyOf": [
-                  {
-                    "properties": {
-                      "@id": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@id"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@list": {
-                        "type": "array"
-                      }
-                    },
-                    "required": [
-                      "@list"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "$ref": "#/components/schemas/Literal"
-                  }
-                ]
-              },
-              {
-                "items": {
-                  "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                  "anyOf": [
-                    {
-                      "properties": {
-                        "@id": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "@id"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "properties": {
-                        "@list": {
-                          "type": "array"
-                        }
-                      },
-                      "required": [
-                        "@list"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "$ref": "#/components/schemas/Literal"
-                    }
-                  ]
-                },
-                "type": "array"
-              }
-            ]
+            "$ref": "#/components/schemas/OntologyField1"
           },
           "ex:name": {
-            "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
-            "anyOf": [
-              {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:normalizedString"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:token"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:language"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:Name"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:NCName"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:NMTOKEN"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  }
-                ]
-              },
-              {
-                "properties": {
-                  "@id": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "@id"
-                ],
-                "type": "object"
-              }
-            ]
+            "$ref": "#/components/schemas/OntologyField2"
           },
           "ex:nick": {
-            "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
-            "anyOf": [
-              {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:normalizedString"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:token"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:language"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:Name"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:NCName"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:NMTOKEN"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  }
-                ]
-              },
-              {
-                "properties": {
-                  "@id": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "@id"
-                ],
-                "type": "object"
-              }
-            ]
+            "$ref": "#/components/schemas/OntologyField3"
           }
         },
         "type": "object"
@@ -3416,71 +2555,7 @@
             ]
           },
           "ex:label": {
-            "anyOf": [
-              {
-                "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                "anyOf": [
-                  {
-                    "properties": {
-                      "@id": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@id"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@list": {
-                        "type": "array"
-                      }
-                    },
-                    "required": [
-                      "@list"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "$ref": "#/components/schemas/Literal"
-                  }
-                ]
-              },
-              {
-                "items": {
-                  "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                  "anyOf": [
-                    {
-                      "properties": {
-                        "@id": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "@id"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "properties": {
-                        "@list": {
-                          "type": "array"
-                        }
-                      },
-                      "required": [
-                        "@list"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "$ref": "#/components/schemas/Literal"
-                    }
-                  ]
-                },
-                "type": "array"
-              }
-            ]
+            "$ref": "#/components/schemas/OntologyField1"
           }
         },
         "type": "object"
@@ -4290,6 +3365,299 @@
         "title": "A single discriminated PURRDF instance node",
         "type": "object"
       },
+      "OntologyField1": {
+        "anyOf": [
+          {
+            "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
+            "anyOf": [
+              {
+                "properties": {
+                  "@id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@id"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "@list": {
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "@list"
+                ],
+                "type": "object"
+              },
+              {
+                "$ref": "#/components/schemas/Literal"
+              }
+            ]
+          },
+          {
+            "items": {
+              "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
+              "anyOf": [
+                {
+                  "properties": {
+                    "@id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "@id"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "@list": {
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "@list"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "$ref": "#/components/schemas/Literal"
+                }
+              ]
+            },
+            "type": "array"
+          }
+        ]
+      },
+      "OntologyField2": {
+        "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
+        "anyOf": [
+          {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "properties": {
+                  "@type": {
+                    "const": "xsd:normalizedString"
+                  },
+                  "@value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@value",
+                  "@type"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "@type": {
+                    "const": "xsd:token"
+                  },
+                  "@value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@value",
+                  "@type"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "@type": {
+                    "const": "xsd:language"
+                  },
+                  "@value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@value",
+                  "@type"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "@type": {
+                    "const": "xsd:Name"
+                  },
+                  "@value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@value",
+                  "@type"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "@type": {
+                    "const": "xsd:NCName"
+                  },
+                  "@value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@value",
+                  "@type"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "@type": {
+                    "const": "xsd:NMTOKEN"
+                  },
+                  "@value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@value",
+                  "@type"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "@id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "@id"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "OntologyField3": {
+        "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
+        "anyOf": [
+          {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "properties": {
+                  "@type": {
+                    "const": "xsd:normalizedString"
+                  },
+                  "@value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@value",
+                  "@type"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "@type": {
+                    "const": "xsd:token"
+                  },
+                  "@value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@value",
+                  "@type"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "@type": {
+                    "const": "xsd:language"
+                  },
+                  "@value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@value",
+                  "@type"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "@type": {
+                    "const": "xsd:Name"
+                  },
+                  "@value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@value",
+                  "@type"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "@type": {
+                    "const": "xsd:NCName"
+                  },
+                  "@value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@value",
+                  "@type"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "@type": {
+                    "const": "xsd:NMTOKEN"
+                  },
+                  "@value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "@value",
+                  "@type"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          {
+            "properties": {
+              "@id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "@id"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "Org": {
         "properties": {
           "@annotation": {
@@ -4381,71 +3749,7 @@
             ]
           },
           "ex:label": {
-            "anyOf": [
-              {
-                "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                "anyOf": [
-                  {
-                    "properties": {
-                      "@id": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@id"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@list": {
-                        "type": "array"
-                      }
-                    },
-                    "required": [
-                      "@list"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "$ref": "#/components/schemas/Literal"
-                  }
-                ]
-              },
-              {
-                "items": {
-                  "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                  "anyOf": [
-                    {
-                      "properties": {
-                        "@id": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "@id"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "properties": {
-                        "@list": {
-                          "type": "array"
-                        }
-                      },
-                      "required": [
-                        "@list"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "$ref": "#/components/schemas/Literal"
-                    }
-                  ]
-                },
-                "type": "array"
-              }
-            ]
+            "$ref": "#/components/schemas/OntologyField1"
           },
           "ex:member": {
             "anyOf": [
@@ -4535,230 +3839,10 @@
             ]
           },
           "ex:name": {
-            "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
-            "anyOf": [
-              {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:normalizedString"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:token"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:language"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:Name"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:NCName"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:NMTOKEN"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  }
-                ]
-              },
-              {
-                "properties": {
-                  "@id": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "@id"
-                ],
-                "type": "object"
-              }
-            ]
+            "$ref": "#/components/schemas/OntologyField2"
           },
           "ex:nick": {
-            "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
-            "anyOf": [
-              {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:normalizedString"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:token"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:language"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:Name"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:NCName"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:NMTOKEN"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  }
-                ]
-              },
-              {
-                "properties": {
-                  "@id": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "@id"
-                ],
-                "type": "object"
-              }
-            ]
+            "$ref": "#/components/schemas/OntologyField3"
           },
           "ex:payload": {
             "anyOf": [
@@ -5654,71 +4738,7 @@
             ]
           },
           "ex:label": {
-            "anyOf": [
-              {
-                "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                "anyOf": [
-                  {
-                    "properties": {
-                      "@id": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@id"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@list": {
-                        "type": "array"
-                      }
-                    },
-                    "required": [
-                      "@list"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "$ref": "#/components/schemas/Literal"
-                  }
-                ]
-              },
-              {
-                "items": {
-                  "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                  "anyOf": [
-                    {
-                      "properties": {
-                        "@id": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "@id"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "properties": {
-                        "@list": {
-                          "type": "array"
-                        }
-                      },
-                      "required": [
-                        "@list"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "$ref": "#/components/schemas/Literal"
-                    }
-                  ]
-                },
-                "type": "array"
-              }
-            ]
+            "$ref": "#/components/schemas/OntologyField1"
           },
           "ex:memberOf": {
             "anyOf": [
@@ -5822,117 +4842,7 @@
             ]
           },
           "ex:nick": {
-            "$comment": "Optional OWL/RDFS-derived property; owl:FunctionalProperty is represented as a scalar approximation.",
-            "anyOf": [
-              {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:normalizedString"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:token"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:language"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:Name"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:NCName"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@type": {
-                        "const": "xsd:NMTOKEN"
-                      },
-                      "@value": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@value",
-                      "@type"
-                    ],
-                    "type": "object"
-                  }
-                ]
-              },
-              {
-                "properties": {
-                  "@id": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "@id"
-                ],
-                "type": "object"
-              }
-            ]
+            "$ref": "#/components/schemas/OntologyField3"
           }
         },
         "required": [
@@ -5962,71 +4872,7 @@
             ]
           },
           "ex:label": {
-            "anyOf": [
-              {
-                "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                "anyOf": [
-                  {
-                    "properties": {
-                      "@id": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "@id"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "properties": {
-                      "@list": {
-                        "type": "array"
-                      }
-                    },
-                    "required": [
-                      "@list"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "$ref": "#/components/schemas/Literal"
-                  }
-                ]
-              },
-              {
-                "items": {
-                  "$comment": "Optional OWL/RDFS-derived property; multiple values remain permitted.",
-                  "anyOf": [
-                    {
-                      "properties": {
-                        "@id": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "@id"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "properties": {
-                        "@list": {
-                          "type": "array"
-                        }
-                      },
-                      "required": [
-                        "@list"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "$ref": "#/components/schemas/Literal"
-                    }
-                  ]
-                },
-                "type": "array"
-              }
-            ]
+            "$ref": "#/components/schemas/OntologyField1"
           }
         },
         "type": "object"

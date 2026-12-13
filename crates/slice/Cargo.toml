@@ -55,10 +55,8 @@ purrdf-lex = { workspace = true }
 # Lowercase hex rendering of those SHA-256 digests.
 purrdf-hash = { workspace = true }
 # The prefix-consistency lint scans authored `.ttl` / `.rq` sources for `@prefix` /
-# `PREFIX` declarations with a regex, to police registry-prefix shadowing. External
-# published crate (already in the workspace lockfile, used by purrdf-validate/purrdf-shapes),
-# so the S0.9 layering gate is unaffected.
-regex = { workspace = true }
+# `PREFIX` declarations for registry-prefix shadowing.
+purrdf-regex.workspace = true
 purrdf-par = { workspace = true }
 
 [dev-dependencies]

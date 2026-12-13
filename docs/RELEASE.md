@@ -30,6 +30,26 @@ stable Rust. The run artifact retains the sources, lockfile and both results.
 To check an older immutable release without publishing again, run
 **Check the published Rust quickstart** from `main` with its `rust-v` tag.
 
+## Cargo dependency advisories
+
+The [dependency advisory workflow](../.github/workflows/dependency-advisories.yaml)
+checks every tracked Cargo lock on pull requests and daily, and requires the
+workspace, Cap’n Proto codegen, GTS fuzz, and preserve-order consumer locks.
+Its [Cargo advisory policy](../.github/cargo-advisories.toml) scans the locked
+graph with all features and no platform filter. RustSec vulnerability
+matches, yanked versions, missing registry records, and scanner errors fail the
+job. The pinned database commit must be at most seven days old. Update
+`RUSTSEC_REVISION` to a reviewed commit from the
+[RustSec advisory database](https://github.com/RustSec/advisory-db) when the pin
+expires or when a newer snapshot must be assessed.
+
+The `cargo-advisory-evidence` Actions artifact retains the source revision,
+Cargo and scanner versions, RustSec revision and commit time, and the SHA-256
+digest of each Cargo lock. Each lockfile has a resolved graph, exact crates.io
+version records with yank flags and checksums, a native RustSec report, and the
+scanner diagnostics. Inspect the diagnostics for the affected package and
+dependency path before changing the lock.
+
 ## Cutting a release
 
 The suite ships **one** version to crates.io, PyPI, and npm. Cutting a release
@@ -117,6 +137,7 @@ workflow, the bootstrap script and the crates.io preflight all source, and which
 
 - `purrdf-alloc-probe`
 - `purrdf-hash`
+- `purrdf-regex`
 - `purrdf-testkit`
 - `purrdf-stack`
 - `purrdf-par`
@@ -237,12 +258,13 @@ first tagged run can publish the complete workspace in dependency order.
    records; deleting a crate would undo the setup. Yank can be reversed with
    `cargo yank --undo --version 0.0.0 "$new_crate"`.
 
-### Outstanding bootstrap: `purrdf-model-derive`, `purrdf-model`, and `purrdf-capnp`
+### Outstanding bootstrap: `purrdf-regex`, `purrdf-model-derive`, `purrdf-model`, and `purrdf-capnp`
 
-Three crates are in the release set above without crates.io records.
-`purrdf-model-derive` is the **seventh** crate in the publish order.
-`purrdf-model` is the **eighth** crate in the publish order.
-`purrdf-capnp` is the **twenty-seventh** crate in the publish order.
+Four crates are in the release set above without crates.io records.
+`purrdf-regex` is the **third** crate in the publish order.
+`purrdf-model-derive` is the **eighth** crate in the publish order.
+`purrdf-model` is the **ninth** crate in the publish order.
+`purrdf-capnp` is the **twenty-eighth** crate in the publish order.
 Create their empty registry records and configure Trusted Publishing before
 cutting the release tag. The strict preflight verifies **Require trusted
 publishing** on every release record (`trustpub_only=true`).
@@ -448,7 +470,7 @@ git push origin rust-v0.1.5
 
 The workflow refuses before publication if any release crate lacks its record
 or publishing lock, or the bootstrap ledger has not been reconciled with the
-registry. See [bootstrap status](#outstanding-bootstrap-purrdf-model-derive-purrdf-model-and-purrdf-capnp).
+registry. See [bootstrap status](#outstanding-bootstrap-purrdf-regex-purrdf-model-derive-purrdf-model-and-purrdf-capnp).
 The workflow publishes functional crates in the declared dependency order and
 skips a version already present. Retry failed jobs with
 `gh run rerun <run-id> --failed`. The publish job

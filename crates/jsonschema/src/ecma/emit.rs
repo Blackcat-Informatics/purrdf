@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Writing a parsed ECMA-262 pattern in `regex` crate syntax.
+//! Writing a parsed ECMA-262 pattern in `purrdf-regex` syntax.
 //!
 //! Every literal is written as `\x{…}`, so no character of the source can be
-//! re-read by `regex` as syntax, and every class escape is written as the
-//! ECMA-262 set it denotes rather than as `regex`'s escape of the same name.
+//! re-read by `purrdf-regex` as syntax, and every class escape is written as the
+//! ECMA-262 set it denotes rather than as `purrdf-regex`'s escape of the same name.
 
 use std::fmt::Write as _;
 

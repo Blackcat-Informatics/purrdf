@@ -9,9 +9,13 @@ IRI parsing, resolution, normalization, CURIEs and IDNA. Overview in the
 - **Table-driven validation.** `parse` validates components against const
   character-class lookup tables (the
   `parse` bench exercises this path).
-- **Borrowed dot-segment removal.** RFC 3986 section 5.2.4 resolution walks a
-  borrowed cursor without rebuilding a buffer per segment (bench `iri_resolve`
-  comment).
+- **Reference resolution.** `BaseScope` and `Iri` borrow validated components.
+  When the merged path has no `.` or `..` segment, resolution writes the base
+  directory and reference into one exact-size result. Dot removal walks both
+  inputs into one temporary path buffer. An inherited base path stays verbatim.
+- **Relative spelling.** `BaseIri::relativize` compares whole directory segments
+  against a borrowed target suffix. It resolves the candidate to verify that
+  the resulting IRI matches the target byte for byte.
 - **Hard failures.** Malformed input is a typed `IriError`; there is no
   degraded fallback path to pay for.
 
@@ -62,6 +66,10 @@ assert_eq!(base.resolve("../d").unwrap().as_str(), "http://example.org/a/d");
 - Use the `*_with_memory` forms to bound live bytes.
 
 ## Trade-offs
+
+Run `cargo bench -p purrdf-iri --bench parse -- iri_re` for resolution and
+relative spelling timings. Run `cargo bench -p purrdf-iri --bench resolve_alloc`
+to measure allocations and peak bytes while each result is still live.
 
 `absolute_verdict` returns `None` without the diagnostic; use `parse` or
 `is_absolute` when you must report why input was rejected. A shared `BaseIri`

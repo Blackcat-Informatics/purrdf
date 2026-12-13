@@ -15,9 +15,12 @@
 //!
 //! `iri_resolve/dot_segments` is the RFC-3986 §5 resolve path: relative references
 //! dense in `.`/`..` segments against a deep base, so the §5.2.4 remove-dot-segments
-//! walk (a borrowed cursor, no per-segment buffer rebuild) is the measured cost.
+//! walk over borrowed segments is the measured cost.
 
-use purrdf_iri::parse;
+#[path = "support/references.rs"]
+mod references;
+
+use purrdf_iri::{BaseIri, BaseOrigin, BaseScope, parse};
 use purrdf_testkit::bench::{Bench, Throughput, bench_group, bench_main, black_box};
 
 /// The representative corpus. Each entry is parsed+validated per iteration; the mix
@@ -36,14 +39,7 @@ const CORPUS: &[&str] = &[
     "coap+tcp://node.example.org/.well-known/core",
 ];
 
-/// Base for the resolve-heavy case: a deep path so `../` pops have segments to
-/// remove and the merged buffer is long enough that the §5.2.4 dot-segment walk
-/// dominates the resolve.
-const RESOLVE_BASE: &str = "http://example.org/a/b/c/d/e/f/g/h?q=1";
-
-/// Relative references heavy in `.`/`..` segments — the case B/C rewrites of
-/// RFC-3986 §5.2.4 that the borrowed-cursor `remove_dot_segments` turns from
-/// per-segment `String` rebuilds into slices.
+/// Relative references heavy in `.`/`..` segments exercise RFC 3986 §5.2.4.
 const RESOLVE_REFS: &[&str] = &[
     "../../a/./b/../c",
     "./x/./y/../../z/./w",
@@ -58,7 +54,7 @@ const RESOLVE_REFS: &[&str] = &[
 ];
 
 fn bench_resolve(c: &mut Bench) {
-    let base = parse(RESOLVE_BASE).expect("resolve base is valid");
+    let base = parse(references::BASE).expect("resolve base is valid");
     let total_bytes: usize = RESOLVE_REFS.iter().map(|s| s.len()).sum();
     let mut group = c.benchmark_group("iri_resolve");
     group.throughput(Throughput::Bytes(total_bytes as u64));
@@ -72,6 +68,24 @@ fn bench_resolve(c: &mut Bench) {
             }
         });
     });
+    group.finish();
+
+    let scope = BaseScope::rooted(
+        BaseIri::parse(references::BASE).unwrap(),
+        BaseOrigin::Caller,
+    );
+    let mut group = c.benchmark_group("iri_resolve_scope");
+    for &(name, reference, expected) in references::CASES {
+        assert_eq!(scope.resolve(reference).unwrap().as_str(), expected);
+        group.throughput(Throughput::Elements(1));
+        group.bench_function(name, |bencher| {
+            bencher.iter(|| {
+                scope
+                    .resolve(black_box(reference))
+                    .expect("valid reference")
+            });
+        });
+    }
     group.finish();
 }
 
@@ -90,5 +104,20 @@ fn bench_parse(c: &mut Bench) {
     group.finish();
 }
 
-bench_group!(benches, bench_parse, bench_resolve);
+fn bench_relativize(c: &mut Bench) {
+    let base = BaseIri::parse(references::BASE).expect("valid base");
+    let target = parse(references::TARGET).expect("valid target");
+    assert_eq!(
+        base.relativize(&target).as_deref(),
+        Some(references::RELATIVE)
+    );
+    let mut group = c.benchmark_group("iri_relativize");
+    group.throughput(Throughput::Elements(1));
+    group.bench_function("sibling", |bencher| {
+        bencher.iter(|| base.relativize(black_box(&target)).expect("same authority"));
+    });
+    group.finish();
+}
+
+bench_group!(benches, bench_parse, bench_resolve, bench_relativize);
 bench_main!(benches);

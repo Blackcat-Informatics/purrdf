@@ -776,10 +776,39 @@ pub fn nfkc(text: &str) -> String {
     )
 }
 
-/// Whether `text` is in Normalization Form C: `nfc(text) == text`, decided by
-/// streaming the NFC against `text` rather than building it.
+/// Whether `text` is in Normalization Form C, equivalent to `nfc(text) == text`.
+/// UAX 15 §9 quick check decides ordered runs of definite scalars. A Maybe
+/// requires the composition context, so compare the normalized stream with
+/// the input in that case.
 #[must_use]
 pub fn is_nfc(text: &str) -> bool {
+    let prefix = ascii_prefix_len(text.as_bytes());
+    let mut previous = 0;
+    for c in text[prefix..].chars() {
+        if c < '\u{300}' {
+            previous = 0;
+            continue;
+        }
+        let class = ccc(c);
+        if class != 0 && class < previous {
+            return false;
+        }
+        previous = class;
+        match lookup_two_stage(
+            &tables::NFC_QUICK_CHECK_INDEX,
+            &tables::NFC_QUICK_CHECK_BLOCKS,
+            c,
+        ) {
+            0 => {}
+            1 => return false,
+            // Only the last ASCII character can compose with the suffix.
+            _ => return compare_nfc(&text[prefix.saturating_sub(1)..]),
+        }
+    }
+    true
+}
+
+fn compare_nfc(text: &str) -> bool {
     let mut compare = Compare::new(text);
     let mut pipeline = Decompose::<false, _>::new(Compose::new(Out(&mut compare)));
     drive(text, &mut pipeline);

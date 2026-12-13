@@ -128,14 +128,17 @@ check: check-hook-installed node-prerequisite binaryen-prerequisite ## The full 
 	$(MAKE) workspace-gate
 	cargo test --workspace --locked --no-fail-fast
 	cargo test --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --locked
+	cargo run --manifest-path docs/examples/shacl-rust-model/Cargo.toml --locked
 	$(MAKE) wasm
 	$(MAKE) wasm-imports
 
 workspace-gate: ## Run the compiler and hygiene checks behind the hosted `workspace` result, without the test suite.
 	cargo fmt --all --check
 	cargo fmt --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --check
+	cargo fmt --manifest-path docs/examples/shacl-rust-model/Cargo.toml --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo clippy --manifest-path crates/jsonschema/tests/preserve_order_consumer/Cargo.toml --all-targets --locked -- -D warnings
+	cargo clippy --manifest-path docs/examples/shacl-rust-model/Cargo.toml --all-targets --locked -- -D warnings
 	cargo check --workspace --lib --tests --locked
 	cargo run -q --locked -p helper-census -- --no-features
 	cargo run -q --locked -p helper-census -- --workflow-security
@@ -366,7 +369,7 @@ test-gts-selected-blobs: ## Check bounded selected-blob import and native scope 
 	cargo test -p purrdf-rdf --test gts_selected_blobs --locked
 	cargo test -p purrdf-shapes --test shared_shapes_dataset --locked
 
-doc: ## Build docs for the 45 publishable crates with rustdoc warnings denied.
+doc: ## Build docs for the 46 publishable crates with rustdoc warnings denied.
 	RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --exclude purrdf-capi --exclude purrdf-python --exclude purrdf-sparql-conformance --exclude purrdf-cli --locked
 
 book-samples: ## Regenerate deterministic SVG visualization samples embedded in The PurRDF Book.

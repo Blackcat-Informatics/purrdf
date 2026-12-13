@@ -61,7 +61,7 @@ change with `python3 scripts/conformance-matrix.py --write-doc`:
 | Syntax codecs (Turtle/TriG/NT/NQ/RDF-XML) | W3C rdf-tests | 264 | 0 | 0 | 0 | GREEN |
 | SPARQL 1.0/1.1/1.2 evaluation (full corpus) | W3C `sparql10` + `sparql11` + `sparql12` + first-party | 1393 | 0 | 0 | 0 | GREEN |
 | SPARQL 1.0 unlisted vendored files | W3C data-r2 files no upstream manifest lists | 1 | 0 | 0 | 0 | GREEN |
-| SPARQL 1.0 cases superseded by RDF 1.2 | W3C data-r2 extended evaluation root | 1 | 0 | 0 | 0 | GREEN |
+| SPARQL 1.0 sort order under RDF 1.2 | W3C data-r2 extended evaluation root | 1 | 0 | 0 | 0 | GREEN |
 | SPARQL CONSTRUCT (first-party corpus) | purrdf-construct (first-party) | 29 | 0 | 0 | 0 | GREEN |
 | SPARQL DESCRIBE (first-party corpus) | purrdf-describe (first-party) | 16 | 0 | 0 | 0 | GREEN |
 | SPARQL CDT (SEP-0009, vendored corpus) | awslabs/SPARQL-CDTs | 658 | 0 | 0 | 0 | GREEN |
@@ -453,7 +453,7 @@ distinguishes standard Basic processing from the RDF 1.2 carrier additions.
   the separate sort extension, every file under its upstream name. The
   extension's one case, `dawg-sort-11`, orders a simple literal before the
   `xsd:string` of the same spelling: RDF 1.2 makes them one term and SPARQL
-  1.2 §15.1 has no such rule, so the `SPARQL 1.0 cases superseded by RDF 1.2`
+  1.2 §15.1 has no such rule, so the `SPARQL 1.0 sort order under RDF 1.2`
   row grades it apart, asserting the SPARQL 1.2 order over the frozen
   result's exact terms. The root `manifest.ttl` only includes the 29 groups, so the
   runner treats it as an index and never runs the groups through it; native
@@ -757,11 +757,9 @@ way the matrix stays honest:
      OWL2-RL-NEGATIVE: total 23 = refuted 3 + admitted 20 (premise-outside-rl 5, conclusion-outside-rl 10, construct-not-read 5, refutation-budget 0, freeze-budget 0, data-range-containment 0) + unsound 0 + withheld 0
      ```
 
-     The three empty admission buckets print for the same reason every mechanism
-     column does: a case arriving in `refutation-budget` or `freeze-budget` would
-     be a negative case "answered" by a run that stopped, which is not a
-     soundness observation at all, and a line listing only its non-empty buckets
-     would show that as nothing happening.
+     Print all three empty admission buckets. A case in `refutation-budget`
+     or `freeze-budget` indicates an interrupted run and contributes no
+     soundness evidence.
 
      The positive lane is **27 of 27**, and
      `purrdf_sparql_conformance::owl2_rl::LEDGER` is EMPTY — 0
@@ -967,8 +965,8 @@ way the matrix stays honest:
   `crates/shapes/tests/shacl_shacl_differential.rs` holds the parser's
   refusals to the verdicts of the specification's own `shacl-shacl.ttl`.
 - **Compatibility XSD/XPath regex back-references.** The unselected
-  `purrdf_core::xsd_regex::compile` translation retains its public
-  `regex::Regex` representation and refuses backreferences, naming the exact
+  `purrdf_core::xsd_regex::compile` translation uses
+  `purrdf_regex::Regex` and refuses backreferences, naming the exact
   spelling. Explicit dated native programs execute backreferences under both
   selected laws. The compatibility refusal remains pinned by
   `crates/rdf-core/corpus/xsd-regex/rejected-constructs.cases` (four cases,
@@ -976,13 +974,13 @@ way the matrix stays honest:
   read as a reference plus a literal digit).
 - **Compatibility XSD/XPath multiline anchors at a trailing newline.** XPath F&O 3.1
   §5.6.2 excludes the position after a final LF for both `^` and `$` under
-  `m`. Rust regex includes it: on `"a\n"`, `^` matches positions `[0, 2]`
+  `m`. `purrdf-regex` includes it: on `"a\n"`, `^` matches positions `[0, 2]`
   instead of `[0]`, and `$` matches `[1, 2]` instead of `[1]`. The shared
   validator's unit test pins these existing engine behaviors. The dated native
   matcher and ECMA-262 emitter implement the XPath rules.
 - **Compatibility XSD/XPath case variants under `i`.** XPath F&O 3.1 §5.6.2 defines case
   variants using equal full lower-case strings or equal full upper-case
-  strings. Rust regex uses Unicode simple case folding. For example, both
+  strings. `purrdf-regex` uses Unicode simple case folding. For example, both
   `i` and dotless `ı` uppercase to `I`, but the Rust validator's `^i$` under
   `i` rejects `ı`. The validator also folds `\p{Lu}` under `i`, which XPath
   leaves unaffected. Unit tests pin these existing validator differences. The
@@ -1020,7 +1018,7 @@ tool only; the runtime remains pure Rust and builds for wasm.
 
 Pydantic emission checks the accepted language of its pattern grammar before
 installing any runtime field constraint. Explicit scalar ranges, literals,
-groups, and quantifiers shared by Unicode ECMA-262 and Rust regex are admitted.
+groups, and quantifiers shared by Unicode ECMA-262 and `purrdf-regex` are admitted.
 Engine-specific escapes, shorthand classes, wildcard differences,
 and unsupported assertions cause a typed `PydanticError`, including inside
 nested schema positions. Compilation success alone is not semantic evidence.
@@ -1081,8 +1079,8 @@ opposite directions and are recorded here because downstream consumers copy
 
 **What is now rejected — the recognizer.** The compiler recognizes the XML
 Schema Part 2 Appendix G / XPath F&O 3.1 §5.6 grammar; it is not a pass-through
-to the `regex` crate. A construct outside that grammar is a **named error**,
-never silently accepted with Rust `regex` semantics. This is a deliberate
+to `purrdf-regex`. A construct outside that grammar is a **named error**,
+never silently accepted with engine-specific semantics. This is a deliberate
 narrowing: before it, `(?i)` applied Rust's flag, `(?x)` smuggled
 `ignore_whitespace` into the pattern body, `(?<name>…)` became a named capture,
 and `\A`/`\z`/`\x41`/`\u{41}`/`\a`/`\f`/`\v` compiled as the Rust dialect's
@@ -1101,12 +1099,12 @@ constructs. The families refused by name:
   grammar has no production, and any content after a subtraction operand has
   closed (`charGroup ::= (posCharGroup | negCharGroup) ('-' charClassExpr)?`
   puts the subtraction last, so only the enclosing `]` may follow it).
-  `&`/`~` are ordinary class members, not the `regex` crate's set operators;
-  only their operator-reading by `regex-syntax` is escaped away.
+  `&` and `~` are ordinary class members. The translator escapes them where
+  `purrdf-regex` would interpret them as set operators.
 * **Unicode scripts and other property keys** — `\p{…}` admits only Appendix
   G's closed general-category list and `Is`-prefixed Unicode block names; a
   script name (`Greek`), a `key=value`/`key:value` property key, and a
-  `regex`-crate pseudo-property are refused, naming the construct.
+  `purrdf-regex` pseudo-property are refused, naming the construct.
 
 **The liberal edges that remain.**
 
@@ -1132,7 +1130,7 @@ hard error rather than a truncation or a fallback:
 |---|---|---|
 | `MAX_SOURCE_BYTES` | 64 KiB | bounds the source before the per-byte scan and before every `\i`/`\c` expands to a ~300-byte bracket class |
 | `MAX_TRANSLATED_BYTES` | 1 MiB | checked after translation and before the engine, because translation is where amplification actually happens (a class-splice `\i` amplifies ~111×) |
-| `MAX_FOLDED_CLASS_ESCAPES` | 32 | counts *in-class* `\i`/`\I`/`\c`/`\C` escapes under `i`; each makes `regex-syntax` case-fold a ~917k-codepoint set at Hir-translation time, before its own `size_limit` applies, so no engine-side bound can stop the cost |
+| `MAX_FOLDED_CLASS_ESCAPES` | 32 | counts *in-class* `\i`/`\I`/`\c`/`\C` escapes under `i` because nested classes require their own fold before set operations |
 
 ### SEP-0009 lexical space: PurRDF reads two forms the spec does not
 
@@ -1274,15 +1272,11 @@ is computed from the decoded bytes, so this limit does not apply to it.
 
 ### GTS triple terms that state no triple: one identity per term
 
-Specification section 7.3 says a triple term that states no triple stays a
-distinct term and a projection renders it as a fresh blank node. Its equality
-rules also say a term that resolves to no triple "keeps the identity it had
-before this rule (one unresolvable-triple-term identity per scope)". The two
-sentences admit a reading in which every such term of a scope is one shared
-node. PurRDF follows the first: each term is its own node, because the third
-resolution rule says "distinct term" and the blank-node rules in section 7.1 say
-each anonymous term entry is a distinct blank node within its scope. A shared
-node would also merge two statements about different terms into one.
+Section 7.3 gives each triple term that states no triple a distinct identity.
+The scope rule also preserves the identity of each unresolved term.
+Following section 7.1, projection creates a separate blank node for each
+anonymous term entry. Sharing a node across a scope would merge statements
+about different terms.
 
 The projected node is fresh: it lives in a blank-node scope no document label
 reaches, so a document blank node with the label `unbound_triple_N` is a

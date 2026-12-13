@@ -178,10 +178,38 @@ impl TermValue {
     /// The first error `leaf` or `triple` returns.
     pub fn try_fold<T, E>(
         &self,
+        leaf: impl FnMut(&Self) -> Result<T, E>,
+        triple: impl FnMut(T, T, T) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.try_fold_storage(leaf, triple, |error| {
+            panic!("resident nested fold allocation: {error}")
+        })
+    }
+
+    // A single triple needs neither a traversal stack nor an answer buffer.
+    fn leaf_components(&self) -> Option<[&Self; 3]> {
+        let Self::Triple { s, p, o } = self else {
+            return None;
+        };
+        let children = [&**s, &**p, &**o];
+        children
+            .iter()
+            .all(|term| !matches!(term, Self::Triple { .. }))
+            .then_some(children)
+    }
+
+    /// [`Self::try_fold`] whose traversal scratch is allocated fallibly: a
+    /// refusal is returned through `storage` instead of panicking.
+    pub(crate) fn try_fold_storage<T, E>(
+        &self,
         mut leaf: impl FnMut(&Self) -> Result<T, E>,
         mut triple: impl FnMut(T, T, T) -> Result<T, E>,
+        storage: impl FnMut(std::collections::TryReserveError) -> E,
     ) -> Result<T, E> {
-        try_fold_nested(
+        if let Some([s, p, o]) = self.leaf_components() {
+            return triple(leaf(s)?, leaf(p)?, leaf(o)?);
+        }
+        try_fold_nested_with_storage(
             self,
             &mut (),
             |(), term| match term {
@@ -189,6 +217,7 @@ impl TermValue {
                 term => leaf(term).map(Nested::Leaf),
             },
             |(), _, s, p, o| triple(s, p, o),
+            storage,
         )
     }
 
@@ -233,53 +262,149 @@ impl TermValue {
     /// Preserves the first visitor failure or before-growth storage refusal.
     pub fn try_fold_owned_with_memory<T, E, S: purrdf_lex::allocation::Admission + ?Sized>(
         self,
+        leaf: impl FnMut(Self, &mut purrdf_lex::allocation::Memory<'_, S>) -> Result<T, E>,
+        triple: impl FnMut(T, T, T, &mut purrdf_lex::allocation::Memory<'_, S>) -> Result<T, E>,
+        memory: &mut purrdf_lex::allocation::Memory<'_, S>,
+    ) -> Result<T, OwnedTermFoldError<E>> {
+        if memory.admission().progress_enabled() {
+            // Heap pushes and relocations carry the caller's checkpoints.
+            self.fold_owned_buffered::<0, 0, _, _, _>(leaf, triple, memory)
+        } else if size_of::<T>() <= size_of::<Self>() && self.leaf_components().is_some() {
+            self.fold_owned_buffered::<16, 3, _, _, _>(leaf, triple, memory)
+        } else {
+            self.fold_owned_buffered::<16, 0, _, _, _>(leaf, triple, memory)
+        }
+    }
+
+    fn fold_owned_buffered<
+        const STEPS: usize,
+        const ANSWERS: usize,
+        T,
+        E,
+        S: purrdf_lex::allocation::Admission + ?Sized,
+    >(
+        self,
         mut leaf: impl FnMut(Self, &mut purrdf_lex::allocation::Memory<'_, S>) -> Result<T, E>,
         mut triple: impl FnMut(T, T, T, &mut purrdf_lex::allocation::Memory<'_, S>) -> Result<T, E>,
         memory: &mut purrdf_lex::allocation::Memory<'_, S>,
     ) -> Result<T, OwnedTermFoldError<E>> {
-        enum Step {
-            Enter(TermValue),
-            Assemble,
-        }
-        let Self::Triple { .. } = self else {
+        let Self::Triple { s, p, o } = self else {
             return leaf(self, memory).map_err(OwnedTermFoldError::Visitor);
         };
-        let mut steps = Vec::new();
-        memory.push(&mut steps, Step::Enter(self))?;
-        let mut answers = Vec::new();
-        memory.reserve(&mut answers, 3)?;
-        while let Some(step) = steps.pop() {
-            match step {
-                Step::Enter(Self::Triple { s, p, o }) => {
-                    memory.extend(
-                        &mut steps,
-                        [
-                            Step::Assemble,
-                            Step::Enter(o.into_inner()),
-                            Step::Enter(p.into_inner()),
-                            Step::Enter(s.into_inner()),
-                        ],
-                    )?;
-                }
-                Step::Enter(term) => {
-                    let answer = leaf(term, memory).map_err(OwnedTermFoldError::Visitor)?;
-                    memory.push(&mut answers, answer)?;
-                }
-                Step::Assemble => {
-                    let o = answers.pop().expect("a triple's object is folded");
-                    let p = answers.pop().expect("a triple's predicate is folded");
-                    let s = answers.pop().expect("a triple's subject is folded");
-                    let answer = triple(s, p, o, memory).map_err(OwnedTermFoldError::Visitor)?;
-                    memory.push(&mut answers, answer)?;
-                }
+        // Keep pending children boxed until their turn. A marker joins the
+        // three answers. Nested folds retain the three-slot growth sequence.
+        let mut steps = WorkList::<Option<TermBox>, STEPS>::new();
+        let mut answers = WorkList::<T, ANSWERS>::new();
+        let result = (|| {
+            if STEPS == 0 {
+                // Enter the root before reserving answers or calling a visitor.
+                steps.try_reserve_heap_admitted(4, memory)?;
+                memory.admission_mut().checkpoint(1)?;
             }
-        }
-        let answer = answers
-            .pop()
-            .expect("the root's answer is the last one assembled");
-        memory.release_vec(steps)?;
-        memory.release_vec(answers)?;
+            if ANSWERS == 0 {
+                answers.try_reserve_heap_admitted(3, memory)?;
+            }
+            for step in [None, Some(o), Some(p), Some(s)] {
+                steps.try_push_admitted(step, memory)?;
+            }
+            while let Some(step) = steps.pop() {
+                let answer = match step {
+                    Some(child) => match child.into_inner() {
+                        Self::Triple { s, p, o } => {
+                            for step in [None, Some(o), Some(p), Some(s)] {
+                                steps.try_push_admitted(step, memory)?;
+                            }
+                            continue;
+                        }
+                        term => leaf(term, memory),
+                    },
+                    None => {
+                        let o = answers.pop().expect("a triple's object is folded");
+                        let p = answers.pop().expect("a triple's predicate is folded");
+                        let s = answers.pop().expect("a triple's subject is folded");
+                        triple(s, p, o, memory)
+                    }
+                };
+                answers.try_push_admitted(answer.map_err(OwnedTermFoldError::Visitor)?, memory)?;
+            }
+            Ok::<_, OwnedTermFoldError<E>>(answers.pop().expect("the root is folded"))
+        })();
+        // Callbacks can retain their own grants. Refund both scratch buffers
+        // on every exit without replacing the original failure.
+        let steps = steps.release_admitted(memory);
+        let answers = answers.release_admitted(memory);
+        let answer = result?;
+        steps.and(answers)?;
         Ok(answer)
+    }
+
+    /// Canonicalize language tags for native term identity, including inside
+    /// triple terms. All other bytes remain unchanged. A term that already
+    /// uses the native spelling is borrowed.
+    ///
+    /// # Errors
+    /// Returns native storage refusal during traversal or construction.
+    pub fn language_identity(
+        &self,
+    ) -> Result<std::borrow::Cow<'_, Self>, purrdf_lex::allocation::StorageError> {
+        use purrdf_lex::allocation::{Memory, Resident, StorageError};
+        use std::borrow::Cow;
+
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let needs_fold = self
+            .visit_terms_with_memory(
+                |term, _| {
+                    Ok(match term {
+                        Self::Literal {
+                            language: Some(tag),
+                            ..
+                        } if !purrdf_iri::langtag::is_identity_folded(tag) => {
+                            ControlFlow::Break(())
+                        }
+                        _ => ControlFlow::Continue(()),
+                    })
+                },
+                &mut memory,
+            )?
+            .is_break();
+        if !needs_fold {
+            return Ok(Cow::Borrowed(self));
+        }
+        // One borrowed pass builds each leaf and each triple's boxes once.
+        try_fold_nested_with_memory(
+            self,
+            &mut (),
+            |(), term, memory| match term {
+                Self::Triple { s, p, o } => Ok(Nested::Triple(&**s, &**p, &**o)),
+                leaf => {
+                    let mut leaf = leaf
+                        .try_clone()
+                        .map_err(|_| StorageError::AllocationFailed)?;
+                    if let Self::Literal {
+                        language: Some(tag),
+                        ..
+                    } = &mut leaf
+                        && let Cow::Owned(folded) =
+                            super::term::interned_language_with_memory(tag, memory)?
+                    {
+                        *tag = folded;
+                    }
+                    Ok(Nested::Leaf(leaf))
+                }
+            },
+            |(), _, s, p, o, memory| {
+                Ok(Self::Triple {
+                    s: memory.boxed(s)?.into(),
+                    p: memory.boxed(p)?.into(),
+                    o: memory.boxed(o)?.into(),
+                })
+            },
+            |(), answer, _| drop(answer),
+            |error, _| error,
+            &mut memory,
+        )
+        .map(Cow::Owned)
     }
 
     /// Visit every term of this one in pre-order — a triple term first, then its
@@ -1174,10 +1299,28 @@ impl TermValue {
     /// # Errors
     /// Returns the first actual string, box or traversal allocation refusal.
     pub fn try_clone(&self) -> Result<Self, std::collections::TryReserveError> {
+        fn assemble(
+            s: TermValue,
+            p: TermValue,
+            o: TermValue,
+        ) -> Result<TermValue, std::collections::TryReserveError> {
+            Ok(TermValue::Triple {
+                s: crate::small::try_boxed(s)?.into(),
+                p: crate::small::try_boxed(p)?.into(),
+                o: crate::small::try_boxed(o)?.into(),
+            })
+        }
         use CloneStep as Step;
         let Self::Triple { .. } = self else {
             return shallow_clone(self, try_owned_text);
         };
+        if let Some([s, p, o]) = self.leaf_components() {
+            return assemble(
+                shallow_clone(s, try_owned_text)?,
+                shallow_clone(p, try_owned_text)?,
+                shallow_clone(o, try_owned_text)?,
+            );
+        }
         let mut stack: WorkList<Step<'_>, 32> = WorkList::with(Step::Enter(self));
         let mut copies: Vec<Self> = Vec::new();
         copies.try_reserve_exact(3)?;
@@ -1202,11 +1345,7 @@ impl TermValue {
                     let p = copies.pop().expect("a triple's predicate is copied");
                     let s = copies.pop().expect("a triple's subject is copied");
                     copies.try_reserve(1)?;
-                    copies.push(Self::Triple {
-                        s: crate::small::try_boxed(s)?.into(),
-                        p: crate::small::try_boxed(p)?.into(),
-                        o: crate::small::try_boxed(o)?.into(),
-                    });
+                    copies.push(assemble(s, p, o)?);
                 }
             }
         }
@@ -2090,6 +2229,70 @@ mod tests {
         }
     }
 
+    /// A failed owned fold must leave the account usable by its caller,
+    /// including after both pending children and answers have spilled.
+    #[test]
+    fn owned_fold_releases_spills_on_visitor_and_storage_failure() {
+        use super::OwnedTermFoldError;
+        use purrdf_lex::allocation::{Ceiling, Memory, StorageError};
+        let mut ceiling = Ceiling(usize::MAX);
+        let mut memory = Memory::new(&mut ceiling);
+        let parent = memory.string("parent").unwrap();
+        let baseline = memory.admitted_bytes();
+        let fold = |depth, fail, memory: &mut Memory<'_, Ceiling>| {
+            crate::term_fixture::triple_chain(depth).try_fold_owned_with_memory(
+                |_, _| Ok(1_usize),
+                |s, p, o, _| if fail { Err("visitor") } else { Ok(s + p + o) },
+                memory,
+            )
+        };
+        assert!(matches!(
+            fold(64, true, &mut memory),
+            Err(OwnedTermFoldError::Visitor("visitor"))
+        ));
+        assert_eq!(memory.admitted_bytes(), baseline);
+        memory.admission_mut().0 = baseline;
+        assert!(matches!(
+            fold(64, false, &mut memory),
+            Err(OwnedTermFoldError::Storage(StorageError::AdmissionFailed))
+        ));
+        assert_eq!(memory.admitted_bytes(), baseline);
+        assert_eq!(fold(1, false, &mut memory).unwrap(), 3);
+        memory.admission_mut().0 = usize::MAX;
+        assert_eq!(fold(64, false, &mut memory).unwrap(), 129);
+        assert_eq!(memory.admitted_bytes(), baseline);
+        memory.release_string(parent).unwrap();
+    }
+
+    #[test]
+    fn large_owned_answers_admit_one_triple_before_visiting() {
+        use purrdf_lex::allocation::{Ceiling, Memory, StorageError};
+        let fold = |limit, visited: &mut usize| {
+            let mut ceiling = Ceiling(limit);
+            let mut memory = Memory::new(&mut ceiling);
+            let result = crate::term_fixture::triple_chain(1).try_fold_owned_with_memory(
+                |_, _| {
+                    *visited += 1;
+                    Ok::<_, Infallible>([0_u8; 1024])
+                },
+                |s, _, _, _| Ok(s),
+                &mut memory,
+            );
+            assert_eq!(memory.admitted_bytes(), 0);
+            result
+        };
+        let mut visited = 0;
+        assert!(matches!(
+            fold(3 * 1024 - 1, &mut visited),
+            Err(super::OwnedTermFoldError::Storage(
+                StorageError::AdmissionFailed
+            ))
+        ));
+        assert_eq!(visited, 0);
+        fold(3 * 1024, &mut visited).unwrap();
+        assert_eq!(visited, 3);
+    }
+
     /// Persistent callback state and error payloads survive scratch refusal,
     /// including a rejected answer and a completed root refused during cleanup.
     #[test]
@@ -2312,6 +2515,23 @@ mod tests {
                 }
             }
         }
+        // Refusing the root checkpoint stops the consuming walk before
+        // even the first leaf. Releasing the pending children needs no fuel.
+        let mut cancelled = TransferGrant::new(None, None);
+        cancelled.remaining = Some(1);
+        let result = crate::term_fixture::triple_chain(1).try_fold_owned_with_memory(
+            |_, _| Err::<(), _>("unexpected visit"),
+            |(), (), (), _| Ok(()),
+            &mut Memory::new(&mut cancelled),
+        );
+        assert!(matches!(
+            result,
+            Err(super::OwnedTermFoldError::Storage(
+                StorageError::AdmissionFailed
+            ))
+        ));
+        assert_eq!((cancelled.live, cancelled.late_checks), (0, 0));
+
         // This answer deliberately owns a native string and has no Copy/Clone.
         struct MovingAnswer {
             bytes: String,

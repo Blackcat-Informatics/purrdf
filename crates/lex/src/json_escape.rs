@@ -29,7 +29,7 @@
 use crate::allocation::{Admission, Memory, Resident, StorageError};
 use std::borrow::Cow;
 
-use crate::scan::{ByteClass, byte_run_count, find_first_json_string_special};
+use crate::scan::{ByteClass, byte_run_count, find_byte, find_first_json_string_special};
 
 /// Which JSON string spelling a writer emits. All four are valid RFC 8259
 /// string bodies and decode to the same text; the choice is fixed by the bytes
@@ -55,11 +55,6 @@ pub enum JsonEscapes {
     /// `json.dumps` with its default `ensure_ascii=True`, byte for byte.
     Ascii,
 }
-
-/// Lowercase hex digits, one `&str` per nibble.
-const HEX_LOWER: [&str; 16] = [
-    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",
-];
 
 /// The stop bytes of [`JsonEscapes::Controls`]: the
 /// [`find_first_json_string_special`] class plus DEL and `0xC2`, the lead byte
@@ -128,14 +123,17 @@ impl JsonEscapes {
     }
 }
 
-/// Emit `\u` and the four lowercase hex digits of one UTF-16 code unit.
+/// Emit `\u` and the four lowercase hex digits of one UTF-16 code unit as one
+/// six-byte piece, so a sink is called once per escape.
 #[inline]
 fn emit_u_escape<E>(unit: u16, emit: &mut impl FnMut(&str) -> Result<(), E>) -> Result<(), E> {
-    emit("\\u")?;
-    for shift in [12_u16, 8, 4, 0] {
-        emit(HEX_LOWER[usize::from(unit >> shift & 0xF)])?;
-    }
-    Ok(())
+    let mut piece = *b"\\u0000";
+    // Proof: two bytes encode to exactly the four digits of the slot.
+    purrdf_hash::hex::encode_to_slice(&unit.to_be_bytes(), &mut piece[2..])
+        .unwrap_or_else(|_| unreachable!("four digit slot"));
+    // Proof: every byte is ASCII (`\`, `u` and lowercase hex digits).
+    let text = core::str::from_utf8(&piece).unwrap_or_else(|_| unreachable!("ASCII escape"));
+    emit(text)
 }
 
 /// Write the JSON string BODY of `value` — everything between the quotes — as
@@ -500,7 +498,7 @@ pub fn unescape(body: &str) -> Result<Cow<'_, str>, JsonEscapeError> {
 /// Returns the first invalid escape and its offset.
 pub(crate) fn decoded_len(body: &str) -> Result<usize, JsonEscapeError> {
     let mut length = 0;
-    if let Some(first) = body.as_bytes().iter().position(|&byte| byte == b'\\') {
+    if let Some(first) = find_escape(body.as_bytes()) {
         walk_escaped(body, first, |text, _| {
             // An escape's decoded UTF-8 is never longer than its wire spelling.
             length += text.len();
@@ -512,13 +510,24 @@ pub(crate) fn decoded_len(body: &str) -> Result<usize, JsonEscapeError> {
     Ok(length)
 }
 
+#[inline]
+fn find_escape(bytes: &[u8]) -> Option<usize> {
+    match bytes.first() {
+        Some(b'\\') => Some(0),
+        None => None,
+        _ => find_byte(bytes, b'\\'),
+    }
+}
+
 fn walk_escaped(
     body: &str,
     first: usize,
     mut visit: impl FnMut(&str, usize) -> Result<(), JsonEscapeError>,
 ) -> Result<(), JsonEscapeError> {
     let bytes = body.as_bytes();
-    visit(&body[..first], first)?;
+    if first != 0 {
+        visit(&body[..first], first)?;
+    }
     let mut at = first;
     loop {
         let (decoded, width) = decode_escape(&bytes[at..]).map_err(|error| JsonEscapeError {
@@ -528,11 +537,10 @@ fn walk_escaped(
         visit(decoded.encode_utf8(&mut [0; 4]), at)?;
         at += width;
         // A backslash starts on a UTF-8 boundary, as does the end of an escape.
-        let run = bytes[at..]
-            .iter()
-            .position(|&byte| byte == b'\\')
-            .map_or(bytes.len(), |next| at + next);
-        visit(&body[at..run], at)?;
+        let run = find_escape(&bytes[at..]).map_or(bytes.len(), |next| at + next);
+        if run != at {
+            visit(&body[at..run], at)?;
+        }
         if run == bytes.len() {
             return Ok(());
         }
@@ -556,7 +564,7 @@ pub(crate) fn unescape_measured_with_memory<'a, S: Admission + ?Sized>(
     memory: &mut Memory<'_, S>,
 ) -> Result<Cow<'a, str>, JsonEscapeError> {
     let bytes = body.as_bytes();
-    let Some(first) = bytes.iter().position(|&b| b == b'\\') else {
+    let Some(first) = find_escape(bytes) else {
         return Ok(Cow::Borrowed(body));
     };
     let mut out = String::new();
@@ -636,6 +644,17 @@ mod tests {
         JsonEscapes, find_first_json_ascii_stop, find_first_json_controls_stop, push_body,
     };
     use std::fmt::Write as _;
+
+    /// A `\uXXXX` escape reaches a sink as one piece, so a bounded or
+    /// counting sink pays once per escape and not once per digit.
+    #[test]
+    fn a_control_escape_is_one_piece() {
+        let mut pieces = Vec::new();
+        super::escape_body("a\u{1}\u{7f}", JsonEscapes::Controls, |piece| {
+            pieces.push(piece.to_owned());
+        });
+        assert_eq!(pieces, ["a", "\\u0001", "\\u007f"]);
+    }
 
     /// The per-`char` escapers the law replaced, one per spelling, kept verbatim
     /// as the oracle.

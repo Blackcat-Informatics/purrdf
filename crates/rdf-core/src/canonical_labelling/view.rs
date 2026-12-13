@@ -109,7 +109,7 @@ use purrdf_lex::walk::try_sort_unstable_by;
 use crate::rdfc12::{CanonHash, try_canonical_sha256_view};
 use crate::{
     BlankScope, CanonError, CanonicalizationControl, ContentDigest, DatasetView, FastMap, FastSet,
-    RdfTextDirection, StopSignal, TermLookupError, TermRef, TermValue,
+    RdfTextDirection, ShallowTermKey, StopSignal, TermGuard, TermRef, TermValue,
 };
 
 /// A caller's record beside a view: an opaque payload, compared whole and never
@@ -377,12 +377,12 @@ impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
 }
 
 /// The variant of a term value.
-const fn variant_of(value: &TermValue) -> GraphTerm {
+const fn variant_of(value: ShallowTermKey<'_>) -> GraphTerm {
     match value {
-        TermValue::Iri(_) => GraphTerm::Iri,
-        TermValue::Literal { .. } => GraphTerm::Literal,
-        TermValue::Blank { .. } => GraphTerm::Blank,
-        TermValue::Triple { .. } => GraphTerm::Triple,
+        ShallowTermKey::Iri(_) => GraphTerm::Iri,
+        ShallowTermKey::Literal { .. } => GraphTerm::Literal,
+        ShallowTermKey::Blank { .. } => GraphTerm::Blank,
+        ShallowTermKey::Triple { .. } => GraphTerm::Triple,
     }
 }
 
@@ -529,17 +529,17 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
     /// The component of the IRI, literal or blank node `value`, or `None` for
     /// a triple term. A composite node reached for the first time queues its
     /// `record` line in `pending`.
-    fn leaf(&mut self, value: &TermValue) -> Result<Option<Part>, ViewError<D::ReadError>> {
+    fn leaf(&mut self, value: ShallowTermKey<'_>) -> Result<Option<Part>, ViewError<D::ReadError>> {
         let interner = &mut self.admitter.interner;
         let meter = &mut self.meter;
         let part = match value {
-            TermValue::Iri(iri) => {
+            ShallowTermKey::Iri(iri) => {
                 let encoding = iri_encoding(iri.as_bytes());
                 admit_constant(meter, interner, &encoding)?;
                 Part::Const(interner.constant(&encoding))
             }
-            TermValue::Literal {
-                lexical_form,
+            ShallowTermKey::Literal {
+                lexical,
                 datatype,
                 language,
                 direction,
@@ -549,12 +549,12 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
                     RdfTextDirection::Rtl => Direction::Rtl,
                 });
                 let encoding = literal_encoding(
-                    lexical_form.as_bytes(),
+                    lexical.as_bytes(),
                     datatype.as_bytes(),
-                    language.as_deref().map(str::as_bytes),
+                    language.map(str::as_bytes),
                     direction,
                 );
-                let cut = cdt_blank_segments(lexical_form, datatype).map_err(ViewError::Storage)?;
+                let cut = cdt_blank_segments(lexical, datatype).map_err(ViewError::Storage)?;
                 if cut.blanks.is_empty() {
                     admit_constant(meter, interner, &encoding)?;
                     Part::Const(interner.constant(&encoding))
@@ -580,12 +580,12 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
                     Part::Blank(node)
                 }
             }
-            TermValue::Blank { label, scope } => {
-                let source = blank_source(label, *scope);
+            ShallowTermKey::Blank { label, scope } => {
+                let source = blank_source(label, scope);
                 admit_node(meter, interner, &source)?;
                 return Ok(Some(Part::Blank(interner.node(&source))));
             }
-            TermValue::Triple { .. } => return Ok(None),
+            ShallowTermKey::Triple { .. } => return Ok(None),
         };
         Ok(Some(part))
     }
@@ -593,7 +593,7 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
     /// The leaf `value`, a component of a nested term: its part, its source
     /// `K` kept and admitted when it is a constant or composite node met for
     /// the first time in a nested term.
-    fn nested_leaf(&mut self, value: &TermValue) -> Result<Part, ViewError<D::ReadError>> {
+    fn nested_leaf(&mut self, value: ShallowTermKey<'_>) -> Result<Part, ViewError<D::ReadError>> {
         // A view that answers a leaf for an identifier once and a triple term
         // for it later does not present one dataset.
         let part = self.leaf(value)?.ok_or(ViewError::ForeignId)?;
@@ -648,7 +648,7 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
                     self.candidates = self.candidates.saturating_add(inner);
                     steps.extend([Step::Exit, Step::Enter(o), Step::Enter(p), Step::Enter(s)]);
                 }
-                Step::Enter(leaf) => done.push(self.nested_leaf(leaf)?),
+                Step::Enter(leaf) => done.push(self.nested_leaf(leaf.into())?),
                 Step::Exit => {
                     // INVARIANT: an exit is pushed under the entries of its
                     // three components, and each entry leaves one part.
@@ -675,13 +675,13 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
         out: &mut Vec<Tok>,
     ) -> Result<GraphTerm, ViewError<D::ReadError>> {
         let TermValue::Triple { s, p, o } = value else {
-            let Some(part) = self.leaf(value)? else {
+            let Some(part) = self.leaf(value.into())? else {
                 // INVARIANT: `value` is not a triple term, the only value
                 // `leaf` answers `None` for.
                 unreachable!("a value that is not a triple term is a leaf")
             };
             out.push(self.token(part));
-            return Ok(variant_of(value));
+            return Ok(variant_of(value.into()));
         };
         let components = [&**s, &**p, &**o];
         object_only([&**s, &**p].map(|c| matches!(c, TermValue::Triple { .. })))?;
@@ -689,7 +689,7 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
         self.candidates = self.candidates.saturating_add(inner);
         out.push(Tok::Tag(TAG_TRIPLE));
         for component in components {
-            let part = match self.leaf(component)? {
+            let part = match self.leaf(component.into())? {
                 Some(part) => part,
                 None => self.nested_value(component)?,
             };
@@ -723,22 +723,43 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
             .map_err(ViewError::Read)
     }
 
-    /// The value of the term `id`, which is not a triple term.
-    fn leaf_value(&self, id: D::Id) -> Result<TermValue, ViewError<D::ReadError>> {
-        self.view.term_value(id).map_err(|error| match error {
-            TermLookupError::ForeignId => ViewError::ForeignId,
-            TermLookupError::Read(error) => ViewError::Read(error),
-        })
-    }
-
-    /// The leaf `id`, which is not a triple term, as a component, and its
-    /// variant.
-    fn leaf_id(&mut self, id: D::Id) -> Result<(Part, GraphTerm), ViewError<D::ReadError>> {
-        let value = self.leaf_value(id)?;
-        // A view that answers a leaf for an identifier once and a triple term
-        // for it later does not present one dataset.
-        let part = self.leaf(&value)?.ok_or(ViewError::ForeignId)?;
-        Ok((part, variant_of(&value)))
+    /// Keep both guards alive only for the duration of encoding the leaf.
+    fn leaf_id(
+        &mut self,
+        id: D::Id,
+        nested: bool,
+    ) -> Result<(Part, GraphTerm), ViewError<D::ReadError>> {
+        let view = self.view;
+        let guard = view.resolve(id).map_err(ViewError::Read)?;
+        let dt;
+        let key = match guard.term() {
+            TermRef::Iri(iri) => ShallowTermKey::Iri(iri),
+            TermRef::Blank { label, scope } => ShallowTermKey::Blank { label, scope },
+            TermRef::Literal {
+                lexical,
+                datatype,
+                language,
+                direction,
+            } => {
+                dt = view.resolve(datatype).map_err(ViewError::Read)?;
+                let TermRef::Iri(datatype) = dt.term() else {
+                    return Err(ViewError::ForeignId);
+                };
+                ShallowTermKey::Literal {
+                    lexical,
+                    datatype,
+                    language,
+                    direction,
+                }
+            }
+            TermRef::Triple { .. } => return Err(ViewError::ForeignId),
+        };
+        let part = if nested {
+            self.nested_leaf(key)?
+        } else {
+            self.leaf(key)?.ok_or(ViewError::ForeignId)?
+        };
+        Ok((part, variant_of(key)))
     }
 
     /// Which of `components` are triple terms: the nested components of the
@@ -773,7 +794,8 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
     /// triple term: its components first, over a heap work list, each triple
     /// term identifier lowered once.
     fn nested_id(&mut self, root: D::Id) -> Result<Part, ViewError<D::ReadError>> {
-        let mut pending = vec![(root, false)];
+        let mut pending = purrdf_lex::walk::WorkList::<_, 8>::new();
+        pending.push((root, false));
         while let Some((id, ready)) = pending.pop() {
             self.poll()?;
             if self.nested_ids.contains_key(&id) {
@@ -797,10 +819,7 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
             for (slot, component) in parts.iter_mut().zip(components) {
                 *slot = match self.nested_ids.get(&component) {
                     Some(&n) => Part::Nested(n),
-                    None => {
-                        let value = self.leaf_value(component)?;
-                        self.nested_leaf(&value)?
-                    }
+                    None => self.leaf_id(component, true)?.0,
                 };
             }
             let n = self.intern_nested(parts)?;
@@ -822,7 +841,7 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
         out: &mut Vec<Tok>,
     ) -> Result<GraphTerm, ViewError<D::ReadError>> {
         let Some(components) = self.triple_of(id)? else {
-            let (part, variant) = self.leaf_id(id)?;
+            let (part, variant) = self.leaf_id(id, false)?;
             out.push(self.token(part));
             return Ok(variant);
         };
@@ -833,7 +852,7 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
             let part = if is_nested {
                 self.nested_id(component)?
             } else {
-                self.leaf_id(component)?.0
+                self.leaf_id(component, false)?.0
             };
             out.push(self.token(part));
         }
@@ -1441,10 +1460,8 @@ fn grant<E, S: StorageAdmission + ?Sized>(
 /// with the returned [`Comparison`], whose `admitted_bytes` states it: release that many bytes
 /// when the comparison is dropped. On any other error the grant is returned
 /// before the error is. Not metered: the present canonical form, the temporary
-/// encoding of one literal while it is interned, the second copy of each
-/// constant and node held by the interning index, the token copies the
-/// admission of lines keeps to detect repeats (together about the size of the
-/// admitted lines again, at the peak of lowering), the spare capacity of the
+/// encoding of one literal while it is interned, the indexes of interned
+/// bytes and repeated lines, the spare capacity of the
 /// nested-term tables and the work lists and message buffers of the nested
 /// walks and digests, and the certificates and nested instances held while a
 /// search runs. The admission is the bound of the

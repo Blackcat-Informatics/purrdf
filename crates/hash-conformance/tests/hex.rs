@@ -22,8 +22,9 @@ use purrdf_hash::backend::HexBackend;
 use purrdf_hash::dispatch::{assert_required_available, host_advertises};
 use purrdf_hash::hex::{
     Digest32, HexError, Lower, SHORT_MAX, Upper, decode, decode_32, decode_32_canonical,
-    decode_canonical, encode, encode_into, encode_to_slice, encode_upper, encode_upper_into,
-    encode_upper_to_slice, nibble, nibble_canonical,
+    decode_canonical, decode_canonical_to_slice, decode_to_slice, decoded_len, encode, encode_into,
+    encode_to_slice, encode_upper, encode_upper_into, encode_upper_to_slice, nibble,
+    nibble_canonical,
 };
 use purrdf_testkit::rng::xoshiro256_bytes;
 use purrdf_testkit::vectors::{VectorFile, decode_str};
@@ -147,6 +148,11 @@ fn frozen_encodings_read_back_through_every_reader() {
             .collect();
         assert_eq!(decode(&mixed).as_ref(), Ok(input), "{mixed}");
         assert_eq!(decode_canonical(lower).as_ref(), Ok(input), "{lower}");
+        let mut buffer = [0xa5; 65];
+        assert_eq!(decoded_len(&mixed), Ok(input.len()));
+        assert_eq!(decode_to_slice(&mixed, &mut buffer), Ok(input.len()));
+        assert_eq!(&buffer[..input.len()], input);
+        assert_eq!(buffer[input.len()], 0xa5);
         match upper.bytes().position(|b| b.is_ascii_uppercase()) {
             None => assert_eq!(decode_canonical(upper).as_ref(), Ok(input)),
             Some(offset) => assert_eq!(
@@ -611,6 +617,58 @@ fn digest32_renders_and_reads_its_canonical_form() {
     assert!(Digest32::new([0; 32]) < Digest32::new([1; 32]));
 }
 
+/// Lexical errors take precedence over capacity, and neither error writes
+/// even a valid prefix. Exercise a full lane and a trailing partial lane.
+fn slice_decode_is_transactional() {
+    for (text, expected) in [
+        (
+            "00112233445566ffGG",
+            HexError::InvalidDigit {
+                offset: 16,
+                byte: b'G',
+            },
+        ),
+        (
+            "00112233445566G0GG",
+            HexError::InvalidDigit {
+                offset: 14,
+                byte: b'G',
+            },
+        ),
+        ("G01", HexError::OddLength { len: 3 }),
+    ] {
+        assert_eq!(decoded_len(text), Err(expected));
+        for available in [1, 9] {
+            let mut out = [0xa5; 9];
+            assert_eq!(decode_to_slice(text, &mut out[..available]), Err(expected));
+            assert_eq!(out, [0xa5; 9]);
+        }
+    }
+    let mut out = [0xa5; 9];
+    let upper = "00112233445566ffAB";
+    assert_eq!(
+        decode_canonical_to_slice(upper, &mut out),
+        Err(HexError::InvalidDigit {
+            offset: 16,
+            byte: b'A'
+        })
+    );
+    assert_eq!(out, [0xa5; 9]);
+    assert_eq!(
+        decode_to_slice(upper, &mut out[..8]),
+        Err(HexError::OutputTooShort {
+            needed: 9,
+            available: 8
+        })
+    );
+    assert_eq!(out, [0xa5; 9]);
+    assert_eq!(
+        decode_canonical_to_slice("00112233445566ffab", &mut out),
+        Ok(9)
+    );
+    assert_eq!(out, [0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0xff, 0xab]);
+}
+
 /// Each refusal names what is wrong in its message.
 fn errors_name_what_is_wrong() {
     assert_eq!(
@@ -665,6 +723,7 @@ purrdf_testkit::harness_main!(
     readers_refuse_non_ascii_and_wrong_lengths,
     decode_refuses_an_odd_length_beside_its_even_neighbour,
     decode_refuses_signs_prefixes_and_whitespace,
+    slice_decode_is_transactional,
     rendering_keeps_leading_zeros_and_two_digits_per_byte,
     digest_edge_values_render_whole,
     rfc4648_base16_vectors,

@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use purrdf_core::csv::{CsvErrorKind, Dialect, Encoding, LineTerminators, Trim, read_table};
 use purrdf_iri::langtag::identity_fold;
-use purrdf_iri::terminals::{self, is_ws, is_xml_name_char, is_xml_name_start_char};
+use purrdf_iri::terminals::{self, is_ws};
+use purrdf_regex::Regex;
 use purrdf_xsd::{XsdDatatype, parse as parse_xsd, value_cmp};
-use regex::Regex;
 
 use super::super::ProjectionError;
 use super::config::CsvwConfig;
@@ -86,15 +86,11 @@ fn parse_table(
         .into_iter()
         .map(|row| (row.number, row.cells))
         .collect();
-    let data: Vec<(usize, Vec<String>)> = parsed
-        .rows
-        .into_iter()
-        .map(|row| (row.number, row.cells))
-        .collect();
+    let mut data = parsed.rows;
     reconcile_schema(
         table,
         &headers,
-        data.first().map_or(0, |(_, row)| row.len()),
+        data.first().map_or(0, |row| row.cells.len()),
         config,
         warnings,
     )?;
@@ -104,48 +100,22 @@ fn parse_table(
         .iter()
         .filter(|column| !column.virtual_column)
         .count();
-    for (row_index, (source_number, mut fields)) in data.into_iter().enumerate() {
-        if fields.len() > source_columns {
+    let first_row = table.rows.len();
+    for (row_index, row) in data.iter_mut().enumerate() {
+        let source_number = row.number;
+        if row.cells.len() > source_columns {
             warnings.push(CsvwWarning::new(
                 CsvwWarningKind::Validation,
                 &table.url,
                 format!("row={source_number}"),
                 format!(
                     "row has {} fields but schema has {source_columns} source columns",
-                    fields.len()
+                    row.cells.len()
                 ),
             ));
-            fields.truncate(source_columns);
-        }
-        fields.resize(source_columns, String::new());
-        let mut cells = Vec::with_capacity(table.schema.columns.len());
-        let mut source_index = 0usize;
-        for column in &table.schema.columns {
-            let raw = if column.virtual_column {
-                String::new()
-            } else {
-                let value = fields[source_index].clone();
-                source_index += 1;
-                value
-            };
-            cells.push(parse_cell(
-                raw,
-                column,
-                &table.url,
-                source_number,
-                config,
-                warnings,
-            ));
+            row.cells.truncate(source_columns);
         }
         let row_url = table_fragment_iri(&table.url, &format!("row={source_number}"), "CSVW")?;
-        let titles = row_titles(&table.schema.row_titles, &table.schema.columns, &cells);
-        table.rows.push(CsvwRow {
-            number: row_index + 1,
-            source_number,
-            url: row_url,
-            titles,
-            cells,
-        });
         *budget = budget
             .checked_add(1 + table.schema.columns.len())
             .ok_or_else(|| ProjectionError::limit("CSVW record count overflow"))?;
@@ -155,6 +125,47 @@ fn parse_table(
                 config.max_records()
             ))
             .at_path(&table.url));
+        }
+        table.rows.push(CsvwRow {
+            number: row_index + 1,
+            source_number,
+            url: row_url,
+            titles: Vec::new(),
+            cells: Vec::with_capacity(table.schema.columns.len()),
+        });
+    }
+
+    // Finish one column before compiling the next. A lazy result covers
+    // all rows and list components, including per-component refusals.
+    // The reader orders diagnostics after all tables are annotated.
+    let rows = &mut table.rows[first_row..];
+    let mut field = 0;
+    for column in &table.schema.columns {
+        let format = ColumnFormat::new();
+        for (input, row) in data.iter_mut().zip(rows.iter_mut()) {
+            let raw = if column.virtual_column {
+                String::new()
+            } else {
+                input
+                    .cells
+                    .get_mut(field)
+                    .map_or_else(String::new, std::mem::take)
+            };
+            row.cells.push(parse_cell(
+                raw,
+                column,
+                &format,
+                &table.url,
+                row.source_number,
+                config,
+                warnings,
+            ));
+        }
+        field += usize::from(!column.virtual_column);
+    }
+    if !table.schema.row_titles.is_empty() {
+        for row in rows {
+            row.titles = row_titles(&table.schema.row_titles, &table.schema.columns, &row.cells);
         }
     }
     Ok(())
@@ -407,9 +418,12 @@ fn row_titles(names: &[String], columns: &[CsvwColumn], cells: &[CsvwCell]) -> V
         .collect()
 }
 
+type ColumnFormat = std::cell::OnceCell<Result<Regex, purrdf_regex::Error>>;
+
 fn parse_cell(
     raw: String,
     column: &CsvwColumn,
+    format: &ColumnFormat,
     table_url: &str,
     source_number: usize,
     config: &CsvwConfig,
@@ -460,6 +474,7 @@ fn parse_cell(
             parse_component(
                 component,
                 &inherited.datatype,
+                format,
                 inherited.language.as_deref(),
                 inherited.text_direction,
                 table_url,
@@ -481,6 +496,7 @@ fn parse_cell(
 fn parse_component(
     source: String,
     datatype: &CsvwDatatype,
+    format: &ColumnFormat,
     language: Option<&str>,
     direction: Option<CsvwTextDirection>,
     table_url: &str,
@@ -488,7 +504,7 @@ fn parse_component(
     config: &CsvwConfig,
     warnings: &mut Vec<CsvwWarning>,
 ) -> CsvwValue {
-    let normalized = normalize_lexical(&source, datatype, config);
+    let normalized = normalize_lexical(&source, datatype, format, config);
     let lexical = match normalized
         .and_then(|lexical| validate_lexical(&lexical, datatype, config).map(|()| lexical))
     {
@@ -524,6 +540,7 @@ fn parse_component(
 fn normalize_lexical(
     source: &str,
     datatype: &CsvwDatatype,
+    format: &ColumnFormat,
     config: &CsvwConfig,
 ) -> Result<String, String> {
     let local = datatype
@@ -568,7 +585,9 @@ fn normalize_lexical(
             if !XsdDatatype::from_local(local).is_some_and(XsdDatatype::is_numeric)
                 && !temporal_datatype(local) =>
         {
-            let regex = Regex::new(&format!("^(?:{pattern})$"))
+            let regex = format
+                .get_or_init(|| Regex::new(&format!("^(?:{pattern})$")))
+                .as_ref()
                 .map_err(|_| "invalid CSVW regular-expression format".to_owned())?;
             if regex.is_match(source) {
                 Ok(source.to_owned())
@@ -778,18 +797,8 @@ fn valid_xsd_token(value: &str) -> bool {
 /// it answered the Unicode `White_Space` property where the production names a
 /// character class that simply does not contain those scalars.
 fn valid_xml_nmtoken(value: &str) -> bool {
-    !value.is_empty() && value.chars().all(is_xml_name_char)
+    terminals::is_xml_nmtoken(value)
 }
-
-/// The `{1,8}` repetition XSD 1.1 Part 2 §3.3.3 puts on **every** subtag of an
-/// `xsd:language` value, first one included and private-use ones included.
-///
-/// This is the same number as RFC 5646 §2.1's subtag ceiling, but it is not the
-/// same rule: [`purrdf_iri::langtag::Profile::ConcreteSyntaxLangtagBounded`]
-/// and [`purrdf_iri::langtag::Profile::Rfc5646PrivateUseRelaxed`] both lift the
-/// §2.1 ceiling for subtags that follow an `x`/`X` marker, and the schema
-/// pattern has no such carve-out — it does not know that `x` means anything.
-const XSD_LANGUAGE_SUBTAG_CEILING: usize = 8;
 
 /// Whether `value` lies in the ·value space· of `xsd:language`.
 ///
@@ -806,20 +815,8 @@ const XSD_LANGUAGE_SUBTAG_CEILING: usize = 8;
 /// characters whether or not an `x` came first. A CSVW `lang` *property* is the
 /// other question and is judged elsewhere (`super::terms::validate_language`).
 ///
-/// # One owner for the grammar, one local bound
-///
-/// That pattern is character-for-character the concrete syntaxes' `LANGTAG`
-/// terminal minus its `@` — `[a-zA-Z]+ ('-' [a-zA-Z0-9]+)*` — with a length cap
-/// added. So the shape is asked of [`purrdf_iri::langtag`] at
-/// [`purrdf_iri::langtag::Profile::ConcreteSyntaxLangtag`], the profile that
-/// spells exactly that terminal and bounds nothing, and the only thing decided
-/// here is [`XSD_LANGUAGE_SUBTAG_CEILING`]. The bounded profile cannot be used
-/// instead: its ceiling is the one with the private-use lift, which this value
-/// space does not have.
-///
-/// Every byte of a tag the terminal accepted is ASCII alphanumeric or `-`, so
-/// [`str::len`] on a subtag is its character count and the `{1,8}` repetition
-/// is being counted in the unit the pattern counts in.
+/// The grammar and the eight-character subtag bound are owned by
+/// [`purrdf_iri::langtag::validate_xsd_language`]; this only renders its refusal.
 ///
 /// # What the hand-rolled dialect this replaced got wrong
 ///
@@ -834,24 +831,7 @@ const XSD_LANGUAGE_SUBTAG_CEILING: usize = 8;
 /// diagnostic code for a shape the terminal will not take, or the offending
 /// subtag for one that runs past the ceiling.
 pub(super) fn validate_xsd_language(value: &str) -> Result<(), String> {
-    if let Err(error) =
-        purrdf_iri::langtag::parse_with(value, purrdf_iri::langtag::Profile::ConcreteSyntaxLangtag)
-    {
-        return Err(format!(
-            "invalid language value ({}: {error})",
-            error.diagnostic_code()
-        ));
-    }
-    if let Some(subtag) = value
-        .split('-')
-        .find(|subtag| subtag.len() > XSD_LANGUAGE_SUBTAG_CEILING)
-    {
-        return Err(format!(
-            "invalid language value: subtag `{subtag}` runs past the \
-             {XSD_LANGUAGE_SUBTAG_CEILING}-character xsd:language bound"
-        ));
-    }
-    Ok(())
+    purrdf_iri::langtag::validate_xsd_language(value).map_err(|error| error.to_string())
 }
 
 /// Whether `value` lies in the ·value space· of `xsd:Name` (`colon` true) or of
@@ -869,7 +849,7 @@ pub(super) fn validate_xsd_language(value: &str) -> Result<(), String> {
 ///
 /// # The colon is the whole difference, and it is not optional
 ///
-/// [`is_xml_name_start_char`] and [`is_xml_name_char`] both ADMIT `':'`, because
+/// `is_xml_name_start_char` and `is_xml_name_char` both ADMIT `':'`, because
 /// XML's `Name` does. `NCName` exists precisely to subtract it, in **both**
 /// positions. Routing `NCName` at those predicates unsubtracted would make
 /// `ns:local` a valid `NCName`, which it is not — that string is the whole
@@ -896,8 +876,7 @@ fn valid_xml_name(value: &str, colon: bool) -> bool {
     if !colon {
         return terminals::is_ncname(value);
     }
-    let mut chars = value.chars();
-    chars.next().is_some_and(is_xml_name_start_char) && chars.all(is_xml_name_char)
+    terminals::is_xml_name(value)
 }
 
 /// Resolve the fragment `#fragment` against the table URL `table_url`: a row

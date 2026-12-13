@@ -559,7 +559,7 @@ fn relativize_returns_none_when_no_relative_spelling_exists() {
     assert_eq!(base.relativize(&parse("http:g").unwrap()), None);
 }
 
-/// The serializer cases the reported bug is about: `<>` and `<foo>` under a base.
+/// Turtle uses `<>` for the base document and relative paths for its neighbours.
 #[test]
 fn relativize_produces_the_turtle_spellings() {
     let base = BaseIri::parse("http://example.org/dir/doc.ttl").expect("base parses");
@@ -569,6 +569,8 @@ fn relativize_produces_the_turtle_spellings() {
         ("http://example.org/dir/doc.ttl", ""),
         ("http://example.org/dir/other", "other"),
         ("http://example.org/dir/sub/x", "sub/x"),
+        ("http://example.org/dir", "../dir"),
+        ("http://example.org/directory/x", "../directory/x"),
         ("http://example.org/up", "../up"),
         ("http://example.org/dir/", "./"),
         ("http://example.org/dir/doc.ttl#frag", "#frag"),
@@ -602,9 +604,8 @@ fn relativize_guards_the_path_noscheme_case() {
     );
 }
 
-/// Resolution must use the RFC-3987 IRI grammar, not the ASCII-only RFC-3986 URI
-/// subset: Turtle hands us `UCHAR`-decoded non-ASCII (W3C test060) and an
-/// ASCII-only parse would regress it.
+/// Resolution accepts non-ASCII characters decoded from Turtle `UCHAR` escapes
+/// under the RFC 3987 IRI grammar (W3C `test060`).
 #[test]
 fn base_layer_accepts_non_ascii_iris() {
     let scope = BaseScope::rooted(

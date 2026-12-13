@@ -474,11 +474,16 @@ pub struct LinkmlPackage {
     pub slot_renames: Vec<LinkmlSlotRename>,
     /// Ordered located diagnostics for slots omitted by [`SanitizePolicy::Skip`].
     pub slot_diagnostics: Vec<LinkmlSlotDiagnostic>,
+    /// Source definition keys of the compiler-generated shared property
+    /// definitions. Each is a key of `element_names`. Reverse import reads
+    /// these as property schemas, never as classes.
+    pub generated_fields: BTreeSet<String>,
     canonical_yaml: String,
     canonical_element_names: BTreeMap<String, String>,
     canonical_losses: LossLedger,
     canonical_slot_renames: Vec<LinkmlSlotRename>,
     canonical_slot_diagnostics: Vec<LinkmlSlotDiagnostic>,
+    canonical_generated_fields: BTreeSet<String>,
 }
 
 /// A malformed LinkML configuration, document, or projection input.
@@ -602,8 +607,8 @@ pub fn parse_linkml(input: &str) -> Result<LinkmlDocument, LinkmlError> {
 /// serialization fails.
 pub fn write_linkml(document: &LinkmlDocument) -> Result<String, LinkmlError> {
     validate_document(document.as_value())?;
-    let serialized = purrdf_lex::yaml::write(document.as_value());
-    let mut canonical = serialized.trim_end_matches('\n').to_owned();
+    let mut canonical = purrdf_lex::yaml::write(document.as_value());
+    canonical.truncate(canonical.trim_end_matches('\n').len());
     canonical.push('\n');
     if parse_linkml(&canonical)? != *document {
         return Err(LinkmlError::new(
@@ -618,6 +623,11 @@ pub fn write_linkml(document: &LinkmlDocument) -> Result<String, LinkmlError> {
 /// Source-stage losses remain on [`CompiledSchema::losses`]. The returned
 /// ledger covers only this projection step, `json-schema` → `linkml-1.11`.
 /// Every emitted identity and vocabulary IRI comes from [`LinkmlConfig`].
+/// Repeated optional fields with identical bare references, source names,
+/// emitted names and slot URIs can share a global slot. Required fields and
+/// local constraints remain class attributes. Each use counts toward the
+/// class width and expression budget. The document slot limit counts each
+/// shared definition once.
 ///
 /// # Errors
 ///

@@ -29,7 +29,7 @@ sink. This gate covers the rest of the path: the ``&mut String`` buffers the
 per-codec seam still hands around, where the affordance does exist.
 
 Scope is the two trees that emit documents: ``crates/rdf/src/native_codecs/``
-and ``crates/sparql-results/src/``, plus ``crates/rdf-core/src/xml_escape.rs``,
+and ``crates/sparql-results/src/``, plus ``crates/lex/src/xml/escape.rs``,
 which is not a serializer but is called by four of them and held the third
 rewind.
 
@@ -60,7 +60,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCANNED: tuple[str, ...] = (
     "crates/rdf/src/native_codecs",
     "crates/sparql-results/src",
-    "crates/rdf-core/src/xml_escape.rs",
+    "crates/lex/src/xml/escape.rs",
 )
 # The four shapes that take back something already produced. `truncate` and
 # `clear` shorten; `pop` removes the last thing written; `insert(0`/`remove(0`
