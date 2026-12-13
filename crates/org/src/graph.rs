@@ -17,14 +17,10 @@ fn literal(
     s: TermId,
     p: TermId,
     text: &str,
+    memory: &mut Memory<'_, Resident>,
 ) -> Result<(), OrgError> {
-    let value = builder.intern_literal_parts_with_memory(
-        text,
-        Some(XSD_STRING),
-        None,
-        None,
-        &mut Memory::new(&mut Resident),
-    )?;
+    let value =
+        builder.intern_literal_parts_with_memory(text, Some(XSD_STRING), None, None, memory)?;
     builder.push_quad(s, p, value, None)?;
     Ok(())
 }
@@ -38,9 +34,16 @@ pub fn project(doc: &Document<'_>, profile: &Profile<'_>) -> Result<Arc<RdfDatas
         return Err(OrgError::Stale);
     }
     let mut builder = RdfDatasetBuilder::new();
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
     let root = builder.intern_iri(doc.id())?;
     let source = builder.intern_iri(doc.source)?;
-    let mut term = |local: &str| builder.intern_iri(&format!("{}{local}", profile.base));
+    let mut term = |local: &str| -> Result<TermId, OrgError> {
+        let iri = memory.format(&format_args!("{}{local}", profile.base))?;
+        let id = builder.intern_iri(&iri)?;
+        memory.release_string(iri)?;
+        Ok(id)
+    };
     let class = term("Document")?;
     let origin = term("source")?;
     let length = term("byteLength")?;
@@ -55,18 +58,24 @@ pub fn project(doc: &Document<'_>, profile: &Profile<'_>) -> Result<Arc<RdfDatas
     let ty = builder.intern_iri(TYPE)?;
     builder.push_quad(root, ty, class, None)?;
     builder.push_quad(root, origin, source, None)?;
-    literal(&mut builder, root, digest, &doc.digest.to_hex())?;
-    literal(&mut builder, root, identity, &doc.profile.to_hex())?;
-    let size =
-        builder.intern_literal(RdfLiteral::typed(doc.text.len().to_string(), XSD_INTEGER))?;
+    for (p, hash) in [(digest, &doc.digest), (identity, &doc.profile)] {
+        let hex = memory.format(&format_args!("{hash}"))?;
+        literal(&mut builder, root, p, &hex, &mut memory)?;
+        memory.release_string(hex)?;
+    }
+    let size = builder.intern_literal(RdfLiteral::typed(
+        memory.format(&doc.text.len())?,
+        XSD_INTEGER,
+    ))?;
     builder.push_quad(root, length, size, None)?;
-    let mut resident = Resident;
-    let mut memory = Memory::new(&mut resident);
     let mut ids = Vec::new();
     for (index, node) in doc.nodes.iter().enumerate() {
-        let subject = builder.intern_iri(&memory.format(&format_args!("{}#{index}", doc.id()))?)?;
-        let kind = builder
-            .intern_iri(&memory.format(&format_args!("{}{:?}", profile.base, node.kind))?)?;
+        let iri = memory.format(&format_args!("{}#{index}", doc.id()))?;
+        let subject = builder.intern_iri(&iri)?;
+        memory.release_string(iri)?;
+        let iri = memory.format(&format_args!("{}{:?}", profile.base, node.kind))?;
+        let kind = builder.intern_iri(&iri)?;
+        memory.release_string(iri)?;
         builder.push_quad(subject, ty, kind, None)?;
         builder.push_quad(subject, parent, node.parent.map_or(root, |i| ids[i]), None)?;
         memory.push(&mut ids, subject)?;
@@ -75,7 +84,8 @@ pub fn project(doc: &Document<'_>, profile: &Profile<'_>) -> Result<Arc<RdfDatas
             (start, node.span.start),
             (end, node.span.end),
         ] {
-            let number = builder.intern_literal(RdfLiteral::typed(n.to_string(), XSD_INTEGER))?;
+            let number =
+                builder.intern_literal(RdfLiteral::typed(memory.format(&n)?, XSD_INTEGER))?;
             builder.push_quad(subject, p, number, None)?;
         }
         literal(
@@ -83,6 +93,7 @@ pub fn project(doc: &Document<'_>, profile: &Profile<'_>) -> Result<Arc<RdfDatas
             subject,
             if node.line { verbatim } else { value },
             &doc.text[node.span.clone()],
+            &mut memory,
         )?;
     }
     Ok(builder.freeze()?)
@@ -129,12 +140,31 @@ impl<'a> Reader<'a> {
         Ok(self.data.resolve(row.o))
     }
 
-    fn field(&self, s: TermId, local: &'static str) -> Result<TermRef<'a>, OrgError> {
-        self.get(s, self.iri(&format!("{}{local}", self.base))?, local)
+    /// Resolve `base` followed by `local`.
+    fn local(&self, memory: &mut Memory<'_, Resident>, local: &str) -> Result<TermId, OrgError> {
+        let iri = memory.format(&format_args!("{}{local}", self.base))?;
+        let found = self.iri(&iri);
+        memory.release_string(iri)?;
+        found
     }
 
-    fn text(&self, s: TermId, local: &'static str, ty: &str) -> Result<&'a str, OrgError> {
-        match self.field(s, local)? {
+    fn field(
+        &self,
+        memory: &mut Memory<'_, Resident>,
+        s: TermId,
+        local: &'static str,
+    ) -> Result<TermRef<'a>, OrgError> {
+        self.get(s, self.local(memory, local)?, local)
+    }
+
+    fn text(
+        &self,
+        memory: &mut Memory<'_, Resident>,
+        s: TermId,
+        local: &'static str,
+        ty: &str,
+    ) -> Result<&'a str, OrgError> {
+        match self.field(memory, s, local)? {
             TermRef::Literal {
                 lexical,
                 datatype,
@@ -147,12 +177,20 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn number(&self, s: TermId, local: &'static str) -> Result<u32, OrgError> {
-        let text = self.text(s, local, XSD_INTEGER)?;
+    fn number(
+        &self,
+        memory: &mut Memory<'_, Resident>,
+        s: TermId,
+        local: &'static str,
+    ) -> Result<u32, OrgError> {
+        let text = self.text(memory, s, local, XSD_INTEGER)?;
         let value = text
             .parse::<u32>()
-            .map_err(|_| OrgError::Graph(GraphFault::InvalidInteger(local)))?;
-        if text != value.to_string() {
+            .map_err(|cause| OrgError::Integer(local, cause))?;
+        let canonical = memory.format(&value)?;
+        let same = text == canonical;
+        memory.release_string(canonical)?;
+        if !same {
             return Err(OrgError::Graph(GraphFault::NoncanonicalInteger(local)));
         }
         Ok(value)
@@ -207,37 +245,48 @@ pub fn decode_document(
     profile: &Profile<'_>,
 ) -> Result<String, OrgError> {
     let reader = Reader::open(data, profile)?;
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
     let root = reader.iri(revision)?;
-    let TermRef::Iri(source) = reader.field(root, "source")? else {
+    let TermRef::Iri(source) = reader.field(&mut memory, root, "source")? else {
         return Err(OrgError::Graph(GraphFault::SourceNotIri));
     };
-    if reader.text(root, "profile", XSD_STRING)? != profile.identity.to_hex() {
+    let recorded = reader.text(&mut memory, root, "profile", XSD_STRING)?;
+    let expected = memory.format(&format_args!("{}", profile.identity))?;
+    let same = recorded == expected;
+    memory.release_string(expected)?;
+    if !same {
         return Err(OrgError::Graph(GraphFault::ProfileMismatch));
     }
-    let length = reader.number(root, "byteLength")?;
+    let length = reader.number(&mut memory, root, "byteLength")?;
     if length > profile.limits.bytes {
         return Err(OrgError::Limit("bytes", profile.limits.bytes as usize));
     }
-    let digest = ContentDigest::from_hex(reader.text(root, "digest", XSD_STRING)?)
+    let digest = ContentDigest::from_hex(reader.text(&mut memory, root, "digest", XSD_STRING)?)
         .ok_or(OrgError::Graph(GraphFault::InvalidDigest))?;
-    let verbatim = data.term_id_by_iri(&format!("{}verbatim", profile.base));
+    let verbatim = match reader.local(&mut memory, "verbatim") {
+        Ok(term) => Some(term),
+        // Without the predicate no line statement exists; coverage then fails.
+        Err(OrgError::Graph(GraphFault::MissingTerm)) => None,
+        Err(other) => return Err(other),
+    };
     let mut spans = Vec::new();
-    let mut resident = Resident;
-    let mut memory = Memory::new(&mut resident);
     let mut remaining = length as usize;
     for q in data.quads().filter(|q| Some(q.p) == verbatim) {
         if spans.len() >= profile.limits.nodes as usize {
             return Err(OrgError::Limit("nodes", profile.limits.nodes as usize));
         }
-        let text = reader.text(q.s, "verbatim", XSD_STRING)?;
+        let text = reader.text(&mut memory, q.s, "verbatim", XSD_STRING)?;
         remaining = remaining
             .checked_sub(text.len())
             .ok_or(OrgError::Graph(GraphFault::ExcessCover))?;
+        let byte_start = u64::from(reader.number(&mut memory, q.s, "byteStart")?);
+        let byte_end = u64::from(reader.number(&mut memory, q.s, "byteEnd")?);
         memory.push(
             &mut spans,
             VerbatimSpan {
-                byte_start: u64::from(reader.number(q.s, "byteStart")?),
-                byte_end: u64::from(reader.number(q.s, "byteEnd")?),
+                byte_start,
+                byte_end,
                 text,
                 continues: None,
             },
@@ -272,7 +321,7 @@ pub fn author(data: &RdfDataset, source: &str, profile: &Profile<'_>) -> Result<
     let mut remaining = profile.limits.bytes as usize;
     if data.quad_count() != 0 {
         let root = reader.iri(source)?;
-        let line = reader.iri(&format!("{}line", profile.base))?;
+        let line = reader.local(&mut memory, "line")?;
         let ty = reader.iri(TYPE)?;
         for q in
             DatasetView::quads_for_pattern(data, Some(root), Some(line), None, GraphMatch::Default)
@@ -283,7 +332,7 @@ pub fn author(data: &RdfDataset, source: &str, profile: &Profile<'_>) -> Result<
             let TermRef::Iri(kind) = reader.get(q.o, ty, "type")? else {
                 return Err(OrgError::Graph(GraphFault::LineTypeNotIri));
             };
-            let value = reader.text(q.o, "value", XSD_STRING)?;
+            let value = reader.text(&mut memory, q.o, "value", XSD_STRING)?;
             remaining = remaining
                 .checked_sub(1)
                 .and_then(|n| n.checked_sub(value.len()))
@@ -291,7 +340,8 @@ pub fn author(data: &RdfDataset, source: &str, profile: &Profile<'_>) -> Result<
             if value.contains(['\n', '\r']) {
                 return Err(OrgError::Graph(GraphFault::LineBreakInValue));
             }
-            memory.push(&mut lines, (reader.number(q.o, "ordinal")?, kind, value))?;
+            let ordinal = reader.number(&mut memory, q.o, "ordinal")?;
+            memory.push(&mut lines, (ordinal, kind, value))?;
         }
         if lines.len().checked_mul(4) != Some(data.quad_count()) {
             return Err(OrgError::Graph(GraphFault::DraftStatements));
@@ -312,7 +362,10 @@ pub fn author(data: &RdfDataset, source: &str, profile: &Profile<'_>) -> Result<
         let node = actual
             .next()
             .ok_or(OrgError::Graph(GraphFault::MissingRenderedLine))?;
-        if kind != format!("{}{:?}", profile.base, node.kind) {
+        let expected = memory.format(&format_args!("{}{:?}", profile.base, node.kind))?;
+        let same = kind == expected;
+        memory.release_string(expected)?;
+        if !same {
             return Err(OrgError::Graph(GraphFault::RenderedTypeChanged));
         }
     }

@@ -501,7 +501,8 @@ document carrier. The kernel checks coverage and content identity.
 **How to use it.** Choose a vocabulary and bounds with `Profile::new`.
 Use `analyze` to inspect a document and `project` to store its graph.
 Use `decode_document` to verify an existing revision, `Document::edit`
-to change fields and `author` to render a new graph of typed lines.
+to change fields and `author` to turn a graph of typed lines into
+new Org text.
 
 **Pairs with.** [`purrdf-markdown`](#purrdf-markdown) for Markdown sources.
 

@@ -269,10 +269,6 @@ fn portable_bounds_are_inclusive_and_structure_is_iterative() {
             "{bytes:?}"
         );
     }
-    assert!(matches!(
-        analyze(SOURCE, b"\xff", &p),
-        Err(OrgError::Utf8(0))
-    ));
     let p = Profile::new(BASE, &[], Limits { nodes: 2, ..LIMITS }).unwrap();
     assert!(analyze(SOURCE, b"x\ny", &p).is_ok());
     assert!(matches!(

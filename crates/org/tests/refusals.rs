@@ -293,11 +293,6 @@ fn forged_carrier_statements_name_their_rule() {
             GraphFault::NoncanonicalInteger("byteLength"),
         ),
         (
-            "unparsable length",
-            on("byteLength", integer("x")),
-            GraphFault::InvalidInteger("byteLength"),
-        ),
-        (
             "untyped length",
             on("byteLength", string("15")),
             GraphFault::FieldType("byteLength"),
@@ -800,4 +795,57 @@ fn edit_base_and_limit_refusals() {
         doc.edit(doc.id(), &[insert(&note)], &narrow),
         Err(OrgError::Limit("nodes", 3))
     ));
+}
+
+// Invalid UTF-8 keeps the native cause: an incomplete trailing sequence
+// (no error length) differs from an invalid byte (error length one).
+#[test]
+fn invalid_utf8_keeps_its_cause() {
+    use std::error::Error;
+    let p = profile();
+    assert!(analyze(SOURCE, "\u{c3}\u{a9}".as_bytes(), &p).is_ok());
+    for (bytes, valid_up_to, error_len) in [(&b"a\xC3"[..], 1, None), (&b"a\xFF"[..], 1, Some(1))] {
+        let err = analyze(SOURCE, bytes, &p).unwrap_err();
+        let OrgError::Utf8(cause) = &err else {
+            panic!("{err:?}")
+        };
+        assert_eq!(
+            (cause.valid_up_to(), cause.error_len()),
+            (valid_up_to, error_len)
+        );
+        assert!(err.to_string().ends_with("at byte 1"));
+        assert!(
+            err.source()
+                .is_some_and(<dyn Error + 'static>::is::<std::str::Utf8Error>)
+        );
+    }
+}
+
+// An integer field that does not parse keeps its field name and the native
+// parse cause, so syntax and range failures differ. A canonical value passes.
+#[test]
+fn integer_refusals_keep_their_cause() {
+    use std::error::Error;
+    use std::num::IntErrorKind;
+    let p = profile();
+    let doc = analyze(SOURCE, b"* TODO Inspect\n", &p).unwrap();
+    let data = project(&doc, &p).unwrap();
+    for (text, kind) in [
+        ("abc", IntErrorKind::InvalidDigit),
+        ("4294967296", IntErrorKind::PosOverflow),
+    ] {
+        let changed = rewrite(&data, |q| on("byteLength", integer(text))(q));
+        let err = decode_document(&changed, doc.id(), &p).unwrap_err();
+        let OrgError::Integer(field, cause) = &err else {
+            panic!("{err:?}")
+        };
+        assert_eq!((*field, cause.kind()), ("byteLength", &kind), "{text}");
+        assert!(
+            err.source()
+                .and_then(|s| s.downcast_ref::<std::num::ParseIntError>())
+                .is_some_and(|c| c.kind() == &kind)
+        );
+    }
+    let same = rewrite(&data, |q| on("byteLength", integer("15"))(q));
+    assert!(decode_document(&same, doc.id(), &p).is_ok());
 }

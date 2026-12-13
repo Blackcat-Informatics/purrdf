@@ -35,8 +35,12 @@ pub enum OrgError {
     Cover(purrdf_core::cover::ReconstructError),
     /// The allocation account refused growth.
     Storage(purrdf_lex::allocation::StorageError),
-    /// Byte offset of the first invalid sequence.
-    Utf8(usize),
+    /// The source is not UTF-8; the native cause carries the valid prefix
+    /// length and the length of the invalid sequence.
+    Utf8(std::str::Utf8Error),
+    /// A carrier integer field does not parse as an unsigned 32-bit integer;
+    /// the local field name and the native cause (syntax or range).
+    Integer(&'static str, std::num::ParseIntError),
     /// Invalid configuration.
     Profile(ProfileFault),
     /// Resource and inclusive maximum.
@@ -58,7 +62,8 @@ impl std::fmt::Display for OrgError {
             Self::Rdf(e) => e.fmt(f),
             Self::Cover(e) => e.fmt(f),
             Self::Storage(e) => e.fmt(f),
-            Self::Utf8(at) => write!(f, "invalid Org UTF-8 at byte {at}"),
+            Self::Utf8(e) => write!(f, "invalid Org UTF-8 at byte {}", e.valid_up_to()),
+            Self::Integer(field, e) => write!(f, "invalid Org integer field {field}: {e}"),
             Self::Profile(fault) => write!(f, "invalid Org profile: {fault:?}"),
             Self::Limit(resource, limit) => write!(f, "Org {resource} exceeds {limit}"),
             Self::Graph(fault) => write!(f, "invalid Org graph: {fault:?}"),
@@ -69,7 +74,15 @@ impl std::fmt::Display for OrgError {
     }
 }
 
-purrdf_hash::error_sources!(OrgError, Iri, Rdf, Cover, Storage);
+purrdf_hash::error_sources!(
+    OrgError,
+    patterns Self::Iri(e) => e,
+    Self::Rdf(e) => e,
+    Self::Cover(e) => e,
+    Self::Storage(e) => e,
+    Self::Utf8(e) => e,
+    Self::Integer(_, e) => e,
+);
 purrdf_lex::variant_from!(OrgError {
     Iri(purrdf_core::IriError), Rdf(purrdf_core::RdfDiagnostic),
     Cover(purrdf_core::cover::ReconstructError), Storage(purrdf_lex::allocation::StorageError)
@@ -81,7 +94,8 @@ impl purrdf_hash::error::StructuredError for OrgError {
         Rdf(e) => "org-rdf" { "cause" => Cause(e) },
         Cover(e) => "org-cover" { "cause" => Cause(e) },
         Storage(e) => "org-storage" { "cause" => Cause(e) },
-        Utf8(at) => "org-utf8" { "at" => ByteCount(*at as u128) },
+        Utf8(e) => "org-utf8" { "cause" => Cause(e) },
+        Integer(field, e) => "org-integer" { "field" => Code(field), "cause" => Cause(e) },
         Profile(fault) => "org-profile" { "fault" => Code(fault.code()) },
         Limit(resource, limit) => "org-limit" { "resource" => Code(resource), "limit" => Unsigned(*limit as u128) },
         Graph(fault) => "org-graph" { "fault" => Code(fault.code()) },
@@ -396,7 +410,7 @@ pub fn analyze<'a>(
     if bytes.len() > profile.limits.bytes as usize {
         return Err(OrgError::Limit("bytes", profile.limits.bytes as usize));
     }
-    let text = std::str::from_utf8(bytes).map_err(|e| OrgError::Utf8(e.valid_up_to()))?;
+    let text = std::str::from_utf8(bytes).map_err(OrgError::Utf8)?;
     let nodes = scan::parse(text, profile)?;
     let digest = ContentDigest::of(bytes);
     let mut key = Sha256::new();

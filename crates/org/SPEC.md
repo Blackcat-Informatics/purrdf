@@ -127,5 +127,7 @@ text.
 | Identity | empty, missing and repeated authored IDs |
 | Edit | unknown ordinal, wrong kind, line against detail, protected field, line break, overlap, wrong order, restructured untouched syntax and misparsed edited syntax |
 | Graph | named graph, reifier and annotation isolation; each missing, conflicting, mistyped or noncanonical field; cover, count and statement mismatches; and each draft rule |
+| Utf8 | the native cause: valid prefix length, and an incomplete or an invalid sequence |
+| Integer | the carrier field and the native parse cause, syntax or range |
 | Limit | bytes, nodes, depth and source IRI length |
 | Stale | a base revision or profile that differs from the document's |

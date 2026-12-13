@@ -124,8 +124,6 @@ pub enum GraphFault {
     ConflictingField(&'static str),
     /// A field is not a plain literal of its datatype; the local name.
     FieldType(&'static str),
-    /// An integer does not parse in range; the local name.
-    InvalidInteger(&'static str),
     /// An integer is not in canonical spelling; the local name.
     NoncanonicalInteger(&'static str),
     /// The source is not an IRI.
@@ -172,7 +170,6 @@ impl GraphFault {
             Self::MissingField(_) => "missing-field",
             Self::ConflictingField(_) => "conflicting-field",
             Self::FieldType(_) => "field-type",
-            Self::InvalidInteger(_) => "invalid-integer",
             Self::NoncanonicalInteger(_) => "noncanonical-integer",
             Self::SourceNotIri => "source-not-iri",
             Self::ProfileMismatch => "profile-mismatch",
