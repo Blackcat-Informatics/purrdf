@@ -1121,6 +1121,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/sparql-eval/benches/lateral_substitution.rs` | eval.solution-compatible |
 | `crates/sparql-eval/benches/native_first_query.rs` | blake3.hash-many-dispatch, blake3.single-block, eval.bgp-join-probe |
 | `crates/sparql-eval/benches/numeric_eval.rs` | eval.bgp-join-probe, eval.aggregate-fold, xsd.exact-arith |
+| `crates/sparql-eval/benches/order_window.rs` | eval.bgp-join-probe, eval.solution-compatible |
 | `crates/sparql-eval/benches/paged_cross_page_bgp.rs` | core.paged-map-quad, eval.bgp-join-probe |
 | `crates/sparql-eval/benches/path_range.rs` | eval.bgp-join-probe, core.dataset-scan-filter |
 | `crates/sparql-eval/benches/pattern_dispatch.rs` | sparql.lexer-trivia, sparql.lexer-iri, sparql.lexer-cursor, eval.bgp-cost-planner, eval.bgp-join-probe, eval.solution-compatible |
