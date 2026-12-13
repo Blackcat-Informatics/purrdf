@@ -86,7 +86,11 @@ fn base(path: &str) -> &str {
 /// Classifies one tracked path: `Ok(None)` for a file that is not a lock.
 pub(crate) fn classify(path: &str) -> Result<Option<Kind>, String> {
     let name = base(path);
-    if UNROUTED.contains(&name) {
+    let python_lock = name.starts_with("pylock.")
+        && Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("toml"));
+    if UNROUTED.contains(&name) || python_lock {
         return Err(format!(
             "{path}: no advisory route exists for this lock format; add one to the audit before tracking it"
         ));
@@ -164,6 +168,20 @@ pub(crate) fn locks(root: &Path, paths: &[String]) -> Result<Vec<Lock>, String> 
     Ok(found)
 }
 
+/// The bytes of `lock` as they were digested; a lock that changed since is refused, so the
+/// staged copy is the content the recorded digest describes.
+pub(crate) fn staged_bytes(root: &Path, lock: &Lock) -> Result<Vec<u8>, String> {
+    let bytes =
+        fs::read(root.join(&lock.path)).map_err(|error| format!("{}: {error}", lock.path))?;
+    if hex::encode(&Sha256::digest(&bytes)) != lock.sha256 {
+        return Err(format!(
+            "{}: the lock changed after it was digested; rerun the audit",
+            lock.path
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Every lock of `root`, which must track each lock that a checkout ships.
 pub(crate) fn required_locks(root: &Path) -> Result<Vec<Lock>, String> {
     let found = locks(root, &tracked(root)?)?;
@@ -174,6 +192,10 @@ pub(crate) fn required_locks(root: &Path) -> Result<Vec<Lock>, String> {
     }
     Ok(found)
 }
+
+/// The acquisitions of the one cargo-c archive the release builds: the audit must scan that
+/// archive's lock, so every row names the same digest.
+const CARGO_C_KEYS: [&str; 3] = ["cargo-c", "cargo-c-dependencies", "cargo-c-lock-audit"];
 
 /// The tool inventory read from its ledger, checked against the release downloads.
 pub(crate) fn tools(
@@ -239,10 +261,12 @@ pub(crate) fn tools(
             problems.push(format!("tool `{key}`: unsupported ecosystem `{ecosystem}`"));
         }
         let literal = version.split('+').next().unwrap_or(&version);
-        let in_source = downloads
+        let rows: Vec<&str> = downloads
             .lines()
             .filter(|line| line.split('\t').nth(1) == Some(key.as_str()))
-            .any(|line| {
+            .collect();
+        let in_source = !rows.is_empty()
+            && rows.iter().all(|line| {
                 let source = line.split('\t').nth(2).unwrap_or_default();
                 let text = fs::read_to_string(root.join(source)).unwrap_or_default();
                 match pin {
@@ -302,6 +326,24 @@ pub(crate) fn tools(
                 "release download `{name}`: acquisition key `{key}` has no entry in the tool ledger"
             ));
         }
+    }
+    let archives: BTreeSet<&str> = downloads
+        .lines()
+        .filter_map(|line| {
+            let columns: Vec<&str> = line.split('\t').collect();
+            let [_, key, _, _, _, value] = columns[..] else {
+                return None;
+            };
+            CARGO_C_KEYS
+                .contains(&key)
+                .then(|| value.split('|').next().unwrap_or(value))
+        })
+        .collect();
+    if archives.len() > 1 {
+        problems.push(format!(
+            "release downloads: the cargo-c audit and release name different archives ({})",
+            archives.into_iter().collect::<Vec<_>>().join(", ")
+        ));
     }
     for key in covered.difference(&keys) {
         problems.push(format!("tool ledger: `{key}` names no release download"));
@@ -434,6 +476,9 @@ mod tests {
         assert_eq!(classify("docs/lockfile.md"), Ok(None));
         assert!(classify("web/yarn.lock").is_err());
         assert!(classify("web/pnpm-lock.yaml").is_err());
+        assert!(classify("pylock.toml").is_err(), "an unscanned Python lock");
+        assert!(classify("pylock.dev.toml").is_err());
+        assert_eq!(classify("pyproject.toml"), Ok(None));
     }
 
     #[test]
@@ -456,6 +501,16 @@ mod tests {
         assert!(
             tools(root, &tool.replace("0.13.10", "3.13.10"), overlapping, &[]).is_err(),
             "3.13.10 is not the installed 0.13.10"
+        );
+        let two = format!("{row}uv\tuv-runtime\tnowhere.yml\tuv-0.13.10.zip\tsha256\tdef\n");
+        assert!(
+            tools(root, tool, &two, &[]).is_ok(),
+            "every acquisition at the version"
+        );
+        let split = format!("{row}uv\tuv-runtime\tnowhere.yml\tuv-0.13.9.zip\tsha256\tdef\n");
+        assert!(
+            tools(root, tool, &split, &[]).is_err(),
+            "one acquisition under the key is at another version"
         );
         let unscanned = "[[unscanned]]\nkey = \"uv-runtime\"\nreason = \"No advisory data is published for this tool at all.\"\n";
         assert_eq!(tools(root, unscanned, row, &[]).expect("explained"), []);
@@ -513,6 +568,40 @@ mod tests {
             .is_err(),
             "a pin outside the checkout"
         );
+    }
+
+    #[test]
+    fn the_cargo_c_audit_and_release_must_name_one_archive() {
+        let ledger = "[[tool]]\nkey = \"cargo-c\"\necosystem = \"crates.io\"\npackage = \"cargo-c\"\nversion = \"0.10.23\"\n\n[[tool]]\nkey = \"cargo-c-lock-audit\"\necosystem = \"crates.io\"\npackage = \"cargo-c\"\nversion = \"0.10.23\"\n";
+        let rows = |audit: &str| {
+            format!(
+                "a\tcargo-c\tn.yml\tcargo-c/0.10.23/download\tsha256\taaaa\nb\tcargo-c-lock-audit\tn.yml\tcargo-c/0.10.23/download\tsha256\t{audit}\n"
+            )
+        };
+        let root = Path::new("/nonexistent");
+        assert!(
+            tools(root, ledger, &rows("aaaa"), &[]).is_ok(),
+            "one archive"
+        );
+        assert!(
+            tools(root, ledger, &rows("bbbb"), &[]).is_err(),
+            "two archives"
+        );
+    }
+
+    #[test]
+    fn a_lock_that_changes_after_its_digest_is_not_staged() {
+        let dir = std::env::temp_dir().join(format!("advisory-stage-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("scratch directory");
+        fs::write(dir.join("a.lock"), b"one").expect("lock");
+        let lock = Lock {
+            path: "a.lock".to_owned(),
+            kind: Kind::Cargo,
+            sha256: hex::encode(&Sha256::digest(b"one")),
+        };
+        assert_eq!(staged_bytes(&dir, &lock), Ok(b"one".to_vec()));
+        fs::write(dir.join("a.lock"), b"two").expect("changed lock");
+        assert!(staged_bytes(&dir, &lock).is_err());
     }
 
     #[test]

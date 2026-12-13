@@ -251,6 +251,7 @@ bump: ## Set the crates.io/PyPI/npm version in lockstep (make bump VERSION=x.y.z
 	python3 scripts/set-version.py "$(VERSION)"
 	@$(MAKE) --no-print-directory capi-header  # cbindgen derives PURRDF_MINOR from the crate version; a bump without this fails capi-check
 
+release-tags: AUDITED_HEAD := $(shell git rev-parse HEAD)
 release-tags: ## Cut + push rust-v/py-v/npm-v tags for VERSION after coherence checks (make release-tags VERSION=x.y.z).
 	@test -n "$(VERSION)" || { echo "usage: make release-tags VERSION=x.y.z"; exit 1; }
 	@test -z "$$(git status --porcelain)" || { echo "ERROR: working tree is dirty — commit the release bump + changelog first"; exit 1; }
@@ -285,6 +286,7 @@ release-tags: ## Cut + push rust-v/py-v/npm-v tags for VERSION after coherence c
 	@$(MAKE) w3c-earl
 	@test -z "$$(git status --porcelain)" || { echo "ERROR: full release preflight changed the working tree"; exit 1; }
 	@branch=$$(git branch --show-current); test "$$branch" = "main" || { echo "ERROR: branch changed during release preflight (currently on $$branch)"; exit 1; }
+	@test "$$(git rev-parse HEAD)" = "$(AUDITED_HEAD)" || { echo "ERROR: HEAD moved from the audited $(AUDITED_HEAD) during release preflight; rerun"; exit 1; }
 	@git fetch --quiet origin main
 	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse refs/remotes/origin/main)" || { echo "ERROR: main moved during release preflight; update main and rerun"; exit 1; }
 	@for tag in "rust-v$(VERSION)" "py-v$(VERSION)" "npm-v$(VERSION)"; do \

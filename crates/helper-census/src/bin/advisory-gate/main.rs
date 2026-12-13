@@ -148,9 +148,7 @@ fn inventory_command(arguments: &Arguments) -> Outcome {
         if lock.kind != inventory::Kind::Cargo {
             staged += 1;
             let relative = format!("stage/{staged}/{}", lock.kind.staged_name(&lock.path));
-            let bytes =
-                one(fs::read(root.join(&lock.path))
-                    .map_err(|error| format!("{}: {error}", lock.path)))?;
+            let bytes = one(inventory::staged_bytes(&root, lock))?;
             let target = out.join(&relative);
             one(target
                 .parent()
@@ -220,6 +218,32 @@ fn pypi_pins_command(arguments: &Arguments) -> Outcome {
     write(Path::new(arguments.one("out")?), &lines)
 }
 
+/// The age in days of a snapshot committed at `committed` seconds, when it is in the future or
+/// older than `max_days` on `today`; `None` when it is valid.
+fn outside_validity(committed: i128, today: Day, max_days: i128) -> Option<i128> {
+    let age = today.0 - committed.div_euclid(86_400);
+    (age < 0 || age > max_days).then_some(age)
+}
+
+/// The days an advisory snapshot stays valid, as the audit workflow requires.
+const SNAPSHOT_DAYS: i128 = 7;
+
+/// Why a recorded snapshot receipt (`<revision> <commit time>`) no longer holds on `today`.
+fn stale_receipt(name: &str, receipt: &str, today: Day) -> Option<String> {
+    let Some(committed) = receipt
+        .split_whitespace()
+        .nth(1)
+        .and_then(|time| time.parse::<i128>().ok())
+    else {
+        return Some(format!("the {name} snapshot receipt is malformed"));
+    };
+    outside_validity(committed, today, SNAPSHOT_DAYS).map(|age| {
+        format!(
+            "the {name} snapshot was {age} day(s) old, outside its {SNAPSHOT_DAYS}-day validity; dispatch a new audit"
+        )
+    })
+}
+
 fn freshness_command(arguments: &Arguments) -> Outcome {
     let checkout = arguments.one("checkout")?;
     let revision = arguments.one("revision")?;
@@ -246,8 +270,7 @@ fn freshness_command(arguments: &Arguments) -> Outcome {
         )]);
     }
     let today = Day::today().map_err(|error| vec![error])?;
-    let age = today.0 - committed.div_euclid(86_400);
-    if age < 0 || age > max_days {
+    if let Some(age) = outside_validity(committed, today, max_days) {
         return Err(vec![format!(
             "advisory snapshot {revision} was committed {age} day(s) before today, outside its {max_days}-day validity; verify the upstream commit time and move the pin to a reviewed newer commit"
         )]);
@@ -481,6 +504,18 @@ fn verify_command(arguments: &Arguments) -> Outcome {
             audited.trim()
         ));
     }
+    let today = Day::today().map_err(|error| vec![error])?;
+    for database in ["rustsec", "ghsa"] {
+        let receipt = read(&evidence.join(format!("{database}-revision.txt")))?;
+        problems.extend(stale_receipt(database, &receipt, today));
+    }
+    if let Err(expired) = exceptions::parse(&read(&evidence.join(LEDGER))?, today) {
+        problems.extend(
+            expired
+                .into_iter()
+                .map(|problem| format!("the audited exceptions no longer hold: {problem}")),
+        );
+    }
     if problems.is_empty() {
         Ok(())
     } else {
@@ -523,5 +558,25 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evidence_older_than_the_snapshot_validity_is_refused_and_the_last_valid_day_is_not() {
+        let today = Day(20_000);
+        let receipt = |days_old: i128| format!("abc {}\n", (today.0 - days_old) * 86_400 + 5);
+        assert_eq!(
+            stale_receipt("rustsec", &receipt(SNAPSHOT_DAYS), today),
+            None
+        );
+        assert!(stale_receipt("rustsec", &receipt(SNAPSHOT_DAYS + 1), today).is_some());
+        assert!(
+            stale_receipt("ghsa", "abc\n", today).is_some(),
+            "no commit time"
+        );
     }
 }
