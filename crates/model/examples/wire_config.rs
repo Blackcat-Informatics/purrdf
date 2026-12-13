@@ -51,3 +51,8 @@ fn main() -> Result<(), ModelError> {
     assert_eq!(restored, server);
     Ok(())
 }
+
+#[test]
+fn absent_port_defaults_and_old_spelling_is_read_with_borrowed_text() -> Result<(), ModelError> {
+    main()
+}

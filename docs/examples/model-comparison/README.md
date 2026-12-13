@@ -84,6 +84,10 @@ Ryzen AI Max+ 395 with 32 logical CPUs and the `performance` governor,
 (`opt-level = 3`, fat LTO, one codegen unit). The process was not pinned to a
 CPU. Each timing value is the median of 100 samples. The allocation figures
 are exact counts for one operation of each executable's counting allocator.
+The target was the host triple `x86_64-unknown-linux-gnu` with no `--target`,
+built by `rustc 1.102.0-nightly (5df8c02af 2026-11-16)`. The run did not
+record `RUSTFLAGS` or a Cargo configuration, so any flags the managed Cargo
+wrapper applied are unknown.
 
 Throughput is bytes of JSON per second. Decode borrows each host name from
 the input, and encode writes into a fresh buffer.
@@ -109,6 +113,11 @@ The derived and handwritten PurRDF mappings request identical allocations,
 and both retain the same bytes as Serde: the difference is in transient
 requests and in time. In this workload the PurRDF decoder takes about eight
 times as long as Serde and requests about 110 times as many allocations at 256
-records. The derive costs nothing measurable over the handwritten mapping.
+records. The derive matches the handwritten mapping in allocations, and its decode
+throughput is within 8 percent. Encoding 16 records took 6.216 µs for the
+handwritten mapping and 3.767 µs for the derived one, although both request
+identical allocations and bytes and the 256-record results are close. That
+anomaly was not re-measured, so the equivalence of the handwritten encoder at
+16 records is not established.
 The comparison does not isolate the cause of the gap with a compiled-in
 Serde visitor.

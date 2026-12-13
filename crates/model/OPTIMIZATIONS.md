@@ -70,7 +70,8 @@ derived, handwritten and external baseline mappings. It measures reads and
 writes separately and keeps the counting allocator out of the timing binary.
 
 The recorded results show the derived and handwritten mappings requesting the
-same allocations and retaining the same bytes as the external baseline. They
+same allocations as each other and retaining the same bytes as the external
+baseline. They
 also show the external baseline requesting far fewer transient allocations and
 decoding about eight times faster on 256 records. Treat that gap as the
 measured cost of this workload. The comparison does not isolate its cause.

@@ -114,3 +114,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(actual.value.0, kept.value.0);
     Ok(())
 }
+
+#[test]
+fn directional_literal_is_refused_for_text_and_kept_by_the_native_mapping()
+-> Result<(), Box<dyn std::error::Error>> {
+    main()
+}
