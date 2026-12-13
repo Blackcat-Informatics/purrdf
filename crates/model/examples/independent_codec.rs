@@ -9,8 +9,8 @@ use std::io::{self, Write};
 
 use purrdf_model::{
     Codec, Compound, Decode, Describe, Description, Encode, Event, FieldDescription, InputLimits,
-    ModelError, ModelErrorKind, ModelPath, PathSegment, ReadHint, Scalar, Shape, Sink, ValueReader,
-    ValueWriter, decode, encode,
+    Model, ModelError, ModelErrorKind, ModelPath, PathSegment, ReadHint, Scalar, Shape, Sink,
+    ValueReader, ValueWriter, decode, encode, json::Json,
 };
 
 const LABEL_FIELDS: &[FieldDescription] = &[
@@ -28,6 +28,12 @@ const LABEL_FIELDS: &[FieldDescription] = &[
 struct Label<'de> {
     nonce: u128,
     text: &'de str,
+}
+
+#[derive(Debug, PartialEq, Eq, Model)]
+struct DerivedLabel<'a> {
+    nonce: u128,
+    text: &'a str,
 }
 
 impl Describe for Label<'_> {
@@ -307,6 +313,23 @@ fn main() -> Result<(), ModelError> {
         decoded.text.as_ptr(),
         input[text_offset..].as_ptr()
     ));
+
+    // The derived model does not need code specific to either format.
+    let typed: DerivedLabel<'_> = decode(&codec, input, limits)?;
+    let json = Json::default();
+    let mut document = Vec::new();
+    encode(&json, &typed, &mut document)?;
+    let from_document: DerivedLabel<'_> = decode(
+        &json,
+        &document,
+        InputLimits {
+            max_bytes: document.len(),
+        },
+    )?;
+    assert_eq!(from_document, typed);
+    let mut restored = Vec::new();
+    encode(&codec, &from_document, &mut restored)?;
+    assert_eq!(&restored, input);
 
     let maximum = input.len() - 1;
     let limit = decode::<Label<'_>>(&codec, input, InputLimits { max_bytes: maximum })

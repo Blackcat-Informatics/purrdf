@@ -89,6 +89,23 @@ pub fn encode(
     writer.finish(&path)
 }
 
+/// Check whether the selected codec can write this complete model value.
+///
+/// Run the real writer, including finalization, without retaining or sending
+/// its bytes. Validate the original typed value, not a value already narrowed
+/// by a projection. This checks writer admission, not a decode round trip or
+/// the behavior of a subsequent destination. Codec work and storage bounds
+/// still apply.
+///
+/// # Errors
+/// Return the original mapping or codec refusal, including its model path.
+pub fn check_encoding(
+    codec: &impl Codec,
+    value: &(impl Encode + ?Sized),
+) -> Result<(), ModelError> {
+    encode(codec, value, &mut std::io::sink())
+}
+
 pub(crate) fn push_resident<T>(
     path: &ModelPath<'_>,
     items: &mut Vec<T>,
