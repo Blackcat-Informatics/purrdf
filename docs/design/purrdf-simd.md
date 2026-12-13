@@ -1049,6 +1049,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/rdf/benches/stream_parse_alloc.rs` | lex.find-byte2-line-split, sparql.lexer-trivia |
 | `crates/rdf/benches/viz_layout.rs` | rdf.viz-layout |
 | `crates/rdf-core/benches/canonical_labelling.rs` | blake3.hash-many-dispatch, blake3.single-block |
+| `crates/rdf-core/benches/consuming_relabel_alloc.rs` | blake3.hash-many-dispatch, blake3.single-block, core.intern, hash.fixed-terminal |
 | `crates/rdf-core/benches/core_counts.rs` | core.intern, core.dataset-scan-filter, core.sssom-tsv, hash.fixed-terminal |
 | `crates/rdf-core/benches/csv.rs` | core.csv-field |
 | `crates/rdf-core/benches/dataset_state_digest.rs` | blake3.hash-many-dispatch, blake3.single-block |

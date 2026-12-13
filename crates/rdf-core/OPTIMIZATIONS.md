@@ -106,11 +106,28 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   7,582,751 bytes in 70,719 allocations. Freezing first and relabelling the
   copy requests 8,756,385 bytes in 70,955 allocations. Both paths retain
   351,694 bytes. Labelling alone takes 70,045 allocations on either input.
+- **Consume the input of a canonical relabel.**
+  `ir::canon::canonical_relabel_consuming` takes the dataset by value and
+  returns what `ir::canon::canonical_relabel` returns, byte for byte. It copies
+  the issued labels out of the search state and drops that state, then moves
+  the statement rows out of the input in segments of 65,536 rows and frees each
+  segment as soon as its last row is replayed into the output. The term
+  dictionary stays until the rewrite ends. Over 2,000,512 quads on a small term
+  pool, with a 512-blank chain, the peak of live bytes falls from 97,307,120 to
+  68,440,352 (29.7 percent), against an input of 32,151,102 bytes. Shrinking the input table at each cut
+  makes the allocator see 1,723,077,857 requested bytes against 1,218,944,015
+  for the borrowing run; allocation counts are
+  4,746,333 against 4,746,266. Measured with `--bench consuming_relabel_alloc`
+  on an AMD Ryzen AI Max+ 395, Linux 7.3.8, `bench` profile, one thread, the
+  counting allocator of `purrdf-alloc-probe` over the whole process. Use it when
+  the caller owns the input and no longer needs it; a borrowing caller keeps
+  `canonical_relabel`.
 
 ## Measurement
 
 Run `cargo bench -p purrdf-core --bench view_relabel_alloc` for the comparison
-above. For the table, run `cargo bench -p purrdf-core --bench core_counts -- --counts`
+above, and `cargo bench -p purrdf-core --bench consuming_relabel_alloc` for the
+peak of a borrowing relabel against a consuming one. For the table, run `cargo bench -p purrdf-core --bench core_counts -- --counts`
 at its default size of 256. The chain row uses
 `PURRDF_LABELLING_COUNT_NODES=10000 cargo bench -p purrdf-core --bench canonical_labelling -- --counts chain`.
 For the consuming fold and composite view use `PURRDF_CORE_ROWS=4096`

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-# The third-party dependency ledger, read by scripts/check-banned-deps.py:
+# The third-party dependency ledger, read by `helper-census --cargo-policy`:
 # which removed packages' names may still appear in prose and source
 # ([inhouse_names]), and which external packages may stay ([packages]), each
 # with a census verdict: DISTINCT (`distinct`, no first-party code does its
@@ -147,7 +147,7 @@ csv = [
     '\bcsv\.bytes\b',
 ]
 
-# ==== [packages] — rendered by `python3 scripts/check-banned-deps.py --update-metrics` ====
+# ==== [packages] — rendered by `cargo run -q --locked -p helper-census -- --cargo-policy update-metrics` ====
 # Every external (non-workspace) package in every committed Cargo.lock, with
 # why it stays. `category` and `reason` (and `duplicate_reason`, required when
 # a name resolves at more than one version) are authored; `metrics` is computed

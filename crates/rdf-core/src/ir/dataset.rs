@@ -42,6 +42,7 @@ use crate::{
     RdfTextDirection, RdfTriple,
 };
 
+use super::consume::Draining;
 use super::term::{BlankScope, TermId, TermValue};
 use super::triple::{OrdinalRows, compare_masked, component_mask, masked_permutation, masked_rows};
 
@@ -297,6 +298,18 @@ impl<'a, Id> TermRef<'a, Id> {
     pub fn map_ids<B>(self, map: impl FnMut(Id) -> B) -> TermRef<'a, B> {
         self.map_ids_scoped(map, |scope| scope)
     }
+}
+
+/// The statement rows of a dataset, moved out by [`RdfDataset::take_rows`].
+pub(crate) struct TakenRows {
+    /// Quad rows in frozen order.
+    pub(crate) quads: Draining<QuadRow>,
+    /// Reifier bindings in frozen order.
+    pub(crate) reifiers: Draining<ReifierRow>,
+    /// Annotation rows in frozen order.
+    pub(crate) annotations: Draining<AnnotationRow>,
+    /// Known named graphs in ascending id order.
+    pub(crate) named_graphs: Draining<TermId>,
 }
 
 /// A borrowed, resolved quad view: each position is a [`TermRef`] borrowing into the
@@ -2801,6 +2814,28 @@ impl RdfDataset {
                 self.derivation_predicate_iri(),
             ),
             None => super::builder::RdfDatasetBuilder::new(),
+        }
+    }
+
+    /// Move the statement row tables out, leaving a dictionary that still
+    /// resolves ids and answers [`location_of`](Self::location_of) but holds no
+    /// statements and no row-derived index. The rows come back as owning
+    /// iterators that free their memory as they are read.
+    ///
+    /// The emptied dataset violates the frozen-dataset invariants; it may only
+    /// resolve terms until it is dropped.
+    pub(crate) fn take_rows(&mut self) -> TakenRows {
+        self.indexes = QuadIndexes::default();
+        self.reifier_targets = OnceLock::new();
+        self.reifier_components = std::array::from_fn(|_| OnceLock::new());
+        self.annotation_orders = std::array::from_fn(|_| OnceLock::new());
+        self.predecessor_index = OnceLock::new();
+        self.statement_graph_rows = OnceLock::new();
+        TakenRows {
+            quads: Draining::new(std::mem::take(&mut self.quads)),
+            reifiers: Draining::new(std::mem::take(&mut self.reifiers)),
+            annotations: Draining::new(std::mem::take(&mut self.annotations)),
+            named_graphs: Draining::new(std::mem::take(&mut self.named_graphs)),
         }
     }
 

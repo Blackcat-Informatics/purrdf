@@ -17,7 +17,7 @@ implementation when copied — and fails on:
   target of its package;
 * a ``sites`` id missing from ``scripts/simd-asm-manifest.toml``, or one that
   measures a symbol outside the home crate;
-* a ``replaces_external`` package that ``check-banned-deps.py`` does not ban;
+* a ``replaces_external`` package that ``helper-census --cargo-policy`` does not ban;
 * a STALE row: a variant that no longer matches what it is exempt from, a
   ``body:``/``shim:`` fingerprint that matches nothing, or a job marked
   ``enforced = false`` that has no copies left;
@@ -90,7 +90,6 @@ def load_script(file_name: str, module_name: str) -> ModuleType:
     return module
 
 
-BANNED_DEPS = load_script("check-banned-deps.py", "check_banned_deps")
 IRI_GATE = load_script("check-iri-resolver-singleton.py", "check_iri_resolver_singleton")
 HASH_DOMAINS = load_script("check-hash-domains.py", "check_hash_domains")
 
@@ -207,18 +206,6 @@ def tracked_rust_files() -> tuple[dict[str, str], set[str]]:
 # repository facts, so the self-test can drive every rule with fixtures.
 
 
-def bench_targets(metadata: dict) -> set[str]:
-    """``package:target`` for every bench target in the workspace."""
-    members = set(metadata["workspace_members"])
-    return {
-        f"{package['name']}:{target['name']}"
-        for package in metadata["packages"]
-        if package["id"] in members
-        for target in package["targets"]
-        if "bench" in target["kind"]
-    }
-
-
 def site_crates(manifest: dict) -> dict[str, set[str]]:
     """Site id -> the crates its measures name."""
     return {site["id"]: {measure["crate"] for measure in site.get("measure", [])} for site in manifest.get("site", [])}
@@ -273,7 +260,7 @@ def ledger_findings(
             if package not in banned:
                 findings.append(
                     f"FAIL: job `{job_id}`: replaces_external `{package}` is not banned in "
-                    "scripts/check-banned-deps.py; ban it or drop the claim"
+                    "helper-census --cargo-policy; ban it or drop the claim"
                 )
         for variant in job.get("variant", []):
             where = f"job `{job_id}` variant `{variant['symbol']}`"
@@ -1937,8 +1924,8 @@ def main() -> int:
             manifest = tomllib.load(handle)
         census_ledger = json.loads(run_census("--dump-ledger"))
         index = json.loads(run_census("--index"))
-        metadata = BANNED_DEPS.cargo_metadata(REPO_ROOT / "Cargo.toml")
-    except (OSError, tomllib.TOMLDecodeError, CensusError, BANNED_DEPS.MetadataError, json.JSONDecodeError) as exc:
+        cargo = json.loads(run_census("--cargo-policy", "shared-helper-evidence"))
+    except (OSError, tomllib.TOMLDecodeError, CensusError, json.JSONDecodeError) as exc:
         print(f"FAIL: {exc}")
         return 1
     if census_ledger != ledger:
@@ -1954,9 +1941,9 @@ def main() -> int:
             ledger,
             index,
             exists=lambda path: (REPO_ROOT / path).is_file(),
-            benches=bench_targets(metadata),
+            benches=set(cargo["benches"]),
             sites=site_crates(manifest),
-            banned=set(BANNED_DEPS.BANNED_ANY_EDGE) | set(BANNED_DEPS.BANNED_DIRECT_ONLY),
+            banned=set(cargo["banned"]),
             iri_matched=iri_matched,
             iri_rules=IRI_GATE.rule_ids(),
             hash_matched=HASH_DOMAINS.exception_matches(hash_scan),
