@@ -133,12 +133,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Check every workflow installs the toolchain rust-toolchain.toml pins
-        run: python3 scripts/check-toolchain-pin.py
-
-      - name: Check the toolchain-pin gate can still fail
-        run: python3 scripts/check-toolchain-pin.py --self-test
-
       - name: Check the gate-parity gate can still fail
         run: python3 scripts/check-gate-parity.py --self-test
 
@@ -150,12 +144,6 @@ jobs:
 
       - name: Check every streamed read names its chunk size
         run: python3 scripts/check-stream-chunk.py
-
-      - name: Check the build-profile gate can still fail
-        run: python3 scripts/check-build-profiles.py --self-test
-
-      - name: Check the gate compiles at opt-level 3 with the runtime checks on
-        run: python3 scripts/check-build-profiles.py
 
       - name: Check RFC 3986 reference resolution is not re-implemented outside purrdf-iri
         run: python3 scripts/check-iri-resolver-singleton.py
@@ -193,12 +181,6 @@ jobs:
       - name: Check no tracked path is unsafe to pass to a command
         run: python3 scripts/check-tracked-paths.py
 
-      - name: Check the test-shard gate can still fail
-        run: python3 scripts/check-test-shards.py --self-test
-
-      - name: Check the CI test shards cover every workspace member exactly once
-        run: python3 scripts/check-test-shards.py
-
       - name: Check the workload acquisition pins and refusals hold (offline)
         run: python3 scripts/benchmark-acquire.py --self-test
 
@@ -232,20 +214,8 @@ jobs:
       - name: Check all generated recipient notices against provenance and resolved inputs
         run: python3 scripts/package-licenses.py --check
 
-      - name: Check the banned-dependency gate can still fail
-        run: python3 scripts/check-banned-deps.py --self-test
-
-      - name: Check no replaced dependency re-entered the lock
-        run: python3 scripts/check-banned-deps.py
-
-      - name: Check every external dependency carries a census verdict
-        run: python3 scripts/check-banned-deps.py --ledger-complete
-
-      - name: Check the layering gate can still fail
-        run: python3 scripts/check-layers.py --self-test
-
-      - name: Check every first-party crate edge is one layers.toml allows
-        run: python3 scripts/check-layers.py
+      - name: Check the toolchain pin, build profiles, dependency bans and ledger, layers, ring-fence and test shards
+        run: cargo run -q --locked -p helper-census -- --cargo-policy
 
       - name: Check the helper census and Rust policy guards can still fail
         run: cargo run -q --locked -p helper-census -- --self-test
@@ -413,7 +383,7 @@ jobs:
     # owns it (line tables for our crates, none for dependencies), so this job
     # gets the artifact saving it used to buy with CARGO_PROFILE_TEST_DEBUG on
     # every other lane too -- and a second place to set one thing was exactly the
-    # kind of manifest shadow `scripts/check-build-profiles.py` now reports.
+    # kind of manifest shadow `helper-census --cargo-policy build-profiles` reports.
     steps:
       # This lane links the workspace's test targets, which is the largest thing CI
       # builds -- one binary per integration-test file, each carrying the line
