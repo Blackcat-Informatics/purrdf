@@ -82,7 +82,7 @@ impl<T: Encode + for<'de> Decode<'de>> ResourceTerm for ModelLiteral<T> {
     }
 }
 
-fn parse_scalar(
+pub(super) fn parse_scalar(
     lexical: &str,
     datatype: XsdDatatype,
     shape: Shape,
@@ -180,7 +180,7 @@ fn write_scalar(
     })
 }
 
-fn scalar_text(
+pub(super) fn scalar_text(
     scalar: &Scalar<'_>,
     datatype: XsdDatatype,
     memory: &mut Memory<'_, Resident>,

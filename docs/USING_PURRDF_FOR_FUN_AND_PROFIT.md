@@ -54,6 +54,7 @@ what it uses.
 |---|---|
 | Hash bytes, or keep a map's iteration order reproducible | [`purrdf-hash`](#purrdf-hash) |
 | Map application types through independent document or RDF adapters | [`purrdf-model`](#purrdf-model) |
+| Read and write checked fields of a fixed-layout state image in place | [`purrdf-model`](#purrdf-model) |
 | Compress or decompress gzip, DEFLATE or Zstandard safely | [`purrdf-deflate`](#purrdf-deflate), [`purrdf-zstd`](#purrdf-zstd) |
 | Sign and verify with Ed25519 | [`purrdf-ed25519`](#purrdf-ed25519) |
 | Encrypt and authenticate bytes with AES-256-GCM or nonce-misuse-resistant AES-256-GCM-SIV | [`purrdf-aes`](#purrdf-aes) |
@@ -123,14 +124,19 @@ the original input.
 JSON, CBOR, YAML and [XML](../crates/model/XML.md) adapters over the native
 lexical codecs. YAML reads single documents and complete streams under the
 Lex Core profile. XML maps expanded names and ordered content.
-These document adapters do not depend on the RDF engine.
+These document adapters do not depend on the RDF engine. Its `layout` module
+compiles a fixed state layout into one field-access table and reads and
+writes masked, checked fields of a byte image; `purrdf-rdf` maps those fields
+to canonical RDF terms through a resource mapping.
 
 **Outside PurRDF.** Implement `Encode`, `Decode` and `Describe` for an
 application type. Use `json::Json` for text-keyed records and maps,
 `cbor::Cbor` for typed keys and distinct text and byte strings, and `yaml::Yaml`
 for scalar map keys and located YAML errors. Use `xml::Xml` with an explicit
 element layout. An independent `Codec` reads borrowed input and writes into a
-caller-owned `Sink`. An umbrella-only consumer reaches the same APIs through
+caller-owned `Sink`. Compile a `layout::LayoutSpec` to address packed
+counters, flags, codes and byte strings by field and index without parsing or
+rebuilding the image. An umbrella-only consumer reaches the same APIs through
 `purrdf::model`.
 
 **Pairs with.** [`purrdf-lex`](#purrdf-lex) for its native document grammars.
