@@ -43,6 +43,53 @@ const MAX_JSON_LD_DOCUMENT_DEPTH: usize = 128;
 // document expands to tens of millions of values, still inside the memory-safe decode envelope.
 const MAX_JSON_LD_DOCUMENT_VALUES: usize = 33_554_432;
 
+/// The resource bounds of one JSON-LD source document read.
+///
+/// A document read refuses a repeated member name under every bound
+/// (RFC 7493 section 2.3); these limits only narrow how large and how deep a document may
+/// be: a field above [`Self::DEFAULT`] is clamped to it, so no caller exceeds the fixed envelope. A hosted input selects them
+/// through a secure profile; every other read uses [`Self::DEFAULT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JsonLdDocumentLimits {
+    /// The most document bytes, counted logically on every target.
+    pub max_bytes: u64,
+    /// The most arrays and objects open at once; never more than 128.
+    pub max_depth: usize,
+    /// The most value occurrences.
+    pub max_values: usize,
+    /// The most bytes one decoded string or member name may hold.
+    pub max_string_bytes: usize,
+}
+
+impl JsonLdDocumentLimits {
+    /// 4 GiB of document, depth 128, 2^25 values and no string bound beyond the document.
+    pub const DEFAULT: Self = Self {
+        max_bytes: MAX_JSON_LD_DOCUMENT_BYTES.bytes(),
+        max_depth: MAX_JSON_LD_DOCUMENT_DEPTH,
+        max_values: MAX_JSON_LD_DOCUMENT_VALUES,
+        max_string_bytes: usize::MAX,
+    };
+}
+
+impl JsonLdDocumentLimits {
+    /// Every field at most its [`Self::DEFAULT`] value, so a caller can only narrow.
+    pub(super) fn clamped(self) -> Self {
+        let ceiling = Self::DEFAULT;
+        Self {
+            max_bytes: self.max_bytes.min(ceiling.max_bytes),
+            max_depth: self.max_depth.min(ceiling.max_depth),
+            max_values: self.max_values.min(ceiling.max_values),
+            max_string_bytes: self.max_string_bytes.min(ceiling.max_string_bytes),
+        }
+    }
+}
+
+impl Default for JsonLdDocumentLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// Fixed resource ceilings for context decoding and compilation.
 ///
 /// Public compilation always uses [`Default`]. The fields are intentionally private:
@@ -120,6 +167,7 @@ impl JsonLdContextLimits {
             bytes: ByteLimit::from_usize(self.context_bytes),
             depth: self.nesting,
             values: self.expansion_work,
+            string_bytes: usize::MAX,
         }
     }
 
@@ -128,6 +176,7 @@ impl JsonLdContextLimits {
             bytes: ByteLimit::from_usize(self.max_options_bytes()),
             depth: self.nesting,
             values: self.expansion_work,
+            string_bytes: usize::MAX,
         }
     }
 }
@@ -975,13 +1024,18 @@ fn canonicalize(value: &Value) -> Result<Value, RdfDiagnostic> {
     Ok(canonical)
 }
 
-pub(super) fn parse_document(bytes: &[u8]) -> Result<Value, RdfDiagnostic> {
+pub(super) fn parse_document(
+    bytes: &[u8],
+    limits: &JsonLdDocumentLimits,
+) -> Result<Value, RdfDiagnostic> {
+    let limits = (*limits).clamped();
     parse_strict_json(
         bytes,
         StrictJsonLimits {
-            bytes: MAX_JSON_LD_DOCUMENT_BYTES,
-            depth: MAX_JSON_LD_DOCUMENT_DEPTH,
-            values: MAX_JSON_LD_DOCUMENT_VALUES,
+            bytes: ByteLimit::new(limits.max_bytes),
+            depth: limits.max_depth,
+            values: limits.max_values,
+            string_bytes: limits.max_string_bytes,
         },
         "JSON-LD document",
     )

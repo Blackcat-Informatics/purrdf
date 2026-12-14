@@ -13,6 +13,7 @@ pub(super) struct StrictJsonLimits {
     pub(super) bytes: ByteLimit,
     pub(super) depth: usize,
     pub(super) values: usize,
+    pub(super) string_bytes: usize,
 }
 
 pub(super) fn parse_strict_json(
@@ -27,8 +28,31 @@ pub(super) fn parse_strict_json(
             limits.bytes
         )));
     }
-    crate::json_number::parse_strict(bytes, limits.values, limits.depth)
-        .map_err(|source| error(format!("parse {description}: {source}")))
+    crate::json_number::parse_strict_bounded(
+        bytes,
+        limits.values,
+        limits.depth,
+        limits.string_bytes,
+    )
+    .map_err(|source| reader_error(description, source))
+}
+
+/// The refusal for a reader failure: the same words as ever, with the reader's own error
+/// kept as the diagnostic's native cause.
+fn reader_error(description: &str, source: purrdf_lex::json::Error) -> RdfDiagnostic {
+    let result = || {
+        use purrdf_lex::allocation::{Memory, Resident};
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let diagnostic = RdfDiagnostic::try_error_with_memory(
+            "jsonld-json-input",
+            &format_args!("parse {description}: {source}"),
+            &mut memory,
+        )?;
+        let cause = purrdf_lex::allocation::retain_native_cause(source)?;
+        diagnostic.with_native_cause(cause, &mut memory)
+    };
+    result().unwrap_or_else(RdfDiagnostic::from)
 }
 
 fn error(message: impl Into<String>) -> RdfDiagnostic {
