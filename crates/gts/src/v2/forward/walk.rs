@@ -4,48 +4,8 @@
 //! A header-only structural walk of a generation 2 file.
 //!
 //! [`walk_structure`] lists the segments of a file and the frames of each
-//! segment from frame heads and identifiers alone. A frame's payload is
-//! skipped by seeking, so the bytes read per frame follow the frame's head,
-//! content and signature fields and not its payload.
-//!
-//! # What the walk establishes
-//!
-//! - The CBOR item boundaries of the whole input, each payload skipped by its
-//!   declared stored length.
-//! - Each opener is a generation 2 header whose hash algorithm is available,
-//!   and its identifier is recomputed from its bytes.
-//! - Each frame has a type known to the segment's registry and a well-formed
-//!   envelope: outer flags, identity fields, storage record and signature
-//!   list.
-//! - The identifier stored after each payload equals the identifier
-//!   recomputed from the predecessor and the frame's head fields. The
-//!   identifier appears exactly where the payload's declared length places
-//!   it, because the walk follows that length to find it. For plain storage,
-//!   the stored length equals the declared decoded length.
-//! - The chain of identifiers from the opener, so the order of the frames.
-//! - For each commit frame, its count and root equal the count and root of the
-//!   identifiers walked, so the frames the commit covers.
-//!
-//! # What the walk does not establish
-//!
-//! - Payload bytes against the payload digest or the stored check. A payload
-//!   replaced by other bytes of the same length is not reported.
-//! - That a payload decompresses or decodes, or that content decodes against
-//!   the segment's term dictionary.
-//! - Unit digests inside terms, row and blob frames.
-//! - Signatures: the signature list is checked for grammar and order, and no
-//!   signature is verified.
-//! - Parity, profile, canonical, sealing and lineage claims, and the offsets
-//!   and locator items that close an indexed segment: those items are
-//!   delimited and listed, not read.
-//! - The end of a segment. The opener states no segment length and no field
-//!   authenticates one from the start, so a segment ends where the next
-//!   opener begins or where the input ends.
-//!
-//! The walk reports a structural result: every [`SegmentSpan`] carries
-//! [`Verification::StructureOnly`]. A caller that needs payload integrity for
-//! a segment reads that segment fully afterwards, for example with a
-//! [`Stream`](super::Stream).
+//! segment from frame heads and identifiers alone. Its rustdoc states what the
+//! walk establishes and what it does not.
 
 use core::fmt;
 use core::num::NonZeroU64;
@@ -565,13 +525,45 @@ struct Walker<'a, R> {
 /// issues small reads and many seeks; give it a source on which they are
 /// cheap, and note that a buffered reader discards its buffer on each seek.
 ///
-/// The walk establishes only what [the module documentation](self) lists. In
-/// particular it does not read payloads, so a payload replaced by other bytes
-/// of the same length is not reported, and no field states a segment's
-/// length. Every [`SegmentSpan`] carries [`Verification::StructureOnly`]; read
-/// a segment fully before relying on its payloads.
-///
 /// An empty input holds no segments and ends complete.
+///
+/// # What the walk establishes
+///
+/// - The CBOR item boundaries of the whole input, each payload skipped by its
+///   declared stored length.
+/// - Each opener is a generation 2 header whose hash algorithm is available,
+///   and its identifier is recomputed from its bytes.
+/// - Each frame has a type known to the segment's registry and a well-formed
+///   envelope: outer flags, identity fields, storage record and signature
+///   list.
+/// - The identifier stored after each payload equals the identifier
+///   recomputed from the predecessor and the frame's head fields. The
+///   identifier appears exactly where the payload's declared length places
+///   it, because the walk follows that length to find it. For plain storage,
+///   the stored length equals the declared decoded length.
+/// - The chain of identifiers from the opener, so the order of the frames.
+/// - For each commit frame, its count and root equal the count and root of the
+///   identifiers walked, so the frames the commit covers.
+///
+/// # What the walk does not establish
+///
+/// - Payload bytes against the payload digest or the stored check. A payload
+///   replaced by other bytes of the same length is not reported.
+/// - That a payload decompresses or decodes, or that content decodes against
+///   the segment's term dictionary.
+/// - Unit digests inside terms, row and blob frames.
+/// - Signatures: the signature list is checked for grammar and order, and no
+///   signature is verified.
+/// - Parity, profile, canonical, sealing and lineage claims, and the offsets
+///   and locator items that close an indexed segment: those items are
+///   delimited and listed, not read.
+/// - The end of a segment. The opener states no segment length and no field
+///   authenticates one from the start, so a segment ends where the next
+///   opener begins or where the input ends.
+///
+/// Every [`SegmentSpan`] therefore carries [`Verification::StructureOnly`]. A
+/// caller that needs payload integrity for a segment reads that segment fully
+/// afterwards, for example with a [`Stream`](super::Stream).
 ///
 /// # Errors
 /// Returns [`WalkError`] for a source failure, a malformed item, a frame or
