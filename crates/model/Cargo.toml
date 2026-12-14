@@ -32,3 +32,7 @@ purrdf-model-derive = { workspace = true }
 
 [dev-dependencies]
 purrdf-testkit = { workspace = true }
+
+[[bench]]
+name = "layout"
+harness = false

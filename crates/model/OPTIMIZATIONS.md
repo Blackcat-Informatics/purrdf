@@ -61,6 +61,31 @@
   output, scalar spelling, keys and transparent frames. Model failures leave
   that document unsent, and sink failures report only the confirmed prefix.
 
+### Fixed state layouts
+
+- Compilation validates the whole layout once. The overlap and padding
+  checks merge the fields' arithmetic progressions with one heap cursor per
+  field or reserved region, so they hold no per-element storage. The work is
+  proportional to the number of elements.
+- A field handle carries its access-table slot and the layout pin. A checked
+  write compares the pin, bounds the index, checks the value's domain and
+  stores through a masked read-modify-write of at most nine bytes. Enum codes
+  and table values are found by binary search over sorted descriptor
+  entries.
+- Bulk and record writes check every value before the first store, so a
+  refusal costs no rollback. A patch checks its writes when staged and
+  applies them without further checks.
+- `StateImage::open` reads every element once to refuse a noncanonical image.
+  It allocates only the progression cursors.
+
+The layout spends space only on its declaration: the 132-byte pair fixture
+holds 128 bytes of values and a 4-byte presence bitmap, and the 256-byte
+status fixture packs 1000 two-bit codes into 250 bytes beside a 2-byte
+counter and 4 reserved bytes. Neither has padding.
+
+`cargo bench -p purrdf-model --bench layout` measures compilation, open and
+checked writes against the hand-written byte operations they replace.
+
 ## Measure a borrowed JSON workload
 
 The
