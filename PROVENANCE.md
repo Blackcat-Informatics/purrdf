@@ -708,9 +708,9 @@ follows the documented Node.js, npm, Python and Cargo startup controls.
 ## C ABI verification tool
 
 The C ABI header is the committed `crates/rdf-capi/include/purrdf.h`. The bundle
-binary compares its function declarations with the `no_mangle` exports of
-`crates/rdf-capi/src` and its version macros with the workspace version, using
-only the standard library.
+binary generates the header from `crates/rdf-capi/src` and the workspace version
+with its own reader of the Rust sources and compares the result byte for byte with
+the committed file, using only the standard library.
 
 ## Vendored generated projections (`generated/queries/`)
 

@@ -4879,10 +4879,10 @@ msgstr "构建"
 msgid ""
 "The library, header, and pkg-config file are produced by Cargo directly, and "
 "the header is the committed `purrdf.h`, packed unchanged after the bundle has "
-"verified it against the exported functions and the workspace version:"
+"checked it byte for byte against the header generated from the crate sources:"
 msgstr ""
 "库、头文件与 pkg-config 文件直接由 Cargo 生成，头文件是已提交的 `purrdf.h`，"
-"在打包程序对照导出函数与工作区版本验证后原样打包："
+"在打包程序确认其与由 crate 源码生成的头文件逐字节一致后原样打包："
 
 #: src/getting-started/c.md:25
 msgid "# build libpurrdf.{so,a} + purrdf.h + purrdf.pc and the tarball\n"

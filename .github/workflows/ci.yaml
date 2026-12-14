@@ -528,11 +528,10 @@ jobs:
         run: make fixed-hasher-qualification
 
   # The C-ABI header crates/rdf-capi/include/purrdf.h is a committed,
-  # SemVer-frozen contract that MUST stay a byte-exact projection of the crate's
-  # exported ABI. Nothing gated it before this job existed, so it silently
-  # drifted for three minor releases (missing the SHACL entry points).
-  # `make capi-check` checks the committed header against the exported
-  # functions and the workspace version and fails on any difference, then compiles + links + runs the C smoke test against it.
+  # SemVer-frozen contract that must stay a byte-exact projection of the crate's
+  # exported ABI. `make capi-check` generates the header from crates/rdf-capi/src
+  # and the workspace version, fails on any difference from the committed file,
+  # then compiles, links and runs the C smoke test against it.
   capi:
     if: github.event_name != 'workflow_dispatch' || !inputs.simd_projection
     runs-on: ubuntu-latest
