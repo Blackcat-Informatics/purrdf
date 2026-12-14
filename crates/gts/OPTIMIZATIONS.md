@@ -39,6 +39,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Append rows over a repeating vocabulary | `v2::SegmentWriter::new_live(sink)?.with_term_table(v2::TermTableBound::new(terms, bytes))?`, then `intern_term` and `add_lines` |
 | Close an incrementally written segment with an index | `v2::SegmentWriter::new_indexed(sink)?` (also `new_indexed_with_parity`, `new_indexed_live`), append, then `close_indexed(limit, &mut capacity)`; sparse `read_range` then serves it |
 | Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
+| List the segments and frames of a large unindexed generation 2 file | `v2::forward::walk_structure(&mut source, length, capacity, emit)`: heads and identifiers only, payloads skipped by seek |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Larger `zstd-rsyncable` units or window | `Writer::set_rsyncable_layout(RsyncableLayout::default().with_unit(n)?.with_window_log(w)?)` (also on `StreamWriter`; `codec::encode_chain_with_layout`; `MediumPlan::rsyncable_layout` in `purrdf-rdf`) |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
@@ -142,6 +143,16 @@ explicit trusted-input choice.
   terms per row) against 3.1 ms through folds, so the table trades a small
   per-row cost for stored size and for not holding a fold.
 
+- **Walk the structure of a file without reading payloads.**
+  `v2::forward::walk_structure` lists the segments and frames of a seekable
+  generation 2 file from frame heads and identifiers. It reads each frame's
+  heads, content record, storage record, identifier and signature list and
+  seeks over the payload, so the bytes read follow the frame and not its
+  payload (the `v2_structure_walk` test reads the same bytes within sixteen
+  per frame for payloads sixty-four times longer). It verifies the identifier
+  chain from the opener and each commit's count and root, and it does not
+  verify payload bytes; read a chosen segment fully for that. It issues small
+  reads and a seek per element, so a buffered reader gains nothing.
 - **Read selected frames by recorded offset.** A holder that records frame
   positions as it writes (`SegmentWriter::recording_positions`, drained with
   `take_frame_positions`) can keep its own look-aside index and read a frame
