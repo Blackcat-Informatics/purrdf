@@ -26,8 +26,6 @@ const NESTING: usize = 256;
 /// The longest prefix that names an item's kind, in bytes: an array head and
 /// a kind.
 const PREFIX_LEN: usize = 18;
-/// The longest head of a byte string.
-const HEAD_BYTES: u64 = 9;
 
 type Digest = [u8; DIGEST_LENGTH];
 
@@ -925,9 +923,13 @@ impl<R: Read + Seek> Walker<'_, R> {
         let payload = elements[FrameField::Payload as usize];
         let identifier = elements[FrameField::Identifier as usize];
 
-        // The payload's head gives the stored length.
+        // The payload's head gives the stored length. The first byte gives the
+        // head's extent, and only that extent is read: no body byte is read.
         self.scratch.clear();
-        self.read_at(payload.0, (payload.1 - payload.0).min(HEAD_BYTES))?;
+        self.read_at(payload.0, 1)?;
+        let extent = head_extent(self.scratch[0]) as u64;
+        self.scratch.clear();
+        self.read_at(payload.0, extent.min(payload.1 - payload.0))?;
         let mut cursor = self.scratch.as_slice();
         let stored = head::read_argument(&mut cursor, head::BYTES).ok_or(WalkError::Frame {
             segment,
