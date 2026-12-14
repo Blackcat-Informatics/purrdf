@@ -180,6 +180,13 @@ distinct = "fuzz input conversion is part of the external instrumented harness"
 holder = "libfuzzer-sys"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
+[packages.bitflags]
+category = "transitive:cbindgen"
+reason = "bit-set flag types inside rustix, which tempfile uses; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to rustix's operating-system bindings; no first-party code calls it"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
 [packages.bumpalo]
 category = "transitive:wasm-bindgen"
 reason = "bump allocator for the wasm-bindgen macro backend"
@@ -198,6 +205,12 @@ category = "binding"
 reason = "Generate Rust readers and builders from the Cap’n Proto schemas in the isolated host tool"
 distinct = "The RDF adapter consumes checked-in Rust bindings and does not implement schema compilation"
 metrics = { direct = true, exclusive_closure = 3, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.cbindgen]
+category = "binding"
+reason = "generates the C header from the purrdf-capi sources at build time; it is purrdf-capi's build-time C header generator and is not linked into any shipped library"
+distinct = "The header must match the exported C interface exactly and cbindgen reads the Rust syntax tree; no first-party code parses Rust sources into C declarations"
+metrics = { direct = true, exclusive_closure = 24, release = false, wasm = false, build_script = true, proc_macro = false }
 
 [packages.cc]
 category = "transitive:libfuzzer-sys"
@@ -220,6 +233,27 @@ distinct = "embedded I/O support in the external Cap’n Proto runtime; the RDF 
 holder = "capnp"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
+[packages.equivalent]
+category = "transitive:cbindgen"
+reason = "key-equivalence trait for indexmap lookups; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to indexmap; no first-party code calls it"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.errno]
+category = "transitive:cbindgen"
+reason = "reads and sets the operating-system error number for rustix on platforms without the Linux raw backend; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to rustix's system-call layer; PurRDF has no operating-system bindings of its own"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.fastrand]
+category = "transitive:cbindgen"
+reason = "pseudorandom names for the temporary files that tempfile creates; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to tempfile; the header generator needs no randomness of PurRDF's and no first-party code calls it"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
 [packages.find-msvc-tools]
 category = "transitive:libfuzzer-sys"
 reason = "locates the Windows toolchain for the isolated fuzz build"
@@ -231,13 +265,34 @@ metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false
 category = "runtime"
 reason = "native OS entropy for SPARQL RAND()/UUID() seeds and GTS test keys"
 distinct = "operating-system entropy for SPARQL RAND()/UUID() seeds and GTS test keys; PurRDF has no entropy source of its own"
-metrics = { direct = true, exclusive_closure = 2, release = true, wasm = false, build_script = true, proc_macro = false }
+metrics = { direct = true, exclusive_closure = 0, release = true, wasm = false, build_script = true, proc_macro = false }
+
+[packages.hashbrown]
+category = "transitive:cbindgen"
+reason = "hash table behind indexmap; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to indexmap; PurRDF's own tables use the fixed-key hasher and never this one"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
 [packages.heck]
 category = "transitive:pyo3"
 reason = "identifier case conversion for the pyo3 derive macros"
 distinct = "identifier case conversion inside the pyo3 derive macros; no first-party code calls it"
 holder = "pyo3"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.indexmap]
+category = "transitive:cbindgen"
+reason = "insertion-ordered maps for cbindgen's parsed items and for toml tables; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to cbindgen's item tracking; no first-party code calls it"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.itoa]
+category = "transitive:cbindgen"
+reason = "integer formatting inside serde_json; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to serde_json; no first-party code calls it"
+holder = "cbindgen"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
 [packages.jobserver]
@@ -266,6 +321,27 @@ reason = "fuzz runtime for the excluded and unpublished GTS fuzz workspace"
 distinct = "the instrumented fuzz runtime is external development tooling, not shipped container code"
 metrics = { direct = true, exclusive_closure = 9, release = false, wasm = false, build_script = true, proc_macro = false }
 
+[packages.linux-raw-sys]
+category = "transitive:cbindgen"
+reason = "Linux system-call numbers and structures for rustix; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to rustix's system-call layer; PurRDF has no operating-system bindings of its own"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.log]
+category = "transitive:cbindgen"
+reason = "logging facade that cbindgen reports its progress through; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to cbindgen; no first-party code logs through it"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.memchr]
+category = "transitive:cbindgen"
+reason = "byte search inside serde_json; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to serde_json; first-party byte search lives in purrdf-lex and never goes through this package"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
 [packages.once_cell]
 category = "transitive:pyo3"
 reason = "lazy statics for pyo3"
@@ -290,7 +366,7 @@ metrics = { direct = true, exclusive_closure = 0, release = true, wasm = true, b
 category = "binding"
 reason = "Python extension-module bindings (purrdf-python)"
 distinct = "the CPython extension-module boundary for purrdf-python; PurRDF has no Python FFI of its own"
-metrics = { direct = true, exclusive_closure = 9, release = false, wasm = false, build_script = true, proc_macro = false }
+metrics = { direct = true, exclusive_closure = 7, release = false, wasm = false, build_script = true, proc_macro = false }
 
 [packages.pyo3-build-config]
 category = "transitive:pyo3"
@@ -334,12 +410,54 @@ distinct = "internal to getrandom's operating-system entropy bindings; PurRDF ha
 holder = "getrandom"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = false, build_script = false, proc_macro = false }
 
+[packages.rustix]
+category = "transitive:cbindgen"
+reason = "safe operating-system calls that tempfile makes to create and remove temporary files; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to tempfile; PurRDF has no operating-system bindings of its own"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = true, proc_macro = false }
+
 [packages.rustversion]
 category = "transitive:wasm-bindgen"
 reason = "rustc version conditionals for wasm-bindgen"
 distinct = "internal to wasm-bindgen's JavaScript binding; PurRDF has no JavaScript FFI of its own"
 holder = "wasm-bindgen"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = true, proc_macro = true }
+
+[packages.serde]
+category = "transitive:cbindgen"
+reason = "serialization traits that cbindgen derives for its configuration and parsed items; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to cbindgen; no first-party code uses serde"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = true, proc_macro = false }
+
+[packages.serde_core]
+category = "transitive:cbindgen"
+reason = "trait core that serde and the TOML crates share; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to serde; no first-party code calls it"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = true, proc_macro = false }
+
+[packages.serde_derive]
+category = "transitive:cbindgen"
+reason = "derive macros for cbindgen's configuration types; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to serde's derive support; a proc macro that runs only when cbindgen compiles"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = true }
+
+[packages.serde_json]
+category = "transitive:cbindgen"
+reason = "reads the cargo metadata that cbindgen consumes; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to cbindgen's metadata reading; first-party JSON handling lives in purrdf-lex and is not used by cbindgen"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = true, proc_macro = false }
+
+[packages.serde_spanned]
+category = "transitive:cbindgen"
+reason = "span tracking for values that the TOML parser reports; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to the toml package; no first-party code calls it"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
 [packages.shlex]
 category = "transitive:libfuzzer-sys"
@@ -352,6 +470,7 @@ metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false
 category = "oracle"
 reason = "Rust source parser for the source-census tests in rdf and shapes and the unpublished helper-census tool"
 distinct = "the Rust source parser behind the source census tests and the helper census; PurRDF has no Rust parser of its own"
+duplicate_reason = "syn 3 is the version the workspace and the rest of the tree use; syn 2 is reached only through cbindgen, the build-time C header generator of purrdf-capi, and is skipped in deny.toml until cbindgen moves to syn 3"
 metrics = { direct = true, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
 [packages.target-lexicon]
@@ -360,6 +479,41 @@ reason = "target triple parsing for pyo3-build-config"
 distinct = "internal to pyo3's CPython binding; PurRDF has no Python FFI of its own"
 holder = "pyo3"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = true, proc_macro = false }
+
+[packages.tempfile]
+category = "transitive:cbindgen"
+reason = "scratch files that cbindgen writes while it runs; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to cbindgen; no first-party code calls it"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.toml]
+category = "transitive:cbindgen"
+reason = "parses cbindgen.toml, the header generator's configuration; the version 0.9 line has no newer release that avoids this closure; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to cbindgen's configuration reading; purrdf-toml serves PurRDF's own documents and cbindgen does not use it"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.toml_datetime]
+category = "transitive:cbindgen"
+reason = "TOML date and time values for the toml package; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to the toml package; no first-party code calls it"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.toml_parser]
+category = "transitive:cbindgen"
+reason = "TOML tokenizer and event parser for the toml package; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to the toml package; no first-party code calls it"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.toml_writer]
+category = "transitive:cbindgen"
+reason = "TOML text writer for the toml package; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to the toml package; no first-party code calls it"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
 [packages.unicode-ident]
 category = "transitive:proc-macro2"
@@ -412,4 +566,19 @@ metrics = { direct = false, exclusive_closure = 0, release = true, wasm = false,
 category = "runtime"
 reason = "GetCurrentThreadStackLimits declarations for purrdf-stack on Windows; also terminal detection through anstream"
 distinct = "platform declarations for thread stack limits on Windows; bindings to the operating system, not a job PurRDF implements"
-metrics = { direct = true, exclusive_closure = 2, release = true, wasm = false, build_script = false, proc_macro = false }
+metrics = { direct = true, exclusive_closure = 0, release = true, wasm = false, build_script = false, proc_macro = false }
+
+[packages.winnow]
+category = "transitive:cbindgen"
+reason = "parser-combinator library for the TOML parser, resolved at 0.7 through toml 0.9 and at 1.0 through toml_parser"
+distinct = "internal to the TOML parsers; no first-party code calls it"
+holder = "cbindgen"
+duplicate_reason = "the 0.7 line is reached only through cbindgen's toml 0.9 and the 1.0 line through toml_parser; the duplicate exists only in the build-time header generator and is skipped in deny.toml until cbindgen moves to the newer release"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
+
+[packages.zmij]
+category = "transitive:cbindgen"
+reason = "float formatting inside serde_json; reached only through cbindgen, the build-time C header generator of purrdf-capi"
+distinct = "internal to serde_json; first-party number formatting lives in purrdf-xsd"
+holder = "cbindgen"
+metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = true, proc_macro = false }

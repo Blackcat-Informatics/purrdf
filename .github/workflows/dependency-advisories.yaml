@@ -295,7 +295,7 @@ jobs:
           set -euo pipefail
           evidence="$RUNNER_TEMP/advisory-evidence"
           mkdir -p "$evidence/pypi"
-          "$GATE" pypi-pins --root "$AUDITED" --out "$evidence/pypi/pins.jsonl"
+          "$GATE" pypi-pins --root "$AUDITED" --tools-root . --out "$evidence/pypi/pins.jsonl"
           : > "$evidence/pypi/records.jsonl"
           # PyPI records a yank (PEP 592) on the release; osv-scanner does not report it.
           while IFS= read -r pin; do

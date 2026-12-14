@@ -10,7 +10,7 @@
 //! advisory-gate lock-state --root DIR [--tools-root DIR]
 //! advisory-gate reference-time --checkout DIR --ref REF
 //! advisory-gate freshness --checkout DIR --revision SHA --max-age-days N --receipt FILE [--as-of SECONDS]
-//! advisory-gate pypi-pins --root DIR --out FILE
+//! advisory-gate pypi-pins --root DIR --out FILE [--tools-root DIR]
 //! advisory-gate evaluate --exceptions FILE --manifest FILE --out FILE --pypi FILE
 //!                        [--root DIR] [--osv FILE]... [--cargo-deny FILE=LOCK]... [--registry FILE=LOCK]...
 //! advisory-gate verify-evidence --root DIR --evidence DIR [--as-of SECONDS]
@@ -122,6 +122,8 @@ fn write(path: &Path, text: &str) -> Outcome {
 struct Audit {
     locks: Vec<inventory::Lock>,
     tools: Vec<inventory::Tool>,
+    root: PathBuf,
+    tools_root: PathBuf,
 }
 
 impl Audit {
@@ -132,13 +134,31 @@ impl Audit {
         let paths = one(inventory::tracked(root))?;
         let locks = one(inventory::locks(root, &paths))?;
         let anchor = one(inventory::required_locks(tools_root))?;
+        let downloads = read(&tools_root.join(DOWNLOADS))?;
         let tools = inventory::tools(
             tools_root,
             &read(&tools_root.join(TOOLS))?,
-            &read(&tools_root.join(DOWNLOADS))?,
+            &downloads,
             &anchor,
         )?;
-        Ok(Self { locks, tools })
+        let mut locks = locks;
+        locks.extend(inventory::workflow_locks(&locks, &anchor, &downloads));
+        locks.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(Self {
+            locks,
+            tools,
+            root: root.to_path_buf(),
+            tools_root: tools_root.to_path_buf(),
+        })
+    }
+
+    /// The checkout that `lock` is read from.
+    fn root_of(&self, lock: &inventory::Lock) -> &Path {
+        if lock.workflow {
+            &self.tools_root
+        } else {
+            &self.root
+        }
     }
 
     fn state(&self) -> String {
@@ -162,7 +182,7 @@ fn inventory_command(arguments: &Arguments) -> Outcome {
         if lock.kind != inventory::Kind::Cargo {
             staged += 1;
             let relative = format!("stage/{staged}/{}", lock.kind.staged_name(&lock.path));
-            let bytes = one(inventory::staged_bytes(&root, lock))?;
+            let bytes = one(inventory::staged_bytes(audit.root_of(lock), lock))?;
             let target = out.join(&relative);
             one(target
                 .parent()
@@ -192,19 +212,18 @@ fn inventory_command(arguments: &Arguments) -> Outcome {
     Ok(())
 }
 
-/// Every registry version pinned by the Python locks among `locks`, keyed by lock.
-fn python_pins<'a>(
-    root: &Path,
-    locks: impl Iterator<Item = (&'a str, inventory::Kind)>,
+/// Every registry version pinned by the Python locks `(label, kind, file)`, keyed by label.
+fn python_pins(
+    locks: impl Iterator<Item = (String, inventory::Kind, PathBuf)>,
 ) -> Outcome<BTreeSet<(String, pypi::Pin)>> {
     let mut pinned = BTreeSet::new();
-    for (path, kind) in locks {
+    for (label, kind, file) in locks {
         if !matches!(kind, inventory::Kind::Uv | inventory::Kind::Requirements) {
             continue;
         }
-        let text = read(&root.join(path))?;
-        for pin in one(pypi::pins(kind, &text).map_err(|error| format!("{path}: {error}")))? {
-            pinned.insert((path.to_owned(), pin));
+        let text = read(&file)?;
+        for pin in one(pypi::pins(kind, &text).map_err(|error| format!("{label}: {error}")))? {
+            pinned.insert((label.clone(), pin));
         }
     }
     Ok(pinned)
@@ -212,13 +231,14 @@ fn python_pins<'a>(
 
 /// Lists the pinned Python versions, one JSON object per line, for the registry lookup.
 fn pypi_pins_command(arguments: &Arguments) -> Outcome {
-    let root = arguments.root()?;
-    let paths = one(inventory::tracked(&root))?;
-    let locks = one(inventory::locks(&root, &paths))?;
-    let pinned = python_pins(
-        &root,
-        locks.iter().map(|lock| (lock.path.as_str(), lock.kind)),
-    )?;
+    let audit = Audit::of(&arguments.root()?, &arguments.tools_root()?)?;
+    let pinned = python_pins(audit.locks.iter().map(|lock| {
+        (
+            lock.path.clone(),
+            lock.kind,
+            audit.root_of(lock).join(lock.file()),
+        )
+    }))?;
     let lines: String = pinned
         .iter()
         .map(|(lockfile, (name, version))| {
@@ -456,21 +476,22 @@ fn evaluate_command(arguments: &Arguments) -> Outcome {
         }
     }
     let root = arguments.root()?;
-    let expected = python_pins(
-        &root,
-        entries.iter().filter_map(|(path, _, kind)| {
-            Some((path.as_str(), inventory::Kind::from_label(kind)?))
-        }),
-    )?;
+    let manifest_dir = Path::new(arguments.one("manifest")?)
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let expected = python_pins(entries.iter().filter_map(|(path, staged, kind)| {
+        Some((
+            path.clone(),
+            inventory::Kind::from_label(kind)?,
+            manifest_dir.join(staged.as_deref()?),
+        ))
+    }))?;
     match read(Path::new(arguments.one("pypi")?))
         .and_then(|text| pypi::parse_records(&text, &expected))
     {
         Ok(mut more) => found.append(&mut more),
         Err(mut more) => problems.append(&mut more),
     }
-    let manifest_dir = Path::new(arguments.one("manifest")?)
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let mut used = vec![false; accepted.len()];
     let mut excepted = Vec::new();
     for finding in &mut found {

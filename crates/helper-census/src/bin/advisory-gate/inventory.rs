@@ -105,12 +105,28 @@ pub(crate) fn classify(path: &str) -> Result<Option<Kind>, String> {
     })
 }
 
+/// The label prefix of a lock that the workflow's own revision consumes and that the audited
+/// source carries differently or not at all.
+const WORKFLOW_LABEL: &str = "workflow:";
+
 /// One audited lock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Lock {
+    /// The label the audit reports the lock under; the repository-relative path of the file,
+    /// behind [`WORKFLOW_LABEL`] when the lock is the workflow revision's copy of a path that
+    /// the audited source also tracks.
     pub(crate) path: String,
     pub(crate) kind: Kind,
     pub(crate) sha256: String,
+    /// Whether the file is read from the workflow's own revision, not the audited source.
+    pub(crate) workflow: bool,
+}
+
+impl Lock {
+    /// The repository-relative path of the file that the lock is read from.
+    pub(crate) fn file(&self) -> &str {
+        self.path.strip_prefix(WORKFLOW_LABEL).unwrap_or(&self.path)
+    }
 }
 
 /// One installed release tool with an advisory route.
@@ -162,6 +178,7 @@ pub(crate) fn locks(root: &Path, paths: &[String]) -> Result<Vec<Lock>, String> 
             path: path.clone(),
             kind,
             sha256: hex::encode(&Sha256::digest(&bytes)),
+            workflow: false,
         });
     }
     found.sort_by(|left, right| left.path.cmp(&right.path));
@@ -172,7 +189,7 @@ pub(crate) fn locks(root: &Path, paths: &[String]) -> Result<Vec<Lock>, String> 
 /// staged copy is the content the recorded digest describes.
 pub(crate) fn staged_bytes(root: &Path, lock: &Lock) -> Result<Vec<u8>, String> {
     let bytes =
-        fs::read(root.join(&lock.path)).map_err(|error| format!("{}: {error}", lock.path))?;
+        fs::read(root.join(lock.file())).map_err(|error| format!("{}: {error}", lock.path))?;
     if hex::encode(&Sha256::digest(&bytes)) != lock.sha256 {
         return Err(format!(
             "{}: the lock changed after it was digested; rerun the audit",
@@ -180,6 +197,44 @@ pub(crate) fn staged_bytes(root: &Path, lock: &Lock) -> Result<Vec<u8>, String> 
         ));
     }
     Ok(bytes)
+}
+
+/// The locks that the release downloads name and that the workflow's own revision installs from,
+/// where the audited source does not carry the same file. A workflow that audits an earlier
+/// source still installs its tooling from its own locks, so those are audited with the source's.
+/// A lock the source also tracks under the same path with other content is kept under a
+/// [`WORKFLOW_LABEL`] label.
+pub(crate) fn workflow_locks(audited: &[Lock], workflow: &[Lock], downloads: &str) -> Vec<Lock> {
+    let named: BTreeSet<&str> = downloads
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let columns: Vec<&str> = line.split('\t').collect();
+            let [_, _, _, _, kind, value] = columns[..] else {
+                return None;
+            };
+            matches!(kind, "lockfile" | "source-lock")
+                .then(|| value.split('|').next().unwrap_or(value))
+        })
+        .collect();
+    workflow
+        .iter()
+        .filter(|lock| lock.kind != Kind::Cargo && named.contains(lock.path.as_str()))
+        .filter_map(
+            |lock| match audited.iter().find(|own| own.path == lock.path) {
+                Some(own) if own.sha256 == lock.sha256 => None,
+                Some(_) => Some(Lock {
+                    path: format!("{WORKFLOW_LABEL}{}", lock.path),
+                    workflow: true,
+                    ..lock.clone()
+                }),
+                None => Some(Lock {
+                    workflow: true,
+                    ..lock.clone()
+                }),
+            },
+        )
+        .collect()
 }
 
 /// Every lock of `root`, which must track each lock that a checkout ships.
@@ -267,7 +322,9 @@ pub(crate) fn tools(
                 let text = fs::read_to_string(root.join(source)).unwrap_or_default();
                 match pin {
                     Some(pin) => pinned(root, pin, literal, &text),
-                    None => has_version(line, literal) || has_version(&text, literal),
+                    None => {
+                        bound_version(line.split('\t').nth(3).unwrap_or_default(), &text, literal)
+                    }
                 }
             });
         if !in_source {
@@ -356,6 +413,50 @@ fn pinned(root: &Path, pin: &str, version: &str, text: &str) -> bool {
             line.strip_prefix(prefix)
                 .is_some_and(|rest| rest.starts_with(version) && has_version(rest, version))
         })
+    })
+}
+
+/// Whether the acquisition `selector` installs `version`, read from the acquisition itself and
+/// not from other text of its source file: a selector that names a variable (`npm-${NPM_VERSION}`)
+/// is bound by that variable's definition in `text`; a selector that names the version carries
+/// it; any other selector is bound by the version segment of the release URL in `text`.
+fn bound_version(selector: &str, text: &str, version: &str) -> bool {
+    let mut variables = Vec::new();
+    let mut rest = selector;
+    while let Some(start) = rest.find("${") {
+        let Some(end) = rest[start..].find('}') else {
+            return false;
+        };
+        variables.push(&rest[start + 2..start + end]);
+        rest = &rest[start + end + 1..];
+    }
+    if !variables.is_empty() {
+        return variables.iter().any(|name| defined_as(text, name, version));
+    }
+    if has_version(selector, version) {
+        return true;
+    }
+    text.lines().any(|line| {
+        line.contains("/download/")
+            && line
+                .split('/')
+                .any(|segment| segment == version || segment.strip_prefix('v') == Some(version))
+    })
+}
+
+/// Whether `text` defines the variable `name` as exactly `version` (`NAME: 1.2.3`,
+/// `NAME=1.2.3` or `NAME := 1.2.3`).
+fn defined_as(text: &str, name: &str, version: &str) -> bool {
+    text.lines().any(|line| {
+        let Some(rest) = line.trim_start().strip_prefix(name) else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        let value = rest
+            .strip_prefix(":=")
+            .or_else(|| rest.strip_prefix(':'))
+            .or_else(|| rest.strip_prefix('='));
+        value.is_some_and(|value| value.trim().trim_matches(['"', '\'']) == version)
     })
 }
 
@@ -549,6 +650,86 @@ mod tests {
     }
 
     #[test]
+    fn a_variable_archive_is_bound_to_its_definition_and_not_to_other_text() {
+        let dir = std::env::temp_dir().join(format!("advisory-var-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("scratch directory");
+        let row = "npm\tnpm\tflow.yaml\tnpm-${NPM_VERSION}.tgz\tsha256\tabc\n";
+        let ledger = |version: &str| {
+            format!(
+                "[[tool]]\nkey = \"npm\"\necosystem = \"npm\"\npackage = \"npm\"\nversion = \"{version}\"\n"
+            )
+        };
+        fs::write(
+            dir.join("flow.yaml"),
+            "# npm 11.6.4 was the previous release\nenv:\n  NPM_VERSION: 11.6.5\n",
+        )
+        .expect("source");
+        assert!(
+            tools(&dir, &ledger("11.6.5"), row, &[]).is_ok(),
+            "the version the variable defines"
+        );
+        assert!(
+            tools(&dir, &ledger("11.6.4"), row, &[]).is_err(),
+            "a version that only a comment names"
+        );
+        let download = "uv\tuv\tflow.yaml\tuv-x86_64.tar.gz\tsha256\tabc\n";
+        let uv = "[[tool]]\nkey = \"uv\"\necosystem = \"PyPI\"\npackage = \"uv\"\nversion = \"0.13.10\"\n";
+        fs::write(
+            dir.join("flow.yaml"),
+            "curl https://example.org/releases/download/0.13.10/$artifact\n",
+        )
+        .expect("source");
+        assert!(
+            tools(&dir, uv, download, &[]).is_ok(),
+            "the release URL segment"
+        );
+        fs::write(
+            dir.join("flow.yaml"),
+            "uv --version | grep 'uv 0.13.10'\ncurl https://example.org/releases/download/0.13.1/$artifact\n",
+        )
+        .expect("source");
+        assert!(
+            tools(&dir, uv, download, &[]).is_err(),
+            "the URL names another version and the check text is not the acquisition"
+        );
+    }
+
+    #[test]
+    fn a_workflow_lock_is_audited_beside_the_source_and_never_in_its_place() {
+        let lock = |path: &str, digest: &str| Lock {
+            path: path.to_owned(),
+            kind: Kind::Requirements,
+            sha256: digest.to_owned(),
+            workflow: false,
+        };
+        let downloads = "n\tk\tw.yaml\tuv pip sync\tlockfile\tscripts/b-requirements.txt\nn\tk\tw.yaml\tuv pip sync\tlockfile\tscripts/p-requirements.txt\n";
+        let workflow = [
+            lock("scripts/b-requirements.txt", "b"),
+            lock("scripts/p-requirements.txt", "p"),
+            lock("scripts/unnamed-requirements.txt", "u"),
+        ];
+        let source = [lock("scripts/p-requirements.txt", "old")];
+        let added = workflow_locks(&source, &workflow, downloads);
+        let labels: Vec<&str> = added.iter().map(|lock| lock.path.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "scripts/b-requirements.txt",
+                "workflow:scripts/p-requirements.txt"
+            ],
+            "a lock the source lacks, and one it carries differently; an unnamed lock is not audited"
+        );
+        assert!(added.iter().all(|lock| lock.workflow));
+        assert_eq!(added[1].file(), "scripts/p-requirements.txt");
+        let same = [lock("scripts/p-requirements.txt", "p")];
+        assert_eq!(
+            workflow_locks(&same, &workflow, downloads).len(),
+            1,
+            "an identical copy is audited once"
+        );
+    }
+
+    #[test]
     fn a_lock_that_changes_after_its_digest_is_not_staged() {
         let dir = std::env::temp_dir().join(format!("advisory-stage-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("scratch directory");
@@ -557,6 +738,7 @@ mod tests {
             path: "a.lock".to_owned(),
             kind: Kind::Cargo,
             sha256: hex::encode(&Sha256::digest(b"one")),
+            workflow: false,
         };
         assert_eq!(staged_bytes(&dir, &lock), Ok(b"one".to_vec()));
         fs::write(dir.join("a.lock"), b"two").expect("changed lock");
@@ -569,6 +751,7 @@ mod tests {
             path: path.to_owned(),
             kind: Kind::Cargo,
             sha256: digest.to_owned(),
+            workflow: false,
         };
         let tool = Tool {
             ecosystem: "PyPI".to_owned(),
