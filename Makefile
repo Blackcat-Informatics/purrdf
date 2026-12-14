@@ -60,7 +60,7 @@ override CARGO_POLICY_FUZZ := crates/gts/fuzz
 PURRDF_RATCHET_BASE ?= origin/main
 
 .PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags release-advisory-evidence w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
-	capi-build capi-header capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv miri geo-determinism geodtest
+	capi-header capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv miri geo-determinism geodtest
 
 # The changelog generator is pinned so the detailed CHANGELOG.md history stays
 # byte-reproducible across machines. GitHub uses a separately reviewed summary.
@@ -163,8 +163,6 @@ workspace-gate: ## Run the compiler and hygiene checks behind the hosted `worksp
 	python3 scripts/check-licenses.py
 	python3 scripts/fetch-locked-deps.py
 	python3 scripts/package-licenses.py --self-test
-	python3 scripts/capi-header.py --self-test
-	python3 scripts/build-capi-bundle.py --self-test
 	python3 scripts/build-private-wasm.py --self-test
 	python3 bindings/python/purrdf_build_backend.py --self-test
 	python3 scripts/package-licenses.py --check
@@ -1175,22 +1173,17 @@ playground: ## Assemble the standalone RDF-1.2 console into $(CARGO_TARGET_DIR)/
 playground-smoke: playground ## Smoke the assembled console's worker dispatch and every pane's package calls (Node-side; a CI gate).
 	PLAYGROUND_OUT="$(abspath $(PLAYGROUND_OUT))" node --test docs/playground/smoke/*.test.mjs
 
-capi-build: ## Build libpurrdf (cdylib + staticlib + header + pkg-config) via cargo-c.
-	cargo capi build -p purrdf-capi
-
 capi-header: ## Regenerate the committed purrdf.h ABI contract from the crate.
-	python3 scripts/capi-header.py --write $(CAPI_HEADER)
+	cargo run --locked -q -p purrdf-capi --bin purrdf-capi-bundle -- header --write
 
 capi-check: ## Verify the committed purrdf.h is current + the C smoke links and runs.
-	python3 scripts/capi-header.py --self-test
-	python3 scripts/capi-header.py --check $(CAPI_HEADER)
+	cargo test -p purrdf-capi --bin purrdf-capi-bundle --locked
+	cargo run --locked -q -p purrdf-capi --bin purrdf-capi-bundle -- header --check
 	cargo test -p purrdf-capi --test c_smoke --locked
 
-capi-install: ## Install libpurrdf + purrdf.pc + header to PREFIX (default /usr/local).
-	python3 scripts/package-licenses.py --profile c --check
-	cargo capi install -p purrdf-capi --prefix="$(if $(PREFIX),$(PREFIX),/usr/local)"
-	install -d "$(if $(PREFIX),$(PREFIX),/usr/local)/share/purrdf/licenses"
-	cp -R crates/rdf-capi/licenses/. "$(if $(PREFIX),$(PREFIX),/usr/local)/share/purrdf/licenses/"
+capi-install: capi-bundle ## Install libpurrdf, purrdf.pc, the header and the notices to PREFIX (default /usr/local).
+	set -e; set -- target/dist/purrdf-capi-*.tar.gz; test $$# -eq 1 || { echo "FAIL: expected one C bundle in target/dist" >&2; exit 1; }; \
+	tar --strip-components=1 -C "$(if $(PREFIX),$(PREFIX),/usr/local)" -xzf "$$1" --wildcards '*/include/*' '*/lib/*' '*/share/*'
 
 .PHONY: capi-bundle license-bundles python-release-check
 python-release-check: ## Build, audit and jointly install both exact Python distributions.
@@ -1201,4 +1194,4 @@ license-bundles: ## Regenerate recipient license texts, notice inventories and d
 	python3 scripts/package-licenses.py --write
 
 capi-bundle: ## Build and audit the native C distribution, including all recipient notices.
-	python3 scripts/build-capi-bundle.py
+	cargo run --locked -q -p purrdf-capi --bin purrdf-capi-bundle

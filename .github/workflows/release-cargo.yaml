@@ -302,25 +302,8 @@ jobs:
           python3 scripts/package-licenses.py --check
           python3 scripts/package-licenses.py --audit target/package/*.crate --require-cargo-set --receipt target/license-evidence-cargo.json
 
-      - name: Build C distribution through the pinned cargo-c
-        run: |
-          cargo_c_version='0.10.23+cargo-0.97.1'
-          cargo_c_archive="$RUNNER_TEMP/cargo-c-${cargo_c_version}.crate"
-          cargo_c_source="$RUNNER_TEMP/cargo-c-${cargo_c_version}"
-          # release-download: cargo-c
-          timeout 180 curl --fail --location --proto '=https' --tlsv1.2 \
-            --output "$cargo_c_archive" \
-            "https://crates.io/api/v1/crates/cargo-c/${cargo_c_version}/download"
-          echo "765f70795ad88866c93a6d2e0bed10131ff87596a228891337b9a2d9ceab8b10  $cargo_c_archive" \
-            | sha256sum --strict --check -
-          mkdir -p "$cargo_c_source"
-          tar -xzf "$cargo_c_archive" -C "$cargo_c_source" --strip-components=1
-          # The archive's lock names a yanked pin-project-lite; the audit applies the identical move.
-          bash scripts/move-cargo-c-yanked-pin.sh "$cargo_c_source"
-          # release-download: cargo-c-dependencies
-          CARGO_NET_OFFLINE=false cargo fetch --locked --manifest-path "$cargo_c_source/Cargo.toml"
-          cargo install --offline --path "$cargo_c_source" --locked
-          make capi-bundle
+      - name: Build C distribution
+        run: make capi-bundle
           python3 scripts/package-text-lexicons.py
           make w3c-earl W3C_EARL_DIR=target/dist
 
@@ -350,7 +333,7 @@ jobs:
       - name: Upload artifact license evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: license-evidence-cargo-c
+          name: license-evidence-capi
           if-no-files-found: error
           overwrite: true
           path: |
@@ -402,7 +385,7 @@ jobs:
       - name: Download audited release assets
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
         with:
-          name: license-evidence-cargo-c
+          name: license-evidence-capi
           path: target
       - name: Download audited crate archives
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
@@ -480,9 +463,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
-          metadata=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ARTIFACT_RUN/artifacts?name=license-evidence-cargo-c" |
+          metadata=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ARTIFACT_RUN/artifacts?name=license-evidence-capi" |
             jq -er --arg run "$ARTIFACT_RUN" --arg tag "$RELEASE_TAG" --arg sha "$RELEASE_SHA" '
-              [.artifacts[] | select(.expired == false and .name == "license-evidence-cargo-c"
+              [.artifacts[] | select(.expired == false and .name == "license-evidence-capi"
                 and (.workflow_run.id | tostring) == $run and .workflow_run.head_branch == $tag
                 and .workflow_run.head_sha == $sha)] |
               if length == 1 then .[0] else error("Expected one audited release artifact") end |

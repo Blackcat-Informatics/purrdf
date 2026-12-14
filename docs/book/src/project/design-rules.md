@@ -14,14 +14,12 @@ in the repository; this chapter explains the *why*.
 
 ## No semantic Cargo features, ever
 
-The workspace has **zero semantic feature flags**. Its sole feature declaration
-is the empty `purrdf-capi:capi = []` compatibility marker that `cargo-c`
-unconditionally enables when building the C ABI. The marker gates no code and
-must never appear in `cfg(feature = ...)`; CI verifies its exact empty shape and
+The workspace has **zero Cargo features**. No first-party package declares one,
+and no source uses `cfg(feature = ...)`; CI verifies that shape and
 scans Rust sources for feature-gated behavior. PurRDF is a data carrier, and
 optionality changes semantics per consumer — two builds of "the same version"
-that parse or serialize differently would defeat the whole point. No other
-`[features]`, no optional dependencies, and no feature-gated behavior. Every
+that parse or serialize differently would defeat the whole point. No
+`[features]` table, no optional dependencies, and no feature-gated behavior. Every
 consumer gets the same byte-identical semantics.
 
 ## Explicit application vocabularies

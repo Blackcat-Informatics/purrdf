@@ -1594,14 +1594,12 @@ fn derived_path(path: &str) -> bool {
         "${extracted}/",
         "$install_dir/",
         "${install_dir}/",
-        "$cargo_c_source/",
-        "${cargo_c_source}/",
         "$PURRDF_RELEASE_SOURCE/",
         "${PURRDF_RELEASE_SOURCE}/",
     ]
     .iter()
     .any(|prefix| path.starts_with(prefix))
-        || matches!(path, "$source" | "$cargo_c_source")
+        || matches!(path, "$source")
 }
 
 fn canonical_safe_pipeline(parsed: &ParsedShell, artifact: &str) -> bool {
@@ -1803,7 +1801,6 @@ fn canonical_repository_build_transition(command: &str, artifact: &str) -> bool 
     matches!(
         words.as_slice(),
         ["make", "capi-bundle"]
-            | ["bash", "scripts/move-cargo-c-yanked-pin.sh", _]
             | ["python3", "scripts/package-text-lexicons.py"]
             | ["make", "w3c-earl", _]
             | [
@@ -3877,16 +3874,9 @@ fn moving_selector_command(line: &str, source: &str) -> Option<&'static str> {
         let exact_registry = package.is_some_and(exact_cargo_identity)
             && version.is_some_and(exact_package_version)
             && tokens.contains(&"--locked");
-        let exact_local = [
-            ("$cargo_c_archive", "$cargo_c_source"),
-            ("$archive", "$source"),
-        ]
-        .iter()
-        .any(|(archive, extracted)| {
-            lower.contains(&format!(" --path \"{extracted}\""))
-                && lower.contains(" --locked")
-                && verified_local_archive(source, archive, extracted, line)
-        });
+        let exact_local = lower.contains(" --path \"$source\"")
+            && lower.contains(" --locked")
+            && verified_local_archive(source, "$archive", "$source", line);
         let exact = exact_registry || exact_local;
         if !exact {
             return Some("a cargo install without an exact version and lockfile");

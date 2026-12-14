@@ -97,7 +97,7 @@ and publisher settings. The complete setup and historical bootstrap receipts
 are in the release process document linked above.
 
 Eleven workspace members are deliberately never published to crates.io:
-`purrdf-args` (the command-line argument parser), `purrdf-capi` (built via cargo-c and distributed as `libpurrdf`),
+`purrdf-args` (the command-line argument parser), `purrdf-capi` (built directly with Cargo and distributed as `libpurrdf`),
 `purrdf-sparql-conformance` (the test harness), `purrdf-shacl-conformance`
 (checkout-bound SHACL corpus fixtures), `purrdf-hash-conformance` (frozen-vector
 suites), `purrdf-cli` (the command-line binary), `purrdf-envelope-probe`

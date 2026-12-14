@@ -512,19 +512,6 @@ fn serial_workflow(jobs: &Value) -> IoResult<()> {
     Ok(())
 }
 
-fn cargo_c_version(stdout: &str) -> IoResult<()> {
-    let release = stdout
-        .trim()
-        .strip_prefix("cargo-c ")
-        .ok_or_else(|| invalid("cargo-capi did not report its actual cargo-c version"))?;
-    if !release.starts_with("0.10.23+") || release.contains(char::is_whitespace) {
-        return Err(invalid(
-            "cargo-capi version differs from the pinned 0.10.23 header generator",
-        ));
-    }
-    Ok(())
-}
-
 fn executable(program: &str) -> IoResult<PathBuf> {
     let path = std::env::var_os("PATH").ok_or_else(|| invalid("PATH missing"))?;
     std::env::split_paths(&path)
@@ -627,15 +614,11 @@ pub(crate) fn run(case: &str) -> IoResult<()> {
         ("python", "python3", vec!["--version"]),
         ("node", "node", vec!["--version"]),
         ("binaryen", "wasm-opt", vec!["--version"]),
-        ("cargo-c", "cargo-capi", vec!["--version"]),
     ] {
         let path = executable(program)?;
         let observed = recorder.run(name, Command::new(&path).args(arguments))?;
         let stdout =
             String::from_utf8(observed.stdout).map_err(|error| invalid(error.to_string()))?;
-        if name == "cargo-c" {
-            recorder.check("pinned-cargo-c-version", || cargo_c_version(&stdout))?;
-        }
         recorder.evidence(
             &format!("{name}-executable"),
             super::phases::identity(&path)?,
@@ -1383,19 +1366,6 @@ mod tests {
             "protected"
         );
         assert!(directory.join("build/unit-fixture").exists());
-    }
-    #[test]
-    fn cargo_c_identity_refuses_successful_generic_help_and_wrong_release() {
-        cargo_c_version("cargo-c 0.10.23+cargo-0.97.0\n").unwrap();
-        for output in [
-            "cargo-c 0.10.22+cargo-0.96.0",
-            "cargo-c\nUsage: cargo capi",
-            "cargo-c 0.10.23\nUsage: cargo capi",
-            "cargo-c 0.10.230+cargo-0.97.0",
-            "",
-        ] {
-            assert!(cargo_c_version(output).is_err());
-        }
     }
     #[test]
     fn execution_windows_refuse_missing_and_reversed_clocks() {

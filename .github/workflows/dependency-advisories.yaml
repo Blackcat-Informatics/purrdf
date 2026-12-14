@@ -127,37 +127,6 @@ jobs:
           cp "$evidence/inventory/lock-state.txt" "$evidence/lock-state.txt"
           cp advisory-exceptions.toml "$evidence/advisory-exceptions.toml"
 
-      - name: Download the cargo-c source archive that the Cargo release builds
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo_c_version='0.10.23+cargo-0.97.1'
-          cargo_c_archive="$RUNNER_TEMP/cargo-c-${cargo_c_version}.crate"
-          cargo_c_source="$RUNNER_TEMP/cargo-c-${cargo_c_version}"
-          # release-download: cargo-c-lock-audit
-          timeout 180 curl --fail --location --proto '=https' --tlsv1.2 \
-            --output "$cargo_c_archive" \
-            "https://crates.io/api/v1/crates/cargo-c/${cargo_c_version}/download"
-          echo "765f70795ad88866c93a6d2e0bed10131ff87596a228891337b9a2d9ceab8b10  $cargo_c_archive" \
-            | sha256sum --strict --check -
-          mkdir -p "$cargo_c_source"
-          tar -xzf "$cargo_c_archive" -C "$cargo_c_source" --strip-components=1
-          # The release build moves the yanked pin-project-lite in this lock before it fetches.
-          bash scripts/move-cargo-c-yanked-pin.sh "$cargo_c_source"
-
-      - name: Route the cargo-c lock through the Cargo audit
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The Cargo release builds this archive, so its lock takes the Cargo audit route too.
-          cargo_c_source="$RUNNER_TEMP/cargo-c-0.10.23+cargo-0.97.1"
-          inventory="$RUNNER_TEMP/advisory-evidence/inventory"
-          mkdir -p "$inventory/stage/cargo-c"
-          cp "$cargo_c_source/Cargo.lock" "$inventory/stage/cargo-c/Cargo.lock"
-          jq '. + [{path: "cargo-c-0.10.23/Cargo.lock", kind: "archive-lock", staged: "stage/cargo-c/Cargo.lock"}]' \
-            "$inventory/manifest.json" > "$inventory/manifest.next"
-          mv "$inventory/manifest.next" "$inventory/manifest.json"
-
       - name: Audit every tracked Cargo lock
         shell: bash
         run: |
@@ -169,19 +138,10 @@ jobs:
           mkdir -p "$inputs"
           cargo --version --verbose > "$evidence/cargo-version.txt"
           cargo-deny --version > "$evidence/scanner-version.txt"
-          cargo_c_source="$RUNNER_TEMP/cargo-c-0.10.23+cargo-0.97.1"
-          jq -r '.[] | select(.kind == "cargo" or .kind == "archive-lock") | .path' "$evidence/inventory/manifest.json" > "$inputs/locks"
+          jq -r '.[] | select(.kind == "cargo") | .path' "$evidence/inventory/manifest.json" > "$inputs/locks"
           mapfile -t locks < "$inputs/locks"
-          # The directory holding a lock and its Cargo manifest: the checkout, or the release archive.
-          lock_directory() {
-            if [[ "$1" == "cargo-c-0.10.23/Cargo.lock" ]]; then
-              printf '%s/' "$cargo_c_source"
-            else
-              printf '%s/%s' "$AUDITED" "${1%Cargo.lock}"
-            fi
-          }
           for lock in "${locks[@]}"; do
-            directory="$(lock_directory "$lock")"
+            directory="$AUDITED/${lock%Cargo.lock}"
             manifest="${directory}Cargo.toml"
             if [[ ! -f "${directory}Cargo.lock" || -L "${directory}Cargo.lock" || ! -f "$manifest" || -L "$manifest" ]]; then
               echo "::error::Expected ordinary files for $lock and its Cargo manifest."

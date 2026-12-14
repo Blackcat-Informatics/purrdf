@@ -193,10 +193,6 @@ pub(crate) fn required_locks(root: &Path) -> Result<Vec<Lock>, String> {
     Ok(found)
 }
 
-/// The acquisitions of the one cargo-c archive the release builds: the audit must scan that
-/// archive's lock, so every row names the same digest.
-const CARGO_C_KEYS: [&str; 3] = ["cargo-c", "cargo-c-dependencies", "cargo-c-lock-audit"];
-
 /// The tool inventory read from its ledger, checked against the release downloads.
 pub(crate) fn tools(
     root: &Path,
@@ -326,24 +322,6 @@ pub(crate) fn tools(
                 "release download `{name}`: acquisition key `{key}` has no entry in the tool ledger"
             ));
         }
-    }
-    let archives: BTreeSet<&str> = downloads
-        .lines()
-        .filter_map(|line| {
-            let columns: Vec<&str> = line.split('\t').collect();
-            let [_, key, _, _, _, value] = columns[..] else {
-                return None;
-            };
-            CARGO_C_KEYS
-                .contains(&key)
-                .then(|| value.split('|').next().unwrap_or(value))
-        })
-        .collect();
-    if archives.len() > 1 {
-        problems.push(format!(
-            "release downloads: the cargo-c audit and release name different archives ({})",
-            archives.into_iter().collect::<Vec<_>>().join(", ")
-        ));
     }
     for key in covered.difference(&keys) {
         problems.push(format!("tool ledger: `{key}` names no release download"));
@@ -567,25 +545,6 @@ mod tests {
             )
             .is_err(),
             "a pin outside the checkout"
-        );
-    }
-
-    #[test]
-    fn the_cargo_c_audit_and_release_must_name_one_archive() {
-        let ledger = "[[tool]]\nkey = \"cargo-c\"\necosystem = \"crates.io\"\npackage = \"cargo-c\"\nversion = \"0.10.23\"\n\n[[tool]]\nkey = \"cargo-c-lock-audit\"\necosystem = \"crates.io\"\npackage = \"cargo-c\"\nversion = \"0.10.23\"\n";
-        let rows = |audit: &str| {
-            format!(
-                "a\tcargo-c\tn.yml\tcargo-c/0.10.23/download\tsha256\taaaa\nb\tcargo-c-lock-audit\tn.yml\tcargo-c/0.10.23/download\tsha256\t{audit}\n"
-            )
-        };
-        let root = Path::new("/nonexistent");
-        assert!(
-            tools(root, ledger, &rows("aaaa"), &[]).is_ok(),
-            "one archive"
-        );
-        assert!(
-            tools(root, ledger, &rows("bbbb"), &[]).is_err(),
-            "two archives"
         );
     }
 

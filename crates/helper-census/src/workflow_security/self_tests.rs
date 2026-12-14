@@ -263,23 +263,23 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     );
     let invalid_cargo = package_fixture_findings(
         ".github/workflows/fixture.yaml",
-        "run: cargo install cargo-c\n",
+        "run: cargo install cbindgen\n",
     );
     let valid_cargo = package_fixture_findings(
         ".github/workflows/fixture.yaml",
-        "run: cargo install cargo-c --version 0.10.23+cargo-0.97.1 --locked\n",
+        "run: cargo install cbindgen --version 0.29.4 --locked\n",
     );
     let moving_cargo_version = package_fixture_findings(
         ".github/workflows/fixture.yaml",
-        "run: cargo install cargo-c --version latest --locked\n",
+        "run: cargo install cbindgen --version latest --locked\n",
     );
     let wildcard_cargo_version = package_fixture_findings(
         ".github/workflows/fixture.yaml",
-        "run: cargo install cargo-c --version '*' --locked\n",
+        "run: cargo install cbindgen --version '*' --locked\n",
     );
     let variable_cargo_version = package_fixture_findings(
         ".github/workflows/fixture.yaml",
-        "run: cargo install cargo-c --version \"$VERSION\" --locked\n",
+        "run: cargo install cbindgen --version \"$VERSION\" --locked\n",
     );
     let variable_cargo_identity = package_fixture_findings(
         ".github/workflows/fixture.yaml",

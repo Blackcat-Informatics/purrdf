@@ -227,9 +227,8 @@ replaced and refuses them on every edge.
 
 ## 2. Hard constraints (violating these fails CI or review)
 
-* **No semantic Cargo features, ever.** The sole exception is the empty
-  `purrdf-capi:capi = []` marker that `cargo-c` requires; it gates no code and
-  never appears in `cfg(feature = ...)` (`helper-census --no-features`). No
+* **No Cargo features, ever.** No first-party package declares a feature, and
+  no source uses `cfg(feature = ...)` (`helper-census --no-features`). No
   optional dependency and no feature-gated behavior: a carrier whose semantics
   vary per consumer is not a carrier.
 * **Tooling and tests are Rust.** Checks, generators, gates and tests are

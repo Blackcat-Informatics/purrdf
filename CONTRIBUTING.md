@@ -23,9 +23,9 @@ Read [AGENTS.md](./AGENTS.md) and the canonical
 [Rust engineering guidelines](./docs/agents/RUST_GUIDELINES.md) before editing.
 They define the complete repository contracts and focused verification policy.
 
-- **No semantic Cargo features.** Every consumer observes the same engine
-  behavior. The sole exception is the empty, non-semantic cargo-c marker
-  documented in AGENTS.md; `helper-census --no-features` enforces the contract.
+- **No Cargo features.** Every consumer observes the same engine behavior, and
+  no first-party package declares a feature; `helper-census --no-features`
+  enforces the contract.
 - **The kernel stays clean.** `purrdf-core` must not depend on PyO3. Preserve
   the root and foundation dependency ring fences declared in `layers.toml` and
   enforced by `make rdf-core-hygiene`.
@@ -61,7 +61,7 @@ make metadata   # regenerate + verify generated artifacts (loss matrices, querie
 make check      # fmt, build, tests, hygiene gates
 make bench      # purrdf_testkit::bench benchmarks
 make wasm-pkg   # build the ESM/wasm package
-make capi-build # build libpurrdf via cargo-c
+make capi-bundle # build libpurrdf, purrdf.h and purrdf.pc and the C tarball
 ```
 
 Select focused checks for the behavior and consumers changed. Required hooks

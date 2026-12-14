@@ -84,8 +84,8 @@ Modes:
   --check-job-homes FILE
                      refuse an out-of-date shared-job reference
   --self-test        run the seeded fixtures and exit
-  --no-features      refuse Cargo features except the empty cargo-c marker,
-                     and feature predicates in Rust cfg invocations
+  --no-features      refuse any Cargo feature declaration and feature
+                     predicates in Rust cfg invocations
   --python-binding-tests
                      refuse Rust tests that the PyO3 extension never runs
   --workflow-security refuse mutable third-party actions and package selectors

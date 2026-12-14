@@ -21,12 +21,6 @@ package = "cargo-deny"
 version = "0.20.2"
 
 [[tool]]
-key = "cargo-c"
-ecosystem = "crates.io"
-package = "cargo-c"
-version = "0.10.23"
-
-[[tool]]
 key = "mdbook"
 ecosystem = "crates.io"
 package = "mdbook"
@@ -81,14 +75,6 @@ key = "syft-runtime"
 ecosystem = "Go"
 package = "github.com/anchore/syft"
 version = "1.42.3"
-
-[[unscanned]]
-key = "cargo-c-dependencies"
-reason = "The locked graph is inside the downloaded cargo-c source archive; the audit downloads the same digest-pinned archive and scans its Cargo.lock (cargo-c-lock-audit)."
-
-[[unscanned]]
-key = "cargo-c-lock-audit"
-reason = "This row is the audit's own download of the cargo-c source archive, whose Cargo.lock it scans."
 
 [[unscanned]]
 key = "binaryen"

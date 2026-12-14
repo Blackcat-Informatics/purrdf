@@ -128,10 +128,9 @@ geographic host entries are documented in [GeoSPARQL](sparql/geosparql.md).
 
 ## Two design rules worth knowing on day one
 
-**No semantic Cargo features.** Every consumer gets the same byte-identical
-semantics. The sole feature declaration is the empty `purrdf-capi:capi = []`
-compatibility marker required by `cargo-c`; it gates no code. CI refuses other
-features, optional dependencies and feature-gated behavior.
+**No Cargo features.** Every consumer gets the same byte-identical semantics.
+No first-party package declares a feature. CI refuses features, optional
+dependencies and feature-gated behavior.
 
 **Application vocabularies are explicit.** PurRDF is a toolkit, not an ontology.
 Structural Markdown and ordered JSON provide named standard profiles; callers

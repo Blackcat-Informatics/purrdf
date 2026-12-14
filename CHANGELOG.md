@@ -11638,8 +11638,8 @@ called out below with what a consumer must do.
 
 ### Features
 
-- **capi:** Make purrdf.h reproducible via cargo-c `capi` marker + regenerate canonically
-- **capi:** Make purrdf.h reproducible via cargo-c `capi` marker + gate it in CI
+- **capi:** Make purrdf.h reproducible via a `capi` marker + regenerate canonically
+- **capi:** Make purrdf.h reproducible via a `capi` marker + gate it in CI
 - **wasm:** Add reproducible wasm-pkg-size budget gate (binaryen pinned)
 - **wasm:** CI-gated wasm artifact size budget
 - **wasm:** Expose SHACL + RDFC-1.0 canonicalize/isomorphic on the package surface

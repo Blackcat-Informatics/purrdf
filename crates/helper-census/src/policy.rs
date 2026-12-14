@@ -7,7 +7,7 @@
 //! resolve at dlopen. Its `test = false` library cannot run Rust tests: Python
 //! surface assertions belong in bindings/python/tests, and engine assertions
 //! in the Rust crate that owns the engine. Cargo's sole allowed first-party
-//! feature is the empty cargo-c marker purrdf-capi:capi; it gates no code.
+//! feature is declared by no first-party package.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -21,7 +21,6 @@ use syn::parse::{ParseStream, Parser};
 use syn::{Expr, Token};
 
 const PYTHON_SOURCE: &str = "bindings/python/src";
-const CAPI: &str = "purrdf-capi";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Rule {
@@ -268,7 +267,6 @@ pub(crate) fn workspace_packages(
 /// declarations. External packages are outside this first-party policy.
 fn feature_maps(metadata: &Value) -> Result<Vec<String>, String> {
     let mut findings = Vec::new();
-    let mut saw_capi = false;
     for package in workspace_packages(metadata)? {
         let package = package?;
         let name = package["name"].as_str().ok_or("package has no name")?;
@@ -290,12 +288,7 @@ fn feature_maps(metadata: &Value) -> Result<Vec<String>, String> {
                 .collect::<Result<Vec<_>, _>>()?;
             declared.insert(key.to_owned(), values);
         }
-        let mut expected = BTreeMap::new();
-        if name == CAPI {
-            saw_capi = true;
-            expected.insert("capi".to_owned(), Vec::<String>::new());
-        }
-        if declared != expected {
+        if !declared.is_empty() {
             let render = |map: BTreeMap<String, Vec<String>>| {
                 json::write_compact(&Value::object(
                     map.into_iter()
@@ -303,14 +296,10 @@ fn feature_maps(metadata: &Value) -> Result<Vec<String>, String> {
                 ))
             };
             findings.push(format!(
-                "{name}: declared {}; expected {}",
-                render(declared),
-                render(expected)
+                "{name}: declared {}; expected none",
+                render(declared)
             ));
         }
-    }
-    if !saw_capi {
-        findings.push(format!("{CAPI}: package missing from workspace"));
     }
     Ok(findings)
 }
@@ -335,13 +324,14 @@ pub(crate) fn workspace_metadata(root: &Path) -> Result<Value, String> {
 }
 
 /// Verify Cargo's locked workspace metadata and every governed Rust source:
-/// only the empty cargo-c marker may be declared, and it gates no code.
+/// no first-party package may declare a Cargo feature, and no governed source
+/// may use one.
 pub(crate) fn no_features(root: &Path) -> Result<ExitCode, String> {
     let mut findings = feature_maps(&workspace_metadata(root)?)?;
     findings.extend(source_findings(root, root, true)?.0);
     Ok(report(
         &findings,
-        "First-party workspace crates must declare no Cargo features except the exact empty purrdf-capi:capi cargo-c marker.",
+        "First-party workspace crates must declare no Cargo features.",
     ))
 }
 
@@ -547,40 +537,22 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             ));
         }
     }
-    for (name, capi, ordinary, refuses) in [
-        ("exact empty capi marker", "{\"capi\":[]}", "{}", false),
-        ("missing capi marker", "{}", "{}", true),
-        ("expanded capi marker", "{\"capi\":[\"other\"]}", "{}", true),
-        (
-            "extra capi feature",
-            "{\"capi\":[],\"other\":[]}",
-            "{}",
-            true,
-        ),
-        (
-            "ordinary Cargo feature",
-            "{\"capi\":[]}",
-            "{\"default\":[]}",
-            true,
-        ),
+    for (name, features, refuses) in [
+        ("no feature declared", "{}", false),
+        ("empty capi marker is refused", "{\"capi\":[]}", true),
+        ("ordinary Cargo feature", "{\"default\":[]}", true),
         (
             "optional dependency implicit feature",
-            "{\"capi\":[]}",
             "{\"dep\":[\"dep:dep\"]}",
             true,
         ),
     ] {
         cases.push((
             name,
-            feature_maps(&metadata_with(capi, ordinary))
+            feature_maps(&metadata_with(features, "{}"))
                 .is_ok_and(|hits| hits.is_empty() != refuses),
         ));
     }
-    cases.push((
-        "missing capi package",
-        feature_maps(&json::read("{\"workspace_members\":[],\"packages\":[]}").expect("fixture"))
-            .is_ok_and(|hits| hits == ["purrdf-capi: package missing from workspace"]),
-    ));
     cases.push((
         "invalid metadata is refused",
         feature_maps(&Value::Null).is_err(),
@@ -650,7 +622,7 @@ mod tests {
     #[test]
     /// Dependency-package features cannot be mistaken for workspace features.
     fn feature_maps_ignore_packages_outside_the_workspace() {
-        let mut metadata = metadata_with("{\"capi\":[]}", "{}");
+        let mut metadata = metadata_with("{}", "{}");
         let external =
             json::read("{\"id\":\"external\",\"name\":\"external\",\"features\":{\"x\":[]}}")
                 .expect("external metadata");

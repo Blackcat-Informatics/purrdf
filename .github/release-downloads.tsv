@@ -14,8 +14,6 @@ Cargo WebAssembly release dependencies	cargo-wasm-dependencies	.github/workflows
 Cargo packaging dependencies	cargo-prepare-dependencies	.github/workflows/release-cargo.yaml	cargo fetch --locked	lockfile	Cargo.lock
 Cargo Linux CLI dependencies	cargo-cli-dependencies	.github/workflows/package-cli.yaml	cargo fetch --locked	lockfile	Cargo.lock
 Cargo publish verification dependencies	cargo-publish-verification	.github/workflows/release-cargo.yaml	bash scripts/publish-release-crates.sh	lockfile	Cargo.lock
-cargo-c	cargo-c	.github/workflows/release-cargo.yaml	cargo-c/${cargo_c_version}/download	sha256	765f70795ad88866c93a6d2e0bed10131ff87596a228891337b9a2d9ceab8b10
-cargo-c locked dependencies	cargo-c-dependencies	.github/workflows/release-cargo.yaml	cargo fetch --locked --manifest-path "$cargo_c_source/Cargo.toml"	archive-lock	765f70795ad88866c93a6d2e0bed10131ff87596a228891337b9a2d9ceab8b10|$cargo_c_archive|$cargo_c_source
 Python publisher dependencies (qualification build)	python-publisher-qualification-build	.github/workflows/qualify-python-release.yaml	uv pip sync --python	lockfile	scripts/python-publisher-requirements.txt
 Python build backends (qualification distributions)	python-build-backends	.github/workflows/qualify-python-release.yaml	uv pip sync --python	lockfile	scripts/python-build-requirements.txt
 Python build backends (Linux wheels)	python-linux-wheel-build-backends	.github/workflows/qualify-python-release.yaml	uv pip sync --python	lockfile	scripts/python-build-requirements.txt
@@ -70,5 +68,4 @@ uv 0.13.10 Windows Arm64 qualification runtime	uv-qualification-runtime	.github/
 Syft 1.42.3 Linux x64 runtime	syft-runtime	.github/actions/verified-syft/action.yml	syft_1.42.3_linux_amd64.tar.gz	sha256	0d6be741479eddd2c8644a288990c04f3df0d609bbc1599a005532a9dff63509
 cargo-deny 0.20.2 Linux x64 runtime	cargo-deny-runtime	.github/actions/verified-cargo-deny/action.yml	cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz	sha256	9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
 osv-scanner 2.7.1 Linux x64 runtime	osv-scanner-runtime	.github/actions/verified-osv-scanner/action.yml	osv-scanner_linux_amd64	sha256	fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
-cargo-c lock audit	cargo-c-lock-audit	.github/workflows/dependency-advisories.yaml	cargo-c/${cargo_c_version}/download	sha256	765f70795ad88866c93a6d2e0bed10131ff87596a228891337b9a2d9ceab8b10
 PyPI release record (yank check)	pypi-release-record	.github/workflows/dependency-advisories.yaml	https://pypi.org/pypi/$name/$version/json	registry-metadata	https://pypi.org/pypi/

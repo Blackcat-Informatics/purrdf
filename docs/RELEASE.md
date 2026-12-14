@@ -40,8 +40,7 @@ scanners' native reports.
 
 - **Cargo locks.** Every tracked `Cargo.lock` is scanned by cargo-deny against a
   RustSec snapshot, with all features and no platform filter. Yanked versions
-  come from the retained crates.io index records. The cargo-c source archive that the
-  Cargo release builds has its `Cargo.lock` scanned too.
+  come from the retained crates.io index records.
 - **npm, Python and tool locks.** `package-lock.json`, `uv.lock`, uv script locks
   and hashed requirements files are scanned by osv-scanner offline, against a
   GitHub advisory database snapshot. Tracking a lock format with no advisory
