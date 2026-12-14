@@ -23,8 +23,9 @@ use crate::v2::{
 
 /// Structural nesting admitted inside one item.
 const NESTING: usize = 256;
-/// The longest prefix that names an item's kind: an array head and a kind.
-const PREFIX_BYTES: u64 = 18;
+/// The longest prefix that names an item's kind, in bytes: an array head and
+/// a kind.
+const PREFIX_LEN: usize = 18;
 /// The longest head of a byte string.
 const HEAD_BYTES: u64 = 9;
 
@@ -97,6 +98,11 @@ pub struct SegmentSpan {
     pub opener_length: u64,
     /// The opener's identifier, recomputed from its bytes.
     pub opener_identifier: Digest,
+    /// The opener is a resync opener, as an append writer places before each
+    /// segment it adds. Its stored identifier equals the identifier recomputed
+    /// from its bytes; the place and the digest of earlier bytes it declares
+    /// are not compared with the input.
+    pub resync: bool,
     /// The registry version the opener declares.
     pub registry: NonZeroU64,
     /// Exclusive end of the segment: the offset of the next opener or the
@@ -126,15 +132,16 @@ pub enum WalkEnd {
         segments: u64,
     },
     /// An item starts at `offset` and extends past the end of the input, or
-    /// declares a length that does. The walk reported every segment before it,
-    /// and the segment that contains the item has no end. A corrupted length
-    /// field is indistinguishable from a torn write, so segments after the
-    /// item are not examined.
+    /// declares a length that does. The walk reported every segment before it.
+    /// When the bytes present name the item an opener, the segment before it
+    /// ends at `offset`; otherwise the segment that contains the item has no
+    /// end. A corrupted length field is indistinguishable from a torn write,
+    /// so segments after the item are not examined.
     InsideItem {
         /// Byte offset of the incomplete item.
         offset: u64,
         /// The number of segments reported, including a segment the item
-        /// interrupts.
+        /// interrupts. A torn opener opens no segment and is not counted.
         segments: u64,
     },
 }
@@ -199,6 +206,23 @@ pub enum WalkError {
         /// Offset of the opener.
         offset: u64,
         /// Encoded length of the item.
+        length: u64,
+    },
+    /// A resync opener's stored identifier differs from the identifier
+    /// recomputed from its bytes.
+    OpenerIdentifier {
+        /// Offset of the opener.
+        offset: u64,
+        /// The stored identifier, or `None` when it is not a digest.
+        stored: Option<Digest>,
+        /// The identifier recomputed from the opener's bytes.
+        computed: Digest,
+    },
+    /// A read the walk needs is longer than this platform can address.
+    ReadTooLarge {
+        /// Offset of the read.
+        offset: u64,
+        /// Length of the read in bytes.
         length: u64,
     },
     /// A frame field is longer than the capacity admits.
@@ -323,6 +347,14 @@ impl fmt::Display for WalkError {
                 f,
                 "the {length}-byte item at byte {offset} is too long to be an opener"
             ),
+            Self::OpenerIdentifier { offset, .. } => write!(
+                f,
+                "the resync opener at byte {offset} stores an identifier other than its own"
+            ),
+            Self::ReadTooLarge { offset, length } => write!(
+                f,
+                "the {length}-byte read at byte {offset} is longer than this platform can address"
+            ),
             Self::FieldTooLong {
                 offset,
                 field,
@@ -443,6 +475,14 @@ impl purrdf_hash::error::StructuredError for WalkError {
         OpenerTooLong { offset, length } => "gts-v2-walk-opener-too-long" {
             "offset" => ByteCount(u128::from(*offset)), "length" => ByteCount(u128::from(*length)),
         },
+        OpenerIdentifier { offset, stored, computed } => "gts-v2-walk-opener-identifier" {
+            "offset" => ByteCount(u128::from(*offset)),
+            "stored" => Value(digest_value(stored.as_ref())),
+            "computed" => Value(digest_value(Some(computed))),
+        },
+        ReadTooLarge { offset, length } => "gts-v2-walk-read-too-large" {
+            "offset" => ByteCount(u128::from(*offset)), "length" => ByteCount(u128::from(*length)),
+        },
         FieldTooLong { offset, field, length, limit } => "gts-v2-walk-field-too-long" {
             "offset" => ByteCount(u128::from(*offset)),
             "field" => Unsigned(u128::from(*field)),
@@ -513,8 +553,10 @@ struct Walker<'a, R> {
 ///
 /// `source` holds `length` bytes. `emit` receives each segment once, with its
 /// frames in file order, when the segment ends: at the next opener or at the
-/// end of the input. A segment that a torn item interrupts is also emitted,
-/// with no end, before the call returns [`WalkEnd::InsideItem`].
+/// end of the input. The segment open when a torn item stops the walk is also
+/// emitted before the call returns [`WalkEnd::InsideItem`]: it ends at the
+/// torn item when the bytes present name that item an opener, and has no end
+/// otherwise.
 ///
 /// Per frame the walk reads the frame's heads, content record, storage record,
 /// identifier and signature list, and seeks over the payload. The bytes read
@@ -531,8 +573,9 @@ struct Walker<'a, R> {
 ///
 /// - The CBOR item boundaries of the whole input, each payload skipped by its
 ///   declared stored length.
-/// - Each opener is a generation 2 header whose hash algorithm is available,
-///   and its identifier is recomputed from its bytes.
+/// - Each opener is a generation 2 header or resync opener whose hash
+///   algorithm is available, and its identifier is recomputed from its bytes.
+///   A resync opener's stored identifier equals that recomputed identifier.
 /// - Each frame has a type known to the segment's registry and a well-formed
 ///   envelope: outer flags, identity fields, storage record and signature
 ///   list.
@@ -547,8 +590,14 @@ struct Walker<'a, R> {
 ///
 /// # What the walk does not establish
 ///
-/// - Payload bytes against the payload digest or the stored check. A payload
-///   replaced by other bytes of the same length is not reported.
+/// - Payload bytes against the payload digest or the stored check. The
+///   identifier covers the frame's head fields, not its storage record, stored
+///   check or payload bytes. A payload replaced by other bytes of the same
+///   length is not reported. A compressed payload replaced by bytes of any
+///   length, with its byte-string head adjusted to match, is not reported
+///   either, and neither is a storage record rewritten from plain to
+///   compressed: the stored length is compared with the declared length only
+///   for plain storage, so that comparison detects damage, not substitution.
 /// - That a payload decompresses or decodes, or that content decodes against
 ///   the segment's term dictionary.
 /// - Unit digests inside terms, row and blob frames.
@@ -560,6 +609,13 @@ struct Walker<'a, R> {
 /// - The end of a segment. The opener states no segment length and no field
 ///   authenticates one from the start, so a segment ends where the next
 ///   opener begins or where the input ends.
+/// - For a resync opener, the place it declares and the digest of the earlier
+///   bytes it carries.
+/// - Frame types and item kinds that only a registry later than this reader's
+///   defines. The walk refuses a segment that holds one with
+///   [`WalkError::UnknownFrameType`] or [`WalkError::Unsupported`], where a
+///   whole read skips a non-critical one: the walk cannot check the envelope
+///   rules of a type it does not know.
 ///
 /// Every [`SegmentSpan`] therefore carries [`Verification::StructureOnly`]. A
 /// caller that needs payload integrity for a segment reads that segment fully
@@ -567,11 +623,14 @@ struct Walker<'a, R> {
 ///
 /// # Errors
 /// Returns [`WalkError`] for a source failure, a malformed item, a frame or
-/// opener that violates the wire grammar, a frame whose identifier does not
-/// follow the chain, a plain payload whose length differs from its declared
-/// length, a commit whose count or root differs from the identifiers walked,
-/// an item the walk does not read, and a capacity refusal. A truncated tail is
-/// not an error: it is reported as [`WalkEnd::InsideItem`].
+/// opener that violates the wire grammar, a resync opener whose stored
+/// identifier is not its own, a frame whose identifier does not follow the
+/// chain, a plain payload whose length differs from its declared length, a
+/// commit whose count or root differs from the identifiers walked, an item the
+/// walk does not read, a read longer than the platform can address, and a
+/// capacity refusal. When the walk fails, `emit` has received every segment
+/// that ended before the failing item and not the segment that holds it. A
+/// truncated tail is not an error: it is reported as [`WalkEnd::InsideItem`].
 pub fn walk_structure<R: Read + Seek>(
     source: &mut R,
     length: u64,
@@ -604,7 +663,15 @@ pub fn walk_structure<R: Read + Seek>(
             Ok(None) => break,
             Err(cause) if cause.kind() == DecodeErrorKind::Truncated => {
                 if let Some(open) = current.take() {
-                    let (span, frames) = open.close(None);
+                    // A torn opener ends the segment before it. The bytes
+                    // present may be too few to name the item; then the
+                    // segment's end stays unknown.
+                    let (prefix, present) = walker.read_prefix(offset, length - offset)?;
+                    let opener = matches!(
+                        Item::classify_prefix(&prefix[..present], open.span.registry),
+                        Ok(ItemKind::Header | ItemKind::Resync)
+                    );
+                    let (span, frames) = open.close(opener.then_some(offset));
                     emit(&span, &frames);
                 }
                 return Ok(WalkEnd::InsideItem { offset, segments });
@@ -614,19 +681,20 @@ pub fn walk_structure<R: Read + Seek>(
         let registry = current
             .as_ref()
             .map_or(NonZeroU64::MAX, |open| open.span.registry);
-        let prefix = walker.read_prefix(item)?;
-        let kind =
-            Item::classify_prefix(&prefix, registry).map_err(|reason| WalkError::Opaque {
+        let (prefix, present) = walker.read_prefix(offset, item.encoded_len())?;
+        let kind = Item::classify_prefix(&prefix[..present], registry).map_err(|reason| {
+            WalkError::Opaque {
                 offset,
                 cause: WireError::new(reason, 0),
-            })?;
+            }
+        })?;
         match kind {
-            ItemKind::Header => {
+            ItemKind::Header | ItemKind::Resync => {
                 if let Some(open) = current.take() {
                     let (span, frames) = open.close(Some(offset));
                     emit(&span, &frames);
                 }
-                current = Some(walker.open(item, segments)?);
+                current = Some(walker.open(item, segments, kind == ItemKind::Resync)?);
                 segments += 1;
             }
             ItemKind::Frame => {
@@ -666,28 +734,40 @@ pub fn walk_structure<R: Read + Seek>(
 
 impl<R: Read + Seek> Walker<'_, R> {
     fn read_at(&mut self, offset: u64, length: u64) -> Result<(), WalkError> {
-        let size = usize::try_from(length).map_err(|_| WalkError::FieldTooLong {
-            offset,
-            field: 0,
-            length,
-            limit: usize::MAX as u64,
-        })?;
+        let too_large = || WalkError::ReadTooLarge { offset, length };
+        let size = usize::try_from(length).map_err(|_| too_large())?;
         let start = self.scratch.len();
+        let end = start.checked_add(size).ok_or_else(too_large)?;
         self.scratch.try_reserve(size).map_err(WalkError::Reserve)?;
-        self.scratch.resize(start + size, 0);
+        self.scratch.resize(end, 0);
         self.source
             .seek(SeekFrom::Start(offset))
             .and_then(|_| self.source.read_exact(&mut self.scratch[start..]))
             .map_err(|cause| WalkError::Source { offset, cause })
     }
 
-    fn read_prefix(&mut self, item: StructuralRange) -> Result<Vec<u8>, WalkError> {
-        self.scratch.clear();
-        self.read_at(item.start(), item.encoded_len().min(PREFIX_BYTES))?;
-        Ok(self.scratch.clone())
+    /// Read up to [`PREFIX_LEN`] of the `available` bytes at `offset`, and
+    /// return them with the number read.
+    fn read_prefix(
+        &mut self,
+        offset: u64,
+        available: u64,
+    ) -> Result<([u8; PREFIX_LEN], usize), WalkError> {
+        let mut prefix = [0; PREFIX_LEN];
+        let present = usize::try_from(available).map_or(PREFIX_LEN, |n| n.min(PREFIX_LEN));
+        self.source
+            .seek(SeekFrom::Start(offset))
+            .and_then(|_| self.source.read_exact(&mut prefix[..present]))
+            .map_err(|cause| WalkError::Source { offset, cause })?;
+        Ok((prefix, present))
     }
 
-    fn open(&mut self, item: StructuralRange, ordinal: u64) -> Result<Open, WalkError> {
+    fn open(
+        &mut self,
+        item: StructuralRange,
+        ordinal: u64,
+        resync: bool,
+    ) -> Result<Open, WalkError> {
         let offset = item.start();
         let length = item.encoded_len();
         if length > RESYNC_MAX_BYTES as u64 {
@@ -702,19 +782,36 @@ impl<R: Read + Seek> Walker<'_, R> {
                 offset,
                 cause: WireError::new(MalformedReason::WrongType, 0),
             })?;
-        let header = Header::decode(bytes).map_err(|cause| WalkError::Opener { offset, cause })?;
+        let opener_error = |cause| WalkError::Opener { offset, cause };
+        let (header, stored) = if resync {
+            let (header, stored) =
+                Header::decode_resync_with_stored(bytes).map_err(opener_error)?;
+            (header, Some(stored))
+        } else {
+            (Header::decode(bytes).map_err(opener_error)?, None)
+        };
         let Some(identifier) = header.identifier() else {
             return Err(WalkError::OpenerLinks {
                 offset,
                 hash_algorithm: header.hash_algorithm(),
             });
         };
+        if let Some(stored) = stored
+            && stored != identifier.as_slice()
+        {
+            return Err(WalkError::OpenerIdentifier {
+                offset,
+                stored: stored.try_into().ok(),
+                computed: identifier,
+            });
+        }
         Ok(Open {
             span: SegmentSpan {
                 segment: ordinal,
                 opener_offset: offset,
                 opener_length: length,
                 opener_identifier: identifier,
+                resync,
                 registry: header.registry_version(),
                 end: None,
                 sealed: false,
@@ -797,32 +894,41 @@ impl<R: Read + Seek> Walker<'_, R> {
             cause: WireError::new(MalformedReason::WrongType, 0),
         })?;
         let width = (self.scratch.len() - cursor.len()) as u64;
-        if head::head_len(stored) as u64 != width || payload.0 + width + stored != payload.1 {
+        // The head was read again from the source: its value is checked
+        // against the element's extent without trusting it in arithmetic.
+        let payload_offset = payload.0 + width;
+        if head::head_len(stored) as u64 != width
+            || payload_offset.checked_add(stored) != Some(payload.1)
+        {
             return Err(WalkError::Frame {
                 segment,
                 offset,
                 cause: WireError::new(MalformedReason::NotDeterministic, 0),
             });
         }
-        let payload_offset = payload.0 + width;
 
         // The head region through the storage record, then the identifier and
         // the signature list: the frame without its payload.
         self.scratch.clear();
         self.read_at(offset, storage.1 - offset)?;
         self.read_at(payload.1, item.end() - payload.1)?;
+        let within = |at: u64| {
+            usize::try_from(at - offset).map_err(|_| WalkError::ReadTooLarge {
+                offset,
+                length: at - offset,
+            })
+        };
         let mut ends = [0usize; FRAME_FIELDS];
         for (end, element) in ends
             .iter_mut()
             .zip(&elements)
             .take(FrameField::Storage as usize + 1)
         {
-            *end = (element.1 - offset) as usize;
+            *end = within(element.1)?;
         }
         let after_storage = ends[FrameField::Storage as usize];
         ends[FrameField::Payload as usize] = after_storage;
-        ends[FrameField::Identifier as usize] =
-            after_storage + (identifier.1 - identifier.0) as usize;
+        ends[FrameField::Identifier as usize] = within(storage.1 + (identifier.1 - identifier.0))?;
         ends[FrameField::Signatures as usize] = self.scratch.len();
         let envelope = FrameEnvelope::new(&self.scratch, ends);
 

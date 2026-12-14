@@ -2,19 +2,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! The header-only structural walk: it lists the segments and frames a whole
-//! read lists, reads a number of bytes that follows the frame heads and not
-//! the payloads, reports a broken chain, an identifier that does not follow
-//! the declared length, a wrong commit claim and a torn tail, and does not
-//! report a payload replaced by other bytes of the same length.
+//! read lists, including segments an append writer adds behind a resync
+//! opener, reads a number of bytes that follows the frame heads and not the
+//! payloads, reports a broken chain, an identifier that does not follow the
+//! declared length, a wrong commit claim and a torn tail, refuses what it
+//! cannot check, and does not report a payload it does not read.
 
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::num::NonZeroUsize;
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::forward::{
     ClosingKind, FrameSpan, SegmentSpan, Verification, WalkEnd, WalkError, walk_structure,
 };
 use purrdf_gts::v2::{
-    FrameField, FrameType, Header, Item, ReadCapacity, ReadGraph, SegmentWriter, read,
+    FrameCompression, FrameField, FrameType, Header, Item, ReadCapacity, ReadGraph, SegmentWriter,
+    read,
 };
 
 /// A source that counts the bytes read through it.
@@ -53,15 +56,29 @@ type Walked = (
 );
 
 fn walk(bytes: &[u8]) -> Walked {
+    walk_with(bytes, ReadCapacity::default())
+}
+
+fn walk_with(bytes: &[u8], capacity: ReadCapacity) -> Walked {
     let mut source = Counting::new(bytes);
     let mut segments = Vec::new();
     let end = walk_structure(
         &mut source,
         bytes.len() as u64,
-        ReadCapacity::default(),
+        capacity,
         |segment, frames| segments.push((segment.clone(), frames.to_vec())),
     );
     (segments, end, source.read)
+}
+
+/// The frames of every walked segment as (offset, length, type), in order.
+fn listed(walked: &Walked) -> Vec<(u64, u64, u64)> {
+    walked
+        .0
+        .iter()
+        .flat_map(|(_, frames)| frames)
+        .map(|frame| (frame.offset, frame.length, frame.frame_type as u64))
+        .collect()
 }
 
 fn payload(seed: u64, length: usize) -> Vec<u8> {
@@ -136,16 +153,8 @@ fn lists_the_segments_and_frames_a_whole_read_lists() {
         assert_eq!(span.end, Some(base + part.len() as u64));
         assert!(span.sealed);
         assert_eq!(span.covered, 5);
+        assert!(!span.resync);
         assert_eq!(span.verification, Verification::StructureOnly);
-        let listed: Vec<_> = frames
-            .iter()
-            .map(|frame| (frame.offset, frame.length, frame.frame_type as u64))
-            .collect();
-        let whole: Vec<_> = whole_read_frames(part)
-            .into_iter()
-            .map(|(offset, length, kind)| (offset + base, length, kind))
-            .collect();
-        assert_eq!(listed, whole);
         assert_eq!(frames.last().unwrap().frame_type, FrameType::Commit);
         assert_eq!(frames.last().unwrap().covers, Some(5));
         for frame in &frames[..5] {
@@ -154,6 +163,7 @@ fn lists_the_segments_and_frames_a_whole_read_lists() {
         }
         base += part.len() as u64;
     }
+    assert_eq!(listed(&walked), whole_read_frames(&bytes));
 }
 
 /// An indexed segment with parity lists its parity and index frames, keeps
@@ -184,11 +194,7 @@ fn walks_an_indexed_segment_with_parity_and_closing_items() {
     }
     let kinds: Vec<_> = span.closing.iter().map(|item| item.kind).collect();
     assert_eq!(kinds, [ClosingKind::Offsets, ClosingKind::Locator]);
-    let listed: Vec<_> = frames
-        .iter()
-        .map(|frame| (frame.offset, frame.length, frame.frame_type as u64))
-        .collect();
-    assert_eq!(listed, whole_read_frames(&bytes));
+    assert_eq!(listed(&walked), whole_read_frames(&bytes));
 }
 
 /// The bytes read per frame follow the frame's heads and not its payload: the
@@ -365,9 +371,10 @@ fn a_wrong_commit_count_or_root_is_reported() {
     );
 }
 
-/// A tail cut inside an item is reported as ending inside that item, with the
-/// interrupted segment unended. A cut on a frame boundary is not torn and its
-/// segment is unsealed.
+/// A tail cut inside a frame is reported as ending inside that frame, with the
+/// interrupted segment unended. A cut inside the next opener, as a live
+/// appender leaves it, ends the segment before it there and opens none. A cut
+/// on a frame boundary is not torn and its segment is unsealed.
 #[test]
 fn a_truncated_tail_is_reported() {
     let first = segment(8, 3, 2_000);
@@ -393,6 +400,18 @@ fn a_truncated_tail_is_reported() {
     complete(&boundary, 2);
     assert_eq!(boundary.0[1].0.end, Some(frame.offset));
     assert!(!boundary.0[1].0.sealed, "no commit has been reached");
+
+    let opener = walk(&bytes[..first.len() + 10]);
+    assert_eq!(
+        *opener.1.as_ref().unwrap(),
+        WalkEnd::InsideItem {
+            offset: first.len() as u64,
+            segments: 1
+        }
+    );
+    assert_eq!(opener.0.len(), 1);
+    assert_eq!(opener.0[0].0.end, Some(first.len() as u64));
+    assert!(opener.0[0].0.sealed);
 }
 
 /// A payload replaced by other bytes of the same length is invisible to the
@@ -425,5 +444,225 @@ fn a_frame_before_any_opener_is_refused() {
     assert!(
         matches!(error, WalkError::BeforeOpener { offset: 0, .. }),
         "{error:?}"
+    );
+}
+
+/// `base` followed by a segment the shipped append writer adds behind a
+/// resync opener.
+fn appended(base: Vec<u8>, seed: u64) -> Vec<u8> {
+    let length = base.len() as u64;
+    let mut writer = SegmentWriter::append_resync(
+        base,
+        length,
+        NonZeroUsize::MIN,
+        |sink: &mut Vec<u8>, bytes: &[u8]| {
+            sink.extend_from_slice(bytes);
+            Ok(sink.len() as u64)
+        },
+    )
+    .unwrap();
+    writer.add_blob(&payload(seed, 5_000), None).unwrap();
+    writer.add_commit().unwrap();
+    writer.into_inner()
+}
+
+/// A segment an append writer adds opens with a resync opener; the walk lists
+/// it as a whole read does. A resync opener whose stored identifier is not its
+/// own is refused.
+#[test]
+fn walks_a_segment_an_append_writer_adds() {
+    let base = segment(12, 2, 4_000);
+    let bytes = appended(base.clone(), 13);
+    let walked = walk(&bytes);
+    complete(&walked, 2);
+    assert_eq!(listed(&walked), whole_read_frames(&bytes));
+    let (first, second) = (&walked.0[0].0, &walked.0[1].0);
+    assert!(!first.resync);
+    assert_eq!(first.end, Some(base.len() as u64));
+    assert!(second.resync);
+    assert_eq!(second.opener_offset, base.len() as u64);
+    assert!(first.sealed && second.sealed);
+
+    let opener = &bytes[base.len()..base.len() + second.opener_length as usize];
+    let at = opener
+        .windows(32)
+        .position(|window| window == second.opener_identifier)
+        .expect("a resync opener stores its identifier");
+    let mut forged = bytes.clone();
+    forged[base.len() + at] ^= 1;
+    let walked = walk(&forged);
+    assert!(
+        matches!(
+            walked.1,
+            Err(WalkError::OpenerIdentifier { offset, .. }) if offset == base.len() as u64
+        ),
+        "{:?}",
+        walked.1
+    );
+    assert_eq!(
+        walked.0.len(),
+        1,
+        "the segment before the opener is reported"
+    );
+}
+
+/// A compressed frame stores fewer bytes than it declares and walks: the
+/// stored length is compared with the declared length only for plain storage.
+/// Its payload is not read, so a compressed payload replaced by bytes of
+/// another length walks with the same frames.
+#[test]
+fn a_compressed_frame_walks_and_its_payload_is_not_read() {
+    let mut writer = SegmentWriter::new(Vec::new())
+        .unwrap()
+        .compressed(FrameCompression::level(3).unwrap());
+    let text: Vec<u8> = b"event capture "
+        .iter()
+        .copied()
+        .cycle()
+        .take(20_000)
+        .collect();
+    writer.add_blob(&text, None).unwrap();
+    writer.add_commit().unwrap();
+    let bytes = writer.into_inner();
+    let walked = walk(&bytes);
+    complete(&walked, 1);
+    assert_eq!(listed(&walked), whole_read_frames(&bytes));
+    let frame = walked.0[0].1[0];
+    assert!(frame.payload_length < 20_000, "the payload is compressed");
+
+    // Shorten the stored payload by seven bytes and rewrite its head.
+    let start = frame.payload_offset as usize;
+    let stored = frame.payload_length as usize;
+    let shorter = stored - 7;
+    let head = |length: usize| match length {
+        0..=23 => vec![0x40 | length as u8],
+        24..=0xff => vec![0x58, length as u8],
+        _ => {
+            let mut out = vec![0x59];
+            out.extend_from_slice(&(length as u16).to_be_bytes());
+            out
+        }
+    };
+    let width = head(stored).len();
+    let mut forged = bytes[..start - width].to_vec();
+    forged.extend_from_slice(&head(shorter));
+    forged.extend_from_slice(&bytes[start..start + shorter]);
+    forged.extend_from_slice(&bytes[start + stored..]);
+    let walked = walk(&forged);
+    complete(&walked, 1);
+    assert_eq!(walked.0[0].1.len(), 2);
+    assert!(walked.0[0].0.sealed);
+}
+
+/// A capacity smaller than the file needs is refused, and the capacity that
+/// fits walks: the item count, and the content and signature lengths.
+#[test]
+fn a_capacity_refusal_has_a_walking_neighbour() {
+    let bytes = segment(14, 2, 1_000);
+    let walked = walk(&bytes);
+    complete(&walked, 1);
+    let items = 1 + walked.0[0].1.len() as u64;
+    let capacity = ReadCapacity {
+        items: items - 1,
+        ..ReadCapacity::default()
+    };
+    assert!(matches!(
+        walk_with(&bytes, capacity).1,
+        Err(WalkError::ItemLimit { limit }) if limit == items - 1
+    ));
+    let capacity = ReadCapacity {
+        items,
+        ..ReadCapacity::default()
+    };
+    complete(&walk_with(&bytes, capacity), 1);
+
+    let longest = walked.0[0]
+        .1
+        .iter()
+        .flat_map(|frame| {
+            let item = Item::first(&bytes[frame.offset as usize..])
+                .unwrap()
+                .unwrap();
+            let envelope = item.frame().unwrap().unwrap();
+            [
+                envelope.field(FrameField::Content).len(),
+                envelope.field(FrameField::Signatures).len(),
+            ]
+        })
+        .max()
+        .unwrap() as u64;
+    let mut capacity = ReadCapacity::default();
+    capacity.payload.stored_bytes_per_frame = longest - 1;
+    let refused = walk_with(&bytes, capacity).1;
+    assert!(
+        matches!(refused, Err(WalkError::FieldTooLong { length, limit, .. }) if length == longest && limit == longest - 1),
+        "{refused:?}"
+    );
+    capacity.payload.stored_bytes_per_frame = longest;
+    complete(&walk_with(&bytes, capacity), 1);
+}
+
+/// A frame type the segment's registry does not define is refused; the same
+/// frame with its own type walks.
+#[test]
+fn an_unknown_frame_type_is_refused() {
+    let bytes = segment(15, 1, 500);
+    complete(&walk(&bytes), 1);
+    let frame = offsets_of(&bytes)[0];
+    let (mut edited, field) = locate(&bytes, frame.offset, FrameField::FrameType);
+    assert_eq!(edited[field], FrameType::Blob as u8);
+    edited[field] = 23;
+    let error = walk(&edited).1.unwrap_err();
+    assert!(
+        matches!(error, WalkError::UnknownFrameType { code: 23, offset, .. } if offset == frame.offset),
+        "{error:?}"
+    );
+}
+
+/// A header record: kind, generation, registry, hash algorithm, no profile, no
+/// canonical claim, and the given lineage field.
+fn header(registry: u8, hash: u8, lineage: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0x87, 0x01, 0x02, registry, hash, 0x81, 0x01, 0x81, 0x01];
+    bytes.extend_from_slice(lineage);
+    bytes
+}
+
+/// A lineage field naming a previous head of `length` bytes and ordinal one.
+fn lineage(length: u16) -> Vec<u8> {
+    let mut bytes = vec![0x82, 0x02, 0x82, 0x59];
+    bytes.extend_from_slice(&length.to_be_bytes());
+    bytes.extend_from_slice(&vec![0xab; usize::from(length)]);
+    bytes.push(0x01);
+    bytes
+}
+
+/// An opener that names a hash algorithm this reader does not hold is
+/// refused, since no identifier can be checked; the same header naming
+/// BLAKE3 walks. An opener longer than any opener can be is refused before it
+/// is decoded; a shorter one with the same fields is decoded.
+#[test]
+fn an_opener_the_walk_cannot_check_is_refused() {
+    let held = header(3, 1, &[0x81, 0x01]);
+    complete(&walk(&held), 1);
+    let unheld = header(3, 2, &[0x81, 0x01]);
+    assert!(matches!(
+        walk(&unheld).1,
+        Err(WalkError::OpenerLinks { offset: 0, hash_algorithm }) if hash_algorithm.get() == 2
+    ));
+
+    let long = header(3, 2, &lineage(5_000));
+    assert!(
+        matches!(walk(&long).1, Err(WalkError::OpenerTooLong { offset: 0, length }) if length == long.len() as u64),
+        "{:?}",
+        walk(&long).1
+    );
+    let short = header(3, 2, &lineage(4_000));
+    assert!(
+        matches!(
+            walk(&short).1,
+            Err(WalkError::OpenerLinks { offset: 0, .. })
+        ),
+        "{:?}",
+        walk(&short).1
     );
 }

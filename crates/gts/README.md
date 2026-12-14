@@ -213,8 +213,9 @@ commit coverage or any segment-level finding; use a whole read for those.
 To find the segments of a large file whose frame positions were not
 recorded, `v2::forward::walk_structure` walks a seekable source from frame
 heads and identifiers alone and seeks over payloads. It lists each segment and
-frame, verifies the identifier chain from the opener and each commit's count
-and root, and reports a torn tail as `WalkEnd::InsideItem`. It does not verify
+frame, including a segment an append writer opens with a resync opener,
+verifies the identifier chain from the opener and each commit's count and
+root, and reports a torn tail as `WalkEnd::InsideItem`. It does not verify
 payload bytes, and the opener states no segment length, so a segment ends at
 the next opener or the end of the input. Read the one segment you need fully
 afterwards when payload integrity matters.

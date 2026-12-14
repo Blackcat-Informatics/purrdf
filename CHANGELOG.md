@@ -11,9 +11,10 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 ### Added
 
 - `purrdf_gts::v2::forward::walk_structure` lists the segments and frames of a
-  generation 2 file from frame heads and identifiers, seeking over payloads. It
-  verifies the identifier chain from each opener and each commit's count and
-  root, reports a torn tail, and does not verify payload bytes.
+  generation 2 file from frame heads and identifiers, seeking over payloads,
+  including segments an append writer opens with a resync opener. It verifies
+  the identifier chain from each opener and each commit's count and root,
+  reports a torn tail, and does not verify payload bytes.
 
 ### Security
 
