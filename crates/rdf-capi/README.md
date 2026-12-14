@@ -21,17 +21,26 @@ reads/writes `.gts` containers — no second `.so` to coordinate.
 The C library, header, and pkg-config file are produced by Cargo directly: the
 cdylib (with its `libpurrdf.so.5` SONAME on Linux) and the staticlib are built
 from this crate, the header is the committed `include/purrdf.h`, packed as it is
-after the bundle has verified it against the exported functions and the
-workspace version, and the pkg-config file is written by the bundle builder.
+after the bundle has checked it byte for byte against the header generated from
+the crate sources and the workspace version, and the pkg-config file is written
+by the bundle builder.
 
 ```sh
 make capi-bundle                # build libpurrdf.{so,a} + purrdf.h + purrdf.pc and the tarball
 make capi-install PREFIX=/usr   # install the bundle's include, lib and share trees into a prefix
-make capi-check                 # verify the committed header against the exports and the version + run the C smoke
+make capi-check                 # verify the committed header equals the generated one + run the C smoke
+make capi-header                # regenerate the committed header from the crate sources and the version
 ```
 
-The committed header `include/purrdf.h` **is the ABI contract**; CI fails if it
-drifts from the crate (`make capi-check`).
+The committed header `include/purrdf.h` **is the ABI contract**. It is generated
+by `purrdf-capi-bundle header --write` (`make capi-header`) from the `extern "C"`
+exports, `#[repr(C)]` structs, `#[repr(i32)]` and `#[repr(u32)]` enums, `pub const`
+integers, the nullable function-pointer alias and the doc comments of
+`crates/rdf-capi/src`, with the version macros taken from the workspace version.
+CI fails when the committed file differs from the generated output
+(`make capi-check`), and the failure names the first differing line. Do not edit
+the header by hand: change the sources and regenerate it. A new exported enum is
+placed in `ENUM_ORDER` in `src/bin/purrdf-capi-bundle/c_header.rs`.
 
 `make capi-bundle` produces a native release tarball with the library, header,
 pkg-config file and recipient license notices. Its pkg-config paths follow the
@@ -201,7 +210,8 @@ the IRI failure without parsing English. The error message and the record's
   [`tests/abi_signatures.snapshot`](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/rdf-capi/tests/abi_signatures.snapshot),
   so a signature edit fails the ordinary `cargo test` gate until the version and
   the snapshot are both updated on purpose. (`make capi-check` only proves the
-  header agrees with the source; it cannot see that the contract *moved*.)
+  header is the generated projection of the source; it cannot see that the
+  contract *moved*.)
   The minor number therefore tracks the exported signatures: any change to a
   parameter list, a return contract, or the documented behaviour of an exported
   symbol bumps it, **additive changes included**, because an additive parameter is

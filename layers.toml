@@ -459,6 +459,7 @@ name = "purrdf-capi"
 deps = [
     "purrdf",
     "purrdf-core",
+    "purrdf-hash",
     "purrdf-lex",
     "purrdf-sparql-eval",
     "purrdf-sparql-results",
