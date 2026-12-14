@@ -374,15 +374,6 @@ impl<B: AsRef<[u8]>> StateImage<B> {
         decode(&self.layout, access, bytes, index, bit).map(Some)
     }
 
-    fn bulk(&self, field: FieldRef, start: u64, len: usize) -> Result<&Access, AccessError> {
-        let access = self.layout.access(field)?;
-        if access.presence.is_some() {
-            return Err(AccessError::Governed { field: access.id });
-        }
-        access.run(start, len)?;
-        Ok(access)
-    }
-
     /// Read consecutive elements of an unsigned field without a presence map.
     ///
     /// # Errors
@@ -394,7 +385,7 @@ impl<B: AsRef<[u8]>> StateImage<B> {
         start: u64,
         out: &mut [u64],
     ) -> Result<(), AccessError> {
-        let access = self.bulk(field, start, out.len())?;
+        let access = bulk(&self.layout, field, start, out.len())?;
         let Kind::Unsigned { .. } = access.kind else {
             return Err(mismatch(access));
         };
@@ -421,7 +412,7 @@ impl<B: AsRef<[u8]>> StateImage<B> {
         start: u64,
         out: &mut [i64],
     ) -> Result<(), AccessError> {
-        let access = self.bulk(field, start, out.len())?;
+        let access = bulk(&self.layout, field, start, out.len())?;
         let Kind::Signed { bits } = access.kind else {
             return Err(mismatch(access));
         };
@@ -527,6 +518,43 @@ impl<B: AsRef<[u8]>> StateImage<B> {
     }
 }
 
+/// Resolve a run of elements of a field without a presence map.
+fn bulk(layout: &Layout, field: FieldRef, start: u64, len: usize) -> Result<&Access, AccessError> {
+    let access = layout.access(field)?;
+    if access.presence.is_some() {
+        return Err(AccessError::Governed { field: access.id });
+    }
+    access.run(start, len)?;
+    Ok(access)
+}
+
+/// Store a checked element and its presence bit. The handle was resolved
+/// against `layout`, so only the element index remains to check.
+fn put(
+    layout: &Layout,
+    bytes: &mut [u8],
+    access: &Access,
+    index: u64,
+    value: Option<Encoded<'_>>,
+) -> Result<(), AccessError> {
+    let bit = access.element(index)?;
+    store(bytes, access, index, bit, value)?;
+    if let Some(presence) = access.presence {
+        let presence = layout
+            .accesses
+            .get(presence as usize)
+            .ok_or_else(|| outside(access, index))?;
+        bits::store(
+            bytes,
+            presence.element(index)?,
+            1,
+            u64::from(value.is_some()),
+        )
+        .ok_or_else(|| outside(presence, index))?;
+    }
+    Ok(())
+}
+
 impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
     /// Store a checked element and its presence bit.
     fn store_checked(
@@ -535,22 +563,8 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
         index: u64,
         value: Option<Encoded<'_>>,
     ) -> Result<(), AccessError> {
-        let layout = Arc::clone(&self.layout);
-        let access = layout.access(field)?;
-        let bit = access.element(index)?;
-        let bytes = self.bytes.as_mut();
-        store(bytes, access, index, bit, value)?;
-        if let Some(presence) = access.presence {
-            let presence = layout.access(layout.slot_ref(presence))?;
-            bits::store(
-                bytes,
-                presence.element(index)?,
-                1,
-                u64::from(value.is_some()),
-            )
-            .ok_or_else(|| outside(presence, index))?;
-        }
-        Ok(())
+        let access = self.layout.access(field)?;
+        put(&self.layout, self.bytes.as_mut(), access, index, value)
     }
 
     /// Write one element. `None` marks a governed element absent and zeroes
@@ -570,7 +584,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
     ) -> Result<(), AccessError> {
         let access = self.layout.access(field)?;
         let encoded = check_write(&self.layout, access, index, value)?;
-        self.store_checked(field, index, encoded)
+        put(&self.layout, self.bytes.as_mut(), access, index, encoded)
     }
 
     /// Write consecutive elements of an unsigned field without a presence
@@ -585,7 +599,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
         start: u64,
         values: &[u64],
     ) -> Result<(), AccessError> {
-        let access = self.bulk(field, start, values.len())?;
+        let access = bulk(&self.layout, field, start, values.len())?;
         let Kind::Unsigned { bits } = access.kind else {
             return Err(mismatch(access));
         };
@@ -596,8 +610,15 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
                 bits,
             });
         }
+        let bytes = self.bytes.as_mut();
         for (index, value) in (start..).zip(values) {
-            self.store_checked(field, index, Some(Encoded::Bits(*value)))?;
+            put(
+                &self.layout,
+                bytes,
+                access,
+                index,
+                Some(Encoded::Bits(*value)),
+            )?;
         }
         Ok(())
     }
@@ -614,7 +635,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
         start: u64,
         values: &[i64],
     ) -> Result<(), AccessError> {
-        let access = self.bulk(field, start, values.len())?;
+        let access = bulk(&self.layout, field, start, values.len())?;
         let Kind::Signed { bits } = access.kind else {
             return Err(mismatch(access));
         };
@@ -625,8 +646,10 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
                 bits,
             });
         }
+        let bytes = self.bytes.as_mut();
         for (index, value) in (start..).zip(values) {
-            self.store_checked(field, index, Some(Encoded::Bits(low_bits(*value, bits))))?;
+            let raw = Encoded::Bits(low_bits(*value, bits));
+            put(&self.layout, bytes, access, index, Some(raw))?;
         }
         Ok(())
     }
@@ -643,7 +666,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
         index: u64,
         values: &[Option<Value<'_>>],
     ) -> Result<(), AccessError> {
-        let layout = Arc::clone(&self.layout);
+        let layout = &self.layout;
         let members = layout.record_slots(record)?;
         if members.len() != values.len() {
             return Err(AccessError::RecordArity {
@@ -656,10 +679,11 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
         Memory::new(&mut Resident).reserve(&mut checked, members.len())?;
         for (slot, value) in members.iter().zip(values) {
             let access = layout.access(layout.slot_ref(*slot))?;
-            checked.push(check_write(&layout, access, index, *value)?);
+            checked.push((access, check_write(layout, access, index, *value)?));
         }
-        for (slot, value) in members.iter().zip(checked) {
-            self.store_checked(layout.slot_ref(*slot), index, value)?;
+        let bytes = self.bytes.as_mut();
+        for (access, value) in checked {
+            put(layout, bytes, access, index, value)?;
         }
         Ok(())
     }
@@ -678,12 +702,10 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
                 actual: self.epoch.sequence,
             });
         }
+        let bytes = self.bytes.as_mut();
         for staged in &patch.writes {
-            self.store_checked(
-                self.layout.slot_ref(staged.slot),
-                staged.index,
-                staged.value,
-            )?;
+            let access = self.layout.access(self.layout.slot_ref(staged.slot))?;
+            put(&self.layout, bytes, access, staged.index, staged.value)?;
         }
         Ok(())
     }

@@ -86,6 +86,15 @@ counter and 4 reserved bytes. Neither has padding.
 `cargo bench -p purrdf-model --bench layout` measures compilation, open and
 checked writes against the hand-written byte operations they replace.
 
+Measured on an AMD RYZEN AI MAX+ 395 (32 threads), x86_64 Linux, nightly
+`rustc 1.102.0`, bench profile: compiling the pair fixture takes about
+2.8 µs and the status fixture about 22 µs; opening the status fixture takes
+about 40 µs. A checked exposure write takes 9.9 ns against 0.55 ns for the raw
+byte store, a checked governed write 12.1 ns, and a checked two-bit write
+10.9 ns against 1.4 ns raw. A checked write reaches the store through the
+handle's table slot without cloning the shared layout, and a byte-aligned
+access takes a whole-byte path instead of the masked one.
+
 ## Measure a borrowed JSON workload
 
 The

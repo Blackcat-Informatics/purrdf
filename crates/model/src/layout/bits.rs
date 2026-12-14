@@ -26,6 +26,12 @@ const fn low_mask(width: u32) -> u128 {
 /// Load an unsigned little-endian value of 1 to 64 bits.
 pub(super) fn load(bytes: &[u8], offset: u64, width: u32) -> Option<u64> {
     let (first, end, shift) = window(bytes.len(), offset, width)?;
+    if shift == 0 && width % 8 == 0 {
+        let mut word = [0_u8; 8];
+        word.get_mut(..end - first)?
+            .copy_from_slice(bytes.get(first..end)?);
+        return Some(u64::from_le_bytes(word));
+    }
     let mut word = 0_u128;
     for (position, byte) in bytes.get(first..end)?.iter().enumerate() {
         word |= u128::from(*byte) << (8 * position);
@@ -39,6 +45,12 @@ pub(super) fn load(bytes: &[u8], offset: u64, width: u32) -> Option<u64> {
 /// the touched bytes keeps its value.
 pub(super) fn store(bytes: &mut [u8], offset: u64, width: u32, value: u64) -> Option<()> {
     let (first, end, shift) = window(bytes.len(), offset, width)?;
+    if shift == 0 && width % 8 == 0 {
+        bytes
+            .get_mut(first..end)?
+            .copy_from_slice(value.to_le_bytes().get(..end - first)?);
+        return Some(());
+    }
     let mask = low_mask(width) << shift;
     let bits = (u128::from(value) << shift) & mask;
     for (position, byte) in bytes.get_mut(first..end)?.iter_mut().enumerate() {
