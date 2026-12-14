@@ -4,8 +4,8 @@
 //! JSON-LD 1.1 Framing REC 2020-07-16 §§4–5.3, on the shared native node map.
 
 use super::{
-    CompiledJsonLdContext, JsonLdCompactionLimits, JsonLdCompactionPolicy, JsonLdExpansionLimits,
-    JsonLdFlattenLimits, RdfDiagnostic, compaction, decode,
+    CompiledJsonLdContext, JsonLdCompactionLimits, JsonLdCompactionPolicy, JsonLdDocumentLimits,
+    JsonLdExpansionLimits, JsonLdFlattenLimits, RdfDiagnostic, compaction, decode,
     node_map::{self, NodeMap},
     structural,
 };
@@ -80,6 +80,8 @@ pub struct JsonLdFramingLimits {
     pub max_emitted_nodes: u64,
     /// Subsequent shared compactor construction authority.
     pub compaction: JsonLdCompactionLimits,
+    /// Bounds for reading each original source and frame document.
+    pub document: JsonLdDocumentLimits,
 }
 impl JsonLdFramingLimits {
     /// 32 GiB framing construction, 2^30 work units and 2^24 emitted nodes.
@@ -90,6 +92,7 @@ impl JsonLdFramingLimits {
         max_work: 1 << 30,
         max_emitted_nodes: 1 << 24,
         compaction: JsonLdCompactionLimits::DEFAULT,
+        document: JsonLdDocumentLimits::DEFAULT,
     };
 }
 impl Default for JsonLdFramingLimits {

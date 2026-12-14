@@ -900,7 +900,7 @@ new Org text.
 
 **What it is.** The SARIF 2.1.0 reporting boundary and the shared string-in, string-out layer that the C, WebAssembly and Python bindings route through.
 
-**Why use it.** The kernel stays structured but SARIF-free; this crate maps diagnostics and SHACL results to a source-traced, byte-deterministic SARIF log through a hand-rolled model, with no heavyweight SARIF dependency. One implementation serves every host, so SHACL validation, entailment, regime materialization, rule application, and shapes linting behave the same in each. Missing `owl:imports` are refused with a typed error rather than validated without them, and a refusal never yields a partial conformance verdict.
+**Why use it.** The kernel stays structured but SARIF-free; this crate maps diagnostics and SHACL results to a source-traced, byte-deterministic SARIF log through a hand-rolled model, with no heavyweight SARIF dependency. One implementation serves every host, so SHACL validation, entailment, regime materialization, rule application, and shapes linting behave the same in each. Missing `owl:imports` are refused with a typed error rather than validated without them, and a refusal never yields a partial conformance verdict. It also defines the four versioned secure profiles (hostile document ingestion, hostile query execution, offline reasoning, authenticated GTS import): finite budgets and a network policy a caller selects by identifier and version, the same on every host.
 
 **Its job inside PurRDF.** It is the host boundary exposed as `purrdf::validate`. `purrdf`, `purrdf-cli`, `purrdf-capi`, `purrdf-wasm`, the Python binding and `purrdf-sparql-conformance` depend on it. It builds on `purrdf-shapes`, `purrdf-entail` and `purrdf-yaml`.
 
@@ -908,6 +908,7 @@ new Org text.
 
 - Gate a CI job with `validate_to_sarif_string(shapes, None, data, &SarifOptions::default(), &[])`, which uploads straight to code scanning. You supply Turtle text for shapes and data.
 - Certify a shapes file before release with `lint_shapes_ttl`. You supply the Turtle text.
+- Bound a hostile query with `SecureProfile::select("purrdf-secure-query-execution", 1)`, then `admit` and `governor_parts`. You supply any lowered budgets.
 - Build SARIF from your own findings with `SarifLog::single_run` and `to_json_pretty`. You supply the run contents.
 
 **Pairs with.** [`purrdf-shapes`](#purrdf-shapes) for the validation engine behind it; [`purrdf-entail`](#purrdf-entail) for the regimes it materializes; [`purrdf-yaml`](#purrdf-yaml) for YAML sources; [`purrdf-cli`](#purrdf-cli) for the command that prints its output.

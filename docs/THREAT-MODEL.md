@@ -126,9 +126,43 @@ components it contains. They do not establish that a dependency is free of a vul
 that no advisory describes, and they do not cover the Python, npm and release-tooling
 dependency systems.
 
-## 10. Limits of this model
+## 10. Secure profiles
 
-- The profiles that bind these boundaries to named budgets are separate deliverables; until
-  they exist, a host chooses its own limits.
+Four versioned profiles compose the budgets the engine already has. Each carries finite
+budgets, a network policy and a version, and is readable from the library
+(`purrdf_validate::profile`) and from the Python (`secure_profiles`), WebAssembly
+(`secureProfiles`) and C (`purrdf_secure_profiles`) surfaces, with the same identifiers,
+versions, budgets and refusals. No profile applies by default: a caller selects one by
+identifier and version.
+
+| Profile | Boundary | Composes | Network policy |
+|---|---|---|---|
+| `purrdf-secure-document-ingestion` | Document ingestion | The JSON-LD source document limits (input bytes, depth, values, string bytes) with repeated member names refused, YAML-LD admission controls with aliases refused, the JSON-LD expansion allocation. A host selects it with the `secure_profile` member of a document request or of the RDF input options; the profile replaces the `yaml_ld` and `expansion` controls, and formats other than JSON-LD and YAML-LD take the input byte ceiling only | Denied |
+| `purrdf-secure-query-execution` | Query and update | The SPARQL execution governors, every dimension named; an `UPDATE` takes the same ceilings without the answer cap | Catalog, deny by default |
+| `purrdf-secure-offline-reasoning` | Offline reasoning | The entailment-regime stored-fact, join-step and term-arena limits | Denied |
+| `purrdf-secure-gts-import` | GTS container, signatures | The GTS whole-read limits, finite in every dimension, beside the caller-pinned authenticated import | Denied |
+
+A published budget is the largest value a caller may select under the profile. A request may
+lower a budget and may not raise it, name an unknown budget, or select an unknown identifier
+or version; each refusal has a stable code (`unknown-profile`, `unsupported-version`,
+`unknown-budget`, `budget-above-ceiling`, `malformed-request`; the last has four typed causes in Rust). A profile names no wall
+deadline, which is the host's clock. The query profile's network policy is the deny-by-default
+host network profile: the caller lists each reachable destination and the host transport
+enforces the resolved-address boundary.
+
+Only the document ingestion profile is consumed by the operation it governs, through the
+`secure_profile` member. Admitting the other three returns their limits and installs
+nothing: the host passes the query ceilings to the governors of the query it runs and
+configures that query's transport from the network profile, passes the reasoning limits to
+the materialization it starts, and builds the authenticated import policy from the GTS read
+limits beside its trusted keys and expected head. Admission alone bounds no execution and
+is no evidence that a key, head or signature check ran.
+
+## 11. Limits of this model
+
+- A secure profile binds a boundary to named budgets only for a host that selects it
+  (section 10 lists the four); a host that selects none chooses its own limits. For the
+  query, reasoning and GTS profiles the host also passes the admitted limits to the
+  operation it runs.
 - The model describes what the library enforces. A host that bypasses a bounded entry point,
   trusts an unresolved key or discards a completeness interval is outside it.

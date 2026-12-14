@@ -8,6 +8,37 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ## [Unreleased]
 
+### Security
+
+- Add four versioned secure profiles in `purrdf_validate::profile`: hostile
+  document ingestion, hostile query execution, offline reasoning and
+  authenticated GTS import. Each carries finite budgets, a network policy and a
+  version, composed from the engine's existing limit types. A caller selects a
+  profile by identifier and version; none applies by default, and a request may
+  lower a budget but never raise it. Python (`secure_profiles`,
+  `secure_profile_admit`), WebAssembly (`secureProfiles`, `secureProfileAdmit`)
+  and C (`purrdf_secure_profiles`, `purrdf_secure_profile_admit`, ABI 0.23.0)
+  report the same identifiers, versions, budgets and refusal codes.
+  The document ingestion profile binds the document entry points on every
+  surface through one `secure_profile` member (`id`, `version`, optional
+  `budgets`) of the document request and of the RDF input options: its input,
+  depth, value and string budgets and the expansion allocation reach the
+  JSON-LD parse and expansion, which refuse a repeated member name. A
+  malformed profile request is one of four typed `ProfileRefusal` variants that
+  keep the reader's own error as `source()`; the host code stays
+  `malformed-request`.
+  Admitting the query, offline reasoning or GTS import profile returns its
+  limits and bounds no operation; the host passes them to the query,
+  materialization or authenticated import it runs. A refusal keeps the native
+  cause on the Python exception (`native_cause`, `native_cause_json`) and the
+  C error handle, and a Python version beyond the 64-bit range is an
+  `unsupported-version` refusal.
+  Two public records gain a field: `JsonLdFramingLimits` gains `document` (the
+  JSON-LD source document limits) and `purrdf_validate::rdf_input::RdfInputOptions`
+  gains `profile` (the admitted document ingestion profile). A struct literal that
+  names every field must add the new one (`..JsonLdFramingLimits::DEFAULT` also
+  serves the framing record); `profile: None` keeps the earlier behavior.
+
 ### SPARQL
 
 - Add `InternedSolutions::try_value_of_typed`, `try_cell_typed`, and

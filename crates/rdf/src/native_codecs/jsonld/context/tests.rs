@@ -901,12 +901,31 @@ fn fixed_limits_accept_exact_boundaries_and_reject_one_over() {
         bytes: ByteLimit::new(4),
         depth: 1,
         values: 1,
+        string_bytes: usize::MAX,
     };
     assert_eq!(
         parse_strict_json(b"null", strict, "boundary").expect("exact strict limits"),
         Value::Null
     );
     assert!(parse_strict_json(b"null ", strict, "boundary").is_err());
+
+    // A bounded string refusal keeps the reader's own error as the native cause; the
+    // string at the exact bound is read.
+    let strings = StrictJsonLimits {
+        bytes: ByteLimit::new(64),
+        depth: 2,
+        values: 8,
+        string_bytes: 1,
+    };
+    parse_strict_json(br#"{"a":"b"}"#, strings, "strings").expect("exact string bound");
+    let refused =
+        parse_strict_json(br#"{"a":"bb"}"#, strings, "strings").expect_err("string one byte over");
+    assert_eq!(refused.code, "jsonld-json-input");
+    assert!(
+        std::error::Error::source(&refused)
+            .is_some_and(|cause| cause.downcast_ref::<purrdf_lex::json::Error>().is_some()),
+        "{refused:?}"
+    );
 }
 
 #[test]
@@ -1256,4 +1275,28 @@ fn compiled_context_is_safe_to_reuse_across_threads_and_options() {
         handle.join().expect("thread"),
         Some("https://example.org/item".to_owned())
     );
+}
+
+/// The document limits only narrow the fixed envelope: a request above it reads under the
+/// envelope, and a lowered request is refused one value past its bound while the document
+/// at the bound is admitted.
+#[test]
+fn document_limits_clamp_to_the_fixed_envelope_and_still_narrow() {
+    let raised = JsonLdDocumentLimits {
+        max_bytes: u64::MAX,
+        max_depth: usize::MAX,
+        max_values: usize::MAX,
+        max_string_bytes: usize::MAX,
+    };
+    assert_eq!(raised.clamped(), JsonLdDocumentLimits::DEFAULT);
+    let lowered = JsonLdDocumentLimits {
+        max_values: 3,
+        ..JsonLdDocumentLimits::DEFAULT
+    };
+    assert_eq!(lowered.clamped(), lowered);
+    // An object holding one array of one string is three value occurrences.
+    parse_document(br#"{"a":["b"]}"#, &lowered).expect("at the bound");
+    parse_document(br#"{"a":["b","c"]}"#, &lowered).expect_err("one past the bound");
+    parse_document(br#"{"a":["b","c"]}"#, &raised)
+        .expect("raised request reads under the envelope");
 }

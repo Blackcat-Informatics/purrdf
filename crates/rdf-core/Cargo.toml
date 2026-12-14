@@ -182,6 +182,12 @@ name = "view_relabel_alloc"
 harness = false
 
 [[bench]]
+# Peak live bytes of canonical relabelling that borrows its input against the
+# variant that consumes it.
+name = "consuming_relabel_alloc"
+harness = false
+
+[[bench]]
 # Succinct `pack` primitives: `IntVector::get` and `RankSelect`'s
 # `rank1`/`select1`, each at a few sizes.
 # Report-only — no timing/speedup assertions. `make bench` lane only — excluded

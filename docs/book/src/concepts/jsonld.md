@@ -100,8 +100,9 @@ closed version-one JSON request:
 | `base` | Optional absolute input/document IRI string; omitted means no supplied base. |
 | `context` | Optional bare JSON-LD context expression: object, context IRI string, array or null. Omission keeps default initialization; null is an explicit reset. |
 | `registry` | Optional array of offline context records; default empty. |
-| `yaml_ld` | Optional Basic YAML controls below; explicit presence requires YAML-LD source input. |
-| `expansion` | Optional object accepting only `max_allocation_bytes`, default 32 GiB. |
+| `yaml_ld` | Optional Basic YAML controls below; explicit presence requires YAML-LD source input and excludes `secure_profile`. |
+| `expansion` | Optional object accepting only `max_allocation_bytes`, default 32 GiB; excludes `secure_profile`. |
+| `secure_profile` | Optional object with the document ingestion profile's `id` and `version` and an optional `budgets` object of unsigned values at or below the profile's ceilings. It replaces `yaml_ld` and `expansion`, and a request that names it beside either is refused. |
 | `output` | Optional object accepting only `max_bytes` (4 GiB) and `max_allocation_bytes` (32 GiB). |
 
 Every record is closed. Unknown or duplicate fields, unsupported versions/formats,
