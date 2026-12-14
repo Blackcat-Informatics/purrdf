@@ -28258,6 +28258,7 @@ msgid ""
 msgstr "# 1. 同步递增发布版本号（除非最终各版本号相等，否则失败）。\n"
 
 #: src/project/releases.md:128
+#, fuzzy
 msgid ""
 "# 2. Regenerate the committed C-ABI header from the bumped crate version.\n"
 msgstr "# 2. 依据递增后的 crate 版本重新生成已提交的 C-ABI 头文件。\n"
