@@ -178,10 +178,6 @@ wasm-bindgen = "=0.2.130"
 # Encoding support for the private host linker. Native byte-preserving reads
 # and the existing Binaryen validator avoid wasmparser and its banned closure.
 wasm-encoder = { version = "0.263", default-features = false }
-# The C header generator. Exact pin: the generated `purrdf.h` is the frozen ABI,
-# and cbindgen's enum ordering and formatting differ between releases. Only the
-# library is used, so the `clap` command-line feature stays off.
-cbindgen = { version = "=0.29.4", default-features = false }
 
 [workspace.lints.rust]
 missing_docs = "warn"

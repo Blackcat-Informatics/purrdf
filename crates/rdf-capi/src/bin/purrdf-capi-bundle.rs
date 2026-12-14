@@ -3,17 +3,28 @@
 
 //! Builds the C distribution of `libpurrdf` directly through Cargo.
 //!
-//! Three commands, all run from the repository root:
+//! Two commands, both run from the repository root:
 //!
 //! * `purrdf-capi-bundle` builds the cdylib (with its SONAME) and the staticlib
 //!   into a private target directory, writes the pkg-config file, assembles the
 //!   installed tree under `target/dist/`, and packs it into
 //!   `target/dist/purrdf-capi-<version>-<host>.tar.gz`, after the license audit
-//!   and the C smoke program have run against that archive.
-//! * `purrdf-capi-bundle header --write` regenerates the committed ABI header.
-//! * `purrdf-capi-bundle header --check` fails when the committed header differs
-//!   from the header the crate generates now.
+//!   and the C smoke program have run against that archive. The header in the
+//!   archive is the committed `crates/rdf-capi/include/purrdf.h`, copied
+//!   verbatim and read back out of the extracted archive for a byte comparison.
+//! * `purrdf-capi-bundle header --check` verifies the committed header without
+//!   building: every `extern "C"` function that `crates/rdf-capi/src` exports
+//!   with `no_mangle` is declared in the header, every function the header
+//!   declares is exported, and the `PURRDF_MAJOR`, `PURRDF_MINOR` and
+//!   `PURRDF_PATCH` macros equal the workspace version in the root `Cargo.toml`.
+//!
+//! The header is a hand-maintained contract. The check compares function names
+//! only: it does not compare parameter or return types, struct layouts, constants
+//! or enum values, and it sees only exports written out as items, not exports a
+//! macro expands to. The signature freeze in `tests/abi_signatures.rs` and the
+//! ABI tests in `tests/abi.rs` cover those.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,8 +38,6 @@ const DESCRIPTION: &str = "PurRDF purrdf semantic RDF-1.2 C-ABI";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The manifest directory of this crate, two levels below the repository root.
 const CRATE_DIR: &str = env!("CARGO_MANIFEST_DIR");
-/// Marks the cbindgen header line after which the version macros are placed.
-const WARNING_LINE: &str = "/* WARNING: generated file — edit crates/rdf-capi instead. */\n";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -39,9 +48,8 @@ fn main() -> ExitCode {
         .as_slice()
     {
         [] => bundle(),
-        ["header", "--write"] => write_header(),
         ["header", "--check"] => check_header(),
-        _ => Err("usage: purrdf-capi-bundle [header --write | header --check]".to_owned()),
+        _ => Err("usage: purrdf-capi-bundle [header --check]".to_owned()),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -79,71 +87,387 @@ fn run(root: &Path, program: &str, arguments: &[&str]) -> Result<String, String>
     Ok(format!("{stdout}{stderr}"))
 }
 
-/// Adds the three version macros the committed header carries after its
-/// warning line. cbindgen emits every other byte of the header.
-fn with_version_macros(generated: &str) -> Result<String, String> {
-    let mut parts = VERSION.split('.');
-    let mut next = || parts.next().unwrap_or_default().to_owned();
-    let macros = format!(
-        "#define PURRDF_MAJOR {}\n#define PURRDF_MINOR {}\n#define PURRDF_PATCH {}\n\n",
-        next(),
-        next(),
-        next()
-    );
-    let Some(position) = generated.find(WARNING_LINE) else {
-        return Err("cbindgen output has no header warning line".to_owned());
-    };
-    let split = position + WARNING_LINE.len();
-    Ok(format!(
-        "{}{macros}{}",
-        &generated[..split],
-        &generated[split..]
-    ))
-}
-
-fn generate_header(root: &Path) -> Result<String, String> {
-    let crate_dir = root.join("crates/rdf-capi");
-    let config = cbindgen::Config::from_file(crate_dir.join("cbindgen.toml"))
-        .map_err(|error| format!("cbindgen configuration: {error}"))?;
-    let mut raw = Vec::new();
-    cbindgen::Builder::new()
-        .with_crate(&crate_dir)
-        .with_config(config)
-        .generate()
-        .map_err(|error| format!("cbindgen: {error}"))?
-        .write(&mut raw);
-    let text = String::from_utf8(raw).map_err(|error| format!("cbindgen output: {error}"))?;
-    with_version_macros(&text)
-}
-
 fn committed_header(root: &Path) -> PathBuf {
     root.join("crates/rdf-capi/include/purrdf.h")
 }
 
-fn write_header() -> Result<(), String> {
-    let root = repository_root()?;
-    let header = generate_header(&root)?;
-    fs::write(committed_header(&root), header)
-        .map_err(|error| format!("write committed header: {error}"))?;
-    println!("regenerated crates/rdf-capi/include/purrdf.h");
+/// Returns the `version` of the root manifest's `[workspace.package]` table.
+fn workspace_version(manifest: &str) -> Result<String, String> {
+    let mut in_package = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[workspace.package]";
+        } else if in_package
+            && let Some(rest) = line.strip_prefix("version")
+            && let Some(value) = rest.trim_start().strip_prefix('=')
+        {
+            let value = value.trim();
+            return value
+                .strip_prefix('"')
+                .and_then(|text| text.split_once('"'))
+                .map(|(version, _)| version.to_owned())
+                .ok_or_else(|| format!("workspace version is not a quoted string: {value}"));
+        }
+    }
+    Err("the root Cargo.toml has no [workspace.package] version".to_owned())
+}
+
+/// Returns the value of the one `#define NAME <digits>` line of `header`.
+fn header_number(header: &str, name: &str) -> Result<String, String> {
+    let mut found = header.lines().filter_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next() == Some("#define") && words.next() == Some(name))
+            .then(|| words.next().unwrap_or_default().to_owned())
+    });
+    match (found.next(), found.next()) {
+        (Some(value), None) if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
+            Ok(value)
+        }
+        (None, _) => Err(format!("the header defines no {name}")),
+        _ => Err(format!(
+            "the header defines {name} more than once or not as a number"
+        )),
+    }
+}
+
+/// Refuses a header whose version macros differ from the workspace version.
+fn check_version_macros(header: &str, version: &str) -> Result<(), String> {
+    let mut parts = version.split('.');
+    let mut mismatches = Vec::new();
+    for name in ["PURRDF_MAJOR", "PURRDF_MINOR", "PURRDF_PATCH"] {
+        let expected = parts.next().unwrap_or_default();
+        let actual = header_number(header, name)?;
+        if actual != expected {
+            mismatches.push(format!(
+                "{name} is {actual}, the workspace version {version} needs {expected}"
+            ));
+        }
+    }
+    if mismatches.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "crates/rdf-capi/include/purrdf.h carries a stale version: {}",
+            mismatches.join("; ")
+        ))
+    }
+}
+
+/// A lexical token of Rust source, with comments removed.
+#[derive(Debug, PartialEq, Eq)]
+enum Token {
+    Ident(String),
+    Str(String),
+    Punct(char),
+}
+
+/// Splits Rust source into identifiers, string literals and punctuation,
+/// dropping comments, so an attribute inside a comment or a string is not seen.
+fn rust_tokens(source: &str) -> Vec<Token> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        if c == '/' && chars.get(at + 1) == Some(&'/') {
+            while at < chars.len() && chars[at] != '\n' {
+                at += 1;
+            }
+        } else if c == '/' && chars.get(at + 1) == Some(&'*') {
+            let mut depth = 0_usize;
+            while at < chars.len() {
+                if chars[at] == '/' && chars.get(at + 1) == Some(&'*') {
+                    depth += 1;
+                    at += 2;
+                } else if chars[at] == '*' && chars.get(at + 1) == Some(&'/') {
+                    depth -= 1;
+                    at += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    at += 1;
+                }
+            }
+        } else if c == '"' {
+            at += 1;
+            let mut text = String::new();
+            while at < chars.len() && chars[at] != '"' {
+                if chars[at] == '\\' {
+                    at += 1;
+                }
+                if let Some(&next) = chars.get(at) {
+                    text.push(next);
+                }
+                at += 1;
+            }
+            at += 1;
+            tokens.push(Token::Str(text));
+        } else if c == 'r'
+            && matches!(chars.get(at + 1), Some('"' | '#'))
+            && raw_string_hashes(&chars, at + 1).is_some()
+        {
+            let hashes = raw_string_hashes(&chars, at + 1).unwrap_or(0);
+            at += 2 + hashes;
+            let mut text = String::new();
+            while at < chars.len() {
+                if chars[at] == '"'
+                    && chars[at + 1..].iter().take(hashes).all(|&h| h == '#')
+                    && chars.len() >= at + 1 + hashes
+                {
+                    at += 1 + hashes;
+                    break;
+                }
+                text.push(chars[at]);
+                at += 1;
+            }
+            tokens.push(Token::Str(text));
+        } else if c == '\'' {
+            // A character literal is skipped; a lifetime keeps its identifier.
+            if chars.get(at + 1) == Some(&'\\') {
+                at += 2;
+                while at < chars.len() && chars[at] != '\'' {
+                    at += 1;
+                }
+                at += 1;
+            } else if chars.get(at + 2) == Some(&'\'') {
+                at += 3;
+            } else {
+                at += 1;
+            }
+        } else if c.is_alphanumeric() || c == '_' {
+            let start = at;
+            while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+                at += 1;
+            }
+            tokens.push(Token::Ident(chars[start..at].iter().collect()));
+        } else {
+            if !c.is_whitespace() {
+                tokens.push(Token::Punct(c));
+            }
+            at += 1;
+        }
+    }
+    tokens
+}
+
+/// Returns the number of `#` before the opening quote when a raw string
+/// literal begins at `at` (just after the `r`).
+fn raw_string_hashes(chars: &[char], at: usize) -> Option<usize> {
+    let hashes = chars[at..].iter().take_while(|&&c| c == '#').count();
+    (chars.get(at + hashes) == Some(&'"')).then_some(hashes)
+}
+
+/// Returns the names of the `pub extern "C" fn` items that carry `no_mangle`,
+/// in either its bare or its `unsafe(...)` attribute form.
+fn exported_functions(source: &str) -> Vec<String> {
+    let tokens = rust_tokens(source);
+    let ident = |at: usize, word: &str| matches!(tokens.get(at), Some(Token::Ident(found)) if found == word);
+    let punct = |at: usize, mark: char| tokens.get(at) == Some(&Token::Punct(mark));
+    let mut names = Vec::new();
+    for start in 0..tokens.len() {
+        if !ident(start, "no_mangle") {
+            continue;
+        }
+        let mut at = start;
+        while at < tokens.len() && !punct(at, ']') {
+            at += 1;
+        }
+        at += 1;
+        // Further attributes between `no_mangle` and the item.
+        while punct(at, '#') && punct(at + 1, '[') {
+            let mut depth = 0_usize;
+            while at < tokens.len() {
+                if punct(at, '[') {
+                    depth += 1;
+                } else if punct(at, ']') {
+                    depth -= 1;
+                    if depth == 0 {
+                        at += 1;
+                        break;
+                    }
+                }
+                at += 1;
+            }
+        }
+        if ident(at, "pub") {
+            at += 1;
+            if punct(at, '(') {
+                while at < tokens.len() && !punct(at, ')') {
+                    at += 1;
+                }
+                at += 1;
+            }
+        }
+        if ident(at, "unsafe") {
+            at += 1;
+        }
+        if ident(at, "extern")
+            && tokens.get(at + 1) == Some(&Token::Str("C".to_owned()))
+            && ident(at + 2, "fn")
+            && let Some(Token::Ident(name)) = tokens.get(at + 3)
+        {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+/// Collects the exported function names of every source file under `directory`,
+/// except the bundle binaries.
+fn exported_symbols(directory: &Path, out: &mut BTreeSet<String>) -> Result<(), String> {
+    let mut entries: Vec<_> = fs::read_dir(directory)
+        .map_err(|error| format!("{}: {error}", directory.display()))?
+        .collect::<Result<_, _>>()
+        .map_err(|error| error.to_string())?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        let path = entry.path();
+        if entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
+            if entry.file_name() != "bin" {
+                exported_symbols(&path, out)?;
+            }
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let source = fs::read_to_string(&path)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            out.extend(exported_functions(&source));
+        }
+    }
     Ok(())
 }
 
-/// Returns the generated header when it equals the committed one, and refuses
-/// when they differ.
-fn current_header(root: &Path) -> Result<String, String> {
-    let generated = generate_header(root)?;
-    let committed = fs::read_to_string(committed_header(root))
-        .map_err(|error| format!("read committed header: {error}"))?;
-    if generated != committed {
-        return Err("crates/rdf-capi/include/purrdf.h is stale; run make capi-header".to_owned());
+/// Returns the names of the functions the header declares: every top-level
+/// statement outside a `typedef` and a braced definition that has a parameter
+/// list, named by the identifier before its first parenthesis.
+fn declared_functions(header: &str) -> BTreeSet<String> {
+    let mut code = String::new();
+    let mut in_comment = false;
+    let mut continued = false;
+    for line in header.lines() {
+        let mut rest = line;
+        let mut kept = String::new();
+        while !rest.is_empty() {
+            if in_comment {
+                match rest.find("*/") {
+                    Some(end) => {
+                        in_comment = false;
+                        rest = &rest[end + 2..];
+                    }
+                    None => rest = "",
+                }
+            } else if let Some(start) = rest.find("/*") {
+                kept.push_str(&rest[..start]);
+                in_comment = true;
+                rest = &rest[start + 2..];
+            } else {
+                kept.push_str(rest);
+                rest = "";
+            }
+        }
+        let kept = kept.split("//").next().unwrap_or_default();
+        let preprocessor = continued || kept.trim_start().starts_with('#');
+        continued = preprocessor && kept.trim_end().ends_with('\\');
+        if !preprocessor {
+            code.push_str(kept);
+            code.push('\n');
+        }
     }
-    Ok(generated)
+    let mut names = BTreeSet::new();
+    let mut statement = String::new();
+    let mut depth = 0_usize;
+    let mut wrappers = 0_usize;
+    for c in code.chars() {
+        // The `extern "C" { … }` wrapper does not nest the declarations inside it.
+        if c == '{' && statement.trim() == "extern \"C\"" {
+            statement.clear();
+            wrappers += 1;
+            continue;
+        }
+        if c == '}' && depth == 0 && wrappers > 0 {
+            wrappers -= 1;
+            statement.clear();
+            continue;
+        }
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if c == ';' && depth == 0 {
+            if let Some(name) = declared_name(&statement) {
+                names.insert(name);
+            }
+            statement.clear();
+        } else {
+            statement.push(c);
+        }
+    }
+    names
+}
+
+/// Returns the function a header statement declares, or `None` for a typedef,
+/// a braced definition or a statement without a parameter list.
+fn declared_name(statement: &str) -> Option<String> {
+    let statement = statement.trim();
+    if statement.starts_with("typedef") || statement.contains('{') {
+        return None;
+    }
+    let before = statement[..statement.find('(')?].trim_end();
+    let name: String = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Refuses a header whose function declarations differ from the exports.
+fn check_symbols(exported: &BTreeSet<String>, declared: &BTreeSet<String>) -> Result<(), String> {
+    let undeclared: Vec<&str> = exported.difference(declared).map(String::as_str).collect();
+    let unexported: Vec<&str> = declared.difference(exported).map(String::as_str).collect();
+    if undeclared.is_empty() && unexported.is_empty() {
+        return Ok(());
+    }
+    let mut message =
+        String::from("crates/rdf-capi/include/purrdf.h and the exported symbols differ:");
+    if !undeclared.is_empty() {
+        message.push_str("\n  exported by purrdf-capi but not declared in the header: ");
+        message.push_str(&undeclared.join(", "));
+    }
+    if !unexported.is_empty() {
+        message.push_str("\n  declared in the header but not exported by purrdf-capi: ");
+        message.push_str(&unexported.join(", "));
+    }
+    Err(message)
+}
+
+/// Verifies the committed header against the exported symbols and the
+/// workspace version, and returns its text.
+fn verified_header(root: &Path) -> Result<String, String> {
+    let header = fs::read_to_string(committed_header(root))
+        .map_err(|error| format!("read committed header: {error}"))?;
+    let manifest = fs::read_to_string(root.join("Cargo.toml"))
+        .map_err(|error| format!("read root Cargo.toml: {error}"))?;
+    check_version_macros(&header, &workspace_version(&manifest)?)?;
+    let mut exported = BTreeSet::new();
+    exported_symbols(&root.join("crates/rdf-capi/src"), &mut exported)?;
+    check_symbols(&exported, &declared_functions(&header))?;
+    Ok(header)
 }
 
 fn check_header() -> Result<(), String> {
-    current_header(&repository_root()?)?;
-    println!("OK: committed purrdf.h matches the header generated from the crate");
+    verified_header(&repository_root()?)?;
+    println!(
+        "OK: committed purrdf.h declares exactly the exported functions and carries the workspace version"
+    );
     Ok(())
 }
 
@@ -366,7 +690,7 @@ fn assemble(
     fs::create_dir_all(library.join("pkgconfig")).map_err(|error| error.to_string())?;
     let header_directory = tree.join("include/purrdf");
     fs::create_dir_all(&header_directory).map_err(|error| error.to_string())?;
-    fs::write(header_directory.join("purrdf.h"), current_header(root)?)
+    fs::write(header_directory.join("purrdf.h"), verified_header(root)?)
         .map_err(|error| format!("header: {error}"))?;
     let versioned = format!("libpurrdf.so.{VERSION}");
     for destination in ["libpurrdf.so", SONAME, versioned.as_str()] {
@@ -434,6 +758,15 @@ fn qualify(root: &Path, archive: &Path, directory: &Path, name: &str) -> Result<
         ],
     )?;
     let installed = directory.join(name);
+    let packed = fs::read(installed.join("include/purrdf/purrdf.h"))
+        .map_err(|error| format!("read the packed header: {error}"))?;
+    let committed = fs::read(committed_header(root))
+        .map_err(|error| format!("read committed header: {error}"))?;
+    if packed != committed {
+        return Err(
+            "the header in the archive differs from crates/rdf-capi/include/purrdf.h".to_owned(),
+        );
+    }
     let pkgconfig = installed
         .join("lib/pkgconfig")
         .to_string_lossy()
@@ -550,19 +883,79 @@ fn run_with_path(root: &Path, pkgconfig: &str, arguments: &[&str]) -> Result<Str
 mod tests {
     use super::*;
 
+    const HEADER: &str = "#define PURRDF_MAJOR 5\n#define PURRDF_MINOR 1\n#define PURRDF_PATCH 2\n\
+        /** doc; with ( parens ) */\n\
+        typedef int32_t (*PurrdfWriteCallback)(const uint8_t *chunk, void *user_data);\n\
+        typedef struct PurrdfThing { int x; } PurrdfThing;\n\
+        #ifdef __cplusplus\n\
+        extern \"C\" {\n\
+        #endif\n\
+        const struct PurrdfThing *purrdf_thing_new(\n    int32_t a,\n    int32_t b);\n\
+        void purrdf_thing_free(struct PurrdfThing *thing);\n\
+        }  // extern \"C\"\n";
+
     #[test]
-    fn version_macros_follow_the_warning_line_in_the_committed_order() {
-        let generated = format!("/* head */\n{WARNING_LINE}\n#include <stdarg.h>\n");
-        let text = with_version_macros(&generated).expect("warning line is present");
-        let expected = format!(
-            "/* head */\n{WARNING_LINE}#define PURRDF_MAJOR 5\n#define PURRDF_MINOR 1\n#define PURRDF_PATCH 2\n\n\n#include <stdarg.h>\n"
-        );
-        assert_eq!(text, expected);
+    fn exports_are_found_in_both_attribute_forms_and_not_in_comments_or_strings() {
+        let source = r##"
+            // #[no_mangle] pub extern "C" fn in_a_comment() {}
+            const TEXT: &str = r#"#[unsafe(no_mangle)] pub extern "C" fn in_a_string() {}"#;
+            #[unsafe(no_mangle)]
+            pub extern "C" fn purrdf_a() {}
+            #[no_mangle]
+            #[allow(clippy::missing_safety_doc)]
+            pub unsafe extern "C" fn purrdf_b(x: *const u8) {}
+            #[unsafe(no_mangle)]
+            pub static PURRDF_STATIC: u8 = 0;
+            pub extern "C" fn not_exported() {}
+        "##;
+        assert_eq!(exported_functions(source), ["purrdf_a", "purrdf_b"]);
     }
 
     #[test]
-    fn a_header_without_its_warning_line_is_refused() {
-        assert!(with_version_macros("#include <stdarg.h>\n").is_err());
+    fn declarations_come_from_prototypes_only() {
+        let declared: Vec<_> = declared_functions(HEADER).into_iter().collect();
+        assert_eq!(declared, ["purrdf_thing_free", "purrdf_thing_new"]);
+    }
+
+    #[test]
+    fn a_symbol_mismatch_names_each_side_and_a_match_passes() {
+        let set = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| (*n).to_owned())
+                .collect::<BTreeSet<_>>()
+        };
+        assert!(check_symbols(&set(&["a", "b"]), &set(&["a", "b"])).is_ok());
+        let message = check_symbols(&set(&["a", "b"]), &set(&["b", "c"])).unwrap_err();
+        assert!(
+            message.contains("not declared in the header: a"),
+            "{message}"
+        );
+        assert!(
+            message.contains("not exported by purrdf-capi: c"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_stale_version_macro_is_refused_and_the_current_one_passes() {
+        assert!(check_version_macros(HEADER, "5.1.2").is_ok());
+        let message = check_version_macros(HEADER, "5.2.0").unwrap_err();
+        assert!(message.contains("PURRDF_MINOR is 1"), "{message}");
+        assert!(check_version_macros("#define PURRDF_MAJOR 5\n", "5.1.2").is_err());
+    }
+
+    #[test]
+    fn the_workspace_version_is_read_from_its_package_table() {
+        let manifest = "[workspace]\nversion = \"9.9.9\"\n[workspace.package]\nedition = \"2024\"\nversion = \"5.1.2\"\n";
+        assert_eq!(workspace_version(manifest).as_deref(), Ok("5.1.2"));
+        assert!(workspace_version("[package]\nversion = \"1.0.0\"\n").is_err());
+    }
+
+    #[test]
+    fn the_committed_header_declares_exactly_the_exported_functions() {
+        let root = repository_root().expect("repository root");
+        verified_header(&root).expect("committed header is consistent with the crate");
     }
 
     #[test]

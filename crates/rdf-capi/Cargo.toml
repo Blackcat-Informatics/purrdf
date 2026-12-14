@@ -52,9 +52,6 @@ purrdf-sparql-results = { workspace = true }
 purrdf-sparql-eval = { workspace = true }
 # Existing first-party allocation home for admitted native and C handle controls.
 purrdf-lex = { workspace = true }
-# The header generator behind the bundle binary. Reaches only that binary; the
-# cdylib and staticlib compile without it.
-cbindgen = { workspace = true }
 
 [dev-dependencies]
 # The ABI tests recompute the SHA-256 identities the library returns, in lowercase

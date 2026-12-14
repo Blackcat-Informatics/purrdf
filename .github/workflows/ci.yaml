@@ -531,8 +531,8 @@ jobs:
   # SemVer-frozen contract that MUST stay a byte-exact projection of the crate's
   # exported ABI. Nothing gated it before this job existed, so it silently
   # drifted for three minor releases (missing the SHACL entry points).
-  # `make capi-check` regenerates the header with the pinned cbindgen and fails on
-  # any drift, then compiles + links + runs the C smoke test against it.
+  # `make capi-check` checks the committed header against the exported
+  # functions and the workspace version and fails on any difference, then compiles + links + runs the C smoke test against it.
   capi:
     if: github.event_name != 'workflow_dispatch' || !inputs.simd_projection
     runs-on: ubuntu-latest

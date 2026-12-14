@@ -113,8 +113,9 @@ make bump VERSION=0.2.2
 # rather than carrying the old values forward, and record the measurement.
 python3 scripts/benchmark-acquire.py --self-test
 
-# 3. Regenerate the committed C-ABI header from the bumped crate version.
-make capi-header
+# 3. Set PURRDF_MAJOR, PURRDF_MINOR and PURRDF_PATCH in the committed C-ABI header
+# to the bumped version; make capi-check fails while they differ.
+make capi-check
 
 # 4. Complete the release notes, preserving existing migration guidance.
 # Rename the Unreleased section to the bumped version and release date.
@@ -151,7 +152,7 @@ is `main` and synchronized with `origin/main`, `scripts/check-versions.py`
 passes, `VERSION` matches the tree, the full changelog section and validated
 reviewed summary exist, and none
 of the three tags already exists locally or remotely. It then runs the Rust and
-wasm workspace gate, the generated C-ABI/header check, the native Python binding
+wasm workspace gate, the C-ABI header check, the native Python binding
 suite, the optimized npm/wasm package tests, and `make w3c-earl`, which
 regenerates the two W3C SHACL implementation reports for the commit about to be
 tagged. Only after every
