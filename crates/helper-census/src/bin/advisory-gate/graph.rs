@@ -21,7 +21,7 @@ struct Package {
 }
 
 /// Every dependency path of `name version`: each simple chain from a workspace root, rendered as
-/// `root > ... > name`, so an exception covers exactly the route it names. Roots are the packages
+/// `root@version > ... > name@version`, so an exception covers exactly the route it names. Roots are the packages
 /// without a registry or git source. More than [`MAX_PATHS`] paths is an error.
 pub(crate) fn affected_paths(lock: &str, name: &str, version: &str) -> Result<Vec<String>, String> {
     let document = toml::parse(lock).map_err(|error| format!("Cargo lock: {error}"))?;
@@ -137,12 +137,12 @@ pub(crate) fn affected_paths(lock: &str, name: &str, version: &str) -> Result<Ve
     let mut enter = true;
     while let Some(&node) = chain.last() {
         if enter && is_root[node] {
-            let names: Vec<&str> = chain
+            let nodes: Vec<String> = chain
                 .iter()
                 .rev()
-                .map(|&at| packages[at].name.as_str())
+                .map(|&at| format!("{}@{}", packages[at].name, packages[at].version))
                 .collect();
-            paths.insert(names.join(" > "));
+            paths.insert(nodes.join(" > "));
             if paths.len() > MAX_PATHS {
                 return Err(too_many());
             }
@@ -236,7 +236,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     fn a_shared_intermediate_reached_from_two_roots_yields_a_path_per_root() {
         assert_eq!(
             affected_paths(TWO_ROOTS, "foo", "1.2.3").expect("paths"),
-            ["app > parser > foo", "server > parser > foo"]
+            [
+                "app@1.0.0 > parser@1.0.0 > foo@1.2.3",
+                "server@1.0.0 > parser@1.0.0 > foo@1.2.3"
+            ]
         );
     }
 
@@ -258,15 +261,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             paths: affected_paths(TWO_ROOTS, "foo", "1.2.3").expect("paths"),
         };
         let one_route =
-            crate::exceptions::parse(&entry("app > parser > foo"), today).expect("ledger");
+            crate::exceptions::parse(&entry("app@1.0.0 > parser@1.0.0 > foo@1.2.3"), today)
+                .expect("ledger");
         let mut used = vec![false; one_route.len()];
         assert_eq!(
             finding.unaccepted(&one_route, &mut used),
-            ["server > parser > foo"],
+            ["server@1.0.0 > parser@1.0.0 > foo@1.2.3"],
             "an exception for one route does not accept the other"
         );
         let both = crate::exceptions::parse(
-            &(entry("app > parser > foo") + &entry("server > parser > foo")),
+            &(entry("app@1.0.0 > parser@1.0.0 > foo@1.2.3")
+                + &entry("server@1.0.0 > parser@1.0.0 > foo@1.2.3")),
             today,
         )
         .expect("ledger");
@@ -316,11 +321,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     fn every_route_into_one_version_is_a_path_and_another_version_is_not_confused_with_it() {
         assert_eq!(
             affected_paths(LOCK, "foo", "1.2.3").expect("paths"),
-            ["app > parser > foo", "app > renderer > foo"]
+            [
+                "app@1.0.0 > parser@1.0.0 > foo@1.2.3",
+                "app@1.0.0 > renderer@1.0.0 > foo@1.2.3"
+            ]
         );
         assert_eq!(
             affected_paths(LOCK, "foo", "2.0.0").expect("paths"),
-            ["app > renderer > foo"]
+            ["app@1.0.0 > renderer@1.0.0 > foo@2.0.0"]
         );
     }
 

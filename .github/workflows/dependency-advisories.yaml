@@ -322,7 +322,11 @@ jobs:
               exit 1
             fi
             if ! jq -ce --argjson pin "$pin" '
-                if (.info.yanked | type == "boolean") and (.urls | type == "array")
+                def pep503: ascii_downcase | gsub("[-_.]+"; "-");
+                if (.info.version != $pin.version) or ((.info.name | type) != "string")
+                   or ((.info.name | pep503) != ($pin.name | pep503))
+                then error("PyPI release record does not match the requested pin")
+                elif (.info.yanked | type == "boolean") and (.urls | type == "array")
                 then $pin + {yanked: (.info.yanked or any(.urls[]; .yanked == true))}
                 else error("malformed PyPI release record")
                 end' <<< "$release" >> "$evidence/pypi/records.jsonl"; then

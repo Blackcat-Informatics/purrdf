@@ -15,15 +15,13 @@
 #   ecosystem            = crates.io, npm, PyPI or Go.
 #   package              = the affected package.
 #   version              = the affected version, exactly as the lock records it.
-#   lockfile             = the tracked lock that carries it, repo-relative; the
-#                          release tool inventory is .github/advisory-tools.toml.
+#   lockfile             = the tracked Cargo lock that carries it, repo-relative. An
+#                          entry for any other lock is refused: move to a fixed
+#                          version instead.
 #   dependency_path      = one path from a root of the lock to the package, joined by
-#                          " > " and ending at the package. A Cargo finding needs one
-#                          entry for every such path; at most 128 paths are accepted.
-#                          The audit resolves paths only in Cargo locks. For any other
-#                          lock the path is `<lockfile> > <package>`, and one entry
-#                          accepts the package at that version through every route in
-#                          that lock; review it at that scope.
+#                          " > ", each node written `name@version`, ending at the
+#                          package at the entry's version. A finding needs one entry
+#                          for every such path; at most 128 paths are accepted.
 #   compensating_control = why the vulnerable code is not reachable or is contained
 #                          (at least 20 characters).
 #   owner                = who answers for the exception.

@@ -249,7 +249,7 @@ ecosystem = "crates.io"
 package = "foo"
 version = "1.2.3"
 lockfile = "Cargo.lock"
-dependency_path = "app > parser > foo"
+dependency_path = "app@1.0.0 > parser@1.0.0 > foo@1.2.3"
 compensating_control = "The parser is never reached from untrusted input."
 owner = "release engineering"
 granted = "2026-12-01"
@@ -266,7 +266,7 @@ expires = "2027-01-15"
             lockfile: "Cargo.lock".to_owned(),
             paths: Vec::new(),
         };
-        assert!(finding.excepted_by(&accepted[0], "app > parser > foo"));
-        assert!(!finding.excepted_by(&accepted[0], "app > renderer > foo"));
+        assert!(finding.excepted_by(&accepted[0], "app@1.0.0 > parser@1.0.0 > foo@1.2.3"));
+        assert!(!finding.excepted_by(&accepted[0], "app@1.0.0 > renderer@1.0.0 > foo@1.2.3"));
     }
 }

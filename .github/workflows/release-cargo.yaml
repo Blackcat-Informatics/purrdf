@@ -303,7 +303,8 @@ jobs:
           python3 scripts/package-licenses.py --audit target/package/*.crate --require-cargo-set --receipt target/license-evidence-cargo.json
 
       - name: Build C distribution
-        run: make capi-bundle
+        run: |
+          make capi-bundle
           python3 scripts/package-text-lexicons.py
           make w3c-earl W3C_EARL_DIR=target/dist
 

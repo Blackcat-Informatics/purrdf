@@ -371,7 +371,8 @@ fn cargo_audited(kind: &str) -> bool {
 }
 
 /// Every dependency path of a finding. A Cargo lock yields its graph's paths; a lock whose graph
-/// the audit does not resolve has the single path from the lock to the package.
+/// the audit does not resolve has the single path from the lock to the package, which the ledger
+/// cannot accept: it refuses every entry for a lock that is not a Cargo lock.
 fn dependency_paths(
     finding: &Finding,
     entries: &[(String, Option<String>, String)],

@@ -129,14 +129,20 @@ fn write_header() -> Result<(), String> {
     Ok(())
 }
 
-fn check_header() -> Result<(), String> {
-    let root = repository_root()?;
-    let generated = generate_header(&root)?;
-    let committed = fs::read_to_string(committed_header(&root))
+/// Returns the generated header when it equals the committed one, and refuses
+/// when they differ.
+fn current_header(root: &Path) -> Result<String, String> {
+    let generated = generate_header(root)?;
+    let committed = fs::read_to_string(committed_header(root))
         .map_err(|error| format!("read committed header: {error}"))?;
     if generated != committed {
         return Err("crates/rdf-capi/include/purrdf.h is stale; run make capi-header".to_owned());
     }
+    Ok(generated)
+}
+
+fn check_header() -> Result<(), String> {
+    current_header(&repository_root()?)?;
     println!("OK: committed purrdf.h matches the header generated from the crate");
     Ok(())
 }
@@ -218,8 +224,8 @@ fn files_under(directory: &Path, relative: &str, out: &mut Vec<String>) -> Resul
     Ok(())
 }
 
-/// Packs `name/…` from `work` into a gzip-compressed tar with fixed owners and
-/// times, so the archive bytes depend only on its content.
+/// Packs `name/…` from `work` into a gzip-compressed tar with fixed owners,
+/// times and modes, so the archive bytes depend only on its content.
 fn pack(root: &Path, work: &Path, name: &str, archive: &Path) -> Result<(), String> {
     let mut files = Vec::new();
     files_under(&work.join(name), name, &mut files)?;
@@ -230,6 +236,7 @@ fn pack(root: &Path, work: &Path, name: &str, archive: &Path) -> Result<(), Stri
             "--group=0",
             "--numeric-owner",
             "--mtime=@0",
+            "--mode=u=rwX,go=rX",
             "--no-recursion",
             "-C",
         ])
@@ -274,13 +281,37 @@ fn bundle() -> Result<(), String> {
     let name = format!("purrdf-capi-{VERSION}-{host}");
     let dist = root.join("target/dist");
     let work = dist.join(format!("work-{}", std::process::id()));
+    fs::create_dir_all(&work).map_err(|error| format!("{}: {error}", work.display()))?;
+    let built = assemble(&root, &host, &name, &dist, &work);
+    let removed =
+        fs::remove_dir_all(&work).map_err(|error| format!("remove {}: {error}", work.display()));
+    match (built, removed) {
+        (Ok(archive), Ok(())) => {
+            println!("{}", archive.display());
+            Ok(())
+        }
+        (Ok(_), Err(removal)) => Err(removal),
+        (Err(failure), Ok(())) => Err(failure),
+        (Err(failure), Err(removal)) => Err(format!("{failure}\n{removal}")),
+    }
+}
+
+/// Builds, assembles, packs and qualifies the bundle inside `work`, returning
+/// the archive path.
+fn assemble(
+    root: &Path,
+    host: &str,
+    name: &str,
+    dist: &Path,
+    work: &Path,
+) -> Result<PathBuf, String> {
     let build = work.join("build");
     fs::create_dir_all(&build).map_err(|error| format!("{}: {error}", build.display()))?;
     let target = build.to_string_lossy().into_owned();
     let soname_arg = format!("link-arg=-Wl,-soname,{SONAME}");
 
     run(
-        &root,
+        root,
         "cargo",
         &[
             "rustc",
@@ -291,6 +322,8 @@ fn bundle() -> Result<(), String> {
             "--lib",
             "--crate-type",
             "cdylib",
+            "--target",
+            host,
             "--target-dir",
             &target,
             "--",
@@ -299,7 +332,7 @@ fn bundle() -> Result<(), String> {
         ],
     )?;
     let stderr = run(
-        &root,
+        root,
         "cargo",
         &[
             "rustc",
@@ -310,6 +343,8 @@ fn bundle() -> Result<(), String> {
             "--lib",
             "--crate-type",
             "staticlib",
+            "--target",
+            host,
             "--target-dir",
             &target,
             "--",
@@ -318,20 +353,20 @@ fn bundle() -> Result<(), String> {
         ],
     )?;
     let native = native_static_libs(&stderr)?;
-    let cdylib = build.join("release/libpurrdf.so");
-    let staticlib = build.join("release/libpurrdf.a");
+    let cdylib = build.join(host).join("release/libpurrdf.so");
+    let staticlib = build.join(host).join("release/libpurrdf.a");
     for artifact in [&cdylib, &staticlib] {
         if !artifact.is_file() {
             return Err(format!("cargo built no {}", artifact.display()));
         }
     }
 
-    let tree = work.join(&name);
+    let tree = work.join(name);
     let library = tree.join("lib");
     fs::create_dir_all(library.join("pkgconfig")).map_err(|error| error.to_string())?;
     let header_directory = tree.join("include/purrdf");
     fs::create_dir_all(&header_directory).map_err(|error| error.to_string())?;
-    fs::write(header_directory.join("purrdf.h"), generate_header(&root)?)
+    fs::write(header_directory.join("purrdf.h"), current_header(root)?)
         .map_err(|error| format!("header: {error}"))?;
     let versioned = format!("libpurrdf.so.{VERSION}");
     for destination in ["libpurrdf.so", SONAME, versioned.as_str()] {
@@ -351,7 +386,7 @@ fn bundle() -> Result<(), String> {
     copy_tree(&notices, &tree.join("licenses"))?;
     copy_tree(&notices, &tree.join("share/purrdf/licenses"))?;
     run(
-        &root,
+        root,
         "python3",
         &[
             "scripts/package-licenses.py",
@@ -365,10 +400,10 @@ fn bundle() -> Result<(), String> {
     )?;
 
     let archive = dist.join(format!("{name}.tar.gz"));
-    pack(&root, &work, &name, &archive)?;
+    pack(root, work, name, &archive)?;
     let receipt = dist.join(format!("{name}.license-receipt.json"));
     run(
-        &root,
+        root,
         "python3",
         &[
             "scripts/package-licenses.py",
@@ -380,9 +415,8 @@ fn bundle() -> Result<(), String> {
             &receipt.to_string_lossy(),
         ],
     )?;
-    qualify(&root, &archive, &work.join("extracted"), &name)?;
-    println!("{}", archive.display());
-    Ok(())
+    qualify(root, &archive, &work.join("extracted"), name)?;
+    Ok(archive)
 }
 
 /// Links and runs the C acceptance program against the extracted archive, the
@@ -410,14 +444,23 @@ fn qualify(root: &Path, archive: &Path, directory: &Path, name: &str) -> Result<
     {
         return Err("C bundle pkg-config prefix does not resolve to its extraction".to_owned());
     }
-    let flags = run_with_path(root, &pkgconfig, &["--cflags", "--libs", "purrdf"])?;
+    let flags = pkg_config_words(&run_with_path(
+        root,
+        &pkgconfig,
+        &["--cflags", "--libs", "purrdf"],
+    )?)?;
     let program = directory.join("purrdf-installed-smoke");
     let compiler = std::env::var("CC").unwrap_or_else(|_| "cc".to_owned());
-    let mut compile = Command::new(&compiler);
+    let mut words = compiler.split_whitespace();
+    let Some(compiler_program) = words.next() else {
+        return Err("CC is set but names no compiler".to_owned());
+    };
+    let mut compile = Command::new(compiler_program);
     compile
         .current_dir(root)
+        .args(words)
         .args(["-std=c11", "crates/rdf-capi/tests/smoke.c"])
-        .args(flags.split_whitespace())
+        .args(&flags)
         .arg("-o")
         .arg(&program);
     let compiled = compile
@@ -449,6 +492,37 @@ fn qualify(root: &Path, archive: &Path, directory: &Path, name: &str) -> Result<
     }
     println!("C smoke OK");
     Ok(())
+}
+
+/// Splits `pkg-config` output into arguments the way pkg-config quotes them:
+/// whitespace separates words and a backslash makes the next character literal,
+/// including a space inside a path.
+fn pkg_config_words(output: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut characters = output.chars();
+    while let Some(character) = characters.next() {
+        if character == '\\' {
+            let Some(literal) = characters.next() else {
+                return Err("pkg-config output ends inside a backslash escape".to_owned());
+            };
+            word.push(literal);
+            started = true;
+        } else if character.is_whitespace() {
+            if started {
+                words.push(std::mem::take(&mut word));
+                started = false;
+            }
+        } else {
+            word.push(character);
+            started = true;
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    Ok(words)
 }
 
 fn join_path(first: &str, rest: Option<String>) -> String {
@@ -489,6 +563,23 @@ mod tests {
     #[test]
     fn a_header_without_its_warning_line_is_refused() {
         assert!(with_version_macros("#include <stdarg.h>\n").is_err());
+    }
+
+    #[test]
+    fn pkg_config_words_honour_backslash_escaped_spaces() {
+        assert_eq!(
+            pkg_config_words("-I/opt/my\\ prefix/include -L/opt/my\\ prefix/lib -lpurrdf\n"),
+            Ok(vec![
+                "-I/opt/my prefix/include".to_owned(),
+                "-L/opt/my prefix/lib".to_owned(),
+                "-lpurrdf".to_owned(),
+            ])
+        );
+        assert_eq!(
+            pkg_config_words("-Ia -lb"),
+            Ok(vec!["-Ia".to_owned(), "-lb".to_owned()])
+        );
+        assert!(pkg_config_words("-Ia\\").is_err());
     }
 
     #[test]

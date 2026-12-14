@@ -121,10 +121,20 @@ fn check(entry: &Value, today: Day) -> Result<Exception, Vec<String>> {
             "`advisory` must be an advisory identifier such as RUSTSEC-2024-0001 or GHSA-xxxx-xxxx-xxxx, or YANKED".to_owned(),
         );
     }
-    if !package.is_empty() && path.rsplit(" > ").next() != Some(package.as_str()) {
-        problems.push(
-            "`dependency_path` must be `root > ... > package` ending at `package`".to_owned(),
-        );
+    if !lockfile.is_empty() && lockfile.rsplit('/').next() != Some("Cargo.lock") {
+        problems.push(format!(
+            "`lockfile` {lockfile} is not a Cargo lock; only a Cargo finding has a dependency path an exception can name, so a finding in any other lock is fixed by moving to a fixed version"
+        ));
+    }
+    if !package.is_empty() {
+        let last = path.rsplit(" > ").next();
+        let versioned = format!("{package}@{version}");
+        if last != Some(package.as_str()) && last != Some(versioned.as_str()) {
+            problems.push(
+                "`dependency_path` must be `root@version > ... > package@version` ending at the package"
+                    .to_owned(),
+            );
+        }
     }
     if !path.is_empty() && !path.contains(" > ") {
         problems
@@ -198,7 +208,7 @@ mod tests {
             ("package", "foo"),
             ("version", "1.2.3"),
             ("lockfile", "Cargo.lock"),
-            ("dependency_path", "purrdf > bar > foo"),
+            ("dependency_path", "purrdf@1.0.0 > bar@1.0.0 > foo@1.2.3"),
             (
                 "compensating_control",
                 "The parser is never reached from untrusted input.",
@@ -232,7 +242,16 @@ mod tests {
         assert_eq!(parse("", today()).expect("empty"), []);
         let accepted = parse(&entry(&[]), today()).expect("valid entry");
         assert_eq!(accepted[0].package, "foo");
-        assert_eq!(accepted[0].dependency_path, "purrdf > bar > foo");
+        let nested = parse(
+            &entry(&[("lockfile", "crates/gts/fuzz/Cargo.lock")]),
+            today(),
+        )
+        .expect("a nested Cargo lock is still accepted");
+        assert_eq!(nested[0].lockfile, "crates/gts/fuzz/Cargo.lock");
+        assert_eq!(
+            accepted[0].dependency_path,
+            "purrdf@1.0.0 > bar@1.0.0 > foo@1.2.3"
+        );
     }
 
     #[test]
@@ -241,8 +260,11 @@ mod tests {
             ("package", "*"),
             ("version", "1.*"),
             ("advisory", "rustsec-2099-0001"),
+            ("lockfile", "package-lock.json"),
+            ("lockfile", "Cargo.toml"),
             ("dependency_path", "foo"),
-            ("dependency_path", "purrdf > bar"),
+            ("dependency_path", "purrdf@1.0.0 > bar@1.0.0"),
+            ("dependency_path", "purrdf@1.0.0 > foo@9.9.9"),
             ("compensating_control", "none"),
             ("owner", " "),
             ("expires", "2026-12-11"),

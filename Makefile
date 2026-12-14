@@ -291,9 +291,9 @@ release-tags: ## Cut + push rust-v/py-v/npm-v tags for VERSION after coherence c
 		! git rev-parse --quiet --verify "refs/tags/$$tag" >/dev/null || { echo "ERROR: local tag $$tag appeared during release preflight"; exit 1; }; \
 		! git ls-remote --exit-code --tags origin "refs/tags/$$tag" >/dev/null 2>&1 || { echo "ERROR: remote tag $$tag appeared during release preflight"; exit 1; }; \
 	done
-	git tag -a "rust-v$(VERSION)" -m "rust-v$(VERSION)"
-	git tag -a "py-v$(VERSION)" -m "py-v$(VERSION)"
-	git tag -a "npm-v$(VERSION)" -m "npm-v$(VERSION)"
+	git tag -a "rust-v$(VERSION)" -m "rust-v$(VERSION)" "$(AUDITED_HEAD)"
+	git tag -a "py-v$(VERSION)" -m "py-v$(VERSION)" "$(AUDITED_HEAD)"
+	git tag -a "npm-v$(VERSION)" -m "npm-v$(VERSION)" "$(AUDITED_HEAD)"
 	git push --atomic origin "rust-v$(VERSION)" "py-v$(VERSION)" "npm-v$(VERSION)"
 	@echo "OK: pushed rust-v$(VERSION), py-v$(VERSION), npm-v$(VERSION)"
 
@@ -1181,8 +1181,8 @@ capi-check: ## Verify the committed purrdf.h is current + the C smoke links and 
 	cargo run --locked -q -p purrdf-capi --bin purrdf-capi-bundle -- header --check
 	cargo test -p purrdf-capi --test c_smoke --locked
 
-capi-install: capi-bundle ## Install libpurrdf, purrdf.pc, the header and the notices to PREFIX (default /usr/local).
-	set -e; set -- target/dist/purrdf-capi-*.tar.gz; test $$# -eq 1 || { echo "FAIL: expected one C bundle in target/dist" >&2; exit 1; }; \
+capi-install: capi-bundle ## Install the Linux-only C bundle (libpurrdf, purrdf.pc, header, notices) to PREFIX (default /usr/local).
+	set -e; mkdir -p "$(if $(PREFIX),$(PREFIX),/usr/local)"; set -- target/dist/purrdf-capi-*.tar.gz; test $$# -eq 1 || { echo "FAIL: expected one C bundle in target/dist" >&2; exit 1; }; \
 	tar --strip-components=1 -C "$(if $(PREFIX),$(PREFIX),/usr/local)" -xzf "$$1" --wildcards '*/include/*' '*/lib/*' '*/share/*'
 
 .PHONY: capi-bundle license-bundles python-release-check
