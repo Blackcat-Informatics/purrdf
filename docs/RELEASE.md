@@ -113,8 +113,9 @@ make bump VERSION=0.2.2
 # rather than carrying the old values forward, and record the measurement.
 python3 scripts/benchmark-acquire.py --self-test
 
-# 3. Set PURRDF_MAJOR, PURRDF_MINOR and PURRDF_PATCH in the committed C-ABI header
-# to the bumped version; make capi-check fails while they differ.
+# 3. The bump regenerated the committed C-ABI header (PURRDF_MAJOR, PURRDF_MINOR and
+# PURRDF_PATCH come from the version); make capi-check fails while it differs from
+# the header generated from the sources.
 make capi-check
 
 # 4. Complete the release notes, preserving existing migration guidance.

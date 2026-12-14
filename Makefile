@@ -60,7 +60,7 @@ override CARGO_POLICY_FUZZ := crates/gts/fuzz
 PURRDF_RATCHET_BASE ?= origin/main
 
 .PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags release-advisory-evidence w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
-	capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv miri geo-determinism geodtest
+	capi-header capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv miri geo-determinism geodtest
 
 # The changelog generator is pinned so the detailed CHANGELOG.md history stays
 # byte-reproducible across machines. GitHub uses a separately reviewed summary.
@@ -247,6 +247,7 @@ changelog: ## Regenerate the deterministic CHANGELOG.md from conventional-commit
 bump: ## Set the crates.io/PyPI/npm version in lockstep (make bump VERSION=x.y.z).
 	@test -n "$(VERSION)" || { echo "usage: make bump VERSION=x.y.z"; exit 1; }
 	python3 scripts/set-version.py "$(VERSION)"
+	@$(MAKE) --no-print-directory capi-header  # PURRDF_MAJOR/MINOR/PATCH come from the crate version; a bump without this fails capi-check
 
 release-tags: AUDITED_HEAD := $(shell git rev-parse HEAD)
 release-tags: ## Cut + push rust-v/py-v/npm-v tags for VERSION after coherence checks (make release-tags VERSION=x.y.z).
@@ -1172,7 +1173,10 @@ playground: ## Assemble the standalone RDF-1.2 console into $(CARGO_TARGET_DIR)/
 playground-smoke: playground ## Smoke the assembled console's worker dispatch and every pane's package calls (Node-side; a CI gate).
 	PLAYGROUND_OUT="$(abspath $(PLAYGROUND_OUT))" node --test docs/playground/smoke/*.test.mjs
 
-capi-check: ## Verify the committed purrdf.h declares the exported functions and the workspace version + the C smoke links and runs.
+capi-header: ## Regenerate the committed purrdf.h ABI contract from the crate sources and the workspace version.
+	cargo run --locked -q -p purrdf-capi --bin purrdf-capi-bundle -- header --write
+
+capi-check: ## Verify the committed purrdf.h is byte-identical to the header generated from the crate + the C smoke links and runs.
 	cargo test -p purrdf-capi --bin purrdf-capi-bundle --locked
 	cargo run --locked -q -p purrdf-capi --bin purrdf-capi-bundle -- header --check
 	cargo test -p purrdf-capi --test c_smoke --locked

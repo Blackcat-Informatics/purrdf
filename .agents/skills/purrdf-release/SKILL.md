@@ -31,7 +31,7 @@ not tag.
 2. Re-key the version-keyed WatDiv pins in `scripts/benchmark-acquire.py`, then
    run its self-test. Re-measure the answer counts under the new binary and
    record the measurement. Do not carry old values forward.
-3. Set `PURRDF_MAJOR`, `PURRDF_MINOR` and `PURRDF_PATCH` in the committed C-ABI header to the version; `make capi-check` fails while they differ.
+3. `make bump` regenerates the committed C-ABI header, whose `PURRDF_MAJOR`, `PURRDF_MINOR` and `PURRDF_PATCH` come from the version (`make capi-header` repeats it); `make capi-check` fails while the header differs from the generated one.
 4. Changelog: rename `## [Unreleased]` to the version and release date, and
    preserve hand-written migration notes. Use `make changelog` only for
    history-generated notes, and only after the bump.

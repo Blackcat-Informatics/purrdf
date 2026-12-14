@@ -9881,7 +9881,7 @@ between the two.
   `PURRDF_ABI_MAJOR.PURRDF_ABI_MINOR` = 0.7) is versioned separately and
   remains 0.x. The changelog header, its `cliff.toml` template and the release
   docs now state that policy instead of the pre-1.0 one.
-- **release:** `make bump` now regenerates `purrdf.h`, because cbindgen derives
+- **release:** `make bump` now regenerates `purrdf.h`, because the header generator derives
   `PURRDF_MINOR` from the crate version and the 0.13.0 bump left the committed
   header one integer behind, failing `capi-check` in CI.
 
