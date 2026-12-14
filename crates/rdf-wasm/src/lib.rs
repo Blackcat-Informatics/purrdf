@@ -99,6 +99,8 @@ mod convert;
 mod dataset;
 pub mod entail;
 mod factory;
+mod fixed_state;
+pub use fixed_state::FixedState;
 pub mod geo;
 #[doc(hidden)]
 pub mod host;
