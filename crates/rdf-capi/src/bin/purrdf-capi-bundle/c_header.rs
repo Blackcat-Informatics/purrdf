@@ -223,7 +223,105 @@ pub(crate) enum HeaderError {
     /// The workspace version is not `major.minor.patch`.
     Version(String),
     /// The sources do not describe a consistent C ABI.
-    Contract(String),
+    Contract(Contract),
+}
+
+/// How the sources fail to describe a consistent C ABI.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Contract {
+    /// Two declarations of one kind share a name. `kind` is `type`, `function`
+    /// or `constant`; every struct, enum and alias is one `type`, because they
+    /// share the C namespace of typedef names.
+    Duplicate { kind: &'static str, name: String },
+    /// Source enums the generator does not place.
+    UnplacedEnums { names: Vec<String> },
+    /// A name in the enum order that no source declares.
+    MissingEnum { name: String },
+    /// An export or struct mentions a type the crate does not declare.
+    UndeclaredType { user: String, name: String },
+    /// A struct or alias that contains itself, which C cannot declare in one
+    /// anonymous typedef.
+    RecursiveType { name: String, user: String },
+    /// An alias that is not a C function pointer.
+    AliasTarget { name: String },
+    /// A function pointer outside an alias.
+    InlineFnPointer,
+}
+
+impl fmt::Display for Contract {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Duplicate { kind, name } => write!(f, "the {kind} name {name} is declared twice"),
+            Self::UnplacedEnums { names } => write!(
+                f,
+                "the sources export enums the header generator does not place: {}; add them to \
+                 ENUM_ORDER in crates/rdf-capi/src/bin/purrdf-capi-bundle/c_header.rs",
+                names.join(", ")
+            ),
+            Self::MissingEnum { name } => {
+                write!(f, "ENUM_ORDER names {name}, which no source declares")
+            }
+            Self::UndeclaredType { user, name } => write!(
+                f,
+                "{user} mentions the type {name}, which the crate does not declare as a public \
+                 struct, enum or alias"
+            ),
+            Self::RecursiveType { name, user } => write!(
+                f,
+                "the type {name} contains itself (reached from {user}); a C typedef of an \
+                 anonymous struct cannot name itself, so the header cannot declare it"
+            ),
+            Self::AliasTarget { name } => write!(
+                f,
+                "the alias {name} must name a C function pointer; no other alias has a C spelling"
+            ),
+            Self::InlineFnPointer => f.write_str(
+                "a function pointer must be declared through a `pub type` alias, which the \
+                 header writes as a typedef",
+            ),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for Contract {
+    purrdf_hash::error_visit! {
+        Duplicate { kind, name } => "duplicate-name" {
+            "kind" => Code(kind),
+            "name" => Text(name),
+        },
+        UnplacedEnums { names } => "unplaced-enums" {
+            "names" => List(names.iter().map(|n| purrdf_hash::error::ErrorValue::Text(n))),
+        },
+        MissingEnum { name } => "missing-enum" { "name" => Text(name) },
+        UndeclaredType { user, name } => "undeclared-type" {
+            "user" => Text(user),
+            "name" => Text(name),
+        },
+        RecursiveType { name, user } => "recursive-type" {
+            "name" => Text(name),
+            "user" => Text(user),
+        },
+        AliasTarget { name } => "alias-target" { "name" => Text(name) },
+        InlineFnPointer => "inline-fn-pointer" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for HeaderError {
+    purrdf_hash::error_visit! {
+        Io { path, source } => "io" {
+            "path" => Value(path.to_str().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                purrdf_hash::error::ErrorValue::Text,
+            )),
+            "io_kind" => Value(purrdf_hash::error::io_error_kind_name(source.kind()).map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                purrdf_hash::error::ErrorValue::Code,
+            )),
+        },
+        Source(error) => "source" { "error" => Cause(error) },
+        Version(version) => "version" { "version" => Text(version) },
+        Contract(contract) => "contract" { "contract" => Cause(contract) },
+    }
 }
 
 impl fmt::Display for HeaderError {
@@ -235,7 +333,7 @@ impl fmt::Display for HeaderError {
                 f,
                 "the workspace version `{version}` is not `major.minor.patch` numbers"
             ),
-            Self::Contract(message) => f.write_str(message),
+            Self::Contract(contract) => contract.fmt(f),
         }
     }
 }
@@ -245,7 +343,7 @@ impl std::error::Error for HeaderError {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::Source(error) => Some(error),
-            Self::Version(_) | Self::Contract(_) => None,
+            Self::Contract(_) | Self::Version(_) => None,
         }
     }
 }
@@ -262,8 +360,8 @@ fn put(out: &mut String, text: fmt::Arguments<'_>) {
     let _ = out.write_fmt(text);
 }
 
-fn contract<T>(message: String) -> Result<T, HeaderError> {
-    Err(HeaderError::Contract(message))
+fn contract<T>(violation: Contract) -> Result<T, HeaderError> {
+    Err(HeaderError::Contract(violation))
 }
 
 /// Generates the header text for the crate whose `src` directory is `src_dir`.
@@ -279,14 +377,18 @@ fn contract<T>(message: String) -> Result<T, HeaderError> {
 /// [`ENUM_ORDER`], or declare a name twice.
 pub(crate) fn generate(src_dir: &Path, version: &str) -> Result<String, HeaderError> {
     let mut items = Vec::new();
-    load_module(src_dir, "lib", &src_dir.join("lib.rs"), &mut items)?;
+    load_module(src_dir, src_dir, &src_dir.join("lib.rs"), &mut items)?;
     emit(&items, version, ENUM_ORDER)
 }
 
 /// Reads `file` and, for each `mod name;` in it, the module file that holds it.
+///
+/// `children` is the directory that holds the module files declared in `file`:
+/// the source directory for `lib.rs`, the directory of a `mod.rs`, and the
+/// directory named like the file for any other module file.
 fn load_module(
     src_dir: &Path,
-    label: &str,
+    children: &Path,
     file: &Path,
     out: &mut Vec<Item>,
 ) -> Result<(), HeaderError> {
@@ -298,15 +400,14 @@ fn load_module(
     let items = rust_source::parse(&relative.display().to_string(), &source)?;
     for item in items {
         if let Item::Module(name) = &item {
-            let directory = if label == "lib" {
-                src_dir.to_path_buf()
+            let flat = children.join(format!("{name}.rs"));
+            let nested = children.join(name).join("mod.rs");
+            let (path, below) = if flat.is_file() {
+                (flat, children.join(name))
             } else {
-                src_dir.join(label)
+                (nested, children.join(name))
             };
-            let flat = directory.join(format!("{name}.rs"));
-            let nested = directory.join(name).join("mod.rs");
-            let path = if flat.is_file() { flat } else { nested };
-            load_module(src_dir, name, &path, out)?;
+            load_module(src_dir, &below, &path, out)?;
         } else {
             out.push(item);
         }
@@ -330,11 +431,21 @@ fn emit(items: &[Item], version: &str, enum_order: &[&str]) -> Result<String, He
     let mut aliases = BTreeMap::new();
     let mut functions = Vec::new();
     let mut constants = Vec::new();
+    let mut type_names = BTreeSet::new();
     for item in items {
         let name = match item {
-            Item::Struct(s) => Some((&s.name, structs.insert(s.name.clone(), s).is_some())),
-            Item::Enum(e) => Some((&e.name, enums.insert(e.name.clone(), e).is_some())),
-            Item::Alias(a) => Some((&a.name, aliases.insert(a.name.clone(), a).is_some())),
+            Item::Struct(s) => {
+                structs.insert(s.name.clone(), s);
+                Some((&s.name, !type_names.insert(s.name.as_str())))
+            }
+            Item::Enum(e) => {
+                enums.insert(e.name.clone(), e);
+                Some((&e.name, !type_names.insert(e.name.as_str())))
+            }
+            Item::Alias(a) => {
+                aliases.insert(a.name.clone(), a);
+                Some((&a.name, !type_names.insert(a.name.as_str())))
+            }
             Item::Function(f) => {
                 functions.push(f);
                 None
@@ -346,7 +457,10 @@ fn emit(items: &[Item], version: &str, enum_order: &[&str]) -> Result<String, He
             Item::Module(_) => None,
         };
         if let Some((name, true)) = name {
-            return contract(format!("the type name {name} is declared twice"));
+            return contract(Contract::Duplicate {
+                kind: "type",
+                name: name.clone(),
+            });
         }
     }
     check_unique(functions.iter().map(|f| f.name.as_str()), "function")?;
@@ -377,6 +491,7 @@ fn emit(items: &[Item], version: &str, enum_order: &[&str]) -> Result<String, He
         enums: &enums,
         aliases: &aliases,
         seen: BTreeSet::new(),
+        active: BTreeSet::new(),
         opaque: BTreeSet::new(),
         plain: Vec::new(),
     };
@@ -410,11 +525,17 @@ fn emit(items: &[Item], version: &str, enum_order: &[&str]) -> Result<String, He
     Ok(out)
 }
 
-fn check_unique<'a>(names: impl Iterator<Item = &'a str>, kind: &str) -> Result<(), HeaderError> {
+fn check_unique<'a>(
+    names: impl Iterator<Item = &'a str>,
+    kind: &'static str,
+) -> Result<(), HeaderError> {
     let mut seen = BTreeSet::new();
     for name in names {
         if !seen.insert(name) {
-            return contract(format!("the {kind} name {name} is declared twice"));
+            return contract(Contract::Duplicate {
+                kind,
+                name: name.to_owned(),
+            });
         }
     }
     Ok(())
@@ -430,17 +551,19 @@ fn ordered_enums<'a>(
         .filter(|name| !enum_order.contains(name))
         .collect();
     if !missing.is_empty() {
-        return contract(format!(
-            "the sources export enums the header generator does not place: {}; add them to \
-             ENUM_ORDER in crates/rdf-capi/src/bin/purrdf-capi-bundle/c_header.rs",
-            missing.join(", ")
-        ));
+        return contract(Contract::UnplacedEnums {
+            names: missing.into_iter().map(str::to_owned).collect(),
+        });
     }
     enum_order
         .iter()
         .map(|name| {
             enums.get(*name).copied().map_or_else(
-                || contract(format!("ENUM_ORDER names {name}, which no source declares")),
+                || {
+                    contract(Contract::MissingEnum {
+                        name: (*name).to_owned(),
+                    })
+                },
                 Ok,
             )
         })
@@ -459,6 +582,8 @@ struct Order<'a> {
     enums: &'a BTreeMap<String, &'a Enum>,
     aliases: &'a BTreeMap<String, &'a Alias>,
     seen: BTreeSet<&'a str>,
+    /// The structs and aliases whose members are being visited.
+    active: BTreeSet<&'a str>,
     opaque: BTreeSet<&'a str>,
     plain: Vec<Decl<'a>>,
 }
@@ -479,15 +604,23 @@ impl<'a> Order<'a> {
                     return Ok(());
                 }
                 if let Some((key, s)) = self.structs.get_key_value(name) {
+                    if self.active.contains(key.as_str()) {
+                        return contract(Contract::RecursiveType {
+                            name: name.clone(),
+                            user: user.to_owned(),
+                        });
+                    }
                     if self.seen.insert(key.as_str()) {
                         match &s.fields {
                             None => {
                                 self.opaque.insert(key.as_str());
                             }
                             Some(fields) => {
+                                self.active.insert(key.as_str());
                                 for field in fields {
                                     self.visit(&field.ty, user)?;
                                 }
+                                self.active.remove(key.as_str());
                                 self.plain.push(Decl::Struct(s));
                             }
                         }
@@ -495,16 +628,24 @@ impl<'a> Order<'a> {
                     return Ok(());
                 }
                 if let Some((key, a)) = self.aliases.get_key_value(name) {
+                    if self.active.contains(key.as_str()) {
+                        return contract(Contract::RecursiveType {
+                            name: name.clone(),
+                            user: user.to_owned(),
+                        });
+                    }
                     if self.seen.insert(key.as_str()) {
+                        self.active.insert(key.as_str());
                         self.visit(&a.ty, user)?;
+                        self.active.remove(key.as_str());
                         self.plain.push(Decl::Alias(a));
                     }
                     return Ok(());
                 }
-                contract(format!(
-                    "{user} mentions the type {name}, which the crate does not declare as a \
-                     public struct, enum or alias"
-                ))
+                contract(Contract::UndeclaredType {
+                    user: user.to_owned(),
+                    name: name.clone(),
+                })
             }
         }
     }
@@ -520,7 +661,8 @@ fn write_docs(out: &mut String, docs: &[String], indent: &str) {
     for line in docs {
         out.push_str(indent);
         out.push_str(" *");
-        out.push_str(line.trim_end());
+        // `*/` would end the comment early; `*\/` keeps the text and the comment.
+        out.push_str(&line.trim_end().replace("*/", "*\\/"));
         out.push('\n');
     }
     out.push_str(indent);
@@ -596,10 +738,9 @@ fn write_struct(out: &mut String, s: &Struct) -> Result<(), HeaderError> {
 fn write_alias(out: &mut String, a: &Alias) -> Result<(), HeaderError> {
     write_docs(out, &a.docs, "");
     let Ty::FnPtr { args, ret } = &a.ty else {
-        return contract(format!(
-            "the alias {} must name a C function pointer; no other alias has a C spelling",
-            a.name
-        ));
+        return contract(Contract::AliasTarget {
+            name: a.name.clone(),
+        });
     };
     let declarator = format!("(*{})({})", a.name, parameters(args)?);
     let ret = ret.as_deref();
@@ -640,14 +781,16 @@ fn declare(ty: &Ty, declarator: &str, qualified: bool) -> Result<String, HeaderE
             } else {
                 format!("*{declarator}")
             };
+            // `[]` binds tighter than `*`, so a pointer to an array is parenthesized.
+            let inner = if matches!(**to, Ty::Array(..)) {
+                format!("({inner})")
+            } else {
+                inner
+            };
             declare(to, &inner, *is_const)
         }
         Ty::Array(inner, length) => declare(inner, &format!("{declarator}[{length}]"), qualified),
-        Ty::FnPtr { .. } => contract(
-            "a function pointer must be declared through a `pub type` alias, which the header \
-             writes as a typedef"
-                .to_owned(),
-        ),
+        Ty::FnPtr { .. } => contract(Contract::InlineFnPointer),
     }
 }
 
@@ -695,8 +838,10 @@ pub(crate) fn compare(generated: &str, committed: &str, name: &str) -> Result<()
     if generated == committed {
         return Ok(());
     }
-    let mut want = generated.lines();
-    let mut have = committed.lines();
+    // Each line keeps its terminator, so LF against CRLF and a missing final
+    // newline are differences of their own line.
+    let mut want = generated.split_inclusive('\n');
+    let mut have = committed.split_inclusive('\n');
     let mut line = 0_usize;
     loop {
         line += 1;
@@ -797,6 +942,98 @@ mod tests {
     fn an_export_in_an_inline_module_is_refused() {
         let hidden = r#"mod inner { #[unsafe(no_mangle)] pub unsafe extern "C" fn hidden() {} }"#;
         let error = rust_source::parse("lib.rs", hidden).expect_err("a hidden export is refused");
-        assert!(error.message.contains("no_mangle"), "{error}");
+        assert!(error.to_string().contains("no_mangle"), "{error}");
+    }
+
+    fn refused(source: &str) -> String {
+        header(source, &["Ending"])
+            .expect_err("the source is refused")
+            .to_string()
+    }
+
+    /// Protects the refusal of a struct layout, a conditional declaration and a
+    /// literal the header would spell with another meaning, each against the
+    /// neighbouring source that must still generate.
+    #[test]
+    fn declarations_the_header_cannot_reproduce_are_refused() {
+        let aligned = SOURCE.replace("#[repr(C)]", "#[repr(C, align(16))]");
+        assert!(refused(&aligned).contains("Pair"), "align is refused");
+        let packed = SOURCE.replace("#[repr(C)]", "#[repr(C, packed)]");
+        assert!(refused(&packed).contains("Pair"), "packed is refused");
+        assert!(
+            header(SOURCE, &["Ending"]).is_ok(),
+            "plain repr(C) stays valid"
+        );
+
+        let conditional = SOURCE.replace(
+            "pub first: u32",
+            "#[cfg(target_pointer_width = \"64\")] pub first: u32",
+        );
+        assert!(refused(&conditional).contains("target_pointer_width"));
+        let test_only = format!("#[cfg(test)] pub struct Hidden {{ pub x: u8 }}\n{SOURCE}");
+        assert!(
+            header(&test_only, &["Ending"]).is_ok(),
+            "cfg(test) items are left out"
+        );
+
+        let negative = SOURCE.replace("1 << 1", "-1 << 1");
+        assert!(refused(&negative).contains("negative"));
+        let octal = SOURCE.replace("= 3;", "= 0o17;").replace("= 0,", "= 010,");
+        let text = header(&octal, &["Ending"]).expect("octal spellings are rewritten");
+        assert!(text.contains("#define THING_VERSION 15"), "{text}");
+        assert!(text.contains("ENDING_STOP = 10,"), "{text}");
+        let float = SOURCE.replace("= 3;", "= 1e3;");
+        assert!(refused(&float).contains("1e3"));
+        let suffixed = SOURCE.replace("= 3;", "= 0xFFu32;");
+        let text = header(&suffixed, &["Ending"]).expect("a suffixed hex literal generates");
+        assert!(text.contains("#define THING_VERSION 0xFF\n"), "{text}");
+    }
+
+    /// Protects the header text for names and declarators: a shared C name, a
+    /// self-containing type, a pointer to an array and a doc line that holds `*/`.
+    #[test]
+    fn names_declarators_and_docs_stay_valid_c() {
+        let clash = format!("{SOURCE}\npub type Pair = Option<unsafe extern \"C\" fn()>;");
+        assert!(refused(&clash).contains("declared twice"));
+
+        let recursive = SOURCE.replace("pub second: *const u8,", "pub second: *const Pair,");
+        assert!(refused(&recursive).contains("contains itself"));
+
+        let array = SOURCE.replace(
+            "pub second: *const u8,",
+            "pub second: *const [u8; 4], pub third: [*const u8; LIMIT],",
+        );
+        let text = header(&array, &["Ending"]).expect("array declarators generate");
+        assert!(text.contains("const uint8_t (*second)[4];"), "{text}");
+        assert!(text.contains("const uint8_t *third[LIMIT];"), "{text}");
+
+        let docs = SOURCE.replace("/// The first.", "/// Closes */ early.");
+        let text = header(&docs, &["Ending"]).expect("a doc line with a terminator generates");
+        assert!(text.contains(" * Closes *\\/ early."), "{text}");
+        assert!(!text.contains("Closes */"), "{text}");
+    }
+
+    /// Protects the comparison of line terminators: a CRLF file or a missing
+    /// final newline is a difference, not a match.
+    #[test]
+    fn a_changed_line_terminator_is_a_difference() {
+        assert_eq!(compare("a\nb\n", "a\nb\n", "h"), Ok(()));
+        assert!(compare("a\nb\n", "a\r\nb\r\n", "h").is_err());
+        let message = compare("a\nb\n", "a\nb", "h").expect_err("a missing newline differs");
+        assert!(message.contains("line 2"), "{message}");
+    }
+
+    /// Protects the census of exports: the word as a plain identifier is not an
+    /// attribute, an escaped quote does not hide the next literal, and an export
+    /// in a conditional attribute is still counted.
+    #[test]
+    fn the_export_census_reads_attributes_and_character_literals() {
+        let named = "pub const no_mangle: u8 = 1;";
+        assert!(rust_source::parse("lib.rs", named).is_ok());
+        let quote = "const Q: char = '\\''; #[unsafe(no_mangle)] pub unsafe extern \"C\" fn f() {}";
+        let items = rust_source::parse("lib.rs", quote).expect("an escaped quote closes");
+        assert_eq!(items.len(), 1);
+        let hidden = "mod m { #[cfg_attr(all(), no_mangle)] pub extern \"C\" fn g() {} }";
+        assert!(rust_source::parse("lib.rs", hidden).is_err());
     }
 }

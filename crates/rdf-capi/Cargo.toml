@@ -52,11 +52,11 @@ purrdf-sparql-results = { workspace = true }
 purrdf-sparql-eval = { workspace = true }
 # Existing first-party allocation home for admitted native and C handle controls.
 purrdf-lex = { workspace = true }
+# The structured error protocol the header generator's errors implement, and the
+# SHA-256 identities the ABI tests recompute in lowercase hex.
+purrdf-hash = { workspace = true }
 
 [dev-dependencies]
-# The ABI tests recompute the SHA-256 identities the library returns, in lowercase
-# hex.
-purrdf-hash = { workspace = true }
 # Shared test text: the SPARQL string literals the regex-law tests build.
 purrdf-testkit = { workspace = true }
 
