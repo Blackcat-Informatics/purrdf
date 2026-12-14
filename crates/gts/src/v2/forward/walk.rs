@@ -14,6 +14,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 use purrdf_lex::cbor::{DecodeErrorKind, Limits, StructuralError, StructuralRange, head};
 
+use crate::v2::fields::wire_head_width;
 use crate::v2::link::FrameClass;
 use crate::v2::{
     CommitCheck, DIGEST_LENGTH, FRAME_FIELDS, FrameEnvelope, FrameField, FrameType, Header, Item,
@@ -423,18 +424,6 @@ purrdf_hash::error_sources!(
         Self::Range(cause) => cause,
 );
 
-/// The encoded length of a CBOR head, from its first byte: the initial byte
-/// and the argument bytes its additional information declares.
-const fn head_extent(first: u8) -> usize {
-    match first & 0x1f {
-        24 => 2,
-        25 => 3,
-        26 => 5,
-        27 => 9,
-        _ => 1,
-    }
-}
-
 const fn item_code(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Header => "header",
@@ -444,6 +433,15 @@ const fn item_code(kind: ItemKind) -> &'static str {
         ItemKind::SnapshotLocator => "snapshot-locator",
         ItemKind::Resync => "resync",
         _ => "unknown",
+    }
+}
+
+/// The numeric code of an item kind this reader does not name, so two unknown
+/// kinds stay distinguishable. A named kind has no numeric field.
+fn item_kind_value(kind: ItemKind) -> purrdf_hash::error::ErrorValue<'static> {
+    match kind {
+        ItemKind::Unknown(code) => purrdf_hash::error::ErrorValue::Unsigned(u128::from(code)),
+        _ => purrdf_hash::error::ErrorValue::Absent,
     }
 }
 
@@ -465,10 +463,14 @@ impl purrdf_hash::error::StructuredError for WalkError {
             "offset" => ByteCount(u128::from(*offset)), "cause" => Cause(cause),
         },
         Unsupported { offset, item } => "gts-v2-walk-unsupported" {
-            "offset" => ByteCount(u128::from(*offset)), "item" => Code(item_code(*item)),
+            "offset" => ByteCount(u128::from(*offset)),
+            "item" => Code(item_code(*item)),
+            "kind" => Value(item_kind_value(*item)),
         },
         BeforeOpener { offset, item } => "gts-v2-walk-before-opener" {
-            "offset" => ByteCount(u128::from(*offset)), "item" => Code(item_code(*item)),
+            "offset" => ByteCount(u128::from(*offset)),
+            "item" => Code(item_code(*item)),
+            "kind" => Value(item_kind_value(*item)),
         },
         Opener { offset, cause } => "gts-v2-walk-opener" {
             "offset" => ByteCount(u128::from(*offset)), "cause" => Cause(cause),
@@ -570,10 +572,16 @@ struct Walker<'a, R> {
 /// a few thousand bytes, and the buffer holds at most one frame without its
 /// payload. The number of items is limited by `capacity.items`. The walk
 /// issues small reads and many seeks; give it a source on which they are
-/// cheap, and note that a buffered reader discards its buffer on each seek.
+/// cheap. A buffered reader discards its buffer on each seek and may read ahead
+/// of the ranges the walk requests, so a caller that must keep payload bytes
+/// out of underlying I/O passes an unbuffered source.
 /// The capacities do not bound the work of scanning one item's structure
 /// before its kind and field lengths are checked, so a caller that walks
 /// untrusted input limits the input's length independently.
+///
+/// The caller keeps the first `length` bytes of `source` unchanged for the
+/// entire call, including while `emit` runs. A change can make an emitted span
+/// describe bytes that are no longer present, and the walk does not detect it.
 ///
 /// An empty input holds no segments and ends complete.
 ///
@@ -674,17 +682,24 @@ pub fn walk_structure<R: Read + Seek>(
                     // A torn opener ends the segment before it. The bytes
                     // present may be too few to name the item; then the
                     // segment's end stays unknown.
-                    let (prefix, present) = walker.read_prefix(offset, length - offset)?;
-                    let opener = matches!(
-                        Item::classify_prefix(&prefix[..present], open.span.registry),
-                        Ok(ItemKind::Header | ItemKind::Resync)
-                    );
+                    let opener = walker.opens_segment(offset, length, open.span.registry)?;
                     let (span, frames) = open.close(opener.then_some(offset));
                     emit(&span, &frames);
                 }
                 return Ok(WalkEnd::InsideItem { offset, segments });
             }
-            Err(cause) => return Err(WalkError::Structure { offset, cause }),
+            Err(cause) => {
+                // A malformed item that opens a segment ends the segment before
+                // it, as a torn opener does. Any other malformed item leaves
+                // that segment's end unknown, so the segment is not emitted.
+                if let Some(open) = current.take()
+                    && walker.opens_segment(offset, length, open.span.registry)?
+                {
+                    let (span, frames) = open.close(Some(offset));
+                    emit(&span, &frames);
+                }
+                return Err(WalkError::Structure { offset, cause });
+            }
         };
         let registry = current
             .as_ref()
@@ -789,7 +804,7 @@ impl<R: Read + Seek> Walker<'_, R> {
             prefix[present] = first[0];
             present += 1;
             let rest =
-                head_extent(first[0]).min(usize::try_from(remaining).unwrap_or(usize::MAX)) - 1;
+                wire_head_width(first[0]).min(usize::try_from(remaining).unwrap_or(usize::MAX)) - 1;
             self.source
                 .read_exact(&mut prefix[present..present + rest])
                 .map_err(|cause| WalkError::Source {
@@ -799,6 +814,21 @@ impl<R: Read + Seek> Walker<'_, R> {
             present += rest;
         }
         Ok((prefix, present))
+    }
+
+    /// Whether the item that starts at `offset` and has `length` bytes in the
+    /// input names a segment opener under `registry`.
+    fn opens_segment(
+        &mut self,
+        offset: u64,
+        length: u64,
+        registry: NonZeroU64,
+    ) -> Result<bool, WalkError> {
+        let (prefix, present) = self.read_prefix(offset, length - offset)?;
+        Ok(matches!(
+            Item::classify_prefix(&prefix[..present], registry),
+            Ok(ItemKind::Header | ItemKind::Resync)
+        ))
     }
 
     fn open(
@@ -815,8 +845,7 @@ impl<R: Read + Seek> Walker<'_, R> {
         self.scratch.clear();
         self.read_at(offset, length)?;
         let bytes = Item::first(&self.scratch)
-            .ok()
-            .flatten()
+            .map_err(|cause| WalkError::Structure { offset, cause })?
             .ok_or(WalkError::Opener {
                 offset,
                 cause: WireError::new(MalformedReason::WrongType, 0),
@@ -927,7 +956,7 @@ impl<R: Read + Seek> Walker<'_, R> {
         // head's extent, and only that extent is read: no body byte is read.
         self.scratch.clear();
         self.read_at(payload.0, 1)?;
-        let extent = head_extent(self.scratch[0]) as u64;
+        let extent = wire_head_width(self.scratch[0]) as u64;
         self.scratch.clear();
         self.read_at(payload.0, extent.min(payload.1 - payload.0))?;
         let mut cursor = self.scratch.as_slice();

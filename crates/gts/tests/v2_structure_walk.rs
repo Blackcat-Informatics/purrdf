@@ -8,7 +8,7 @@
 //! declared length, a wrong commit claim and a torn tail, refuses what it
 //! cannot check, and does not report a payload it does not read.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::num::NonZeroUsize;
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
@@ -197,6 +197,64 @@ fn bytes_read_do_not_follow_payload_length() {
         small_read < 1_200 * frames,
         "{small_read} bytes read for {frames} frames"
     );
+}
+
+/// A source that records the byte range of every non-empty read it serves.
+struct Recording {
+    inner: Cursor<Vec<u8>>,
+    reads: Vec<std::ops::Range<u64>>,
+}
+
+impl Read for Recording {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let start = self.inner.position();
+        let count = self.inner.read(buf)?;
+        if count > 0 {
+            self.reads.push(start..start + count as u64);
+        }
+        Ok(count)
+    }
+}
+
+impl Seek for Recording {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(position)
+    }
+}
+
+/// The walk reads heads, records and identifiers and seeks over every stored
+/// payload body. No read overlaps a body, for payload heads of one, three and
+/// five bytes, so a read that runs past a head into the body fails the test.
+#[test]
+fn no_read_overlaps_a_payload_body() {
+    for size in [1, 23, 300, 70_000] {
+        let bytes = file(&[segment(9, 2, size)]);
+        let mut source = Recording {
+            inner: Cursor::new(bytes.clone()),
+            reads: Vec::new(),
+        };
+        let mut bodies = Vec::new();
+        walk_structure(
+            &mut source,
+            bytes.len() as u64,
+            ReadCapacity::default(),
+            |_, frames| {
+                bodies.extend(frames.iter().filter(|frame| frame.payload_length > 0).map(
+                    |frame| frame.payload_offset..frame.payload_offset + frame.payload_length,
+                ));
+            },
+        )
+        .unwrap();
+        assert!(bodies.len() >= 2, "the two blobs have bodies");
+        for read in &source.reads {
+            for body in &bodies {
+                assert!(
+                    read.end <= body.start || body.end <= read.start,
+                    "a read of {read:?} overlaps the payload body {body:?} for {size}-byte blobs"
+                );
+            }
+        }
+    }
 }
 
 fn offsets_of(bytes: &[u8]) -> Vec<FrameSpan> {
