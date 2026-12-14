@@ -41,9 +41,9 @@ pub use yaml::{
 
 pub use context::{
     CompiledJsonLdContext, JSON_LD_SERIALIZE_OPTIONS_VERSION, JsonLdContainer, JsonLdContextFormat,
-    JsonLdContextLimits, JsonLdContextRegistry, JsonLdDirection, JsonLdNullable,
-    JsonLdSerializeMode, JsonLdSerializeOptions, JsonLdTermDefinition, JsonLdTermSelection,
-    JsonLdTermSelectionKind, JsonLdTypeMapping,
+    JsonLdContextLimits, JsonLdContextRegistry, JsonLdDirection, JsonLdDocumentLimits,
+    JsonLdNullable, JsonLdSerializeMode, JsonLdSerializeOptions, JsonLdTermDefinition,
+    JsonLdTermSelection, JsonLdTermSelectionKind, JsonLdTypeMapping,
 };
 
 use purrdf_core::sink::TextSink;
@@ -1907,8 +1907,57 @@ fn parse_jsonld_into_scope_observed(
     base: &mut purrdf_iri::BaseScope,
     census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-    let value = context::parse_document(json_bytes)?;
-    value_into_scope(value, base, None, census)
+    let value = context::parse_document(json_bytes, &JsonLdDocumentLimits::DEFAULT)?;
+    value_into_scope(value, base, None, census, JsonLdExpansionLimits::DEFAULT)
+}
+
+/// [`parse_jsonld`] under explicit document and expansion limits.
+///
+/// The `document` limits only narrow the fixed envelope [`parse_jsonld`] reads under (a
+/// larger field is clamped to it); `expansion` is applied as given. A document over
+/// `document.max_bytes`, deeper or larger than `document`, or expanding past `expansion`
+/// is refused before any dataset is built. A repeated member name is refused under every
+/// limit.
+///
+/// # Errors
+/// The same diagnostics as [`parse_jsonld`], and a limit refusal.
+pub fn parse_jsonld_with_limits(
+    json_bytes: &[u8],
+    base: Option<&str>,
+    document: &JsonLdDocumentLimits,
+    expansion: &JsonLdExpansionLimits,
+) -> Result<super::parse::ParseOutcome, RdfDiagnostic> {
+    let mut scope = super::parse::base_scope_for(base)?;
+    let value = context::parse_document(json_bytes, document)?;
+    let dataset = value_into_scope(value, &mut scope, None, None, *expansion)?;
+    Ok(super::parse::ParseOutcome {
+        dataset,
+        spans: None,
+        document_base: scope.current().cloned(),
+        document_prefixes: Vec::new(),
+    })
+}
+
+/// [`parse_yamlld_with_options`] under an explicit expansion limit, returning the base in
+/// force at the end of the document beside the dataset.
+///
+/// # Errors
+/// The same diagnostics as [`parse_yamlld_with_options`], and an expansion limit refusal.
+pub fn parse_yamlld_with_limits(
+    yaml_bytes: &[u8],
+    base: Option<&str>,
+    options: &YamlLdOptions,
+    expansion: &JsonLdExpansionLimits,
+) -> Result<super::parse::ParseOutcome, RdfDiagnostic> {
+    let mut scope = super::parse::base_scope_for(base)?;
+    let value = yaml::basic_value(yaml_bytes, options)?;
+    let dataset = value_into_scope(value, &mut scope, None, None, *expansion)?;
+    Ok(super::parse::ParseOutcome {
+        dataset,
+        spans: None,
+        document_base: scope.current().cloned(),
+        document_prefixes: Vec::new(),
+    })
 }
 
 fn value_into_scope(
@@ -1916,6 +1965,7 @@ fn value_into_scope(
     base: &mut purrdf_iri::BaseScope,
     configured: Option<&CompiledJsonLdContext>,
     census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+    expansion: JsonLdExpansionLimits,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let default;
     let context = if let Some(context) = configured {
@@ -1931,9 +1981,9 @@ fn value_into_scope(
         &default
     };
     let expanded = if census.is_some() {
-        structural::expand_with_written_languages(&value, context, JsonLdExpansionLimits::DEFAULT)?
+        structural::expand_with_written_languages(&value, context, expansion)?
     } else {
-        structural::expand(&value, context, JsonLdExpansionLimits::DEFAULT)?
+        structural::expand(&value, context, expansion)?
     };
     let in_force = expanded.document_base;
     // Structural expansion owns its output; release the original decoded input
@@ -1971,7 +2021,7 @@ pub fn parse_jsonld_with_context(
     json_bytes: &[u8],
     context: &CompiledJsonLdContext,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-    let value = context::parse_document(json_bytes)?;
+    let value = context::parse_document(json_bytes, &JsonLdDocumentLimits::DEFAULT)?;
     expand_to_dataset(value, context)
 }
 
@@ -2011,7 +2061,20 @@ pub fn expand_jsonld_document_with_context(
     context: &CompiledJsonLdContext,
     limits: &JsonLdExpansionLimits,
 ) -> Result<JsonLdExpandedDocument, RdfDiagnostic> {
-    let value = context::parse_document(bytes)?;
+    expand_jsonld_document_with_limits(bytes, context, limits, &JsonLdDocumentLimits::DEFAULT)
+}
+
+/// [`expand_jsonld_document_with_context`] reading the source document under `document`.
+/// # Errors
+/// Preserves original input, context, structural and construction refusals, and refuses a
+/// document past `document`.
+pub fn expand_jsonld_document_with_limits(
+    bytes: &[u8],
+    context: &CompiledJsonLdContext,
+    limits: &JsonLdExpansionLimits,
+    document: &JsonLdDocumentLimits,
+) -> Result<JsonLdExpandedDocument, RdfDiagnostic> {
+    let value = context::parse_document(bytes, document)?;
     structural::expand(&value, context, *limits)
 }
 
@@ -2068,8 +2131,8 @@ pub fn frame_jsonld_with_context(
     limits: &JsonLdFramingLimits,
 ) -> Result<Value, RdfDiagnostic> {
     frame_value_with_context(
-        &context::parse_document(input)?,
-        &context::parse_document(frame)?,
+        &context::parse_document(input, &limits.document)?,
+        &context::parse_document(frame, &limits.document)?,
         input_context,
         frame_context,
         frame_retrieval_base,
@@ -2381,7 +2444,9 @@ mod carrier_law_tests {
         // serialization's.
         let compacted =
             serialize_carrier_compacted(expanded.clone(), &context).expect("compaction");
-        let document = context::parse_document(compacted.as_bytes()).expect("strict JSON");
+        let document =
+            context::parse_document(compacted.as_bytes(), &JsonLdDocumentLimits::DEFAULT)
+                .expect("strict JSON");
         let initial =
             CompiledJsonLdContext::compile(&Object::new().into(), None).expect("empty context");
         let structure = structural::expand(&document, &initial, JsonLdExpansionLimits::DEFAULT)

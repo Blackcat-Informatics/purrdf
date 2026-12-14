@@ -817,6 +817,7 @@ dependencies = [
  "purrdf-datalog",
  "purrdf-entail",
  "purrdf-geo-kernel",
+ "purrdf-gts",
  "purrdf-hash",
  "purrdf-iri",
  "purrdf-lex",

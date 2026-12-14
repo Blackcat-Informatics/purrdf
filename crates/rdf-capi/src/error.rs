@@ -54,6 +54,7 @@ struct FailureDetails {
 enum OriginalCause {
     Canonical(purrdf_core::CanonError),
     Diagnostic(RdfDiagnostic),
+    Profile(purrdf_validate::profile::ProfileRefusal),
 }
 
 /// The typed half of a [`PurrdfStatus::ShapesImportError`], kept as C strings so the
@@ -79,6 +80,20 @@ impl PurrdfError {
         let diagnostic = error.into_diagnostic();
         let message = diagnostic.message.clone();
         Self::from_owned_diagnostic_with_message(code, diagnostic, &message)
+    }
+
+    /// A secure-profile refusal: [`PurrdfStatus::InvalidArgument`] with the refusal's
+    /// text, keeping the refusal itself as the original cause and its closed fields as
+    /// the native cause record.
+    pub(crate) fn profile(refusal: purrdf_validate::profile::ProfileRefusal) -> Self {
+        let mut error = Self::new(PurrdfStatus::InvalidArgument, refusal.to_string());
+        let details = error.details.get_or_insert_with(Box::default);
+        match purrdf_validate::native_error::to_json(&refusal) {
+            Ok(record) => details.native_cause_json = Some(sanitized(&record.to_string())),
+            Err(failure) => details.inspection_failure = Some(failure),
+        }
+        details.original_cause = Some(OriginalCause::Profile(refusal));
+        error
     }
 
     /// Preserve the original native canonicalization cause while mapping host text.
@@ -318,6 +333,7 @@ impl std::error::Error for PurrdfError {
         match details.original_cause.as_ref()? {
             OriginalCause::Canonical(cause) => Some(cause),
             OriginalCause::Diagnostic(diagnostic) => Some(diagnostic),
+            OriginalCause::Profile(refusal) => Some(refusal),
         }
     }
 }

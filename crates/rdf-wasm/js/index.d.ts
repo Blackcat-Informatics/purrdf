@@ -2333,6 +2333,24 @@ export class Sink {
 export function governorDimensions(): string[];
 
 /**
+ * The four versioned secure profiles (hostile document ingestion, hostile query
+ * execution, offline reasoning, authenticated GTS import) as one JSON array: identifier,
+ * version, network policy, finite budgets and refusal rules. No profile applies unless a
+ * caller selects one.
+ */
+export function secureProfiles(): string;
+
+/**
+ * Select a profile by identifier and version and lower budgets with a JSON object of
+ * budget names to values; returns the admitted profile as a JSON object. A budget may be
+ * lowered, never raised. Throws an `Error` whose message begins with a stable code
+ * (`unknown-profile`, `unsupported-version`, `unknown-budget`, `budget-above-ceiling`,
+ * `malformed-request`) for anything else. Admission returns the limits and bounds no
+ * operation: pass them to the query, reasoning or GTS import you run.
+ */
+export function secureProfileAdmit(id: string, version: number, request?: string): string;
+
+/**
  * The XPath F&O error codes, `err:`-prefixed (`"err:FOAR0001"`), in the engine's own
  * declaration order — the keys of every `expressionErrors` map.
  */

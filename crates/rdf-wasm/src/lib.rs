@@ -109,6 +109,7 @@ mod panic_poison;
 mod projection;
 mod protocol;
 mod query;
+pub mod secure_profile;
 pub mod shacl;
 mod shadow_stack;
 mod stream;

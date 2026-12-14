@@ -5,9 +5,11 @@
 
 The shared `purrdf_validate::rdf_input` boundary accepts original RDF bytes and
 optional JSON configuration. Without configuration, YAML-LD constructs the first
-document. Explicit configuration requires YAML-LD input, including when `yaml_ld`
-is empty. It selects Basic only. Profiles, extensions, unknown fields and
-serialization controls are refused.
+document. Explicit configuration carries either a `yaml_ld` object or a
+`secure_profile` member, never both. A `yaml_ld` object requires YAML-LD input,
+including when it is empty, and selects Basic only. Profiles, extensions, unknown
+fields and serialization controls are refused. The `secure_profile` member is
+described below and accepts every input format.
 
 ```json
 {
@@ -33,11 +35,34 @@ serialization controls are refused.
 }
 ```
 
-`version` and the `yaml_ld` object are required. Every Basic control is optional;
+`version` and exactly one of the `yaml_ld` object and the `secure_profile` member
+are required. Every Basic control is optional;
 the example states all native Basic defaults. `extract_all_scripts: true` constructs
 all documents through the same JSON-LD engine. Syntax limits cover the complete
 stream; projection limits cover retained syntax and selected construction.
 The YAML phase accounts remain those described in [conformance](CONFORMANCE.md).
+
+## Secure profile member
+
+```json
+{
+  "version": 1,
+  "secure_profile": {
+    "id": "purrdf-secure-document-ingestion",
+    "version": 1,
+    "budgets": {"input_bytes": 1048576}
+  }
+}
+```
+
+`id` and `version` select a published profile, which must be the document ingestion
+profile. `budgets` is optional and names budgets of that profile with unsigned integer
+values. A value above the profile's ceiling, an unknown name, a repeated name and a
+non-integer value are refused before RDF parsing; a value at or below the ceiling is
+admitted. The profile bounds the input size of every format, and for JSON-LD also
+the document depth, value count and string size, and the expansion allocation. For
+YAML-LD it supplies the syntax and projection controls, with aliases refused. The
+member replaces the `yaml_ld` object and cannot appear beside it.
 
 Limits use exact unsigned integer JSON lexemes. Fractional or exponent notation,
 negative numbers, null control records, duplicate fields and unsupported versions fail

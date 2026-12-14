@@ -31,12 +31,22 @@ pub(crate) fn parse_strict(
     values: usize,
     depth: usize,
 ) -> Result<Value, json::Error> {
+    parse_strict_bounded(bytes, values, depth, usize::MAX)
+}
+
+/// [`parse_strict`] with no decoded string or member name over `string_bytes`.
+pub(crate) fn parse_strict_bounded(
+    bytes: &[u8],
+    values: usize,
+    depth: usize,
+    string_bytes: usize,
+) -> Result<Value, json::Error> {
     let mut value = json::read_slice(
         bytes,
         Limits {
             max_depth: depth.min(MAX_STRICT_DEPTH),
             max_values: u64::try_from(values).unwrap_or(u64::MAX),
-            max_string_bytes: usize::MAX,
+            max_string_bytes: string_bytes,
             unique_members: true,
         },
     )?;
