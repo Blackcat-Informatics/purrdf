@@ -6041,16 +6041,19 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
             if let Some(active) = &mut self.active {
                 active.abort(ctx);
             }
-            let frame = self.pop().ok_or_else(|| {
+            let mut frame = self.pop().ok_or_else(|| {
                 EvalError::internal("streamed producer has no source continuation")
             })?;
-            if !matches!(
-                frame.after,
-                OrdinaryAfter::Bgp { .. } | OrdinaryAfter::Positive { .. }
-            ) {
-                return Err(EvalError::internal(
-                    "streamed producer reached another continuation",
-                ));
+            match &mut frame.after {
+                OrdinaryAfter::Bgp { .. } => {}
+                // A positive relation can hold an active child boundary; unwind
+                // it as `abort` does before the frame's own boundary settles.
+                OrdinaryAfter::Positive { state, .. } => state.abort(ctx),
+                _ => {
+                    return Err(EvalError::internal(
+                        "streamed producer reached another continuation",
+                    ));
+                }
             }
             self.active = Some(frame.boundary);
         }
