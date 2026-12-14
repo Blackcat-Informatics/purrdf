@@ -3,6 +3,14 @@
 
 [bans]
 multiple-versions = "deny"
+# Exactly the two duplicates that cbindgen 0.29.4 brings in. cbindgen is the
+# build-time C header generator of purrdf-capi, and its toml 0.9 dependency
+# still resolves winnow 0.7 and syn 2 where the rest of the tree uses winnow 1
+# and syn 3. Each entry goes away when cbindgen moves to the newer versions.
+skip = [
+    { crate = "syn@2.0.119", reason = "reached only through cbindgen 0.29.4, a build-time header generator in purrdf-capi; the entry goes away when cbindgen moves to syn 3" },
+    { crate = "winnow@0.7.15", reason = "reached only through cbindgen 0.29.4 via toml 0.9, at build time; the entry goes away when cbindgen moves to winnow 1" },
+]
 
 [sources]
 unknown-registry = "deny"
