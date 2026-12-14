@@ -1076,57 +1076,114 @@ impl<I: ViewTermId> RowBag<I> {
         }
     }
 
-    /// Sparse prefix movement is useful only while its at-most quadratic
-    /// integer bookkeeping stays within the already retained input length.
-    pub(crate) fn can_order_prefix(
+    /// Keep a projected heap for small prefixes and suffixes. Larger windows
+    /// partition ordinals to avoid repeated projected-key heap comparisons.
+    pub(crate) fn can_order_sparse_page(
         &self,
         length: usize,
         workspace: &crate::WorkspaceCapability,
     ) -> bool {
-        self.can_order_window(workspace)
+        self.is_plain_resident(workspace)
             && length
                 .checked_mul(length)
                 .is_some_and(|work| work <= self.len())
     }
 
-    pub(crate) fn can_order_window(&self, workspace: &crate::WorkspaceCapability) -> bool {
+    pub(crate) fn is_plain_resident(&self, workspace: &crate::WorkspaceCapability) -> bool {
         !workspace.is_bounded()
             && !self.may_have_row_attachments
             && matches!(self.storage, BagStorage::Resident(_))
     }
 
-    /// Place distinct selected original ordinals at the front without a full
-    /// permutation or another row owner. The unselected suffix is unspecified;
-    /// callers must prove that only the selected prefix can be observed.
-    pub(crate) fn prefix_ordered_admitted(
+    /// Append an existing binding to each owned row, including an unbound
+    /// source. Decline shared storage before mutating any input.
+    pub(crate) fn append_alias(&mut self, source: usize) -> Result<bool, crate::EvalError> {
+        let BagStorage::Resident(rows) = &mut self.storage else {
+            return Ok(false);
+        };
+        if rows
+            .iter()
+            .any(|row| !matches!(row.storage, RowStorage::Resident(_)))
+        {
+            return Ok(false);
+        }
+        for row in rows {
+            let RowStorage::Resident(cells) = &mut row.storage else {
+                unreachable!("all row owners checked before extension");
+            };
+            if cells.len() == cells.capacity() {
+                // Consecutive BINDs share one spill. Limit spare capacity
+                // to one inline row even for very wide input schemas.
+                cells.try_reserve_exact(INLINE_CELLS).map_err(|_| {
+                    crate::EvalError::AllocationFailed {
+                        construct: "BIND alias cells",
+                    }
+                })?;
+            }
+            cells.push(cells[source]);
+        }
+        Ok(true)
+    }
+
+    /// Move distinct original ordinals into a dense page at the front.
+    /// Callers must prove only the selected page can be observed and that its
+    /// destinations and original ordinals are valid row positions.
+    pub(crate) fn place_ordered_page_admitted(
         mut self,
-        mut order: crate::workspace::AdmittedVec<usize>,
+        order: &mut [usize],
         workspace: &crate::WorkspaceCapability,
     ) -> Result<Self, crate::EvalError> {
-        if !self.can_order_prefix(order.len(), workspace) {
+        if !self.is_plain_resident(workspace) {
             return Err(crate::EvalError::internal(
-                "prefix ordering requires an unbounded resident bag and a bounded sparse window",
+                "page ordering requires an unbounded resident bag",
             ));
         }
         let BagStorage::Resident(rows) = &mut self.storage else {
             return Err(crate::EvalError::internal(
-                "prefix ordering lost its resident owner",
+                "page ordering lost its resident owner",
             ));
         };
-        for destination in 0..order.len() {
-            let source = order[destination];
-            if source == destination {
-                continue;
+        // Distinct sources form disjoint paths ending outside the page and
+        // cycles within it. A row index fits below the top bit because the
+        // nonzero-sized resident vector occupies at most isize::MAX bytes.
+        const INCOMING: usize = 1 << (usize::BITS - 1);
+        for position in 0..order.len() {
+            let source = order[position] & !INCOMING;
+            if let Some(next) = order.get_mut(source) {
+                *next |= INCOMING;
             }
-            rows.swap(destination, source);
-            // Remaining selected positions are distinct. Only the one naming
-            // the displaced destination can have moved; its new slot is source.
-            if let Some(position) = order.as_mut_slice()[destination + 1..]
-                .iter_mut()
-                .find(|position| **position == destination)
-            {
-                *position = source;
+        }
+        // Start paths at destinations whose original row is disposable.
+        // Then an arbitrary remaining destination starts each cycle. Each
+        // swap carries the root row to the next slot, closing a cycle for free.
+        for paths in [true, false] {
+            for root in 0..order.len() {
+                if order[root] == usize::MAX || (paths && order[root] & INCOMING != 0) {
+                    continue;
+                }
+                let mut position = root;
+                while let Some(next) = order.get_mut(position) {
+                    let source = std::mem::replace(next, usize::MAX) & !INCOMING;
+                    if source == root {
+                        break;
+                    }
+                    rows.swap(position, source);
+                    position = source;
+                }
             }
+        }
+        // Only plain projections can intervene before the certified slice.
+        rows.truncate(order.len());
+        // A page under half the input's buffer moves into its own page-sized
+        // buffer, so the result does not retain the whole input's capacity.
+        if rows.len() < rows.capacity() / 2 {
+            let mut page = Vec::new();
+            page.try_reserve_exact(rows.len())
+                .map_err(|_| crate::EvalError::AllocationFailed {
+                    construct: "ordered page rows",
+                })?;
+            page.append(rows);
+            *rows = page;
         }
         Ok(self)
     }
@@ -1236,6 +1293,92 @@ impl<I: ViewTermId> IntoIterator for RowBag<I> {
     }
 }
 
+/// Row-major ownership during ORDER key evaluation. A resident bag lends
+/// one row at a time to the expression frame and receives that same row back.
+pub(crate) struct OrderRows<I: ViewTermId> {
+    storage: OrderRowStorage<I>,
+    search_evidence: crate::evidence_exec::RowEvidence,
+}
+
+enum OrderRowStorage<I: ViewTermId> {
+    Resident {
+        rows: Vec<RetainedRow<I>>,
+        position: usize,
+    },
+    Rebuild {
+        input: RowBagIntoIter<I>,
+        output: RowsBuilder<I>,
+    },
+}
+
+impl<I: ViewTermId> OrderRows<I> {
+    pub(crate) fn new(mut bag: RowBag<I>, workspace: &crate::WorkspaceCapability) -> Self {
+        let search_evidence = std::mem::take(&mut bag.search_evidence);
+        let storage = match bag {
+            RowBag {
+                storage: BagStorage::Resident(rows),
+                may_have_row_attachments: false,
+                ..
+            } if !workspace.is_bounded() => OrderRowStorage::Resident { rows, position: 0 },
+            bag => OrderRowStorage::Rebuild {
+                input: bag.into_iter(),
+                output: RowsBuilder::new(workspace),
+            },
+        };
+        Self {
+            storage,
+            search_evidence,
+        }
+    }
+
+    pub(crate) fn take_next(&mut self) -> Option<RetainedRow<I>> {
+        match &mut self.storage {
+            OrderRowStorage::Resident { rows, position } => {
+                let slot = rows.get_mut(*position)?;
+                Some(std::mem::replace(
+                    slot,
+                    RetainedRow {
+                        storage: RowStorage::Resident(Solution::new()),
+                    },
+                ))
+            }
+            OrderRowStorage::Rebuild { input, .. } => input.next(),
+        }
+    }
+
+    /// Return the row obtained by the most recent call to `take_next`.
+    pub(crate) fn put_back(&mut self, row: RetainedRow<I>) -> Result<(), crate::EvalError> {
+        match &mut self.storage {
+            OrderRowStorage::Resident { rows, position } => {
+                rows[*position] = row;
+                *position += 1;
+                Ok(())
+            }
+            OrderRowStorage::Rebuild { output, .. } => output.push_row(row),
+        }
+    }
+
+    /// Publish the original sequence after every row has been returned.
+    pub(crate) fn finish(self) -> Result<RowBag<I>, crate::EvalError> {
+        let mut bag = match self.storage {
+            OrderRowStorage::Resident { rows, position } => {
+                debug_assert_eq!(rows.len(), position);
+                RowBag {
+                    storage: BagStorage::Resident(rows),
+                    search_evidence: crate::evidence_exec::RowEvidence::default(),
+                    may_have_row_attachments: false,
+                }
+            }
+            OrderRowStorage::Rebuild { input, output } => {
+                drop(input);
+                output.finish()?
+            }
+        };
+        bag.retain_search_evidence(self.search_evidence);
+        Ok(bag)
+    }
+}
+
 pub(crate) struct RowsBuilder<I: ViewTermId> {
     may_have_row_attachments: bool,
     rows: crate::workspace::AdmittedVec<RetainedRow<I>>,
@@ -1269,6 +1412,19 @@ impl<I: ViewTermId> RowsBuilder<I> {
             workspace: workspace.clone(),
             may_have_row_attachments: false,
         }
+    }
+
+    /// Reserve a known output length once. Bounded execution admits each
+    /// growth at its original row to preserve the refusal point.
+    pub(crate) fn for_exact_len(
+        length: usize,
+        workspace: &crate::WorkspaceCapability,
+    ) -> Result<Self, crate::EvalError> {
+        let mut builder = Self::new(workspace);
+        if !workspace.is_bounded() {
+            builder.rows.reserve_total(length)?;
+        }
+        Ok(builder)
     }
     pub(crate) fn from_storage(
         rows: crate::workspace::AdmittedVec<RetainedRow<I>>,
@@ -1968,5 +2124,31 @@ mod tests {
         empty.retain_search_evidence(owned);
         assert!(!empty.may_have_evidence_attachment());
         assert!(!empty.search_evidence().is_virtual());
+    }
+
+    /// An ordered page keeps only its own rows' storage: a short page of a large
+    /// resident input moves into a page-sized buffer, a near-full page stays put.
+    #[test]
+    fn ordered_page_releases_the_unselected_input_capacity() {
+        let workspace = crate::WorkspaceCapability::default();
+        let input = || {
+            RowBag::from(
+                (0..64)
+                    .map(|i| Solution::from_iter([term(i)]))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let page = input()
+            .place_ordered_page_admitted(&mut [37], &workspace)
+            .unwrap();
+        assert_eq!((page.len(), page.capacity()), (1, 1));
+        assert_eq!(page[0][..], [term(37)]);
+        let mut order: Vec<usize> = (0..40).rev().collect();
+        let near_full = input()
+            .place_ordered_page_admitted(&mut order, &workspace)
+            .unwrap();
+        assert_eq!((near_full.len(), near_full.capacity()), (40, 64));
+        assert_eq!(near_full[0][..], [term(39)]);
+        assert_eq!(near_full[39][..], [term(0)]);
     }
 }

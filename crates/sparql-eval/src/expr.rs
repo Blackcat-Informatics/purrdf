@@ -808,7 +808,7 @@ pub(crate) fn begin_extend_child_with_owner<'e, D: DatasetView + Sync>(
         ));
     };
     let mut lift = lift.attach(node);
-    let Some(seq) = lift.absorb(0, child) else {
+    let Some(mut seq) = lift.absorb(0, child) else {
         let mut schema = lift.absorbed_schema().map_or_else(
             || (*crate::eval::syntactic_schema(inner)).clone(),
             |schema| (*schema).clone(),
@@ -818,6 +818,21 @@ pub(crate) fn begin_extend_child_with_owner<'e, D: DatasetView + Sync>(
             lift.finish(SolutionSeq::empty(schema.shared_admitted(&ctx.growth)?)),
         ));
     };
+    // A variable alias copies the binding identity, including UNDEF. No
+    // expression value needs interning or transport between worker arenas.
+    if let Expression::Variable(source) = expression
+        && let Some(slot) = seq.schema.index_of(source)
+        && seq.schema.index_of(var).is_none()
+        && crate::modifier::unobserved_rows(ctx, &seq.rows)
+        && ctx.expression_barrier.observed().is_none()
+        && crate::engine::Sequencing::for_view::<D>() == crate::engine::Sequencing::Free
+        && seq.rows.append_alias(slot)?
+    {
+        let mut schema = (*seq.schema).clone();
+        schema.push_admitted(var.clone(), &ctx.growth)?;
+        seq.schema = schema.shared_admitted(&ctx.growth)?;
+        return Ok(ExtendStart::Complete(lift.finish(seq)));
+    }
     // Actual registry classification rejects SPARQL and expression bodies;
     // EXISTS is excluded even when its inner graph is declared parallel-safe.
     if !ctx.growth.is_bounded()
@@ -8767,7 +8782,7 @@ pub(crate) fn arithmetic_step<D: DatasetView + Sync>(
 /// ordered worker journal, or a test charge trace. Actual allocations still
 /// go through their admitted workspace frame without a logical observer.
 #[inline]
-fn observes_numeric_cost<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> bool {
+pub(crate) fn observes_numeric_cost<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> bool {
     #[cfg(test)]
     if crate::vm::charge_trace::is_recording() {
         return true;

@@ -535,11 +535,14 @@ fn bench_query_eval(c: &mut Bench) {
     group.bench_function("k_property_function_join", |bencher| {
         bencher.iter(|| std::hint::black_box(run_with_relations(&engine, &ds, Q_K, &relations)));
     });
-    // Small windows exercise bounded selection; the large windows retain the
-    // full-sort path. Query text and fixture construction stay outside measurement.
+    // Exercise sparse prefixes and suffixes, partitioned pages, and full order.
+    // Query text and fixture construction stay outside measurement.
     for (limit, offset) in [
         (1, 0),
         (100, 20),
+        (10, PEOPLE / 8),
+        (10, PEOPLE / 8 * 7),
+        (10, PEOPLE - 32),
         (PEOPLE / 8, 0),
         (PEOPLE / 2, 0),
         (PEOPLE, 0),
@@ -547,6 +550,16 @@ fn bench_query_eval(c: &mut Bench) {
         let query = Q_G.replace("LIMIT 10", &format!("LIMIT {limit} OFFSET {offset}"));
         assert_eq!(run(&engine, &ds, &query), limit.min(PEOPLE - offset));
         group.bench_function(format!("g_order_window_{limit}_{offset}"), |bencher| {
+            bencher.iter(|| std::hint::black_box(run(&engine, &ds, &query)));
+        });
+    }
+    for (label, key) in [
+        ("g_order_window_computed_key", "STR(?p)"),
+        ("g_order_window_triple_key", "TRIPLE(?p, ex:age, ?a)"),
+    ] {
+        let query = Q_G.replace("?p LIMIT", &format!("{key} LIMIT"));
+        assert_eq!(run(&engine, &ds, &query), 10);
+        group.bench_function(label, |bencher| {
             bencher.iter(|| std::hint::black_box(run(&engine, &ds, &query)));
         });
     }

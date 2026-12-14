@@ -16,6 +16,7 @@ contract; this file covers cost.
   order cache. Both default to 4096 entries and 64 MiB of charged payload with LRU eviction.
 - **Cost-based BGP ordering.** Basic graph patterns are ordered by estimated cost, not source
   order (`benches/cost_based_bgp_planner.rs`).
+  Flat positions visit their slots directly. Quoted triples use an admitted traversal stack.
 - **`EXISTS` decorrelation.** With `EvalOptions::exists_memo` (default `true`) the inner
   pattern of `FILTER (NOT) EXISTS` is evaluated and indexed once per site, then probed per
   outer row (`benches/exists_decorrelation.rs`).
@@ -26,9 +27,93 @@ contract; this file covers cost.
   skips the expression walk (`benches/prebind_seed_fast_path.rs`).
 - **Inline solution rows.** A solution row is a `SmallVec` with inline capacity 4, so the
   common query binds without a per-row heap allocation (`benches/solution_row.rs`).
+  A direct variable alias on plain owned rows appends the source cell
+  in place. A spill reserves up to one inline row of new capacity for
+  consecutive aliases. Plain resident projections can reuse an identical
+  column layout. Other resident
+  projections and ordinary slices reserve their exact output length. A slice
+  covering an unobserved resident bag passes the bag through unchanged.
+- **Resident grouping and duplicate removal.** The grouping index hashes
+  the selected cells of a borrowed input row. Only a new group owns a key.
+  For a complete resident bag, `DISTINCT` and ordinary `REDUCED` index
+  survivors by hash and output position. Collisions compare all cells.
+  An application with adjacent reduction compares with the last survivor.
+  Delivery across blocks keeps independent keys, and
+  evidence coalescing retains the original survivor and workspace grants.
+- **Counting bound arguments.** An ungoverned resident `COUNT(expr)` over an
+  infallible view counts bound arguments after any `DISTINCT` check. This avoids
+  copying RDF terms into the group. A scratch observer or a fallible source
+  retains the materialization and charge schedule.
 - **Streaming joins.** Indexed BGP sources and `VALUES` yield rows directly; `FILTER`, `BIND`,
   `UNION` and slices forward row units; joins retain their factors and stream the product.
   `buffering_report()` on a cursor lists the retaining operators selected so far.
+- **Streaming order windows.** A finite slice above plain projections and
+  `ORDER BY` can select directly from `VALUES` or the last expansion of a
+  flat, single-graph basic graph pattern. The selector compares borrowed
+  bindings against the worst retained row. A winner reuses that row's
+  storage. Input position resolves ties, including when selecting from the
+  end. Earlier join stages and the query's term arena keep their usual
+  storage. The final expansion needs space proportional to the smaller
+  of `OFFSET + LIMIT` and the certified population bound minus `OFFSET`.
+  Only a single pattern or an inline table supplies a population bound.
+  Without one, selection retains a prefix. For a forward page, a join
+  driver can skip its extensions if its bound leading keys already lose.
+  An unbound key ends that proof.
+
+  Up to 16 retained rows use a sorted index. Longer streaming windows
+  use a heap of row positions. Selection admits at most 16,384 positions
+  and at most one eighth of a known population bound. Above 128 positions
+  it requires a known bound at least 32 times the retained count.
+  For a single pattern ordered by multiple direct columns, a window
+  above 32 positions uses resident selection to avoid repeated heap
+  repairs on improving runs. Only the actual row count determines
+  the final page.
+
+  Direct columns keep their original term identities beside compact ranks.
+  A value outside the encoding uses the RDF comparator, and a literal
+  retained as the worst row keeps its parsed projection for each column, so
+  a run of losing candidates does not copy and parse it again. Two stored
+  triple terms compare component identities: subject, predicate, then object,
+  walking nested terms. Only a leaf pair that is not two IRIs is copied and
+  projected. For a variable
+  `?v`, `STR(?v)` borrows lexical text, `STRLEN(STR(?v))` counts Unicode
+  scalar values and `SHA256(STR(?v))` compares fixed-length digests in
+  byte order. These operations leave non-stringable terms unbound.
+  Governed execution, observable evidence, fallible reads and general
+  expressions retain the ordinary evaluation path.
+- **Finite order windows.** An ordinary resident `ORDER BY` with a suitable finite
+  slice selects ordinals with a heap or partitioning. It orders the visible page
+  and keeps input order for equal keys. Partitioning needs one full ordinal array
+  and merge scratch sized to the page. Page placement follows disjoint paths
+  and cycles in linear time using the selected ordinals as scratch. Only
+  the dense page reaches projection, even for a large offset. A page that
+  fills less than half of the input's row buffer moves into a buffer of its
+  own size, so the result does not keep the input's capacity. Ungoverned
+  resident windows without row evidence can borrow
+  computed key values from the query arena after expression evaluation.
+  Small heap windows keep projected keys for a retained prefix or suffix and
+  one candidate row. Resident input can keep its row buffer while evaluating
+  keys. Eligible sole-variable keys read their linked column directly.
+  Resident keys store computed term identifiers or owned RDF values.
+  Key expressions run in input row and key order. Each expression borrows
+  its linked program and row until a child request suspends it. Only a
+  suspension moves the program and row into a continuation. The sparse heap
+  projects through the first key that rejects a candidate and prepares
+  the remaining keys of accepted candidates.
+- **Compact order keys.** Up to eight direct dataset columns can use one word
+  per key when each column holds integers of one datatype fitting `i64` or
+  IRIs with a shared byte prefix and up to eight nonzero suffix bytes.
+  Only infallible, unobserved variable reads qualify. Each candidate carries
+  its original ordinal. A losing first key skips trailing reads. A required
+  key outside the domain restarts ordinary ordering before any row moves.
+  A single winner fits in the rejection boundary. Larger windows buffer up
+  to twice the smaller prefix or suffix length, capped at the input length.
+  Near-full pages can sort the whole buffer to avoid partitioning an
+  almost complete result. The child bag
+  remains resident. See `benches/order_window.rs` for timing and allocation
+  workloads and `benches/order_window/selection.rs` for algorithm comparisons.
+- **Triple sort keys.** Component comparison uses an inline work list and
+  admits extra scratch space for deeper keys.
 
 ## Opt-in
 
@@ -40,7 +125,7 @@ contract; this file covers cost.
   `open_select_cursor_fallible_view` is the variant for backends whose reads can fail.
 - **Governors.** `QueryGovernors` has no `Default`; name `UNBOUNDED` or `METERED`, then add
   `with_fuel`, `with_max_answers`, `with_max_intermediate_cells`, `with_max_scratch_bytes`,
-  `with_max_remote_requests`, `with_max_udf_depth`, `with_stop_signal`. Run with
+  `with_max_remote_requests`, `with_max_live_bytes`, `with_max_udf_depth`, `with_stop_signal`. Run with
   `query_prepared_governed_view`; a trip is a `GovernedOutcome`, not an error, whose
   `PartialAnswers` is a certified lower bound (`Certain`), a certified upper bound (`AtMost`)
   or no rows (`Unknown`).
@@ -91,6 +176,10 @@ let result = engine.query_prepared(&dataset, &plan, &[], &QueryOptions::EMPTY)?;
   ends the cursor returns `SelectStreamError::Incomplete`; the caller checks the result and
   discards the target, since CSV and TSV carry no tail that would mark the document cut short. See the [`purrdf-sparql-results` notes](../sparql-results/OPTIMIZATIONS.md) for the writer.
 - Bound the answer and scratch with `with_max_answers` and `with_max_scratch_bytes`.
+  For native prepared SELECT, set `with_max_live_bytes` to bound simultaneously
+  admitted evaluator workspace. That ceiling uses the existing reservation,
+  runs allocation-bearing work sequentially, and reports the granted peak.
+  `METERED` alone leaves live workspace accounting disengaged.
 - Shrink `CacheLimits` to cap retained plans; a plan held by a caller stays alive after
   eviction, so drop `Arc<PreparedQuery>` handles you do not need.
 - `PreparedQuery::retained_size_bytes` and `PlanMemoryObserver` report admitted plan payload;

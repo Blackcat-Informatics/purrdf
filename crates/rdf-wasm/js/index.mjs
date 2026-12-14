@@ -224,6 +224,7 @@ const GOVERNOR_OPTION_KEYS = [
   "maxIntermediateCells",
   "maxScratchBytes",
   "maxRemoteRequests",
+  "maxLiveBytes",
   "maxUdfDepth",
   "unlimitedUdfDepth",
   "cancel",
@@ -348,6 +349,7 @@ function normalizeGovernedOptions(options) {
     ),
     maxScratchBytes: governorCeiling(options.maxScratchBytes, "maxScratchBytes"),
     maxRemoteRequests: governorCeiling(options.maxRemoteRequests, "maxRemoteRequests"),
+    maxLiveBytes: governorCeiling(options.maxLiveBytes, "maxLiveBytes"),
     maxUdfDepth: governorCeiling(options.maxUdfDepth, "maxUdfDepth"),
     unlimitedUdfDepth: options.unlimitedUdfDepth,
     // A governed call CONSUMES the token handle it is given (wasm-bindgen moves an owned
@@ -1362,6 +1364,7 @@ export async function ready(wasmBytesOrUrl) {
           o.xpathRegex,
           o.now,
           o.entropySeed,
+          o.maxLiveBytes,
         ),
       );
     };
@@ -1400,6 +1403,7 @@ export async function ready(wasmBytesOrUrl) {
           o.xpathRegex,
           o.now,
           o.entropySeed,
+          o.maxLiveBytes,
         ),
       );
     };
@@ -1428,6 +1432,7 @@ export async function ready(wasmBytesOrUrl) {
           o.xpathRegex,
           o.now,
           o.entropySeed,
+          o.maxLiveBytes,
         ),
       );
     };

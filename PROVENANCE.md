@@ -320,6 +320,52 @@ Cutover staging:
   prerequisites (including the `purrdf-datalog` crates.io bootstrap), and the
   per-layer port order with its seams.
 
+## SPARQL order windows
+
+The [SPARQL solution sequence rules](https://www.w3.org/TR/sparql12-query/#solutionModifiers)
+define the sequence observed by ordering and slicing.
+[Introspective Sorting and Selection Algorithms](https://www.cs.rpi.edu/~musser/gp/introsort.ps)
+describes limiting quickselect partition depth. The evaluator uses a depth bound
+when selecting the page boundaries and sorts the full sequence when either
+partition reaches that bound.
+
+[Materialization Strategies in a Column-Oriented DBMS](https://doi.org/10.1109/ICDE.2007.367892)
+compares intermediate representations that retain positions or copy values.
+The resident finite-order path keeps computed term identifiers and borrows the
+corresponding arena values during key projection.
+Sparse heaps project candidate keys in comparison order and defer later
+keys until a candidate can reach the retained boundary.
+
+[Implementing Sorting in Database Systems](https://doi.org/10.1145/1132960.1132964)
+discusses normalized sort keys. The evaluator checks that each integer or IRI
+fits an exact encoding before relying on unsigned word order.
+[Time Bounds for Selection](https://doi.org/10.1016/S0022-0000%2873%2980033-9)
+establishes linear selection. Rust's
+[`select_nth_unstable_by`](https://doc.rust-lang.org/std/primitive.slice.html#method.select_nth_unstable_by)
+partitions the encoded ranks, with the input ordinal breaking ties. The
+general RDF comparator can return a typed refusal and uses fallible partitioning.
+
+The [buffered selector](https://github.com/google/guava/blob/master/guava/src/com/google/common/collect/TopKSelector.java)
+illustrates filtering against a retained boundary between partitions. The
+[TopN operator](https://github.com/duckdb/duckdb/blob/main/src/execution/operator/order/physical_top_n.cpp)
+illustrates sharing a boundary with upstream filters.
+[Optimal Aggregation Algorithms for Middleware](https://doi.org/10.1016/S0022-0000%2803%2900026-6)
+derives a stopping threshold from sorted score access and monotone aggregation.
+[RDF-3X](https://www.vldb.org/pvldb/vol1/1453927.pdf) uses multiple physical
+index orders. PurRDF subject scans certify dataset identity order. An arbitrary
+sort expression requires evaluation to establish its value order.
+
+[Efficient Execution of Top-K SPARQL Queries](https://doi.org/10.1007/978-3-642-35176-1_22)
+and [Optimal Algorithms for Ranked Enumeration of Answers to Full Conjunctive Queries](https://www.vldb.org/pvldb/vol13/p1582-tziavelis.pdf)
+motivate checking whether a join can emit a ranked prefix. PurRDF's cardinality
+estimates bound neither the score of an unseen witness nor its position among
+ties. The evaluator preserves child order among candidates. A forward
+selection can skip a join branch only when its fixed leading sort keys
+already rank strictly behind the retained boundary. Every extension keeps
+those bindings, and the boundary can only improve.
+The [vectorized execution study](https://www.cidrdb.org/cidr2005/papers/P19.pdf)
+motivates testing compact batches separately from row construction.
+
 ## RIF rules and groups
 
 [RIF Core 1.0 rule syntax](https://www.w3.org/TR/2013/REC-rif-core-20130205/#part-rule-language)

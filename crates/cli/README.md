@@ -179,8 +179,8 @@ purrdf convert --base http://example.org/ data.ttl data.nt
 ```text
 purrdf query --data <file|pack> [--base <IRI>] [--entailment <R>] [--results-format <FMT>]
              [--fuel <N>] [--deadline <D>] [--max-answers <N>] [--max-intermediate-cells <N>]
-             [--max-scratch-bytes <N>] [--max-remote-requests <N>] [--no-ceiling]
-             [--explain] [--path-relation <SPEC>]... [--xpath-regex <PROFILE>] '<SPARQL>'
+             [--max-scratch-bytes <N>] [--max-remote-requests <N>] [--max-live-bytes <N>]
+             [--no-ceiling] [--explain] [--path-relation <SPEC>]... [--xpath-regex <PROFILE>] '<SPARQL>'
 ```
 
 Evaluate a SPARQL 1.2 query over a data source. The source is opened as a view (a
@@ -265,6 +265,7 @@ refused (exit 2) beside a numeric ceiling or `--explain`.
 | `--max-intermediate-cells <N>` | the largest intermediate bag | cells (`rows × columns`) |
 | `--max-scratch-bytes <N>` | the per-query scratch arena | bytes |
 | `--max-remote-requests <N>` | `SERVICE` requests | requests |
+| `--max-live-bytes <N>` | evaluator workspace held live at once by a `SELECT` | bytes; the receipt reports the peak, and a lower ceiling stops with an incomplete answer |
 
 Every ceiling is **inclusive**, so `0` is a valid one that trips at the first charge.
 `--max-answers` is an operational ceiling and never `LIMIT`: `LIMIT` is query

@@ -783,6 +783,11 @@ impl QueryExplanation {
         }
         let _ = writeln!(out, "consumed");
         for &dimension in purrdf_core::ResourceDimension::ALL {
+            if dimension == purrdf_core::ResourceDimension::LiveBytes
+                && !self.evidence.limits().is_bounded(dimension)
+            {
+                continue;
+            }
             let _ = writeln!(
                 out,
                 "  {}\t{}",
