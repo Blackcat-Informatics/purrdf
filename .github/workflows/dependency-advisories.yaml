@@ -189,6 +189,11 @@ jobs:
             done < "$destination/registry-packages.tsv" > "$destination/registry-versions.jsonl"
           }
 
+          # The directory holding a lock and its Cargo manifest in the audited checkout.
+          lock_directory() {
+            printf '%s/%s' "$AUDITED" "${1%Cargo.lock}"
+          }
+
           failed=0
           for lock in "${locks[@]}"; do
             manifest="$(lock_directory "$lock")Cargo.toml"
@@ -310,6 +315,7 @@ jobs:
                 break
               fi
               release=
+              sleep 5
             done
             if [[ -z "$release" ]]; then
               echo "::error::Unable to read the PyPI release record of $name $version."

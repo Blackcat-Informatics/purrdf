@@ -348,13 +348,7 @@ fn registry_metadata_proof(
         }
         _ => return false,
     };
-    let arguments = &bare[curl + 1..];
-    let urls: Vec<&str> = arguments
-        .iter()
-        .copied()
-        .filter(|token| token.contains("://") || token.starts_with("--url"))
-        .collect();
-    let [url] = urls.as_slice() else {
+    let Some(url) = curl_transfer_url(&bare[curl + 1..]) else {
         return false;
     };
     if !inner.contains(record.selector)
@@ -362,41 +356,6 @@ fn registry_metadata_proof(
         || url.contains(['@', ' '])
         || url.contains("$(")
     {
-        return false;
-    }
-    let https_only = arguments
-        .windows(2)
-        .any(|pair| pair[0] == "--proto" && pair[1] == "=https")
-        || arguments.contains(&"--proto=https");
-    if !https_only || !arguments.contains(&"--fail") {
-        return false;
-    }
-    const FORBIDDEN_LONG: &[&str] = &[
-        "--output",
-        "--output-dir",
-        "--remote-name",
-        "--remote-name-all",
-        "--remote-header-name",
-        "--config",
-        "--upload-file",
-        "--next",
-        "--url",
-        "--create-dirs",
-        "--proto-redir",
-        "--insecure",
-    ];
-    let forbidden_flag = arguments.iter().any(|token| {
-        FORBIDDEN_LONG
-            .iter()
-            .any(|flag| token == flag || token.starts_with(&format!("{flag}=")))
-            || (token.starts_with('-')
-                && !token.starts_with("--")
-                && token
-                    .bytes()
-                    .skip(1)
-                    .any(|byte| matches!(byte, b'o' | b'O' | b'K' | b'T' | b'k' | b'J')))
-    });
-    if forbidden_flag {
         return false;
     }
     let plain = format!("${variable}");
@@ -412,7 +371,9 @@ fn registry_metadata_proof(
         if acquires_code(other) {
             return false;
         }
-        let uses = other.matches(&plain).count() + other.matches(&braced).count();
+        let Some(uses) = variable_uses(other, variable) else {
+            return false;
+        };
         if index < acquisition || uses == 0 {
             return true;
         }
@@ -422,7 +383,13 @@ fn registry_metadata_proof(
         let tokens = shell_tokens(other);
         let words: Vec<&str> = tokens.iter().map(|token| bare_shell_token(token)).collect();
         let reference = [plain.as_str(), braced.as_str()];
-        let jq_here_string = words.contains(&"jq")
+        let program = words.iter().find(|word| {
+            !matches!(
+                **word,
+                "if" | "elif" | "while" | "until" | "then" | "do" | "!"
+            )
+        });
+        let jq_here_string = program == Some(&"jq")
             && words
                 .windows(2)
                 .any(|pair| pair[0] == "<<<" && reference.contains(&pair[1]));
@@ -434,6 +401,82 @@ fn registry_metadata_proof(
         });
         jq_here_string || emptiness_test
     })
+}
+
+/// The one transfer URL of a `curl` invocation whose options are all understood, or `None`.
+///
+/// Only options that cannot redirect the request, name another destination, or change what
+/// is read or written are accepted; any other option, and any number of operands but one, is
+/// refused, so the operand it returns is the URL curl transfers from.
+fn curl_transfer_url<'a>(arguments: &[&'a str]) -> Option<&'a str> {
+    const PLAIN: &[&str] = &[
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--tlsv1.2",
+        "--tlsv1.3",
+    ];
+    const WITH_OPERAND: &[&str] = &[
+        "--max-time",
+        "--connect-timeout",
+        "--retry",
+        "--retry-delay",
+    ];
+    let mut operands = Vec::new();
+    let mut https_only = false;
+    let mut fail = false;
+    let mut remaining = arguments.iter().copied();
+    while let Some(argument) = remaining.next() {
+        if argument == "--proto" {
+            https_only = remaining.next() == Some("=https");
+            if !https_only {
+                return None;
+            }
+        } else if argument == "--proto=https" {
+            https_only = true;
+        } else if PLAIN.contains(&argument) {
+            fail |= argument == "--fail";
+        } else if WITH_OPERAND.contains(&argument) {
+            let value = remaining.next()?;
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+        } else if argument.starts_with('-') {
+            return None;
+        } else {
+            operands.push(argument);
+        }
+    }
+    match operands.as_slice() {
+        [url] if https_only && fail && url.starts_with("https://") => Some(url),
+        _ => None,
+    }
+}
+
+/// How many times `code` expands `variable` as `$variable` or `${variable}`, or `None` when it
+/// expands it in a form that can carry the value elsewhere (`${variable:-}`, `${variable%x}`,
+/// `${variable[0]}`) and so cannot be followed.
+fn variable_uses(code: &str, variable: &str) -> Option<usize> {
+    let mut uses = 0;
+    for (start, _) in code.match_indices('$') {
+        let rest = &code[start + 1..];
+        if let Some(braced) = rest.strip_prefix('{') {
+            let Some(after) = braced.strip_prefix(variable) else {
+                continue;
+            };
+            if after.starts_with('}') {
+                uses += 1;
+            } else if !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+                return None;
+            }
+        } else if let Some(after) = rest.strip_prefix(variable)
+            && !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        {
+            uses += 1;
+        }
+    }
+    Some(uses)
 }
 
 fn digest_proof_before_use(

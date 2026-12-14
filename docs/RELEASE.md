@@ -61,7 +61,9 @@ scanners' native reports.
   current time, so every attempt and retry of one release, however late, agrees
   with the moment the version was authorized, while a tag cut after the pins
   expired fails at once. `make release-tags` creates annotated tags, and a tag
-  without a tagger date fails the audit. Runs for a branch, pull request,
+  without a tagger date fails the audit; a lightweight tag that was pushed before
+  any publication is deleted locally and on `origin` and created again with
+  `git tag -a`. Runs for a branch, pull request,
   schedule or dispatch use the current time.
 - **Exceptions.** [`advisory-exceptions.toml`](../advisory-exceptions.toml) is the
   only way to accept a finding. Each entry names the advisory, package, version,
@@ -519,7 +521,7 @@ After the release commit is on `main` and all Trusted Publisher entries exist,
 push one release tag:
 
 ```sh
-git tag rust-v0.1.5
+git tag -a rust-v0.1.5 -m "rust-v0.1.5"
 git push origin rust-v0.1.5
 ```
 
@@ -638,7 +640,7 @@ runner CPU.
 After the release commit is on `main` and both project publishers are configured:
 
 ```sh
-git tag py-v0.1.5
+git tag -a py-v0.1.5 -m "py-v0.1.5"
 git push origin py-v0.1.5
 ```
 
@@ -673,7 +675,7 @@ own version field, and the shared bump command keeps it coherent. For a separate
 authorized single-lane publication, use the corresponding already-bumped version:
 
 ```sh
-git tag npm-v0.1.5
+git tag -a npm-v0.1.5 -m "npm-v0.1.5"
 git push origin npm-v0.1.5
 ```
 
