@@ -514,10 +514,13 @@ mod tests {
         };
         let mut control = open();
         assert!(control.next_row().unwrap().is_none());
+        // A requested answer status is complete only once settlement accepts it.
+        assert!(!control.is_complete());
         assert!(matches!(
             control.settle().unwrap().completion,
             SelectCompletion::Complete
         ));
+        assert!(control.is_complete());
         let CursorAnswerStatus::Settled(status) = control.answer_status().unwrap() else {
             panic!("complete control must publish its search reason");
         };
@@ -526,6 +529,7 @@ mod tests {
 
         let mut cursor = open();
         assert!(cursor.next_row().unwrap().is_none());
+        assert!(!cursor.is_complete());
         let _headroom = cursor
             .workspace
             .charge(limit - cursor.workspace.admitted_live_bytes())
@@ -552,6 +556,152 @@ mod tests {
                 CursorAnswerStatus::UnreadSuffix
             ));
         }
+    }
+
+    /// Each live-byte headroom left before a streamed BGP or VALUES block reaches
+    /// its consumer, including a denial of the producer's delivery continuation,
+    /// ends the read with a typed live-byte truncation or completes it. The sweep
+    /// steps below the width of each continuation denial window, over the
+    /// prepared query and over its owned substituted copy.
+    #[test]
+    fn live_byte_denial_during_streamed_delivery_is_a_typed_truncation() {
+        let mut builder = RdfDatasetBuilder::new();
+        let p = builder.intern_iri("https://example.org/p").unwrap();
+        let o = builder.intern_iri("https://example.org/o").unwrap();
+        for index in 0..8 {
+            let s = builder
+                .intern_iri(&format!("https://example.org/s{index}"))
+                .unwrap();
+            builder.push_quad(s, p, o, Some(p)).unwrap();
+            builder.push_quad(s, p, o, None).unwrap();
+        }
+        let owned = [("o".to_owned(), TermValue::iri("https://example.org/o"))];
+        let dataset = builder.freeze().unwrap();
+        let engine = NativeSparqlEngine::new();
+        let limit = 1_000_000;
+        for (text, substitutions) in [
+            ("SELECT ?s WHERE { ?s <https://example.org/p> ?o }", &[][..]),
+            (
+                "SELECT ?s WHERE { ?s <https://example.org/p> ?o }",
+                &owned[..],
+            ),
+            (
+                "SELECT ?s WHERE { ?s <https://example.org/p> ?o } LIMIT 5",
+                &[][..],
+            ),
+            ("SELECT ?v WHERE { VALUES ?v { 1 2 3 4 5 6 7 8 } }", &[][..]),
+            (
+                "SELECT ?v WHERE { VALUES ?v { 1 2 3 4 5 6 7 8 } }",
+                &owned[..],
+            ),
+        ] {
+            let prepared = engine.prepare_query(text, None).unwrap();
+            let (mut truncated, mut complete) = (false, false);
+            for headroom in (0..40_000).step_by(97) {
+                let mut cursor = engine
+                    .open_select_cursor_governed_view(
+                        dataset.as_ref(),
+                        &prepared,
+                        substitutions,
+                        &QueryOptions::EMPTY,
+                        &QueryGovernors::UNBOUNDED.with_max_live_bytes(limit),
+                    )
+                    .unwrap();
+                let _headroom = cursor
+                    .workspace
+                    .charge(limit - cursor.workspace.admitted_live_bytes() - headroom)
+                    .unwrap();
+                let mut delivered = 0;
+                while cursor.next_row().unwrap().is_some() {
+                    delivered += 1;
+                }
+                let receipt = cursor.settle().unwrap();
+                assert_eq!(receipt.delivered, delivered);
+                match receipt.completion {
+                    SelectCompletion::Complete => complete = true,
+                    SelectCompletion::Truncated {
+                        tripped:
+                            TrippedGovernor::Budget {
+                                dimension: ResourceDimension::LiveBytes,
+                                ..
+                            },
+                        ..
+                    } => truncated = true,
+                    other => panic!("{text} with {headroom} bytes: {other:?}"),
+                }
+            }
+            assert!(truncated && complete, "{text}: the sweep crosses the need");
+        }
+    }
+
+    /// A live denial while a stopped streamed producer unwinds is the receipt's
+    /// truncation, not a consumer stop that hides the tripped governor.
+    #[test]
+    fn live_byte_denial_while_stopping_a_stream_is_a_typed_truncation() {
+        let mut builder = RdfDatasetBuilder::new();
+        let p = builder.intern_iri("https://example.org/p").unwrap();
+        for index in 0..64 {
+            let s = builder
+                .intern_iri(&format!("https://example.org/s{index}"))
+                .unwrap();
+            builder.push_quad(s, p, s, Some(p)).unwrap();
+            builder.push_quad(s, p, s, None).unwrap();
+        }
+        let dataset = builder.freeze().unwrap();
+        let engine = NativeSparqlEngine::new();
+        let limit = 1_000_000;
+        let mut tripped_any = false;
+        for text in [
+            "SELECT ?s WHERE { ?s <https://example.org/p> ?o }",
+            "SELECT ?s WHERE { ?s <https://example.org/p> ?o FILTER(?s != <https://example.org/s1>) }",
+            "SELECT ?g ?s WHERE { GRAPH ?g { ?s <https://example.org/p> ?o } }",
+        ] {
+            let prepared = engine.prepare_query(text, None).unwrap();
+            let mut cursor = engine
+                .open_select_cursor_governed_view(
+                    dataset.as_ref(),
+                    &prepared,
+                    &[],
+                    &QueryOptions::EMPTY,
+                    &QueryGovernors::UNBOUNDED.with_max_live_bytes(limit),
+                )
+                .unwrap();
+            assert!(cursor.next_row().unwrap().is_some());
+            let _headroom = cursor
+                .workspace
+                .charge(limit - cursor.workspace.admitted_live_bytes())
+                .unwrap();
+            let receipt = cursor.settle().unwrap();
+            assert_eq!(receipt.delivered, 1);
+            match receipt.governors.unwrap().tripped {
+                Some(
+                    tripped @ (TrippedGovernor::Budget {
+                        dimension: ResourceDimension::LiveBytes,
+                        ..
+                    }
+                    | TrippedGovernor::Refused {
+                        dimension: ResourceDimension::LiveBytes,
+                        ..
+                    }),
+                ) => {
+                    tripped_any = true;
+                    assert!(
+                        matches!(
+                            receipt.completion,
+                            SelectCompletion::Truncated { tripped: settled, .. } if settled == tripped
+                        ),
+                        "{text}: {:?}",
+                        receipt.completion
+                    );
+                }
+                None => assert!(matches!(
+                    receipt.completion,
+                    SelectCompletion::ConsumerStopped
+                )),
+                Some(other) => panic!("{text}: unexpected governor {other:?}"),
+            }
+        }
+        assert!(tripped_any, "a stopped stream must reach the live denial");
     }
 
     #[test]

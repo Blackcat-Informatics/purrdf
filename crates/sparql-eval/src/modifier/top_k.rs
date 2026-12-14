@@ -92,6 +92,20 @@ fn pin_projection<D: DatasetView + Sync>(
     ctx: &EvalCtx<'_, D>,
     term: SolutionTerm<D::Id>,
 ) -> Result<Option<Pinned>, EvalError> {
+    // Only a literal's parse is worth retaining. Other kinds project cheaply
+    // on demand, so they are neither copied nor projected here.
+    let literal = match term {
+        SolutionTerm::Existing(id) => ctx
+            .dataset
+            .with_term(id, |value| matches!(value, TermRef::Literal { .. }))
+            .map_err(|error| ctx.workspace.source_error(error))?,
+        SolutionTerm::Computed(id) => {
+            matches!(ctx.scratch.computed_value(id), TermValue::Literal { .. })
+        }
+    };
+    if !literal {
+        return Ok(None);
+    }
     #[cfg(test)]
     PIN_PROJECTIONS.with(|count| count.set(count.get() + 1));
     let value = crate::expr::owned_value_of(ctx, term)?;
@@ -205,6 +219,8 @@ fn with_projected<D: DatasetView + Sync, T>(
     term: SolutionTerm<D::Id>,
     inspect: impl FnOnce(&super::OwnedSortKey<'_>) -> Result<T, EvalError>,
 ) -> Result<T, EvalError> {
+    #[cfg(test)]
+    PROJECTED_TERMS.with(|count| count.set(count.get() + 1));
     let owner;
     let value = match term {
         SolutionTerm::Computed(id) => ctx.scratch.computed_value(id),
@@ -214,6 +230,66 @@ fn with_projected<D: DatasetView + Sync, T>(
         }
     };
     inspect(&super::project_admitted(Some(value), &ctx.growth)?)
+}
+
+/// Two stored triple terms in the projected total order: subject, predicate,
+/// then object, the first unequal pair deciding and a nested pair walked the
+/// same way. Components are read by identity, so neither whole term is copied
+/// or projected; only a leaf pair that is not two IRIs is projected.
+fn compare_stored_triples<D: DatasetView + Sync>(
+    ctx: &EvalCtx<'_, D>,
+    left: D::Id,
+    right: D::Id,
+) -> Result<Ordering, EvalError> {
+    let resolve = |id| {
+        ctx.dataset
+            .resolve(id)
+            .map_err(|error| ctx.workspace.source_error(error))
+    };
+    let mut frame = crate::workspace::LexicalFrame::new(&ctx.growth);
+    let mut memory = purrdf_lex::allocation::Memory::new(&mut frame);
+    let mut pending: purrdf_lex::walk::WorkList<_, 8> =
+        purrdf_lex::walk::WorkList::with((left, right));
+    while let Some((a, b)) = pending.pop() {
+        if a == b {
+            continue;
+        }
+        let order = match (resolve(a)?.term(), resolve(b)?.term()) {
+            (
+                TermRef::Triple {
+                    s: sa,
+                    p: pa,
+                    o: oa,
+                },
+                TermRef::Triple {
+                    s: sb,
+                    p: pb,
+                    o: ob,
+                },
+            ) => {
+                for pair in [(oa, ob), (pa, pb), (sa, sb)] {
+                    pending
+                        .try_push_admitted(pair, &mut memory)
+                        .map_err(|error| {
+                            memory
+                                .admission_mut()
+                                .storage_error(error, "stored triple sort comparison")
+                        })?;
+                }
+                continue;
+            }
+            (TermRef::Iri(x), TermRef::Iri(y)) => x.cmp(y),
+            _ => with_projected(ctx, SolutionTerm::Existing(a), |x| {
+                with_projected(ctx, SolutionTerm::Existing(b), |y| {
+                    super::total_order_admitted(&x.key, &y.key, &ctx.growth)
+                })
+            })?,
+        };
+        if order != Ordering::Equal {
+            return Ok(order);
+        }
+    }
+    Ok(Ordering::Equal)
 }
 
 /// An IRI that outgrows the sampled suffix still has a borrowed total
@@ -247,6 +323,9 @@ fn compare_direct<D: DatasetView + Sync>(
                 },
             ) if dx == dy && matches!(resolve(dx)?.term(), TermRef::Iri(super::XSD_STRING)) => {
                 return Ok(x.cmp(y));
+            }
+            (TermRef::Triple { .. }, TermRef::Triple { .. }) => {
+                return compare_stored_triples(ctx, a, b);
             }
             _ => {}
         }
@@ -613,6 +692,12 @@ std::thread_local! {
 
 #[cfg(test)]
 std::thread_local! {
+    /// Candidate or retained terms projected for one comparison on this thread.
+    static PROJECTED_TERMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+std::thread_local! {
     pub(super) static STREAM_WORK: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0,0,0)) };
 }
 
@@ -668,7 +753,7 @@ pub(crate) fn select_leaf<D: DatasetView + Sync>(
 
 #[cfg(test)]
 mod tests {
-    use super::{PIN_PROJECTIONS, STREAM_WORK};
+    use super::{PIN_PROJECTIONS, PROJECTED_TERMS, STREAM_WORK};
     use crate::NativeSparqlEngine;
     use purrdf_core::{RdfDatasetBuilder, RdfLiteral, SparqlEngine, SparqlRequest, SparqlResult};
 
@@ -775,6 +860,66 @@ mod tests {
         assert_eq!(page, all[..1]);
         assert_eq!(STREAM_WORK.with(|work| work.get().0), 200, "streamed");
         assert_eq!(PIN_PROJECTIONS.with(std::cell::Cell::get), 1);
+    }
+
+    /// Stored triple terms order subject, predicate, then object, a nested term
+    /// componentwise, and equal terms by arrival. Pages equal the full sort's
+    /// slice, and a page over IRI components projects no term at all.
+    #[test]
+    fn order_window_compares_stored_triple_terms_by_component() {
+        let mut builder = RdfDatasetBuilder::new();
+        let p = builder.intern_iri("https://example.org/p").unwrap();
+        let iri = |builder: &mut RdfDatasetBuilder, local: String| {
+            builder
+                .intern_iri(&format!("https://example.org/{local}"))
+                .unwrap()
+        };
+        for i in 0..120_usize {
+            let subject = iri(&mut builder, format!("s{i:03}"));
+            // Subjects and predicates collide often, so objects decide many pairs.
+            let ts = iri(&mut builder, format!("a{}", (i * 7) % 5));
+            let tp = iri(&mut builder, format!("b{}", (i * 11) % 3));
+            // Every object is a nested term, so ties reach the nested components.
+            let inner_subject = iri(&mut builder, format!("d{}", (i * 3) % 2));
+            let inner_object = iri(&mut builder, format!("c{}", (i * 13) % 4));
+            let to = builder
+                .intern_triple(inner_subject, tp, inner_object)
+                .unwrap();
+            let key = builder.intern_triple(ts, tp, to).unwrap();
+            builder.push_quad(subject, p, key, None).unwrap();
+        }
+        let dataset = builder.freeze().unwrap();
+        let engine = NativeSparqlEngine::new();
+        let run = |query: &str| {
+            let SparqlResult::Solutions { rows, .. } = engine
+                .query(
+                    &dataset,
+                    SparqlRequest {
+                        query,
+                        base_iri: None,
+                        substitutions: &[],
+                    },
+                )
+                .unwrap()
+            else {
+                panic!("SELECT solutions")
+            };
+            rows
+        };
+        for order in ["?k", "DESC(?k)"] {
+            let text =
+                format!("SELECT ?s ?k WHERE {{ ?s <https://example.org/p> ?k }} ORDER BY {order}");
+            let all = run(&text);
+            assert_eq!(all.len(), 120);
+            for (offset, limit) in [(0, 1), (3, 5), (119, 1)] {
+                PROJECTED_TERMS.with(|count| count.set(0));
+                STREAM_WORK.with(|work| work.set((0, 0, 0)));
+                let page = run(&format!("{text} LIMIT {limit} OFFSET {offset}"));
+                assert_eq!(page, all[offset..offset + limit]);
+                assert_eq!(STREAM_WORK.with(|work| work.get().0), 120, "streamed");
+                assert_eq!(PROJECTED_TERMS.with(std::cell::Cell::get), 0);
+            }
+        }
     }
 
     #[test]

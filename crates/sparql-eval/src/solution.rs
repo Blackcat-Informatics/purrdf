@@ -1174,6 +1174,17 @@ impl<I: ViewTermId> RowBag<I> {
         }
         // Only plain projections can intervene before the certified slice.
         rows.truncate(order.len());
+        // A page under half the input's buffer moves into its own page-sized
+        // buffer, so the result does not retain the whole input's capacity.
+        if rows.len() < rows.capacity() / 2 {
+            let mut page = Vec::new();
+            page.try_reserve_exact(rows.len())
+                .map_err(|_| crate::EvalError::AllocationFailed {
+                    construct: "ordered page rows",
+                })?;
+            page.append(rows);
+            *rows = page;
+        }
         Ok(self)
     }
 }
@@ -2113,5 +2124,31 @@ mod tests {
         empty.retain_search_evidence(owned);
         assert!(!empty.may_have_evidence_attachment());
         assert!(!empty.search_evidence().is_virtual());
+    }
+
+    /// An ordered page keeps only its own rows' storage: a short page of a large
+    /// resident input moves into a page-sized buffer, a near-full page stays put.
+    #[test]
+    fn ordered_page_releases_the_unselected_input_capacity() {
+        let workspace = crate::WorkspaceCapability::default();
+        let input = || {
+            RowBag::from(
+                (0..64)
+                    .map(|i| Solution::from_iter([term(i)]))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let page = input()
+            .place_ordered_page_admitted(&mut [37], &workspace)
+            .unwrap();
+        assert_eq!((page.len(), page.capacity()), (1, 1));
+        assert_eq!(page[0][..], [term(37)]);
+        let mut order: Vec<usize> = (0..40).rev().collect();
+        let near_full = input()
+            .place_ordered_page_admitted(&mut order, &workspace)
+            .unwrap();
+        assert_eq!((near_full.len(), near_full.capacity()), (40, 64));
+        assert_eq!(near_full[0][..], [term(39)]);
+        assert_eq!(near_full[39][..], [term(0)]);
     }
 }

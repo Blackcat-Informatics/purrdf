@@ -193,6 +193,14 @@ fn ordinary_select_cursor_resumes_on_workers_in_completed_row_order() {
         }
         assert!(cursor.is_complete());
         assert_eq!(actual, expected);
+        if text.contains("LIMIT 2 OFFSET 14") {
+            // Descending 16..1 skips fourteen values: the page is fixed by the data,
+            // independently of the selector both entries share.
+            assert_eq!(
+                actual,
+                [[Some(TermValue::integer(2))], [Some(TermValue::integer(1))]]
+            );
+        }
         let settled = cursor.settle().unwrap();
         assert!(matches!(
             settled.completion,

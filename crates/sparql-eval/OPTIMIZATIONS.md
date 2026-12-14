@@ -72,7 +72,10 @@ contract; this file covers cost.
   Direct columns keep their original term identities beside compact ranks.
   A value outside the encoding uses the RDF comparator, and a literal
   retained as the worst row keeps its parsed projection for each column, so
-  a run of losing candidates does not copy and parse it again. For a variable
+  a run of losing candidates does not copy and parse it again. Two stored
+  triple terms compare component identities: subject, predicate, then object,
+  walking nested terms. Only a leaf pair that is not two IRIs is copied and
+  projected. For a variable
   `?v`, `STR(?v)` borrows lexical text, `STRLEN(STR(?v))` counts Unicode
   scalar values and `SHA256(STR(?v))` compares fixed-length digests in
   byte order. These operations leave non-stringable terms unbound.
@@ -83,7 +86,9 @@ contract; this file covers cost.
   and keeps input order for equal keys. Partitioning needs one full ordinal array
   and merge scratch sized to the page. Page placement follows disjoint paths
   and cycles in linear time using the selected ordinals as scratch. Only
-  the dense page reaches projection, even for a large offset. Ungoverned
+  the dense page reaches projection, even for a large offset. A page that
+  fills less than half of the input's row buffer moves into a buffer of its
+  own size, so the result does not keep the input's capacity. Ungoverned
   resident windows without row evidence can borrow
   computed key values from the query arena after expression evaluation.
   Small heap windows keep projected keys for a retained prefix or suffix and

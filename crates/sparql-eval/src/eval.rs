@@ -4783,6 +4783,8 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                     "delivery parent received an overlapping block",
                                 ));
                             }
+                            let retained =
+                                matches!(resume, DeliveryResume::Bgp | DeliveryResume::Positive);
                             let continuation = (|| {
                                 if self.first.is_some() {
                                     self.pending.reserve_next()?;
@@ -4805,12 +4807,12 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                 Err(EvalError::WorkspaceStopped)
                                     if ctx.growth.live_denial().is_some() =>
                                 {
-                                    let result = finish_ordinary_active(
-                                        &mut self.active,
-                                        ctx,
+                                    let result = self.finish_producer(
+                                        retained,
                                         position.pattern(),
                                         Err(EvalError::WorkspaceStopped),
-                                    );
+                                        ctx,
+                                    )?;
                                     return Ok(DeliveryAdvance::Complete(position, result));
                                 }
                                 Err(error) => return Err(error),
@@ -6024,6 +6026,46 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
         pop_inline_frame(&mut self.pending, &mut self.first)
     }
 
+    /// End a producer whose offered block its consumer cannot accept.
+    /// A streamed BGP or positive relation (`retained`) keeps its source frame
+    /// and original boundary beneath the delivery overlay. That boundary, not
+    /// the overlay, settles the result, so no producer frame outlives it.
+    fn finish_producer<D: DatasetView<Id = I> + Sync>(
+        &mut self,
+        retained: bool,
+        pattern: &GraphPattern,
+        result: Result<Evaluated<I>, EvalError>,
+        ctx: &mut EvalCtx<'_, D>,
+    ) -> Result<Result<Evaluated<I>, EvalError>, EvalError> {
+        if retained {
+            if let Some(active) = &mut self.active {
+                active.abort(ctx);
+            }
+            let frame = self.pop().ok_or_else(|| {
+                EvalError::internal("streamed producer has no source continuation")
+            })?;
+            if !matches!(
+                frame.after,
+                OrdinaryAfter::Bgp { .. } | OrdinaryAfter::Positive { .. }
+            ) {
+                return Err(EvalError::internal(
+                    "streamed producer reached another continuation",
+                ));
+            }
+            self.active = Some(frame.boundary);
+        }
+        self.active
+            .as_mut()
+            .ok_or_else(|| EvalError::internal("delivery producer lost its boundary"))?
+            .delivery = DeliveryTarget::None;
+        Ok(finish_ordinary_active(
+            &mut self.active,
+            ctx,
+            pattern,
+            result,
+        ))
+    }
+
     fn schedule_exists<D: DatasetView<Id = I> + Sync>(
         &mut self,
         position: OrdinaryPosition<'a>,
@@ -6900,8 +6942,11 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
         !self.failed
             && match &self.settlement {
                 Some(settlement) => matches!(settlement.completion, SelectCompletion::Complete),
+                // Settlement can still refuse a requested answer status.
                 None => {
-                    self.exhausted() && matches!(self.outcome, Some(EvaluatedOutcome::Complete(_)))
+                    self.answer.is_none()
+                        && self.exhausted()
+                        && matches!(self.outcome, Some(EvaluatedOutcome::Complete(_)))
                 }
             }
     }
@@ -6932,14 +6977,40 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
             let stopped = (|| {
                 self.execution.stop_after_block()?;
                 match self.execution.poll(&mut self.context)? {
-                    QueryPoll::Complete(done) => Ok(done.rows().rows.search_evidence().clone()),
+                    QueryPoll::Complete(done) => Ok(done),
                     QueryPoll::Rows(_) => Err(EvalError::internal(
                         "a SELECT producer emitted rows after consumer-stop acknowledgement",
                     )),
                 }
             })();
             match stopped {
-                Ok(search) => Some(search),
+                // A live denial while the stopped producer unwinds truncates the
+                // delivered prefix, as the same denial raised as an error does.
+                Ok(Evaluated::Truncated(truncation))
+                    if matches!(
+                        truncation.tripped(),
+                        TrippedGovernor::Budget {
+                            dimension: purrdf_core::ResourceDimension::LiveBytes,
+                            ..
+                        } | TrippedGovernor::Refused {
+                            dimension: purrdf_core::ResourceDimension::LiveBytes,
+                            ..
+                        }
+                    ) =>
+                {
+                    let (rows, proof) = truncation.split();
+                    let mut header = SolutionSeq::empty(self.schema.clone());
+                    header
+                        .rows
+                        .retain_search_evidence(rows.rows.search_evidence().clone());
+                    self.outcome = Some(EvaluatedOutcome::Truncated {
+                        outcome: Outcome::Solutions(header.clone()),
+                        certificate: Truncation::new(header, proof),
+                    });
+                    self.block = None;
+                    None
+                }
+                Ok(done) => Some(done.rows().rows.search_evidence().clone()),
                 Err(error) => {
                     let _ = self.end_on_row_error(error)?;
                     None
