@@ -1535,6 +1535,8 @@ pub(super) struct GovernorArgs {
     pub(super) max_scratch_bytes: Option<u64>,
     /// Requests issued to remote or federated endpoints.
     pub(super) max_remote_requests: Option<u64>,
+    /// Evaluator workspace bytes simultaneously admitted by a native `SELECT`.
+    pub(super) max_live_bytes: Option<u64>,
     /// Inclusive logical depth; omitted keeps the native default.
     pub(super) max_udf_depth: Option<u64>,
     /// Remove the logical depth ceiling.
@@ -1564,6 +1566,7 @@ impl GovernorArgs {
         parts.max_intermediate_cells = self.max_intermediate_cells;
         parts.max_scratch_bytes = self.max_scratch_bytes;
         parts.max_remote_requests = self.max_remote_requests;
+        parts.max_live_bytes = self.max_live_bytes;
         parts.max_udf_depth = self.max_udf_depth;
         parts.unlimited_udf_depth = self.unlimited_udf_depth;
         parts.no_ceiling = self.no_ceiling;
@@ -1729,8 +1732,8 @@ pub struct PyGovernorEvidence {
 impl PyGovernorEvidence {
     /// Consumption charged per dimension, keyed by the dimension's stable label.
     ///
-    /// A peak-tracked dimension (`intermediate-cells`, `udf-depth`) reports the largest
-    /// single observation; every other dimension reports the running sum.
+    /// `intermediate-cells`, `udf-depth` and `live-bytes` report peaks.
+    /// Other dimensions report running sums.
     #[getter]
     fn consumed<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         vector_to_dict(py, self.inner.consumed())
@@ -1738,9 +1741,9 @@ impl PyGovernorEvidence {
 
     /// The inclusive ceilings in force, keyed by the dimension's stable label.
     ///
-    /// A dimension the caller declined reads `2**64 - 1`; a governed call meters every
-    /// caller-settable dimension, so an unset one reads `2**64 - 2` — engaged, at a
-    /// ceiling no execution can reach.
+    /// Metering without an explicit ceiling uses `2**64 - 2` for the ordinary
+    /// metered dimensions. An unset `live-bytes` ceiling reads `2**64 - 1` and
+    /// its consumption is zero.
     #[getter]
     fn limits<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         vector_to_dict(py, self.inner.limits())

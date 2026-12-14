@@ -149,6 +149,7 @@ fn every_ask_entry_evaluates_under_the_selected_law() {
                     owned(law),
                     None,
                     None,
+                    None,
                 )
                 .expect(&what);
             assert_eq!(
@@ -181,6 +182,7 @@ fn every_ask_entry_evaluates_under_the_selected_law() {
                     None,
                     None,
                     owned(law),
+                    None,
                     None,
                     None,
                 )
@@ -349,6 +351,7 @@ fn both_update_entries_apply_under_the_selected_law() {
                 None,
                 None,
                 owned(law),
+                None,
                 None,
                 None,
             )

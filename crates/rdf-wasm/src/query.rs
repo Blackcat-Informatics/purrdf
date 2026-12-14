@@ -520,6 +520,8 @@ pub(crate) struct GovernorArgs {
     max_scratch_bytes: Option<u64>,
     /// Requests issued to remote or federated endpoints.
     max_remote_requests: Option<u64>,
+    /// Evaluator workspace bytes simultaneously admitted by a native `SELECT`.
+    max_live_bytes: Option<u64>,
     /// Inclusive logical function depth; omitted keeps the native default.
     max_udf_depth: Option<u64>,
     /// Remove the logical user-function depth ceiling.
@@ -546,6 +548,7 @@ impl GovernorArgs {
         max_intermediate_cells: Option<i64>,
         max_scratch_bytes: Option<i64>,
         max_remote_requests: Option<i64>,
+        max_live_bytes: Option<i64>,
         max_udf_depth: Option<i64>,
         unlimited_udf_depth: Option<bool>,
     ) -> Result<Self, String> {
@@ -560,6 +563,7 @@ impl GovernorArgs {
             )?,
             max_scratch_bytes: decode_ceiling_message("maxScratchBytes", max_scratch_bytes)?,
             max_remote_requests: decode_ceiling_message("maxRemoteRequests", max_remote_requests)?,
+            max_live_bytes: decode_ceiling_message("maxLiveBytes", max_live_bytes)?,
             max_udf_depth: decode_ceiling_message("maxUdfDepth", max_udf_depth)?,
             unlimited_udf_depth: unlimited_udf_depth.unwrap_or(false),
         })
@@ -586,6 +590,7 @@ impl GovernorArgs {
         parts.max_intermediate_cells = self.max_intermediate_cells;
         parts.max_scratch_bytes = self.max_scratch_bytes;
         parts.max_remote_requests = self.max_remote_requests;
+        parts.max_live_bytes = self.max_live_bytes;
         parts.max_udf_depth = self.max_udf_depth;
         parts.unlimited_udf_depth = self.unlimited_udf_depth;
         parts.no_ceiling = self.no_ceiling;
@@ -698,6 +703,7 @@ fn decode_governor_args(
     max_intermediate_cells: Option<i64>,
     max_scratch_bytes: Option<i64>,
     max_remote_requests: Option<i64>,
+    max_live_bytes: Option<i64>,
     max_udf_depth: Option<i64>,
     unlimited_udf_depth: Option<bool>,
 ) -> Result<GovernorArgs, JsError> {
@@ -708,6 +714,7 @@ fn decode_governor_args(
         max_intermediate_cells,
         max_scratch_bytes,
         max_remote_requests,
+        max_live_bytes,
         max_udf_depth,
         unlimited_udf_depth,
     )
@@ -845,8 +852,8 @@ pub struct GovernorEvidence {
 impl GovernorEvidence {
     /// Consumption charged per dimension, positionally by [`governor_dimensions`].
     ///
-    /// A peak-tracked dimension (`intermediate-cells`, `udf-depth`) reports the largest
-    /// single observation; every other dimension reports the running sum.
+    /// `intermediate-cells`, `udf-depth` and `live-bytes` report peaks.
+    /// Other dimensions report running sums.
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn consumed(&self) -> Vec<u64> {
@@ -859,8 +866,9 @@ impl GovernorEvidence {
 
     /// The inclusive ceilings in force, positionally by [`governor_dimensions`].
     ///
-    /// A governed call meters every caller-settable dimension, so a dimension the caller
-    /// declined reads `2**64 - 2` — engaged, at a ceiling no execution can reach.
+    /// Metering without an explicit ceiling uses `2**64 - 2` for the ordinary
+    /// metered dimensions. An unset `live-bytes` ceiling reads `2**64 - 1` and
+    /// its consumption is zero.
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn limits(&self) -> Vec<u64> {
@@ -1759,9 +1767,11 @@ impl QueryEngine {
     /// bag in `rows * columns`, `max_scratch_bytes` the per-query scratch arena, and
     /// `max_remote_requests` host fetches (each `SERVICE` request and each fetch of a
     /// `LOAD`, the first fetch and each redirect hop, counts one; a redirect the host
-    /// follows itself is part of its fetch). Every ceiling is **inclusive**: consumption
-    /// equal to it is admitted, and zero is a valid ceiling that trips on the first
-    /// charged unit of work.
+    /// follows itself is part of its fetch). `max_live_bytes` bounds the evaluator
+    /// workspace a `SELECT` holds live at once; the outcome reports the peak granted and
+    /// a lower ceiling returns an incomplete outcome. Every ceiling is **inclusive**:
+    /// consumption equal to it is admitted, and zero is a valid ceiling that trips on the
+    /// first charged unit of work.
     ///
     /// **A tripped governor is an outcome, not a thrown error** — see the module header.
     ///
@@ -1801,6 +1811,7 @@ impl QueryEngine {
         xpath_regex: Option<String>,
         now: Option<JsValue>,
         entropy_seed: Option<JsValue>,
+        max_live_bytes: Option<i64>,
     ) -> Result<QueryOutcome, JsValue> {
         let args = decode_governor_args(
             fuel,
@@ -1809,6 +1820,7 @@ impl QueryEngine {
             max_intermediate_cells,
             max_scratch_bytes,
             max_remote_requests,
+            max_live_bytes,
             max_udf_depth,
             unlimited_udf_depth,
         )?
@@ -1895,6 +1907,7 @@ impl QueryEngine {
         xpath_regex: Option<String>,
         now: Option<JsValue>,
         entropy_seed: Option<JsValue>,
+        max_live_bytes: Option<i64>,
     ) -> Result<EntailmentQueryOutcome, JsValue> {
         let args = decode_governor_args(
             fuel,
@@ -1903,6 +1916,7 @@ impl QueryEngine {
             max_intermediate_cells,
             max_scratch_bytes,
             max_remote_requests,
+            max_live_bytes,
             max_udf_depth,
             unlimited_udf_depth,
         )?
@@ -1985,6 +1999,7 @@ impl QueryEngine {
         xpath_regex: Option<String>,
         now: Option<JsValue>,
         entropy_seed: Option<JsValue>,
+        max_live_bytes: Option<i64>,
     ) -> Result<UpdateOutcome, JsValue> {
         let args = decode_governor_args(
             fuel,
@@ -1993,6 +2008,7 @@ impl QueryEngine {
             max_intermediate_cells,
             max_scratch_bytes,
             max_remote_requests,
+            max_live_bytes,
             max_udf_depth,
             unlimited_udf_depth,
         )?
@@ -2788,6 +2804,7 @@ mod tests {
                             None,
                             None,
                             None,
+                            None,
                         )
                         .expect("governed CLEAR");
                     assert!(outcome.is_applied());
@@ -3375,6 +3392,7 @@ mod tests {
                 .query_governed(
                     &seed(),
                     sparql,
+                    None,
                     None,
                     None,
                     None,

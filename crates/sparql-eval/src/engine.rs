@@ -1744,6 +1744,12 @@ impl NativeSparqlEngine {
         options: &QueryOptions<'_, '_>,
         governors: &QueryGovernors,
     ) -> Result<GovernedOutcome, RdfDiagnostic> {
+        if governors.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+            return Err(
+                EvaluationFailure::from(crate::EvalError::config(LIVE_SELECT_REQUIRED))
+                    .into_diagnostic(),
+            );
+        }
         let outcome = self.query_prepared_governed_view(
             dataset,
             &prepared.prepared,
@@ -2188,11 +2194,11 @@ impl NativeSparqlEngine {
             let options = publication.options(dataset, *options)?;
             let reporting = bounded_workspace::reserve_reporting(dataset)
                 .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
-            let workspace = reporting.execution();
+            let planning = reporting.execution();
             let admitted = AdmittedSubstitutions::requested_admitted(
                 request.substitutions,
                 options.declared_prebound,
-                &workspace.capability(),
+                &planning.capability(),
             )?;
             let prepared = self.prepare_request_admitted(
                 request.query,
@@ -2200,12 +2206,21 @@ impl NativeSparqlEngine {
                 options.env,
                 &admitted.parameters,
                 options.geo,
-                &workspace.capability(),
+                &planning.capability(),
             )?;
-            let state = crate::workspace::SharedWorkspace::new_admitted(
-                GovernorState::with_workspace(governors, workspace.capability()),
-                &workspace.capability(),
-            )?;
+            check_live_select(&prepared, governors)?;
+            let governed = if governors.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+                Some(
+                    bounded_workspace::reserve_governed_reporting(dataset, governors)
+                        .map_err(bounded_workspace::AdmissionError::into_diagnostic)?,
+                )
+            } else {
+                None
+            };
+            let workspace = governed
+                .as_ref()
+                .map_or(planning, bounded_workspace::ReportingWorkspace::execution);
+            let state = admit_live_select_state(governors, &workspace.capability())?;
             self.query_governed_prepared_admitted(
                 dataset,
                 &prepared,
@@ -2250,13 +2265,11 @@ impl NativeSparqlEngine {
         let publication = crate::user_fn::RefusalPublication::default();
         checked_query_read(dataset, &publication, || {
             let options = publication.options(dataset, *options)?;
-            let reporting = bounded_workspace::reserve_reporting(dataset)
+            check_live_select(prepared, governors)?;
+            let reporting = bounded_workspace::reserve_governed_reporting(dataset, governors)
                 .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
             let workspace = reporting.execution();
-            let state = crate::workspace::SharedWorkspace::new_admitted(
-                GovernorState::with_workspace(governors, workspace.capability()),
-                &workspace.capability(),
-            )?;
+            let state = admit_live_select_state(governors, &workspace.capability())?;
             self.query_governed_prepared_admitted(
                 dataset,
                 prepared,
@@ -2454,6 +2467,11 @@ impl NativeSparqlEngine {
     ) -> Result<GovernedOutcome, RdfDiagnostic> {
         let publication = crate::user_fn::RefusalPublication::default();
         checked_query_read(dataset, &publication, || {
+            if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+                return Err(EvaluationFailure::from(crate::EvalError::config(
+                    LIVE_SELECT_REQUIRED,
+                )));
+            }
             let options = publication.options(dataset, *options)?;
             let workspace = bounded_workspace::reserve(
                 dataset,
@@ -2491,63 +2509,87 @@ impl NativeSparqlEngine {
         workspace: &crate::workspace::QueryWorkspace<D::ReadError>,
         capture: &mut QueryCoordinates,
     ) -> Result<AdmittedGovernedOutcome, EvaluationFailure> {
-        substitutions
-            .parameters
-            .check_admitted(prepared, options, &workspace.capability())?;
-        // `prepared.relations` is the registry fingerprint computed once at prepare and
-        // just validated against `options.property_functions()` above — reused rather than
-        // re-derived, so this receipt's identity and the plan cache's key never disagree.
-        let mut identity_owner = relation_identity(
-            prepared,
-            options.property_functions(),
-            &workspace.capability(),
-        )?;
-        let survey =
-            PlanSurveyContext::new(options, !substitutions.values.is_empty(), false).retained();
-        if let Some(refused) = self.admit_refusal(
-            dataset,
-            &prepared.query,
-            survey,
-            state,
-            &mut identity_owner.value,
-            workspace,
-        ) {
-            return refused.map(|exhausted| AdmittedGovernedOutcome {
-                outcome: GovernedOutcome::BudgetExhausted(exhausted),
-                _identity: identity_owner.frame,
-            });
+        if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes)
+            && !workspace.capability().has_live_limit()
+        {
+            return Err(crate::EvalError::config(LIVE_SELECT_REQUIRED).into());
         }
-        let mut ctx = self.governed_ctx(dataset, state.clone(), options, workspace)?;
-        ctx.options.force_sequential |= sequencing == Sequencing::Sequential;
-        *capture = QueryCoordinates::started(
-            &ctx.now,
-            ctx.rng_state,
-            options.now.is_some(),
-            options.entropy_seed.is_some(),
-        )?;
-        *capture = coordinates::capture_query(
-            &ctx,
-            prepared,
-            Prebindings::Owned(substitutions.values),
-            options,
-            coordinates::Consumer::Retained,
-        )?;
-        let evaluated = evaluate_governed_with_substitutions(
-            prepared,
-            Prebindings::Owned(substitutions.values),
-            survey.distinct_planning::<D>(&prepared.query),
-            &mut ctx,
-        )?;
-        materialize_governed(
-            evaluated,
-            &mut ctx,
-            state,
-            core::mem::replace(&mut identity_owner.value, RelationIdentity::EMPTY),
-            capture.clone(),
-        )
-        .map(|outcome| AdmittedGovernedOutcome {
+        if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes)
+            && let Some(trip) = state.tripped()
+        {
+            return Ok(live_select_exhausted(state, trip, capture.clone(), None));
+        }
+        let mut identity = None;
+        let outcome = (|| {
+            substitutions
+                .parameters
+                .check_admitted(prepared, options, &workspace.capability())?;
+            // `prepared.relations` is the registry fingerprint computed once at prepare and
+            // just validated against `options.property_functions()` above — reused rather than
+            // re-derived, so this receipt's identity and the plan cache's key never disagree.
+            identity = Some(relation_identity(
+                prepared,
+                options.property_functions(),
+                &workspace.capability(),
+            )?);
+            let relations = &mut identity.as_mut().expect("registry identity admitted").value;
+            let survey =
+                PlanSurveyContext::new(options, !substitutions.values.is_empty(), false).retained();
+            if let Some(refused) = self.admit_refusal(
+                dataset,
+                &prepared.query,
+                survey,
+                state,
+                relations,
+                workspace,
+            ) {
+                return refused.map(GovernedOutcome::BudgetExhausted);
+            }
+            let mut ctx = self.governed_ctx(dataset, state.clone(), options, workspace)?;
+            ctx.options.force_sequential |= sequencing == Sequencing::Sequential;
+            *capture = QueryCoordinates::started(
+                &ctx.now,
+                ctx.rng_state,
+                options.now.is_some(),
+                options.entropy_seed.is_some(),
+            )?;
+            *capture = coordinates::capture_query(
+                &ctx,
+                prepared,
+                Prebindings::Owned(substitutions.values),
+                options,
+                coordinates::Consumer::Retained,
+            )?;
+            let evaluated = evaluate_governed_with_substitutions(
+                prepared,
+                Prebindings::Owned(substitutions.values),
+                survey.distinct_planning::<D>(&prepared.query),
+                &mut ctx,
+            )
+            .inspect_err(|_| {
+                relations.witness = core::mem::take(&mut ctx.witness);
+            })?;
+            materialize_governed(evaluated, &mut ctx, state, relations, capture.clone())
+        })();
+        if matches!(
             outcome,
-            _identity: identity_owner.frame,
+            Err(EvaluationFailure::Evaluation(
+                crate::EvalError::WorkspaceStopped
+            ))
+        ) && let Some(trip) = state.record_live_denial()
+        {
+            return Ok(live_select_exhausted(
+                state,
+                trip,
+                capture.clone(),
+                identity,
+            ));
+        }
+        outcome.map(|outcome| AdmittedGovernedOutcome {
+            outcome,
+            _identity: identity
+                .expect("published outcome has an admitted registry identity")
+                .frame,
         })
     }
 
@@ -2662,6 +2704,11 @@ impl NativeSparqlEngine {
     ) -> Result<GovernedOutcome, RdfDiagnostic> {
         let publication = crate::user_fn::RefusalPublication::default();
         checked_query_read(dataset, &publication, || {
+            if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+                return Err(EvaluationFailure::from(crate::EvalError::config(
+                    LIVE_SELECT_REQUIRED,
+                )));
+            }
             let options = publication.options(dataset, *options)?;
             let reporting = bounded_workspace::reserve_reporting(dataset)
                 .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
@@ -2952,6 +2999,12 @@ impl NativeSparqlEngine {
         governors: &QueryGovernors,
         publish: impl FnOnce(Arc<RdfDataset>),
     ) -> Result<GovernedUpdateOutcome, RdfDiagnostic> {
+        if governors.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+            return Err(
+                EvaluationFailure::from(crate::EvalError::config(LIVE_SELECT_REQUIRED))
+                    .into_diagnostic(),
+            );
+        }
         let update = self.parse_update(&request, options.env)?;
         let publication = crate::user_fn::RefusalPublication::default();
         let mut options = publication.options(dataset.as_ref(), *options)?;
@@ -4952,6 +5005,11 @@ impl NativeSparqlEngine {
         workspace: &crate::workspace::QueryWorkspace<D::ReadError>,
         visit: impl FnOnce(InternedOutcome<'_, '_, D>) -> R,
     ) -> Result<AdmittedInternedGoverned<R>, EvaluationFailure> {
+        if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+            return Err(EvaluationFailure::from(crate::EvalError::config(
+                LIVE_SELECT_REQUIRED,
+            )));
+        }
         let unbound = execution.unbound();
         if !unbound.is_empty() {
             return Err(EvaluationFailure::native_diagnostic(
@@ -5026,7 +5084,7 @@ impl NativeSparqlEngine {
                     evaluated,
                     &mut ctx,
                     state,
-                    core::mem::replace(&mut identity_owner.value, RelationIdentity::EMPTY),
+                    &mut identity_owner.value,
                     coordinates,
                 )? {
                     GovernedResolution::Complete {
@@ -5504,6 +5562,11 @@ impl NativeSparqlEngine {
     ) -> Result<InternedGoverned<R>, RdfDiagnostic> {
         let publication = crate::user_fn::RefusalPublication::default();
         checked_query_read(dataset, &publication, || {
+            if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+                return Err(EvaluationFailure::from(crate::EvalError::config(
+                    LIVE_SELECT_REQUIRED,
+                )));
+            }
             let options = publication.options(dataset, *options)?;
             let reporting = bounded_workspace::reserve_reporting(dataset)
                 .map_err(bounded_workspace::AdmissionError::into_diagnostic)?;
@@ -5559,7 +5622,7 @@ impl NativeSparqlEngine {
                     evaluated,
                     &mut ctx,
                     state,
-                    core::mem::replace(&mut identity_owner.value, RelationIdentity::EMPTY),
+                    &mut identity_owner.value,
                     coordinates,
                 )? {
                     GovernedResolution::Complete {
@@ -5646,9 +5709,80 @@ impl NativeSparqlEngine {
     }
 }
 
-/// Project a source refusal through the legacy diagnostic egress, retaining its
-/// bounded English rendering and fatal machine code without parsing that text.
-fn source_read_diagnostic(error: impl std::fmt::Display) -> RdfDiagnostic {
+pub(crate) const LIVE_SELECT_REQUIRED: &str =
+    "a finite live-byte ceiling requires a per-call native prepared SELECT";
+
+fn check_live_select(
+    prepared: &PreparedQuery,
+    governors: &QueryGovernors,
+) -> Result<(), crate::EvalError> {
+    if governors.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes)
+        && !matches!(prepared.query(), Query::Select { .. })
+    {
+        return Err(crate::EvalError::config(LIVE_SELECT_REQUIRED));
+    }
+    Ok(())
+}
+
+fn admit_live_select_state(
+    governors: &QueryGovernors,
+    workspace: &crate::WorkspaceCapability,
+) -> Result<crate::workspace::SharedWorkspace<GovernorState>, crate::EvalError> {
+    let state = GovernorState::with_workspace(governors, workspace.clone());
+    let live = governors.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes);
+    if live {
+        state.record_live_denial();
+    }
+    match crate::workspace::SharedWorkspace::new_admitted(state, workspace) {
+        Err(crate::EvalError::WorkspaceStopped) if live && workspace.live_denial().is_some() => {
+            // The original state had not evaluated anything when its owner was declined.
+            let reporting = GovernorState::with_workspace(governors, workspace.clone());
+            reporting.record_live_denial();
+            crate::workspace::SharedWorkspace::new_admitted(reporting, workspace)
+        }
+        result => result,
+    }
+}
+
+fn live_select_exhausted(
+    state: &GovernorState,
+    tripped: purrdf_core::TrippedGovernor,
+    coordinates: QueryCoordinates,
+    identity: Option<AdmittedRelationIdentity>,
+) -> AdmittedGovernedOutcome {
+    let AdmittedRelationIdentity { value, frame } =
+        identity.unwrap_or_else(|| AdmittedRelationIdentity {
+            value: RelationIdentity::EMPTY,
+            frame: crate::workspace::LexicalFrame::new(state.workspace_capability()),
+        });
+    AdmittedGovernedOutcome {
+        outcome: GovernedOutcome::BudgetExhausted(live_select_budget(
+            state,
+            tripped,
+            coordinates,
+            value,
+        )),
+        _identity: frame,
+    }
+}
+
+fn live_select_budget(
+    state: &GovernorState,
+    tripped: purrdf_core::TrippedGovernor,
+    coordinates: QueryCoordinates,
+    relations: RelationIdentity,
+) -> BudgetExhausted {
+    BudgetExhausted {
+        coordinates,
+        tripped,
+        evidence: state.evidence(),
+        relations,
+        partial: PartialAnswers::Unknown(NonMonotoneBarrier::named("SelectWorkspace")),
+    }
+}
+
+/// Render a source refusal with its fatal machine code.
+pub(crate) fn source_read_diagnostic(error: impl std::fmt::Display) -> RdfDiagnostic {
     RdfDiagnostic::error(
         "native-sparql-source-read",
         crate::EvalError::source_read(error).to_string(),
@@ -6012,6 +6146,16 @@ where
                 finish_fallible_read::<D, ()>(dataset, Err(diagnostic.into()), None)
                     .expect_err("a diagnostic cannot publish success")
             }
+            // A bounded view has no allocation owner to retain a rendered
+            // configuration diagnostic, so the refusal keeps its static text.
+            bounded_workspace::AdmissionError::Evaluation(crate::EvalError::Config(message))
+                if message == LIVE_SELECT_REQUIRED && dataset.storage_live_budget().is_some() =>
+            {
+                FallibleSparqlError::ControlFailure {
+                    failure: crate::QueryControlFailure::Configuration(LIVE_SELECT_REQUIRED),
+                    evidence,
+                }
+            }
             bounded_workspace::AdmissionError::Evaluation(error) => {
                 finish_fallible_read::<D, ()>(dataset, Err(error.into()), None)
                     .expect_err("an admission failure cannot publish success")
@@ -6212,13 +6356,61 @@ where
                 }) => {
                     drop(relations);
                     drop(identity);
-                    let (result, owner) =
-                        retain_query_result(dataset, result, workspace).map_err(|error| {
-                            error.map_evidence(|view| {
-                                GovernedEvidence::new(view, governors.clone())
+                    let (result, owner) = match retain_query_result(dataset, result, workspace) {
+                        Ok(retained) => retained,
+                        Err(
+                            error @ FallibleSparqlError::ControlFailure {
+                                failure: crate::QueryControlFailure::WorkspaceStopped,
+                                ..
+                            },
+                        ) => {
+                            let Some(tripped) = state.record_live_denial() else {
+                                return Err(error.map_evidence(|view| {
+                                    GovernedEvidence::new(view, governors)
+                                        .with_coordinates(capture.clone())
+                                }));
+                            };
+                            return match dataset.operation_status() {
+                                ViewOperationStatus::Failed { error, evidence } => {
+                                    Err(FallibleSparqlError::Operational {
+                                        error,
+                                        evidence: GovernedEvidence::new(evidence, state.evidence())
+                                            .with_coordinates(capture.clone()),
+                                    })
+                                }
+                                ViewOperationStatus::Ready { evidence } => {
+                                    Err(FallibleSparqlError::BudgetExhausted {
+                                        tripped,
+                                        partial: PartialAnswers::Unknown(
+                                            NonMonotoneBarrier::named("SelectWorkspace"),
+                                        ),
+                                        evidence: GovernedEvidence::new(evidence, state.evidence())
+                                            .with_coordinates(capture.clone()),
+                                    })
+                                }
+                            };
+                        }
+                        Err(error) => {
+                            // Publication grows after the snapshot above; a resize it
+                            // was granted can have raised the live peak.
+                            let governors =
+                                if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+                                    state.evidence()
+                                } else {
+                                    governors
+                                };
+                            return Err(error.map_evidence(|view| {
+                                GovernedEvidence::new(view, governors)
                                     .with_coordinates(capture.clone())
-                            })
-                        })?;
+                            }));
+                        }
+                    };
+                    let governors =
+                        if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+                            state.evidence()
+                        } else {
+                            governors
+                        };
                     let ((result, _owner), view) =
                         finish_fallible_read(dataset, Ok((result, owner)), workspace).map_err(
                             |error| {
@@ -6362,6 +6554,14 @@ fn reserve_governed_reporting<'a, D>(
 where
     D: FallibleDatasetView + Sync,
 {
+    if governors.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+        let failure = crate::EvalError::config(LIVE_SELECT_REQUIRED).into();
+        return Err(
+            fallible_admission_failure(dataset, failure).map_evidence(|view| {
+                GovernedEvidence::new(view, GovernorState::new(governors).evidence())
+            }),
+        );
+    }
     match bounded_workspace::reserve_reporting(dataset) {
         Ok(reservation) => Ok(reservation),
         Err(failure) => {
@@ -7898,7 +8098,7 @@ fn materialize_governed<D: DatasetView + Sync>(
     evaluated: EvaluatedOutcome<D::Id>,
     ctx: &mut EvalCtx<'_, D>,
     state: &GovernorState,
-    relations: RelationIdentity,
+    relations: &mut RelationIdentity,
     coordinates: QueryCoordinates,
 ) -> Result<GovernedOutcome, EvaluationFailure> {
     Ok(
@@ -7908,12 +8108,34 @@ fn materialize_governed<D: DatasetView + Sync>(
                 evidence,
                 relations,
                 coordinates,
-            } => GovernedOutcome::Complete {
-                result: materialize(&outcome, ctx)?,
-                evidence,
-                relations,
-                coordinates,
-            },
+            } => {
+                let result = match materialize(&outcome, ctx) {
+                    Ok(result) => result,
+                    Err(EvaluationFailure::Evaluation(crate::EvalError::WorkspaceStopped)) => {
+                        let Some(tripped) = state.record_live_denial() else {
+                            return Err(crate::EvalError::WorkspaceStopped.into());
+                        };
+                        return Ok(GovernedOutcome::BudgetExhausted(live_select_budget(
+                            state,
+                            tripped,
+                            coordinates,
+                            relations,
+                        )));
+                    }
+                    Err(error) => return Err(error),
+                };
+                let evidence = if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+                    state.evidence()
+                } else {
+                    evidence
+                };
+                GovernedOutcome::Complete {
+                    result,
+                    evidence,
+                    relations,
+                    coordinates,
+                }
+            }
             GovernedResolution::Exhausted(exhausted) => GovernedOutcome::BudgetExhausted(exhausted),
         },
     )
@@ -7960,7 +8182,7 @@ fn resolve_governed<D: DatasetView + Sync>(
     evaluated: EvaluatedOutcome<D::Id>,
     ctx: &mut EvalCtx<'_, D>,
     state: &GovernorState,
-    relations: RelationIdentity,
+    relations: &mut RelationIdentity,
     coordinates: QueryCoordinates,
 ) -> Result<GovernedResolution<D::Id>, EvaluationFailure> {
     resolve_governed_with_prefix(
@@ -7980,7 +8202,7 @@ fn resolve_governed_with_prefix<D: DatasetView + Sync, R>(
     evaluated: EvaluatedOutcome<D::Id>,
     ctx: &mut EvalCtx<'_, D>,
     state: &GovernorState,
-    relations: RelationIdentity,
+    relations: &mut RelationIdentity,
     coordinates: QueryCoordinates,
     prefix: impl FnOnce(
         purrdf_core::TrippedGovernor,
@@ -7989,10 +8211,7 @@ fn resolve_governed_with_prefix<D: DatasetView + Sync, R>(
         &EvalCtx<'_, D>,
     ) -> Result<Option<R>, EvaluationFailure>,
 ) -> Result<(GovernedResolution<D::Id>, Option<R>), EvaluationFailure> {
-    let relations = RelationIdentity {
-        witness: core::mem::take(&mut ctx.witness),
-        ..relations
-    };
+    relations.witness = core::mem::take(&mut ctx.witness);
     let ctx = &*ctx;
     let (outcome, certificate, tripped, evidence, partial) = match evaluated {
         EvaluatedOutcome::Complete(outcome) => {
@@ -8002,7 +8221,7 @@ fn resolve_governed_with_prefix<D: DatasetView + Sync, R>(
                     GovernedResolution::Complete {
                         outcome,
                         evidence,
-                        relations,
+                        relations: core::mem::take(relations),
                         coordinates,
                     },
                     None,
@@ -8060,7 +8279,7 @@ fn resolve_governed_with_prefix<D: DatasetView + Sync, R>(
             coordinates,
             tripped,
             evidence,
-            relations,
+            relations: core::mem::take(relations),
             partial,
         }),
         value,

@@ -76,6 +76,161 @@ fn request(query: &str) -> SparqlRequest<'_> {
     }
 }
 
+/// Prepared SELECT prices simultaneous owners and returns a typed empty bound on refusal.
+#[test]
+fn prepared_live_bytes_settle_at_the_inclusive_boundary() {
+    let dataset = fixture();
+    let engine = NativeSparqlEngine::new();
+    let query = "SELECT ?s { ?s <http://example.org/p> ?o } ORDER BY DESC(?s)";
+    let prepared = engine.prepare_query(query, None).expect("prepared SELECT");
+    let run = |governors: &QueryGovernors| {
+        engine
+            .query_prepared_governed_view(
+                dataset.as_ref(),
+                &prepared,
+                &[],
+                &QueryOptions::EMPTY,
+                governors,
+            )
+            .expect("governed SELECT has a typed outcome")
+    };
+    let dimension = ResourceDimension::LiveBytes;
+    let generous = QueryGovernors::METERED.with_max_live_bytes(1_000_000);
+    // The first execution of a prepared query populates its lazily built
+    // state, so the steady-state peak is measured on the second run.
+    let _ = run(&generous);
+    let GovernedOutcome::Complete {
+        result, evidence, ..
+    } = run(&generous)
+    else {
+        panic!("a generous ceiling admits the query");
+    };
+    assert_eq!(row_count(&result), EDGES);
+    let peak = evidence.consumed_in(dimension);
+    assert!(peak > 0);
+    let GovernedOutcome::Complete { evidence, .. } =
+        run(&QueryGovernors::METERED.with_max_live_bytes(peak))
+    else {
+        panic!("an inclusive ceiling admits the measured peak");
+    };
+    assert_eq!(evidence.consumed_in(dimension), peak);
+    let GovernedOutcome::BudgetExhausted(exhausted) =
+        run(&QueryGovernors::METERED.with_max_live_bytes(peak - 1))
+    else {
+        panic!("one byte below the peak refuses growth");
+    };
+    assert!(matches!(
+        exhausted.tripped,
+        TrippedGovernor::Budget { dimension: ResourceDimension::LiveBytes, limit, consumed }
+            if limit == peak - 1 && consumed <= limit
+    ));
+    assert!(matches!(exhausted.partial, PartialAnswers::Unknown(_)));
+    let GovernedOutcome::Complete { evidence, .. } = run(&QueryGovernors::METERED) else {
+        panic!("metering alone completes");
+    };
+    assert_eq!(evidence.consumed_in(dimension), 0);
+}
+
+/// Startup below the account floor preserves the cursor schema and stop precedence.
+#[test]
+fn prepared_cursor_live_bytes_refusal_preserves_header_and_stop_precedence() {
+    let dataset = fixture();
+    let engine = NativeSparqlEngine::new();
+    let prepared = engine
+        .prepare_query(
+            "SELECT ?s { ?s <http://example.org/p> ?o } ORDER BY ?s",
+            None,
+        )
+        .expect("prepared SELECT");
+    let check = |governors: &QueryGovernors, expected| {
+        let mut cursor = engine
+            .open_select_cursor_governed_view(
+                dataset.as_ref(),
+                &prepared,
+                &[],
+                &QueryOptions::EMPTY,
+                governors,
+            )
+            .expect("refused cursor retains a settlement");
+        assert_eq!(cursor.schema().len(), 1);
+        assert!(cursor.next_row().expect("typed refusal").is_none());
+        let settlement = cursor.settle().expect("settled refusal");
+        assert!(matches!(
+            settlement.completion,
+            purrdf_sparql_eval::eval::SelectCompletion::Truncated { tripped, .. } if tripped == expected
+        ));
+        assert_eq!(settlement.delivered, 0);
+    };
+    let ceiling = QueryGovernors::UNBOUNDED.with_max_live_bytes(0);
+    check(
+        &ceiling,
+        TrippedGovernor::Budget {
+            dimension: ResourceDimension::LiveBytes,
+            limit: 0,
+            consumed: 0,
+        },
+    );
+    let refused = engine
+        .query_prepared_governed_fallible_view(
+            dataset.as_ref(),
+            &prepared,
+            &[],
+            &QueryOptions::EMPTY,
+            &ceiling,
+        )
+        .expect_err("the fallible entry cannot certify completeness");
+    assert!(matches!(
+        refused,
+        FallibleSparqlError::BudgetExhausted {
+            tripped: TrippedGovernor::Budget {
+                dimension: ResourceDimension::LiveBytes,
+                limit: 0,
+                consumed: 0,
+            },
+            partial: PartialAnswers::Unknown(_),
+            ..
+        }
+    ));
+    let stop = Arc::new(CancellationFlag::new());
+    stop.cancel();
+    check(
+        &ceiling.with_stop_signal(stop),
+        TrippedGovernor::Stopped {
+            cause: StopCause::Cancelled,
+        },
+    );
+}
+
+/// Governed query text uses the same live workspace as a prepared SELECT.
+#[test]
+fn query_text_admits_live_byte_ceiling_for_select() {
+    let dataset = fixture();
+    let engine = NativeSparqlEngine::new();
+    let query = "SELECT ?s { ?s <http://example.org/p> ?o } ORDER BY ?s LIMIT 2 OFFSET 1";
+    let governors = QueryGovernors::UNBOUNDED.with_max_live_bytes(1_000_000);
+    let result = engine
+        .query_governed(&dataset, request(query), &QueryOptions::EMPTY, &governors)
+        .expect("SELECT admits a live-byte ceiling");
+    let GovernedOutcome::Complete {
+        result, evidence, ..
+    } = result
+    else {
+        panic!("the live-byte ceiling admits the finite page");
+    };
+    assert_eq!(row_count(&result), 2);
+    assert!(evidence.consumed_in(ResourceDimension::LiveBytes) > 0);
+
+    let refused = engine
+        .query_governed(
+            &dataset,
+            request("ASK { ?s <http://example.org/p> ?o }"),
+            &QueryOptions::EMPTY,
+            &governors,
+        )
+        .expect_err("ASK cannot use a SELECT workspace ceiling");
+    assert!(refused.message.contains("live-byte ceiling"));
+}
+
 /// A retained DISTINCT can consume one factor without admitting product rows.
 #[test]
 fn disconnected_distinct_completes_within_one_factor_budget() {

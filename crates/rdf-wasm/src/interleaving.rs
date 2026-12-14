@@ -448,6 +448,36 @@ pub const LEDGER: &[ThreadLocal] = &[
         reason: TEST_ONLY,
     },
     ThreadLocal {
+        file: "crates/sparql-eval/src/modifier/compact_order.rs",
+        name: "ADMISSIONS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/sparql-eval/src/modifier/top_k.rs",
+        name: "STREAM_WORK",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/sparql-eval/src/modifier/top_k.rs",
+        name: "PIN_PROJECTIONS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/sparql-eval/src/modifier/top_k.rs",
+        name: "PROJECTED_TERMS",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
+        file: "crates/sparql-eval/benches/order_window/selection.rs",
+        name: "COMPARISONS",
+        safety: Safety::NotCompiledIn,
+        reason: "Only the native selection benchmark counts comparisons.",
+    },
+    ThreadLocal {
         file: "crates/sparql-eval/src/modifier/value_order/qualification.rs",
         name: "VALUE_ORDER_WORK",
         safety: Safety::NotCompiledIn,
@@ -641,7 +671,10 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{file} is listed but cannot be read: {error}"));
             let declared = source.lines().any(|line| {
                 let trimmed = line.trim_start();
-                let body = trimmed.strip_prefix("pub(crate) ").unwrap_or(trimmed);
+                let body = match trimmed.strip_prefix("pub(") {
+                    Some(rest) => rest.split_once(") ").map_or(trimmed, |(_, body)| body),
+                    None => trimmed,
+                };
                 body.strip_prefix("static ").is_some_and(|rest| {
                     rest.starts_with(name) && rest[name.len()..].starts_with(':')
                 })

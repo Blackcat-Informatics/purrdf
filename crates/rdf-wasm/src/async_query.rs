@@ -3572,7 +3572,7 @@ enum OptionShape {
 }
 
 /// Every option key an asynchronous operation reads, and its shape.
-const OPTION_SHAPES: [(&str, OptionShape); 34] = [
+const OPTION_SHAPES: [(&str, OptionShape); 35] = [
     ("now", OptionShape::Text),
     ("entropySeed", OptionShape::Limit),
     ("base", OptionShape::Text),
@@ -3595,6 +3595,7 @@ const OPTION_SHAPES: [(&str, OptionShape); 34] = [
     ("maxIntermediateCells", OptionShape::Ceiling),
     ("maxScratchBytes", OptionShape::Ceiling),
     ("maxRemoteRequests", OptionShape::Ceiling),
+    ("maxLiveBytes", OptionShape::Ceiling),
     ("maxUdfDepth", OptionShape::Ceiling),
     ("unlimitedUdfDepth", OptionShape::Boolean),
     ("yieldEveryPolls", OptionShape::Count),
@@ -3633,18 +3634,19 @@ const HOST_KEYS: [&str; 4] = [
 const PACKAGE_KEYS: [&str; 3] = ["resolveService", "resolveLoad", "signal"];
 
 /// The governor ceilings, in the order the synchronous governed entries name them.
-const CEILING_KEYS: [&str; 7] = [
+const CEILING_KEYS: [&str; 8] = [
     "fuel",
     "deadlineMs",
     "maxAnswers",
     "maxIntermediateCells",
     "maxScratchBytes",
     "maxRemoteRequests",
+    "maxLiveBytes",
     "maxUdfDepth",
 ];
 
 /// The keys every governed operation accepts.
-const GOVERNED_KEYS: [&str; 12] = [
+const GOVERNED_KEYS: [&str; 13] = [
     "noCeiling",
     "unlimitedUdfDepth",
     "base",
@@ -3656,6 +3658,7 @@ const GOVERNED_KEYS: [&str; 12] = [
     "maxIntermediateCells",
     "maxScratchBytes",
     "maxRemoteRequests",
+    "maxLiveBytes",
     "maxUdfDepth",
 ];
 
@@ -3724,6 +3727,7 @@ impl AsyncOperationKind {
                     "maxIntermediateCells",
                     "maxScratchBytes",
                     "maxRemoteRequests",
+                    "maxLiveBytes",
                     "maxUdfDepth",
                     "unlimitedUdfDepth",
                     "program",
@@ -3755,6 +3759,7 @@ impl AsyncOperationKind {
                     "maxIntermediateCells",
                     "maxScratchBytes",
                     "maxRemoteRequests",
+                    "maxLiveBytes",
                     "maxUdfDepth",
                     "unlimitedUdfDepth",
                     "accept",
@@ -4350,6 +4355,7 @@ impl AsyncJobOptions {
             ceilings.get("maxIntermediateCells").copied(),
             ceilings.get("maxScratchBytes").copied(),
             ceilings.get("maxRemoteRequests").copied(),
+            ceilings.get("maxLiveBytes").copied(),
             ceilings.get("maxUdfDepth").copied(),
             Some(unlimited_udf_depth),
         )
@@ -5210,6 +5216,28 @@ mod tests {
                         .is_engaged(),
                     !no_ceiling
                 );
+                if !no_ceiling {
+                    // The valid neighbour of the conflict below: every ceiling key,
+                    // `maxLiveBytes` included, is a known option of every governed kind.
+                    for key in [
+                        "fuel",
+                        "maxAnswers",
+                        "maxIntermediateCells",
+                        "maxScratchBytes",
+                        "maxRemoteRequests",
+                        "maxLiveBytes",
+                        "maxUdfDepth",
+                    ] {
+                        // An UPDATE has no answers to bound; it refuses that key by name.
+                        if kind == AsyncOperationKind::UpdateGoverned && key == "maxAnswers" {
+                            continue;
+                        }
+                        assert!(
+                            input.clone().ceiling(key, 1024).validate(kind).is_ok(),
+                            "{kind:?} {key}"
+                        );
+                    }
+                }
                 if no_ceiling {
                     for key in [
                         "fuel",
@@ -5217,6 +5245,7 @@ mod tests {
                         "maxIntermediateCells",
                         "maxScratchBytes",
                         "maxRemoteRequests",
+                        "maxLiveBytes",
                         "maxUdfDepth",
                     ] {
                         assert!(

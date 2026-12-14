@@ -602,7 +602,17 @@ impl purrdf_sparql_algebra::parser::ParserAdmission for LexicalFrame {
 
 trait GrowthAdmission: std::fmt::Debug + Send + Sync {
     fn has_failed(&self) -> bool;
-    fn charge(&self, bytes: u64) -> Result<WorkspaceAllocation, EvalError>;
+    fn live_limit(&self) -> Option<&Mutex<LiveLimit>> {
+        None
+    }
+    fn live_denial(&self) -> Option<purrdf_core::TrippedGovernor> {
+        None
+    }
+    fn charge(
+        &self,
+        bytes: u64,
+        capability: &WorkspaceCapability,
+    ) -> Result<WorkspaceAllocation, EvalError>;
     fn retain(&self, bytes: u64) -> Result<(), EvalError>;
 }
 
@@ -1983,6 +1993,28 @@ impl WorkspaceCapability {
         drop(temporary);
         Ok(WorkspaceTerm::with_layout(value, allocation, layout))
     }
+    fn live_limit(&self) -> Option<&Mutex<LiveLimit>> {
+        self.owner.as_ref().and_then(|owner| owner.live_limit())
+    }
+
+    pub(crate) fn has_live_limit(&self) -> bool {
+        self.live_limit().is_some()
+    }
+
+    pub(crate) fn live_peak(&self) -> u64 {
+        self.live_limit().map_or(0, |live| lock(live).peak)
+    }
+
+    pub(crate) fn live_denial(&self) -> Option<purrdf_core::TrippedGovernor> {
+        self.owner.as_ref().and_then(|owner| owner.live_denial())
+    }
+
+    pub(crate) fn settle(&self) {
+        if let Some(live) = self.live_limit() {
+            lock(live).phase = LivePhase::Settling;
+        }
+    }
+
     pub(crate) fn has_failed(&self) -> bool {
         self.owner.as_ref().is_some_and(|owner| owner.has_failed())
     }
@@ -2002,7 +2034,7 @@ impl WorkspaceCapability {
             return Err(EvalError::WorkspaceStopped);
         }
         match &self.owner {
-            Some(owner) => owner.charge(bytes),
+            Some(owner) => owner.charge(bytes, self),
             None => Ok(WorkspaceAllocation { owner: None }),
         }
     }
@@ -2044,8 +2076,12 @@ impl<E: Clone + std::error::Error + Send + Sync + 'static> GrowthAdmission for [
     fn has_failed(&self) -> bool {
         self[0].has_failed()
     }
-    fn charge(&self, bytes: u64) -> Result<WorkspaceAllocation, EvalError> {
-        self[0].charge(bytes)
+    fn charge(
+        &self,
+        bytes: u64,
+        capability: &WorkspaceCapability,
+    ) -> Result<WorkspaceAllocation, EvalError> {
+        self[0].charge(bytes, capability)
     }
     fn retain(&self, bytes: u64) -> Result<(), EvalError> {
         self[0].retain(bytes)
@@ -2057,6 +2093,20 @@ impl<E: Clone + std::error::Error + Send + Sync + 'static> GrowthAdmission for G
         lock(&self.account).failed
     }
     fn retain(&self, bytes: u64) -> Result<(), EvalError> {
+        self.retain_with(bytes, None)
+    }
+
+    fn charge(
+        &self,
+        bytes: u64,
+        _: &WorkspaceCapability,
+    ) -> Result<WorkspaceAllocation, EvalError> {
+        self.charge_with(bytes, WorkspaceCapability::default())
+    }
+}
+
+impl<E: Clone + std::error::Error + Send + Sync + 'static> GrowthOwner<E> {
+    fn retain_with(&self, bytes: u64, live: Option<&Mutex<LiveLimit>>) -> Result<(), EvalError> {
         let mut account = lock(&self.account);
         if account.failed {
             return Err(EvalError::WorkspaceStopped);
@@ -2069,16 +2119,16 @@ impl<E: Clone + std::error::Error + Send + Sync + 'static> GrowthAdmission for G
             .checked_add(account.children)
             .and_then(|bytes| bytes.checked_add(account.control))
             .ok_or(EvalError::WorkspaceBoundOverflow)?;
-        if let Err(error) = account.reservation.resize(total) {
-            account.failure = Some(error);
-            account.failed = true;
-            return Err(EvalError::WorkspaceStopped);
-        }
+        account.resize(total, live)?;
         account.base = base;
         drop(account);
         Ok(())
     }
-    fn charge(&self, bytes: u64) -> Result<WorkspaceAllocation, EvalError> {
+    fn charge_with(
+        &self,
+        bytes: u64,
+        capability: WorkspaceCapability,
+    ) -> Result<WorkspaceAllocation, EvalError> {
         let owner_bytes = u64::try_from(size_of::<WorkspaceCharge<E>>())
             .map_err(|_| EvalError::WorkspaceBoundOverflow)?;
         let bytes = bytes
@@ -2086,7 +2136,7 @@ impl<E: Clone + std::error::Error + Send + Sync + 'static> GrowthAdmission for G
             .ok_or(EvalError::WorkspaceBoundOverflow)?;
         let workspace = QueryWorkspace {
             account: Some(self.account.clone()),
-            capability: WorkspaceCapability::default(),
+            capability,
             direct_failure: None,
         };
         let charge = workspace.charge(bytes)?;
@@ -2101,6 +2151,61 @@ impl<E: Clone + std::error::Error + Send + Sync + 'static> GrowthAdmission for G
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LivePhase {
+    Evaluating,
+    Denied,
+    Settling,
+}
+
+#[derive(Debug)]
+struct LiveLimit {
+    limit: u64,
+    peak: u64,
+    phase: LivePhase,
+}
+
+#[derive(Debug)]
+struct CappedGrowthOwner<E> {
+    owner: GrowthOwner<E>,
+    live: Mutex<LiveLimit>,
+}
+
+impl<E: Clone + std::error::Error + Send + Sync + 'static> GrowthAdmission
+    for CappedGrowthOwner<E>
+{
+    fn has_failed(&self) -> bool {
+        self.owner.has_failed()
+    }
+    fn live_limit(&self) -> Option<&Mutex<LiveLimit>> {
+        Some(&self.live)
+    }
+    fn live_denial(&self) -> Option<purrdf_core::TrippedGovernor> {
+        if lock(&self.owner.account).failed {
+            return None;
+        }
+        let live = lock(&self.live);
+        if live.phase != LivePhase::Denied {
+            return None;
+        }
+        Some(purrdf_core::TrippedGovernor::Budget {
+            dimension: purrdf_core::ResourceDimension::LiveBytes,
+            limit: live.limit,
+            consumed: live.peak,
+        })
+    }
+    fn charge(
+        &self,
+        bytes: u64,
+        capability: &WorkspaceCapability,
+    ) -> Result<WorkspaceAllocation, EvalError> {
+        self.owner.charge_with(bytes, capability.clone())
+    }
+    fn retain(&self, bytes: u64) -> Result<(), EvalError> {
+        self.owner.retain_with(bytes, Some(&self.live))
+    }
+}
+
 struct Account<E> {
     reservation: OwnedWorkspaceReservation<E>,
     base: u64,
@@ -2108,6 +2213,35 @@ struct Account<E> {
     children: u64,
     failure: Option<E>,
     failed: bool,
+}
+
+impl<E> Account<E> {
+    fn resize(&mut self, total: u64, live: Option<&Mutex<LiveLimit>>) -> Result<(), EvalError> {
+        if let Some(live) = live {
+            let mut live = lock(live);
+            if live.phase != LivePhase::Settling
+                // Refunds still reach the host while a denial is pending.
+                && total > self.base + self.children + self.control
+                && (total > live.limit || live.phase == LivePhase::Denied)
+            {
+                live.phase = LivePhase::Denied;
+                drop(live);
+                return Err(EvalError::WorkspaceStopped);
+            }
+        }
+        if let Err(error) = self.reservation.resize(total) {
+            self.failure = Some(error);
+            self.failed = true;
+            return Err(EvalError::WorkspaceStopped);
+        }
+        if let Some(live) = live {
+            let mut live = lock(live);
+            if live.phase == LivePhase::Evaluating {
+                live.peak = live.peak.max(total);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Resident execution has no account; operational execution shares its actual
@@ -2141,9 +2275,24 @@ use purrdf_core::dataset_view::lock_read_state as lock;
 
 impl<E> QueryWorkspace<E> {
     pub(crate) fn control_bytes() -> Result<u64, EvalError> {
+        Self::control_bytes_with_live(false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admitted_live_bytes(&self) -> u64 {
+        let account = lock(self.account.as_ref().expect("admitted test workspace"));
+        account.base + account.children + account.control
+    }
+
+    pub(crate) fn control_bytes_with_live(live: bool) -> Result<u64, EvalError> {
+        let growth = if live {
+            size_of::<CappedGrowthOwner<E>>()
+        } else {
+            size_of::<GrowthOwner<E>>()
+        };
         fallible_shared_layout::<Mutex<Account<E>>>()?
             .checked_add(fallible_shared_layout::<Box<dyn GrowthAdmission>>()?)
-            .and_then(|bytes| bytes.checked_add(u64::try_from(size_of::<GrowthOwner<E>>()).ok()?))
+            .and_then(|bytes| bytes.checked_add(u64::try_from(growth).ok()?))
             .ok_or(EvalError::WorkspaceBoundOverflow)
     }
     pub(crate) const fn resident() -> Self {
@@ -2170,9 +2319,19 @@ impl<E> QueryWorkspace<E> {
     where
         E: Clone + std::error::Error + Send + Sync + 'static,
     {
-        let control = Self::control_bytes()?;
-        // The factory caller reserves this complete layout before construction;
-        // control is fixed across base resizing and belongs to the final account.
+        Self::owned_with_live_limit(reservation, bytes, None)
+    }
+
+    pub(crate) fn owned_with_live_limit(
+        reservation: OwnedWorkspaceReservation<E>,
+        bytes: u64,
+        live_limit: Option<u64>,
+    ) -> Result<Self, EvalError>
+    where
+        E: Clone + std::error::Error + Send + Sync + 'static,
+    {
+        let control = Self::control_bytes_with_live(live_limit.is_some())?;
+        // The factory caller reserves this complete layout before construction.
         let account = Shared::try_new(Mutex::new(Account {
             reservation,
             base: bytes,
@@ -2184,13 +2343,34 @@ impl<E> QueryWorkspace<E> {
         .map_err(|_| EvalError::AllocationFailed {
             construct: "workspace account",
         })?;
-        let owner = purrdf_core::small::try_boxed_one(GrowthOwner {
+        let owner = GrowthOwner {
             account: account.clone(),
-        })
-        .map_err(|_| EvalError::AllocationFailed {
+        };
+        let allocation_failed = |_| EvalError::AllocationFailed {
             construct: "workspace capability owner",
-        })?;
-        let owner: Box<dyn GrowthAdmission> = owner;
+        };
+        let owner: Box<dyn GrowthAdmission> = if let Some(limit) = live_limit {
+            let total = bytes
+                .checked_add(control)
+                .ok_or(EvalError::WorkspaceBoundOverflow)?;
+            let fits = total <= limit;
+            // Controls below the floor serve only to publish the refusal.
+            purrdf_core::small::try_boxed(CappedGrowthOwner {
+                owner,
+                live: Mutex::new(LiveLimit {
+                    limit,
+                    peak: if fits { total } else { 0 },
+                    phase: if fits {
+                        LivePhase::Evaluating
+                    } else {
+                        LivePhase::Denied
+                    },
+                }),
+            })
+            .map_err(allocation_failed)?
+        } else {
+            purrdf_core::small::try_boxed_one(owner).map_err(allocation_failed)?
+        };
         let owner = Shared::try_new(owner).map_err(|_| EvalError::AllocationFailed {
             construct: "workspace capability",
         })?;
@@ -2293,11 +2473,7 @@ impl<E: Clone> QueryWorkspace<E> {
                 .checked_add(children)
                 .and_then(|bytes| bytes.checked_add(account.control))
                 .ok_or(EvalError::WorkspaceBoundOverflow)?;
-            if let Err(error) = account.reservation.resize(total) {
-                account.failure = Some(error);
-                account.failed = true;
-                return Err(EvalError::WorkspaceStopped);
-            }
+            account.resize(total, self.capability.live_limit())?;
             account.children = children;
         }
         Ok(WorkspaceCharge {
@@ -2347,11 +2523,7 @@ impl<E: Clone + std::error::Error + Send + Sync + 'static> QueryWorkspace<E> {
                 .checked_add(account.children)
                 .and_then(|bytes| bytes.checked_add(account.control))
                 .ok_or(EvalError::WorkspaceBoundOverflow)?;
-            if let Err(error) = account.reservation.resize(total) {
-                account.failure = Some(error);
-                account.failed = true;
-                return Err(EvalError::WorkspaceStopped);
-            }
+            account.resize(total, self.capability.live_limit())?;
             account.base = bytes;
         }
         Ok(())
@@ -2427,11 +2599,7 @@ impl<E: Clone + std::error::Error + Send + Sync + 'static> AllocationOwner for W
                 .checked_add(children)
                 .and_then(|bytes| bytes.checked_add(account.control))
                 .ok_or(EvalError::WorkspaceBoundOverflow)?;
-            if let Err(error) = account.reservation.resize(total) {
-                account.failure = Some(error);
-                account.failed = true;
-                return Err(EvalError::WorkspaceStopped);
-            }
+            account.resize(total, self.workspace.capability.live_limit())?;
             account.children = children;
         }
         if let Some(native) = &mut self.native {
@@ -2673,6 +2841,67 @@ pub(crate) mod owned_row_regressions {
             ledger,
             base,
         )
+    }
+
+    #[test]
+    fn live_ceiling_refund_and_settlement_keep_the_original_host_reservation() {
+        use purrdf_core::{ResourceDimension, TrippedGovernor};
+
+        let control = QueryWorkspace::<Refusal>::control_bytes_with_live(true).unwrap();
+        let owner = u64::try_from(size_of::<super::WorkspaceCharge<Refusal>>()).unwrap();
+        let limit = control + owner + 32;
+        let ledger = Arc::new(Ledger {
+            live: AtomicU64::new(control),
+            clones: Arc::new(AtomicUsize::new(0)),
+            limit,
+        });
+        let workspace = QueryWorkspace::owned_with_live_limit(
+            Box::new(Reservation {
+                ledger: Arc::clone(&ledger),
+            }),
+            0,
+            Some(limit),
+        )
+        .expect("admitted capped workspace");
+        let capability = workspace.capability();
+        let governor = crate::GovernorState::with_workspace(
+            &crate::QueryGovernors::UNBOUNDED.with_max_live_bytes(limit),
+            capability.clone(),
+        );
+
+        let grant = capability.charge(32).expect("exact live ceiling");
+        assert_eq!(ledger.live.load(Ordering::Relaxed), limit);
+        assert!(matches!(
+            capability.charge(1),
+            Err(EvalError::WorkspaceStopped)
+        ));
+        assert_eq!(ledger.live.load(Ordering::Relaxed), limit);
+        assert!(
+            workspace.take_failure().is_none(),
+            "refusal occurs before calling the host"
+        );
+
+        drop(grant);
+        assert_eq!(ledger.live.load(Ordering::Relaxed), control);
+        let expected = TrippedGovernor::Budget {
+            dimension: ResourceDimension::LiveBytes,
+            limit,
+            consumed: limit,
+        };
+        assert_eq!(governor.record_live_denial(), Some(expected));
+        assert!(matches!(
+            capability.charge(33),
+            Err(EvalError::WorkspaceStopped)
+        ));
+        assert_eq!(
+            workspace
+                .take_failure()
+                .expect("settlement still uses host capacity")
+                .identity,
+            7
+        );
+        assert_eq!(governor.tripped(), Some(expected));
+        assert_eq!(governor.consumed_in(ResourceDimension::LiveBytes), limit);
     }
 
     #[test]

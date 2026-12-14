@@ -39,20 +39,23 @@ impl NativeSparqlEngine {
         options: &QueryOptions<'d, 'd>,
         governors: &QueryGovernors,
     ) -> FallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>> {
-        let reporting = super::reserve_governed_reporting(dataset, governors)?;
-        let state = crate::workspace::SharedWorkspace::new_admitted(
-            GovernorState::with_workspace(governors, reporting.capability()),
-            &reporting.capability(),
-        )
-        .map_err(|error| {
-            let failure = reporting.failure().map_or_else(
-                || super::bounded_workspace::AdmissionError::from(error),
-                super::bounded_workspace::AdmissionError::Operational,
-            );
+        let entry_error = |failure| {
             let zero = GovernorState::new(governors).evidence();
             super::fallible_admission_failure(dataset, failure)
                 .map_evidence(|view| GovernedEvidence::new(view, zero))
-        })?;
+        };
+        super::check_live_select(prepared, governors).map_err(|error| entry_error(error.into()))?;
+        let reporting = super::bounded_workspace::reserve_governed_reporting(dataset, governors)
+            .map_err(entry_error)?;
+        let state = super::admit_live_select_state(governors, &reporting.capability()).map_err(
+            |error| {
+                let failure = reporting.failure().map_or_else(
+                    || super::bounded_workspace::AdmissionError::from(error),
+                    super::bounded_workspace::AdmissionError::Operational,
+                );
+                entry_error(failure)
+            },
+        )?;
         preflight_governed_fallible_view(dataset, &state)?;
         self.query_prepared_governed_fallible_admitted(
             dataset,
@@ -88,6 +91,14 @@ impl NativeSparqlEngine {
         state: &Arc<GovernorState>,
     ) -> FallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>> {
         preflight_governed_fallible_view(dataset, state)?;
+        if state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes) {
+            return Err(super::fallible_admission_failure(
+                dataset,
+                crate::EvalError::config(super::LIVE_SELECT_REQUIRED).into(),
+            )
+            .map_evidence(|view| GovernedEvidence::new(view, state.evidence())));
+        }
+
         let reporting = super::reserve_fallible_reporting(dataset).map_err(|error| {
             error.map_evidence(|evidence| GovernedEvidence::new(evidence, state.evidence()))
         })?;

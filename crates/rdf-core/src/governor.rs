@@ -134,6 +134,8 @@ pub enum ResourceDimension {
     Pages,
     /// Provider-reported byte charges of admitted pages.
     Bytes,
+    /// Resident evaluator bytes simultaneously admitted by a native workspace.
+    LiveBytes,
 }
 
 impl purrdf_hash::error::StructuredError for ResourceDimension {
@@ -146,6 +148,7 @@ impl purrdf_hash::error::StructuredError for ResourceDimension {
         UdfDepth => "governor-udf-depth" {},
         Pages => "governor-pages" {},
         Bytes => "governor-bytes" {},
+        LiveBytes => "governor-live-bytes" {},
     }
 }
 
@@ -161,6 +164,7 @@ impl ResourceDimension {
         Self::UdfDepth,
         Self::Pages,
         Self::Bytes,
+        Self::LiveBytes,
     ];
 
     /// The number of governed dimensions in this build, and the width of a
@@ -183,6 +187,7 @@ impl ResourceDimension {
             Self::UdfDepth => "udf-depth",
             Self::Pages => "pages",
             Self::Bytes => "bytes",
+            Self::LiveBytes => "live-bytes",
         }
     }
 
@@ -201,6 +206,7 @@ impl ResourceDimension {
             Self::UdfDepth => 5,
             Self::Pages => 6,
             Self::Bytes => 7,
+            Self::LiveBytes => 8,
         }
     }
 }
@@ -397,6 +403,7 @@ impl TrippedGovernor {
                 // consumer reading either tier sees one vocabulary.
                 ResourceDimension::Pages => "page-budget-exceeded",
                 ResourceDimension::Bytes => "byte-budget-exceeded",
+                ResourceDimension::LiveBytes => "live-bytes-exhausted",
             },
             Self::Stopped { cause } => match cause {
                 StopCause::Cancelled => "cancelled",
@@ -411,6 +418,7 @@ impl TrippedGovernor {
                 ResourceDimension::UdfDepth => "udf-depth-admission-refused",
                 ResourceDimension::Pages => "page-admission-refused",
                 ResourceDimension::Bytes => "byte-admission-refused",
+                ResourceDimension::LiveBytes => "live-bytes-admission-refused",
             },
         }
     }
@@ -442,6 +450,7 @@ impl TrippedGovernor {
     ///    [`ResourceDimension::Bytes`], which in practice surface as that tier's own typed
     ///    error before a compute-tier governor ever sees them, and are ranked here only so
     ///    the order is total.
+    /// 10. The native workspace's [`ResourceDimension::LiveBytes`] ceiling.
     ///
     /// A genuine evaluation failure outranks **every** governor: reporting an exhausted
     /// budget for a query that in fact could not be answered would hand a caller a partial
@@ -482,6 +491,7 @@ impl TrippedGovernor {
             ResourceDimension::UdfDepth => 5,
             ResourceDimension::Pages => 6,
             ResourceDimension::Bytes => 7,
+            ResourceDimension::LiveBytes => 8,
         }
     }
 }
@@ -1183,6 +1193,7 @@ mod tests {
                 "udf-depth",
                 "pages",
                 "bytes",
+                "live-bytes",
             ]
         );
         let mut sorted = labels.clone();
@@ -1223,6 +1234,7 @@ mod tests {
                 // Spelled exactly like the paged tier's own error variants.
                 "page-budget-exceeded",
                 "byte-budget-exceeded",
+                "live-bytes-exhausted",
             ]
         );
         for cause in ALL_STOP_CAUSES {
@@ -1311,6 +1323,7 @@ mod tests {
             refused(ResourceDimension::UdfDepth),
             refused(ResourceDimension::Pages),
             refused(ResourceDimension::Bytes),
+            refused(ResourceDimension::LiveBytes),
             budget(ResourceDimension::IntermediateCells),
             budget(ResourceDimension::Fuel),
             budget(ResourceDimension::AnswerRows),
@@ -1319,6 +1332,7 @@ mod tests {
             budget(ResourceDimension::UdfDepth),
             budget(ResourceDimension::Pages),
             budget(ResourceDimension::Bytes),
+            budget(ResourceDimension::LiveBytes),
         ];
         for (expected, governor) in documented.into_iter().enumerate() {
             assert_eq!(

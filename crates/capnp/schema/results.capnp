@@ -92,6 +92,7 @@ enum Dimension {
   udfDepth @5;
   pages @6;
   bytes @7;
+  liveBytes @8;
 }
 
 enum Stop {

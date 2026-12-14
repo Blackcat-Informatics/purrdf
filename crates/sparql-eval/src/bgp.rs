@@ -53,8 +53,10 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 mod expansion;
+mod page;
 #[cfg(test)]
 pub(crate) use expansion::VIRTUAL_SOURCES;
+pub(crate) use page::select_page;
 pub(crate) mod forecast;
 mod positive;
 mod subject_merge;
@@ -2802,6 +2804,13 @@ fn visit_slots_admitted<I: ViewTermId>(
     workspace: &crate::WorkspaceCapability,
     visit: &mut impl FnMut(usize) -> Result<bool, EvalError>,
 ) -> Result<bool, EvalError> {
+    // The driving row probes each position of a flat pattern. Only a quoted
+    // triple needs a traversal stack and its associated allocation frame.
+    match position {
+        Pos::Bound(_) => return Ok(false),
+        Pos::Slot(column) => return visit(*column),
+        Pos::Triple(_) => {}
+    }
     let mut storage = crate::workspace::LexicalFrame::new(workspace);
     let mut pending = purrdf_lex::walk::WorkList::<&Pos<I>, 8>::new();
     let mut memory = purrdf_lex::allocation::Memory::new(&mut storage);
@@ -3439,22 +3448,7 @@ fn bind_row<D: DatasetView + Sync>(
     if !workspace.is_bounded() && ctx.evidence_input.is_none() && !row.has_evidence_attachment() {
         let mut out = RetainedRow::resident_copy(cells)?;
         if cp.is_flat() {
-            // No nested position: the test above settled every constant and every slot
-            // the driving row binds, so each slot is written where it stands and only a
-            // variable repeated inside this pattern can still disagree. The general
-            // loop below does the same writes in the same order through a work list.
-            for (pos, id) in [(&cp.s, quad.s), (&cp.p, quad.p), (&cp.o, quad.o)] {
-                #[cfg(test)]
-                crate::expr::exists_work::note_pattern_binding();
-                if let Pos::Slot(col) = pos {
-                    let value = SolutionTerm::Existing(id);
-                    match out[*col] {
-                        Some(existing) if existing != value => return Ok(None),
-                        _ => out[*col] = Some(value),
-                    }
-                }
-            }
-            return Ok(Some(RetainedRow::from_resident(out)));
+            return Ok(page::bind_flat(cp, quad, &mut out).then(|| RetainedRow::from_resident(out)));
         }
         for (pos, id) in [(&cp.s, quad.s), (&cp.p, quad.p), (&cp.o, quad.o)] {
             if !bind_pos_admitted(&mut out, pos, id, dataset, workspace)? {

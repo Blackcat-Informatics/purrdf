@@ -104,6 +104,7 @@ fn prepared_row_cursor_keeps_worker_state_and_latches_late_source_failure() {
     for governors in [
         purrdf_sparql_eval::QueryGovernors::UNBOUNDED,
         purrdf_sparql_eval::QueryGovernors::UNBOUNDED.with_max_answers(1),
+        purrdf_sparql_eval::QueryGovernors::UNBOUNDED.with_max_live_bytes(8_000_000),
     ] {
         let paged = two_page_faulting_dataset(ScriptedFault::Provider);
         let view = paged.query_view(PagedQueryLimits::UNBOUNDED);
@@ -573,6 +574,10 @@ fn every_required_query_form_and_operator_propagates_page_failure() {
             "ASK { <http://example.org/b> <http://example.org/q> <http://example.org/c> }",
         ),
         ("SELECT", "SELECT * WHERE { ?s ?p ?o }"),
+        (
+            "ordered page",
+            "SELECT ?s WHERE { ?s ?p ?o } ORDER BY STR(?s) LIMIT 1",
+        ),
         (
             "CONSTRUCT",
             "CONSTRUCT { ?s <http://example.org/copy> ?o } WHERE { ?s ?p ?o }",

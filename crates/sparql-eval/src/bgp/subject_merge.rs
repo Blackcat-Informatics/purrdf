@@ -398,6 +398,15 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
         program: &CompiledBgp<I>,
         ctx: &EvalCtx<'d, D>,
     ) -> Result<Option<RetainedRow<I>>, EvalError> {
+        self.next_matching(program, ctx, |_| Ok(false))
+    }
+
+    pub(super) fn next_matching<'d: 'a, D: DatasetView<Id = I> + Sync>(
+        &mut self,
+        program: &CompiledBgp<I>,
+        ctx: &EvalCtx<'d, D>,
+        mut dominated: impl FnMut(&RetainedRow<I>) -> Result<bool, EvalError>,
+    ) -> Result<Option<RetainedRow<I>>, EvalError> {
         if self.ended {
             return Ok(None);
         }
@@ -441,6 +450,9 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
                     let Some(probe) = probes.get_mut(next) else {
                         return Ok(Some(prefix));
                     };
+                    if dominated(&prefix)? {
+                        continue;
+                    }
                     probe.begin(key, prefix, ctx)?;
                     self.depth = Some(next);
                 } else {
@@ -467,7 +479,9 @@ impl<'a, I: ViewTermId> Cursor<'a, I> {
                 driver
             };
             self.driver.pop();
-            if let Some(prefix) = bind_row(&self.unit, &patterns[0], &driver, ctx)? {
+            if let Some(prefix) = bind_row(&self.unit, &patterns[0], &driver, ctx)?
+                && !dominated(&prefix)?
+            {
                 self.probes.as_mut_slice()[0].begin(driver.s, prefix, ctx)?;
                 self.depth = Some(0);
             }

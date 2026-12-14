@@ -1870,6 +1870,8 @@ Options:
           Bound the bytes value-constructing operations mint into the per-query scratch arena, which grow independently of any row or cell count
       --max-remote-requests <REQUESTS>
           Bound the requests issued to a remote or federated endpoint by a `SERVICE` clause. The ceiling is enforced and reported like any other; this binary configures no federation source, so a `SERVICE` clause fails — or, under `SILENT`, is the join identity — before it can be charged
+      --max-live-bytes <BYTES>
+          Bound the evaluator workspace bytes a native prepared SELECT holds live at once, inclusive. The report names the peak granted; a ceiling below the peak stops the query with a typed incomplete outcome. Refused for a query form other than SELECT
       --max-udf-depth <DEPTH>
           Bound logical user-function depth. The default is thirty-two
       --unlimited-udf-depth
@@ -2011,6 +2013,9 @@ Options:
 
       --max-remote-requests <REQUESTS>
           Bound the requests issued to a remote or federated endpoint by a `SERVICE` clause. The ceiling is enforced and reported like any other; this binary configures no federation source, so a `SERVICE` clause fails — or, under `SILENT`, is the join identity — before it can be charged
+
+      --max-live-bytes <BYTES>
+          Bound the evaluator workspace bytes a native prepared SELECT holds live at once, inclusive. The report names the peak granted; a ceiling below the peak stops the query with a typed incomplete outcome. Refused for a query form other than SELECT
 
       --max-udf-depth <DEPTH>
           Bound logical user-function depth. The default is thirty-two

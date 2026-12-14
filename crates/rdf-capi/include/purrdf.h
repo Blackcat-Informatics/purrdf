@@ -728,6 +728,12 @@ enum PurrdfResourceDimension
      * Demand-paged bytes.
      */
     PURRDF_RESOURCE_DIMENSION_BYTES = 7,
+    /**
+     * Evaluator workspace bytes simultaneously admitted by a native prepared `SELECT`.
+     * A trip on this dimension names it here; the fixed evidence vectors keep their
+     * eight-dimension layout and do not carry its consumption.
+     */
+    PURRDF_RESOURCE_DIMENSION_LIVE_BYTES = 8,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L

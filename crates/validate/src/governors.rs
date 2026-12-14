@@ -61,6 +61,9 @@ pub struct GovernorParts {
     /// Requests issued to remote or federated endpoints
     /// ([`ResourceDimension::RemoteRequests`]).
     pub max_remote_requests: Option<u64>,
+    /// Evaluator workspace bytes simultaneously admitted by a native prepared
+    /// `SELECT` ([`ResourceDimension::LiveBytes`]).
+    pub max_live_bytes: Option<u64>,
     /// Inclusive logical UDF depth ceiling ([`ResourceDimension::UdfDepth`]).
     pub max_udf_depth: Option<u64>,
     /// Remove only the logical UDF depth limit, retaining the other governors.
@@ -84,6 +87,7 @@ impl GovernorParts {
             max_intermediate_cells: None,
             max_scratch_bytes: None,
             max_remote_requests: None,
+            max_live_bytes: None,
             max_udf_depth: None,
             unlimited_udf_depth: false,
             no_ceiling: false,
@@ -104,6 +108,7 @@ impl GovernorParts {
             (ResourceDimension::ScratchBytes, self.max_scratch_bytes),
             (ResourceDimension::RemoteRequests, self.max_remote_requests),
             (ResourceDimension::UdfDepth, self.max_udf_depth),
+            (ResourceDimension::LiveBytes, self.max_live_bytes),
         ]
         .into_iter()
         .filter_map(|(dimension, ceiling)| ceiling.map(|ceiling| (dimension, ceiling)))
@@ -206,6 +211,9 @@ pub fn from_parts(
     if let Some(requests) = parts.max_remote_requests {
         governors = governors.with_max_remote_requests(requests);
     }
+    if let Some(bytes) = parts.max_live_bytes {
+        governors = governors.with_max_live_bytes(bytes);
+    }
     // Resolve one depth policy. Unspecified retains the selected base's policy.
     if parts.unlimited_udf_depth {
         governors = governors.without_udf_depth_limit();
@@ -294,6 +302,7 @@ mod tests {
             max_intermediate_cells: Some(13),
             max_scratch_bytes: Some(14),
             max_remote_requests: Some(15),
+            max_live_bytes: Some(17),
             max_udf_depth: Some(16),
             unlimited_udf_depth: false,
             no_ceiling: false,
@@ -305,6 +314,7 @@ mod tests {
             .with_max_intermediate_cells(13)
             .with_max_scratch_bytes(14)
             .with_max_remote_requests(15)
+            .with_max_live_bytes(17)
             .with_max_udf_depth(16)
             .limits();
         assert_eq!(limits, expected);

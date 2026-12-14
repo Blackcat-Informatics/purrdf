@@ -526,26 +526,28 @@ const fn effective_udf_depth_limit(limits: &ResourceVector) -> Option<u64> {
 /// and [`GovernorState::caller_ceiling`], so a configuration and the execution built
 /// from it cannot disagree about what the caller set.
 const fn caller_ceiling_in(limits: &ResourceVector, dimension: ResourceDimension) -> Option<u64> {
-    if matches!(dimension, ResourceDimension::UdfDepth) {
-        return effective_udf_depth_limit(limits);
-    }
-    if !limits.is_bounded(dimension) {
-        return None;
-    }
-    let ceiling = limits.get(dimension);
-    if ceiling == METERING_CEILING {
+    caller_ceiling_for(dimension, limits.get(dimension))
+}
+
+const fn caller_ceiling_for(dimension: ResourceDimension, ceiling: u64) -> Option<u64> {
+    if ceiling == u64::MAX
+        || (ceiling == METERING_CEILING
+            && !matches!(
+                dimension,
+                ResourceDimension::UdfDepth | ResourceDimension::LiveBytes
+            ))
+    {
         None
     } else {
         Some(ceiling)
     }
 }
 
-/// Whether any caller-settable governor is engaged: a stop signal is attached, or a
-/// caller-settable dimension carries a ceiling, including logical UDF depth.
 /// The one reading behind [`QueryGovernors::is_engaged`] and
 /// [`GovernorState::is_engaged`].
 fn caller_engaged(limits: &ResourceVector, has_stop: bool) -> bool {
     has_stop
+        || limits.is_bounded(ResourceDimension::LiveBytes)
         || CALLER_SETTABLE_DIMENSIONS
             .iter()
             .any(|&dimension| limits.is_bounded(dimension))
@@ -680,6 +682,17 @@ impl QueryGovernors {
     #[must_use]
     pub fn with_max_scratch_bytes(mut self, bytes: u64) -> Self {
         self.limits.set(ResourceDimension::ScratchBytes, bytes);
+        self
+    }
+
+    /// Bound live native evaluator workspace for a per-call prepared SELECT.
+    ///
+    /// The inclusive ceiling excludes caller-owned input and the host's own
+    /// allocations. Storage admitted for a typed settlement after a trip still
+    /// uses the host reservation. An unbounded setting leaves this meter off.
+    #[must_use]
+    pub fn with_max_live_bytes(mut self, bytes: u64) -> Self {
+        self.limits.set(ResourceDimension::LiveBytes, bytes);
         self
     }
 
@@ -851,6 +864,55 @@ pub struct ItemCharge {
 // Live state
 // ---------------------------------------------------------------------------
 
+const LEGACY_COUNTER_DIMENSIONS: usize = ResourceDimension::LiveBytes.index();
+
+/// Execution ceilings omit the two limits owned by the separate paging tier.
+/// Reporting restores those unbounded slots in the shared resource vector.
+#[derive(Debug)]
+struct ExecutionLimits {
+    ordinary: [u64; CALLER_SETTABLE_DIMENSIONS.len()],
+    live: u64,
+}
+
+impl ExecutionLimits {
+    fn from_governors(governors: &QueryGovernors) -> Self {
+        let limits = governors.limits();
+        Self {
+            ordinary: CALLER_SETTABLE_DIMENSIONS.map(|dimension| limits.get(dimension)),
+            live: limits.get(ResourceDimension::LiveBytes),
+        }
+    }
+
+    const fn get(&self, dimension: ResourceDimension) -> u64 {
+        if matches!(dimension, ResourceDimension::LiveBytes) {
+            self.live
+        } else if dimension.index() < self.ordinary.len() {
+            self.ordinary[dimension.index()]
+        } else {
+            u64::MAX
+        }
+    }
+
+    const fn is_bounded(&self, dimension: ResourceDimension) -> bool {
+        self.get(dimension) != u64::MAX
+    }
+
+    const fn report(&self) -> ResourceVector {
+        let mut limits = ResourceVector::UNBOUNDED;
+        let mut index = 0;
+        while index < CALLER_SETTABLE_DIMENSIONS.len() {
+            limits.set(CALLER_SETTABLE_DIMENSIONS[index], self.ordinary[index]);
+            index += 1;
+        }
+        limits.set(ResourceDimension::LiveBytes, self.live);
+        limits
+    }
+
+    fn engaged(&self) -> bool {
+        self.live != u64::MAX || self.ordinary.iter().any(|limit| *limit != u64::MAX)
+    }
+}
+
 /// Live, operation-local governor accounting.
 ///
 /// # Build one per execution
@@ -871,12 +933,12 @@ pub struct ItemCharge {
 #[derive(Debug)]
 pub struct GovernorState {
     /// The inclusive ceilings in force.
-    limits: ResourceVector,
-    /// Summed consumption, one slot per dimension.
-    consumed: [AtomicU64; ResourceDimension::COUNT],
+    limits: ExecutionLimits,
+    /// Summed consumption, one slot per scalar dimension.
+    consumed: [AtomicU64; LEGACY_COUNTER_DIMENSIONS],
     /// Maximum single observations, one slot per dimension. Only peak-tracked dimensions
     /// (see [`is_peak_tracked`]) are reported from here.
-    peaks: [AtomicU64; ResourceDimension::COUNT],
+    peaks: [AtomicU64; LEGACY_COUNTER_DIMENSIONS],
     /// The governor that stopped this execution. Write-once: the first trip is the
     /// reported trip.
     tripped: OnceLock<TrippedGovernor>,
@@ -919,7 +981,7 @@ impl GovernorState {
         workspace: crate::WorkspaceCapability,
     ) -> Self {
         Self {
-            limits: governors.limits(),
+            limits: ExecutionLimits::from_governors(governors),
             consumed: std::array::from_fn(|_| AtomicU64::new(0)),
             peaks: std::array::from_fn(|_| AtomicU64::new(0)),
             tripped: OnceLock::new(),
@@ -977,7 +1039,7 @@ impl GovernorState {
     /// The inclusive ceilings in force.
     #[must_use]
     pub const fn limits(&self) -> ResourceVector {
-        self.limits
+        self.limits.report()
     }
 
     /// Charge `amount` against `dimension`, the sequential charge path.
@@ -1034,7 +1096,9 @@ impl GovernorState {
             return Err(tripped);
         }
 
-        let slot = &self.consumed[dimension.index()];
+        let Some(slot) = self.consumed.get(dimension.index()) else {
+            return self.refuse_counter_live(amount);
+        };
         // `try_update`, the non-deprecated name for this atomic, postdates the
         // workspace MSRV floor, so the original name is kept and its deprecation
         // suppressed at this one call site.
@@ -1104,7 +1168,10 @@ impl GovernorState {
         if let Some(&tripped) = self.tripped.get() {
             return Err(tripped);
         }
-        let consumed = self.consumed[dimension.index()].load(Ordering::Relaxed);
+        let Some(slot) = self.consumed.get(dimension.index()) else {
+            return self.refuse_counter_live(amount);
+        };
+        let consumed = slot.load(Ordering::Relaxed);
         let would = consumed.saturating_add(amount);
         let limit = self.limits.get(dimension);
         if would > limit {
@@ -1131,7 +1198,10 @@ impl GovernorState {
             return Err(tripped);
         }
 
-        self.peaks[dimension.index()].fetch_max(observed, Ordering::Relaxed);
+        let Some(slot) = self.peaks.get(dimension.index()) else {
+            return self.refuse_counter_live(observed);
+        };
+        slot.fetch_max(observed, Ordering::Relaxed);
 
         let limit = self.limits.get(dimension);
         if observed > limit {
@@ -1165,6 +1235,7 @@ impl GovernorState {
         self.tripped
             .get_or_init(|| TrippedGovernor::Stopped { cause });
         self.abandon.store(true, Ordering::Relaxed);
+        self.settle_live_workspace();
         Some(cause)
     }
 
@@ -1192,6 +1263,36 @@ impl GovernorState {
         self.trip(candidate)
     }
 
+    // The workspace observes simultaneous live allocations. Scalar counter
+    // APIs have no ownership or refund information with which to admit them.
+    fn refuse_counter_live(&self, estimate: u64) -> Result<(), TrippedGovernor> {
+        let dimension = ResourceDimension::LiveBytes;
+        if !self.is_engaged_in(dimension) {
+            return Ok(());
+        }
+        Err(self.trip(TrippedGovernor::Refused {
+            dimension,
+            limit: self.limits.get(dimension),
+            estimate,
+        }))
+    }
+
+    /// Resolve an account denial only after the workspace releases its lock.
+    pub(crate) fn record_live_denial(&self) -> Option<TrippedGovernor> {
+        if !self.is_engaged_in(ResourceDimension::LiveBytes) {
+            return None;
+        }
+        self.workspace
+            .live_denial()
+            .map(|candidate| self.record_trip(candidate))
+    }
+
+    fn settle_live_workspace(&self) {
+        if self.limits.is_bounded(ResourceDimension::LiveBytes) {
+            self.workspace.settle();
+        }
+    }
+
     /// The governor that stopped this execution, or `None` if none has.
     #[must_use]
     pub fn tripped(&self) -> Option<TrippedGovernor> {
@@ -1202,6 +1303,13 @@ impl GovernorState {
     /// peak-tracked dimension, and the running sum otherwise.
     #[must_use]
     pub fn consumed_in(&self, dimension: ResourceDimension) -> u64 {
+        if dimension == ResourceDimension::LiveBytes {
+            return if self.is_engaged_in(dimension) {
+                self.workspace.live_peak()
+            } else {
+                0
+            };
+        }
         let slot = dimension.index();
         if is_peak_tracked(dimension) {
             self.peaks[slot].load(Ordering::Relaxed)
@@ -1216,7 +1324,7 @@ impl GovernorState {
     /// fuel, peak M cells" is how a caller sizes a budget in the first place.
     #[must_use]
     pub fn evidence(&self) -> GovernorEvidence {
-        let mut evidence = GovernorEvidence::new(self.limits);
+        let mut evidence = GovernorEvidence::new(self.limits());
         for &dimension in ResourceDimension::ALL {
             evidence
                 .consumed
@@ -1290,13 +1398,13 @@ impl GovernorState {
     /// access to. See that method for why `Some` is withheld from the metering sentinel.
     #[must_use]
     pub const fn caller_ceiling(&self, dimension: ResourceDimension) -> Option<u64> {
-        caller_ceiling_in(&self.limits, dimension)
+        caller_ceiling_for(dimension, self.limits.get(dimension))
     }
 
     /// The captured logical depth policy, including when metering is disengaged.
     #[must_use]
     pub const fn max_udf_depth(&self) -> Option<u64> {
-        effective_udf_depth_limit(&self.limits)
+        self.caller_ceiling(ResourceDimension::UdfDepth)
     }
 
     /// Whether **any** caller-settable governor is engaged in this execution.
@@ -1309,7 +1417,7 @@ impl GovernorState {
     /// across workers at all — see `EvalCtx::may_fork_row_loop`.
     #[must_use]
     pub fn is_engaged(&self) -> bool {
-        caller_engaged(&self.limits, self.stop.is_some())
+        self.stop.is_some() || self.limits.engaged()
     }
 
     /// Charge `amount` against `dimension`, **only if** that dimension carries a ceiling.
@@ -1349,7 +1457,9 @@ impl GovernorState {
             return self.charge(dimension, amount);
         };
 
-        let slot = &self.consumed[dimension.index()];
+        let Some(slot) = self.consumed.get(dimension.index()) else {
+            return self.refuse_counter_live(amount);
+        };
         // `try_update`, the non-deprecated name for this atomic, postdates the
         // workspace MSRV floor, so the original name is kept and its deprecation
         // suppressed at this one call site.
@@ -1527,6 +1637,7 @@ impl GovernorState {
             .unwrap_or(candidate);
         let latched = *self.tripped.get_or_init(|| winner);
         self.abandon.store(true, Ordering::Relaxed);
+        self.settle_live_workspace();
         latched
     }
 
@@ -1953,7 +2064,16 @@ pub const GOVERNOR_PROFILE_ID: &str = "purrdf-sparql-governors";
 /// can be raised or removed; metering keeps the default, while `UNBOUNDED`
 /// removes it. Retained frame storage and the caller's depth policy can move
 /// refusal points, so consumers must remeasure their actual query ceilings.
-pub const GOVERNOR_PROFILE_VERSION: u32 = 23;
+///
+/// # v24
+///
+/// The point schedule stays unchanged. `live-bytes` joins the governed
+/// dimensions: a native prepared `SELECT` run under `with_max_live_bytes`
+/// admits its evaluator workspace against an inclusive ceiling, allocation-bearing
+/// work runs sequentially while the ceiling is engaged, and the evidence reports
+/// the granted peak. A query that sets no live-byte ceiling charges and trips
+/// exactly as under v23.
+pub const GOVERNOR_PROFILE_VERSION: u32 = 24;
 
 /// The charge schedule, as data rather than as scattered literals.
 ///
@@ -3035,7 +3155,7 @@ mod tests {
             *GOVERNOR_PROFILE_DIGEST, pinned,
             "the published digest is derived from the shipped table"
         );
-        assert_eq!(GOVERNOR_PROFILE_VERSION, 23);
+        assert_eq!(GOVERNOR_PROFILE_VERSION, 24);
         assert_eq!(CHARGE_SCHEDULE[17], ("native-function-work", 1));
         let historical = &CHARGE_SCHEDULE[..17];
         assert_eq!(

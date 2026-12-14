@@ -90,6 +90,9 @@ pub(crate) struct GovernorFlags {
     pub(crate) max_scratch_bytes: Option<u64>,
     /// `--max-remote-requests`: requests issued to a remote or federated endpoint.
     pub(crate) max_remote_requests: Option<u64>,
+    /// `--max-live-bytes`: evaluator workspace bytes simultaneously admitted by a native
+    /// prepared `SELECT`.
+    pub(crate) max_live_bytes: Option<u64>,
     /// Inclusive logical depth; omitted keeps the native default.
     pub(crate) max_udf_depth: Option<u64>,
     /// Remove the logical user-function depth ceiling.
@@ -125,6 +128,9 @@ impl GovernorFlags {
         if self.max_remote_requests.is_some() {
             named.push("--max-remote-requests");
         }
+        if self.max_live_bytes.is_some() {
+            named.push("--max-live-bytes");
+        }
         if self.max_udf_depth.is_some() {
             named.push("--max-udf-depth");
         }
@@ -148,6 +154,7 @@ impl GovernorFlags {
             || self.max_intermediate_cells.is_some()
             || self.max_scratch_bytes.is_some()
             || self.max_remote_requests.is_some()
+            || self.max_live_bytes.is_some()
             || self.max_udf_depth.is_some()
             || self.unlimited_udf_depth
             || self.no_ceiling
@@ -171,6 +178,7 @@ impl GovernorFlags {
         parts.max_intermediate_cells = self.max_intermediate_cells;
         parts.max_scratch_bytes = self.max_scratch_bytes;
         parts.max_remote_requests = self.max_remote_requests;
+        parts.max_live_bytes = self.max_live_bytes;
         parts.max_udf_depth = self.max_udf_depth;
         parts.unlimited_udf_depth = self.unlimited_udf_depth;
         parts.no_ceiling = self.no_ceiling;
@@ -204,6 +212,7 @@ fn ceiling_flag(dimension: ResourceDimension) -> String {
         ResourceDimension::IntermediateCells => "--max-intermediate-cells".to_owned(),
         ResourceDimension::ScratchBytes => "--max-scratch-bytes".to_owned(),
         ResourceDimension::RemoteRequests => "--max-remote-requests".to_owned(),
+        ResourceDimension::LiveBytes => "--max-live-bytes".to_owned(),
         ResourceDimension::UdfDepth => "--max-udf-depth".to_owned(),
         other => format!("a {} ceiling", other.label()),
     }
@@ -506,6 +515,7 @@ mod tests {
         max_intermediate_cells: None,
         max_scratch_bytes: None,
         max_remote_requests: None,
+        max_live_bytes: None,
         max_udf_depth: None,
         unlimited_udf_depth: false,
         no_ceiling: false,
@@ -527,6 +537,7 @@ mod tests {
             max_intermediate_cells: Some(14),
             max_scratch_bytes: Some(15),
             max_remote_requests: Some(16),
+            max_live_bytes: Some(17),
             max_udf_depth: None,
             unlimited_udf_depth: false,
             no_ceiling: false,
@@ -541,6 +552,7 @@ mod tests {
                 "--max-intermediate-cells",
                 "--max-scratch-bytes",
                 "--max-remote-requests",
+                "--max-live-bytes",
             ]
         );
         let governors = all.to_governors().expect("nothing to refuse");
@@ -550,6 +562,7 @@ mod tests {
         assert_eq!(limits.get(ResourceDimension::IntermediateCells), 14);
         assert_eq!(limits.get(ResourceDimension::ScratchBytes), 15);
         assert_eq!(limits.get(ResourceDimension::RemoteRequests), 16);
+        assert_eq!(limits.get(ResourceDimension::LiveBytes), 17);
         assert!(
             governors.stop_signal().is_some(),
             "a --deadline is a stop signal, not a ceiling"

@@ -227,6 +227,10 @@ pub enum PurrdfResourceDimension {
     Pages = 6,
     /// Demand-paged bytes.
     Bytes = 7,
+    /// Evaluator workspace bytes simultaneously admitted by a native prepared `SELECT`.
+    /// A trip on this dimension names it here; the fixed evidence vectors keep their
+    /// eight-dimension layout and do not carry its consumption.
+    LiveBytes = 8,
 }
 
 /// Stable C discriminants for the shape of a tripped governor.
@@ -554,6 +558,7 @@ fn encode_dimension(dimension: ResourceDimension) -> i32 {
         ResourceDimension::UdfDepth => PurrdfResourceDimension::UdfDepth as i32,
         ResourceDimension::Pages => PurrdfResourceDimension::Pages as i32,
         ResourceDimension::Bytes => PurrdfResourceDimension::Bytes as i32,
+        ResourceDimension::LiveBytes => PurrdfResourceDimension::LiveBytes as i32,
         _ => -1,
     }
 }

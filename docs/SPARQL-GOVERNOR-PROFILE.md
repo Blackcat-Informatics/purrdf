@@ -3,9 +3,9 @@
 
 # `purrdf-sparql-governors` — SPARQL Execution Governor Profile
 
-English | [简体中文（profile v23）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
+English | [简体中文（profile v24）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
 
-**Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 23
+**Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 24
 &nbsp;·&nbsp; **Editor:** Patrick Audley, Blackcat Informatics® Inc.
 
 Every value in this document is readable from the library rather than only from
@@ -43,6 +43,7 @@ Stated first, because it is the fact a consumer is most likely to over-read.
 | `scratch-bytes` | yes — a function of the same fixed inputs |
 | `remote-requests` | yes — a function of the same fixed inputs |
 | `udf-depth` | yes — maximum logical invocation depth under the supplied policy |
+| `live-bytes` | yes — a function of the prepared query, the view and the ceiling; the first execution of a prepared query also admits its lazily built state, so measure the peak on a repeat run |
 | **the wall deadline** | **NO. No determinism is claimed for it.** |
 
 "Deterministic" here means: the same query over the same data under the same
@@ -115,13 +116,16 @@ a breaking change rather than a cosmetic edit.
 | `udf-depth` | nesting depth of user-defined function invocation | **max** | yes — defaults to 32; explicitly removable |
 | `pages` | distinct pages a demand-paging operation may admit | sum | via `PagedQueryLimits` |
 | `bytes` | provider-reported byte charges of admitted pages | sum | via `PagedQueryLimits` |
+| `live-bytes` | evaluator workspace bytes simultaneously admitted by a native prepared `SELECT` | **peak** | yes — `with_max_live_bytes`, native prepared `SELECT` only |
 
-Two dimensions are maxima rather than totals, for the same reason in two shapes.
+Three dimensions are maxima rather than totals, for the same reason in three shapes.
 `intermediate-cells` bounds how large *one* operator instance's bag may get —
 summing it would make a long cheap query indistinguishable from a single
 catastrophic cross product, which is the failure it exists to stop. `udf-depth` is
 a *depth*: a query calling a function a thousand times at depth one has reached
-depth one, not depth one thousand.
+depth one, not depth one thousand. `live-bytes` is a *level*: workspace that is
+admitted and released again is not held at once, so its consumption is the largest
+total ever held simultaneously.
 
 `udf-depth` is an inclusive logical invocation limit. Ordinary query options and
 `METERED` default to 32: depth 32 is admitted and depth 33 is refused. Rust callers
@@ -179,6 +183,32 @@ remains a typed governor outcome: incomplete expression rows and template/list/S
 output are withheld, and an UPDATE request aborts its staged mutations before publication.
 These checkpoints stop additional allocation after the first trip; they do not undo a
 certified WHERE prefix reached before that trip.
+
+### 3.3 `live-bytes` is a measured peak, not a charge
+
+`live-bytes` is not a `CHARGE_SCHEDULE` point and consumes no fuel. A native prepared
+`SELECT` admits its evaluator workspace through the host's reservation; with a
+`live-bytes` ceiling set, the same account also enforces the inclusive ceiling over the
+bytes held at one time, and the receipt reports the granted peak as that dimension's
+consumption. A grow that would pass the ceiling is refused and leaves the peak
+unchanged, so a ceiling equal to the reported peak completes and a ceiling one byte
+below it trips. Allocation-bearing work runs sequentially while the ceiling is engaged,
+because simultaneous owners must be priced in one order.
+
+A trip is a typed incomplete outcome. Surviving rows carry a certified bound when
+one is available. Otherwise the completeness is `Unknown` and names the algebra
+node that withheld them. A cursor whose ceiling cannot admit its startup
+workspace still opens with its result schema intact and settles as truncated; a stop
+signal already latched is reported in preference to the ceiling, as §6 orders. The host's own
+reservation continues to admit the allocations that publish the typed outcome after a
+trip. Caller-owned input, plan storage and the host's own allocations lie outside the
+measure.
+
+The governed query-text entry prepares its `SELECT` before applying the ceiling.
+The ceiling yields a configuration error for other query forms and entry points
+without a per-call SELECT workspace.
+`METERED` alone leaves the account disengaged, so the dimension reads zero unless a
+caller sets a ceiling.
 
 ## 4. The charge schedule (normative)
 
@@ -378,7 +408,8 @@ ranked.
 3. `Stopped { cause: Deadline }` — a deadline signal fired; the wall implementation
    is elapsed-time based, while a caller may inject a deterministic signal.
 4. Every `Refused { .. }`, in this dimension order: `IntermediateCells`, `Fuel`,
-   `AnswerRows`, `ScratchBytes`, `RemoteRequests`, `UdfDepth`, `Pages`, `Bytes`. An
+   `AnswerRows`, `ScratchBytes`, `RemoteRequests`, `UdfDepth`, `Pages`, `Bytes`,
+   `LiveBytes`. An
    **admission refusal** is decided before the first charge, so it is the earliest
    verdict any numeric governor can reach and the one that explains why nothing ran.
 5. Every `Budget { .. }`, in the same dimension order. `IntermediateCells` leads
@@ -554,7 +585,7 @@ next and produce an intermittent, essentially undiscoverable bug.
 | Constant | Value / how to read it |
 |---|---|
 | `GOVERNOR_PROFILE_ID` | `purrdf-sparql-governors` |
-| `GOVERNOR_PROFILE_VERSION` | `23` |
+| `GOVERNOR_PROFILE_VERSION` | `24` |
 | `GOVERNOR_PROFILE_DIGEST` | derived — see below |
 | `STOP_POLL_FUEL` | `4093` |
 
@@ -571,7 +602,7 @@ no entry encodes two ways and no two distinct schedules encode alike. A consumer
 therefore recompute it from this document alone:
 
 ```sh
-{ printf 'purrdf-sparql-governors\n23\n'
+{ printf 'purrdf-sparql-governors\n24\n'
   printf '%s\t1\n' algebra-node-entry committed-output-row bgp-candidate-quad \
     path-frontier-expansion row-expression-evaluation user-function-invocation \
     remote-request-issued remote-row-ingested update-mutated-quad \
@@ -580,7 +611,7 @@ therefore recompute it from this document alone:
     exists-probe-answered exists-definition-answered \
     exists-inner-solutions-consumed property-function-work native-function-work
 } | sha256sum
-# 2dd729d6a77c5e3aaa9dddb57a77dd77a7dee20a5696e9d1f5ae4a971d2a1c1d
+# 79b12a2b5f4c09d3e397c93bb930aeaa47917ca48a9564d9dd37fe5a2a704eee
 ```
 
 PurRDF derives this identity with `purrdf_hash::sha2::Sha256`. The digest
@@ -728,6 +759,7 @@ increment it. That restraint is what makes the number worth pinning.
 | **21** | The schedule is unchanged. A decimal an operator, function or aggregate computes is rendered with a decimal point and a fractional digit (`4.0`), and `SECONDS` returns the seconds field of the lexical form with its leading zero (`05.5`, `00`). The longer text moves scratch charges and pinned costs; remeasure scratch ceilings even when numeric values are unchanged. |
 | **22** | The schedule is unchanged. `SECONDS` copies the seconds field of its argument's lexical form as written (`05.500`) instead of rendering the parsed value, so it charges the bytes of that field and no decimal rendering work. Unary plus returns its operand term as written and charges nothing. The render charge of a computed whole decimal wider than the inline representation prices its `.0`, two bytes more than before. Remeasure fuel and scratch ceilings even when answers are unchanged. |
 | **23** | Charge labels and prices are unchanged. Logical UDF depth is caller-settable: ordinary queries and `METERED` default to 32; `UNBOUNDED` or explicit removal eliminates that limit. Suspended functions and operators retain admitted continuations on the heap. Remeasure scratch and truncation boundaries against the regenerated corpus, and explicitly select a larger or unlimited depth when measuring deep recursion. |
+| **24** | The schedule is unchanged. `live-bytes` joins the governed dimensions: a native prepared `SELECT` run under a live-byte ceiling admits its evaluator workspace against an inclusive ceiling, runs allocation-bearing work sequentially and reports the granted peak; a trip is a typed incomplete outcome. A query that sets no live-byte ceiling charges and trips exactly as under v23. Size a ceiling from the peak a repeat execution reports. |
 
 Version **15** keeps the charge schedule unchanged. Evidence-bearing
 `EXISTS`/`NOT EXISTS` evaluates the original body, retaining every alternative
@@ -745,7 +777,7 @@ ceilings and stop cut points.
 A version bump is not a drop-in upgrade, and the list is short because each item is
 a thing a pinned number can silently stop meaning:
 
-1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `23` — the version
+1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `24` — the version
    this section describes, and the one every other step below re-verifies against —
    then **re-read `GOVERNOR_PROFILE_DIGEST`** and confirm it matches the schedule you
    intend to price against. If the digest moved but the version did not, the build is
@@ -758,7 +790,8 @@ a thing a pinned number can silently stop meaning:
    domains. **Re-measure scratch ceilings too:** v10 counts
    retention independently and checkpoints concrete identity allocation immediately,
    and v13 admits the working bytes of every arbitrary-precision operation.
-   Do not scale the old number.
+   Size a `live-bytes` ceiling from the peak a repeat execution of the same prepared
+   query reports (v24). Do not scale the old number.
 3. **Re-check ceilings you sized at or near a boundary.** Ceilings are inclusive, so a
    ceiling that was exactly the metered cost completed; after a bump it may be one
    short.
@@ -783,7 +816,7 @@ them at no extra cost.
 | Field | Source |
 |---|---|
 | profile id | `purrdf_sparql_eval::GOVERNOR_PROFILE_ID` → `purrdf-sparql-governors` |
-| profile version | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `22` |
+| profile version | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `24` |
 | profile digest | `purrdf_sparql_eval::GOVERNOR_PROFILE_DIGEST` (§10) |
 | stop-poll interval | `purrdf_sparql_eval::STOP_POLL_FUEL` → `4093` |
 | corpus digest | `purrdf_sparql_eval::GOVERNOR_CORPUS_DIGEST` (§11.1) |

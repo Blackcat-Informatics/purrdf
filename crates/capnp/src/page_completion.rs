@@ -111,6 +111,7 @@ const fn dimension_from_wire(value: wire::Dimension) -> ResourceDimension {
         wire::Dimension::UdfDepth => ResourceDimension::UdfDepth,
         wire::Dimension::Pages => ResourceDimension::Pages,
         wire::Dimension::Bytes => ResourceDimension::Bytes,
+        wire::Dimension::LiveBytes => ResourceDimension::LiveBytes,
     }
 }
 
@@ -158,6 +159,7 @@ fn dimension_to_wire<E>(value: ResourceDimension) -> Result<wire::Dimension, Err
         ResourceDimension::UdfDepth => wire::Dimension::UdfDepth,
         ResourceDimension::Pages => wire::Dimension::Pages,
         ResourceDimension::Bytes => wire::Dimension::Bytes,
+        ResourceDimension::LiveBytes => wire::Dimension::LiveBytes,
         _ => return Err(Error::UnsupportedCompletion("governor dimension")),
     })
 }

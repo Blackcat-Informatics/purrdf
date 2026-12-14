@@ -3976,6 +3976,7 @@ enum OrdinaryAfter<'a, I: ViewTermId, P: Copy + Send + Sync> {
         lift: crate::governor::lift::DetachedLift,
     },
     Order {
+        selected: bool,
         lift: crate::governor::lift::DetachedLift,
     },
     Unfold {
@@ -4036,6 +4037,7 @@ enum OrdinaryExpression<'a, I: ViewTermId> {
     reason = "inline handoff preserves the driver admitted frame ownership without another allocation"
 )]
 enum ExpressionStep<'a, 'd, I: ViewTermId> {
+    OrderedPage(Evaluated<I>),
     Complete(Evaluated<I>),
     Suspend(OrdinaryExpression<'a, I>, crate::vm::Suspend<'d>),
     GroupBlock(crate::modifier::ContextualGroupSequence<'a, I>, bool),
@@ -4191,6 +4193,7 @@ impl<'a, I: ViewTermId> OrdinaryExpression<'a, I> {
             };
             return match sequence.step(node, expression, ctx)? {
                 crate::modifier::OrderStep::Complete(done) => Ok(ExpressionStep::Complete(done)),
+                crate::modifier::OrderStep::Page(done) => Ok(ExpressionStep::OrderedPage(done)),
                 crate::modifier::OrderStep::Suspend(sequence, request) => {
                     Ok(ExpressionStep::Suspend(Self::Order(sequence), request))
                 }
@@ -4514,7 +4517,19 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                             "retained positive relation reached another continuation",
                         ));
                     };
-                    match state.poll(stopped, ctx)? {
+                    let polled = match state.poll(stopped, ctx) {
+                        Ok(polled) => polled,
+                        Err(error @ EvalError::WorkspaceStopped)
+                            if ctx.growth.live_denial().is_some() =>
+                        {
+                            let node = position.pattern();
+                            let result =
+                                finish_ordinary_active(&mut self.active, ctx, node, Err(error));
+                            return Ok(DeliveryAdvance::Complete(position, result));
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    match polled {
                         positive_cursor::PositivePoll::Rows(block) => {
                             let boundary =
                                 self.active.as_mut().expect("original positive boundary");
@@ -4591,10 +4606,28 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                     let factory = ctx.bgp_cursor_sources.ok_or_else(|| {
                         EvalError::internal("retained BGP lost its transferable source capability")
                     })?;
-                    if stopped {
-                        state.stop(ctx)?;
-                    }
-                    match state.next(ctx, factory)? {
+                    let polled = (|| {
+                        if stopped {
+                            state.stop(ctx)?;
+                        }
+                        state.next(ctx, factory)
+                    })();
+                    let polled = match polled {
+                        Ok(polled) => polled,
+                        Err(error @ EvalError::WorkspaceStopped)
+                            if ctx.growth.live_denial().is_some() =>
+                        {
+                            let result = finish_ordinary_active(
+                                &mut self.active,
+                                ctx,
+                                position.pattern(),
+                                Err(error),
+                            );
+                            return Ok(DeliveryAdvance::Complete(position, result));
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    match polled {
                         crate::bgp::BgpCursorPoll::Row(block) => {
                             let boundary = self.active.as_mut().expect("original BGP boundary");
                             let target = boundary.delivery;
@@ -4659,7 +4692,24 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         seq.clone()
                     } else {
                         let mut rows = crate::solution::RowsBuilder::new(&ctx.growth);
-                        rows.push_row(seq.rows[ordinal].clone_admitted(&ctx.growth)?)?;
+                        let admitted = seq.rows[ordinal]
+                            .clone_admitted(&ctx.growth)
+                            .and_then(|row| rows.push_row(row));
+                        if let Err(error) = admitted {
+                            if !matches!(error, EvalError::WorkspaceStopped)
+                                || ctx.growth.live_denial().is_none()
+                            {
+                                return Err(error);
+                            }
+                            let result = finish_ordinary_active(
+                                &mut self.active,
+                                ctx,
+                                position.pattern(),
+                                Err(error),
+                            );
+                            return Ok(DeliveryAdvance::Complete(position, result));
+                        }
+
                         SolutionSeq {
                             schema: seq.schema.clone(),
                             rows: rows.finish()?,
@@ -4733,21 +4783,40 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                     "delivery parent received an overlapping block",
                                 ));
                             }
-                            if self.first.is_some() {
-                                self.pending.reserve_next()?;
-                            }
-                            let (state, allocation) = crate::workspace::box_native(
-                                DeliveryReturn {
-                                    target,
-                                    resume,
-                                    output: None,
-                                    graph_restore: None,
-                                    slice_input: None,
-                                    application_right,
-                                },
-                                &ctx.growth,
-                                "producer delivery continuation",
-                            )?;
+                            let retained =
+                                matches!(resume, DeliveryResume::Bgp | DeliveryResume::Positive);
+                            let continuation = (|| {
+                                if self.first.is_some() {
+                                    self.pending.reserve_next()?;
+                                }
+                                crate::workspace::box_native(
+                                    DeliveryReturn {
+                                        target,
+                                        resume,
+                                        output: None,
+                                        graph_restore: None,
+                                        slice_input: None,
+                                        application_right,
+                                    },
+                                    &ctx.growth,
+                                    "producer delivery continuation",
+                                )
+                            })();
+                            let (state, allocation) = match continuation {
+                                Ok(continuation) => continuation,
+                                Err(EvalError::WorkspaceStopped)
+                                    if ctx.growth.live_denial().is_some() =>
+                                {
+                                    let result = self.finish_producer(
+                                        retained,
+                                        position.pattern(),
+                                        Err(EvalError::WorkspaceStopped),
+                                        ctx,
+                                    )?;
+                                    return Ok(DeliveryAdvance::Complete(position, result));
+                                }
+                                Err(error) => return Err(error),
+                            };
                             self.push_parent(
                                 position,
                                 OrdinaryAfter::Delivery {
@@ -4770,6 +4839,28 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                             self.active = Some(NodeBoundary::delivery_overlay(
                                 needs_overlay.then(|| ctx.enter_node(node)),
                             ));
+                            // The consumer's temporary overlay owns each transform.
+                            // A denial is delivered through the same continuation as its rows.
+                            macro_rules! checked_transform {
+                                ($operation:expr) => {
+                                    match $operation {
+                                        Ok(value) => value,
+                                        Err(EvalError::WorkspaceStopped)
+                                            if ctx.growth.live_denial().is_some() =>
+                                        {
+                                            event =
+                                                DeliveryEvent::Transformed(finish_ordinary_active(
+                                                    &mut self.active,
+                                                    ctx,
+                                                    node,
+                                                    Err(EvalError::WorkspaceStopped),
+                                                ));
+                                            continue;
+                                        }
+                                        Err(error) => return Err(error),
+                                    }
+                                };
+                            }
                             let lift = || {
                                 crate::governor::lift::Lift::at_admitted(node, &ctx.growth)
                                     .map(crate::governor::lift::Lift::detach)
@@ -4799,12 +4890,14 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                     StreamKind::Application(application) if application_right => {
                                         let drivers = application.drivers.as_ref().ok_or_else(|| EvalError::internal("application right block has no original driver"))?;
                                         let driver = drivers.rows.get(application.ordinal).ok_or_else(|| EvalError::internal("application right block lost its driver ordinal"))?;
-                                        let rows = crate::binop::merge_application_block(
-                                            driver,
-                                            &drivers.schema,
-                                            &block,
-                                            ctx,
-                                        )?;
+                                        let rows = checked_transform!(
+                                            crate::binop::merge_application_block(
+                                                driver,
+                                                &drivers.schema,
+                                                &block,
+                                                ctx,
+                                            )
+                                        );
                                         event = DeliveryEvent::Transformed(finish_ordinary_active(
                                             &mut self.active,
                                             ctx,
@@ -5000,7 +5093,8 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                         else {
                                             unreachable!("dedup stream retains its state");
                                         };
-                                        let rows = state.apply(block, &ctx.growth)?;
+                                        let rows =
+                                            checked_transform!(state.apply(block, &ctx.growth));
                                         event = DeliveryEvent::Transformed(finish_ordinary_active(
                                             &mut self.active,
                                             ctx,
@@ -5011,7 +5105,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                     }
                                     StreamKind::Graph(sequence) => {
                                         let (rows, producer) =
-                                            sequence.delivery_block(block, ctx)?;
+                                            checked_transform!(sequence.delivery_block(block, ctx));
                                         let frame = self
                                             .pending
                                             .last_mut()
@@ -5037,9 +5131,14 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                                         "binary right operand received streamed delivery",
                                     )),
                                 };
-                            let sequence =
-                                computation?.expect("an expression delivery retains its VM");
-                            match self.advance_expression(consumer.clone(), node, sequence, ctx)? {
+                            let sequence = checked_transform!(computation)
+                                .expect("an expression delivery retains its VM");
+                            match checked_transform!(self.advance_expression(
+                                consumer.clone(),
+                                node,
+                                sequence,
+                                ctx
+                            )) {
                                 OrdinaryAdvance::Complete(done) => DeliveryEvent::Transformed(
                                     finish_ordinary_active(&mut self.active, ctx, node, Ok(done)),
                                 ),
@@ -5777,14 +5876,22 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
             })
     }
 
-    /// Only a nearest finite Slice, through plain projections, can hide an
-    /// unordered suffix. Inspect the actual retained continuations, including
+    /// Only a nearest finite Slice, through plain projections, can hide the
+    /// rows outside the ordered page. Inspect the actual continuations, including
     /// delivered SELECT frames, without rewriting or skipping any operator.
     fn order_window(&self, node: &GraphPattern) -> Option<(usize, usize)> {
         let mut child = node;
         for frame in self.pending.iter().rev().chain(self.first.iter()) {
             let parent = frame.position.pattern();
             match (&frame.after, parent) {
+                (OrdinaryAfter::Order { .. }, GraphPattern::OrderBy { inner, .. })
+                    if matches!(
+                        child,
+                        GraphPattern::Bgp { .. } | GraphPattern::Values { .. }
+                    ) && std::ptr::eq(inner.as_ref(), child) =>
+                {
+                    child = parent;
+                }
                 (
                     OrdinaryAfter::Project { .. },
                     GraphPattern::Project { inner, .. } | GraphPattern::ProjectStar { inner, .. },
@@ -5827,6 +5934,70 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
         }
         None
     }
+    /// Only a direct ORDER child can replace its complete bag by a page.
+    fn try_order_leaf<D: DatasetView<Id = I> + Sync>(
+        &mut self,
+        leaf: &GraphPattern,
+        ctx: &mut EvalCtx<'_, D>,
+    ) -> Result<Option<Evaluated<I>>, EvalError> {
+        let Some(window) = self.order_window(leaf) else {
+            return Ok(None);
+        };
+        let Some(parent) = self
+            .pending
+            .as_mut_slice()
+            .last_mut()
+            .or(self.first.as_mut())
+        else {
+            return Ok(None);
+        };
+        let (OrdinaryAfter::Order { selected, .. }, GraphPattern::OrderBy { expression, .. }) =
+            (&mut parent.after, parent.position.pattern())
+        else {
+            return Ok(None);
+        };
+        let Some(seq) = crate::modifier::top_k::select_leaf(leaf, expression, window, ctx)? else {
+            return Ok(None);
+        };
+        *selected = true;
+        Ok(Some(Evaluated::Complete(seq)))
+    }
+
+    /// The dense page already excludes the offset. Leave the certified
+    /// slice in place for its output limit and delivery bookkeeping.
+    fn consume_order_offset(&mut self) -> Result<(), EvalError> {
+        for frame in self
+            .pending
+            .as_mut_slice()
+            .iter_mut()
+            .rev()
+            .chain(self.first.iter_mut())
+        {
+            match &mut frame.after {
+                OrdinaryAfter::Project { .. } => {}
+                OrdinaryAfter::Slice { start, .. } => {
+                    *start = 0;
+                    return Ok(());
+                }
+                OrdinaryAfter::Stream { state, .. } => match &mut state.kind {
+                    StreamKind::Project { .. } => {}
+                    StreamKind::Slice {
+                        start,
+                        index: 0,
+                        kept: 0,
+                        ..
+                    } => {
+                        *start = 0;
+                        return Ok(());
+                    }
+                    _ => break,
+                },
+                _ => break,
+            }
+        }
+        Err(EvalError::internal("ordered page lost its enclosing slice"))
+    }
+
     fn reserve_child(
         &mut self,
         position: &OrdinaryPosition<'a>,
@@ -5853,6 +6024,49 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
 
     fn pop(&mut self) -> Option<OrdinaryFrame<'a, I, P>> {
         pop_inline_frame(&mut self.pending, &mut self.first)
+    }
+
+    /// End a producer whose offered block its consumer cannot accept.
+    /// A streamed BGP or positive relation (`retained`) keeps its source frame
+    /// and original boundary beneath the delivery overlay. That boundary, not
+    /// the overlay, settles the result, so no producer frame outlives it.
+    fn finish_producer<D: DatasetView<Id = I> + Sync>(
+        &mut self,
+        retained: bool,
+        pattern: &GraphPattern,
+        result: Result<Evaluated<I>, EvalError>,
+        ctx: &mut EvalCtx<'_, D>,
+    ) -> Result<Result<Evaluated<I>, EvalError>, EvalError> {
+        if retained {
+            if let Some(active) = &mut self.active {
+                active.abort(ctx);
+            }
+            let mut frame = self.pop().ok_or_else(|| {
+                EvalError::internal("streamed producer has no source continuation")
+            })?;
+            match &mut frame.after {
+                OrdinaryAfter::Bgp { .. } => {}
+                // A positive relation can hold an active child boundary; unwind
+                // it as `abort` does before the frame's own boundary settles.
+                OrdinaryAfter::Positive { state, .. } => state.abort(ctx),
+                _ => {
+                    return Err(EvalError::internal(
+                        "streamed producer reached another continuation",
+                    ));
+                }
+            }
+            self.active = Some(frame.boundary);
+        }
+        self.active
+            .as_mut()
+            .ok_or_else(|| EvalError::internal("delivery producer lost its boundary"))?
+            .delivery = DeliveryTarget::None;
+        Ok(finish_ordinary_active(
+            &mut self.active,
+            ctx,
+            pattern,
+            result,
+        ))
     }
 
     fn schedule_exists<D: DatasetView<Id = I> + Sync>(
@@ -6018,6 +6232,10 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                     return Ok(OrdinaryAdvance::Consumed(stopped));
                 }
                 ExpressionStep::Complete(done) => return Ok(OrdinaryAdvance::Complete(done)),
+                ExpressionStep::OrderedPage(done) => {
+                    self.consume_order_offset()?;
+                    return Ok(OrdinaryAdvance::Complete(done));
+                }
                 ExpressionStep::Suspend(mut pending, crate::vm::Suspend::Exists(site)) => {
                     let (decision, record) = pending.prepare_exists(site, node, ctx)?;
                     match decision {
@@ -6095,6 +6313,23 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
             }
         }
     }
+}
+
+fn settle_node_live<D: DatasetView + Sync>(
+    pattern: &GraphPattern,
+    ctx: &EvalCtx<'_, D>,
+    result: Result<Evaluated<D::Id>, EvalError>,
+) -> Result<Evaluated<D::Id>, EvalError> {
+    if matches!(result, Err(EvalError::WorkspaceStopped))
+        && let Some(state) = ctx.governor_state()
+        && let Some(tripped) = state.record_live_denial()
+    {
+        let schema = syntactic_schema_admitted(pattern, &ctx.growth)?;
+        return Ok(Evaluated::Truncated(Truncation::barred_at(
+            pattern, tripped, schema,
+        )));
+    }
+    result
 }
 
 fn finish_ordinary_active<D: DatasetView + Sync>(
@@ -6383,13 +6618,14 @@ impl<'q, 'd: 'q, D: purrdf_core::CursorDatasetView> SelectCursor<'q, 'd, D> {
             .transpose()?;
         let commit_units = context.stop_signal().is_some()
             || context.governor_state().is_some_and(|state| {
-                crate::governor::CALLER_SETTABLE_DIMENSIONS
-                    .into_iter()
-                    .any(|dimension| {
-                        !(dimension == purrdf_core::ResourceDimension::UdfDepth
-                            && context.user_functions.is_empty())
-                            && state.caller_ceiling(dimension).is_some()
-                    })
+                state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes)
+                    || crate::governor::CALLER_SETTABLE_DIMENSIONS
+                        .into_iter()
+                        .any(|dimension| {
+                            !(dimension == purrdf_core::ResourceDimension::UdfDepth
+                                && context.user_functions.is_empty())
+                                && state.caller_ceiling(dimension).is_some()
+                        })
             });
         if answer
             .as_ref()
@@ -6504,7 +6740,7 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
         }
         let ready = match self.advance_row() {
             Ok(ready) => ready,
-            Err(error) => return Err(self.fail(error)),
+            Err(error) => return self.end_on_row_error(error),
         };
         if !ready {
             return Ok(None);
@@ -6521,7 +6757,7 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
             if let Err(error) =
                 answer.observe_row(&self.block.as_ref().expect("one delivered block").rows[ordinal])
             {
-                return Err(self.fail(error));
+                return self.end_on_row_error(error);
             }
             self.context.evidence_stop = answer.witness_stop();
         }
@@ -6568,6 +6804,28 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
     fn fail(&mut self, error: EvalError) -> EvalError {
         self.abort_read();
         error
+    }
+
+    fn end_on_row_error(&mut self, error: EvalError) -> Result<Option<usize>, EvalError> {
+        if matches!(error, EvalError::WorkspaceStopped)
+            && let Some(state) = self.context.governor_state()
+            && let Some(tripped) = state.record_live_denial()
+        {
+            self.execution.abort(&mut self.context);
+            self.block = None;
+            let rows = SolutionSeq::empty(self.schema.clone());
+            let certificate = Truncation::barred_at(
+                query_pattern(self.query.query()),
+                tripped,
+                self.schema.clone(),
+            );
+            self.outcome = Some(EvaluatedOutcome::Truncated {
+                outcome: Outcome::Solutions(rows),
+                certificate,
+            });
+            return Ok(None);
+        }
+        Err(self.fail(error))
     }
 
     fn advance_row(&mut self) -> Result<bool, EvalError> {
@@ -6687,8 +6945,11 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
         !self.failed
             && match &self.settlement {
                 Some(settlement) => matches!(settlement.completion, SelectCompletion::Complete),
+                // Settlement can still refuse a requested answer status.
                 None => {
-                    self.exhausted() && matches!(self.outcome, Some(EvaluatedOutcome::Complete(_)))
+                    self.answer.is_none()
+                        && self.exhausted()
+                        && matches!(self.outcome, Some(EvaluatedOutcome::Complete(_)))
                 }
             }
     }
@@ -6715,85 +6976,69 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
         if let Some(settlement) = &self.settlement {
             return Ok(settlement.clone());
         }
-        let exhausted = self.exhausted();
         let stopped_search = if self.block.is_some() && self.outcome.is_none() {
             let stopped = (|| {
                 self.execution.stop_after_block()?;
                 match self.execution.poll(&mut self.context)? {
-                    QueryPoll::Complete(done) => Ok(done.rows().rows.search_evidence().clone()),
+                    QueryPoll::Complete(done) => Ok(done),
                     QueryPoll::Rows(_) => Err(EvalError::internal(
                         "a SELECT producer emitted rows after consumer-stop acknowledgement",
                     )),
                 }
             })();
             match stopped {
-                Ok(search) => Some(search),
-                Err(error) => return Err(self.fail(error)),
+                // A live denial while the stopped producer unwinds truncates the
+                // delivered prefix, as the same denial raised as an error does.
+                Ok(Evaluated::Truncated(truncation))
+                    if matches!(
+                        truncation.tripped(),
+                        TrippedGovernor::Budget {
+                            dimension: purrdf_core::ResourceDimension::LiveBytes,
+                            ..
+                        } | TrippedGovernor::Refused {
+                            dimension: purrdf_core::ResourceDimension::LiveBytes,
+                            ..
+                        }
+                    ) =>
+                {
+                    let (rows, proof) = truncation.split();
+                    let mut header = SolutionSeq::empty(self.schema.clone());
+                    header
+                        .rows
+                        .retain_search_evidence(rows.rows.search_evidence().clone());
+                    self.outcome = Some(EvaluatedOutcome::Truncated {
+                        outcome: Outcome::Solutions(header.clone()),
+                        certificate: Truncation::new(header, proof),
+                    });
+                    self.block = None;
+                    None
+                }
+                Ok(done) => Some(done.rows().rows.search_evidence().clone()),
+                Err(error) => {
+                    let _ = self.end_on_row_error(error)?;
+                    None
+                }
             }
         } else {
             None
         };
-        let governors = self.governor_evidence();
-        let completion = if !exhausted {
-            SelectCompletion::ConsumerStopped
-        } else {
-            match self.outcome.as_ref().expect("settled query outcome") {
-                EvaluatedOutcome::Complete(_) => {
-                    match governors.as_ref().and_then(|evidence| evidence.tripped) {
-                        None => SelectCompletion::Complete,
-                        Some(tripped) => SelectCompletion::Truncated {
-                            tripped,
-                            answers: crate::PartialAnswers::Certain(CursorPrefix {
-                                rows: self.delivered,
-                                positional: true,
-                            }),
-                        },
-                    }
-                }
-                EvaluatedOutcome::Truncated { certificate, .. } => {
-                    let prefix = CursorPrefix {
-                        rows: self.delivered,
-                        positional: certificate.is_positional_prefix(),
-                    };
-                    let answers = match certificate.bound() {
-                        crate::governor::soundness::SpineClass::Certain => {
-                            crate::PartialAnswers::Certain(prefix)
-                        }
-                        crate::governor::soundness::SpineClass::Possible => {
-                            crate::PartialAnswers::AtMost(prefix)
-                        }
-                        crate::governor::soundness::SpineClass::Unknown => {
-                            crate::PartialAnswers::Unknown(
-                                certificate
-                                    .barrier()
-                                    .expect("a collapsed bound names its original barrier"),
-                            )
-                        }
-                    };
-                    SelectCompletion::Truncated {
-                        tripped: certificate.tripped(),
-                        answers,
-                    }
-                }
-            }
-        };
+        let mut completion = self.select_completion();
         if self.answer.is_some() {
-            let search = match stopped_search.map_or_else(|| self.settlement_search(), Ok) {
-                Ok(search) => search,
-                Err(error) => return Err(self.fail(error)),
-            };
-            let result = self
-                .answer
-                .as_mut()
-                .expect("requested native status")
-                .finish(
-                    &search,
-                    exhausted
-                        && matches!(completion, SelectCompletion::Complete)
-                        && self.context.evidence_stop.is_none(),
-                );
+            let result = stopped_search
+                .map_or_else(|| self.settlement_search(), Ok)
+                .and_then(|search| {
+                    self.answer
+                        .as_mut()
+                        .expect("requested native status")
+                        .finish(
+                            &search,
+                            matches!(completion, SelectCompletion::Complete)
+                                && self.context.evidence_stop.is_none(),
+                        )
+                });
             if let Err(error) = result {
-                return Err(self.fail(error));
+                let _ = self.end_on_row_error(error)?;
+                completion = self.select_completion();
             }
         }
         self.execution.abort(&mut self.context);
@@ -6803,10 +7048,59 @@ impl<'q, 'd: 'q, D: DatasetView + Sync> SelectCursor<'q, 'd, D> {
             delivered: self.delivered,
             established: self.delivered - self.undecided,
             undecided: self.undecided,
-            governors,
+            governors: self.governor_evidence(),
         };
         self.settlement = Some(settlement.clone());
         Ok(settlement)
+    }
+
+    fn select_completion(&self) -> SelectCompletion {
+        if !self.exhausted() {
+            return SelectCompletion::ConsumerStopped;
+        }
+        match self.outcome.as_ref().expect("settled query outcome") {
+            EvaluatedOutcome::Complete(_) => {
+                match self
+                    .context
+                    .governor_state()
+                    .and_then(|state| state.tripped())
+                {
+                    None => SelectCompletion::Complete,
+                    Some(tripped) => SelectCompletion::Truncated {
+                        tripped,
+                        answers: crate::PartialAnswers::Certain(CursorPrefix {
+                            rows: self.delivered,
+                            positional: true,
+                        }),
+                    },
+                }
+            }
+            EvaluatedOutcome::Truncated { certificate, .. } => {
+                let prefix = CursorPrefix {
+                    rows: self.delivered,
+                    positional: certificate.is_positional_prefix(),
+                };
+                let answers = match certificate.bound() {
+                    crate::governor::soundness::SpineClass::Certain => {
+                        crate::PartialAnswers::Certain(prefix)
+                    }
+                    crate::governor::soundness::SpineClass::Possible => {
+                        crate::PartialAnswers::AtMost(prefix)
+                    }
+                    crate::governor::soundness::SpineClass::Unknown => {
+                        crate::PartialAnswers::Unknown(
+                            certificate
+                                .barrier()
+                                .expect("a collapsed bound names its original barrier"),
+                        )
+                    }
+                };
+                SelectCompletion::Truncated {
+                    tripped: certificate.tripped(),
+                    answers,
+                }
+            }
+        }
     }
 
     fn settlement_search(&self) -> Result<crate::RowEvidence, EvalError> {
@@ -7307,7 +7601,9 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                             boundary.delivery = std::mem::take(&mut runner.state.next_delivery);
                             runner.state.active = Some(boundary);
                         }
-                        Err(error) => break Err(error),
+                        Err(error) => {
+                            break settle_node_live(current_pattern, runner.ctx, Err(error));
+                        }
                     }
                 }
                 if !literal {
@@ -7416,6 +7712,27 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                             .install(runner.ctx);
                     }
                     Ok(crate::shapes::ShapeStart::Declined) => {}
+                }
+                if !literal
+                    && !special_operand
+                    && matches!(
+                        current_pattern,
+                        GraphPattern::Bgp { .. } | GraphPattern::Values { .. }
+                    )
+                    && runner.state.active.as_ref().is_some_and(|boundary| {
+                        !boundary.awaiting_delivery() && boundary.physical.is_none()
+                    })
+                    && let Some(result) = runner
+                        .state
+                        .try_order_leaf(current_pattern, runner.ctx)
+                        .transpose()
+                {
+                    break finish_ordinary_active(
+                        &mut runner.state.active,
+                        runner.ctx,
+                        current_pattern,
+                        result,
+                    );
                 }
                 if matches!(current_pattern, GraphPattern::Group { .. })
                     && !literal
@@ -7857,6 +8174,7 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     )
                     .map(|lift| {
                         Some(OrdinaryAfter::Order {
+                            selected: false,
                             lift: lift.detach(),
                         })
                     }),
@@ -9225,7 +9543,14 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         }
                     }
                 })(),
-                (OrdinaryAfter::Order { lift }, Ok(child)) => (|| {
+                (OrdinaryAfter::Order { lift, selected }, Ok(child)) => (|| {
+                    if selected {
+                        runner.state.consume_order_offset()?;
+                        runner
+                            .ctx
+                            .note_cursor_buffer(CursorBufferReason::OrderedInput);
+                        return Ok(Some(child));
+                    }
                     let GraphPattern::OrderBy { expression, .. } = pattern else {
                         return Err(EvalError::internal("ORDER continuation lost its node"));
                     };
@@ -9250,6 +9575,10 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                         runner.ctx,
                     )? {
                         crate::modifier::OrderStart::Complete(done) => Ok(Some(done)),
+                        crate::modifier::OrderStart::Page(done) => {
+                            runner.state.consume_order_offset()?;
+                            Ok(Some(done))
+                        }
                         crate::modifier::OrderStart::Sequence(sequence) => {
                             match runner.state.advance_expression(
                                 position.clone(),
@@ -9913,7 +10242,7 @@ impl<I: ViewTermId> NodeBoundary<I> {
         }
         if self.overlay {
             self.abort(ctx);
-            return evaluated;
+            return settle_node_live(pattern, ctx, evaluated);
         }
         if evaluated.is_ok() && self.awaiting_delivery() {
             return evaluated;
@@ -9938,6 +10267,7 @@ impl<I: ViewTermId> NodeBoundary<I> {
         if let Some(error) = ctx.dataset.read_error() {
             return Err(EvalError::source_read(error));
         }
+        evaluated = settle_node_live(pattern, ctx, evaluated);
         if tracking_search {
             let search = search
                 .ok_or_else(|| EvalError::internal("original evidence search frame disappeared"))?;
@@ -9971,7 +10301,10 @@ pub(crate) fn eval_evaluated_with<D: DatasetView + Sync>(
     ctx: &mut EvalCtx<'_, D>,
     evaluate: impl FnOnce(&mut EvalCtx<'_, D>) -> Result<Evaluated<D::Id>, EvalError>,
 ) -> Result<Evaluated<D::Id>, EvalError> {
-    let boundary = NodeBoundary::enter(pattern, ctx)?;
+    let boundary = match NodeBoundary::enter(pattern, ctx) {
+        Ok(boundary) => boundary,
+        Err(error) => return settle_node_live(pattern, ctx, Err(error)),
+    };
     let mut pending = ResidentPending {
         child: Some(boundary),
         ctx,
@@ -10915,6 +11248,7 @@ pub fn eval<D: DatasetView + Sync>(
     pattern: &GraphPattern,
     ctx: &mut EvalCtx<'_, D>,
 ) -> Result<SolutionSeq<D::Id>, EvalError> {
+    require_live_workspace(ctx)?;
     crate::dataset_spec::require_pattern_graph_support(
         pattern,
         ctx.dataset,
@@ -11302,13 +11636,26 @@ pub(crate) fn evaluate_query_evaluated<D: DatasetView + Sync>(
     evaluate_query_evaluated_over(query, None, DistinctPlanning::Ordinary, ctx)
 }
 
-/// [`evaluate_query_evaluated`], numbering `query` through `kept` when its owner keeps a
-/// plan cache for it (see [`prepare_query_context_over`]).
+/// A live-byte governor requires an admitted operation workspace.
+fn require_live_workspace<D: DatasetView + Sync>(ctx: &EvalCtx<'_, D>) -> Result<(), EvalError> {
+    if ctx
+        .governor_state()
+        .is_some_and(|state| state.is_engaged_in(purrdf_core::ResourceDimension::LiveBytes))
+        && !ctx.growth.has_live_limit()
+    {
+        return Err(EvalError::config(crate::engine::LIVE_SELECT_REQUIRED));
+    }
+    Ok(())
+}
+
+/// Prepare query evaluation, numbering through the caller's plan cache when supplied.
 fn begin_query_evaluated<D: DatasetView + Sync>(
     query: &Query,
     kept: Option<&crate::plan::PlanCache>,
     ctx: &mut EvalCtx<'_, D>,
 ) -> Result<(), EvalError> {
+    require_live_workspace(ctx)?;
+
     if ctx.dataset.storage_live_budget().is_some()
         && ctx.bounded_workspace == WorkspaceAdmission::Unpriced
     {

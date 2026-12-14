@@ -1699,6 +1699,7 @@ pub(crate) struct QueryArgs {
     pub max_intermediate_cells: Option<u64>,
     pub max_scratch_bytes: Option<u64>,
     pub max_remote_requests: Option<u64>,
+    pub max_live_bytes: Option<u64>,
     pub max_udf_depth: Option<u64>,
     pub unlimited_udf_depth: bool,
     pub no_ceiling: bool,
@@ -1775,6 +1776,9 @@ Arg::new("max_scratch_bytes", Kind::Value, "BYTES", "Bound the bytes value-const
 Arg::new("max_remote_requests", Kind::Value, "REQUESTS", "Bound the requests issued to a remote or federated endpoint by a `SERVICE`\nclause. The ceiling is enforced and reported like any other; this binary\nconfigures no federation source, so a `SERVICE` clause fails — or, under\n`SILENT`, is the join identity — before it can be charged.")
                 .long("max-remote-requests")
                 .checked(|raw| parse_number::<u64>(raw).map(drop)),
+Arg::new("max_live_bytes", Kind::Value, "BYTES", "Bound the evaluator workspace bytes a native prepared SELECT holds live at\nonce, inclusive. The report names the peak granted; a ceiling below the peak\nstops the query with a typed incomplete outcome. Refused for a query form\nother than SELECT.")
+                .long("max-live-bytes")
+                .checked(|raw| parse_number::<u64>(raw).map(drop)),
 Arg::new("max_udf_depth", Kind::Value, "DEPTH", "Bound logical user-function depth. The default is thirty-two.")
                 .long("max-udf-depth")
                 .conflicts(&["unlimited_udf_depth", "explain"])
@@ -1837,6 +1841,7 @@ Arg::new("query", Kind::Positional, "QUERY", "The SPARQL query text.")
             max_intermediate_cells: m.parsed("max_intermediate_cells", parse_number::<u64>)?,
             max_scratch_bytes: m.parsed("max_scratch_bytes", parse_number::<u64>)?,
             max_remote_requests: m.parsed("max_remote_requests", parse_number::<u64>)?,
+            max_live_bytes: m.parsed("max_live_bytes", parse_number::<u64>)?,
             max_udf_depth: m.parsed("max_udf_depth", parse_number::<u64>)?,
             unlimited_udf_depth: m.flag("unlimited_udf_depth"),
             no_ceiling: m.flag("no_ceiling"),

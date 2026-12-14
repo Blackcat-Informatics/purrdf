@@ -2404,6 +2404,41 @@ fn governed_reporting_refuses_independently_tight_capacity() {
     }
 }
 
+/// A live-byte ceiling needs a per-call SELECT. A bounded source owns no allocation
+/// to render the configuration refusal under, so it keeps its typed static form.
+#[test]
+fn live_byte_ceiling_on_a_non_select_keeps_its_configuration_refusal_on_a_bounded_source() {
+    let (image, _) = fixture();
+    let engine = NativeSparqlEngine::new();
+    let ask = engine.prepare_query("ASK { ?s ?p ?o }", None).unwrap();
+    let source = open(&image, CEILING);
+    let refused = engine.query_prepared_governed_fallible_view(
+        &source,
+        &ask,
+        &[],
+        &QueryOptions::EMPTY,
+        &QueryGovernors::METERED.with_max_live_bytes(CEILING),
+    );
+    assert!(matches!(
+        refused,
+        Err(FallibleSparqlError::ControlFailure {
+            failure: purrdf_sparql_eval::QueryControlFailure::Configuration(_),
+            ..
+        })
+    ));
+    let source = open(&image, CEILING);
+    let admitted = engine
+        .query_prepared_governed_fallible_view(
+            &source,
+            &ask,
+            &[],
+            &QueryOptions::EMPTY,
+            &QueryGovernors::METERED,
+        )
+        .expect("the same ASK without a live-byte ceiling is admitted");
+    assert_eq!(admitted.result.boolean(), Some(true));
+}
+
 /// Construction uses the admitted caller prefix and preserves destination rows.
 #[test]
 fn construct_mint_prefix_completes_and_tight_refusal_preserves_destination() {
