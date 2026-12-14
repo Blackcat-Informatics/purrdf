@@ -781,15 +781,15 @@ fn collect_candidates() -> Vec<Candidate> {
 
     // The npm package's own hand-written JS wrapper — its `//` prose carries
     // the same kind of copy-pasteable `AGG(<iri>...)` example the generated
-    // `.d.ts` does, and it is hand-written (not cbindgen/wasm-bindgen output),
+    // `.d.ts` does, and it is hand-written (not wasm-bindgen output),
     // so nothing regenerates it from source rustdoc this sweep already checks.
     let mjs = root.join("crates/rdf-wasm/js/index.mjs");
     let text = fs::read_to_string(&mjs).unwrap_or_else(|e| panic!("read {mjs:?}: {e}"));
     scan_doc_lines(&mjs, &typescript_doc_lines(&text), &mut out);
 
-    // The shipped C ABI header. It is cbindgen-GENERATED from `crates/rdf-capi`'s
+    // The shipped C ABI header. It is hand-maintained beside `crates/rdf-capi`'s
     // OWN rustdoc (already swept above via the `crates/` walk), but the
-    // generated artifact is what a C caller actually reads, and nothing else
+    // committed artifact is what a C caller actually reads, and nothing else
     // in this workspace's gates opens it — a stale or mistranscribed header
     // would ship undetected without this.
     let header = root.join("crates/rdf-capi/include/purrdf.h");

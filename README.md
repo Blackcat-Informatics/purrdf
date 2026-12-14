@@ -541,8 +541,8 @@ generations are `bigint`; use decimal strings in JSON.
 ### C and CLI
 
 [`libpurrdf`](./crates/rdf-capi/) exposes parse, serialize, iteration, mutation,
-SPARQL, validation, reasoning and GTS through a panic-safe C ABI. `make capi-build`
-builds the library with cargo-c; `make capi-bundle` prepares a relocatable
+SPARQL, validation, reasoning and GTS through a panic-safe C ABI. `make capi-bundle`
+builds the library directly with Cargo and prepares a relocatable
 header/library distribution with recipient notices. The committed
 [`purrdf.h`](./crates/rdf-capi/include/purrdf.h) is checked against generated output.
 

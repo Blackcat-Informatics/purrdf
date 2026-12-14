@@ -48,8 +48,8 @@ capability callable —
   of them throws at import time — AND an `export function <JsName>(` in `index.d.ts`;
 * the C ABI: a `pub unsafe extern "C" fn <sym>(` under `#[unsafe(no_mangle)]`, AND a
   DECLARATION of `<sym>` in the committed `crates/rdf-capi/include/purrdf.h`, because
-  cbindgen does not expand macros and a macro-generated entry point would link into the
-  shared object and never reach the header.
+  the header check does not expand macros and a macro-generated entry point would link into the
+  shared object and never be compared with the header.
 * the CLI: the FLAG that selects the service, declared on the `Entails` variant of the
   clap command tree in `crates/cli/src/cli.rs`, AND the boundary function inside the
   `use purrdf_validate::regime::{ … };` block of `crates/cli/src/entails.rs`, AND the
@@ -217,7 +217,7 @@ _PUB_FN_RE = re.compile(r"^pub fn (\w+)[(<]", re.MULTILINE)
 # Four host keys, because a host's Rust spelling and its published spelling are
 # different files that can disagree: `python` is the `#[pyo3(signature = …)]` list AND
 # the `.pyi` stub, `wasm` is the `#[wasm_bindgen]` function, `dts` is `index.d.ts`
-# (camelCase, hand-written), and `capi` is the Rust entry point AND the cbindgen header.
+# (camelCase, hand-written), and `capi` is the Rust entry point AND the committed header.
 _PARAM_SPELLINGS: dict[str, dict[str, tuple[str, ...]]] = {
     "regime": {
         "python": ("regime",),
@@ -1178,7 +1178,7 @@ _MUTATIONS: tuple[tuple[str, str, Callable[[str], str]], ...] = (
             "",
         ),
     ),
-    # ── the C ABI, and the header cbindgen writes ──
+    # ── the C ABI, and the committed header ──
     (
         "the `#[unsafe(no_mangle)]` is stripped off ONE entry point",
         "crates/rdf-capi/src/entail.rs",

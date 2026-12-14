@@ -65,29 +65,10 @@ name = "native_ci_profile"
 path = "examples/native_ci_profile.rs"
 test = false
 
-# The lone feature the whole workspace is permitted to declare. `cargo capi`
-# (cargo-c >= 0.10) unconditionally enables a feature literally named `capi`
-# when it builds the C-ABI target and hard-errors if the crate does not declare
-# it — so `make capi-header`/`capi-check` (and the CI `capi` gate) cannot run
-# without this marker. It carries NO conditional code: the entire C-ABI surface
-# is always compiled. `helper-census --no-features` requires exactly this empty
-# `purrdf-capi:capi = []` marker, rejects every other feature declaration, and
-# rejects any Rust `cfg(feature = ...)` use.
-[features]
-capi = []
-
-# === cargo-c packaging (the spec-letter build mechanism) ===
-[package.metadata.capi]
-min_version = "0.10.0"
-
-[package.metadata.capi.header]
-name = "purrdf"
-subdirectory = "purrdf"
-
-[package.metadata.capi.pkg_config]
-name = "purrdf"
-description = "PurRDF purrdf semantic RDF-1.2 C-ABI"
-
-[package.metadata.capi.library]
-name = "purrdf"
-version = "5.1.2"
+# The C distribution builder (`make capi-bundle`): a host tool that drives Cargo
+# to build the cdylib and staticlib, generates the header, and packs the tree.
+# It is never linked into libpurrdf.
+[[bin]]
+name = "purrdf-capi-bundle"
+path = "src/bin/purrdf-capi-bundle.rs"
+test = true

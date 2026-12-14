@@ -125,8 +125,14 @@ jobs:
           name: dist-npm-purrdf
           path: crates/rdf-wasm/js/*.tgz
 
+  advisories:
+    name: Audit dependency advisories
+    uses: ./.github/workflows/dependency-advisories.yaml
+    permissions:
+      contents: read
+
   publish:
-    needs: build
+    needs: [build, advisories]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -765,7 +765,7 @@ class TransportTests(unittest.TestCase):
         self.assertNotIn("gh release upload", workflow)
         self.assertIn(
             "target/dist/purrdf-capi-*.tar.gz",
-            workflow.split("name: license-evidence-cargo-c", 1)[1].split("- name:", 1)[
+            workflow.split("name: license-evidence-capi", 1)[1].split("- name:", 1)[
                 0
             ],
         )

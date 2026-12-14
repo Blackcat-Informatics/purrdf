@@ -263,23 +263,23 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     );
     let invalid_cargo = package_fixture_findings(
         ".github/workflows/fixture.yaml",
-        "run: cargo install cargo-c\n",
+        "run: cargo install cbindgen\n",
     );
     let valid_cargo = package_fixture_findings(
         ".github/workflows/fixture.yaml",
-        "run: cargo install cargo-c --version 0.10.23+cargo-0.97.1 --locked\n",
+        "run: cargo install cbindgen --version 0.29.4 --locked\n",
     );
     let moving_cargo_version = package_fixture_findings(
         ".github/workflows/fixture.yaml",
-        "run: cargo install cargo-c --version latest --locked\n",
+        "run: cargo install cbindgen --version latest --locked\n",
     );
     let wildcard_cargo_version = package_fixture_findings(
         ".github/workflows/fixture.yaml",
-        "run: cargo install cargo-c --version '*' --locked\n",
+        "run: cargo install cbindgen --version '*' --locked\n",
     );
     let variable_cargo_version = package_fixture_findings(
         ".github/workflows/fixture.yaml",
-        "run: cargo install cargo-c --version \"$VERSION\" --locked\n",
+        "run: cargo install cbindgen --version \"$VERSION\" --locked\n",
     );
     let variable_cargo_identity = package_fixture_findings(
         ".github/workflows/fixture.yaml",
@@ -1194,7 +1194,111 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             ),
         )
     };
+    let registry_inventory = "PyPI release record\tpypi-release\tworkflow.yaml\thttps://pypi.org/pypi/$name/$version/json\tregistry-metadata\thttps://pypi.org/pypi/\n";
+    let registry_workflow = |marker: &str, url: &str, extra: &str, consumer: &str| {
+        format!(
+            "run: |\n  release=\n  for attempt in 1 2 3; do\n    if\n      {marker}\n      release=\"$(timeout 120 curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --max-time 60 {extra}\"{url}\")\"\n    then\n      break\n    fi\n    release=\n  done\n  {consumer}\n"
+        )
+    };
+    let registry_consumer = "jq -ce '.info.yanked' <<< \"$release\" > out.json";
+    let registry_valid = acquisition_fixture_findings(
+        registry_inventory,
+        &registry_workflow(
+            "# release-download: pypi-release",
+            "https://pypi.org/pypi/$name/$version/json",
+            "",
+            registry_consumer,
+        ),
+    );
+    let registry_other_host = acquisition_fixture_findings(
+        registry_inventory,
+        &registry_workflow(
+            "# release-download: pypi-release",
+            "https://example.org/pypi/$name/$version/json",
+            "",
+            registry_consumer,
+        ),
+    );
+    let registry_no_marker = acquisition_fixture_findings(
+        registry_inventory,
+        &registry_workflow(
+            "# not a marker",
+            "https://pypi.org/pypi/$name/$version/json",
+            "",
+            registry_consumer,
+        ),
+    );
+    let registry_executed = acquisition_fixture_findings(
+        registry_inventory,
+        &registry_workflow(
+            "# release-download: pypi-release",
+            "https://pypi.org/pypi/$name/$version/json",
+            "",
+            "eval \"$release\"",
+        ),
+    );
+    let registry_written = acquisition_fixture_findings(
+        registry_inventory,
+        &registry_workflow(
+            "# release-download: pypi-release",
+            "https://pypi.org/pypi/$name/$version/json",
+            "--output tool.sh ",
+            registry_consumer,
+        ),
+    );
+    let registry_unlisted_prefix = acquisition_fixture_findings(
+        "tool\tpypi-release\tworkflow.yaml\thttps://example.org/pypi/$name/$version/json\tregistry-metadata\thttps://example.org/pypi/\n",
+        &registry_workflow(
+            "# release-download: pypi-release",
+            "https://example.org/pypi/$name/$version/json",
+            "",
+            registry_consumer,
+        ),
+    );
+    let registry_url = "https://pypi.org/pypi/$name/$version/json";
+    let registry_marker = "# release-download: pypi-release";
+    let registry_with = |extra: &str, consumer: &str| {
+        acquisition_fixture_findings(
+            registry_inventory,
+            &registry_workflow(registry_marker, registry_url, extra, consumer),
+        )
+    };
+    let registry_alias = registry_with(
+        "",
+        &["copy=\"${", "release:-}\"\n  eval \"$copy\""].concat(),
+    );
+    let registry_braced_jq = registry_with("", "jq -ce '.info.yanked' <<< \"${release}\"");
+    let registry_interpreter = registry_with(
+        "",
+        "python3 -c 'import json,sys;exec(json.load(sys.stdin)[\"info\"][\"description\"])' jq <<< \"$release\"",
+    );
+    let registry_referer = acquisition_fixture_findings(
+        registry_inventory,
+        &registry_workflow(
+            registry_marker,
+            "attacker.example/metadata",
+            "--proto-default https --referer \"https://pypi.org/pypi/$name/$version/json\" ",
+            registry_consumer,
+        ),
+    );
+    let registry_retry = registry_with("--retry 2 ", registry_consumer);
     let review_seven_cases = [
+        (
+            "workflow security refuses a registry-metadata response copied through a parameter expansion",
+            !registry_alias.is_empty(),
+        ),
+        (
+            "workflow security refuses a registry-metadata response given to an interpreter that merely names jq",
+            !registry_interpreter.is_empty(),
+        ),
+        (
+            "workflow security refuses a registry-metadata fetch whose transfer URL is not the approved one",
+            !registry_referer.is_empty(),
+        ),
+        (
+            "workflow security accepts a braced jq here-string and a numeric curl retry option",
+            registry_braced_jq.is_empty() && registry_retry.is_empty(),
+        ),
         (
             "workflow security rejects command-capable artifact pipeline tails",
             !sha_epoch("tar -xOf \"$artifact\" payload | awk 'BEGIN { system(\"cp replacement tool\") }'").is_empty(),
@@ -2091,6 +2195,32 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         (
             "workflow security requires a standalone acquisition before crediting later proof",
             compound_acquisition.len() == 1 && sha_epoch("tar -xf \"$artifact\"").is_empty(),
+        ),
+    ]);
+    cases.extend([
+        (
+            "workflow security accepts a marked, jq-only PyPI release-record fetch",
+            registry_valid.is_empty(),
+        ),
+        (
+            "workflow security refuses a registry-metadata fetch of another host",
+            !registry_other_host.is_empty(),
+        ),
+        (
+            "workflow security refuses a PyPI release-record fetch without its marker",
+            !registry_no_marker.is_empty(),
+        ),
+        (
+            "workflow security refuses a registry-metadata response that is executed",
+            !registry_executed.is_empty(),
+        ),
+        (
+            "workflow security refuses a registry-metadata fetch written to a file",
+            !registry_written.is_empty(),
+        ),
+        (
+            "workflow security refuses a registry-metadata record for an unlisted host",
+            !registry_unlisted_prefix.is_empty(),
         ),
     ]);
     cases.extend(review_seven_cases);

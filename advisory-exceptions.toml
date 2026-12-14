@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+# The dependency-advisory exception ledger, read by the advisory gate
+# (`advisory-gate evaluate`, run by .github/workflows/dependency-advisories.yaml).
+#
+# The normal content of this file is this notice. A scanner finding that is not
+# listed here fails the audit; an entry that no scanner reports fails it too, so
+# the ledger cannot outlive the finding. Prefer moving to a fixed version.
+#
+# [[exception]] -- every field is required and names one exact value; a pattern
+# character in an identification field is refused, so no entry is a blanket ignore.
+#   advisory             = the advisory identifier (RUSTSEC-..., GHSA-...), or YANKED
+#                          for a yanked crates.io version.
+#   ecosystem            = crates.io, npm, PyPI or Go.
+#   package              = the affected package.
+#   version              = the affected version, exactly as the lock records it.
+#   lockfile             = the tracked Cargo lock that carries it, repo-relative. An
+#                          entry for any other lock is refused: move to a fixed
+#                          version instead.
+#   dependency_path      = one path from a root of the lock to the package, joined by
+#                          " > ", each node written `name@version`, ending at the
+#                          package at the entry's version. A finding needs one entry
+#                          for every such path; at most 128 paths are accepted.
+#   compensating_control = why the vulnerable code is not reachable or is contained
+#                          (at least 20 characters).
+#   owner                = who answers for the exception.
+#   granted              = the review date, YYYY-MM-DD, not in the future.
+#   expires              = the last day the exception holds, YYYY-MM-DD, within 90
+#                          days after `granted`. An expired entry fails the audit.
+

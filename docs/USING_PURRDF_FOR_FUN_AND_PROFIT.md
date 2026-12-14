@@ -972,7 +972,7 @@ new Org text.
 
 ### `purrdf-capi`
 
-**What it is.** `libpurrdf`, the C ABI of PurRDF: a `cdylib` and `staticlib` with a committed header `include/purrdf.h`, built with `cargo-c`.
+**What it is.** `libpurrdf`, the C ABI of PurRDF: a `cdylib` and `staticlib` with a committed header `include/purrdf.h`, built directly with Cargo.
 
 **Why use it.** It gives a C or FFI host the whole semantic engine through one shared library: parse and serialize, pattern iteration, copy-on-write mutation, SPARQL, SHACL, entailment and GTS container round-trip. It statically reuses `purrdf-gts`, so one library reads and writes `.gts` containers, and the committed header is the ABI contract that CI checks for drift. Errors carry codes and structured JSON through the `purrdf_error_*` functions, and results are caller-owned handles freed with `purrdf_buffer_free` and `purrdf_dataset_free`.
 
