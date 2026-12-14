@@ -415,18 +415,25 @@ impl fmt::Display for WalkError {
     }
 }
 
-impl std::error::Error for WalkError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Source { cause, .. } => Some(cause),
-            Self::Structure { cause, .. } => Some(cause),
-            Self::Opaque { cause, .. } | Self::Opener { cause, .. } | Self::Frame { cause, .. } => {
-                Some(cause)
-            }
-            Self::Reserve(cause) => Some(cause),
-            Self::Range(cause) => Some(cause),
-            _ => None,
-        }
+purrdf_hash::error_sources!(
+    WalkError,
+    patterns
+        Self::Source { cause, .. } => cause,
+        Self::Structure { cause, .. } => cause,
+        Self::Opaque { cause, .. } | Self::Opener { cause, .. } | Self::Frame { cause, .. } => cause,
+        Self::Reserve(cause) => cause,
+        Self::Range(cause) => cause,
+);
+
+/// The encoded length of a CBOR head, from its first byte: the initial byte
+/// and the argument bytes its additional information declares.
+const fn head_extent(first: u8) -> usize {
+    match first & 0x1f {
+        24 => 2,
+        25 => 3,
+        26 => 5,
+        27 => 9,
+        _ => 1,
     }
 }
 
@@ -566,6 +573,9 @@ struct Walker<'a, R> {
 /// payload. The number of items is limited by `capacity.items`. The walk
 /// issues small reads and many seeks; give it a source on which they are
 /// cheap, and note that a buffered reader discards its buffer on each seek.
+/// The capacities do not bound the work of scanning one item's structure
+/// before its kind and field lengths are checked, so a caller that walks
+/// untrusted input limits the input's length independently.
 ///
 /// An empty input holds no segments and ends complete.
 ///
@@ -746,19 +756,50 @@ impl<R: Read + Seek> Walker<'_, R> {
             .map_err(|cause| WalkError::Source { offset, cause })
     }
 
-    /// Read up to [`PREFIX_LEN`] of the `available` bytes at `offset`, and
-    /// return them with the number read.
+    /// Read the array head and the kind head that open the `available` bytes at
+    /// `offset`, and return them with the number read.
+    ///
+    /// Classification needs no byte past those two heads, so the walk never
+    /// reads into the fields that follow the kind, the stored payload among
+    /// them. Each head's length comes from its first byte.
     fn read_prefix(
         &mut self,
         offset: u64,
         available: u64,
     ) -> Result<([u8; PREFIX_LEN], usize), WalkError> {
         let mut prefix = [0; PREFIX_LEN];
-        let present = usize::try_from(available).map_or(PREFIX_LEN, |n| n.min(PREFIX_LEN));
-        self.source
-            .seek(SeekFrom::Start(offset))
-            .and_then(|_| self.source.read_exact(&mut prefix[..present]))
-            .map_err(|cause| WalkError::Source { offset, cause })?;
+        let mut present = 0;
+        for _ in 0..2 {
+            let remaining = available.saturating_sub(present as u64);
+            if remaining == 0 {
+                break;
+            }
+            let start = offset + present as u64;
+            self.source
+                .seek(SeekFrom::Start(start))
+                .map_err(|cause| WalkError::Source {
+                    offset: start,
+                    cause,
+                })?;
+            let mut first = [0_u8; 1];
+            self.source
+                .read_exact(&mut first)
+                .map_err(|cause| WalkError::Source {
+                    offset: start,
+                    cause,
+                })?;
+            prefix[present] = first[0];
+            present += 1;
+            let rest =
+                head_extent(first[0]).min(usize::try_from(remaining).unwrap_or(usize::MAX)) - 1;
+            self.source
+                .read_exact(&mut prefix[present..present + rest])
+                .map_err(|cause| WalkError::Source {
+                    offset: start,
+                    cause,
+                })?;
+            present += rest;
+        }
         Ok((prefix, present))
     }
 
@@ -1017,5 +1058,51 @@ impl<R: Read + Seek> Walker<'_, R> {
             covers,
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::{ReadCapacity, Walker};
+
+    /// The prefix read at `offset` for an item of `available` bytes.
+    fn prefix_of(bytes: &[u8], offset: u64, available: u64) -> Vec<u8> {
+        let mut source = Cursor::new(bytes);
+        let mut walker = Walker {
+            source: &mut source,
+            capacity: ReadCapacity::default(),
+            scratch: Vec::new(),
+        };
+        let (prefix, present) = walker
+            .read_prefix(offset, available)
+            .expect("the bytes are present");
+        prefix[..present].to_vec()
+    }
+
+    #[test]
+    fn a_prefix_stops_after_the_kind_head() {
+        // A frame array of 11 fields and kind 8, then a byte string header
+        // that starts the stored payload. The read returns the two heads only.
+        let bytes = [0x8b, 0x08, 0x58, 0x20, 0xab, 0xab];
+        assert_eq!(prefix_of(&bytes, 0, bytes.len() as u64), [0x8b, 0x08]);
+    }
+
+    #[test]
+    fn a_wide_kind_head_is_read_in_full() {
+        // A kind of 300 needs a three-byte head after the one-byte array head.
+        let bytes = [0x8b, 0x19, 0x01, 0x2c, 0xee];
+        assert_eq!(
+            prefix_of(&bytes, 0, bytes.len() as u64),
+            [0x8b, 0x19, 0x01, 0x2c]
+        );
+    }
+
+    #[test]
+    fn a_prefix_is_bounded_by_the_item_extent() {
+        // The item ends after its array head, so the kind head is not read.
+        let bytes = [0x8b, 0x08, 0xff];
+        assert_eq!(prefix_of(&bytes, 0, 1), [0x8b]);
     }
 }
