@@ -8,7 +8,7 @@
 //! declared length, a wrong commit claim and a torn tail, refuses what it
 //! cannot check, and does not report a payload it does not read.
 
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::io::Cursor;
 use std::num::NonZeroUsize;
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
@@ -20,34 +20,9 @@ use purrdf_gts::v2::{
     read,
 };
 
-/// A source that counts the bytes read through it.
-struct Counting {
-    inner: Cursor<Vec<u8>>,
-    read: u64,
-}
-
-impl Counting {
-    fn new(bytes: &[u8]) -> Self {
-        Self {
-            inner: Cursor::new(bytes.to_vec()),
-            read: 0,
-        }
-    }
-}
-
-impl Read for Counting {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let count = self.inner.read(buffer)?;
-        self.read += count as u64;
-        Ok(count)
-    }
-}
-
-impl Seek for Counting {
-    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        self.inner.seek(position)
-    }
-}
+#[path = "support/counting_source.rs"]
+mod counting_source;
+use counting_source::Counting;
 
 type Walked = (
     Vec<(SegmentSpan, Vec<FrameSpan>)>,
@@ -60,7 +35,10 @@ fn walk(bytes: &[u8]) -> Walked {
 }
 
 fn walk_with(bytes: &[u8], capacity: ReadCapacity) -> Walked {
-    let mut source = Counting::new(bytes);
+    let mut source = Counting {
+        inner: Cursor::new(bytes.to_vec()),
+        read: 0,
+    };
     let mut segments = Vec::new();
     let end = walk_structure(
         &mut source,
