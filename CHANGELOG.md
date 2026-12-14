@@ -130,6 +130,17 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 - The optimization guide and the usage guide are published in The PurRDF Book,
   generated from the crates' `OPTIMIZATIONS.md` sources.
 
+### C ABI
+
+- The committed `purrdf.h` is generated from the `purrdf-capi` sources by the
+  `purrdf-capi-bundle` header generator, with no external header tool.
+  `make capi-header` regenerates it and `make capi-check` compares the
+  generated text with the committed file byte for byte. The generator refuses
+  a construct it cannot reproduce faithfully, naming the file and line: a
+  struct representation other than plain `#[repr(C)]`, an unevaluated `cfg`
+  condition on a declaration, a recursive type, a type name declared twice and
+  an integer literal with no C spelling of the same value.
+
 ## [5.1.1] - 2026-12-05
 
 ### Query fix
