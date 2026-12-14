@@ -59,8 +59,8 @@ override CARGO_POLICY_FUZZ := crates/gts/fuzz
 # merge-base of this ref with HEAD. The pre-commit hook reads the same variable.
 PURRDF_RATCHET_BASE ?= origin/main
 
-.PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
-	capi-build capi-header capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv miri geo-determinism geodtest
+.PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags release-advisory-evidence w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
+	capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv miri geo-determinism geodtest
 
 # The changelog generator is pinned so the detailed CHANGELOG.md history stays
 # byte-reproducible across machines. GitHub uses a separately reviewed summary.
@@ -163,8 +163,6 @@ workspace-gate: ## Run the compiler and hygiene checks behind the hosted `worksp
 	python3 scripts/check-licenses.py
 	python3 scripts/fetch-locked-deps.py
 	python3 scripts/package-licenses.py --self-test
-	python3 scripts/capi-header.py --self-test
-	python3 scripts/build-capi-bundle.py --self-test
 	python3 scripts/build-private-wasm.py --self-test
 	python3 bindings/python/purrdf_build_backend.py --self-test
 	python3 scripts/package-licenses.py --check
@@ -249,8 +247,8 @@ changelog: ## Regenerate the deterministic CHANGELOG.md from conventional-commit
 bump: ## Set the crates.io/PyPI/npm version in lockstep (make bump VERSION=x.y.z).
 	@test -n "$(VERSION)" || { echo "usage: make bump VERSION=x.y.z"; exit 1; }
 	python3 scripts/set-version.py "$(VERSION)"
-	@$(MAKE) --no-print-directory capi-header  # cbindgen derives PURRDF_MINOR from the crate version; a bump without this fails capi-check
 
+release-tags: AUDITED_HEAD := $(shell git rev-parse HEAD)
 release-tags: ## Cut + push rust-v/py-v/npm-v tags for VERSION after coherence checks (make release-tags VERSION=x.y.z).
 	@test -n "$(VERSION)" || { echo "usage: make release-tags VERSION=x.y.z"; exit 1; }
 	@test -z "$$(git status --porcelain)" || { echo "ERROR: working tree is dirty — commit the release bump + changelog first"; exit 1; }
@@ -274,6 +272,7 @@ release-tags: ## Cut + push rust-v/py-v/npm-v tags for VERSION after coherence c
 		! git rev-parse --quiet --verify "refs/tags/$$tag" >/dev/null || { echo "ERROR: local tag $$tag already exists"; exit 1; }; \
 		! git ls-remote --exit-code --tags origin "refs/tags/$$tag" >/dev/null 2>&1 || { echo "ERROR: remote tag $$tag already exists"; exit 1; }; \
 	done
+	@$(MAKE) release-advisory-evidence
 	@echo "Running the complete release preflight before creating any tags..."
 	@$(MAKE) check
 	@$(MAKE) capi-check
@@ -284,17 +283,28 @@ release-tags: ## Cut + push rust-v/py-v/npm-v tags for VERSION after coherence c
 	@$(MAKE) w3c-earl
 	@test -z "$$(git status --porcelain)" || { echo "ERROR: full release preflight changed the working tree"; exit 1; }
 	@branch=$$(git branch --show-current); test "$$branch" = "main" || { echo "ERROR: branch changed during release preflight (currently on $$branch)"; exit 1; }
+	@test "$$(git rev-parse HEAD)" = "$(AUDITED_HEAD)" || { echo "ERROR: HEAD moved from the audited $(AUDITED_HEAD) during release preflight; rerun"; exit 1; }
 	@git fetch --quiet origin main
 	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse refs/remotes/origin/main)" || { echo "ERROR: main moved during release preflight; update main and rerun"; exit 1; }
 	@for tag in "rust-v$(VERSION)" "py-v$(VERSION)" "npm-v$(VERSION)"; do \
 		! git rev-parse --quiet --verify "refs/tags/$$tag" >/dev/null || { echo "ERROR: local tag $$tag appeared during release preflight"; exit 1; }; \
 		! git ls-remote --exit-code --tags origin "refs/tags/$$tag" >/dev/null 2>&1 || { echo "ERROR: remote tag $$tag appeared during release preflight"; exit 1; }; \
 	done
-	git tag "rust-v$(VERSION)"
-	git tag "py-v$(VERSION)"
-	git tag "npm-v$(VERSION)"
+	git tag -a "rust-v$(VERSION)" -m "rust-v$(VERSION)" "$(AUDITED_HEAD)"
+	git tag -a "py-v$(VERSION)" -m "py-v$(VERSION)" "$(AUDITED_HEAD)"
+	git tag -a "npm-v$(VERSION)" -m "npm-v$(VERSION)" "$(AUDITED_HEAD)"
 	git push --atomic origin "rust-v$(VERSION)" "py-v$(VERSION)" "npm-v$(VERSION)"
 	@echo "OK: pushed rust-v$(VERSION), py-v$(VERSION), npm-v$(VERSION)"
+
+release-advisory-evidence: ## Require a successful dependency-advisory audit of HEAD whose lock state equals this tree's.
+	@head=$$(git rev-parse HEAD); \
+		run=$$(gh run list --workflow dependency-advisories.yaml --commit "$$head" --status success --json databaseId --jq '.[0].databaseId // empty') \
+		&& test -n "$$run" || { echo "ERROR: no successful dependency-advisories run exists for $$head; wait for the push run on main or dispatch the workflow, then retry"; exit 1; }; \
+		mkdir -p "$(CURDIR)/target" \
+		&& evidence=$$(mktemp -d "$(CURDIR)/target/advisory-evidence.XXXXXX") \
+		&& gh run download "$$run" --name advisory-evidence --dir "$$evidence" \
+		&& cargo run --locked --quiet -p helper-census --bin advisory-gate -- verify-evidence --root . --evidence "$$evidence" \
+		&& echo "OK: run $$run audited the exact lock state of $$head"
 
 binaryen-prerequisite: ## Require the pinned structural wasm validator used by wasm-link.
 	@test "$$(wasm-opt --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p')" = "$(BINARYEN_VERSION)" || { \
@@ -1162,22 +1172,14 @@ playground: ## Assemble the standalone RDF-1.2 console into $(CARGO_TARGET_DIR)/
 playground-smoke: playground ## Smoke the assembled console's worker dispatch and every pane's package calls (Node-side; a CI gate).
 	PLAYGROUND_OUT="$(abspath $(PLAYGROUND_OUT))" node --test docs/playground/smoke/*.test.mjs
 
-capi-build: ## Build libpurrdf (cdylib + staticlib + header + pkg-config) via cargo-c.
-	cargo capi build -p purrdf-capi
-
-capi-header: ## Regenerate the committed purrdf.h ABI contract from the crate.
-	python3 scripts/capi-header.py --write $(CAPI_HEADER)
-
-capi-check: ## Verify the committed purrdf.h is current + the C smoke links and runs.
-	python3 scripts/capi-header.py --self-test
-	python3 scripts/capi-header.py --check $(CAPI_HEADER)
+capi-check: ## Verify the committed purrdf.h declares the exported functions and the workspace version + the C smoke links and runs.
+	cargo test -p purrdf-capi --bin purrdf-capi-bundle --locked
+	cargo run --locked -q -p purrdf-capi --bin purrdf-capi-bundle -- header --check
 	cargo test -p purrdf-capi --test c_smoke --locked
 
-capi-install: ## Install libpurrdf + purrdf.pc + header to PREFIX (default /usr/local).
-	python3 scripts/package-licenses.py --profile c --check
-	cargo capi install -p purrdf-capi --prefix="$(if $(PREFIX),$(PREFIX),/usr/local)"
-	install -d "$(if $(PREFIX),$(PREFIX),/usr/local)/share/purrdf/licenses"
-	cp -R crates/rdf-capi/licenses/. "$(if $(PREFIX),$(PREFIX),/usr/local)/share/purrdf/licenses/"
+capi-install: capi-bundle ## Install the Linux-only C bundle (libpurrdf, purrdf.pc, header, notices) to PREFIX (default /usr/local).
+	set -e; mkdir -p "$(if $(PREFIX),$(PREFIX),/usr/local)"; set -- target/dist/purrdf-capi-*.tar.gz; test $$# -eq 1 || { echo "FAIL: expected one C bundle in target/dist" >&2; exit 1; }; \
+	tar --strip-components=1 -C "$(if $(PREFIX),$(PREFIX),/usr/local)" -xzf "$$1" --wildcards '*/include/*' '*/lib/*' '*/share/*'
 
 .PHONY: capi-bundle license-bundles python-release-check
 python-release-check: ## Build, audit and jointly install both exact Python distributions.
@@ -1188,4 +1190,4 @@ license-bundles: ## Regenerate recipient license texts, notice inventories and d
 	python3 scripts/package-licenses.py --write
 
 capi-bundle: ## Build and audit the native C distribution, including all recipient notices.
-	python3 scripts/build-capi-bundle.py
+	cargo run --locked -q -p purrdf-capi --bin purrdf-capi-bundle

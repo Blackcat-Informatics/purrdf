@@ -58,6 +58,7 @@ dependencies = [
  "purrdf-regex",
  "purrdf-testkit",
  "purrdf-toml",
+ "purrdf-xsd",
  "syn",
 ]
 

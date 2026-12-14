@@ -30,25 +30,71 @@ stable Rust. The run artifact retains the sources, lockfile and both results.
 To check an older immutable release without publishing again, run
 **Check the published Rust quickstart** from `main` with its `rust-v` tag.
 
-## Cargo dependency advisories
+## Dependency advisories
 
 The [dependency advisory workflow](../.github/workflows/dependency-advisories.yaml)
-checks every tracked Cargo lock on pull requests and daily, and requires the
-workspace, Cap’n Proto codegen, GTS fuzz, and preserve-order consumer locks.
-Its [Cargo advisory policy](../.github/cargo-advisories.toml) scans the locked
-graph with all features and no platform filter. RustSec vulnerability
-matches, yanked versions, missing registry records, and scanner errors fail the
-job. The pinned database commit must be at most seven days old. Update
-`RUSTSEC_REVISION` to a reviewed commit from the
-[RustSec advisory database](https://github.com/RustSec/advisory-db) when the pin
-expires or when a newer snapshot must be assessed.
+audits every shipped lock and installed release tool on pull requests, on pushes
+to `main`, daily, and as a prerequisite job of each release workflow. The
+`advisory-gate` tool of `helper-census` inventories, checks and judges the
+scanners' native reports.
 
-The `cargo-advisory-evidence` Actions artifact retains the source revision,
-Cargo and scanner versions, RustSec revision and commit time, and the SHA-256
-digest of each Cargo lock. Each lockfile has a resolved graph, exact crates.io
-version records with yank flags and checksums, a native RustSec report, and the
-scanner diagnostics. Inspect the diagnostics for the affected package and
-dependency path before changing the lock.
+- **Cargo locks.** Every tracked `Cargo.lock` is scanned by cargo-deny against a
+  RustSec snapshot, with all features and no platform filter. Yanked versions
+  come from the retained crates.io index records.
+- **npm, Python and tool locks.** `package-lock.json`, `uv.lock`, uv script locks
+  and hashed requirements files are scanned by osv-scanner offline, against a
+  GitHub advisory database snapshot. Tracking a lock format with no advisory
+  route (for example `yarn.lock`) fails the audit.
+- **PyPI yanks.** `advisory-gate pypi-pins` lists every registry version that the
+  uv locks and hashed requirements files pin. The audit reads the PyPI release
+  record of each (the `yanked` state of the release and of its files) and fails
+  on a yanked version or a pin without a record. npm has deprecation notices
+  but no yank, so npm locks have no yank check.
+- **Installed release tools.** [`.github/advisory-tools.toml`](../.github/advisory-tools.toml)
+  maps each acquisition key of `release-downloads.tsv` to a package whose
+  advisories are checked, or states why no advisory data exists. A release
+  download missing from the ledger fails the audit.
+- **Snapshots.** Both databases are pinned by commit (`RUSTSEC_REVISION`,
+  `GHSA_REVISION`). A missing, mismatched or older-than-seven-days snapshot fails
+  the run; move the pin to a reviewed upstream commit. A run for a tag judges
+  snapshot age and exception expiry at the tag's tagger date instead of the
+  current time, so every attempt and retry of one release, however late, agrees
+  with the moment the version was authorized, while a tag cut after the pins
+  expired fails at once. `make release-tags` creates annotated tags, and a tag
+  without a tagger date fails the audit; a lightweight tag that was pushed before
+  any publication is deleted locally and on `origin` and created again with
+  `git tag -a`. Runs for a branch, pull request,
+  schedule or dispatch use the current time.
+- **Exceptions.** [`advisory-exceptions.toml`](../advisory-exceptions.toml) is the
+  only way to accept a finding. Each entry names the advisory, package, version,
+  lock, dependency path, compensating control, owner and grant date, and expires
+  within 90 days. Pattern characters, expired entries and entries that no
+  scanner reports fail the run. A Cargo finding is reached through every simple
+  chain from a workspace root to the package, and each chain needs its own
+  entry: an entry for one route does not accept another. A package with more
+  than 128 such chains fails the audit; move to a fixed version instead.
+
+The `advisory-evidence` Actions artifact retains the source revision, the lock
+state digest, snapshot revisions, scanner versions and reports, the resolved
+Cargo graphs, the registry records, the exception ledger and `evaluation.json`.
+
+### Release preparation
+
+The lock state digest covers the SHA-256 of every audited lock and the
+installed tool inventory. `make release-tags` runs `make release-advisory-evidence`,
+which requires a successful audit run of the exact `HEAD` commit and recomputes
+the digest from the tree (`advisory-gate verify-evidence`); any difference
+stops the release. Each tag-triggered release workflow also runs the audit on the tagged
+commit before it publishes; the recovery paths that republish an earlier
+qualified release do not.
+
+The audit tooling, the exception ledger and the tool ledger always come from the
+revision that runs the workflow; the audited source is checked out beside them
+and is only read. A protected-`main` dispatch of the Python release with
+`publish` enabled therefore audits the qualified 5.0.1 source with the gate and
+ledgers of `main`. The locks that the audited source tracks are audited; the set
+of locks that every checkout must ship is enforced on the revision that runs the
+workflow.
 
 ## Cutting a release
 
@@ -67,8 +113,9 @@ make bump VERSION=0.2.2
 # rather than carrying the old values forward, and record the measurement.
 python3 scripts/benchmark-acquire.py --self-test
 
-# 3. Regenerate the committed C-ABI header from the bumped crate version.
-make capi-header
+# 3. Set PURRDF_MAJOR, PURRDF_MINOR and PURRDF_PATCH in the committed C-ABI header
+# to the bumped version; make capi-check fails while they differ.
+make capi-check
 
 # 4. Complete the release notes, preserving existing migration guidance.
 # Rename the Unreleased section to the bumped version and release date.
@@ -105,7 +152,7 @@ is `main` and synchronized with `origin/main`, `scripts/check-versions.py`
 passes, `VERSION` matches the tree, the full changelog section and validated
 reviewed summary exist, and none
 of the three tags already exists locally or remotely. It then runs the Rust and
-wasm workspace gate, the generated C-ABI/header check, the native Python binding
+wasm workspace gate, the C-ABI header check, the native Python binding
 suite, the optimized npm/wasm package tests, and `make w3c-earl`, which
 regenerates the two W3C SHACL implementation reports for the commit about to be
 tagged. Only after every
@@ -475,7 +522,7 @@ After the release commit is on `main` and all Trusted Publisher entries exist,
 push one release tag:
 
 ```sh
-git tag rust-v0.1.5
+git tag -a rust-v0.1.5 -m "rust-v0.1.5"
 git push origin rust-v0.1.5
 ```
 
@@ -554,7 +601,9 @@ The workflow compares the remote `py-v5.0.1` tag with the pinned commit and
 builds all wheel candidates from that locked checkout. The dispatch rehearses
 the build and verification by default. Enable `publish` to add the missing
 wheels while preserving the four original PyPI files and their recorded
-digests.
+digests. A publishing dispatch first runs the dependency advisory audit on the
+pinned commit with the gate and ledgers of the dispatching `main`, because that
+commit predates them.
 The backfill installs the already published shadow wheel in every platform
 lane after verifying its pinned digest. Rehearsals have a separate concurrency
 group from publication.
@@ -592,7 +641,7 @@ runner CPU.
 After the release commit is on `main` and both project publishers are configured:
 
 ```sh
-git tag py-v0.1.5
+git tag -a py-v0.1.5 -m "py-v0.1.5"
 git push origin py-v0.1.5
 ```
 
@@ -627,7 +676,7 @@ own version field, and the shared bump command keeps it coherent. For a separate
 authorized single-lane publication, use the corresponding already-bumped version:
 
 ```sh
-git tag npm-v0.1.5
+git tag -a npm-v0.1.5 -m "npm-v0.1.5"
 git push origin npm-v0.1.5
 ```
 

@@ -31,7 +31,7 @@ not tag.
 2. Re-key the version-keyed WatDiv pins in `scripts/benchmark-acquire.py`, then
    run its self-test. Re-measure the answer counts under the new binary and
    record the measurement. Do not carry old values forward.
-3. `make capi-header`, to regenerate the committed C-ABI header.
+3. Set `PURRDF_MAJOR`, `PURRDF_MINOR` and `PURRDF_PATCH` in the committed C-ABI header to the version; `make capi-check` fails while they differ.
 4. Changelog: rename `## [Unreleased]` to the version and release date, and
    preserve hand-written migration notes. Use `make changelog` only for
    history-generated notes, and only after the bump.
@@ -47,6 +47,10 @@ not tag.
 
 - `python3 scripts/check-versions.py` passes, and `VERSION` matches the tree.
 - `python3 scripts/check-release-notes.py` passes.
+- Once the release commit is on `main`, `make release-advisory-evidence` shows
+  that a dependency-advisories run audited that exact commit and lock state. A
+  failure means the audit is missing, stale or from other locks: fix the cause,
+  do not edit the evidence. Report the run it names in the handoff.
 - The working tree is clean and the release commit is ready. Commit through
   the normal hooks, with the repository's commit message style and no agent
   credits.

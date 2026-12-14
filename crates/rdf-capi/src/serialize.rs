@@ -374,11 +374,11 @@ pub unsafe extern "C" fn purrdf_serialize_empty_named_graphs_dropped(
 /// The pointer and length are valid only for the duration of the call: the bytes are
 /// the serializer's staging window and are reused immediately afterwards. A callback
 /// that needs to keep them must copy them.
-/// The alias itself carries the `Option`, which is what lets cbindgen emit a plain
+/// The alias itself carries the `Option`, which is what makes the header declare a plain
 /// nullable C function pointer. Spelled `Option<PurrdfWriteCallback>` at the
-/// parameter instead, cbindgen cannot see through the alias and emits an opaque
-/// `Option_PurrdfWriteCallback` struct — a header that compiles and that no C caller
-/// can actually pass a function to.
+/// parameter instead, the header would need an opaque `Option_PurrdfWriteCallback`
+/// struct — a declaration that compiles and that no C caller can actually pass a
+/// function to.
 pub type PurrdfWriteCallback =
     Option<unsafe extern "C" fn(chunk: *const u8, len: usize, user_data: *mut c_void) -> i32>;
 

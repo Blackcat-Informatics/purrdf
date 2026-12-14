@@ -4136,14 +4136,14 @@ fn invalid_graph_match_kind_yields_invalid_argument() {
 ///
 /// THE GATE FOR A DEFECT THIS SUITE ALREADY HIT. Six session services were first written
 /// with a Rust macro. They compiled, they were `#[unsafe(no_mangle)]`, and they were
-/// exported from the cdylib — but **cbindgen does not expand macros**, so none of them
-/// reached `include/purrdf.h`. Every Rust-side test passed while no C caller could name
+/// exported from the cdylib — but **the header check does not expand macros**, so none of them
+/// were compared with `include/purrdf.h`. Every Rust-side test passed while no C caller could name
 /// them: an exported symbol nobody can reach is exactly the dark capability the session
-/// work exists to remove, and `make capi-check` could not see it because the header it
-/// compares against was itself missing them.
+/// work exists to remove, and `make capi-check` could not see it because its scanner reads
+/// items, not expansions.
 ///
 /// Scans the crate source for `no_mangle` entry points rather than listing them, so a new
-/// one written in a way cbindgen cannot see fails here on the day it lands.
+/// one written in a way the scanner cannot see fails here on the day it lands.
 #[test]
 fn every_exported_entry_point_is_declared_in_the_committed_header() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -4158,7 +4158,10 @@ fn every_exported_entry_point_is_declared_in_the_committed_header() {
         {
             let path = entry.path();
             if path.is_dir() {
-                stack.push(path);
+                // The bundle binary holds scanner fixtures, not ABI entry points.
+                if entry.file_name() != "bin" {
+                    stack.push(path);
+                }
                 continue;
             }
             if path.extension().is_none_or(|e| e != "rs") {
@@ -4198,7 +4201,7 @@ fn every_exported_entry_point_is_declared_in_the_committed_header() {
     assert!(
         undeclared.is_empty(),
         "exported from the cdylib but absent from include/purrdf.h, so unreachable from C: \
-         {undeclared:?} — if these were written with a macro, write them out: cbindgen does \
+         {undeclared:?} — if these were written with a macro, write them out: the scanner does \
          not expand macros"
     );
 }

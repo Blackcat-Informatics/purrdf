@@ -214,6 +214,11 @@ fn record_is_bound(
     step: &RunStep<'_>,
 ) -> bool {
     let command = shell_code(&commands[acquisition].1);
+    if record.kind == "registry-metadata" {
+        // The fetch is a command substitution, which the general grammar refuses;
+        // this kind checks its own, narrower grammar.
+        return registry_metadata_proof(command, commands, acquisition, record);
+    }
     let parsed = ParsedShell::new(command);
     if !parsed.separators.is_empty()
         || parsed
@@ -286,6 +291,192 @@ fn record_is_bound(
         }
         _ => false,
     }
+}
+
+/// The only registry metadata endpoints a `registry-metadata` record may name.
+const REGISTRY_METADATA_PREFIXES: &[&str] = &["https://pypi.org/pypi/"];
+
+/// The token with any surrounding quote removed.
+fn bare_shell_token(token: &str) -> &str {
+    token.trim_matches(['"', '\''])
+}
+
+/// Whether a `curl` fetch reads only registry metadata that jq alone consumes.
+///
+/// The fetch must be an HTTPS-only `curl` of one URL under the record's allowed
+/// prefix, assigned to a variable, with no output file, config file or
+/// redirection. It must be the only network command in its step, and the
+/// variable may afterwards be tested for emptiness, reset, or given to jq as a
+/// here-string, and nothing else.
+fn registry_metadata_proof(
+    command: &str,
+    commands: &[(usize, String)],
+    acquisition: usize,
+    record: &InventoryRecord<'_>,
+) -> bool {
+    let prefix = record.verification;
+    if !REGISTRY_METADATA_PREFIXES.contains(&prefix) {
+        return false;
+    }
+    let code = shell_code(command);
+    if code.contains(['>', '<', '`', '|', ';', '&', '\n', '\\']) || code.contains("${{") {
+        return false;
+    }
+    let Some((variable, rest)) = code.split_once("=\"$(") else {
+        return false;
+    };
+    let Some(inner) = rest.strip_suffix(")\"") else {
+        return false;
+    };
+    if variable.is_empty()
+        || !variable
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        || inner.contains(")\"")
+        || inner.contains("$(")
+    {
+        return false;
+    }
+    let tokens = shell_tokens(inner);
+    let bare: Vec<&str> = tokens.iter().map(|token| bare_shell_token(token)).collect();
+    let curl = match bare.as_slice() {
+        ["curl", ..] => 0,
+        ["timeout", seconds, "curl", ..]
+            if !seconds.is_empty() && seconds.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            2
+        }
+        _ => return false,
+    };
+    let Some(url) = curl_transfer_url(&bare[curl + 1..]) else {
+        return false;
+    };
+    if !inner.contains(record.selector)
+        || !url.starts_with(prefix)
+        || url.contains(['@', ' '])
+        || url.contains("$(")
+    {
+        return false;
+    }
+    let plain = format!("${variable}");
+    let braced = format!("${{{variable}}}");
+    commands.iter().enumerate().all(|(index, (_, other))| {
+        if index == acquisition {
+            return true;
+        }
+        let other = shell_code(other);
+        if other.is_empty() {
+            return true;
+        }
+        if acquires_code(other) {
+            return false;
+        }
+        let Some(uses) = variable_uses(other, variable) else {
+            return false;
+        };
+        if index < acquisition || uses == 0 {
+            return true;
+        }
+        if uses != 1 || nested_shell_execution(other) {
+            return false;
+        }
+        let tokens = shell_tokens(other);
+        let words: Vec<&str> = tokens.iter().map(|token| bare_shell_token(token)).collect();
+        let reference = [plain.as_str(), braced.as_str()];
+        let program = words.iter().find(|word| {
+            !matches!(
+                **word,
+                "if" | "elif" | "while" | "until" | "then" | "do" | "!"
+            )
+        });
+        let jq_here_string = program == Some(&"jq")
+            && words
+                .windows(2)
+                .any(|pair| pair[0] == "<<<" && reference.contains(&pair[1]));
+        let emptiness_test = words.windows(4).any(|quad| {
+            quad[0] == "[["
+                && matches!(quad[1], "-z" | "-n")
+                && reference.contains(&quad[2])
+                && quad[3] == "]]"
+        });
+        jq_here_string || emptiness_test
+    })
+}
+
+/// The one transfer URL of a `curl` invocation whose options are all understood, or `None`.
+///
+/// Only options that cannot redirect the request, name another destination, or change what
+/// is read or written are accepted; any other option, and any number of operands but one, is
+/// refused, so the operand it returns is the URL curl transfers from.
+fn curl_transfer_url<'a>(arguments: &[&'a str]) -> Option<&'a str> {
+    const PLAIN: &[&str] = &[
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--tlsv1.2",
+        "--tlsv1.3",
+    ];
+    const WITH_OPERAND: &[&str] = &[
+        "--max-time",
+        "--connect-timeout",
+        "--retry",
+        "--retry-delay",
+    ];
+    let mut operands = Vec::new();
+    let mut https_only = false;
+    let mut fail = false;
+    let mut remaining = arguments.iter().copied();
+    while let Some(argument) = remaining.next() {
+        if argument == "--proto" {
+            https_only = remaining.next() == Some("=https");
+            if !https_only {
+                return None;
+            }
+        } else if argument == "--proto=https" {
+            https_only = true;
+        } else if PLAIN.contains(&argument) {
+            fail |= argument == "--fail";
+        } else if WITH_OPERAND.contains(&argument) {
+            let value = remaining.next()?;
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+        } else if argument.starts_with('-') {
+            return None;
+        } else {
+            operands.push(argument);
+        }
+    }
+    match operands.as_slice() {
+        [url] if https_only && fail && url.starts_with("https://") => Some(url),
+        _ => None,
+    }
+}
+
+/// How many times `code` expands `variable` as `$variable` or `${variable}`, or `None` when it
+/// expands it in a form that can carry the value elsewhere (`${variable:-}`, `${variable%x}`,
+/// `${variable[0]}`) and so cannot be followed.
+fn variable_uses(code: &str, variable: &str) -> Option<usize> {
+    let mut uses = 0;
+    for (start, _) in code.match_indices('$') {
+        let rest = &code[start + 1..];
+        if let Some(braced) = rest.strip_prefix('{') {
+            let Some(after) = braced.strip_prefix(variable) else {
+                continue;
+            };
+            if after.starts_with('}') {
+                uses += 1;
+            } else if !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+                return None;
+            }
+        } else if let Some(after) = rest.strip_prefix(variable)
+            && !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        {
+            uses += 1;
+        }
+    }
+    Some(uses)
 }
 
 fn digest_proof_before_use(
@@ -1446,14 +1637,12 @@ fn derived_path(path: &str) -> bool {
         "${extracted}/",
         "$install_dir/",
         "${install_dir}/",
-        "$cargo_c_source/",
-        "${cargo_c_source}/",
         "$PURRDF_RELEASE_SOURCE/",
         "${PURRDF_RELEASE_SOURCE}/",
     ]
     .iter()
     .any(|prefix| path.starts_with(prefix))
-        || matches!(path, "$source" | "$cargo_c_source")
+        || matches!(path, "$source")
 }
 
 fn canonical_safe_pipeline(parsed: &ParsedShell, artifact: &str) -> bool {
@@ -3728,16 +3917,9 @@ fn moving_selector_command(line: &str, source: &str) -> Option<&'static str> {
         let exact_registry = package.is_some_and(exact_cargo_identity)
             && version.is_some_and(exact_package_version)
             && tokens.contains(&"--locked");
-        let exact_local = [
-            ("$cargo_c_archive", "$cargo_c_source"),
-            ("$archive", "$source"),
-        ]
-        .iter()
-        .any(|(archive, extracted)| {
-            lower.contains(&format!(" --path \"{extracted}\""))
-                && lower.contains(" --locked")
-                && verified_local_archive(source, archive, extracted, line)
-        });
+        let exact_local = lower.contains(" --path \"$source\"")
+            && lower.contains(" --locked")
+            && verified_local_archive(source, "$archive", "$source", line);
         let exact = exact_registry || exact_local;
         if !exact {
             return Some("a cargo install without an exact version and lockfile");
@@ -4154,6 +4336,16 @@ fn check_inventory_records(
                 if !valid {
                     findings.push(format!(
                         "{INVENTORY}:{line}: {name} lacks a selected source lock in {source}"
+                    ));
+                }
+            }
+            "registry-metadata" => {
+                if !REGISTRY_METADATA_PREFIXES.contains(&verification)
+                    || !selector.starts_with(verification)
+                    || !source_text.contains(verification)
+                {
+                    findings.push(format!(
+                        "{INVENTORY}:{line}: {name} names no allowed registry metadata endpoint prefix selecting its fetch in {source}"
                     ));
                 }
             }

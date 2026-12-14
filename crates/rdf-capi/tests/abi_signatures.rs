@@ -64,7 +64,7 @@ WHAT TO DO
      crate README so a C consumer learns why their build broke.
      Do NOT add a `_v2` entry point: two exported functions for one job is the
      duplication this library exists to delete.
-  3. Regenerate the header: `make capi-header` (never hand-edit `include/purrdf.h`).
+  3. Edit `include/purrdf.h` by hand to match (`make capi-check` compares its function names with the exports).
   4. Rewrite `crates/rdf-capi/tests/abi_signatures.snapshot` with the ACTUAL
      block printed above, verbatim.
   5. Re-run: `cargo test -p purrdf-capi --test abi_signatures && make capi-check`.";
@@ -142,7 +142,7 @@ fn exported_prototypes() -> BTreeSet<String> {
     assert!(
         !prototypes.is_empty(),
         "no exported prototypes were recovered from include/purrdf.h — the \
-         extractor in {} no longer matches the header cbindgen emits, so this \
+         extractor in {} no longer matches the header layout, so this \
          freeze is not protecting anything. Fix the extractor before touching \
          the snapshot.",
         file!()

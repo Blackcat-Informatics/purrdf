@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+name: Install the verified OSV scanner
+description: Install the repository-digest-pinned osv-scanner binary for lockfile advisory checks.
+runs:
+  using: composite
+  steps:
+    - name: Install osv-scanner
+      shell: bash
+      run: |
+        set -euo pipefail
+        artifact=osv-scanner_linux_amd64; digest=fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+        archive="$RUNNER_TEMP/$artifact"
+        runtime="$RUNNER_TEMP/purrdf-osv-scanner"
+        # release-download: osv-scanner-runtime
+        curl --fail --location --proto '=https' --tlsv1.2 --max-time 180 \
+          --output "$archive" "https://github.com/google/osv-scanner/releases/download/v2.7.1/$artifact"
+        test "$(openssl dgst -sha256 -r "$archive" | awk '{print $1}')" = "$digest"
+        mkdir -p "$runtime"
+        install -m 0755 "$archive" "$runtime/osv-scanner"
+        printf '%s\n' "$runtime" >> "$GITHUB_PATH"
+    - name: Check the installed osv-scanner version
+      shell: bash
+      run: |
+        set -euo pipefail
+        osv-scanner --version | grep -E '^osv-scanner version: 2\.7\.1$'

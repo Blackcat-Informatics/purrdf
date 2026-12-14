@@ -428,8 +428,8 @@ RDF/JS 形态的 API 还暴露 SPARQL、SHACL、推理、投影与静态的 RDF 
 ### C 与 CLI
 
 [`libpurrdf`](./crates/rdf-capi/) 通过一个 panic 安全的 C ABI 暴露解析、序列化、迭代、
-变更、SPARQL、验证、推理与 GTS。`make capi-build` 用 cargo-c 构建该库；
-`make capi-bundle` 准备一个可重定位的头文件/库分发包，附带面向接收者的声明。已提交的
+变更、SPARQL、验证、推理与 GTS。`make capi-bundle` 直接用 Cargo 构建该库，
+并准备一个可重定位的头文件/库分发包，附带面向接收者的声明。已提交的
 [`purrdf.h`](./crates/rdf-capi/include/purrdf.h) 会对照生成输出进行检查。
 
 [CLI](./crates/cli/) 提供 `convert`、`query`、`update`、`reason`、`entails`、

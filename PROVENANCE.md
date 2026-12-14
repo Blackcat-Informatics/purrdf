@@ -707,9 +707,10 @@ follows the documented Node.js, npm, Python and Cargo startup controls.
 
 ## C ABI verification tool
 
-The Ubuntu C ABI job uses the upstream cargo-c 0.10.23 Linux x86-64
-musl release. The workflow verifies its SHA-256 before running the
-header and smoke gate. [Upstream cargo-c release](https://github.com/lu-zero/cargo-c/releases/tag/v0.10.23)
+The C ABI header is the committed `crates/rdf-capi/include/purrdf.h`. The bundle
+binary compares its function declarations with the `no_mangle` exports of
+`crates/rdf-capi/src` and its version macros with the workspace version, using
+only the standard library.
 
 ## Vendored generated projections (`generated/queries/`)
 

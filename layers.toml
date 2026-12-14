@@ -87,7 +87,7 @@ deps = []
 
 [[crate]]
 name = "helper-census"
-deps = ["purrdf-regex", "purrdf-glob", "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-testkit", "purrdf-toml"]
+deps = ["purrdf-regex", "purrdf-glob", "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-testkit", "purrdf-toml", "purrdf-xsd"]
 
 [[crate]]
 name = "purrdf-deflate"

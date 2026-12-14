@@ -97,7 +97,7 @@ and publisher settings. The complete setup and historical bootstrap receipts
 are in the release process document linked above.
 
 Eleven workspace members are deliberately never published to crates.io:
-`purrdf-args` (the command-line argument parser), `purrdf-capi` (built via cargo-c and distributed as `libpurrdf`),
+`purrdf-args` (the command-line argument parser), `purrdf-capi` (built directly with Cargo and distributed as `libpurrdf`),
 `purrdf-sparql-conformance` (the test harness), `purrdf-shacl-conformance`
 (checkout-bound SHACL corpus fixtures), `purrdf-hash-conformance` (frozen-vector
 suites), `purrdf-cli` (the command-line binary), `purrdf-envelope-probe`
@@ -126,8 +126,9 @@ write the reviewed short summary at `docs/releases/<version>.md`. Use
 # 1. Bump the release versions in lockstep (fails unless they end up equal).
 make bump VERSION=0.2.2
 
-# 2. Regenerate the committed C-ABI header from the bumped crate version.
-make capi-header
+# 2. Set PURRDF_MAJOR, PURRDF_MINOR and PURRDF_PATCH in the committed C-ABI header
+# to the bumped version; make capi-check fails while they differ.
+make capi-check
 
 # 3. Complete the changelog and reviewed summary, preserving migration guidance.
 
@@ -146,7 +147,7 @@ locally or remotely. It then
 runs these gates in order:
 
 1. `make check`: the Rust and wasm workspace gate and repository hygiene.
-2. `make capi-check`: the generated C-ABI/header check and linked C smoke.
+2. `make capi-check`: the C-ABI header check and linked C smoke.
 3. `make pytest`: the native Python binding suite.
 4. `make python-release-check`: build and audit both Python wheel/sdist pairs,
    check them with the pinned publisher tools, and install them together.

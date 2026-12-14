@@ -1,0 +1,117 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+# The installed release tools whose advisories the audit checks, read by
+# `advisory-gate` (.github/workflows/dependency-advisories.yaml). Every
+# acquisition key in release-downloads.tsv that is not a lock appears here once:
+# as a [[tool]] that the scanner resolves through its ecosystem's advisory data,
+# or as an [[unscanned]] entry that states why no advisory data exists.
+#
+# [[tool]]: key = the acquisition key; ecosystem = crates.io, npm, PyPI or Go;
+# package = the ecosystem's package name; version = the installed version, which
+# must appear in the download row or its source file. A source that reads the
+# version at run time from a pin instead names it in `pin = "path|prefix"`: the
+# source file must contain the prefix, and the file at path must hold a line that
+# starts with the prefix followed by the version.
+
+[[tool]]
+key = "cargo-deny-runtime"
+ecosystem = "crates.io"
+package = "cargo-deny"
+version = "0.20.2"
+
+[[tool]]
+key = "mdbook"
+ecosystem = "crates.io"
+package = "mdbook"
+version = "0.5.3"
+
+[[tool]]
+key = "mdbook-i18n"
+ecosystem = "crates.io"
+package = "mdbook-i18n-helpers"
+version = "0.4.0"
+pin = "Makefile|MDBOOK_I18N_HELPERS_VERSION := "
+
+[[tool]]
+key = "wasm-bindgen-cli"
+ecosystem = "crates.io"
+package = "wasm-bindgen-cli"
+version = "0.2.130"
+pin = "Cargo.toml|wasm-bindgen = \"="
+
+[[tool]]
+key = "npm-cli"
+ecosystem = "npm"
+package = "npm"
+version = "11.6.4"
+
+[[tool]]
+key = "uv-runtime"
+ecosystem = "PyPI"
+package = "uv"
+version = "0.13.10"
+
+[[tool]]
+key = "uv-policy-wheel"
+ecosystem = "PyPI"
+package = "uv"
+version = "0.13.10"
+
+[[tool]]
+key = "uv-qualification-runtime"
+ecosystem = "PyPI"
+package = "uv"
+version = "0.13.10"
+
+[[tool]]
+key = "osv-scanner-runtime"
+ecosystem = "Go"
+package = "github.com/google/osv-scanner/v2"
+version = "2.7.1"
+
+[[tool]]
+key = "syft-runtime"
+ecosystem = "Go"
+package = "github.com/anchore/syft"
+version = "1.42.3"
+
+[[unscanned]]
+key = "binaryen"
+reason = "Binaryen publishes no advisory data in an ecosystem the scanners read; the release is digest-pinned."
+
+[[unscanned]]
+key = "node-runtime"
+reason = "Node.js publishes no advisory data in an ecosystem the scanners read; the release is digest-pinned."
+
+[[unscanned]]
+key = "python-runtime"
+reason = "CPython publishes no advisory data in an ecosystem the scanners read; the release is digest-pinned."
+
+[[unscanned]]
+key = "python-qualification-runtime"
+reason = "CPython publishes no advisory data in an ecosystem the scanners read; the release is digest-pinned."
+
+[[unscanned]]
+key = "python-policy-image"
+reason = "The policy container is pinned by image digest; its contents are not enumerated by any lock the scanners read."
+
+[[unscanned]]
+key = "rust-runtime"
+reason = "RustSec lists toolchain advisories under rust/, none newer than a fix in 1.58.1, and the pinned toolchain is far newer; no scanner matches a toolchain version."
+
+[[unscanned]]
+key = "rust-policy-runtime"
+reason = "RustSec lists toolchain advisories under rust/, none newer than a fix in 1.58.1, and the pinned toolchain is far newer; no scanner matches a toolchain version."
+
+[[unscanned]]
+key = "rust-standalone-runtime"
+reason = "RustSec lists toolchain advisories under rust/, none newer than a fix in 1.58.1, and the pinned toolchain is far newer; no scanner matches a toolchain version."
+
+[[unscanned]]
+key = "published-crate"
+reason = "This row verifies the registry record of the crate just published; it installs no tool."
+
+[[unscanned]]
+key = "pypi-release-record"
+reason = "The PyPI release record is registry metadata read by the yank check, which is itself the advisory data for this download; no package is installed or scanned from it."

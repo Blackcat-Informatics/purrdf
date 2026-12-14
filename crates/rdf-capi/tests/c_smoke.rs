@@ -105,7 +105,7 @@ fn c_abi_smoke() -> std::io::Result<()> {
         "--message-format=json-render-diagnostics",
     ]);
     cargo_build.current_dir(root);
-    let output = phases.run("cargo-cdylib-preparation", &mut cargo_build)?;
+    let output = phases.run("cdylib-preparation", &mut cargo_build)?;
     let artifact = phases.check("cargo-artifact-validation", || {
         phases::cdylib(
             &phases::cargo_messages(&output.stdout, false)?,
