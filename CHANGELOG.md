@@ -15,6 +15,22 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   including segments an append writer opens with a resync opener. It verifies
   the identifier chain from each opener and each commit's count and root,
   reports a torn tail, and does not verify payload bytes.
+- `purrdf_gts::v2::forward::Stream::sealed_end` reports the absolute offset at
+  which the bytes fed so far end on a committed segment with nothing after it,
+  and `None` otherwise. Every earlier segment must itself have been committed
+  or closed and undamaged, and a closable segment closes only through a
+  locator that passes its check.
+- `Stream::starting_at` and `Stream::restart_at` read a file from a known
+  segment boundary and report absolute offsets. A start that is not an opener
+  fails as one at offset zero does. Lineage findings cover only the segments
+  the stream reads.
+
+### Changed
+
+- A forward `Stream` is at most 16 KiB inline; its per-frame capture, open
+  segment and lost-byte run are boxed. Recovery from a failed item replays
+  retained bytes from a queue instead of recursing, so a read's stack use no
+  longer depends on its input.
 
 ### Security
 

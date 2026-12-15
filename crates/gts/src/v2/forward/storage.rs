@@ -258,6 +258,13 @@ impl Storage<'_> {
         }
     }
 
+    /// Whether the last hint is a placed locator whose distance names the
+    /// segment's last index frame. Only such a locator closes the segment.
+    pub(super) fn closed_by_locator(&self) -> bool {
+        self.locator
+            .is_some_and(|(item, hint)| item == IndexStorageItem::Locator && hint.problem.is_none())
+    }
+
     pub(super) fn findings(&self) -> [Option<Finding>; 2] {
         [
             self.offsets
