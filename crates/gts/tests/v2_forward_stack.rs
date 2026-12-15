@@ -36,7 +36,7 @@ fn segment(commit: bool) -> Vec<u8> {
 
 /// Deterministic noise, so the families are reproducible.
 fn noise(length: usize) -> Vec<u8> {
-    purrdf_testkit::rng::splitmix64_bytes(length, 0x9e37_79b9_7f4a_7c15)
+    purrdf_testkit::rng::splitmix64_bytes(length, 0x1941_c0de_5eed_0001)
 }
 
 /// A file of one segment followed by `count` resync segments that the
