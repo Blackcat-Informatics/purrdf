@@ -1038,7 +1038,7 @@ fn compile_records(
             return Err(fail("a record has at least one member"));
         };
         let count = accesses[*first as usize].count;
-        for (position, slot) in members.iter().enumerate() {
+        for slot in &members {
             let access = &accesses[*slot as usize];
             if access.kind == Kind::Presence {
                 return Err(fail("presence maps change through their governed field"));
@@ -1046,9 +1046,16 @@ fn compile_records(
             if access.count != count {
                 return Err(fail("members share one element count"));
             }
-            if members[..position].contains(slot) {
-                return Err(fail("members are distinct"));
-            }
+        }
+        // Duplicates are found in one pass over a sorted admitted copy, so the
+        // check costs n log n rather than a rescan of every prefix. The members
+        // keep their declared order for reads, writes and the pin.
+        let mut sorted = Vec::new();
+        memory.reserve(&mut sorted, members.len())?;
+        sorted.extend_from_slice(&members);
+        sorted.sort_unstable();
+        if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(fail("members are distinct"));
         }
         Ok(RecordDef {
             id: record.id,

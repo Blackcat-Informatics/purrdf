@@ -242,6 +242,20 @@ fn the_admitted_rdf_domain_round_trips() {
             .write(&mut image, name, *index, Some(term), TermFidelity::Exact)
             .expect("an admitted canonical term");
     }
+    let present = literal("-12", XsdDatatype::Short);
+    binding
+        .write(
+            &mut image,
+            "temperature",
+            2,
+            Some(&present),
+            TermFidelity::Exact,
+        )
+        .expect("a present governed element");
+    assert_eq!(
+        binding.read(&image, "temperature", 2).expect("readable"),
+        Some(present)
+    );
     binding
         .write(&mut image, "temperature", 2, None, TermFidelity::Exact)
         .expect("a governed field can be absent");

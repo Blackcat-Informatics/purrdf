@@ -120,6 +120,7 @@ enum Form {
 struct Bound<'a> {
     name: &'static str,
     id: u32,
+    layout: &'a Layout,
     field: FieldRef,
     kind: Kind,
     form: Form,
@@ -265,6 +266,7 @@ impl<'a> LayoutBinding<'a> {
             fields.push(Bound {
                 name,
                 id: *id,
+                layout,
                 field,
                 kind: info.kind,
                 form,
@@ -489,12 +491,14 @@ impl Bound<'_> {
                 Value::Bytes(scratch)
             }
             (None, Scalar::Text(text)) => {
+                // The layout's compiled index returns the table position of the
+                // value, found by binary search rather than a scan of the table.
                 let position = self
-                    .table
-                    .iter()
-                    .position(|value| value.as_slice() == text.as_bytes())
+                    .layout
+                    .table_position(self.field, text.as_bytes())
+                    .map_err(|_| self.unadmitted("the text is not a value of the table"))?
                     .ok_or_else(|| self.unadmitted("the text is not a value of the table"))?;
-                Value::Reference(position as u64)
+                Value::Reference(position)
             }
             _ => return Err(self.value_error(ValueError::Representation)),
         })
