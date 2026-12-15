@@ -457,6 +457,28 @@ fn matrix_slice(row: &str) -> String {
     format!("matrix/{}", slug.trim_matches('-'))
 }
 
+/// `text` without ANSI control sequences: each `ESC [` parameter run and its
+/// final byte (`0x40` to `0x7e`) are removed, and the rest is kept as written.
+fn without_escapes(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            plain.push(c);
+            continue;
+        }
+        if chars.next() != Some('[') {
+            continue;
+        }
+        for final_byte in chars.by_ref() {
+            if ('\u{40}'..='\u{7e}').contains(&final_byte) {
+                break;
+            }
+        }
+    }
+    plain
+}
+
 /// Whether `text` starts with a libtest outcome.
 fn is_outcome(text: &str) -> bool {
     // A harness record printed straight after the outcome shares its line.
@@ -495,8 +517,11 @@ fn libtest_lines(row: &Row, root: &Path, findings: &mut Vec<String>) -> Vec<Line
     let mut binaries: BTreeMap<String, usize> = BTreeMap::new();
     let mut current: Option<(String, String)> = None;
     let mut pending: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-    for text in row.log.lines() {
-        let text = text.trim();
+    for raw in row.log.lines() {
+        // Cargo colours its output when the job asks for colour, so a `Running`
+        // line can arrive wrapped in SGR codes; the libtest format is the plain text.
+        let plain = without_escapes(raw);
+        let text = plain.trim();
         if let Some(rest) = text.strip_prefix("Running ") {
             let Some((path, binary)) = rest.split_once(" (") else {
                 continue;
@@ -802,6 +827,18 @@ mod tests {
              \"log\":\"{escaped}\"}}]}}"
         );
         std::fs::write(dir.join("one.json"), text).expect("write the shard file");
+    }
+
+    /// A libtest log that cargo coloured, as CI prints it, reads the same as
+    /// the plain one: the test binary's `Running` line keeps its name.
+    #[test]
+    fn coloured_libtest_lines_read_as_plain_text() {
+        let coloured = "\u{1b}[1m\u{1b}[92m     Running\u{1b}[0m tests/iri_suite.rs (target/x)";
+        assert_eq!(
+            super::without_escapes(coloured),
+            "     Running tests/iri_suite.rs (target/x)"
+        );
+        assert_eq!(super::without_escapes("test a ... ok"), "test a ... ok");
     }
 
     /// `--export` refuses to hand a peer an inventory the logs did not
