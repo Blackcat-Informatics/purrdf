@@ -2,11 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! Typed JSON, CBOR and YAML behavior at the model and wire boundaries.
-use std::collections::HashMap;
 use std::{borrow::Cow, error::Error as _};
 
-use purrdf_hash::fixed::FixedState;
-use purrdf_lex::allocation::{Ceiling, Memory, Resident};
+use purrdf_lex::allocation::{Ceiling, Memory};
 use purrdf_model::{
     Codec, Compound, Describe, DocumentAccount, DocumentStorage, Encode, EnumTag, Event,
     InputLimits, ModelErrorKind, ModelPath, OrderedMap, PathSegment, ReadHint, Scalar, Shape,
@@ -566,7 +564,6 @@ struct Settings {
     mode: Mode,
     levels: OrderedMap<Level, u8>,
     by_name: OrderedMap<String, Mode>,
-    hashed: HashMap<String, u8, FixedState>,
     pair: (bool, Box<Mode>),
     window: [usize; 2],
     offset: isize,
@@ -589,11 +586,6 @@ fn settings() -> Settings {
             ],
         )
         .unwrap(),
-        hashed: ["z", "y", "x"]
-            .into_iter()
-            .zip(1..)
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect(),
         pair: (true, Box::new(Mode::Off)),
         window: [0, usize::MAX],
         offset: isize::MIN,
@@ -602,7 +594,7 @@ fn settings() -> Settings {
 
 /// Every variant shape, maps, tuples, boxes, fixed arrays and pointer-sized
 /// integers survive JSON, CBOR and YAML, and the JSON bytes state the external
-/// enum representation and the key order of a hash map.
+/// enum representation and the key order of an ordered map built out of order.
 #[test]
 fn derived_enums_and_maps_round_trip_through_json_cbor_and_yaml() {
     let value = settings();
@@ -613,7 +605,7 @@ fn derived_enums_and_maps_round_trip_through_json_cbor_and_yaml() {
         concat!(
             r#"{{"mode":{{"Named":{{"label":"main","weight":3}}}},"levels":{{"Low":1,"High":2}},"#,
             r#""by_name":{{"a":"Off","b":{{"Fixed":7}},"c":{{"Range":[-1,2]}}}},"#,
-            r#""hashed":{{"x":3,"y":2,"z":1}},"pair":[true,"Off"],"#,
+            r#""pair":[true,"Off"],"#,
             r#""window":[0,{}],"offset":{}}}"#
         ),
         usize::MAX,
@@ -781,7 +773,6 @@ fn enum_map_and_width_refusals_keep_their_valid_neighbours() {
         assert_eq!(error.path().unwrap(), [PathSegment::Index(1)]);
     };
     once(read::<OrderedMap<String, u8>>(&cbor, &repeated).unwrap_err());
-    once(read::<HashMap<String, u8, FixedState>>(&cbor, &repeated).unwrap_err());
     assert_eq!(
         read::<OrderedMap<String, u8>>(&cbor, &distinct).unwrap(),
         OrderedMap::from_entries(
@@ -1063,42 +1054,20 @@ fn the_enum_adapters_charge_their_frames_to_the_document_account() {
     assert_eq!(room.get_ref().0.live(), HELD);
 }
 
-/// An ordered map admits the storage of each new entry through the caller's
-/// account. Under a ceiling that holds one entry, the second insertion is a
-/// storage refusal that leaves the first entry; under a higher ceiling both
-/// are stored. Replacing an existing key needs no new storage.
+/// Inserting under a present key replaces its value, returns the value it
+/// replaced and adds no entry; entries stay in key order whatever the
+/// insertion order.
 #[test]
-fn an_ordered_map_insertion_is_refused_by_a_storage_ceiling() {
+fn an_ordered_map_insertion_replaces_a_present_key_and_keeps_key_order() {
     let p = ModelPath::root();
-    let entry = {
-        let mut map = OrderedMap::<u8, u8>::default();
-        let mut resident = Resident;
-        let mut memory = Memory::new(&mut resident);
-        map.insert(&p, 1, 1, &mut memory).unwrap();
-        memory.admitted_bytes()
-    };
     let mut map = OrderedMap::<u8, u8>::default();
-    let mut ceiling = Ceiling(entry);
-    let mut memory = Memory::new(&mut ceiling);
-    map.insert(&p, 1, 10, &mut memory).unwrap();
-    let error = map.insert(&p, 2, 20, &mut memory).unwrap_err();
-    assert!(
-        matches!(error.kind(), ModelErrorKind::Storage(_)),
-        "{error:?}"
-    );
-    assert_eq!(map.insert(&p, 1, 11, &mut memory).unwrap(), Some(10));
-    assert_eq!(map.len(), 1);
-    assert_eq!(map.get(&2), None);
-
-    let mut map = OrderedMap::<u8, u8>::default();
-    let mut ceiling = Ceiling(entry * 4);
-    let mut memory = Memory::new(&mut ceiling);
-    map.insert(&p, 2, 20, &mut memory).unwrap();
-    map.insert(&p, 1, 10, &mut memory).unwrap();
+    assert_eq!(map.insert(&p, 2, 20).unwrap(), None);
+    assert_eq!(map.insert(&p, 1, 10).unwrap(), None);
+    assert_eq!(map.insert(&p, 2, 21).unwrap(), Some(20));
     assert_eq!(
         map.iter()
             .map(|(key, value)| (*key, *value))
             .collect::<Vec<_>>(),
-        [(1, 10), (2, 20)]
+        [(1, 10), (2, 21)]
     );
 }

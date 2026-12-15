@@ -72,17 +72,15 @@ Fixed arrays `[T; N]` map to sequences and refuse input of another length.
 Tuples of one to twelve members map to tuples and refuse another arity.
 `Box<T>` is transparent. `usize` and `isize` use the 64-bit model width on
 every target, and decoding refuses a value outside the platform's range with
-a typed error. `OrderedMap<K, V>` and `HashMap<K, V, FixedState>` map to maps
-with typed keys, so each adapter decides which key types it can carry.
-`OrderedMap` is the ordered map of this crate: it keeps its entries in key
-order in storage admitted through the workspace allocation interfaces, so an
-insertion that the storage account or the allocator refuses is a typed storage
-error that leaves the map unchanged. The standard `BTreeMap` has no fallible
-insertion and has no mapping. A map
-is written in key order, so a hash map on the fixed-key hasher writes the same
-bytes for the same entries whatever its insertion history. A hash map on the
-randomly seeded standard hasher has no mapping. A key that occurs twice in
-the input is refused at its entry.
+a typed error. The map type is `OrderedMap<K, V>`, which maps to maps with
+typed keys, so each adapter decides which key types it can carry. It keeps its
+entries in key order in resident storage admitted through the workspace
+allocation interfaces, so an insertion that the allocator refuses is a typed
+storage error that leaves the map unchanged. A map is written in key order.
+The standard `BTreeMap` has no fallible insertion and has no mapping. Hash maps
+have no mapping: a hasher with a known seed lets input choose colliding keys,
+and a randomly seeded hasher breaks byte determinism. A key that occurs twice
+in the input is refused at its entry.
 
 ## Enum representations
 

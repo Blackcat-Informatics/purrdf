@@ -49,15 +49,14 @@
   wrapped codec's document account, so the YAML and TOML ceilings cover them,
   and their buffer is released when the root value completes. Internal,
   adjacent and untagged tags would need buffered input and are refused.
-- A hash map on the fixed-key hasher admits one vector of entry references and
-  sorts it by key before writing, so its output does not depend on insertion
-  history. An ordered map writes in its own order without that vector.
 - The ordered map is a balanced tree in one slot array, so each insertion
   admits the array growth before allocating and refuses with a typed storage
   error; the standard ordered map allocates a node per entry with no such
   refusal. The array doubles, so decoding allocates logarithmically often.
-  A hash map reserves each entry fallibly and reports a refused reservation as
-  a storage error.
+  It writes in its own key order with no sorting buffer.
+- Hash maps have no mapping. Decoding untrusted keys into a hasher with a
+  known seed allows chosen collisions with probing work quadratic in the entry count, and a
+  random seed breaks byte determinism.
 
 ### Typed XML
 

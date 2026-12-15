@@ -4,17 +4,15 @@
 //! Built-in mappings for maps, tuples, fixed arrays and boxes.
 //!
 //! Maps keep their keys typed: a key is a model value, and the format adapter
-//! decides whether it has a wire representation. A map is written in key
-//! order, so a hash map writes the same bytes for the same entries whatever
-//! its insertion history. A key read twice is refused at its entry. Tuples and
-//! arrays refuse input of another arity or length.
+//! decides whether it has a wire representation. [`OrderedMap`] is the one map
+//! mapping, written in key order. Hash maps have no mapping: a hasher with a
+//! known seed lets input choose colliding keys, and a randomly seeded one
+//! breaks byte determinism. A key read twice is refused at its entry. Tuples
+//! and arrays refuse input of another arity or length.
 
-use std::collections::HashMap;
 use std::fmt;
-use std::hash::Hash;
 
-use purrdf_hash::fixed::FixedState;
-use purrdf_lex::allocation::{Admission, Memory, OrderedTable, Resident, StorageError};
+use purrdf_lex::allocation::{Memory, OrderedTable, Resident, StorageError};
 
 use crate::record::decode_from_event;
 use crate::{
@@ -225,11 +223,10 @@ fn repeated_key(path: &ModelPath<'_>) -> ModelError {
 
 /// An ordered map whose storage is admitted before it is allocated.
 ///
-/// Entries are kept in key order, and an insertion that the storage account or
-/// the allocator refuses is a [`ModelError`] with a storage cause and leaves
-/// every existing entry unchanged. Decoding a map admits its storage as
-/// resident memory; [`OrderedMap::insert`] takes the account of a caller that
-/// bounds its own storage.
+/// Entries are kept in key order. The map's storage is resident memory on
+/// every path: building, decoding and inserting all admit it as such. An
+/// insertion the allocator refuses is a [`ModelError`] with a storage cause and
+/// leaves every existing entry unchanged.
 pub struct OrderedMap<K, V> {
     table: OrderedTable<K, V>,
 }
@@ -269,20 +266,19 @@ impl<K: Ord, V> OrderedMap<K, V> {
     }
 
     /// Store `value` under `key`, returning the value it replaces. Storage for
-    /// a new key is admitted through `memory` before it is allocated.
+    /// a new key is admitted as resident memory before it is allocated.
     ///
     /// # Errors
-    /// Returns a storage error at `path` when the account or the allocator
-    /// refuses the entry. The map is unchanged.
-    pub fn insert<S: Admission + ?Sized>(
+    /// Returns a storage error at `path` when the allocator refuses the entry.
+    /// The map is unchanged.
+    pub fn insert(
         &mut self,
         path: &ModelPath<'_>,
         key: K,
         value: V,
-        memory: &mut Memory<'_, S>,
     ) -> Result<Option<V>, ModelError> {
         self.table
-            .insert(key, value, memory)
+            .insert(key, value, &mut Memory::new(&mut Resident))
             .map_err(|cause| ModelError::storage(path, cause))
     }
 
@@ -296,25 +292,19 @@ impl<K: Ord, V> OrderedMap<K, V> {
         entries: impl IntoIterator<Item = (K, V)>,
     ) -> Result<Self, ModelError> {
         let mut map = Self::default();
-        let mut resident = Resident;
-        let mut memory = Memory::new(&mut resident);
         for (key, value) in entries {
-            map.insert(path, key, value, &mut memory)?;
+            map.insert(path, key, value)?;
         }
         Ok(map)
     }
 
     /// Store a value under a key that must not be present yet.
-    fn insert_new<S: Admission + ?Sized>(
-        &mut self,
-        path: &ModelPath<'_>,
-        key: K,
-        value: V,
-        memory: &mut Memory<'_, S>,
-    ) -> Result<(), ModelError> {
+    fn insert_new(&mut self, path: &ModelPath<'_>, key: K, value: V) -> Result<(), ModelError> {
         let entry = self
             .table
-            .prepare_insert(key, memory, |a, b| Ok::<_, StorageError>(a.cmp(b)))
+            .prepare_insert(key, &mut Memory::new(&mut Resident), |a, b| {
+                Ok::<_, StorageError>(a.cmp(b))
+            })
             .map_err(|cause| ModelError::storage(path, cause))?;
         if entry.is_occupied() {
             return Err(repeated_key(path));
@@ -357,49 +347,8 @@ where
 {
     fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
         let mut map = Self::default();
-        let mut resident = Resident;
-        let mut memory = Memory::new(&mut resident);
         decode_entries(path, reader, |at, key: K, value: V| {
-            map.insert_new(at, key, value, &mut memory)
-        })?;
-        Ok(map)
-    }
-}
-
-/// A hash map on the workspace's fixed-key hasher. Maps on a randomly seeded
-/// hasher have no mapping, because their order is not reproducible.
-impl<K: Describe, V: Describe> Describe for HashMap<K, V, FixedState> {
-    fn describe() -> Description {
-        map_description::<K, V>()
-    }
-}
-
-/// Entries are written in key order, independently of insertion history.
-impl<K: Encode + Ord, V: Encode> Encode for HashMap<K, V, FixedState> {
-    fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
-        let mut entries = Memory::new(&mut Resident)
-            .collect(self.iter())
-            .map_err(|cause| ModelError::storage(path, cause))?;
-        entries.sort_unstable_by_key(|(key, _)| *key);
-        encode_entries(path, writer, entries.len(), entries.into_iter())
-    }
-}
-
-impl<'de, K, V> Decode<'de> for HashMap<K, V, FixedState>
-where
-    K: Decode<'de> + Describe + Eq + Hash,
-    V: Decode<'de> + Describe,
-{
-    fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
-        let mut map = Self::default();
-        decode_entries(path, reader, |at, key: K, value: V| {
-            if map.contains_key(&key) {
-                return Err(repeated_key(at));
-            }
-            map.try_reserve(1)
-                .map_err(|_| ModelError::storage(at, StorageError::AllocationFailed))?;
-            map.insert(key, value);
-            Ok(())
+            map.insert_new(at, key, value)
         })?;
         Ok(map)
     }

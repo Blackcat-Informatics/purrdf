@@ -152,12 +152,6 @@ impl<W> ExternalEnumWriter<W> {
     pub const fn get_ref(&self) -> &W {
         &self.inner
     }
-
-    /// Unwrap the inner writer.
-    #[must_use]
-    pub fn into_inner(self) -> W {
-        self.inner
-    }
 }
 
 fn external_tag(path: &ModelPath<'_>, tag: EnumTag) -> Result<(), ModelError> {
@@ -318,12 +312,6 @@ impl<R> ExternalEnumReader<R> {
     /// The wrapped reader, for adapter-specific state.
     pub const fn get_mut(&mut self) -> &mut R {
         &mut self.inner
-    }
-
-    /// Unwrap the inner reader.
-    #[must_use]
-    pub fn into_inner(self) -> R {
-        self.inner
     }
 }
 
