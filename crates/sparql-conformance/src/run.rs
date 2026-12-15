@@ -775,6 +775,47 @@ pub fn query_eval_is_ordered(query_text: &str) -> bool {
     query_is_top_level_ordered(query_text, &query_eval_parser_options())
 }
 
+/// The case type and request form a case record names: the manifest test type,
+/// then `update` for an Update request, or the query form (`select`,
+/// `construct`, `describe`, `ask`) read with [`query_eval_parser_options`],
+/// `unparsed` for a query that does not parse and `unread` for one that cannot
+/// be read.
+#[must_use]
+pub fn case_form(case: &SparqlTestCase) -> String {
+    let form = if case.kind.is_update() {
+        "update"
+    } else if case.kind == TestKind::Unknown {
+        "unmodeled"
+    } else {
+        match std::fs::read_to_string(&case.query) {
+            Err(_) => "unread",
+            Ok(text) => {
+                // The base the run itself parses with: the test file's own IRI for
+                // a syntax test, the manifest base for an evaluation test.
+                let base = if matches!(
+                    case.kind,
+                    TestKind::PositiveSyntax | TestKind::NegativeSyntax
+                ) {
+                    file_base_iri(&case.base, &case.query)
+                } else {
+                    case.base.clone()
+                };
+                match SparqlParser::new()
+                    .with_base_iri(base)
+                    .parse_query_with(&text, &query_eval_parser_options())
+                {
+                    Ok(Query::Select { .. }) => "select",
+                    Ok(Query::Construct { .. }) => "construct",
+                    Ok(Query::Describe { .. }) => "describe",
+                    Ok(Query::Ask { .. }) => "ask",
+                    Err(_) => "unparsed",
+                }
+            }
+        }
+    };
+    format!("{}/{form}", case.kind.label())
+}
+
 /// The extension environment an `UpdateEvaluationTest` is read against:
 /// [`query_eval_parser_options`] with no registries.
 ///

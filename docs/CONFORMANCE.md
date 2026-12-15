@@ -80,7 +80,7 @@ change with `python3 scripts/conformance-matrix.py --write-doc`:
 | XSD/XPath regExp (first-party corpus) | first-party, XSD G + F&O 5.6 | 292 | 0 | 0 | 0 | GREEN |
 | SHACL Rules | DASH + first-party | 20 | 0 | 0 | 0 | GREEN |
 | ShEx 2.1 validation | shexTest v2.1.0 | 1105 | 0 | 0 | 0 | GREEN |
-| ShEx syntax + ShExC/ShExJ round-trip | shexTest v2.1.0 | 10 | 0 | 0 | 0 | GREEN |
+| ShEx syntax + ShExC/ShExJ round-trip | shexTest v2.1.0 | 11 | 0 | 0 | 0 | GREEN |
 | JSON Schema draft 2020-12 (official suite) | JSON-Schema-Test-Suite 5b0ee16 | 2342 | 0 | 0 | 0 | GREEN |
 | JSON Schema draft 2019-09 (official suite) | JSON-Schema-Test-Suite 5b0ee16 | 2298 | 0 | 0 | 0 | GREEN |
 | JSON Schema draft-07 (official suite) | JSON-Schema-Test-Suite 5b0ee16 | 1841 | 0 | 0 | 0 | GREEN |
@@ -125,6 +125,240 @@ and the rules tally) precisely so the matrix never reports a test-function
 count. The XFail/Skip column is always a **ledgered**
 number, never a silent skip (see [Ledger discipline](#ledger-discipline) and
 [Known gaps](#known-gaps)).
+
+## Case inventory
+
+The matrix rows count in several units: manifest entries, vendored inputs,
+executions, geometries and test functions. The case inventory states the unit of
+every count and reconciles each row with unique case identifiers.
+
+Each harness prints a slice record for every scope it grades and a case record
+for every case. A line starting `CONFORMANCE-SLICE` names the slice, the matrix
+row it reconciles with, what one case is, what the `group` field groups (the
+alternate counting unit), whether the row counts cases or groups, and the
+language surface and engine version that ran it. A line starting
+`CONFORMANCE-CASE` carries the stable case identifier, the suite origin, the
+manifest root, the pinned upstream revision (`first-party` for a corpus this
+repository authors), the manifest file and its SHA-256, the case type (for
+SPARQL the query or update form), the dated specification or profile the case
+is graded under, its group, the observed engine outcome, the grade, the reason
+and a dated probe. The writer and reader are `purrdf_testkit::cases`.
+
+The observed outcome is what the engine did (accepted, a typed refusal, a
+verdict). The grade is what the harness made of it:
+
+| Grade | Meaning |
+| --- | --- |
+| `pass` | The case agreed with its expectation. |
+| `fail` | The case disagreed and no ledger expects it to. |
+| `xfail` | The case disagreed as a ledger entry expects; the reason is stated. |
+| `xpass` | The case agreed although a ledger entry expects it to fail. |
+| `skipped` | The case applies and was deliberately not graded; the reason is stated. |
+| `unattempted` | The case applies and this run did not execute it; the reason is stated. |
+| `inapplicable` | The case does not apply to the lane; the reason is stated. |
+
+A case reported by a dated probe, such as an OWL 2 DL case the repository does
+not vendor, carries the probe's own date and provenance in its `probe` field and
+is never counted as an observation of the run.
+
+`helper-census --conformance-cases RESULTS_DIR` reads the shard results of a
+matrix run and fails when
+
+- a case identifier appears twice in its slice (a double count);
+- a row's pass, expected-failure-and-skip and failure counts differ from the
+  unique case identifiers of the slices that name the row, so no row total can
+  hide a duplicated or dropped case;
+- the run differs from the committed `docs/conformance-cases.tsv` in a case
+  that is lost or added, in a case whose origin, root, revision, manifest or
+  manifest digest changed, or in a case whose observed outcome or grade changed,
+  whatever the totals are; or
+- the release table below is stale.
+
+A slice whose row counts groups, such as `RDFC-1.0 canonicalization`, whose six
+test functions each grade many inputs, reports its inputs as cases and each
+test function as a group; the check requires the groups, and the failing
+groups, to equal the row's units exactly. A slice marked `apart` is reported
+beside its row and is not part of its counts. A row whose harness reports no
+records is counted by test function and takes its origin, revision and profile
+from a table in the checker, with each test binary's source file pinned by
+digest. The two Python rows read their pytest nodes from the short test summary
+and record the `python` surface; a skipped node is `unattempted` with pytest's
+reason.
+
+Replay by a peer engine verifies each exported manifest against its pinned
+digest before the case runs. A case with no digest to verify, such as an inline
+fixture, is not replayed.
+
+After a legitimate change, regenerate the inventory and the release table from a
+sharded run:
+
+```bash
+python3 scripts/conformance-matrix.py --shard core --emit-results target/conformance-results/core.json
+python3 scripts/conformance-matrix.py --shard sparql --emit-results target/conformance-results/sparql.json
+python3 scripts/conformance-matrix.py --shard shapes --emit-results target/conformance-results/shapes.json
+python3 scripts/conformance-matrix.py --shard python --emit-results target/conformance-results/python.json
+make conformance-cases CASES_ARGS=--write
+```
+
+The engine version is part of every slice record, so a release that bumps the
+version regenerates the inventory.
+
+<!-- BEGIN GENERATED: conformance-cases -->
+Counts by slice. A case is discovered when the harness reports it, applicable unless it is inapplicable, and attempted when it ran and was compared. Typed refusals are the attempted cases whose observed outcome is a refusal. The grade is independent of the observed outcome.
+
+| Slice | Matrix row | Unit | Counted as | Discovered | Applicable | Attempted | Pass | Fail | XFAIL | XPASS | Skipped | Unattempted | Inapplicable | Typed refusals | Groups |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `codec/nquads` | Syntax codecs (Turtle/TriG/NT/NQ/RDF-XML) | manifest entry | case | 27 | 27 | 27 | 27 | 0 | 0 | 0 | 0 | 0 | 0 | 20 | 1 |
+| `codec/ntriples` | Syntax codecs (Turtle/TriG/NT/NQ/RDF-XML) | manifest entry | case | 29 | 29 | 29 | 29 | 0 | 0 | 0 | 0 | 0 | 0 | 22 | 1 |
+| `codec/rdfxml` | Syntax codecs (Turtle/TriG/NT/NQ/RDF-XML) | manifest entry | case | 31 | 31 | 31 | 31 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 1 |
+| `codec/trig` | Syntax codecs (Turtle/TriG/NT/NQ/RDF-XML) | manifest entry | case | 67 | 67 | 67 | 67 | 0 | 0 | 0 | 0 | 0 | 0 | 11 | 3 |
+| `codec/turtle` | Syntax codecs (Turtle/TriG/NT/NQ/RDF-XML) | manifest entry | case | 110 | 110 | 110 | 110 | 0 | 0 | 0 | 0 | 0 | 0 | 33 | 3 |
+| `geo/determinism` | GeoSPARQL 1.1 determinism corpus | corpus geometry | case | 20 | 20 | 20 | 20 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 14 |
+| `gts/frozen-vectors` | GTS transport (frozen vectors) | vector | case | 39 | 39 | 39 | 38 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `iri/rfc-vectors` | IRI (RFC 3987 / RFC 3986 resolution) | vector | apart | 79 | 79 | 79 | 79 | 0 | 0 | 0 | 0 | 0 | 0 | 18 | 5 |
+| `jsonschema/draft2019-09` | JSON Schema draft 2019-09 (official suite) | suite test | case | 2298 | 2298 | 2298 | 2298 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 82 |
+| `jsonschema/draft2020-12` | JSON Schema draft 2020-12 (official suite) | suite test | case | 2342 | 2342 | 2342 | 2342 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 84 |
+| `jsonschema/draft7` | JSON Schema draft-07 (official suite) | suite test | case | 1841 | 1841 | 1841 | 1841 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 65 |
+| `matrix/hnsw-approximate-knn-first-party` | HNSW approximate kNN (first-party) | test function | case | 93 | 93 | 93 | 93 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 9 |
+| `matrix/iri-rfc-3987-rfc-3986-resolution` | IRI (RFC 3987 / RFC 3986 resolution) | test function | case | 29 | 29 | 29 | 29 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
+| `matrix/rdf-1-2-canonicalization-profile` | RDF 1.2 canonicalization profile | test function | case | 12 | 12 | 12 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `matrix/shex-syntax-shexc-shexj-round-trip` | ShEx syntax + ShExC/ShExJ round-trip | test function | case | 11 | 11 | 11 | 11 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
+| `matrix/sparql-embedding-knn-first-party` | SPARQL embedding kNN (first-party) | test function | case | 15 | 15 | 15 | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
+| `owl2/dl-consistency` | Entailment (OWL 2 DL consistency) | W3C OWL 2 census entry | case | 489 | 482 | 262 | 262 | 0 | 0 | 0 | 0 | 220 | 7 | 0 | 3 |
+| `owl2/rl-entailment` | Entailment (OWL 2 RL, W3C entailment tests) | W3C OWL 2 census entry | case | 489 | 50 | 50 | 50 | 0 | 0 | 0 | 0 | 0 | 439 | 0 | 6 |
+| `python/binding-suite` | Python binding suite | pytest test node | case | 1587 | 1587 | 1586 | 1582 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 90 |
+| `python/rdflib-gate` | rdflib LSP drop-in gate | pytest test node | case | 86 | 86 | 86 | 79 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 21 |
+| `rdfc10/w3c` | RDFC-1.0 canonicalization | vendored input | group | 66 | 66 | 66 | 66 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 6 |
+| `rdfc12/profile-corpus` | RDF 1.2 canonicalization profile | manifest entry | apart | 26 | 26 | 26 | 26 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 2 |
+| `shacl/community` | Community SHACL dated profiles (REC 2017 / WD 2026) | dated execution | case | 115 | 115 | 115 | 115 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 64 |
+| `shacl/first-party-corpus` | SHACL (first-party corpus) | frozen report | case | 73 | 73 | 73 | 73 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 73 |
+| `shacl/product-equivalence` | SHACL prepared-product equivalence | shapes graph | case | 476 | 468 | 468 | 468 | 0 | 0 | 0 | 0 | 0 | 8 | 0 | 3 |
+| `shacl/rules` | SHACL Rules | rules case | case | 20 | 20 | 20 | 20 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 1 |
+| `shacl10/af` | SHACL Core + SHACL-SPARQL | sht:Validate entry | case | 9 | 9 | 9 | 9 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
+| `shacl10/proposed` | SHACL Core + SHACL-SPARQL | sht:Validate entry | apart | 1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `shacl10/w3c` | SHACL Core + SHACL-SPARQL | sht:Validate entry | case | 120 | 120 | 120 | 120 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 11 |
+| `shacl12/proposed` | SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | manifest entry | apart | 13 | 13 | 13 | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 2 |
+| `shacl12/shacl-root` | SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | manifest entry | case | 592 | 592 | 592 | 592 | 0 | 0 | 0 | 0 | 0 | 0 | 18 | 74 |
+| `shacl12/sparql-rl` | SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | manifest entry | case | 209 | 209 | 209 | 209 | 0 | 0 | 0 | 0 | 0 | 0 | 60 | 6 |
+| `shacl12/unlisted` | SHACL 1.2 unlisted vendored files | manifest entry | case | 1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `shex/syntax-corpus` | ShEx syntax + ShExC/ShExJ round-trip | fixture | apart | 2223 | 2223 | 2223 | 2222 | 0 | 1 | 0 | 0 | 0 | 0 | 113 | 3 |
+| `shex/validation` | ShEx 2.1 validation | manifest entry | case | 1105 | 1105 | 1105 | 1105 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `sparql/cdt` | SPARQL CDT (SEP-0009, vendored corpus) | manifest entry | case | 658 | 658 | 658 | 658 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `sparql/community-query` | Community SHACL dated profiles (REC 2017 / WD 2026) | dated execution | apart | 15 | 15 | 15 | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 15 |
+| `sparql/construct` | SPARQL CONSTRUCT (first-party corpus) | manifest entry | case | 29 | 29 | 29 | 29 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 1 |
+| `sparql/describe` | SPARQL DESCRIBE (first-party corpus) | manifest entry | case | 16 | 16 | 16 | 16 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 1 |
+| `sparql/first-party` | SPARQL 1.0/1.1/1.2 evaluation (full corpus) | manifest entry | case | 90 | 90 | 90 | 90 | 0 | 0 | 0 | 0 | 0 | 0 | 13 | 5 |
+| `sparql/governors` | SPARQL execution governors | pinned case | case | 57 | 57 | 57 | 57 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 4 |
+| `sparql/w3c-sparql10` | SPARQL 1.0/1.1/1.2 evaluation (full corpus) | manifest entry | case | 482 | 482 | 482 | 482 | 0 | 0 | 0 | 0 | 0 | 0 | 50 | 29 |
+| `sparql/w3c-sparql10-superseded` | SPARQL 1.0 sort order under RDF 1.2 | manifest entry | case | 1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `sparql/w3c-sparql10-unlisted` | SPARQL 1.0 unlisted vendored files | vendored file | case | 20 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 19 | 0 | 4 |
+| `sparql/w3c-sparql11` | SPARQL 1.0/1.1/1.2 evaluation (full corpus) | manifest entry | case | 552 | 552 | 552 | 552 | 0 | 0 | 0 | 0 | 0 | 0 | 61 | 29 |
+| `sparql/w3c-sparql12` | SPARQL 1.0/1.1/1.2 evaluation (full corpus) | manifest entry | case | 269 | 269 | 269 | 269 | 0 | 0 | 0 | 0 | 0 | 0 | 83 | 10 |
+| `xsd-regex/first-party` | XSD/XPath regExp (first-party corpus) | corpus line | case | 292 | 292 | 292 | 292 | 0 | 0 | 0 | 0 | 0 | 0 | 75 | 7 |
+
+Origins by slice: the suite, its manifest root, the pinned upstream revision and the dated specification or profile each case is graded under, with the case types and the language surface and engine version that ran them.
+
+| Slice | Origin | Root | Revision | Profile | Case types | Group unit | Surface | Engine |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `codec/nquads` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `negative-syntax, positive-syntax` | manifest | rust | 5.1.2 |
+| `codec/ntriples` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `negative-syntax, positive-syntax` | manifest | rust | 5.1.2 |
+| `codec/rdfxml` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `eval, negative-syntax` | manifest | rust | 5.1.2 |
+| `codec/trig` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `eval, negative-syntax, positive-syntax` | manifest | rust | 5.1.2 |
+| `codec/turtle` | `W3C rdf-tests` | `crates/rdf/tests/corpus/w3c` | `851911047ab1` | `rdf-1.2` | `eval, negative-syntax, positive-syntax` | manifest | rust | 5.1.2 |
+| `geo/determinism` | `purrdf-geo first-party; OGC 22-047r1` | `crates/geo-kernel/src` | `first-party` | `geosparql-1.1` | `wkt` | corpus | rust | 5.1.2 |
+| `gts/frozen-vectors` | `gmeow-gts frozen corpus` | `vectors` | `frozen` | `gts-fold` | `fold:default, fold:pre-segment` | vector | rust | 5.1.2 |
+| `iri/rfc-vectors` | `RFC 3986 / RFC 3987 curated vectors` | `crates/iri/tests` | `curated` | `RFC-3987` | `invalid_iris_are_rejected, rfc3986_5_4_1_normal_examples, rfc3986_5_4_2_abnormal_examples, valid_iri_only, valid_uris_and_iris` | table | rust | 5.1.2 |
+| `jsonschema/draft2019-09` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft2019-09` | `format-test, inventory-tripwire, output-test, validation-test` | suite file | rust | 5.1.2 |
+| `jsonschema/draft2020-12` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft2020-12` | `format-test, inventory-tripwire, output-test, validation-test` | suite file | rust | 5.1.2 |
+| `jsonschema/draft7` | `json-schema-org/JSON-Schema-Test-Suite` | `crates/jsonschema/tests/suite` | `5b0ee1613e45` | `draft7` | `format-test, inventory-tripwire, validation-test` | suite file | rust | 5.1.2 |
+| `matrix/hnsw-approximate-knn-first-party` | `purrdf-hnsw (first-party)` | `crates` | `first-party` | `hnsw` | `test function` | test binary | rust | 5.1.2 |
+| `matrix/iri-rfc-3987-rfc-3986-resolution` | `W3C IRI + RFC vectors` | `crates/iri/tests` | `first-party` | `RFC-3987` | `test function` | test binary | rust | 5.1.2 |
+| `matrix/rdf-1-2-canonicalization-profile` | `purrdf-rdfc12 v3 (first-party)` | `vectors/rdf12-canon` | `first-party` | `rdfc12-v3` | `test function` | test binary | rust | 5.1.2 |
+| `matrix/shex-syntax-shexc-shexj-round-trip` | `shexTest v2.1.0` | `crates/shex/tests` | `first-party` | `shex-2.1` | `test function` | test binary | rust | 5.1.2 |
+| `matrix/sparql-embedding-knn-first-party` | `purrdf-embedding-knn (first-party)` | `crates/purrdf/tests` | `first-party` | `purremb` | `test function` | test binary | rust | 5.1.2 |
+| `owl2/dl-consistency` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2` | `w3c-2009-11-archive` | `REC-owl2-direct-semantics-20121211` | `otest:ConsistencyTest, otest:InconsistencyTest` | DL corpus disposition | rust | 5.1.2 |
+| `owl2/dl-consistency` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2-rl` | `w3c-2009-11-archive` | `REC-owl2-direct-semantics-20121211` | `otest:, otest:ConsistencyTest, otest:InconsistencyTest, otest:ProfileIdentificationTest` | DL corpus disposition | rust | 5.1.2 |
+| `owl2/rl-entailment` | `W3C OWL 2 test suite` | `crates/sparql-conformance/entailment-suite/w3c-owl2-rl` | `w3c-2009-11-archive` | `REC-owl2-profiles-20121211 (OWL 2 RL)` | `otest:, otest:ConsistencyTest, otest:InconsistencyTest, otest:NegativeEntailmentTest, otest:PositiveEntailmentTest, otest:ProfileIdentificationTest` | RL corpus disposition | rust | 5.1.2 |
+| `python/binding-suite` | `first-party (incl. compat differential vs rdflib)` | `bindings/python/tests` | `first-party` | `purrdf-python` | `pytest-node` | test file | python | 5.1.2 |
+| `python/rdflib-gate` | `rdflib 7.6 own tests` | `bindings/python/tests/rdflib_suite/vendor` | `rdflib-7.6` | `rdflib-7.6` | `pytest-node` | test file | python | 5.1.2 |
+| `rdfc10/w3c` | `W3C rdf-canon` | `crates/rdf/tests/fixtures/rdfc` | `vendored` | `rdfc-1.0` | `eval, inventory-tripwire, negative-poison` | test function | rust | 5.1.2 |
+| `rdfc12/profile-corpus` | `purrdf-rdfc12 v3 (first-party)` | `vectors/rdf12-canon` | `first-party` | `rdfc12-v3` | `golden, refusal` | expectation | rust | 5.1.2 |
+| `shacl/community` | `community-proposed corpus, agent-reviewed` | `corpora/community` | `first-party` | `shacl-20170720` | `rules, validation` | case | rust | 5.1.2 |
+| `shacl/community` | `community-proposed corpus, agent-reviewed` | `corpora/community` | `first-party` | `shacl12-20260918` | `rules, validation` | case | rust | 5.1.2 |
+| `shacl/first-party-corpus` | `first-party` | `crates/shapes/corpus` | `first-party` | `legacy` | `frozen validation report` | case directory | rust | 5.1.2 |
+| `shacl/product-equivalence` | `W3C data-shapes` | `vectors/shacl` | `b59a977a336f` | `legacy` | `shapes graph` | corpus | rust | 5.1.2 |
+| `shacl/product-equivalence` | `W3C shacl12-test-suite, SHACL root` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `shapes graph` | corpus | rust | 5.1.2 |
+| `shacl/product-equivalence` | `first-party` | `crates/shapes/corpus` | `first-party` | `legacy` | `shapes graph` | corpus | rust | 5.1.2 |
+| `shacl/rules` | `RDFLib/pySHACL DASH rules tests` | `vectors/shacl/af/rules` | `5b46638cadde` | `legacy` | `rules inference` | rules case | rust | 5.1.2 |
+| `shacl/rules` | `first-party` | `vectors/shacl/af/rules` | `first-party` | `legacy` | `rules inference, rules refusal` | rules case | rust | 5.1.2 |
+| `shacl10/af` | `RDFLib/pySHACL DASH tests` | `vectors/shacl` | `5b46638cadde` | `legacy` | `sht:Validate` | manifest section | rust | 5.1.2 |
+| `shacl10/af` | `first-party SHACL-AF seam` | `vectors/shacl` | `first-party` | `legacy` | `sht:Validate` | manifest section | rust | 5.1.2 |
+| `shacl10/proposed` | `W3C data-shapes (sht:proposed, not included)` | `vectors/shacl` | `b59a977a336f` | `legacy` | `sht:Validate` | manifest section | rust | 5.1.2 |
+| `shacl10/w3c` | `W3C data-shapes` | `vectors/shacl` | `b59a977a336f` | `shacl-rec-2017-07-20` | `sht:Validate` | manifest section | rust | 5.1.2 |
+| `shacl12/proposed` | `W3C shacl12-test-suite, SHACL root (sht:proposed)` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `sht:Validate` | manifest section | rust | 5.1.2 |
+| `shacl12/shacl-root` | `W3C shacl12-test-suite, SHACL root` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `sht:EvalNodeExpr, sht:Infer, sht:Validate` | manifest section | rust | 5.1.2 |
+| `shacl12/sparql-rl` | `W3C shacl12-test-suite, SPARQL 1.2 RL root` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `srlt:RulesEvalTest, srlt:RulesNegativeStratificationTest, srlt:RulesNegativeSyntaxTest, srlt:RulesNegativeWellFormednessTest, srlt:RulesPositiveStratificationTest, srlt:RulesPositiveSyntaxTest, srlt:RulesPositiveWellFormednessTest` | manifest section | rust | 5.1.2 |
+| `shacl12/unlisted` | `W3C shacl12-test-suite (file no manifest includes)` | `vectors/shacl12/tests` | `b59a977a336f` | `shacl-ed-2026-11-26` | `sht:Infer` | manifest section | rust | 5.1.2 |
+| `shex/syntax-corpus` | `shexTest` | `vectors/shexTest` | `v2.1.0` | `shex-2.1` | `negative-structure, negative-syntax, shexc-round-trip, shexc-schema, shexc-shexj-equality, shexj-ground-truth, shexj-round-trip` | directory | rust | 5.1.2 |
+| `shex/validation` | `shexTest` | `vectors/shexTest` | `v2.1.0` | `shex-2.1` | `sht:ValidationFailure, sht:ValidationTest` | manifest | rust | 5.1.2 |
+| `sparql/cdt` | `awslabs/SPARQL-CDTs` | `vectors/sparql-cdt` | `e0a746561ad6` | `SEP-0009 at e0a7465` | `mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
+| `sparql/community-query` | `community-proposed corpus, agent-reviewed` | `corpora/community` | `first-party` | `sparql11-query-over-rdf12` | `query-evaluation` | case | rust | 5.1.2 |
+| `sparql/construct` | `first-party` | `crates/sparql-conformance/corpus/construct` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/construct, mf:QueryEvaluationTest/construct` | manifest | rust | 5.1.2 |
+| `sparql/describe` | `first-party` | `crates/sparql-conformance/corpus/describe` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/describe, mf:QueryEvaluationTest/describe` | manifest | rust | 5.1.2 |
+| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-extend` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
+| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-list-functions` | `first-party` | `WD-sparql12-query-20261119` | `mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
+| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-property-functions` | `first-party` | `WD-sparql12-query-20261119` | `mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
+| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-smoke` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
+| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-update` | `first-party` | `WD-sparql12-query-20261119` | `mf:UpdateEvaluationTest/update` | manifest | rust | 5.1.2 |
+| `sparql/governors` | `first-party` | `vectors/sparql-governors` | `first-party` | `WD-sparql12-query-20261119` | `aggregate, dataset, http, relation, user-function` | band | rust | 5.1.2 |
+| `sparql/w3c-sparql10` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `REC-rdf-sparql-query-20080115` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/ask, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/describe, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
+| `sparql/w3c-sparql10-superseded` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `WD-sparql12-query-20261119` | `mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
+| `sparql/w3c-sparql10-unlisted` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `REC-rdf-sparql-query-20080115` | `vendored file` | file role | rust | 5.1.2 |
+| `sparql/w3c-sparql11` | `W3C rdf-tests sparql11` | `crates/sparql-conformance/suite/w3c-sparql11` | `426c7df4b5d5` | `REC-sparql11-query-20130321` | `mf:NegativeSyntaxTest/unparsed, mf:NegativeUpdateSyntaxTest/update, mf:PositiveSyntaxTest/ask, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/select, mf:PositiveUpdateSyntaxTest/update, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select, mf:UpdateEvaluationTest/update` | manifest | rust | 5.1.2 |
+| `sparql/w3c-sparql12` | `W3C rdf-tests sparql12` | `crates/sparql-conformance/suite/w3c-sparql12` | `426c7df4b5d5` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:NegativeUpdateSyntaxTest/update, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/select, mf:PositiveUpdateSyntaxTest/update, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select, mf:UpdateEvaluationTest/update` | manifest | rust | 5.1.2 |
+| `xsd-regex/first-party` | `first-party, XSD Part 2 G and F&O 3.1 5.6` | `crates/rdf-core/corpus/xsd-regex` | `first-party` | `xsd-regexp` | `error, match, nomatch` | corpus file | rust | 5.1.2 |
+
+Cases not passed or failed, by reason.
+
+| Slice | Grade | Reason | Cases |
+| --- | --- | --- | ---: |
+| `gts/frozen-vectors` | xfail | the oracle spells anonymous entries as authored labels; the projection keeps them distinct | 1 |
+| `owl2/dl-consistency` | unattempted | a consistency-shaped case the DL corpus does not vendor | 220 |
+| `owl2/dl-consistency` | inapplicable | census disposition not-a-consistency-test: not a consistency-shaped case | 7 |
+| `owl2/rl-entailment` | inapplicable | census disposition direct-semantics-only | 5 |
+| `owl2/rl-entailment` | inapplicable | census disposition no-rdfxml-premise | 3 |
+| `owl2/rl-entailment` | inapplicable | census disposition not-an-entailment-test | 260 |
+| `owl2/rl-entailment` | inapplicable | census disposition outside-rl-profile | 171 |
+| `python/binding-suite` | xfail | PERMANENT FLOOR: the native interned IR stores every literal as (lexical, datatype, language) and normalizes a plain string to xsd:string, so parse() collapses a plain string and its explicit xsd:string sibling into one quad; re-expanding them would require per-term provenance retention in the native store, violating the RUST-FIRST / wasm-able interned-IR design | 1 |
+| `python/binding-suite` | xfail | RDF 1.2 triple term has no rdflib 7.6 counterpart | 1 |
+| `python/binding-suite` | xfail | SERVICE federation has no remote query source configured in the native engine, so a SERVICE clause is an evaluation hard-error rather than a federated fetch; wiring an HTTP result source into the engine is out of scope for the drop-in (SERVICE federation gap) | 1 |
+| `python/binding-suite` | xfail | register_custom_function records a Python callable for API parity, but the native SPARQL engine evaluates in Rust and cannot call back into an arbitrary Python function, so a call-position IRI referencing the registered function is an evaluation hard-error rather than a dispatch to the Python callable (native custom-function gap) | 1 |
+| `python/binding-suite` | unattempted | skipped by pytest: SPARQLWrapper's live-query transport needs a running SPARQL endpoint; the offline acceptance environment has none, so only the rdflib-backed result-conversion path is exercised (see test_sparqlwrapper_result_conversion). Not a shim gap. | 1 |
+| `python/rdflib-gate` | xfail | PurRDF compares xsd:string and xsd:normalizedString in their shared native character-sequence value space after whitespace replacement; RDFLib 7.6 requires Literal.eq to reject this cross-datatype equality. RDF term identity remains distinct. | 1 |
+| `python/rdflib-gate` | xfail | PurRDF compares xsd:string and xsd:token in their shared native character-sequence value space after whitespace collapse; RDFLib 7.6 requires Literal.eq to reject this cross-datatype equality. RDF term identity remains distinct. | 1 |
+| `python/rdflib-gate` | xfail | upstream test typo 'SELECT ?p' 'WHERE ...' concatenates to 'SELECT ?pWHERE ...', projecting the non-group-key variable ?pWHERE under GROUP BY; PurRDF correctly rejects per SPARQL 1.1 §11.3 while rdflib leniently returns it unbound | 1 |
+| `python/rdflib-gate` | xfail | upstream uses relative URIRef('a')/('b%d')/('c%d') as throwaway names; PurRDF refuses a relative IRI as an RDF term (iri-relative-no-base) because the IR carries no base to resolve it against, while rdflib's URIRef is an unvalidated str subclass | 2 |
+| `python/rdflib-gate` | xfail | upstream uses relative URIRef('a')/('b')/('c') as throwaway names; PurRDF refuses a relative IRI as an RDF term (iri-relative-no-base) because the IR carries no base to resolve it against, while rdflib's URIRef is an unvalidated str subclass | 2 |
+| `shacl/product-equivalence` | inapplicable | the corpus declares the shapes graph a validation failure, so no product lane can compare it | 8 |
+| `shex/syntax-corpus` | xfail | upstream corpus inconsistency: start2RefS2.shex constrains predicate <http://a.example/p2> but its frozen .json ground truth says <http://a.example/p1> | 1 |
+| `sparql/w3c-sparql10-unlisted` | inapplicable | an orphan manifest whose anonymous untyped entries declare no test | 1 |
+| `sparql/w3c-sparql10-unlisted` | inapplicable | named only by the orphan manifest, which declares no test | 7 |
+| `sparql/w3c-sparql10-unlisted` | inapplicable | no manifest names this payload, so no case pairs it with a query and result | 11 |
+
+Dated probes: measurements this run did not take, with their own date and provenance.
+
+| Slice | Probe | Cases |
+| --- | --- | ---: |
+| `owl2/dl-consistency` | 2026-08-10 release-build probe, one process per case, 40 s ceiling; crates/sparql-conformance/entailment-suite/w3c-owl2-rl/PROVENANCE.md, census.tsv dl_probe | 220 |
+<!-- END GENERATED: conformance-cases -->
+
+`helper-census --conformance-cases RESULTS_DIR --export SLICE` prints one slice
+as a digest-verified export: every case with its identifier, manifest, pinned
+digest and expected grade. A peer engine replays an export through the
+`purrdf_testkit::cases::PeerAdapter` interface; `replay` refuses a case whose
+manifest bytes differ from the pin and grades it `unattempted`, and `compare`
+lists every case the two engines graded differently. No peer engine is wired
+to the interface, so the inventory holds no peer result.
 
 ## Scoreboard (per engine)
 

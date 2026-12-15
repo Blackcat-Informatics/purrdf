@@ -59,7 +59,7 @@ override CARGO_POLICY_FUZZ := crates/gts/fuzz
 # merge-base of this ref with HEAD. The pre-commit hook reads the same variable.
 PURRDF_RATCHET_BASE ?= origin/main
 
-.PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags release-advisory-evidence w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
+.PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags release-advisory-evidence w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance conformance-cases iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
 	capi-header capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv miri geo-determinism geodtest
 
 # The changelog generator is pinned so the detailed CHANGELOG.md history stays
@@ -430,7 +430,7 @@ bench: ## Run the purrdf_testkit::bench suites (report-only; never a gate).
 # HOW A LANE KNOB REACHES ITS SCRIPT: as environment bytes, unparsed.
 #
 # A `make` recipe line is handed to `/bin/sh`, so a knob interpolated into one
-# gets a round of SHELL evaluation the operator never asked for. That is not
+# gets a round of SHELL evaluation the caller never asked for. That is not
 # theoretical: `make scale-corpus 'SCALE_MANIFEST=/tmp/`touch /tmp/pwned`m.json'`
 # ran the backtick and then wrote the manifest to `/tmp/m.json` — a DIFFERENT
 # PATH than the one requested — and still exited 0. Quoting the interpolation
@@ -478,7 +478,7 @@ SCALE_MANIFEST ?=
 # listed, and the omission was the whole defect `lane-env` exists to stop:
 # `make scale-corpus 'SCALE_BIN=/tmp/bin/de$$xcoy'` had `$$x` expanded away by
 # `make` and the lane then EXECUTED `/tmp/bin/decoy` — a different binary than
-# the operator named, with exit 0.
+# the caller named, with exit 0.
 SCALE_BIN ?=
 
 $(foreach knob,SCALE_QUADS SCALE_IRIS SCALE_SEED SCALE_SHARDS SCALE_MODE SCALE_OUT SCALE_SINK SCALE_MANIFEST SCALE_BIN,$(eval $(call lane-env,$(knob))))
@@ -570,6 +570,14 @@ miri: ## Check SmallVec storage and BLAKE3 streaming under Miri (own lane, NOT p
 CONFORMANCE_ARGS ?=
 conformance: ## Umbrella conformance matrix: native Rust W3C suites + the Python rdflib drop-in gate, one scoreboard (see docs/CONFORMANCE.md).
 	python3 scripts/conformance-matrix.py $(CONFORMANCE_ARGS)
+
+# Case-level inventory of a sharded matrix run: reconcile every row with the unique
+# case identifiers of its slices and check the committed inventory and release table
+# (docs/CONFORMANCE.md). `CASES_ARGS=--write` regenerates both.
+CONFORMANCE_RESULTS ?= target/conformance-results
+CASES_ARGS ?=
+conformance-cases: ## Reconcile the matrix rows with unique case identifiers; drift-check docs/conformance-cases.tsv and the release table.
+	cargo run -q --locked -p helper-census -- --conformance-cases $(CONFORMANCE_RESULTS) $(CASES_ARGS)
 
 iri-resolver-hygiene: ## Prove the resolver ring-fence: RFC 3986 reference resolution only in crates/iri/src.
 	python3 scripts/check-iri-resolver-singleton.py
@@ -1068,7 +1076,7 @@ wasm-pkg: ## Build the purrdf npm/ESM package (release wasm + wasm-bindgen web b
 	@# --remap-path-prefix makes the artifact independent of WHERE it was built.
 	@# rustc embeds absolute source paths (panic locations, debug info); this
 	@# artifact carried 116 of them, all under the builder's home directory, so its
-	@# byte size depended on the operator's USERNAME. Both varying roots are
+	@# byte size depended on the builder's USERNAME. Both varying roots are
 	@# remapped onto fixed tokens. CARGO_HOME may be relocated, so its default is
 	@# only a fallback.
 	@# wasm-bindgen-cli must match the crate's exact wasm-bindgen pin (see [workspace.dependencies]).

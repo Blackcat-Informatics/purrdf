@@ -164,8 +164,29 @@ fn run_case(case: &Case) -> Result<purrdf_core::Canonicalized, String> {
 /// its pinned discriminant.
 #[test]
 fn the_corpus_matches_its_pinned_expectations() {
+    use purrdf_testkit::cases::{CaseRecord, RowUnit, SliceRecord, Source};
+    const SLICE: &str = "rdfc12/profile-corpus";
+    SliceRecord::rust(
+        SLICE,
+        "RDF 1.2 canonicalization profile",
+        "manifest entry",
+        "expectation",
+        RowUnit::Apart,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    let source = Source {
+        origin: "purrdf-rdfc12 v3 (first-party)",
+        root: "vectors/rdf12-canon",
+        revision: "first-party",
+        profile: "rdfc12-v3",
+    };
     for case in load_manifest() {
         let actual = run_case(&case);
+        let observed = match &actual {
+            Ok(_) => "canonicalized".to_owned(),
+            Err(discriminant) => format!("refused:{}", purrdf_testkit::cases::token(discriminant)),
+        };
         match (&case.expect, actual) {
             (Expectation::Golden, Ok(canonicalized)) => {
                 let nquads = canonicalized.nquads();
@@ -215,6 +236,22 @@ fn the_corpus_matches_its_pinned_expectations() {
                 case.rel
             ),
         }
+        CaseRecord::new(
+            SLICE,
+            &source,
+            &purrdf_testkit::cases::pin(&case.file),
+            case.rel.clone(),
+        )
+        .kind(match case.expect {
+            Expectation::Golden => "golden",
+            Expectation::Refusal(_) => "refusal",
+        })
+        .group(match case.expect {
+            Expectation::Golden => "golden",
+            Expectation::Refusal(_) => "refusal",
+        })
+        .observed(observed)
+        .emit();
     }
 }
 

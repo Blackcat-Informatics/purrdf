@@ -16,8 +16,12 @@
 //! the resolved absolute IRIs, so the reparse leg would need no base at all —
 //! it is given the same one so the two legs differ in nothing but the bytes.
 
+#[path = "support/cases.rs"]
+mod cases;
 #[path = "support/corpus.rs"]
 mod corpus;
+
+use cases::fixture;
 
 use std::fs;
 
@@ -109,7 +113,23 @@ fn ground_truth_corpus_round_trips() {
     for name in &names {
         let source = fs::read_to_string(dir.join(format!("{name}.json"))).expect("read .json");
         let xfail = XFAIL_ROUND_TRIP.iter().any(|(n, _)| n == name);
-        match round_trip(name, &source) {
+        let outcome = round_trip(name, &source);
+        fixture(
+            &dir.join(format!("{name}.json")),
+            "shexj-round-trip",
+            if outcome.is_ok() {
+                "round-trips"
+            } else {
+                "refused:round-trip"
+            },
+            outcome.is_err(),
+            XFAIL_ROUND_TRIP
+                .iter()
+                .find(|(entry, _)| entry == name)
+                .map(|(_, reason)| *reason),
+            outcome.as_ref().err().map_or("", String::as_str),
+        );
+        match outcome {
             Ok(()) if xfail => stale_xfails.push(name.clone()),
             Ok(()) => passed += 1,
             Err(_) if xfail => {}

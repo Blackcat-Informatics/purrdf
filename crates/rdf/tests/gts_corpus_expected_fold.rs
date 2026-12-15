@@ -35,6 +35,7 @@ use purrdf_rdf::gts_dict_vectors::{
     DEFAULT_MODE, expected_fold_json_in_mode, render_expected_json,
 };
 use purrdf_rdf::{datasets_isomorphic, parse_dataset};
+use purrdf_testkit::cases::{CaseRecord, Grade, RowUnit, SliceRecord, Source};
 
 #[path = "support/vectors.rs"]
 mod vectors;
@@ -112,6 +113,15 @@ fn every_frozen_vector_matches_its_committed_expected_fold() {
     let mut diverging: BTreeSet<String> = BTreeSet::new();
     let mut spelling_only = None;
     let mut mismatch: Option<(String, String, String)> = None;
+    SliceRecord::rust(
+        "gts/frozen-vectors",
+        "GTS transport (frozen vectors)",
+        "vector",
+        "vector",
+        RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
     for stem in &stems {
         let pack = std::fs::read(vectors.join(format!("{stem}.gts")))
             .unwrap_or_else(|error| panic!("read {stem}.gts: {error}"));
@@ -123,6 +133,35 @@ fn every_frozen_vector_matches_its_committed_expected_fold() {
 
         let document = expected_fold_json_in_mode(&pack, mode);
         let produced = render_expected_json(&document);
+        let record = CaseRecord::new(
+            "gts/frozen-vectors",
+            &Source {
+                origin: "gmeow-gts frozen corpus",
+                root: "vectors",
+                revision: "frozen",
+                profile: "gts-fold",
+            },
+            &purrdf_testkit::cases::pin(&vectors.join(format!("{stem}.gts"))),
+            stem.clone(),
+        )
+        .kind(format!("fold:{mode}"))
+        .group("vectors");
+        if produced == expected {
+            record.observed("fold-agrees").emit();
+        } else if KNOWN_DIVERGENCES.contains(&stem.as_str()) {
+            record
+                .observed("fold-diverges")
+                .graded(
+                    Grade::Xfail,
+                    "the oracle spells anonymous entries as authored labels; the projection keeps them distinct",
+                )
+                .emit();
+        } else {
+            record
+                .observed("fold-diverges")
+                .graded(Grade::Fail, "the fold differs from the committed oracle")
+                .emit();
+        }
         if produced != expected {
             diverging.insert(stem.clone());
             // Keep the FIRST unexpected pair whole, so the failure below can

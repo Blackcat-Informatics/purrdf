@@ -34,6 +34,8 @@ fn conformance_corpus() {
 
     let mut failures: Vec<String> = Vec::new();
     let mut passed = 0usize;
+    let mut observed: std::collections::BTreeMap<&str, &'static str> =
+        std::collections::BTreeMap::new();
 
     for case in &cases {
         let case_failures_before = failures.len();
@@ -56,10 +58,19 @@ fn conformance_corpus() {
         ) {
             Ok(r) => r,
             Err(e) => {
+                observed.insert(case_name, "refused");
                 failures.push(format!("[{case_name}] validate_graphs failed: {e}"));
                 continue;
             }
         };
+        observed.insert(
+            case_name,
+            if report.conforms {
+                "report:conforms"
+            } else {
+                "report:nonconforming"
+            },
+        );
 
         // Compare conforms booleans.
         let expected_conforms = match conforms_from_ntriples(&expected_nt) {
@@ -116,6 +127,44 @@ fn conformance_corpus() {
 
     // Fixture-level scoreboard (surfaced under `--nocapture`) so the conformance
     // matrix scrapes a per-report count instead of the single test-function tally.
+    let slice = "shacl/first-party-corpus";
+    purrdf_testkit::cases::SliceRecord::rust(
+        slice,
+        "SHACL (first-party corpus)",
+        "frozen report",
+        "case directory",
+        purrdf_testkit::cases::RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    let source = purrdf_testkit::cases::Source {
+        origin: "first-party",
+        root: "crates/shapes/corpus",
+        revision: "first-party",
+        profile: purrdf_shapes::ShaclProfile::LEGACY.id(),
+    };
+    for case in &cases {
+        let prefix = format!("[{}] ", case.name);
+        let failure = failures.iter().find(|failure| failure.starts_with(&prefix));
+        let (grade, reason) = failure.map_or((purrdf_testkit::cases::Grade::Pass, ""), |failure| {
+            (
+                purrdf_testkit::cases::Grade::Fail,
+                failure.lines().next().unwrap_or_default(),
+            )
+        });
+        let pin = purrdf_testkit::cases::pin(&case.expected_report_path);
+        purrdf_testkit::cases::CaseRecord::new(slice, &source, &pin, case.name.clone())
+            .kind("frozen validation report")
+            .group(case.name.clone())
+            .observed(
+                observed
+                    .get(case.name.as_str())
+                    .copied()
+                    .unwrap_or("not-run"),
+            )
+            .graded(grade, reason)
+            .emit();
+    }
     println!("SHAPES-CORPUS: passed {passed} total {}", cases.len());
 
     assert!(

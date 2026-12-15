@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
 
-# A newer push to a pull request supersedes the run the previous one started, so that
+# A newer push to a pull request replaces the run the previous one started, so that
 # run is cancelled rather than left to hold runners for a result nobody reads. Runs on
 # main (and on tags) are never cancelled: every commit there keeps its whole record.
 concurrency:
@@ -1703,7 +1703,7 @@ jobs:
           if-no-files-found: error
 
   conformance:
-    needs: [conformance-shard, pytest, test-shard]
+    needs: [conformance-shard, pytest, test-shard, workspace-hygiene]
     # Runs whatever the shards concluded, so a red suite is still reported in the one
     # scoreboard; a shard that wrote no rows fails here by name.
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || !inputs.simd_projection) }}
@@ -1731,6 +1731,44 @@ jobs:
 
       - name: Conformance matrix (native Rust suites + rdflib gate)
         run: make conformance CONFORMANCE_ARGS="--from-results target/conformance-results"
+
+      - name: Download the exact case inventory checker
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: ${{ needs.workspace-hygiene.outputs.helper-artifact }}
+          path: ${{ runner.temp }}/case-inventory-helper
+
+      - name: Reconcile every row with unique case identifiers and check for drift
+        shell: bash
+        env:
+          CASE_HELPER: ${{ runner.temp }}/case-inventory-helper/helper-census
+          HELPER_DIGEST: ${{ needs.workspace-hygiene.outputs.helper-digest }}
+          HELPER_CONTEXT: ${{ needs.workspace-hygiene.outputs.helper-context }}
+        run: |
+          [[ "$HELPER_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$HELPER_DIGEST" "$CASE_HELPER" | sha256sum --strict --check
+          context="$(git rev-parse HEAD 'HEAD^{tree}'
+            printf '%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "${ImageOS:?}"
+            getconf GNU_LIBC_VERSION)"
+          [[ "$HELPER_CONTEXT" == "$context"$'\n'rustc\ * ]]
+          chmod u+x "$CASE_HELPER"
+          status=0
+          "$CASE_HELPER" --root "$PWD" --conformance-cases target/conformance-results || status=$?
+          if [ -f target/conformance-cases/release.md ]; then
+            {
+              echo '### Conformance cases'
+              cat target/conformance-cases/release.md
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
+      - name: Upload the case inventory
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: conformance-cases
+          path: target/conformance-cases/
+          if-no-files-found: error
 
       - name: Require every shard job to have succeeded
         env:

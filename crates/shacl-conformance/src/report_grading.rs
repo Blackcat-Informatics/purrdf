@@ -418,14 +418,51 @@ pub fn no_panic<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 
 /// Grade one `sht:Validate` case to a pass (`Ok`) / fail-with-reason (`Err`).
 pub fn run_validate_case(tc: &W3cCase) -> Result<(), String> {
-    grade_against(tc, &tc.expected)
+    run_validate_case_observed(tc).0
+}
+
+/// Grade one case as [`run_validate_case`] does, and name what the engine did
+/// independently of the grade: `report:conforms` or `report:nonconforming`
+/// for a produced report, `refused` for a load or validation error (an
+/// expected `sht:Failure` passes on it).
+pub fn run_validate_case_observed(tc: &W3cCase) -> (Result<(), String>, &'static str) {
+    grade_against_observed(tc, &tc.expected)
 }
 
 /// Grade one `sht:Validate` case against `expected` — the approved expectation,
 /// or an amended one — with the [`grade`] comparison and the report details the
 /// case itself asks for.
 pub fn grade_against(tc: &W3cCase, expected: &Expected) -> Result<(), String> {
+    grade_against_observed(tc, expected).0
+}
+
+/// Grade as [`grade_against`] does, and name what the engine did as
+/// [`run_validate_case_observed`] names it.
+pub fn grade_against_observed(
+    tc: &W3cCase,
+    expected: &Expected,
+) -> (Result<(), String>, &'static str) {
     let report = no_panic(|| validate_case(tc));
+    let observed = observed_of(&report);
+    (grade_report(tc, expected, report), observed)
+}
+
+/// What the engine did with a case: a conforming or a non-conforming report,
+/// or a refusal.
+const fn observed_of(report: &Result<ValidationReport, String>) -> &'static str {
+    match report {
+        Ok(report) if report.conforms => "report:conforms",
+        Ok(_) => "report:nonconforming",
+        Err(_) => "refused",
+    }
+}
+
+/// Grade a produced report, or the refusal in its place, against `expected`.
+fn grade_report(
+    tc: &W3cCase,
+    expected: &Expected,
+    report: Result<ValidationReport, String>,
+) -> Result<(), String> {
     grade(
         expected,
         report

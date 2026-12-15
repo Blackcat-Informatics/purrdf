@@ -42,6 +42,25 @@ fn describe_corpus_is_green() {
     let summary = purrdf_sparql_conformance::run_manifest(&manifest, &mut control)
         .unwrap_or_else(|e| panic!("run the DESCRIBE corpus: {e}"));
 
+    purrdf_testkit::cases::SliceRecord::rust(
+        "sparql/describe",
+        "SPARQL DESCRIBE (first-party corpus)",
+        "manifest entry",
+        "manifest",
+        purrdf_testkit::cases::RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    summary.emit_cases(
+        "sparql/describe",
+        &purrdf_testkit::cases::Source {
+            origin: "first-party",
+            root: "crates/sparql-conformance/corpus/describe",
+            revision: "first-party",
+            profile: "WD-sparql12-query-20261119",
+        },
+        &manifest,
+    );
     println!("DESCRIBE-CORPUS: passed {} total {total}", summary.passed);
     assert!(
         summary.is_ok(),

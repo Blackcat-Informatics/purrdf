@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 
 use purrdf_rdf::rdfc12::{CanonHash, try_canonicalize_with};
 use purrdf_rdf::{NativeRdfFormat, parse_dataset};
+use purrdf_testkit::cases::{CaseRecord, Grade, RowUnit, SliceRecord, Source};
 
 /// Tests that specify `rdfc:hashAlgorithm "SHA384"` in the W3C manifest (the rest
 /// use the SHA-256 default). As of the vendored suite this is exactly `test075`
@@ -131,6 +132,53 @@ fn stem_of(path: &Path) -> String {
         .to_owned()
 }
 
+/// The matrix row and slice of the canonicalization fixtures.
+const ROW: &str = "RDFC-1.0 canonicalization";
+const SLICE: &str = "rdfc10/w3c";
+
+/// The slice record every function of this binary announces.
+fn emit_slice() {
+    SliceRecord::rust(
+        SLICE,
+        ROW,
+        "vendored input",
+        "test function",
+        RowUnit::Group,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+}
+
+/// One case record for `input`, graded `failure` when it carries a message.
+fn emit_case(scope: &str, input: &Path, stem: &str, negative: bool, failure: Option<&str>) {
+    let record = CaseRecord::new(
+        SLICE,
+        &Source {
+            origin: "W3C rdf-canon",
+            root: "crates/rdf/tests/fixtures/rdfc",
+            revision: "vendored",
+            profile: "rdfc-1.0",
+        },
+        &purrdf_testkit::cases::pin(input),
+        stem,
+    )
+    .kind(if negative { "negative-poison" } else { "eval" })
+    .group(scope);
+    match failure {
+        None => record
+            .observed(if negative {
+                "refused:budget"
+            } else {
+                "canonicalized"
+            })
+            .emit(),
+        Some(message) => record
+            .observed("mismatch")
+            .graded(Grade::Fail, message.lines().next().unwrap_or_default())
+            .emit(),
+    }
+}
+
 /// Run the W3C RDFC-1.0 fixtures whose stem satisfies `include`, collecting failures.
 /// This is the SINGLE correctness path shared by the gated shards and the off-gate
 /// heavy test — same eval (positive) and negative (poison call-budget) semantics.
@@ -142,8 +190,10 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
         .collect();
 
     let mut failures: Vec<String> = Vec::new();
+    emit_slice();
 
     for input in &inputs {
+        let before = failures.len();
         let stem = stem_of(input);
         let expected_path = dir.join(format!("{stem}-rdfc10.nq"));
         let in_text = std::fs::read_to_string(input).expect("read input");
@@ -155,6 +205,13 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
             Ok(d) => d,
             Err(e) => {
                 failures.push(format!("{stem}: native N-Quads parse failed: {e}"));
+                emit_case(
+                    scope,
+                    input,
+                    &stem,
+                    false,
+                    failures.last().map(String::as_str),
+                );
                 continue;
             }
         };
@@ -202,6 +259,13 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
                 )),
             }
         }
+        emit_case(
+            scope,
+            input,
+            &stem,
+            !expected_path.exists(),
+            failures.get(before).map(String::as_str),
+        );
     }
 
     assert!(
@@ -306,6 +370,27 @@ fn w3c_inventory() {
 
     // The carved off-gate stems must still exist — otherwise heavy-vector coverage
     // would silently vanish (the off-gate test would run zero fixtures unnoticed).
+    emit_slice();
+    CaseRecord::new(
+        SLICE,
+        &Source {
+            origin: "W3C rdf-canon",
+            root: "crates/rdf/tests/fixtures/rdfc",
+            revision: "vendored",
+            profile: "rdfc-1.0",
+        },
+        &purrdf_testkit::cases::pin(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rdfc_w3c.rs"),
+        ),
+        "w3c_inventory",
+    )
+    .kind("inventory-tripwire")
+    .group("inventory")
+    .observed(format!(
+        "inputs:{}-eval:{eval}-negative:{negative}",
+        inputs.len()
+    ))
+    .emit();
     let present: FastSet<String> = inputs.iter().map(|p| stem_of(p)).collect();
     for stem in HEAVY_OFFGATE_STEMS {
         assert!(

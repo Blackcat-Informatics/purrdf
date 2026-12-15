@@ -249,6 +249,13 @@ pub fn digest() -> u64 {
     state
 }
 
+/// The corpus members [`digest`] folds, in fold order: the WKT lexical forms a
+/// harness reports one case each for.
+#[must_use]
+pub const fn corpus() -> &'static [&'static str] {
+    CORPUS
+}
+
 /// The number of corpus members [`digest`] folds — the geometries, not the byte
 /// sequences, of which there are far more (the DE-9IM and distance passes are
 /// quadratic in this number).

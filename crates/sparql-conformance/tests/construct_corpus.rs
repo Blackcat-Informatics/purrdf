@@ -69,6 +69,25 @@ fn construct_corpus_is_green() {
     let summary = purrdf_sparql_conformance::run_manifest(&manifest, &mut control)
         .unwrap_or_else(|e| panic!("run the CONSTRUCT corpus: {e}"));
 
+    purrdf_testkit::cases::SliceRecord::rust(
+        "sparql/construct",
+        "SPARQL CONSTRUCT (first-party corpus)",
+        "manifest entry",
+        "manifest",
+        purrdf_testkit::cases::RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    summary.emit_cases(
+        "sparql/construct",
+        &purrdf_testkit::cases::Source {
+            origin: "first-party",
+            root: "crates/sparql-conformance/corpus/construct",
+            revision: "first-party",
+            profile: "WD-sparql12-query-20261119",
+        },
+        &manifest,
+    );
     // The scoreboard line the conformance matrix scrapes. Printed BEFORE the
     // assertions so a red run still reports its tally.
     println!("CONSTRUCT-CORPUS: passed {} total {total}", summary.passed);

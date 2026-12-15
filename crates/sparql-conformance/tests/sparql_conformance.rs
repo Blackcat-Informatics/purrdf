@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use purrdf_sparql_conformance::paths::SUITE_MANIFEST_NAME;
+use purrdf_testkit::cases::{RowUnit, SliceRecord, Source};
 use purrdf_testkit::harness::{self, ERROR_EXIT_CODE, Failed, Trial};
 
 /// The case-name prefix every discovered group manifest is run under.
@@ -369,14 +370,82 @@ fn run_manifest_cursor_case(manifest: &Path, label: &str) -> Result<(), Failed> 
     Ok(())
 }
 
+/// The matrix row every slice of this harness reconciles with.
+const ROW: &str = "SPARQL 1.0/1.1/1.2 evaluation (full corpus)";
+
+/// The W3C `rdf-tests` commit every vendored SPARQL root is pinned at.
+const RDF_TESTS_COMMIT: &str = "426c7df4b5d5d292e3ba09dc22e622ea301f230a";
+
+/// The slice, suite origin, upstream revision and dated specification of the
+/// suite root a manifest at `relative` (below `suite/`) belongs to.
+fn source_of(relative: &str) -> (&'static str, Source<'static>, String) {
+    let root = relative.split('/').next().unwrap_or_default();
+    let (slice, origin, revision, profile) = match root {
+        "w3c-sparql10" => (
+            "sparql/w3c-sparql10",
+            "W3C rdf-tests sparql10",
+            RDF_TESTS_COMMIT,
+            "REC-rdf-sparql-query-20080115",
+        ),
+        "w3c-sparql11" => (
+            "sparql/w3c-sparql11",
+            "W3C rdf-tests sparql11",
+            RDF_TESTS_COMMIT,
+            "REC-sparql11-query-20130321",
+        ),
+        "w3c-sparql12" => (
+            "sparql/w3c-sparql12",
+            "W3C rdf-tests sparql12",
+            RDF_TESTS_COMMIT,
+            "WD-sparql12-query-20261119",
+        ),
+        _ => (
+            "sparql/first-party",
+            "first-party",
+            "first-party",
+            "WD-sparql12-query-20261119",
+        ),
+    };
+    let root = format!("crates/sparql-conformance/suite/{root}");
+    (
+        slice,
+        Source {
+            origin,
+            root: "",
+            revision,
+            profile,
+        },
+        root,
+    )
+}
+
 /// Run one manifest; `label` names it in the tally line and failure message.
 fn run_manifest_case(
     manifest: &Path,
+    relative: &str,
     label: &str,
     control: &mut purrdf_core::CanonicalizationControl<'_>,
 ) -> Result<(), Failed> {
     let summary = purrdf_sparql_conformance::run_manifest(manifest, control)
         .map_err(|e| Failed::from(format!("{label}: {e}")))?;
+    let (slice, source, root) = source_of(relative);
+    SliceRecord::rust(
+        slice,
+        ROW,
+        "manifest entry",
+        "manifest",
+        RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    summary.emit_cases(
+        slice,
+        &Source {
+            root: &root,
+            ..source
+        },
+        manifest,
+    );
     eprintln!("[{label}] {}", summary.tally_line());
     if summary.is_ok() {
         Ok(())
@@ -410,13 +479,14 @@ fn main() -> ExitCode {
         let cursor_label = label.clone();
         let cursor_path = manifest.path.clone();
         let cursor_name = format!("{CURSOR_PREFIX}{}", manifest.relative);
+        let relative = manifest.relative.clone();
         [
             Trial::test(format!("{CASE_PREFIX}{}", manifest.relative), move || {
                 let mut control = purrdf_core::CanonicalizationControl::new(
                     purrdf_core::CANON_CORPUS_POLICY,
                     None,
                 );
-                run_manifest_case(&manifest.path, &label, &mut control)
+                run_manifest_case(&manifest.path, &relative, &label, &mut control)
             }),
             Trial::test(cursor_name, move || {
                 run_manifest_cursor_case(&cursor_path, &cursor_label)

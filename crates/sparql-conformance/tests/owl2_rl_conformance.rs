@@ -49,6 +49,77 @@ const EXPECTED_NEGATIVE: usize = 23;
 /// Every `otest:TestCase` in the upstream manifest, one census row each.
 const EXPECTED_CENSUS_ROWS: usize = 489;
 
+/// One case record per upstream census entry for the RL lane: the graded
+/// entailment cases with this run's answer and its disposition (a decided
+/// refutation and an admission are both agreements on the negative lane, told
+/// apart by the observed outcome), and every other entry as inapplicable with
+/// its census disposition.
+fn emit_case_records(summary: &owl2_rl::RlSummary) {
+    use purrdf_testkit::cases::{self, CaseRecord, Grade, RowUnit, SliceRecord, Source};
+    let slice = "owl2/rl-entailment";
+    SliceRecord::rust(
+        slice,
+        "Entailment (OWL 2 RL, W3C entailment tests)",
+        "W3C OWL 2 census entry",
+        "RL corpus disposition",
+        RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    let root = owl2_rl::suite_root();
+    let census = owl2_rl::read_census(&root).expect("read the OWL 2 census");
+    let census_pin = cases::pin(&root.join("census.tsv"));
+    let source = Source {
+        origin: "W3C OWL 2 test suite",
+        root: "crates/sparql-conformance/entailment-suite/w3c-owl2-rl",
+        revision: "w3c-2009-11-archive",
+        profile: "REC-owl2-profiles-20121211 (OWL 2 RL)",
+    };
+    for row in &census {
+        let record = if let Some(graded) = summary.cases.iter().find(|case| case.name == row.case) {
+            let pin = cases::pin(&root.join("cases").join(&row.case).join("premise.rdf"));
+            let observed = match graded.disposition {
+                disposition if disposition.is_admission() => {
+                    format!("admitted:{}", disposition.label())
+                }
+                disposition => disposition.label().to_owned(),
+            };
+            let agrees = matches!(graded.grade, owl2_rl::Grade::Agree);
+            let (grade, reason) = match (agrees, graded.ledgered) {
+                (true, None) => (Grade::Pass, String::new()),
+                (true, Some(gap)) => (Grade::Xpass, gap.label().to_owned()),
+                (false, Some(gap)) => (Grade::Xfail, gap.label().to_owned()),
+                (false, None) => (Grade::Fail, format!("{:?}", graded.grade)),
+            };
+            let kind = match graded.direction {
+                Direction::Positive => "otest:PositiveEntailmentTest",
+                Direction::Negative => "otest:NegativeEntailmentTest",
+            };
+            CaseRecord::new(slice, &source, &pin, row.case.clone())
+                .kind(kind)
+                .observed(observed)
+                .graded(grade, reason)
+        } else {
+            assert!(
+                !row.rl_corpus.starts_with("graded"),
+                "census case {} is graded in the RL corpus but was not run",
+                row.case
+            );
+            CaseRecord::new(slice, &source, &census_pin, row.case.clone())
+                .kind(format!(
+                    "otest:{}",
+                    row.otest_types.split(';').next().unwrap_or("none")
+                ))
+                .observed("not-run")
+                .graded(
+                    Grade::Inapplicable,
+                    format!("census disposition {}", row.rl_corpus),
+                )
+        };
+        record.group(row.rl_corpus.clone()).emit();
+    }
+}
+
 /// Grade the whole vendored entailment corpus and emit the matrix scoreboard
 /// line.
 #[test]
@@ -67,6 +138,7 @@ fn owl2_rl_entailment_conformance() {
         summary.ledger_tally()
     );
     eprintln!("{}", summary.scoreboard_line());
+    emit_case_records(&summary);
     // The lane split, made EXECUTABLE rather than derived. Deriving it from an empty
     // ledger is subtracting zero from fifty; printing which mechanism reached each
     // agreement is the part that is not trivially true.

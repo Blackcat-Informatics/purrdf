@@ -232,6 +232,36 @@ pub fn classify(
     }
 }
 
+/// The case-record grade of one graded entry and its reason, by the same table
+/// lookup [`classify`] makes: an agreement is a pass, a ledgered or
+/// spec-contradicted disagreement an expected failure, an agreement either
+/// table expects to fail an unexpected pass, and anything else a failure.
+pub fn record_grade(
+    result: &Result<(), String>,
+    xfail: Option<&str>,
+    spec_contradicted: Option<&str>,
+) -> (purrdf_testkit::cases::Grade, String) {
+    use purrdf_testkit::cases::Grade;
+    match (result, xfail, spec_contradicted) {
+        (_, Some(_), Some(_)) => (
+            Grade::Fail,
+            "in both the XFAIL and SPEC_CONTRADICTED tables".to_owned(),
+        ),
+        (Ok(()), None, None) => (Grade::Pass, String::new()),
+        (Err(_), Some(reason), None) => (Grade::Xfail, reason.to_owned()),
+        (Err(_), None, Some(rationale)) => {
+            (Grade::Xfail, format!("spec-contradicted: {rationale}"))
+        }
+        (Ok(()), Some(reason), None) | (Ok(()), None, Some(reason)) => {
+            (Grade::Xpass, reason.to_owned())
+        }
+        (Err(error), None, None) => (
+            Grade::Fail,
+            error.lines().next().unwrap_or_default().to_owned(),
+        ),
+    }
+}
+
 /// Check a `SPEC_CONTRADICTED` table: its length is the pinned count, each id occurs
 /// once and names a discovered entry (`known`), and each rationale is non-empty.
 pub fn check_spec_table(

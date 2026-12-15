@@ -993,7 +993,7 @@ def _suite_py_compat(build: bool) -> SuiteResult:
                 failed=-1, detail="editable uv sync FAILED", ok=False, log=log,
             )
     rc, out = _run(
-        ["uv", "run", "--locked", "--group", "dev", "pytest", "tests", "-q",
+        ["uv", "run", "--locked", "--group", "dev", "pytest", "tests", "-q", "-rfExXsp",
          "--ignore=tests/test_rdflib_suite.py"], _PY_DIR
     )
     log += out
@@ -1120,7 +1120,7 @@ def _native_registry() -> list[tuple[str, Callable[[], SuiteResult]]]:
         )),
         ("core", lambda: _suite_cargo(
             "RDFC-1.0 canonicalization", "W3C rdf-canon",
-            ["cargo", "test", "-p", "purrdf-rdf", "--locked", "--test", "rdfc_w3c"],
+            ["cargo", "test", "-p", "purrdf-rdf", "--locked", "--test", "rdfc_w3c", "--", "--nocapture"],
             detail="65 vectors (64 eval + 1 negative), sharded",
         )),
         ("core", lambda: _suite_cargo(
