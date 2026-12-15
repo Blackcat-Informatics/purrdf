@@ -611,7 +611,7 @@ fn compilation_refuses_invalid_layouts() {
     Layout::compile(kinds()).expect("the neighbouring valid layout");
     type Mutation = fn(&mut LayoutSpec);
     type Check = fn(&LayoutError) -> bool;
-    let cases: [(Mutation, Check); 12] = [
+    let cases: [(Mutation, Check); 16] = [
         (
             |spec| spec.physical.placements[3].bit_offset = 20,
             |error| {
@@ -688,7 +688,11 @@ fn compilation_refuses_invalid_layouts() {
             |error| {
                 matches!(
                     error,
-                    LayoutError::OutOfBounds { .. } | LayoutError::Misaligned { .. }
+                    LayoutError::OutOfBounds {
+                        occupant: Occupant::Field(9),
+                        end_bit: 264,
+                        size_bits: 256
+                    }
                 )
             },
         ),
@@ -721,6 +725,44 @@ fn compilation_refuses_invalid_layouts() {
             |error| matches!(error, LayoutError::Dictionary { dictionary: 1, .. }),
         ),
         (
+            |spec| {
+                spec.schema.dictionaries[0].entries.remove(0);
+            },
+            |error| matches!(error, LayoutError::Dictionary { dictionary: 1, .. }),
+        ),
+        (
+            |spec| spec.schema.tables[0].values.clear(),
+            |error| matches!(error, LayoutError::Table { table: 1, .. }),
+        ),
+        (
+            |spec| spec.physical.reserved[1].bits = 0,
+            |error| matches!(error, LayoutError::EmptyRegion { region: 1 }),
+        ),
+        (
+            |spec| {
+                spec.physical.reserved = vec![
+                    RegionSpec {
+                        bit_offset: 215,
+                        bits: 9,
+                    },
+                    RegionSpec {
+                        bit_offset: 17,
+                        bits: 7,
+                    },
+                ];
+            },
+            |error| {
+                matches!(
+                    error,
+                    LayoutError::Overlap {
+                        first: Occupant::Field(6),
+                        second: Occupant::Reserved(1),
+                        bit: 17
+                    }
+                )
+            },
+        ),
+        (
             |spec| spec.schema.fields[6].count = Some(0),
             |error| matches!(error, LayoutError::EmptyArray { field: 7 }),
         ),
@@ -737,4 +779,30 @@ fn compilation_refuses_invalid_layouts() {
         let error = Layout::compile(spec).expect_err("an invalid layout");
         assert!(check(&error), "unexpected refusal {error:?}");
     }
+}
+
+/// A dense array is checked as one interval, so compiling a billion-element
+/// Boolean array does not visit its elements, and a field in the next bit
+/// still compiles beside it.
+#[test]
+fn a_dense_array_compiles_without_visiting_its_elements() {
+    let count = 4_000_000_000_u64;
+    let spec = LayoutSpec {
+        schema: SchemaSpec {
+            fields: vec![
+                FieldSpec::new(1, "bits", KindSpec::Boolean, Some(count)),
+                FieldSpec::new(2, "tail", KindSpec::Unsigned { bits: 8 }, None),
+            ],
+            records: vec![],
+            dictionaries: vec![],
+            tables: vec![],
+        },
+        physical: PhysicalSpec {
+            size: count / 8 + 1,
+            placements: vec![place(1, 0, 1), place(2, count, 0)],
+            reserved: vec![],
+        },
+    };
+    let layout = Layout::compile(spec).expect("a dense array and its neighbour");
+    assert_eq!(layout.size() as u64, count / 8 + 1);
 }

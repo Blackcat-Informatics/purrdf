@@ -119,6 +119,7 @@ fn exposure_write(c: &mut Bench) {
             image
                 .write(exposure, black_box(7), Some(Value::Unsigned(black_box(46))))
                 .expect("in domain");
+            black_box(&image);
         });
     });
     group.bench_function("checked-governed-temperature", |b| {
@@ -130,12 +131,14 @@ fn exposure_write(c: &mut Bench) {
                     Some(Value::Signed(black_box(-3))),
                 )
                 .expect("in domain");
+            black_box(&image);
         });
     });
     group.bench_function("raw-exposure", |b| {
         b.iter(|| {
             let index = black_box(7_usize);
             raw[index * 4 + 2..index * 4 + 4].copy_from_slice(&black_box(46_u16).to_le_bytes());
+            black_box(&raw);
         });
     });
     group.finish();
@@ -152,6 +155,7 @@ fn status_write(c: &mut Bench) {
             image
                 .write(status, black_box(257), Some(Value::Enum(black_box(1))))
                 .expect("admitted");
+            black_box(&image);
         });
     });
     group.bench_function("raw-two-bit", |b| {
@@ -160,6 +164,7 @@ fn status_write(c: &mut Bench) {
             let shift = (entry % 4) * 2;
             let byte = &mut raw[entry / 4];
             *byte = (*byte & !(0b11 << shift)) | (black_box(1_u8) << shift);
+            black_box(&raw);
         });
     });
     group.finish();

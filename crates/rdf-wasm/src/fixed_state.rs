@@ -29,8 +29,9 @@ use std::sync::Arc;
 
 use purrdf::model::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf::model::layout::{
-    AccessError, DictionarySpec, EntrySpec, FieldSpec, InstanceId, KindSpec, Layout, LayoutSpec,
-    PhysicalSpec, PlacementSpec, RecordSpec, RegionSpec, SchemaSpec, StateImage, TableSpec, Value,
+    AccessError, DictionarySpec, EntrySpec, FieldSpec, InstanceId, Kind, KindSpec, Layout,
+    LayoutSpec, PhysicalSpec, PlacementSpec, RecordSpec, RegionSpec, SchemaSpec, StateImage,
+    TableSpec, Value,
 };
 use purrdf::model::{InputLimits, Model, json::Json};
 use wasm_bindgen::prelude::*;
@@ -40,6 +41,7 @@ const DECLARATION_LIMIT: usize = 1 << 20;
 
 const SPEC_CODE: &str = "purrdf-wasm-fixed-state-declaration";
 const HOST_CODE: &str = "purrdf-wasm-fixed-state-host-value";
+const NATIVE_CAUSE_CODE: &str = "purrdf-wasm-fixed-state-native-cause";
 
 #[derive(Model)]
 #[model(crate = ::purrdf::model)]
@@ -126,11 +128,14 @@ struct WireRegion {
     bits: u64,
 }
 
-/// A refused declaration or host value, with its stable code.
+/// A refused declaration or host value, with its stable code. A refusal
+/// raised by the native engine also carries that error's structured fields as
+/// JSON, so a host reads them without parsing the message.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Refusal {
     pub(crate) message: String,
     pub(crate) code: &'static str,
+    pub(crate) native_cause_json: Option<String>,
 }
 
 impl Refusal {
@@ -138,18 +143,41 @@ impl Refusal {
         Self {
             message: message.into(),
             code: SPEC_CODE,
+            native_cause_json: None,
         }
     }
 
-    fn native(error: &(impl StructuredError + std::fmt::Display)) -> Self {
+    fn host(message: impl Into<String>, code: &'static str) -> Self {
         Self {
-            message: error.to_string(),
-            code: variant_code(error),
+            message: message.into(),
+            code,
+            native_cause_json: None,
+        }
+    }
+
+    /// The native error's message, variant code and structured fields. An
+    /// error whose fields cannot be rendered is refused under its own code
+    /// and says why, rather than losing them silently.
+    fn native(error: &(impl StructuredError + std::fmt::Display)) -> Self {
+        match purrdf_validate::native_error::to_json(error) {
+            Ok(fields) => Self {
+                message: error.to_string(),
+                code: variant_code(error),
+                native_cause_json: Some(fields.to_string()),
+            },
+            Err(inspection) => Self::host(
+                format!("{error}; its fields cannot be inspected: {inspection}"),
+                NATIVE_CAUSE_CODE,
+            ),
         }
     }
 
     fn into_js(self) -> JsValue {
-        crate::operation::coded_error(&self.message, self.code)
+        crate::operation::coded_error_with_cause(
+            &self.message,
+            self.code,
+            self.native_cause_json.as_deref(),
+        )
     }
 }
 
@@ -223,7 +251,7 @@ pub(crate) fn compile(declaration: &str) -> Result<StateImage, Refusal> {
             max_bytes: DECLARATION_LIMIT,
         },
     )
-    .map_err(|error| Refusal::spec(error.to_string()))?;
+    .map_err(|error| Refusal::native(&error))?;
     let mut fields = Vec::with_capacity(wire.fields.len());
     let mut placements = Vec::with_capacity(wire.fields.len());
     for field in wire.fields {
@@ -304,11 +332,11 @@ pub(crate) fn compile(declaration: &str) -> Result<StateImage, Refusal> {
     reason = "the number is checked to be a safe nonnegative integer first"
 )]
 fn host_unsigned(name: &str, value: &JsValue) -> Result<u64, Refusal> {
-    let refused = || Refusal {
-        message: format!(
-            "{name} must be a nonnegative integer within 64 bits (bigint or safe number)"
-        ),
-        code: HOST_CODE,
+    let refused = || {
+        Refusal::host(
+            format!("{name} must be a nonnegative integer within 64 bits (bigint or safe number)"),
+            HOST_CODE,
+        )
     };
     if value.is_bigint() {
         return u64::try_from(value.clone()).map_err(|_| refused());
@@ -329,9 +357,11 @@ fn host_unsigned(name: &str, value: &JsValue) -> Result<u64, Refusal> {
     reason = "the number is checked to be a safe integer first"
 )]
 fn host_signed(name: &str, value: &JsValue) -> Result<i64, Refusal> {
-    let refused = || Refusal {
-        message: format!("{name} must be an integer within signed 64 bits (bigint or safe number)"),
-        code: HOST_CODE,
+    let refused = || {
+        Refusal::host(
+            format!("{name} must be an integer within signed 64 bits (bigint or safe number)"),
+            HOST_CODE,
+        )
     };
     if value.is_bigint() {
         return i64::try_from(value.clone()).map_err(|_| refused());
@@ -345,10 +375,8 @@ fn host_signed(name: &str, value: &JsValue) -> Result<i64, Refusal> {
 
 fn host_field(value: &JsValue) -> Result<u32, Refusal> {
     let id = host_unsigned("field", value)?;
-    u32::try_from(id).map_err(|_| Refusal {
-        message: "field must be an identifier within 32 bits".to_owned(),
-        code: HOST_CODE,
-    })
+    u32::try_from(id)
+        .map_err(|_| Refusal::host("field must be an identifier within 32 bits", HOST_CODE))
 }
 
 /// A compiled fixed layout and one canonical image of it.
@@ -370,6 +398,29 @@ impl FixedState {
             .field(host_field(field)?)
             .map_err(|error| Refusal::native(&error))?;
         Ok((field, host_unsigned("index", index)?))
+    }
+
+    /// Refuse a field of another kind before its absence is considered, so a
+    /// getter of the wrong kind never answers `undefined`.
+    fn require_kind(
+        &self,
+        field: purrdf::model::layout::FieldRef,
+        name: &str,
+        admitted: impl FnOnce(Kind) -> bool,
+    ) -> Result<(), Refusal> {
+        let info = self
+            .image
+            .layout()
+            .describe(field)
+            .map_err(|error| Refusal::native(&error))?;
+        if admitted(info.kind) {
+            Ok(())
+        } else {
+            Err(Refusal::host(
+                format!("the field is not {name}"),
+                "layout-kind-mismatch",
+            ))
+        }
     }
 
     fn store(&mut self, field: &JsValue, index: &JsValue, value: Value<'_>) -> Result<(), JsValue> {
@@ -415,14 +466,13 @@ impl FixedState {
     #[wasm_bindgen(js_name = getUnsigned)]
     pub fn get_unsigned(&self, field: &JsValue, index: &JsValue) -> Result<JsValue, JsValue> {
         let (field, index) = self.access(field, index).map_err(Refusal::into_js)?;
+        self.require_kind(field, "unsigned", |kind| {
+            matches!(kind, Kind::Unsigned { .. })
+        })
+        .map_err(Refusal::into_js)?;
         match self.image.read(field, index) {
             Ok(Some(Value::Unsigned(value))) => Ok(JsValue::from(value)),
-            Ok(None) => Ok(JsValue::UNDEFINED),
-            Ok(Some(_)) => Err(Refusal {
-                message: "the field is not unsigned".to_owned(),
-                code: "layout-kind-mismatch",
-            }
-            .into_js()),
+            Ok(_) => Ok(JsValue::UNDEFINED),
             Err(error) => Err(Refusal::native(&error).into_js()),
         }
     }
@@ -435,14 +485,11 @@ impl FixedState {
     #[wasm_bindgen(js_name = getSigned)]
     pub fn get_signed(&self, field: &JsValue, index: &JsValue) -> Result<JsValue, JsValue> {
         let (field, index) = self.access(field, index).map_err(Refusal::into_js)?;
+        self.require_kind(field, "signed", |kind| matches!(kind, Kind::Signed { .. }))
+            .map_err(Refusal::into_js)?;
         match self.image.read(field, index) {
             Ok(Some(Value::Signed(value))) => Ok(JsValue::from(value)),
-            Ok(None) => Ok(JsValue::UNDEFINED),
-            Ok(Some(_)) => Err(Refusal {
-                message: "the field is not signed".to_owned(),
-                code: "layout-kind-mismatch",
-            }
-            .into_js()),
+            Ok(_) => Ok(JsValue::UNDEFINED),
             Err(error) => Err(Refusal::native(&error).into_js()),
         }
     }
@@ -499,9 +546,17 @@ mod tests {
         let overlapping = r#"{"size": 8, "fields": [
             {"id": 1, "name": "total", "type": "unsigned", "bits": 64, "bit_offset": 0},
             {"id": 2, "name": "flag", "type": "boolean", "bit_offset": 3}]}"#;
-        assert_eq!(
-            compile(overlapping).expect_err("overlap").code,
-            "layout-overlap"
+        let overlap = compile(overlapping).expect_err("overlap");
+        assert_eq!(overlap.code, "layout-overlap");
+        let fields = overlap
+            .native_cause_json
+            .expect("a native refusal keeps its structured fields");
+        assert!(fields.contains("\"bit\""), "{fields}");
+        assert!(
+            compile(missing)
+                .expect_err("no width")
+                .native_cause_json
+                .is_none()
         );
     }
 }

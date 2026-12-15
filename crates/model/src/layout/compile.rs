@@ -139,7 +139,11 @@ impl Span {
     /// The bytes the span touches.
     #[must_use]
     pub const fn byte_range(self) -> core::ops::Range<u64> {
-        self.bit_offset / 8..(self.bit_offset + self.bits).div_ceil(8)
+        let first = self.bit_offset / 8;
+        if self.bits == 0 {
+            return first..first;
+        }
+        first..self.bit_offset.saturating_add(self.bits).div_ceil(8)
     }
 
     /// The bits of image byte `byte` inside the span.
@@ -149,7 +153,7 @@ impl Span {
         let high = byte
             .saturating_add(1)
             .saturating_mul(8)
-            .min(self.bit_offset + self.bits);
+            .min(self.bit_offset.saturating_add(self.bits));
         if low >= high {
             return 0;
         }
@@ -395,10 +399,15 @@ impl Layout {
             });
         }
         link_presence(&mut accesses)?;
+        check_initial_values(&accesses, &dictionaries, &tables)?;
         let records = compile_records(schema.records, &accesses)?;
 
-        let mut reserved = physical.reserved;
-        reserved.sort_unstable_by_key(|region| (region.bit_offset, region.bits));
+        let mut reserved = Vec::new();
+        Memory::new(&mut Resident).reserve(&mut reserved, physical.reserved.len())?;
+        for (index, region) in physical.reserved.into_iter().enumerate() {
+            Resident::push(&mut reserved, (slot_number(index), region))?;
+        }
+        reserved.sort_unstable_by_key(|(_, region)| (region.bit_offset, region.bits));
         let runs = compile_runs(&accesses, &reserved, size_bits)?;
         for_each_span(&runs, |start, _, occupant, covered| match covered {
             Some((covered_end, first)) if start < covered_end => Err(LayoutError::Overlap {
@@ -962,6 +971,44 @@ fn link_presence(accesses: &mut [Access]) -> Result<(), LayoutError> {
     Ok(())
 }
 
+/// A new image holds every bit zero, so a field that cannot be absent must
+/// admit its zero stored value: code zero for an enum, position zero for a
+/// reference. A field a presence map governs starts absent and is exempt.
+fn check_initial_values(
+    accesses: &[Access],
+    dictionaries: &[Dictionary],
+    tables: &[Table],
+) -> Result<(), LayoutError> {
+    for access in accesses.iter().filter(|access| access.presence.is_none()) {
+        match access.kind {
+            Kind::Enum { .. } => {
+                let dictionary = &dictionaries[access.vocabulary as usize];
+                if dictionary
+                    .entries
+                    .binary_search_by_key(&0, |entry| entry.code)
+                    .is_err()
+                {
+                    return Err(LayoutError::Dictionary {
+                        dictionary: dictionary.id,
+                        reason: "a field that cannot be absent needs a dictionary that admits code zero",
+                    });
+                }
+            }
+            Kind::Reference { .. } => {
+                let table = &tables[access.vocabulary as usize];
+                if table.values.is_empty() {
+                    return Err(LayoutError::Table {
+                        table: table.id,
+                        reason: "a field that cannot be absent needs a table with an entry",
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn compile_records(
     mut records: Vec<super::spec::RecordSpec>,
     accesses: &[Access],
@@ -1013,30 +1060,46 @@ fn compile_records(
 
 fn compile_runs(
     accesses: &[Access],
-    reserved: &[RegionSpec],
+    reserved: &[(u32, RegionSpec)],
     size_bits: u64,
 ) -> Result<Vec<Run>, LayoutError> {
     let mut runs = Vec::new();
     Memory::new(&mut Resident).reserve(&mut runs, accesses.len() + reserved.len())?;
     for access in accesses {
-        Resident::push(
-            &mut runs,
+        let width = u64::from(access.width);
+        // Elements that abut form one interval, so a dense array is one run
+        // however many elements it holds. Field compilation has already
+        // checked that the whole array ends inside the image, so the product
+        // cannot overflow.
+        let run = if access.count > 1 && access.stride == width {
+            Run {
+                start: access.offset,
+                stride: width * access.count,
+                width: width * access.count,
+                count: 1,
+                occupant: Occupant::Field(access.id),
+            }
+        } else {
             Run {
                 start: access.offset,
                 stride: access.stride,
-                width: u64::from(access.width),
+                width,
                 count: access.count,
                 occupant: Occupant::Field(access.id),
-            },
-        )?;
+            }
+        };
+        Resident::push(&mut runs, run)?;
     }
-    for (index, region) in reserved.iter().enumerate() {
-        let occupant = Occupant::Reserved(slot_number(index));
+    for (index, region) in reserved {
+        let occupant = Occupant::Reserved(*index);
+        if region.bits == 0 {
+            return Err(LayoutError::EmptyRegion { region: *index });
+        }
         let end = region
             .bit_offset
             .checked_add(region.bits)
             .ok_or(LayoutError::Overflow { occupant })?;
-        if region.bits == 0 || end > size_bits {
+        if end > size_bits {
             return Err(LayoutError::OutOfBounds {
                 occupant,
                 end_bit: end,
@@ -1155,7 +1218,7 @@ fn pin_schema(
     pinner.finish()
 }
 
-fn pin_layout(schema: Pin, size: u64, accesses: &[Access], reserved: &[RegionSpec]) -> Pin {
+fn pin_layout(schema: Pin, size: u64, accesses: &[Access], reserved: &[(u32, RegionSpec)]) -> Pin {
     let mut pinner = Pinner::new(PHYSICAL_DOMAIN);
     pinner.text(schema.as_bytes());
     pinner.number(size);
@@ -1166,7 +1229,7 @@ fn pin_layout(schema: Pin, size: u64, accesses: &[Access], reserved: &[RegionSpe
         pinner.number(u64::from(access.big_endian));
     }
     pinner.number(reserved.len() as u64);
-    for region in reserved {
+    for (_, region) in reserved {
         pinner.number(region.bit_offset);
         pinner.number(region.bits);
     }

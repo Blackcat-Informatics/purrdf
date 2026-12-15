@@ -439,3 +439,105 @@ fn bindings_outside_the_domain_are_refused() {
     let mapping = Mapping::new("http://example.org/Reading", FIELDS).expect("valid mapping");
     LayoutBinding::new(&mapping, &layout, ASSIGNMENTS).expect("the neighbouring declarations");
 }
+
+/// A scaled field with one unsigned 64-bit count and a reference table, for
+/// the scale and table-value boundaries.
+fn scaled_layout(table_value: &[u8]) -> Arc<Layout> {
+    let scaled = |id, name, bits, exponent| {
+        FieldSpec::new(
+            id,
+            name,
+            KindSpec::Scaled {
+                bits,
+                signed: false,
+                exponent,
+                unit: "http://example.org/unit/count".to_owned(),
+            },
+            None,
+        )
+    };
+    let spec = LayoutSpec {
+        schema: SchemaSpec {
+            fields: vec![
+                scaled(1, "big", 64, 20),
+                scaled(2, "small", 8, -39),
+                FieldSpec::new(3, "label", KindSpec::Reference { bits: 1, table: 1 }, None),
+            ],
+            records: vec![],
+            dictionaries: vec![],
+            tables: vec![TableSpec {
+                id: 1,
+                name: "labels".to_owned(),
+                values: vec![table_value.to_vec()],
+            }],
+        },
+        physical: PhysicalSpec {
+            size: 10,
+            placements: vec![place(1, 0), place(2, 64), place(3, 72)],
+            reserved: vec![],
+        },
+    };
+    Arc::new(Layout::compile(spec).expect("the declaration compiles"))
+}
+
+const SCALED_FIELDS: &[Field<'static>] = &[
+    Field::literal::<String>(
+        "big",
+        "http://example.org/big",
+        Cardinality::Scalar,
+        XsdDatatype::Decimal,
+    ),
+    Field::literal::<String>(
+        "small",
+        "http://example.org/small",
+        Cardinality::Scalar,
+        XsdDatatype::Decimal,
+    ),
+    Field::literal::<String>(
+        "label",
+        "http://example.org/label",
+        Cardinality::Scalar,
+        XsdDatatype::String,
+    ),
+];
+
+const SCALED_ASSIGNMENTS: &[(&str, u32)] = &[("big", 1), ("small", 2), ("label", 3)];
+
+/// The decimal scale is applied before the count narrows: the largest 64-bit
+/// count at exponent 20 and a zero at exponent -39 both write and read back,
+/// and a reference table entry that is not XML-character text is refused
+/// where an ordinary entry is bound.
+#[test]
+fn a_scale_is_applied_before_the_count_narrows() {
+    let layout = scaled_layout(b"alpha");
+    let mapping = Mapping::new("http://example.org/Scaled", SCALED_FIELDS).expect("valid mapping");
+    let binding = LayoutBinding::new(&mapping, &layout, SCALED_ASSIGNMENTS).expect("bindable");
+    let mut image = StateImage::new(Arc::clone(&layout), InstanceId([3; 16])).expect("allocated");
+    for (field, text) in [
+        ("big", "1844674407370955161500000000000000000000"),
+        ("small", "0"),
+    ] {
+        let term = literal(text, XsdDatatype::Decimal);
+        binding
+            .write(&mut image, field, 0, Some(&term), TermFidelity::Exact)
+            .expect("a whole count at the field's scale");
+        assert_eq!(
+            binding.read(&image, field, 0).expect("readable"),
+            Some(term)
+        );
+    }
+    let fractional = literal("1.5", XsdDatatype::Decimal);
+    assert!(
+        binding
+            .write(&mut image, "big", 0, Some(&fractional), TermFidelity::Exact)
+            .is_err(),
+        "a count below one unit is not whole"
+    );
+    let refused = scaled_layout(&[0]);
+    let error = LayoutBinding::new(&mapping, &refused, SCALED_ASSIGNMENTS)
+        .expect_err("a NUL entry is not an xsd:string");
+    assert!(
+        matches!(error, LayoutTermError::Binding { .. }),
+        "{error:?}"
+    );
+}

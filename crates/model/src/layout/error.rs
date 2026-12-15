@@ -102,6 +102,11 @@ pub enum LayoutError {
         /// The field or region whose span overflows.
         occupant: Occupant,
     },
+    /// A reserved region covers no bits.
+    EmptyRegion {
+        /// The region's position in the declaration.
+        region: u32,
+    },
     /// A span ends past the image.
     OutOfBounds {
         /// The field or region.
@@ -198,6 +203,7 @@ impl purrdf_hash::error::StructuredError for LayoutError {
             "field" => Unsigned(u128::from(*field)), "reason" => Text(reason)
         },
         Overflow { occupant } => "layout-span-overflow" { "occupant" => Record(occupant) },
+        EmptyRegion { region } => "layout-empty-region" { "region" => Unsigned(u128::from(*region)) },
         OutOfBounds { occupant, end_bit, size_bits } => "layout-out-of-bounds" {
             "occupant" => Record(occupant), "end-bit" => Unsigned(u128::from(*end_bit)),
             "size-bits" => Unsigned(u128::from(*size_bits))
@@ -254,6 +260,9 @@ impl fmt::Display for LayoutError {
             ),
             Self::Misaligned { field, reason } => write!(f, "field {field}: {reason}"),
             Self::Overflow { occupant } => write!(f, "the span of {occupant} overflows"),
+            Self::EmptyRegion { region } => {
+                write!(f, "reserved region {region} covers no bits")
+            }
             Self::OutOfBounds {
                 occupant,
                 end_bit,

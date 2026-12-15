@@ -187,11 +187,12 @@ fn binding_form(
             Some(datatype @ (XsdDatatype::HexBinary | XsdDatatype::Base64Binary)),
         ) => Form::Binary(datatype),
         (Kind::Reference { .. }, Some(XsdDatatype::String)) => {
-            if table
-                .iter()
-                .any(|value| core::str::from_utf8(value).is_err())
-            {
-                return Err(refuse("every table value is UTF-8 text"));
+            if table.iter().any(|value| {
+                core::str::from_utf8(value).map_or(true, |text| {
+                    purrdf_xsd::simple::read_xml_string(text).is_err()
+                })
+            }) {
+                return Err(refuse("every table value is XML-character text"));
             }
             Form::Text
         }
@@ -561,7 +562,11 @@ fn decimal_text(
 }
 
 /// The whole count of `10^exponent` units in a canonical decimal spelling,
-/// or `None` when it is fractional or outside 128 bits.
+/// or `None` when it is fractional or the count is outside 128 bits.
+///
+/// The scale is applied to the digits before they are narrowed, so a value
+/// whose spelling is wider than 128 bits still has a count that fits, and a
+/// zero has the count zero at every exponent.
 fn decimal_count(canonical: &str, exponent: i8) -> Option<i128> {
     let (negative, unsigned) = match canonical.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -569,22 +574,38 @@ fn decimal_count(canonical: &str, exponent: i8) -> Option<i128> {
     };
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
     let fraction = fraction.trim_end_matches('0');
-    let mut coefficient: i128 = 0;
-    for digit in whole.bytes().chain(fraction.bytes()) {
-        coefficient = coefficient
-            .checked_mul(10)?
-            .checked_add(i128::from(digit.checked_sub(b'0')?))?;
+    let all = whole.as_bytes().iter().chain(fraction.as_bytes());
+    let digits: Vec<u8> = all.skip_while(|digit| **digit == b'0').copied().collect();
+    if digits.is_empty() {
+        return Some(0);
     }
-    // value = coefficient * 10^-fraction_len; count = value * 10^-exponent.
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    // value = digits * 10^-fraction_len; count = value * 10^-exponent.
     let shift = -i64::try_from(fraction.len()).ok()? - i64::from(exponent);
-    let magnitude = if shift >= 0 {
-        coefficient.checked_mul(10_i128.checked_pow(u32::try_from(shift).ok()?)?)?
+    let (kept, zeros) = if shift >= 0 {
+        (digits.as_slice(), usize::try_from(shift).ok()?)
     } else {
-        let divisor = 10_i128.checked_pow(u32::try_from(-shift).ok()?)?;
-        if coefficient % divisor != 0 {
+        let dropped = usize::try_from(-shift).ok()?;
+        let keep = digits.len().checked_sub(dropped)?;
+        if digits[keep..].iter().any(|digit| *digit != b'0') {
             return None;
         }
-        coefficient / divisor
+        (&digits[..keep], 0)
     };
+    // i128 holds 39 decimal digits at most.
+    if kept.len().checked_add(zeros)? > 39 {
+        return None;
+    }
+    let mut magnitude: i128 = 0;
+    for digit in kept {
+        magnitude = magnitude
+            .checked_mul(10)?
+            .checked_add(i128::from(digit - b'0'))?;
+    }
+    for _ in 0..zeros {
+        magnitude = magnitude.checked_mul(10)?;
+    }
     Some(if negative { -magnitude } else { magnitude })
 }

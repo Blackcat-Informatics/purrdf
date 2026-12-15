@@ -130,10 +130,13 @@ fn summarize(name: &str, mut samples: Vec<Duration>) {
 }
 
 fn main() {
-    let runs: usize = std::env::var("PURRDF_ARCHIVE_RUNS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(5);
+    let runs: usize = match std::env::var("PURRDF_ARCHIVE_RUNS") {
+        Ok(value) => match value.parse() {
+            Ok(runs) if runs > 0 => runs,
+            _ => panic!("PURRDF_ARCHIVE_RUNS must be a positive integer, not {value:?}"),
+        },
+        Err(_) => 5,
+    };
     let src = source();
     let (mut import, mut freeze, mut write) = (vec![], vec![], vec![]);
     let (mut w_add, mut w_emit) = (vec![], vec![]);
