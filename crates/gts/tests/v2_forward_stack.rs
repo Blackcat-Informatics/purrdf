@@ -157,7 +157,7 @@ fn read(input: &[u8], capacity: ReadCapacity) -> String {
         digest.update(line.as_bytes());
     };
     match stream.result_delta(true, &mut ResultCursor::default(), |fold| {
-        fold_digest(&mut line, &fold)
+        fold_digest(&mut line, &fold);
     }) {
         Ok(changes) => {
             for change in changes.iter() {
