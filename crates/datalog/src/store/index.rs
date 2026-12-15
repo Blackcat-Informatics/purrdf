@@ -68,14 +68,7 @@ impl fmt::Display for RowIndexError {
     }
 }
 
-impl std::error::Error for RowIndexError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(error) => Some(error),
-            _ => None,
-        }
-    }
-}
+purrdf_hash::error_sources!(RowIndexError, Storage);
 
 /// Sort original row positions by the requested integer columns. Equal keys keep
 /// insertion order through an explicit position tie-break, even for an empty key.

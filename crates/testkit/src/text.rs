@@ -89,6 +89,24 @@ pub fn stderr_utf8(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).expect("utf-8 stderr")
 }
 
+/// `bytes` as rows of sixteen lowercase hex octets, each row led by its
+/// four-digit hexadecimal offset: the readable form a byte-exact layout golden
+/// is compared in.
+#[must_use]
+pub fn hex_dump(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for (row, chunk) in bytes.chunks(16).enumerate() {
+        write!(out, "{:04x}:", row * 16).expect("writing to a string");
+        for byte in chunk {
+            out.push(' ');
+            out.push_str(&purrdf_hash::hex::encode(&[*byte]));
+        }
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::nested;

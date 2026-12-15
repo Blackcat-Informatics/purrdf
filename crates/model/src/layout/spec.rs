@@ -39,6 +39,20 @@ pub struct FieldSpec {
     pub count: Option<u64>,
 }
 
+impl FieldSpec {
+    /// A field with the stable identifier `id`, the stable `name`, the element
+    /// `kind` and the array `count` (absent for a scalar).
+    #[must_use]
+    pub fn new(id: u32, name: &str, kind: KindSpec, count: Option<u64>) -> Self {
+        Self {
+            id,
+            name: name.to_owned(),
+            kind,
+            count,
+        }
+    }
+}
+
 /// The value domain of one field element.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KindSpec {

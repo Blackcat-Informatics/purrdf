@@ -373,6 +373,18 @@ impl<S: Admission> Drop for OwnedAdmission<S> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Resident;
 
+impl Resident {
+    /// Appends `value` to `values`, admitting the growth against the vector's
+    /// current allocation.
+    ///
+    /// # Errors
+    /// Returns checked layout overflow or allocator refusal.
+    pub fn push<T>(values: &mut Vec<T>, value: T) -> Result<(), StorageError> {
+        let allocated = values.capacity() * size_of::<T>();
+        Memory::resume(&mut Self, allocated).push(values, value)
+    }
+}
+
 impl Admission for Resident {
     fn resize(&mut self, _live_bytes: usize) -> Result<(), StorageError> {
         Ok(())

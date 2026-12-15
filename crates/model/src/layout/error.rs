@@ -285,14 +285,7 @@ impl fmt::Display for LayoutError {
     }
 }
 
-impl std::error::Error for LayoutError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(error) => Some(error),
-            _ => None,
-        }
-    }
-}
+purrdf_hash::error_sources!(LayoutError, Storage);
 
 purrdf_lex::variant_from!(LayoutError { Storage(StorageError) });
 
@@ -552,13 +545,6 @@ impl fmt::Display for AccessError {
     }
 }
 
-impl std::error::Error for AccessError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(error) => Some(error),
-            _ => None,
-        }
-    }
-}
+purrdf_hash::error_sources!(AccessError, Storage);
 
 purrdf_lex::variant_from!(AccessError { Storage(StorageError) });

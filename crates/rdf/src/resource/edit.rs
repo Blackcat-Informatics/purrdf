@@ -11,9 +11,10 @@ use purrdf_core::{
 };
 use purrdf_hash::error::StructuredError;
 use purrdf_iri::vocab::rdf;
+use purrdf_lex::allocation::Resident;
 
 use super::{
-    Cardinality, Fault, Field, FieldFault, Mapping, ReadError, ResourceModel, ResourceRef, push,
+    Cardinality, Fault, Field, FieldFault, Mapping, ReadError, ResourceModel, ResourceRef,
     read::{EditRead, OriginalField, read_for_edit, term},
     text, validate_resource,
     write::encode_fields,
@@ -348,7 +349,7 @@ impl<T> ResourceEditPlan<'_, T> {
             let mut rows = Vec::new();
             for row in self.insert.iter().chain(claims) {
                 let q = &row.quad;
-                push(&mut rows, record(row.kind, &q.s, &q.p, &q.o, q.g.as_ref())?)
+                Resident::push(&mut rows, record(row.kind, &q.s, &q.p, &q.o, q.g.as_ref())?)
                     .map_err(Fault::from)?;
             }
             dataset.apply_record_patch(graph_value, &self.remove, &rows, &self.fresh)?;
@@ -373,7 +374,7 @@ impl<T> ResourceEditPlan<'_, T> {
         } else {
             self.diff_values(&predicate, &original.objects, updated)?;
         }
-        push(
+        Resident::push(
             &mut self.checks,
             FieldCheck {
                 index,
@@ -394,12 +395,12 @@ impl<T> ResourceEditPlan<'_, T> {
         let graph = graph_value(self.reference.graph());
         for old in original {
             if !contains_sorted(updated, old)? {
-                push(&mut self.remove, ordinary(subject, predicate, old, graph)?)?;
+                Resident::push(&mut self.remove, ordinary(subject, predicate, old, graph)?)?;
             }
         }
         for new in updated {
             if !contains_sorted(original, new)? {
-                push(&mut self.insert, ordinary(subject, predicate, new, graph)?)?;
+                Resident::push(&mut self.insert, ordinary(subject, predicate, new, graph)?)?;
             }
         }
         Ok(())
@@ -422,7 +423,7 @@ impl<T> ResourceEditPlan<'_, T> {
             if validate_resource(&cell).is_err() {
                 return Err(Fault::field(subject, graph, field, FieldFault::ListCell));
             }
-            push(&mut self.fresh, cell)?;
+            Resident::push(&mut self.fresh, cell)?;
         }
         let cells = &self.fresh[first_cell..];
         let vocab = list_vocabulary()?;
@@ -436,17 +437,17 @@ impl<T> ResourceEditPlan<'_, T> {
             &borrowed,
             |index| Ok::<_, Fault>(&cells[index]),
             |s, p, o| {
-                push(&mut self.insert, ordinary(s, p, o, graph_value)?)?;
+                Resident::push(&mut self.insert, ordinary(s, p, o, graph_value)?)?;
                 Ok(())
             },
         )?;
         for old in heads {
-            push(
+            Resident::push(
                 &mut self.remove,
                 ordinary(subject, predicate, old, graph_value)?,
             )?;
         }
-        push(
+        Resident::push(
             &mut self.insert,
             ordinary(subject, predicate, head, graph_value)?,
         )?;

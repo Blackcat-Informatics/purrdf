@@ -255,11 +255,6 @@ pub struct Layout {
     pins: LayoutPins,
 }
 
-fn memory_push<T>(values: &mut Vec<T>, value: T) -> Result<(), StorageError> {
-    let allocated = values.capacity() * size_of::<T>();
-    Memory::resume(&mut Resident, allocated).push(values, value)
-}
-
 fn check_names<'a>(
     space: &'static str,
     items: impl Iterator<Item = (u32, &'a str)>,
@@ -269,7 +264,7 @@ fn check_names<'a>(
         if name.is_empty() {
             return Err(LayoutError::EmptyName { space, id });
         }
-        memory_push(&mut names, name)?;
+        Resident::push(&mut names, name)?;
     }
     names.sort_unstable();
     if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
@@ -322,9 +317,7 @@ impl Pinner {
     }
 
     fn text(&mut self, bytes: &[u8]) {
-        purrdf_hash::frame::frame_le_with(bytes, &mut |part| {
-            self.0.update(part);
-        });
+        purrdf_hash::frame::frame_le_into(&mut self.0, bytes);
     }
 
     fn finish(&self) -> Pin {
@@ -392,7 +385,7 @@ impl Layout {
                 return Err(LayoutError::Unplaced { field: field.id });
             };
             let access = compile_field(field, placement, &dictionaries, &tables, size_bits)?;
-            memory_push(&mut accesses, access)?;
+            Resident::push(&mut accesses, access)?;
         }
         if let Some(extra) = placed.next() {
             return Err(LayoutError::Unknown {
@@ -1026,7 +1019,7 @@ fn compile_runs(
     let mut runs = Vec::new();
     Memory::new(&mut Resident).reserve(&mut runs, accesses.len() + reserved.len())?;
     for access in accesses {
-        memory_push(
+        Resident::push(
             &mut runs,
             Run {
                 start: access.offset,
@@ -1050,7 +1043,7 @@ fn compile_runs(
                 size_bits,
             });
         }
-        memory_push(
+        Resident::push(
             &mut runs,
             Run {
                 start: region.bit_offset,

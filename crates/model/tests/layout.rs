@@ -5,7 +5,6 @@
 //! preserve the image, pinned identities and epochs. The byte fixtures are
 //! published as hex goldens under `tests/golden/`.
 
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 use purrdf_model::layout::{
@@ -14,16 +13,9 @@ use purrdf_model::layout::{
     SchemaSpec, Span, StateImage, TableSpec, Value,
 };
 
-const INSTANCE: InstanceId = InstanceId(*b"example-instance");
+use purrdf_testkit::text::hex_dump;
 
-fn field(id: u32, name: &str, kind: KindSpec, count: Option<u64>) -> FieldSpec {
-    FieldSpec {
-        id,
-        name: name.to_owned(),
-        kind,
-        count,
-    }
-}
+const INSTANCE: InstanceId = InstanceId(*b"example-instance");
 
 fn place(field: u32, bit_offset: u64, stride_bits: u64) -> PlacementSpec {
     PlacementSpec {
@@ -40,9 +32,9 @@ fn pairs_spec(count: u64) -> LayoutSpec {
     LayoutSpec {
         schema: SchemaSpec {
             fields: vec![
-                field(1, "temperature", KindSpec::Signed { bits: 16 }, Some(count)),
-                field(2, "exposure", KindSpec::Unsigned { bits: 16 }, Some(count)),
-                field(
+                FieldSpec::new(1, "temperature", KindSpec::Signed { bits: 16 }, Some(count)),
+                FieldSpec::new(2, "exposure", KindSpec::Unsigned { bits: 16 }, Some(count)),
+                FieldSpec::new(
                     3,
                     "temperature-present",
                     KindSpec::Presence { of: 1 },
@@ -72,7 +64,7 @@ fn status_spec() -> LayoutSpec {
     LayoutSpec {
         schema: SchemaSpec {
             fields: vec![
-                field(
+                FieldSpec::new(
                     1,
                     "status",
                     KindSpec::Enum {
@@ -81,7 +73,7 @@ fn status_spec() -> LayoutSpec {
                     },
                     Some(1000),
                 ),
-                field(2, "counter", KindSpec::Unsigned { bits: 16 }, None),
+                FieldSpec::new(2, "counter", KindSpec::Unsigned { bits: 16 }, None),
             ],
             records: vec![],
             dictionaries: vec![DictionarySpec {
@@ -109,18 +101,6 @@ fn status_spec() -> LayoutSpec {
 
 fn compile(spec: LayoutSpec) -> Arc<Layout> {
     Arc::new(Layout::compile(spec).expect("the declaration compiles"))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for (row, chunk) in bytes.chunks(16).enumerate() {
-        write!(out, "{:04x}:", row * 16).expect("writing to a string");
-        for byte in chunk {
-            write!(out, " {byte:02x}").expect("writing to a string");
-        }
-        out.push('\n');
-    }
-    out
 }
 
 /// The pair fixture is exactly 132 bytes. Changing slot 7's exposure from
@@ -158,7 +138,7 @@ fn pairs_pack_into_132_bytes_and_slot_seven_changes_only_its_exposure() {
     image.write(temperature, 4, None).expect("governed field");
     let before = image.as_bytes().to_vec();
     assert_eq!(before[30..32], [44, 0]);
-    purrdf_testkit::assert_golden!("layout_pairs_132.hex", &hex(&before));
+    purrdf_testkit::assert_golden!("layout_pairs_132.hex", &hex_dump(&before));
 
     image
         .write(exposure, 7, Some(Value::Unsigned(46)))
@@ -229,7 +209,7 @@ fn a_two_bit_status_write_masks_one_byte() {
         sequence: 0,
     };
     let mut image = StateImage::open(Arc::clone(&layout), epoch, bytes).expect("canonical");
-    purrdf_testkit::assert_golden!("layout_status_256.hex", &hex(image.as_bytes()));
+    purrdf_testkit::assert_golden!("layout_status_256.hex", &hex_dump(image.as_bytes()));
     assert_eq!(
         image.read(status, 257).expect("readable"),
         Some(Value::Enum(0))
@@ -268,7 +248,7 @@ fn kinds() -> LayoutSpec {
     LayoutSpec {
         schema: SchemaSpec {
             fields: vec![
-                field(
+                FieldSpec::new(
                     1,
                     "level",
                     KindSpec::Enum {
@@ -277,11 +257,11 @@ fn kinds() -> LayoutSpec {
                     },
                     None,
                 ),
-                field(2, "label", KindSpec::Reference { bits: 2, table: 1 }, None),
-                field(3, "total", KindSpec::Unsigned { bits: 64 }, None),
-                field(4, "tag", KindSpec::Bytes { length: 4 }, None),
-                field(5, "flag", KindSpec::Boolean, None),
-                field(
+                FieldSpec::new(2, "label", KindSpec::Reference { bits: 2, table: 1 }, None),
+                FieldSpec::new(3, "total", KindSpec::Unsigned { bits: 64 }, None),
+                FieldSpec::new(4, "tag", KindSpec::Bytes { length: 4 }, None),
+                FieldSpec::new(5, "flag", KindSpec::Boolean, None),
+                FieldSpec::new(
                     6,
                     "load",
                     KindSpec::Scaled {
@@ -292,9 +272,9 @@ fn kinds() -> LayoutSpec {
                     },
                     None,
                 ),
-                field(7, "counts", KindSpec::Unsigned { bits: 10 }, Some(6)),
-                field(8, "deltas", KindSpec::Signed { bits: 7 }, Some(5)),
-                field(9, "serial", KindSpec::Unsigned { bits: 32 }, None),
+                FieldSpec::new(7, "counts", KindSpec::Unsigned { bits: 10 }, Some(6)),
+                FieldSpec::new(8, "deltas", KindSpec::Signed { bits: 7 }, Some(5)),
+                FieldSpec::new(9, "serial", KindSpec::Unsigned { bits: 32 }, None),
             ],
             records: vec![],
             dictionaries: vec![DictionarySpec {
@@ -383,7 +363,7 @@ fn typed_scalar_and_bulk_writes_round_trip() {
     assert_eq!(deltas, [0, -64, -1, 0, 63]);
     assert_eq!(image.as_bytes()[3..11], [0xff; 8]);
     assert_eq!(image.as_bytes()[28..32], [1, 2, 3, 4]);
-    purrdf_testkit::assert_golden!("layout_kinds_32.hex", &hex(image.as_bytes()));
+    purrdf_testkit::assert_golden!("layout_kinds_32.hex", &hex_dump(image.as_bytes()));
 }
 
 /// Every refused write leaves every byte of the image unchanged, and its

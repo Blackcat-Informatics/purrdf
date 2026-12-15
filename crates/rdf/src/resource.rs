@@ -443,8 +443,3 @@ fn copy_graph(graph: &GraphSelector) -> Result<GraphSelector, std::collections::
         GraphSelector::Named(name) => GraphSelector::Named(name.try_clone()?),
     })
 }
-
-fn push<T>(values: &mut Vec<T>, value: T) -> Result<(), purrdf_lex::allocation::StorageError> {
-    let allocated = values.capacity() * size_of::<T>();
-    Memory::resume(&mut Resident, allocated).push(values, value)
-}

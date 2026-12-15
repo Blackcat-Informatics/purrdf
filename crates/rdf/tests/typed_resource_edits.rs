@@ -3,7 +3,12 @@
 
 //! Conflict-checked typed edits over native ordinary, reifier and annotation rows.
 
+#[path = "support/typed_literal.rs"]
+mod typed_literal;
+
 use std::sync::Arc;
+
+use typed_literal::literal;
 
 use purrdf_core::{
     DatasetView, GraphMatchValue, GraphSelector, MutableDataset, NativeBuildError, QuadValues,
@@ -125,15 +130,6 @@ fn books() -> Arc<RdfDataset> {
 
 fn iri(value: &str) -> TermValue {
     TermValue::iri(value)
-}
-
-fn literal(lexical: &str, datatype: XsdDatatype) -> TermValue {
-    TermValue::Literal {
-        lexical_form: lexical.to_owned(),
-        datatype: datatype.iri().to_owned(),
-        language: None,
-        direction: None,
-    }
 }
 
 fn row(kind: RecordKind, s: &str, p: &str, o: TermValue, graph: &str) -> RecordValues {

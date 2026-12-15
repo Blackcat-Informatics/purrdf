@@ -23,15 +23,6 @@ use purrdf_testkit::bench::{Bench, bench_group, bench_main};
 
 const INSTANCE: InstanceId = InstanceId([1; 16]);
 
-fn field(id: u32, name: &str, kind: KindSpec, count: Option<u64>) -> FieldSpec {
-    FieldSpec {
-        id,
-        name: name.to_owned(),
-        kind,
-        count,
-    }
-}
-
 fn place(field: u32, bit_offset: u64, stride_bits: u64) -> PlacementSpec {
     PlacementSpec {
         field,
@@ -45,9 +36,9 @@ fn pairs() -> LayoutSpec {
     LayoutSpec {
         schema: SchemaSpec {
             fields: vec![
-                field(1, "temperature", KindSpec::Signed { bits: 16 }, Some(32)),
-                field(2, "exposure", KindSpec::Unsigned { bits: 16 }, Some(32)),
-                field(
+                FieldSpec::new(1, "temperature", KindSpec::Signed { bits: 16 }, Some(32)),
+                FieldSpec::new(2, "exposure", KindSpec::Unsigned { bits: 16 }, Some(32)),
+                FieldSpec::new(
                     3,
                     "temperature-present",
                     KindSpec::Presence { of: 1 },
@@ -70,7 +61,7 @@ fn status() -> LayoutSpec {
     LayoutSpec {
         schema: SchemaSpec {
             fields: vec![
-                field(
+                FieldSpec::new(
                     1,
                     "status",
                     KindSpec::Enum {
@@ -79,7 +70,7 @@ fn status() -> LayoutSpec {
                     },
                     Some(1000),
                 ),
-                field(2, "counter", KindSpec::Unsigned { bits: 16 }, None),
+                FieldSpec::new(2, "counter", KindSpec::Unsigned { bits: 16 }, None),
             ],
             records: vec![],
             dictionaries: vec![DictionarySpec {

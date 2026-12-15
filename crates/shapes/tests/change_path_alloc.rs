@@ -372,7 +372,13 @@ const BIND_ALLOC_CONST: u64 = 59;
 /// of the instance dataset. The equality across sizes and the live restored-validator
 /// checks below remain
 /// part of the contract.
-const ADMIT_ALLOC_CONST: u64 = 206;
+///
+/// The two extra allocations over that figure come from the archive importer,
+/// which caches each distinct literal datatype IRI as an owned string in a
+/// fixed-key map. The seam shapes graph's only literals are `sh:minCount 1`
+/// values typed `xsd:integer`, so the cache holds one string, and the map's first
+/// table adds one more allocation. The count is the same at both instance sizes.
+const ADMIT_ALLOC_CONST: u64 = 208;
 
 /// Conforming focus nodes per case in the golden fixture.
 const GOLDEN_CONFORMING: usize = 2;

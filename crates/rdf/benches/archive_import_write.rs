@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 use purrdf_core::ir::import::DatasetImporter;
 use purrdf_core::{RdfDataset, RdfDatasetBuilder, RdfLiteral, TermId};
+use purrdf_hash::fnv::fnv1a64;
+use purrdf_hash::mix::lcg64_next;
 use purrdf_rdf::RdfLookaside;
 use purrdf_rdf::gts_compose::SnapshotBuilder;
 use purrdf_rdf::gts_write::{to_gts, to_writer};
@@ -30,12 +32,10 @@ fn text(seed: usize, bytes: usize) -> String {
     let mut out = String::with_capacity(bytes);
     let mut state = seed as u64 + 1;
     while out.len() < bytes {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1);
+        let drawn = lcg64_next(&mut state, 1);
         out.push_str(
             ["alpha ", "beta ", "gamma ", "delta ", "epsilon ", "zeta "]
-                [(state >> 60) as usize % 6],
+                [(drawn >> 60) as usize % 6],
         );
     }
     out
@@ -161,9 +161,7 @@ fn main() {
         let start = Instant::now();
         let bytes = to_gts(&frozen, &RdfLookaside::default(), "purrdf").unwrap();
         write.push(start.elapsed());
-        digest = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
-        });
+        digest = fnv1a64(&bytes);
         length = bytes.len();
         println!("stats {stats:?} gts_bytes {length} fnv64 {digest:016x}");
     }

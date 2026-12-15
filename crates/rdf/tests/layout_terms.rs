@@ -7,8 +7,14 @@
 //! are refused before any byte changes. The written image is published as a
 //! hex golden under `tests/golden/`.
 
-use std::fmt::Write as _;
+#[path = "support/typed_literal.rs"]
+mod typed_literal;
+
 use std::sync::Arc;
+
+use typed_literal::literal;
+
+use purrdf_testkit::text::hex_dump;
 
 use purrdf_core::TermValue;
 use purrdf_model::layout::{
@@ -23,15 +29,6 @@ use purrdf_xsd::XsdDatatype;
 
 const EX: &str = "http://example.org/";
 
-fn field(id: u32, name: &str, kind: KindSpec, count: Option<u64>) -> FieldSpec {
-    FieldSpec {
-        id,
-        name: name.to_owned(),
-        kind,
-        count,
-    }
-}
-
 fn place(field: u32, bit_offset: u64) -> PlacementSpec {
     PlacementSpec {
         field,
@@ -45,15 +42,15 @@ fn layout() -> Arc<Layout> {
     let spec = LayoutSpec {
         schema: SchemaSpec {
             fields: vec![
-                field(1, "temperature", KindSpec::Signed { bits: 16 }, Some(4)),
-                field(2, "exposure", KindSpec::Unsigned { bits: 16 }, Some(4)),
-                field(
+                FieldSpec::new(1, "temperature", KindSpec::Signed { bits: 16 }, Some(4)),
+                FieldSpec::new(2, "exposure", KindSpec::Unsigned { bits: 16 }, Some(4)),
+                FieldSpec::new(
                     3,
                     "temperature-present",
                     KindSpec::Presence { of: 1 },
                     Some(4),
                 ),
-                field(
+                FieldSpec::new(
                     4,
                     "level",
                     KindSpec::Enum {
@@ -62,8 +59,8 @@ fn layout() -> Arc<Layout> {
                     },
                     None,
                 ),
-                field(5, "label", KindSpec::Reference { bits: 2, table: 1 }, None),
-                field(
+                FieldSpec::new(5, "label", KindSpec::Reference { bits: 2, table: 1 }, None),
+                FieldSpec::new(
                     6,
                     "load",
                     KindSpec::Scaled {
@@ -74,10 +71,10 @@ fn layout() -> Arc<Layout> {
                     },
                     None,
                 ),
-                field(7, "flag", KindSpec::Boolean, None),
-                field(8, "tag", KindSpec::Bytes { length: 2 }, None),
-                field(9, "total", KindSpec::Unsigned { bits: 64 }, None),
-                field(10, "count", KindSpec::Signed { bits: 32 }, None),
+                FieldSpec::new(7, "flag", KindSpec::Boolean, None),
+                FieldSpec::new(8, "tag", KindSpec::Bytes { length: 2 }, None),
+                FieldSpec::new(9, "total", KindSpec::Unsigned { bits: 64 }, None),
+                FieldSpec::new(10, "count", KindSpec::Signed { bits: 32 }, None),
             ],
             records: vec![],
             dictionaries: vec![DictionarySpec {
@@ -199,27 +196,6 @@ const ASSIGNMENTS: &[(&str, u32)] = &[
     ("count", 10),
 ];
 
-fn literal(lexical: &str, datatype: XsdDatatype) -> TermValue {
-    TermValue::Literal {
-        lexical_form: lexical.to_owned(),
-        datatype: datatype.iri().to_owned(),
-        language: None,
-        direction: None,
-    }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for (row, chunk) in bytes.chunks(16).enumerate() {
-        write!(out, "{:04x}:", row * 16).expect("writing to a string");
-        for byte in chunk {
-            write!(out, " {byte:02x}").expect("writing to a string");
-        }
-        out.push('\n');
-    }
-    out
-}
-
 /// Every admitted kind round-trips as its canonical term under the declared
 /// mapping, including the largest unsigned 64-bit value, a scaled decimal, an
 /// enum IRI, a table text, and a present zero distinct from an absent value.
@@ -268,7 +244,7 @@ fn the_admitted_rdf_domain_round_trips() {
         None
     );
     assert_eq!(image.as_bytes()[21..29], [0xff; 8]);
-    purrdf_testkit::assert_golden!("layout_terms_40.hex", &hex(image.as_bytes()));
+    purrdf_testkit::assert_golden!("layout_terms_40.hex", &hex_dump(image.as_bytes()));
 }
 
 /// `"+02"^^xsd:int` is declined when exact term fidelity is required and
