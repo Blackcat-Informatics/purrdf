@@ -735,8 +735,7 @@ impl<'v> Patch<'v> {
     ) -> Result<(), AccessError> {
         let access = self.layout.access(field)?;
         let value = check_write(&self.layout, access, index, value)?;
-        let allocated = self.writes.capacity() * size_of::<Staged<'v>>();
-        Memory::resume(&mut Resident, allocated).push(
+        Resident::push(
             &mut self.writes,
             Staged {
                 slot: field.slot,

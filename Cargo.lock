@@ -519,6 +519,7 @@ dependencies = [
  "purrdf-lex",
  "purrdf-model-derive",
  "purrdf-testkit",
+ "purrdf-xsd",
 ]
 
 [[package]]

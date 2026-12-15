@@ -69,7 +69,8 @@ pub enum LayoutError {
         /// The missing identifier.
         id: u32,
     },
-    /// A width is outside 1 to 64 bits, or a byte string is empty.
+    /// A width is outside 1 to 64 bits, or a byte string is empty or longer
+    /// than `2^29 - 1` bytes, whose width does not fit in 32 bits.
     InvalidWidth {
         /// The field.
         field: u32,

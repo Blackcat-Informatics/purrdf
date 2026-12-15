@@ -49,11 +49,11 @@ PURRDF_RELEASE_CRATES=(
   purrdf-stack
   purrdf-par
   purrdf-lex
+  purrdf-xsd
   purrdf-model-derive
   purrdf-model
   purrdf-events
   purrdf-iri
-  purrdf-xsd
   purrdf-cdt
   purrdf-jsonschema
   purrdf-deflate

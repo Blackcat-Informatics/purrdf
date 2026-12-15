@@ -63,10 +63,14 @@
 
 ### Fixed state layouts
 
-- Compilation validates the whole layout once. The overlap and padding
-  checks merge the fields' arithmetic progressions with one heap cursor per
-  field or reserved region, so they hold no per-element storage. The work is
-  proportional to the number of elements.
+- Compilation validates the whole layout once. The overlap check compares each
+  pair of runs whose bounding intervals meet and decides a pair of
+  progressions by congruence on the element indices, so its cost is quadratic
+  in the number of runs and does not grow with the element count. A pair of
+  interleaved arrays needs at most 2^22 candidate start differences. Above
+  that, the shorter array is walked element by element against the other run,
+  and compilation is refused only when both counts exceed 2^22. It holds no
+  per-element storage.
 - A field handle carries its access-table slot and the layout pin. A checked
   write compares the pin, bounds the index, checks the value's domain and
   stores through a masked read-modify-write of at most nine bytes. Enum codes
@@ -75,8 +79,13 @@
 - Bulk and record writes check every value before the first store, so a
   refusal costs no rollback. A patch checks its writes when staged and
   applies them without further checks.
-- `StateImage::open` reads every element once to refuse a noncanonical image.
-  It allocates only the progression cursors.
+- `StateImage::open` refuses a noncanonical image by merging the fields'
+  arithmetic progressions with one heap cursor per field or reserved region,
+  and checking the bits between them. The work is proportional to the number
+  of elements. It allocates only the cursors. It then reads every element of
+  an enum or reference field and of a field governed by a presence map, since
+  only those can hold a stored value that a read refuses; no other element is
+  read.
 
 The layout spends space only on its declaration: the 132-byte pair fixture
 holds 128 bytes of values and a 4-byte presence bitmap, and the 256-byte
@@ -86,14 +95,10 @@ counter and 4 reserved bytes. Neither has padding.
 `cargo bench -p purrdf-model --bench layout` measures compilation, open and
 checked writes against the hand-written byte operations they replace.
 
-Measured on an AMD RYZEN AI MAX+ 395 (32 threads), x86_64 Linux, nightly
-`rustc 1.102.0`, bench profile: compiling the pair fixture takes about
-2.8 µs and the status fixture about 22 µs; opening the status fixture takes
-about 40 µs. A checked exposure write takes 9.9 ns against 0.55 ns for the raw
-byte store, a checked governed write 12.1 ns, and a checked two-bit write
-10.9 ns against 1.4 ns raw. A checked write reaches the store through the
-handle's table slot without cloning the shared layout, and a byte-aligned
-access takes a whole-byte path instead of the masked one.
+A checked write reaches the store through the handle's table slot without
+cloning the shared layout, and a byte-aligned access takes a whole-byte path
+instead of the masked one. The bench reports the figures for the build and host
+it runs on.
 
 ## Measure a borrowed JSON workload
 

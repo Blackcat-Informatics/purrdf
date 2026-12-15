@@ -87,8 +87,12 @@ pub enum KindSpec {
         dictionary: u32,
     },
     /// A fixed number of bytes.
+    ///
+    /// The width in bits must fit in 32 bits, so the length is at most
+    /// `2^29 - 1` bytes; a longer string is refused with
+    /// [`LayoutError::InvalidWidth`](super::LayoutError::InvalidWidth).
     Bytes {
-        /// The exact byte length, at least one.
+        /// The exact byte length, from one to `2^29 - 1`.
         length: u32,
     },
     /// The position of a value in a declared immutable table.

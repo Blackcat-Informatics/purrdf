@@ -8,6 +8,7 @@ use std::collections::BinaryHeap;
 
 use purrdf_hash::Domain;
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
+use purrdf_xsd::wide::gcd;
 
 use super::spec::{EntrySpec, FieldSpec, KindSpec, LayoutSpec, PlacementSpec, RegionSpec};
 use super::{AccessError, LayoutError, Occupant, Pin};
@@ -1079,13 +1080,16 @@ enum Undecided {
 /// bounding intervals are disjoint is skipped. A pair of progressions is
 /// checked for each start difference that makes two elements meet and that
 /// the gcd of the strides allows, at most [`CANDIDATE_LIMIT`] of them, and
-/// each candidate is solved as a linear congruence. A single-element run
-/// against a progression is a window test.
+/// each candidate is solved as a linear congruence. A pair that needs more
+/// candidates is decided element by element when its shorter array has at most
+/// that many elements. A single-element run against a progression is a window
+/// test.
 ///
 /// # Errors
 ///
 /// [`LayoutError::OverlapCheckTooCostly`] when a pair of progressions needs
-/// more candidate differences than the limit.
+/// more candidate differences than the limit and neither array is short enough
+/// to walk.
 fn first_overlap(runs: &[Run]) -> Result<Option<(Occupant, Occupant, u64)>, LayoutError> {
     let mut best: Option<(Occupant, Occupant, u64)> = None;
     for (index, a) in runs.iter().enumerate() {
@@ -1183,7 +1187,13 @@ fn progressions_share(
     cb: i128,
 ) -> Result<Option<i128>, Undecided> {
     let offset = sa - sb;
-    let g = gcd(da, db);
+    // Both strides are positive: a progression of two or more elements has a
+    // stride of at least its width.
+    let g = i128::try_from(gcd(
+        u128::try_from(da).unwrap_or(1),
+        u128::try_from(db).unwrap_or(1),
+    ))
+    .unwrap_or(1);
     let (m, n) = (db / g, da / g);
     let (low, high) = (-(wa - 1), wb - 1);
     let first = low + (offset - low).rem_euclid(g);
@@ -1192,7 +1202,22 @@ fn progressions_share(
     }
     let candidates = u64::try_from((high - first) / g + 1).unwrap_or(u64::MAX);
     if candidates > CANDIDATE_LIMIT {
-        return Err(Undecided::Costly(candidates));
+        // The shorter progression has few elements when its array is short,
+        // and each of them is decided exactly against the other run.
+        let shorter = u64::try_from(ca.min(cb)).unwrap_or(u64::MAX);
+        if shorter > CANDIDATE_LIMIT {
+            return Err(Undecided::Costly(candidates.min(shorter)));
+        }
+        let (few, many) = if ca <= cb {
+            ((sa, da, wa, ca), (sb, db, wb, cb))
+        } else {
+            ((sb, db, wb, cb), (sa, da, wa, ca))
+        };
+        return Ok((0..few.3)
+            .filter_map(|i| {
+                single_against_run(few.0 + i * few.1, few.2, many.0, many.2, many.1, many.3)
+            })
+            .min());
     }
     // The inverse of `n` modulo `m` is the same for every candidate.
     let inverse = if m == 1 {
@@ -1227,14 +1252,6 @@ fn progressions_share(
         best = Some(best.map_or(bit, |current| current.min(bit)));
     }
     Ok(best)
-}
-
-fn gcd(a: i128, b: i128) -> i128 {
-    if b == 0 {
-        a.abs()
-    } else {
-        gcd(b, a.rem_euclid(b))
-    }
 }
 
 /// The inverse of `a` modulo `m`, for `a` and `m` coprime and `m > 1`.

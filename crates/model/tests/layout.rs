@@ -922,29 +922,31 @@ fn progressions_are_refused_at_their_first_shared_bit() {
     );
 }
 
-/// Deciding two interleaved arrays costs at most the stated number of
-/// candidate offsets. Wide elements whose strides share a large factor are
-/// decided at once and compile; the same widths on strides that share only a
-/// byte need more candidates than the limit, and are refused with the pair and
-/// the count rather than stalling the compiler.
-#[test]
-fn a_pair_that_needs_too_many_candidates_is_refused() {
+/// Two interleaved arrays of byte strings, each of `count` elements of
+/// `LENGTH` bytes, with the second starting at `second_offset`.
+fn interleaved_byte_arrays(
+    count: u64,
+    second_offset: u64,
+    first_stride: u64,
+    second_stride: u64,
+) -> LayoutSpec {
     const LENGTH: u32 = 4 << 20;
-    let width = u64::from(LENGTH) * 8;
-    let spec = |second_offset: u64, first_stride: u64, second_stride: u64| LayoutSpec {
+    let last_end =
+        (count - 1) * first_stride.max(second_stride) + second_offset + u64::from(LENGTH) * 8;
+    LayoutSpec {
         schema: SchemaSpec {
             fields: vec![
                 FieldSpec::new(
                     1,
                     "first".to_owned(),
                     KindSpec::Bytes { length: LENGTH },
-                    Some(2),
+                    Some(count),
                 ),
                 FieldSpec::new(
                     2,
                     "second".to_owned(),
                     KindSpec::Bytes { length: LENGTH },
-                    Some(2),
+                    Some(count),
                 ),
             ],
             records: vec![],
@@ -952,7 +954,7 @@ fn a_pair_that_needs_too_many_candidates_is_refused() {
             tables: vec![],
         },
         physical: PhysicalSpec {
-            size: 1 << 27,
+            size: last_end.div_ceil(8),
             placements: vec![
                 place(1, 0, first_stride),
                 PlacementSpec {
@@ -964,12 +966,60 @@ fn a_pair_that_needs_too_many_candidates_is_refused() {
             ],
             reserved: vec![],
         },
-    };
+    }
+}
+
+/// Deciding two interleaved arrays costs at most the stated number of
+/// candidate offsets, or the element count of the shorter array. Arrays of
+/// wide elements whose strides share only a byte need more candidates than the
+/// limit, and are decided element by element when one array is short: a
+/// disjoint pair compiles and a pair that shares a bit reports it.
+#[test]
+fn a_short_pair_with_many_candidates_is_decided_by_its_elements() {
+    let width = (4_u64 << 20) * 8;
     // Strides of two widths share the factor of a width: one candidate.
-    Layout::compile(spec(width, 2 * width, 2 * width)).expect("aligned interleaving compiles");
-    // Strides that differ by one byte share only a byte: 2^23 candidates.
-    let error = Layout::compile(spec(8, width + 8, width + 16))
-        .expect_err("the check would exceed its limit");
+    Layout::compile(interleaved_byte_arrays(2, width, 2 * width, 2 * width))
+        .expect("aligned interleaving compiles");
+    // Strides that share only a byte need 2^23 candidates, but the arrays hold
+    // two elements each and are disjoint: [0, W), [W, 2W), [2W + 8, 3W + 8)
+    // and [3W + 16, 4W + 16).
+    Layout::compile(interleaved_byte_arrays(
+        2,
+        width,
+        2 * width + 8,
+        2 * width + 16,
+    ))
+    .expect("a disjoint pair of two elements is decided without the candidate walk");
+    // The same strides with the second array starting at bit 8 share bit 8.
+    let error = Layout::compile(interleaved_byte_arrays(2, 8, width + 8, width + 16))
+        .expect_err("bit 8 is shared");
+    assert!(
+        matches!(
+            error,
+            LayoutError::Overlap {
+                first: Occupant::Field(1),
+                second: Occupant::Field(2),
+                bit: 8
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+/// A pair whose candidate count and whose shorter array both exceed the limit
+/// is refused with the pair, the cheaper count and the limit, rather than
+/// stalling the compiler.
+#[test]
+fn a_pair_that_is_expensive_on_every_route_is_refused() {
+    let width = (4_u64 << 20) * 8;
+    let count = (1 << 22) + 1;
+    let error = Layout::compile(interleaved_byte_arrays(
+        count,
+        width,
+        2 * width + 8,
+        2 * width + 16,
+    ))
+    .expect_err("neither route is within its limit");
     assert!(
         matches!(
             error,
@@ -980,6 +1030,36 @@ fn a_pair_that_needs_too_many_candidates_is_refused() {
                 ..
             }
         ),
+        "{error:?}"
+    );
+}
+
+/// A byte string of `2^29 - 1` bytes has a width that fits in 32 bits and
+/// compiles; one more byte does not, and is refused as an invalid width.
+#[test]
+fn a_byte_string_is_limited_to_the_bytes_whose_width_fits_32_bits() {
+    let single = |length: u32| LayoutSpec {
+        schema: SchemaSpec {
+            fields: vec![FieldSpec::new(
+                1,
+                "blob".to_owned(),
+                KindSpec::Bytes { length },
+                None,
+            )],
+            records: vec![],
+            dictionaries: vec![],
+            tables: vec![],
+        },
+        physical: PhysicalSpec {
+            size: u64::from(length),
+            placements: vec![place(1, 0, 0)],
+            reserved: vec![],
+        },
+    };
+    Layout::compile(single((1 << 29) - 1)).expect("the longest byte string compiles");
+    let error = Layout::compile(single(1 << 29)).expect_err("its width needs 33 bits");
+    assert!(
+        matches!(error, LayoutError::InvalidWidth { field: 1, .. }),
         "{error:?}"
     );
 }

@@ -164,9 +164,11 @@ the first shared bit and the occupant that starts earlier. The check compares
 every pair of runs whose bounding intervals meet, so its cost is quadratic in
 the number of runs and independent of the number of elements a run declares.
 It does depend on element width: a pair of interleaved arrays may need at most
-2^22 candidate differences, about `(width_a + width_b) / gcd(stride_a, stride_b)`,
-and a declaration above that is refused with
-`LayoutError::OverlapCheckTooCostly`, naming the pair, the count and the limit.
+2^22 candidate differences, about `(width_a + width_b) / gcd(stride_a, stride_b)`.
+A pair above that is decided element by element when its shorter array has at
+most 2^22 elements. Only a pair that exceeds the limit on both counts is refused
+with `LayoutError::OverlapCheckTooCostly`, naming the pair, the cheaper count and
+the limit.
 Strides that share a large factor, as aligned power-of-two strides do, stay far
 below it whatever the element width.
 
@@ -198,9 +200,8 @@ when its unit identifier is unchanged, since the same count under another unit
 has another meaning.
 
 `StateImage::apply` refuses a patch staged against another instance or epoch,
-and the refusal carries both complete epochs. An export of the image bytes is
-reserved through the fallible allocator: a copy the account refuses is an
-error and never a partial copy or a panic.
+and the refusal carries both complete epochs. `StateImage::as_bytes` borrows
+the image and `StateImage::into_bytes` moves it out, so neither copies it.
 
 The fixtures in `tests/layout.rs` publish the 132-byte pair image, the
 256-byte two-bit status image and an image of every kind as hex goldens under

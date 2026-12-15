@@ -1136,7 +1136,7 @@ summary = "`SerGraph::sort_canonical`, the serializer's canonical statement sort
 
 [[site]]
 id = "model.layout"
-summary = "`Layout::compile` and `image::put`, layout compilation and the out-of-line store behind every checked `LayoutImage` write"
+summary = "`Layout::compile` and `image::put`, layout compilation and the out-of-line store behind every checked `StateImage` write"
 
   # Specification validation and run building, field at a time.
   [[site.measure]]
