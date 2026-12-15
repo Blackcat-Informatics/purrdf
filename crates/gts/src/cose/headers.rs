@@ -78,6 +78,29 @@ fn restricted_name(name: &str) -> bool {
         })
 }
 
+/// The signed-header grammar: every integer at any depth, as a key or a value,
+/// lies in `-2^63 ..= 2^63 - 1`. The rule is independent of how each label is typed.
+pub(super) fn integers_within_signed_64(headers: &[(Value, Value)]) -> bool {
+    headers
+        .iter()
+        .all(|(key, value)| value_within_signed_64(key) && value_within_signed_64(value))
+}
+
+fn value_within_signed_64(value: &Value) -> bool {
+    if let Some(integer) = value.as_integer() {
+        return (i128::from(i64::MIN)..=i128::from(i64::MAX)).contains(&integer.get());
+    }
+    if let Some(items) = value.as_array() {
+        return items.iter().all(value_within_signed_64);
+    }
+    if let Some(entries) = value.as_map() {
+        return entries
+            .iter()
+            .all(|(key, value)| value_within_signed_64(key) && value_within_signed_64(value));
+    }
+    true
+}
+
 pub(super) fn header_value(headers: &[(Value, Value)], label: i64) -> Option<&Value> {
     headers
         .iter()

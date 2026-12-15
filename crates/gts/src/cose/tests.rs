@@ -464,3 +464,30 @@ fn an_unsupported_algorithm_is_unverified_and_a_malformed_header_is_invalid() {
         SigStatus::Invalid
     );
 }
+
+#[test]
+fn signed_header_integers_are_bounded_at_any_label() {
+    fn sign1_with_label_99(value: Integer) -> Vec<u8> {
+        let protected = wire::encode(&Value::Map(vec![
+            (Value::Integer(1.into()), Value::Integer((-8).into())),
+            (Value::Integer(99.into()), Value::Integer(value)),
+        ]));
+        wire::encode(&Value::Tag(
+            18,
+            Box::new(Value::Array(vec![
+                Value::Bytes(protected),
+                Value::Map(Vec::new()),
+                Value::Null,
+                Value::Bytes(vec![0; 64]),
+            ])),
+        ))
+    }
+    // Both ends of the signed 64-bit range are admitted under an untyped label.
+    assert!(parse_sign1(&sign1_with_label_99(i64::MAX.into())).is_ok());
+    assert!(parse_sign1(&sign1_with_label_99(i64::MIN.into())).is_ok());
+    // One past either end is refused for its range, not for its label type.
+    assert!(matches!(
+        parse_sign1(&sign1_with_label_99((1_u64 << 63).into())),
+        Err(Sign1Error::Malformed)
+    ));
+}

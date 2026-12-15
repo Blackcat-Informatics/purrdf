@@ -8,7 +8,9 @@ use purrdf_lex::cbor::{self, Integer, Value};
 
 use super::{
     composite,
-    headers::{HeaderLabel, critical_labels, header_labels, header_value},
+    headers::{
+        HeaderLabel, critical_labels, header_labels, header_value, integers_within_signed_64,
+    },
 };
 use crate::{model, wire};
 
@@ -277,6 +279,9 @@ fn validate_headers(
 ) -> Result<Option<Algorithm>, Sign1Error> {
     let protected_labels = header_labels(protected).ok_or(Sign1Error::Malformed)?;
     let unprotected_labels = header_labels(unprotected).ok_or(Sign1Error::Malformed)?;
+    if !integers_within_signed_64(protected) || !integers_within_signed_64(unprotected) {
+        return Err(Sign1Error::Malformed);
+    }
     // RFC 9052 §3 recommends rejecting cross-bucket ambiguity. GTS does so.
     if !protected_labels.is_disjoint(&unprotected_labels)
         || header_value(unprotected, ALG).is_some()
