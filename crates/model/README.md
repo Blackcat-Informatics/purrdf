@@ -194,8 +194,7 @@ has another meaning.
 `StateImage::apply` refuses a patch staged against another instance or epoch,
 and the refusal carries both complete epochs. An export of the image bytes is
 reserved through the fallible allocator: a copy the account refuses is an
-error and never a partial copy or a panic. Each refusal is listed by its
-structured error code.
+error and never a partial copy or a panic.
 
 The fixtures in `tests/layout.rs` publish the 132-byte pair image, the
 256-byte two-bit status image and an image of every kind as hex goldens under
