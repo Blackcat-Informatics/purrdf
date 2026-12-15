@@ -6,8 +6,11 @@
 
 use std::fmt::Write as _;
 
-use purrdf_gts::v2::forward::{PointChange, ResultCursor, Stream};
-use purrdf_gts::v2::{ReadCapacity, SegmentWriter};
+use std::num::NonZeroUsize;
+
+use purrdf_gts::v2::forward::{ResultCursor, Stream};
+use purrdf_gts::v2::{FrameCompression, ReadCapacity, SegmentWriter};
+use purrdf_hash::blake3::Hasher;
 
 /// Recovery is iterative, so its stack use is one fixed call chain. The
 /// deepest one, a decided loss checking a link, holds about 110 KiB of frames
@@ -16,7 +19,8 @@ use purrdf_gts::v2::{ReadCapacity, SegmentWriter};
 const SMALL_STACK: usize = 256 * 1024;
 const LARGE_STACK: usize = 16 * 1024 * 1024;
 /// Long enough for every failed item to reach its resync decision, which
-/// needs 4 KiB past it.
+/// needs 4 KiB past it, and short because recovery replays that 4 KiB window
+/// once for each adjacent failed one-byte item.
 const REPEATED: usize = 6 * 1024;
 /// Noise reaches the deepest call chain, a decided loss that checks a link.
 const NOISE: usize = 192 * 1024;
@@ -33,6 +37,44 @@ fn segment(commit: bool) -> Vec<u8> {
 /// Deterministic noise, so the families are reproducible.
 fn noise(length: usize) -> Vec<u8> {
     purrdf_testkit::rng::splitmix64_bytes(length, 0x9e37_79b9_7f4a_7c15)
+}
+
+/// A file of one segment followed by `count` resync segments that the
+/// append writer adds, with the byte range each append wrote.
+fn resync_appends(count: usize) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
+    let mut file = segment(true);
+    let mut ranges = Vec::new();
+    for _ in 0..count {
+        let start = file.len();
+        let mut writer = SegmentWriter::append_resync(
+            file,
+            start as u64,
+            NonZeroUsize::MIN,
+            |sink: &mut Vec<u8>, bytes: &[u8]| {
+                sink.extend_from_slice(bytes);
+                Ok(sink.len() as u64)
+            },
+        )
+        .expect("the append opens");
+        writer
+            .add_blob(b"appended", None)
+            .expect("the blob appends");
+        writer.add_commit().expect("the commit appends");
+        file = writer.into_inner();
+        ranges.push(start..file.len());
+    }
+    (file, ranges)
+}
+
+fn compressed_segment() -> Vec<u8> {
+    let mut writer = SegmentWriter::new(Vec::new())
+        .expect("a segment opens")
+        .compressed(FrameCompression::level(3).expect("a valid level"));
+    writer
+        .add_blob(&b"event capture ".repeat(64), None)
+        .expect("the blob appends");
+    writer.add_commit().expect("the commit appends");
+    writer.into_inner()
 }
 
 fn families() -> Vec<(String, Vec<u8>)> {
@@ -69,30 +111,62 @@ fn families() -> Vec<(String, Vec<u8>)> {
     }
     out.push(("torn segments between noise".into(), torn));
     out.push(("random bytes".into(), noise(NOISE)));
+    let (resynced, ranges) = resync_appends(64);
+    let first = ranges[0].start;
+    out.push(("repeated resync openers".into(), resynced.clone()));
+    let mut truncated = resynced[..first].to_vec();
+    let mut garbled = truncated.clone();
+    for (index, range) in ranges.iter().enumerate() {
+        let part = &resynced[range.clone()];
+        truncated.extend_from_slice(&part[..part.len() / 2]);
+        garbled.extend_from_slice(part);
+        garbled.extend(noise(7 + index % 5));
+    }
+    out.push(("truncated resync openers".into(), truncated));
+    out.push(("resync openers with garbage between".into(), garbled));
+    out.push((
+        "repeated compressed segments".into(),
+        compressed_segment().repeat(64),
+    ));
     out
 }
 
-/// What a read of `input` reports, in 4 KiB pieces: each feed's outcome and
-/// the final end of the stream.
+/// What a read of `input` reports, in 4 KiB pieces: a digest of every event
+/// the feeds emit and every result change at the end, then the feed error or
+/// the result error, if any. A small-stack run that dropped or reordered a
+/// recovery decision changes the digest.
 fn read(input: &[u8], capacity: ReadCapacity) -> String {
     let mut stream = Stream::new(capacity);
+    let mut digest = Hasher::new();
+    let mut line = String::new();
     let mut report = String::new();
     for chunk in input.chunks(4096) {
-        match stream.feed(chunk, |_| {}) {
-            Ok(()) => {}
-            Err(error) => {
-                write!(report, "{error:?};").expect("a String accepts every write");
-                break;
-            }
+        let fed = stream.feed(chunk, |event| {
+            line.clear();
+            write!(line, "{event:?}").expect("a String accepts every write");
+            digest.update(line.as_bytes());
+        });
+        if let Err(error) = fed {
+            write!(report, "feed {error:?};").expect("a String accepts every write");
+            break;
         }
     }
-    if let Ok(changes) = stream.result_delta(true, &mut ResultCursor::default(), |_| {}) {
-        for change in changes.iter() {
-            if matches!(change, PointChange::FileEnd(_) | PointChange::Tail(_)) {
-                write!(report, "{change:?};").expect("a String accepts every write");
+    match stream.result_delta(true, &mut ResultCursor::default(), |_| {}) {
+        Ok(changes) => {
+            for change in changes.iter() {
+                line.clear();
+                write!(line, "{change:?}").expect("a String accepts every write");
+                digest.update(line.as_bytes());
             }
         }
+        Err(error) => write!(report, "result {error:?};").expect("a String accepts every write"),
     }
+    write!(
+        report,
+        "{}",
+        purrdf_hash::hex::encode(digest.finalize().as_bytes())
+    )
+    .expect("a String accepts every write");
     report
 }
 
