@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The labelling credit of a whole read shared by a Bundle and its nested
-//! files: exact exhaustion, the failing debit one unit short, the stage and the
-//! nested file of each stop, and the signal observed at a debit.
+//! The work budget of a whole read: the two credits shared by a Bundle and the
+//! nested files of its breadth-first traversal (exact exhaustion, the failing
+//! debit one unit short, repeated key schedules, the stage and nested file of
+//! each stop, cancellation, and the credits each nested result states), and
+//! the cryptographic and canonical-check charges of a single file.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,14 +17,12 @@ use purrdf_gts::v2::{
     read_with_inputs,
 };
 use purrdf_hash::hex;
-use purrdf_lex::json;
+use purrdf_lex::{cbor, json};
 
-const BUNDLE: &[u8] = include_bytes!("fixtures/v2/PF-bundle/bundle-read-order.bin");
-
-/// The labelling cost of the outer file, then of its three nested files in
-/// ascending order of their names.
-const OUTER: u64 = 1230;
-const CHILDREN: [u64; 3] = [24, 636, 24];
+const READ_ORDER: &[u8] = include_bytes!("fixtures/v2/PF-bundle/bundle-read-order.bin");
+const SIGNED: &[u8] = include_bytes!("fixtures/v2/PF-bundle/bundle-signed-file-whole.bin");
+const SIGNED_CASE: &str = include_str!("fixtures/v2/PF-bundle/bundle-signed-file-whole.json");
+const WORK: &str = include_str!("fixtures/v2/PF-bundle/work.json");
 
 /// A signal that is observed at its `n`th poll and at every poll after it.
 #[derive(Debug)]
@@ -46,141 +46,52 @@ impl StopSignal for StopAt {
     }
 }
 
-fn limits(labelling_units: u64) -> ReadLimits {
-    let mut limits = ReadLimits::default();
-    limits.work.labelling_units = labelling_units;
-    limits
-}
+/// The capacity each nested result states, in `nested_results` order: the
+/// labelling and the cryptographic credit at the entry of its read.
+type ChildCredits = Vec<[u64; 2]>;
 
-fn read(labelling_units: u64, stop: Option<&StopAt>) -> Result<Vec<[u8; 32]>, ReadStop> {
-    let keys = stop.map_or_else(SignatureInputs::default, |stop| {
-        SignatureInputs::default().with_stop(stop)
-    });
-    match read_second_only_with_file_outcome(BUNDLE, limits(labelling_units), &keys, None) {
-        Ok(WholeFileRead::Opened(file)) => {
-            let ReadGraph::Second(graph) = file.graph else {
-                panic!("the Bundle is generation 2");
-            };
-            Ok(graph
-                .nested_bundle_reads()
-                .iter()
-                .map(|nested| nested.digest)
-                .collect())
-        }
-        Ok(_) => panic!("the Bundle opens"),
-        Err(error) => match error.failure {
-            ReadFailure::Stopped(stop) => Err(stop),
-            other => panic!("unexpected failure {other:?}"),
-        },
-    }
-}
-
-fn budget(stage: StageTag) -> ReadStopped {
-    ReadStopped::Budget {
-        resource: BudgetResource::Labelling,
-        stage,
-    }
-}
-
-/// The outer file spends 1230 and its children 24, 636 and 24 in ascending
-/// order of name, so 1914 completes and every smaller credit stops at the
-/// first debit it cannot cover, naming the stage and the nested file.
-#[test]
-fn the_labelling_credit_is_shared_by_the_outer_file_and_its_nested_files() {
-    let total: u64 = OUTER + CHILDREN.iter().sum::<u64>();
-    assert_eq!(total, 1914);
-    let names = read(total, None).expect("the exact credit completes");
-    assert_eq!(names.len(), 3);
-    let child = |index: usize| {
-        Some(StoppedChild {
-            name: names[index],
-            depth: 1,
-        })
-    };
-    let cases = [
-        (OUTER - 1, StageTag::FoldLabelling, None),
-        (OUTER, StageTag::OwnFoldLabelling, child(0)),
-        (OUTER + CHILDREN[0] - 1, StageTag::FoldLabelling, child(0)),
-        (OUTER + CHILDREN[0], StageTag::OwnFoldLabelling, child(1)),
-        (
-            OUTER + CHILDREN[0] + CHILDREN[1] - 1,
-            StageTag::FoldLabelling,
-            child(1),
-        ),
-        (
-            OUTER + CHILDREN[0] + CHILDREN[1],
-            StageTag::OwnFoldLabelling,
-            child(2),
-        ),
-        (total - 1, StageTag::FoldLabelling, child(2)),
-    ];
-    for (credit, stage, nested) in cases {
-        let stop = read(credit, None).expect_err("one unit short of a debit stops the read");
-        assert_eq!(stop.stopped, budget(stage), "credit {credit}");
-        assert_eq!(stop.stage, Some(stage), "credit {credit}");
-        assert_eq!(stop.child, nested, "credit {credit}");
-    }
-}
-
-/// A signal observed at the point of a failing debit is a cancellation, and
-/// the stage of the stop is the stage of that debit.
-#[test]
-fn a_signal_at_the_point_of_a_failing_debit_cancels_instead_of_refusing() {
-    let credit = OUTER + CHILDREN[0];
-    // Count the polls of the read that fails at its first debit of child 2:
-    // the failing debit is the last poll.
-    let counter = StopAt::new(u64::MAX);
-    assert!(read(credit, Some(&counter)).is_err());
-    let polls = counter.polls.load(Ordering::Relaxed);
-    let names = read(u64::MAX, None).unwrap();
-    let stop = read(credit, Some(&StopAt::new(polls))).expect_err("the signal is observed");
-    assert_eq!(stop.stopped, ReadStopped::Cancelled);
-    assert_eq!(stop.stage, Some(StageTag::OwnFoldLabelling));
-    assert_eq!(
-        stop.child,
-        Some(StoppedChild {
-            name: names[1],
-            depth: 1
-        })
-    );
-    // One poll earlier the signal is observed before the previous debit.
-    let earlier = read(credit, Some(&StopAt::new(polls - 1))).expect_err("stops earlier");
-    assert_eq!(earlier.stopped, ReadStopped::Cancelled);
-}
-
-/// A read with the cryptographic credit `credit` of `bytes` under `keys`.
-fn read_cryptographic(
+/// A whole read of `bytes` with `limits`, returning the names of the nested
+/// results and their stated credits, or the stop that ended the read.
+fn read_bundle(
     bytes: &[u8],
-    credit: u64,
+    limits: ReadLimits,
     keys: &SignatureInputs<'_>,
-    sealing: Option<&SealingInputs>,
-) -> Result<Vec<[u8; 32]>, ReadStop> {
-    let mut limits = ReadLimits::default();
-    limits.work.cryptographic_units = credit;
-    match read_second_only_with_file_outcome(bytes, limits, keys, sealing) {
-        Ok(WholeFileRead::Opened(file)) => {
-            let ReadGraph::Second(graph) = file.graph else {
-                panic!("the file is generation 2");
-            };
-            Ok(graph
-                .nested_bundle_reads()
-                .iter()
-                .map(|nested| nested.digest)
-                .collect())
-        }
-        Ok(_) => panic!("the file opens"),
+) -> Result<(Vec<[u8; 32]>, ChildCredits), ReadStop> {
+    let outcome = match read_second_only_with_file_outcome(bytes, limits, keys, None) {
+        Ok(outcome) => outcome,
         Err(error) => match error.failure {
-            ReadFailure::Stopped(stop) => Err(stop),
+            ReadFailure::Stopped(stop) => return Err(stop),
             other => panic!("unexpected failure {other:?}"),
         },
+    };
+    let mut sidecar = Vec::new();
+    outcome
+        .write_nested_results(&mut sidecar, |_| panic!("the file is generation 2"))
+        .unwrap();
+    let decoded = cbor::decode_deterministic(&sidecar, cbor::Limits::DEFAULT).unwrap();
+    let mut names = Vec::new();
+    let mut credits = Vec::new();
+    for record in decoded.as_array().unwrap() {
+        let [name, depth, result] = record.as_array().unwrap().as_slice() else {
+            panic!("a nested result has a name, a depth and a result");
+        };
+        assert_eq!(depth, &cbor::Value::from(1_u64));
+        let name = name.as_array().unwrap()[1].as_bytes().unwrap();
+        names.push(name.try_into().unwrap());
+        let capacity = result.as_array().unwrap()[3].as_array().unwrap();
+        let credit = |index: usize| u64::try_from(capacity[index].as_integer().unwrap()).unwrap();
+        credits.push([credit(2), credit(3)]);
     }
+    Ok((names, credits))
 }
 
-fn cryptographic(stage: StageTag) -> ReadStopped {
-    ReadStopped::Budget {
-        resource: BudgetResource::Cryptographic,
-        stage,
-    }
+fn held_key_bytes(manifest: &json::Value) -> Vec<Vec<u8>> {
+    manifest["cases"][0]["read"]["held_keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| hex::decode(key[2].as_str().unwrap()).unwrap())
+        .collect()
 }
 
 /// The caller key inputs of the frozen `bundle-signed-file-whole` case: two
@@ -213,69 +124,186 @@ fn signed_inputs<'a>(held_bytes: &'a [Vec<u8>], manifest: &json::Value) -> Signa
     SignatureInputs::new(trusted, held)
 }
 
-const SIGNED: &[u8] = include_bytes!("fixtures/v2/PF-bundle/bundle-signed-file-whole.bin");
-const SIGNED_CASE: &str = include_str!("fixtures/v2/PF-bundle/bundle-signed-file-whole.json");
-
-/// The two trusted and two held keys cost 1664 per invocation, and the two
-/// signatures of the nested file cost 68 each, so the outer file spends 1664
-/// and its nested file 1800: 3464 completes and each smaller credit stops at
-/// the first debit it cannot cover, in the nested file.
-#[test]
-fn the_cryptographic_credit_is_shared_by_the_outer_file_and_its_nested_file() {
-    let manifest = json::read(SIGNED_CASE).unwrap();
-    let held_bytes: Vec<Vec<u8>> = manifest["cases"][0]["read"]["held_keys"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|key| hex::decode(key[2].as_str().unwrap()).unwrap())
-        .collect();
-    let keys = signed_inputs(&held_bytes, &manifest);
-    let names = read_cryptographic(SIGNED, 3464, &keys, None).expect("the exact credit completes");
-    assert_eq!(names.len(), 1);
-    let child = Some(StoppedChild {
-        name: names[0],
-        depth: 1,
-    });
-    let cases = [
-        // After the outer file's 1664, five units cannot cover the next scan.
-        (1669, StageTag::KeyInputValidation),
-        // The outer file's schedule takes the whole credit.
-        (1664, StageTag::KeyInputValidation),
-        // One unit short of the second signature of the nested file.
-        (3463, StageTag::SignatureVerification),
-    ];
-    for (credit, stage) in cases {
-        let stop = read_cryptographic(SIGNED, credit, &keys, None)
-            .expect_err("a credit one debit short stops the read");
-        assert_eq!(stop.stopped, cryptographic(stage), "credit {credit}");
-        assert_eq!(stop.stage, Some(stage), "credit {credit}");
-        assert_eq!(stop.child, child, "credit {credit}");
+/// The `read_stopped` value of a stop, in the encoding of the work cases.
+fn stopped_value(stop: ReadStopped) -> Vec<u64> {
+    match stop {
+        ReadStopped::Budget { resource, stage } => {
+            vec![1, resource as u64, u64::from(stage.code())]
+        }
+        ReadStopped::Cancelled => vec![2],
     }
 }
 
-/// A signal observed at the entry of the nested file's key schedule is a
-/// cancellation of the tag 9 stage in that file, also where the credit would
-/// have refused the next debit.
-#[test]
-fn a_signal_at_the_entry_of_a_nested_key_schedule_cancels_that_file() {
-    let manifest = json::read(SIGNED_CASE).unwrap();
-    let held_bytes: Vec<Vec<u8>> = manifest["cases"][0]["read"]["held_keys"]
+fn numbers(value: &json::Value) -> Vec<u64> {
+    value
         .as_array()
         .unwrap()
         .iter()
-        .map(|key| hex::decode(key[2].as_str().unwrap()).unwrap())
-        .collect();
-    let counter = StopAt::new(u64::MAX);
-    let keys = signed_inputs(&held_bytes, &manifest).with_stop(&counter);
-    assert!(read_cryptographic(SIGNED, 1664, &keys, None).is_err());
-    let polls = counter.polls.load(Ordering::Relaxed);
-    // The last poll is the failing debit and the one before is the entry.
-    let entry = StopAt::new(polls - 1);
-    let keys = signed_inputs(&held_bytes, &manifest).with_stop(&entry);
-    let stop = read_cryptographic(SIGNED, 1664, &keys, None).expect_err("the signal is observed");
-    assert_eq!(stop.stopped, ReadStopped::Cancelled);
-    assert_eq!(stop.stage, Some(StageTag::KeyInputValidation));
-    assert_eq!(stop.child.map(|child| child.depth), Some(1));
+        .map(|number| number.as_u64().unwrap())
+        .collect()
+}
+
+/// Every case of the frozen work vectors: the bundle case with only its named
+/// initial credit changed. The labelling credit of `bundle-read-order` is
+/// shared by the outer file and its three nested files; the cryptographic
+/// credit of `bundle-signed-file-whole` pays the offered key lists again for
+/// the nested file. An exact credit completes, every nested result states the
+/// credits left at its entry, and one unit less stops at the last debit. A
+/// short credit stops at the first debit it cannot cover with the unchanged
+/// `read_stopped` value, the stage and the nested file, and returns no result.
+/// A signal observed at a debit or at the entry of a nested key schedule is a
+/// cancellation of that stage in that file.
+#[test]
+fn every_work_case_shares_the_credits_across_the_nested_reads() {
+    let manifest = json::read(SIGNED_CASE).unwrap();
+    let held_bytes = held_key_bytes(&manifest);
+    let work = json::read(WORK).unwrap();
+    let cases = work["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 11);
+    for case in cases {
+        let label = case["label"].as_str().unwrap();
+        let (bytes, signed) = match case["base"].as_str().unwrap() {
+            "bundle-read-order" => (READ_ORDER, false),
+            "bundle-signed-file-whole" => (SIGNED, true),
+            other => panic!("unknown base case {other}"),
+        };
+        let keys = || {
+            if signed {
+                signed_inputs(&held_bytes, &manifest)
+            } else {
+                SignatureInputs::default()
+            }
+        };
+        let base_keys = keys();
+        // The bundle cases state both credits at 2^64 - 1.
+        let mut limits = ReadLimits::default();
+        limits.work.labelling_units = u64::MAX;
+        limits.work.cryptographic_units = u64::MAX;
+        let (names, _) = read_bundle(bytes, limits, &base_keys).expect("the base case completes");
+        let (resource, credit) = match (
+            case["labelling_units"].as_u64(),
+            case["cryptographic_units"].as_u64(),
+        ) {
+            (Some(units), None) => {
+                limits.work.labelling_units = units;
+                (BudgetResource::Labelling, units)
+            }
+            (None, Some(units)) => {
+                limits.work.cryptographic_units = units;
+                (BudgetResource::Cryptographic, units)
+            }
+            _ => panic!("{label}: exactly one credit is named"),
+        };
+        if case["stop"].is_null() {
+            let (read, credits) = read_bundle(bytes, limits, &base_keys)
+                .unwrap_or_else(|stop| panic!("{label}: the exact credit completes: {stop}"));
+            assert_eq!(read, names, "{label}");
+            if let Some(distinct) = case["distinct_reads"].as_u64() {
+                assert_eq!(read.len() as u64, distinct, "{label}");
+            }
+            let (field, index) = match resource {
+                BudgetResource::Labelling => ("child_labelling_credits", 0),
+                BudgetResource::Cryptographic => ("child_cryptographic_credits", 1),
+            };
+            let stated: Vec<u64> = credits.iter().map(|credit| credit[index]).collect();
+            assert_eq!(stated, numbers(&case[field]), "{label}");
+            assert_eq!(case["remaining"].as_u64(), Some(0), "{label}");
+            match resource {
+                BudgetResource::Labelling => limits.work.labelling_units = credit - 1,
+                BudgetResource::Cryptographic => limits.work.cryptographic_units = credit - 1,
+            }
+            let short = read_bundle(bytes, limits, &base_keys)
+                .expect_err("no credit is left after the last debit of the exact credit");
+            // The last debit of the exact credit is the labelling of the last
+            // file fold, or the second signature of the nested file.
+            let stage = match resource {
+                BudgetResource::Labelling => StageTag::FoldLabelling,
+                BudgetResource::Cryptographic => StageTag::SignatureVerification,
+            };
+            assert_eq!(
+                short.stopped,
+                ReadStopped::Budget { resource, stage },
+                "{label}"
+            );
+            assert_eq!(short.stage, Some(stage), "{label}");
+            continue;
+        }
+        let expected_child = case["child"].as_u64().map(|child| StoppedChild {
+            name: names[usize::try_from(child).unwrap() - 1],
+            depth: 1,
+        });
+        let stop = if let Some(signal) = case["signal"].as_str() {
+            // Count the polls of the read without a signal: its last poll is
+            // the failing debit of the case, and the poll before the first
+            // debit of a key schedule is the entry of that schedule.
+            let counter = StopAt::new(u64::MAX);
+            read_bundle(bytes, limits, &keys().with_stop(&counter))
+                .expect_err("the case credit stops the read");
+            let polls = counter.polls.load(Ordering::Relaxed);
+            let at = if signal.starts_with("before first debit") {
+                polls
+            } else if signal.contains("key schedule entry") {
+                polls - 1
+            } else {
+                panic!("{label}: unknown signal {signal}");
+            };
+            let signal = StopAt::new(at);
+            read_bundle(bytes, limits, &keys().with_stop(&signal))
+                .expect_err("the signal is observed")
+        } else {
+            read_bundle(bytes, limits, &base_keys).expect_err("the short credit stops the read")
+        };
+        assert_eq!(
+            stopped_value(stop.stopped),
+            numbers(&case["stop"]),
+            "{label}"
+        );
+        assert_eq!(stop.child, expected_child, "{label}");
+        let stage = match &case["diagnostic_stage"] {
+            json::Value::Null => case["stop"].as_array().unwrap()[2].as_u64(),
+            present => {
+                let present = numbers(present);
+                assert_eq!(present[0], 2, "{label}: the stage is present");
+                Some(present[1])
+            }
+        };
+        assert_eq!(
+            stop.stage.map(|stage| u64::from(stage.code())),
+            stage,
+            "{label}"
+        );
+    }
+}
+
+/// A read with the cryptographic credit `credit` of `bytes` under `keys`.
+fn read_cryptographic(
+    bytes: &[u8],
+    credit: u64,
+    keys: &SignatureInputs<'_>,
+    sealing: Option<&SealingInputs>,
+) -> Result<(), ReadStop> {
+    let mut limits = ReadLimits::default();
+    limits.work.cryptographic_units = credit;
+    match read_second_only_with_file_outcome(bytes, limits, keys, sealing) {
+        Ok(WholeFileRead::Opened(file)) => {
+            let ReadGraph::Second(_) = file.graph else {
+                panic!("the file is generation 2");
+            };
+            Ok(())
+        }
+        Ok(_) => panic!("the file opens"),
+        Err(error) => match error.failure {
+            ReadFailure::Stopped(stop) => Err(stop),
+            other => panic!("unexpected failure {other:?}"),
+        },
+    }
+}
+
+fn cryptographic(stage: StageTag) -> ReadStopped {
+    ReadStopped::Budget {
+        resource: BudgetResource::Cryptographic,
+        stage,
+    }
 }
 
 fn hex32(text: &str) -> [u8; 32] {

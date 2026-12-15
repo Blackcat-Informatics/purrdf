@@ -5,7 +5,7 @@ use std::io::{self, Write};
 
 use purrdf_lex::cbor::head;
 
-use super::{ReadCapacity, ReadLabellingLimits, SignatureInputs};
+use super::{ReadCapacity, ReadLabellingLimits, ReadWork, SignatureInputs};
 use crate::v2::{ProfileCapability, REGISTRY_VERSION, WHOLE_PROFILE_CAPABILITIES, forward};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,8 +21,19 @@ pub(in crate::v2) struct ReportHeader<'keys> {
     pub(in crate::v2) readers: ReaderClaim,
     pub(in crate::v2) read: ReadCapacity,
     pub(in crate::v2) labelling: ReadLabellingLimits,
+    /// The credits of the work budget when the read begins, before its key
+    /// input schedule: for a nested read, what the reads before it left.
+    pub(in crate::v2) work: ReadWork,
     pub(in crate::v2) signatures: &'keys SignatureInputs<'keys>,
 }
+
+/// The credits a forward read states. This reader's forward access does not
+/// yet debit the cryptographic or key-input credit, so it states both credits
+/// at `2^64 - 1`.
+pub(in crate::v2) const FORWARD_WORK: ReadWork = ReadWork {
+    labelling_units: u64::MAX,
+    cryptographic_units: u64::MAX,
+};
 
 impl ReportHeader<'_> {
     pub(super) fn write<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
@@ -51,7 +62,7 @@ impl ReportHeader<'_> {
             uint(sink, u64::from(capability.checks))?;
         }
 
-        write_capacity(sink, self.read, self.labelling, access)?;
+        write_capacity(sink, self.read, self.labelling, self.work, access)?;
 
         sink.write_all(&[0x81, 1])?; // This entry point honors no marks.
         array(sink, 2)?;
@@ -79,17 +90,22 @@ pub(in crate::v2) enum ReportAccess {
     Sparse = 3,
 }
 
+/// Write the P7 `capacity` record. The walk limit of the labelling is not a
+/// field of it: no entry point offers one, so every fold of a read is walked
+/// with the limit `2^64 - 1` and the labelling work is bounded by the credit.
 pub(in crate::v2) fn write_capacity<W: Write + ?Sized>(
     sink: &mut W,
     read: ReadCapacity,
     labelling: ReadLabellingLimits,
+    work: ReadWork,
     access: ReportAccess,
 ) -> io::Result<()> {
-    head::write_head(sink, 4, 10)?;
+    head::write_head(sink, 4, 11)?;
     for value in [
         read.payload.stored_bytes_per_frame,
         read.payload.decoded_bytes_per_frame,
-        labelling.work.get(),
+        work.labelling_units,
+        work.cryptographic_units,
         labelling.lines_per_fold,
         read.payload.decoded_bytes_per_read,
         read.items,

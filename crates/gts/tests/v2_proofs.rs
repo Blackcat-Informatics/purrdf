@@ -239,7 +239,6 @@ fn transport_admission_bounds_bytes_without_reordering_wire_findings() {
 
 #[test]
 fn whole_file_proofs_keep_segment_and_commit_finding_order() {
-    use purrdf_core::canonical_labelling::Limit;
     use purrdf_gts::v2::proof::file::{self as file_proof, ReadInputs};
     use purrdf_gts::v2::{
         PayloadCapacity, ReadCapacity, ReadLabellingLimits, ReadLimits, SignatureInputs,
@@ -290,8 +289,12 @@ fn whole_file_proofs_keep_segment_and_commit_finding_order() {
             limits.labelling = Some(ReadLabellingLimits {
                 lines_per_fold: number(cap, "labelled_lines"),
                 bytes_per_read: number(cap, "labelled_bytes_per_read"),
-                work: Limit::new(number(cap, "labelling_units")),
             });
+            // The proof corpus predates the work budget: its `labelling_units`
+            // is no credit of this reader, which walks every fold with the
+            // limit 2^64 - 1. The cases run with both credits unbounded.
+            limits.work.labelling_units = u64::MAX;
+            limits.work.cryptographic_units = u64::MAX;
             let inputs = ReadInputs {
                 limits,
                 signatures: &signatures,

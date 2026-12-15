@@ -181,7 +181,7 @@ fn assert_nested_item_refusal(remaining: u64) {
     let record = nested[0].as_array().unwrap();
     let result = record[2].as_array().unwrap();
     let capacity = result[3].as_array().unwrap();
-    assert_eq!(capacity[5], Value::from(remaining));
+    assert_eq!(capacity[6], Value::from(remaining));
     let file_result = result[6].as_array().unwrap();
     let (offset, length) = if remaining == 0 { (0, 345) } else { (11, 334) };
     let present = |value: u64| Value::Array(vec![Value::from(2_u64), Value::from(value)]);
@@ -267,5 +267,156 @@ fn bundle_authoring_refuses_unbound_and_nonfile_terms_without_writing() {
             }
             assert_eq!(bytes.as_slice(), &[] as &[u8]);
         }
+    }
+}
+
+/// The seven bundle cases whose nested results derive from the text, read with
+/// their frozen capacity and caller inputs.
+const FROZEN: [(&[u8], &str); 7] = [
+    (
+        include_bytes!("fixtures/v2/PF-bundle/bundle-read-order.bin"),
+        include_str!("fixtures/v2/PF-bundle/bundle-read-order.json"),
+    ),
+    (
+        include_bytes!("fixtures/v2/PF-bundle/bundle-shared-allowance.bin"),
+        include_str!("fixtures/v2/PF-bundle/bundle-shared-allowance.json"),
+    ),
+    (
+        include_bytes!("fixtures/v2/PF-bundle/bundle-shared-formed.bin"),
+        include_str!("fixtures/v2/PF-bundle/bundle-shared-formed.json"),
+    ),
+    (
+        include_bytes!("fixtures/v2/PF-bundle/bundle-shared-items.bin"),
+        include_str!("fixtures/v2/PF-bundle/bundle-shared-items.json"),
+    ),
+    (
+        include_bytes!("fixtures/v2/PF-bundle/bundle-shared-labelled.bin"),
+        include_str!("fixtures/v2/PF-bundle/bundle-shared-labelled.json"),
+    ),
+    (
+        include_bytes!("fixtures/v2/PF-bundle/bundle-signed-file-whole.bin"),
+        include_str!("fixtures/v2/PF-bundle/bundle-signed-file-whole.json"),
+    ),
+    (
+        include_bytes!("fixtures/v2/PF-bundle/bundle-nested-damaged-untrusted-unopened.bin"),
+        include_str!("fixtures/v2/PF-bundle/bundle-nested-damaged-untrusted-unopened.json"),
+    ),
+];
+
+/// The read limits of a frozen `capacity` object.
+fn frozen_limits(capacity: &purrdf_lex::json::Value) -> ReadLimits {
+    use purrdf_gts::v2::ReadLabellingLimits;
+
+    let field = |name: &str| capacity[name].as_u64().unwrap();
+    let mut limits = ReadLimits::default();
+    let read = &mut limits.second_generation;
+    read.payload.stored_bytes_per_frame = field("stored_bytes_per_frame");
+    read.payload.decoded_bytes_per_frame = field("decoded_bytes_per_frame");
+    read.payload.decoded_bytes_per_read = field("decoded_bytes_per_read");
+    read.items = field("items_per_read");
+    read.rebuilt_bytes = field("rebuilt_bytes_per_read");
+    read.formed_bytes = field("formed_bytes_per_read");
+    limits.work.labelling_units = field("labelling_units");
+    limits.work.cryptographic_units = field("cryptographic_units");
+    limits.labelling = Some(ReadLabellingLimits {
+        lines_per_fold: field("labelled_lines"),
+        bytes_per_read: field("labelled_bytes_per_read"),
+    });
+    limits
+}
+
+/// Blank the fields of a `read_result` that describe the reader rather than
+/// the read: its registry version and the profiles it implements. The frozen
+/// reader implements PF-bundle alone; this reader states its own claim.
+fn without_reader_claim(result: &mut Value) {
+    let Value::Array(fields) = result else {
+        panic!("a read result is an array");
+    };
+    fields[1] = Value::Null;
+    fields[2] = Value::Null;
+}
+
+/// Every nested read draws on the seven values the outer read and the nested
+/// reads before it left, in breadth-first order of ascending name: the outer
+/// result and the nested results, each with its stated capacity, equal the
+/// frozen results of the seven corrected bundle cases. A capacity refusal in a
+/// nested file stays an ordinary finding of its result.
+#[test]
+fn nested_results_state_the_remaining_allowances_of_the_frozen_cases() {
+    use purrdf_gts::v2::HeldKey;
+    use purrdf_gts::v2::sealing::SealingInputs;
+    use purrdf_hash::hex;
+    use purrdf_lex::json;
+
+    for (bytes, manifest) in FROZEN {
+        let manifest = json::read(manifest).unwrap();
+        let name = manifest["name"].as_str().unwrap();
+        let case = &manifest["cases"][0];
+        let read = &case["read"];
+        let id = |text: &json::Value| -> [u8; 32] {
+            hex::decode(text.as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap()
+        };
+        let list = |field: &str| read[field].as_array().cloned().unwrap_or_default();
+        let trusted = list("trusted_keys").iter().map(id).collect();
+        let held_keys = list("held_keys");
+        let public_keys: Vec<Vec<u8>> = held_keys
+            .iter()
+            .map(|key| hex::decode(key[2].as_str().unwrap()).unwrap())
+            .collect();
+        let held = held_keys
+            .iter()
+            .zip(&public_keys)
+            .map(|(key, public_key)| HeldKey {
+                key_id: id(&key[0]),
+                algorithm: key[1].as_u64().unwrap(),
+                public_key,
+            })
+            .collect();
+        let keys = SignatureInputs::new(trusted, held);
+        let sealing = read["sealing_input"].as_object().map(|input| {
+            assert!(
+                input
+                    .values()
+                    .all(|list| list.as_array().unwrap().is_empty())
+            );
+            SealingInputs::new(&[], &[]).unwrap()
+        });
+        let outcome = read_second_only_with_file_outcome(
+            bytes,
+            frozen_limits(&case["capacity"]),
+            &keys,
+            sealing.as_ref(),
+        )
+        .unwrap();
+        let mut outer = Vec::new();
+        outcome
+            .write_read_result(&mut outer, |_| panic!("expected generation 2"))
+            .unwrap();
+        let mut nested = Vec::new();
+        outcome
+            .write_nested_results(&mut nested, |_| panic!("expected generation 2"))
+            .unwrap();
+        let decode = |bytes: &[u8]| decode_deterministic(bytes, Limits::DEFAULT).unwrap();
+        let frozen = |field: &str| decode(&hex::decode(case[field].as_str().unwrap()).unwrap());
+        let (mut outer, mut expected_outer) = (decode(&outer), frozen("read_result"));
+        without_reader_claim(&mut outer);
+        without_reader_claim(&mut expected_outer);
+        assert_eq!(outer, expected_outer, "{name}: outer result");
+        let (mut nested, mut expected_nested) = (decode(&nested), frozen("nested_results"));
+        for list in [&mut nested, &mut expected_nested] {
+            let Value::Array(records) = list else {
+                panic!("nested_results is an array");
+            };
+            for record in records {
+                let Value::Array(fields) = record else {
+                    panic!("a nested result is an array");
+                };
+                without_reader_claim(&mut fields[2]);
+            }
+        }
+        assert_eq!(nested, expected_nested, "{name}: nested results");
     }
 }

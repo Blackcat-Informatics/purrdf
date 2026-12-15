@@ -975,7 +975,6 @@ fn policy_error_cause<S: Admission + ?Sized>(
 mod tests {
     use std::mem::size_of;
 
-    use purrdf_core::canonical_labelling::Limit;
     use purrdf_ed25519::SigningKey;
     use purrdf_gts::cose::SigningKeyRef;
     use purrdf_gts::openpgp::{parse_secret_signing_key, parse_transport_key};
@@ -1634,13 +1633,10 @@ mod tests {
                 ..ReadLabellingLimits::default()
             });
         });
-        // The walk limit stays at its maximum and the finite credit bounds the
-        // work, so explicit default labelling limits are admitted.
+        // The finite credit bounds the work, so explicit default labelling
+        // limits are admitted.
         let mut named = ReadLimits::default();
-        named.labelling = Some(ReadLabellingLimits {
-            work: Limit::new(u64::MAX),
-            ..ReadLabellingLimits::default()
-        });
+        named.labelling = Some(ReadLabellingLimits::default());
         AuthenticatedGtsPolicyV1::new(
             vec![clone_key(&valid_key)],
             [0; 32],
