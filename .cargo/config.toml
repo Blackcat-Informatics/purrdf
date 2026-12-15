@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+# Cargo ranks configuration above the manifest, and a `.cargo/config.toml` in
+# the repository above one in a home directory. A home `[profile.dev] debug`
+# would otherwise outrank `Cargo.toml` and put DWARF into every linked test
+# binary. This repeats the manifest's value so the repository decides it; the
+# reasoning and the measurement are in `Cargo.toml`. An environment variable
+# still outranks both: `CARGO_PROFILE_DEV_DEBUG=line-tables-only` for one run.
+[profile.dev]
+debug = 0

@@ -187,8 +187,12 @@ Use the installed, authorized toolchain; do not change compiler selection to
 hide a diagnostic or to make a failing check appear successful.
 
 The effective gate profiles retain `opt-level = 3`, debug assertions and overflow
-checks. `[profile.test]` inherits those settings and changes only debug info.
-Cargo's `debug = 1` means limited debug information; it is distinct from
-`debug = "line-tables-only"`. Dependencies and build overrides follow their
-actual manifest settings. Changing this explanation does not change those
-settings or replace the effective-profile gate.
+checks. `[profile.test]` inherits every `[profile.dev]` setting unchanged.
+`[profile.dev]` sets `debug = 0`, and `.cargo/config.toml` repeats it because a
+home configuration outranks the manifest. Cargo applies the selected profile to
+every target, so a dev-profile build of test targets links each integration test
+under it, and DWARF there multiplies the build directory. Backtraces keep
+function names from the symbol table; set
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only` for one run to get their line
+numbers. The effective-profile gate refuses any unit that resolves to a debug
+level other than none.
