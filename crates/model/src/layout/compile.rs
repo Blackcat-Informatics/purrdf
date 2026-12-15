@@ -409,14 +409,9 @@ impl Layout {
         }
         reserved.sort_unstable_by_key(|(_, region)| (region.bit_offset, region.bits));
         let runs = compile_runs(&accesses, &reserved, size_bits)?;
-        for_each_span(&runs, |start, _, occupant, covered| match covered {
-            Some((covered_end, first)) if start < covered_end => Err(LayoutError::Overlap {
-                first,
-                second: occupant,
-                bit: start,
-            }),
-            _ => Ok(()),
-        })?;
+        if let Some((first, second, bit)) = first_overlap(&runs) {
+            return Err(LayoutError::Overlap { first, second, bit });
+        }
 
         let schema_pin = pin_schema(&accesses, &records, &dictionaries, &tables);
         let layout_pin = pin_layout(schema_pin, physical.size, &accesses, &reserved);
@@ -1063,6 +1058,151 @@ fn compile_records(
             members,
         })
     })
+}
+
+/// The first bit that two occupants share, reported with the occupant that
+/// starts earlier first, or `None` when no bit is shared.
+///
+/// Every pair of runs is compared, and each pair is decided by arithmetic on
+/// its element indices rather than by visiting elements. A pair whose
+/// bounding intervals are disjoint is skipped. A pair of progressions is
+/// checked for each start difference that makes two elements meet, which is
+/// at most `wa + wb - 1` values, and each candidate is solved as a linear
+/// congruence. A single-element run against a progression is a window test.
+fn first_overlap(runs: &[Run]) -> Option<(Occupant, Occupant, u64)> {
+    let mut best: Option<(Occupant, Occupant, u64)> = None;
+    for (index, a) in runs.iter().enumerate() {
+        for b in &runs[index + 1..] {
+            if !bounds_meet(a, b) {
+                continue;
+            }
+            let Some(bit) = first_shared_bit(a, b) else {
+                continue;
+            };
+            if best.is_none_or(|(_, _, current)| bit < current) {
+                let (first, second) = if a.start <= b.start {
+                    (a.occupant, b.occupant)
+                } else {
+                    (b.occupant, a.occupant)
+                };
+                best = Some((first, second, bit));
+            }
+        }
+    }
+    best
+}
+
+/// Whether the bounding intervals of two runs meet.
+fn bounds_meet(a: &Run, b: &Run) -> bool {
+    let end = |run: &Run| run.start + (run.count - 1) * run.stride + run.width;
+    a.start < end(b) && b.start < end(a)
+}
+
+/// The first shared bit of two runs, or `None`. Element `i` of a run covers
+/// `[start + i*stride, start + i*stride + width)`. A run of one element has
+/// index zero only, so its stride is immaterial and is taken as one.
+fn first_shared_bit(a: &Run, b: &Run) -> Option<u64> {
+    let (ca, cb) = (i128::from(a.count), i128::from(b.count));
+    let (sa, sb) = (i128::from(a.start), i128::from(b.start));
+    let (wa, wb) = (i128::from(a.width), i128::from(b.width));
+    let da = if ca == 1 { 1 } else { i128::from(a.stride) };
+    let db = if cb == 1 { 1 } else { i128::from(b.stride) };
+    let bit = match (ca, cb) {
+        (1, 1) => (sa < sb + wb && sb < sa + wa).then(|| sa.max(sb)),
+        (1, _) => single_against_run(sa, wa, sb, wb, db, cb),
+        (_, 1) => single_against_run(sb, wb, sa, wa, da, ca),
+        _ => progressions_share(sa, da, wa, ca, sb, db, wb, cb),
+    };
+    bit.map(|bit| u64::try_from(bit).unwrap_or(u64::MAX))
+}
+
+/// The first shared bit of one interval `[x0, x0 + wx)` and a progression
+/// whose element `j` covers `[y0 + j*dy, y0 + j*dy + wy)`, for `j < cy`.
+fn single_against_run(x0: i128, wx: i128, y0: i128, wy: i128, dy: i128, cy: i128) -> Option<i128> {
+    // An element meets the interval exactly when its start lies in
+    // `[x0 - wy + 1, x0 + wx - 1]`. Starts rise with `j`, so the first
+    // element that meets it gives the first shared bit.
+    let (lo, hi) = (x0 - wy + 1, x0 + wx - 1);
+    let j = ceil_div(lo - y0, dy).max(0);
+    let start = y0 + j * dy;
+    (j < cy && start <= hi).then(|| x0.max(start))
+}
+
+/// The first shared bit of two progressions, or `None`.
+///
+/// Elements `x = sa + i*da` and `y = sb + j*db` meet exactly when
+/// `x - y` lies in `[-(wa - 1), wb - 1]`. For each such difference `t`,
+/// `i*da - j*db = t - (sa - sb)` is solved over the boxes of indices. The
+/// solutions form a progression in `k`, and both elements rise with `k`, so
+/// the least feasible `k` gives the first shared bit for that difference.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "two progressions of four parameters each"
+)]
+fn progressions_share(
+    sa: i128,
+    da: i128,
+    wa: i128,
+    ca: i128,
+    sb: i128,
+    db: i128,
+    wb: i128,
+    cb: i128,
+) -> Option<i128> {
+    let offset = sa - sb;
+    let g = gcd(da, db);
+    let (m, n) = (db / g, da / g);
+    let mut best: Option<i128> = None;
+    for t in -(wa - 1)..wb {
+        let r = t - offset;
+        if r.rem_euclid(g) != 0 {
+            continue;
+        }
+        // i*n ≡ r/g (mod m) fixes i modulo m; j follows from the equation.
+        let i0 = if m == 1 {
+            0
+        } else {
+            ((r / g).rem_euclid(m) * modinv(n.rem_euclid(m), m)).rem_euclid(m)
+        };
+        let j0 = (i0 * da - r) / db;
+        let k_lo = ceil_div(-i0, m).max(ceil_div(-j0, n));
+        let k_hi = floor_div(ca - 1 - i0, m).min(floor_div(cb - 1 - j0, n));
+        if k_lo > k_hi {
+            continue;
+        }
+        let (i, j) = (i0 + k_lo * m, j0 + k_lo * n);
+        let bit = (sa + i * da).max(sb + j * db);
+        best = Some(best.map_or(bit, |current| current.min(bit)));
+    }
+    best
+}
+
+fn gcd(a: i128, b: i128) -> i128 {
+    if b == 0 {
+        a.abs()
+    } else {
+        gcd(b, a.rem_euclid(b))
+    }
+}
+
+/// The inverse of `a` modulo `m`, for `a` and `m` coprime and `m > 1`.
+fn modinv(a: i128, m: i128) -> i128 {
+    let (mut old_r, mut r) = (a, m);
+    let (mut old_s, mut s) = (1_i128, 0_i128);
+    while r != 0 {
+        let q = old_r / r;
+        (old_r, r) = (r, old_r - q * r);
+        (old_s, s) = (s, old_s - q * s);
+    }
+    old_s.rem_euclid(m)
+}
+
+fn floor_div(a: i128, b: i128) -> i128 {
+    a.div_euclid(b)
+}
+
+fn ceil_div(a: i128, b: i128) -> i128 {
+    -((-a).div_euclid(b))
 }
 
 fn compile_runs(

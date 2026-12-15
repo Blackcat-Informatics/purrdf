@@ -584,3 +584,43 @@ fn a_scale_is_applied_before_the_count_narrows() {
         "{error:?}"
     );
 }
+
+/// A decimal field with exponent -1 admits only the canonical spelling under
+/// exact fidelity: `-0`, a trailing zero and a plus sign are refused there and
+/// accepted by value, and every read is the canonical spelling of the count.
+#[test]
+fn a_decimal_spelling_is_canonical_under_exact_fidelity() {
+    let layout = layout();
+    let mapping = Mapping::new("http://example.org/Reading", FIELDS).expect("valid mapping");
+    let binding = LayoutBinding::new(&mapping, &layout, ASSIGNMENTS).expect("bindable");
+    let mut image = StateImage::new(Arc::clone(&layout), InstanceId([5; 16])).expect("allocated");
+    for spelling in ["-0", "1.50", "0.0"] {
+        let term = literal(spelling, XsdDatatype::Decimal);
+        assert!(
+            matches!(
+                binding.write(&mut image, "load", 0, Some(&term), TermFidelity::Exact),
+                Err(LayoutTermError::Value {
+                    field: "load",
+                    cause: ValueError::LexicalIdentity
+                })
+            ),
+            "{spelling} is not canonical"
+        );
+    }
+    for (spelling, canonical) in [("-0", "0"), ("1.50", "1.5"), ("+1.5", "1.5"), ("-0.0", "0")] {
+        binding
+            .write(
+                &mut image,
+                "load",
+                0,
+                Some(&literal(spelling, XsdDatatype::Decimal)),
+                TermFidelity::Value,
+            )
+            .expect("admitted by value");
+        assert_eq!(
+            binding.read(&image, "load", 0).expect("readable"),
+            Some(literal(canonical, XsdDatatype::Decimal)),
+            "{spelling} reads canonically"
+        );
+    }
+}

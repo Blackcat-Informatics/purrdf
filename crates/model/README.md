@@ -155,6 +155,20 @@ that cover their elements, alignment of byte strings and big-endian fields,
 spans inside the image without integer overflow, and no shared bit between
 fields or reserved regions.
 
+Shared bits are decided on the element arithmetic of each pair of runs, not by
+visiting elements: two elements meet exactly when the difference of their
+starts lies in a window of at most `width_a + width_b - 1` values, and each
+candidate difference is solved as a linear congruence over the element
+indices. The refusal reports the first shared bit and the occupant that starts
+earlier. The check compares every pair of runs whose bounding intervals meet,
+so its cost is quadratic in the number of runs and independent of the number
+of elements a run declares.
+
+A required enum field admits code zero and a required reference field has at
+least one table entry, because a new image is all zero and each such field
+must read back under its own layout. A presence map governs its field's
+absence, so a governed field is exempt.
+
 A field handle resolves an identifier once; with an element index it
 addresses an exact bit span. `StateImage` reads and writes typed values
 through those handles. Writes are masked: a two-bit code changes two bits of
@@ -173,7 +187,15 @@ The schema pin and layout pin are BLAKE3 digests of the declaration, so a
 release can pin them and `Layout::compile_pinned` refuses a changed
 declaration. Handles and patches are bound to the layout pin, and patches to
 the image epoch. Moving an image to another layout with `relayout` carries
-compatible fields and advances the epoch.
+compatible fields and advances the epoch. A scaled field is compatible only
+when its unit identifier is unchanged, since the same count under another unit
+has another meaning.
+
+`StateImage::apply` refuses a patch staged against another instance or epoch,
+and the refusal carries both complete epochs. An export of the image bytes is
+reserved through the fallible allocator: a copy the account refuses is an
+error and never a partial copy or a panic. Each refusal is listed by its
+structured error code.
 
 The fixtures in `tests/layout.rs` publish the 132-byte pair image, the
 256-byte two-bit status image and an image of every kind as hex goldens under

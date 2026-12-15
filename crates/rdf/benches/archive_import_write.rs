@@ -10,12 +10,10 @@
 //! `cargo bench -p purrdf-rdf --bench archive_import_write`. The fixture is 128
 //! records of about 16 KB of markdown-shaped RDF: sixty headings, paragraphs and
 //! links per record, each with its own element IRI, text and offsets. The source
-//! view is built before any clock starts. Each phase is timed over
-//! `PURRDF_ARCHIVE_RUNS` runs (default 5) and printed with its minimum, median
-//! and maximum. The importer's work counters are printed beside the times so the
-//! per-row cost can be read as time over `quads`.
+//! view is built before any clock starts. Each phase is a separate group timed
+//! by the testkit harness; the input of a phase is built untimed by its setup.
 
-use std::time::{Duration, Instant};
+use std::hint::black_box;
 
 use purrdf_core::ir::import::DatasetImporter;
 use purrdf_core::{RdfDataset, RdfDatasetBuilder, RdfLiteral, TermId};
@@ -24,6 +22,7 @@ use purrdf_hash::mix::lcg64_next;
 use purrdf_rdf::RdfLookaside;
 use purrdf_rdf::gts_compose::SnapshotBuilder;
 use purrdf_rdf::gts_write::{to_gts, to_writer};
+use purrdf_testkit::bench::{BatchSize, Bench, bench_group, bench_main};
 
 const RECORDS: usize = 128;
 const ELEMENTS: usize = 60;
@@ -117,66 +116,79 @@ fn source() -> std::sync::Arc<RdfDataset> {
     b.freeze().expect("source freezes")
 }
 
-fn summarize(name: &str, mut samples: Vec<Duration>) {
-    samples.sort();
-    let ms = |d: Duration| d.as_secs_f64() * 1e3;
-    println!(
-        "phase {name:<8} runs {} min {:8.2} ms  median {:8.2} ms  max {:8.2} ms",
-        samples.len(),
-        ms(samples[0]),
-        ms(samples[samples.len() / 2]),
-        ms(samples[samples.len() - 1]),
-    );
+/// Build the stored view and import it into a fresh builder, outside any timed
+/// interval, so a phase can measure only its own work.
+fn imported(src: &RdfDataset) -> RdfDatasetBuilder {
+    let mut builder = RdfDatasetBuilder::new();
+    let mut importer = DatasetImporter::new(&mut builder, src).unwrap();
+    importer.append().unwrap();
+    drop(importer);
+    builder
 }
 
-fn main() {
-    let runs: usize = match std::env::var("PURRDF_ARCHIVE_RUNS") {
-        Ok(value) => match value.parse() {
-            Ok(runs) if runs > 0 => runs,
-            _ => panic!("PURRDF_ARCHIVE_RUNS must be a positive integer, not {value:?}"),
-        },
-        Err(_) => 5,
-    };
-    let src = source();
-    let (mut import, mut freeze, mut write) = (vec![], vec![], vec![]);
-    let (mut w_add, mut w_emit) = (vec![], vec![]);
-    let mut digest = 0_u64;
-    let mut length = 0;
-    for _ in 0..runs {
-        let mut builder = RdfDatasetBuilder::new();
-        let start = Instant::now();
-        let mut importer = DatasetImporter::new(&mut builder, &*src).unwrap();
-        importer.append().unwrap();
-        let stats = importer.stats();
-        import.push(start.elapsed());
-        let start = Instant::now();
-        let frozen = builder.freeze().unwrap();
-        freeze.push(start.elapsed());
-        // The same three steps `to_writer` runs, timed apart.
-        let start = Instant::now();
-        let mut snapshot = SnapshotBuilder::default();
-        snapshot.add_dataset(&frozen).unwrap();
-        w_add.push(start.elapsed());
-        let start = Instant::now();
-        let writer = to_writer(&frozen, &RdfLookaside::default(), "purrdf").unwrap();
-        w_emit.push(start.elapsed());
-        drop(writer);
-        let start = Instant::now();
-        let bytes = to_gts(&frozen, &RdfLookaside::default(), "purrdf").unwrap();
-        write.push(start.elapsed());
-        digest = fnv1a64(&bytes);
-        length = bytes.len();
-        println!("stats {stats:?} gts_bytes {length} fnv64 {digest:016x}");
-    }
-    println!(
-        "source terms {} quads {}",
-        src.term_count(),
-        src.quads().count()
-    );
-    summarize("import", import);
-    summarize("freeze", freeze);
-    summarize("write", write);
-    summarize(" add", w_add);
-    summarize(" to_writer", w_emit);
-    let _ = (digest, length);
+fn frozen(src: &RdfDataset) -> std::sync::Arc<RdfDataset> {
+    imported(src).freeze().unwrap()
 }
+
+fn phases(c: &mut Bench) {
+    let src = source();
+    let frozen_once = frozen(&src);
+    let bytes = to_gts(&frozen_once, &RdfLookaside::default(), "purrdf").unwrap();
+    println!(
+        "source terms {} quads {} gts_bytes {} fnv64 {:016x}",
+        src.term_count(),
+        src.quads().count(),
+        bytes.len(),
+        fnv1a64(&bytes),
+    );
+    let mut group = c.benchmark_group("archive-import-write");
+    group.bench_function("import", |b| {
+        b.iter_batched(
+            RdfDatasetBuilder::new,
+            |mut builder| {
+                let mut importer = DatasetImporter::new(&mut builder, &*src).unwrap();
+                importer.append().unwrap();
+                black_box(importer.stats());
+                drop(importer);
+                builder
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("freeze", |b| {
+        b.iter_batched(
+            || imported(&src),
+            |builder| black_box(builder.freeze().unwrap()),
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("add", |b| {
+        b.iter_batched(
+            || frozen(&src),
+            |frozen| {
+                let mut snapshot = SnapshotBuilder::default();
+                snapshot.add_dataset(&frozen).unwrap();
+                black_box(snapshot)
+            },
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("to_writer", |b| {
+        b.iter_batched(
+            || frozen(&src),
+            |frozen| black_box(to_writer(&frozen, &RdfLookaside::default(), "purrdf").unwrap()),
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("write", |b| {
+        b.iter_batched(
+            || frozen(&src),
+            |frozen| black_box(to_gts(&frozen, &RdfLookaside::default(), "purrdf").unwrap()),
+            BatchSize::LargeInput,
+        );
+    });
+    group.finish();
+}
+
+bench_group!(benches, phases);
+bench_main!(benches);

@@ -34,6 +34,7 @@ use purrdf::model::layout::{
     TableSpec, Value,
 };
 use purrdf::model::{InputLimits, Model, json::Json};
+use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 use wasm_bindgen::prelude::*;
 
 /// The largest declaration text accepted, in bytes.
@@ -379,6 +380,18 @@ fn host_field(value: &JsValue) -> Result<u32, Refusal> {
         .map_err(|_| Refusal::host("field must be an identifier within 32 bits", HOST_CODE))
 }
 
+/// Copy image bytes into storage admitted by `memory`. The copy is reserved
+/// before any byte is written, so a refusal leaves no partial copy behind.
+fn copy_image<S: Admission + ?Sized>(
+    bytes: &[u8],
+    memory: &mut Memory<'_, S>,
+) -> Result<Vec<u8>, StorageError> {
+    let mut copy = Vec::new();
+    memory.reserve(&mut copy, bytes.len())?;
+    copy.extend_from_slice(bytes);
+    Ok(copy)
+}
+
 /// A compiled fixed layout and one canonical image of it.
 #[wasm_bindgen]
 #[derive(Debug)]
@@ -452,10 +465,14 @@ impl FixedState {
         self.image.layout().pins().layout.to_string()
     }
 
-    /// A copy of the image bytes.
-    #[must_use]
-    pub fn bytes(&self) -> Vec<u8> {
-        self.image.as_bytes().to_vec()
+    /// A copy of the image bytes, reserved through the fallible allocator.
+    ///
+    /// # Errors
+    /// Throws an `Error` whose `code` is `layout-storage` when the copy cannot
+    /// be admitted. The image is unchanged.
+    pub fn bytes(&self) -> Result<Vec<u8>, JsValue> {
+        copy_image(self.image.as_bytes(), &mut Memory::new(&mut Resident))
+            .map_err(|error| Refusal::native(&AccessError::Storage(error)).into_js())
     }
 
     /// Read an unsigned element as a `BigInt`, or `undefined` when absent.
@@ -530,10 +547,22 @@ impl FixedState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use purrdf_lex::allocation::Ceiling;
 
     /// The JSON declaration compiles to the same layout as the native
     /// declaration, and a malformed one is refused with the declaration code
     /// beside a valid neighbour.
+    /// An export is admitted in full or refused whole: a copy that fits a
+    /// ceiling is returned, and one that exceeds the ceiling is refused.
+    #[test]
+    fn an_export_that_exceeds_storage_is_refused_whole() {
+        let bytes = [7_u8; 64];
+        let fits = copy_image(&bytes, &mut Memory::new(&mut Ceiling(64))).expect("admitted");
+        assert_eq!(fits, bytes);
+        let refused = copy_image(&bytes, &mut Memory::new(&mut Ceiling(63)));
+        assert!(matches!(refused, Err(StorageError::AdmissionFailed)));
+    }
+
     #[test]
     fn a_json_declaration_compiles_or_is_refused_with_its_code() {
         let valid = r#"{"size": 8, "fields": [

@@ -862,3 +862,62 @@ fn a_relayout_that_changes_a_scaled_unit_is_refused() {
     };
     assert!(matches!(error, AccessError::Incompatible { field: 6 }));
 }
+
+/// Two progressions are compared by their element arithmetic. Interleaved
+/// elements that touch but share no bit compile. A progression whose elements
+/// meet another's only in a later pair is refused at the first shared bit,
+/// with the occupant that starts earlier reported first.
+#[test]
+fn progressions_are_refused_at_their_first_shared_bit() {
+    let spec =
+        |second_offset: u64, second_stride: u64, second_bits: u8, second_count: u64| LayoutSpec {
+            schema: SchemaSpec {
+                fields: vec![
+                    FieldSpec::new(
+                        1,
+                        "first".to_owned(),
+                        KindSpec::Unsigned { bits: 8 },
+                        Some(8),
+                    ),
+                    FieldSpec::new(
+                        2,
+                        "second".to_owned(),
+                        KindSpec::Unsigned { bits: second_bits },
+                        Some(second_count),
+                    ),
+                ],
+                records: vec![],
+                dictionaries: vec![],
+                tables: vec![],
+            },
+            physical: PhysicalSpec {
+                size: 32,
+                placements: vec![
+                    place(1, 0, 32),
+                    PlacementSpec {
+                        field: 2,
+                        bit_offset: second_offset,
+                        stride_bits: second_stride,
+                        big_endian: false,
+                    },
+                ],
+                reserved: vec![],
+            },
+        };
+    // Elements [8 + 32k, 16 + 32k) touch [32k, 8 + 32k) and share no bit.
+    Layout::compile(spec(8, 32, 8, 8)).expect("adjacent interleaved elements compile");
+    // Elements of 4 bits at 12 + 40k meet [128, 136) at bit 132, the first
+    // pair of elements that share a bit.
+    let error = Layout::compile(spec(12, 40, 4, 4)).expect_err("bit 132 is shared");
+    assert!(
+        matches!(
+            error,
+            LayoutError::Overlap {
+                first: Occupant::Field(1),
+                second: Occupant::Field(2),
+                bit: 132
+            }
+        ),
+        "{error:?}"
+    );
+}

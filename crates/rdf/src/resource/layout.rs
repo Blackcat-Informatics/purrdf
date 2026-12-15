@@ -444,20 +444,22 @@ impl Bound<'_> {
         let mut resident = Resident;
         let mut memory = Memory::new(&mut resident);
         if let Form::Decimal { exponent } = self.form {
-            let canonical = match purrdf_xsd::value::try_parse_with_memory(
+            match purrdf_xsd::value::try_parse_with_memory(
                 lexical_form,
                 expected,
                 false,
                 &mut memory,
             )? {
-                ParsedValue::Value(value @ XsdValue::Decimal(_)) => value.canonical_lexical(),
+                ParsedValue::Value(XsdValue::Decimal(_)) => {}
                 ParsedValue::Value(_) => return Err(self.value_error(ValueError::Representation)),
                 ParsedValue::Invalid(code) => return Err(self.value_error(ValueError::Xsd(code))),
-            };
-            if fidelity == TermFidelity::Exact && canonical != *lexical_form {
+            }
+            // Exact fidelity admits only the canonical spelling, which is checked
+            // on the lexical form itself, so no rendering storage is needed.
+            if fidelity == TermFidelity::Exact && !is_canonical_decimal(lexical_form) {
                 return Err(self.value_error(ValueError::LexicalIdentity));
             }
-            let count = decimal_count(&canonical, exponent).ok_or_else(|| {
+            let count = decimal_count(lexical_form, exponent).ok_or_else(|| {
                 self.unadmitted("the decimal is not a whole count of the field's unit")
             })?;
             return Ok(Value::Scaled(count));
@@ -533,13 +535,21 @@ impl Bound<'_> {
     }
 }
 
-/// The canonical `xsd:decimal` spelling of `count * 10^exponent`.
+/// The canonical `xsd:decimal` spelling of `count * 10^exponent`, reserved
+/// through `memory`. Zero is `0`, a fraction has no trailing zeros, and a
+/// whole number has no leading zeros.
 fn decimal_text(
     count: i128,
     exponent: i8,
     memory: &mut Memory<'_, Resident>,
 ) -> Result<String, ValueError> {
     let digits = memory.format(&count.unsigned_abs())?;
+    if count == 0 {
+        let mut zero = String::new();
+        memory.reserve_string(&mut zero, 1)?;
+        zero.push('0');
+        return Ok(zero);
+    }
     let scale = usize::from(exponent.unsigned_abs());
     let mut spelled = String::new();
     memory.reserve_string(&mut spelled, digits.len() + scale + 3)?;
@@ -549,20 +559,44 @@ fn decimal_text(
     if exponent >= 0 {
         spelled.push_str(&digits);
         spelled.extend(core::iter::repeat_n('0', scale));
-    } else if digits.len() > scale {
-        let (whole, fraction) = digits.split_at(digits.len() - scale);
-        spelled.push_str(whole);
-        spelled.push('.');
-        spelled.push_str(fraction);
+        return Ok(spelled);
+    }
+    let (whole, fraction) = if digits.len() > scale {
+        digits.split_at(digits.len() - scale)
     } else {
-        spelled.push_str("0.");
-        spelled.extend(core::iter::repeat_n('0', scale - digits.len()));
-        spelled.push_str(&digits);
+        ("", digits.as_str())
+    };
+    spelled.push_str(if whole.is_empty() { "0" } else { whole });
+    let fraction_zeros = scale.saturating_sub(digits.len());
+    let mut fraction_digits = String::new();
+    memory.reserve_string(&mut fraction_digits, fraction_zeros + fraction.len())?;
+    fraction_digits.extend(core::iter::repeat_n('0', fraction_zeros));
+    fraction_digits.push_str(fraction);
+    let kept = fraction_digits.trim_end_matches('0');
+    if !kept.is_empty() {
+        spelled.push('.');
+        spelled.push_str(kept);
     }
-    match purrdf_xsd::value::try_parse_with_memory(&spelled, XsdDatatype::Decimal, false, memory)? {
-        ParsedValue::Value(value) => Ok(value.canonical_lexical()),
-        ParsedValue::Invalid(code) => Err(ValueError::Xsd(code)),
-    }
+    Ok(spelled)
+}
+
+/// Whether a lexical `xsd:decimal` is in canonical form: an optional minus
+/// sign, a whole part with no leading zero, and a fraction, if present, with
+/// at least one digit and no trailing zero. Negative zero is not canonical.
+fn is_canonical_decimal(lexical: &str) -> bool {
+    let unsigned = match lexical.strip_prefix('-') {
+        Some("0") => return false,
+        Some(rest) => rest,
+        None => lexical,
+    };
+    let (whole, fraction) = match unsigned.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (unsigned, None),
+    };
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let whole_ok = digits(whole) && (whole == "0" || !whole.starts_with('0'));
+    let fraction_ok = fraction.is_none_or(|fraction| digits(fraction) && !fraction.ends_with('0'));
+    whole_ok && fraction_ok
 }
 
 /// The whole count of `10^exponent` units in a canonical decimal spelling,
@@ -571,10 +605,10 @@ fn decimal_text(
 /// The scale is applied to the digits before they are narrowed, so a value
 /// whose spelling is wider than 128 bits still has a count that fits, and a
 /// zero has the count zero at every exponent.
-fn decimal_count(canonical: &str, exponent: i8) -> Option<i128> {
-    let (negative, unsigned) = match canonical.strip_prefix('-') {
+fn decimal_count(lexical: &str, exponent: i8) -> Option<i128> {
+    let (negative, unsigned) = match lexical.strip_prefix('-') {
         Some(rest) => (true, rest),
-        None => (false, canonical),
+        None => (false, lexical.strip_prefix('+').unwrap_or(lexical)),
     };
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
     let fraction = fraction.trim_end_matches('0');
