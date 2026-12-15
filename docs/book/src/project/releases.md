@@ -126,8 +126,9 @@ write the reviewed short summary at `docs/releases/<version>.md`. Use
 # 1. Bump the release versions in lockstep (fails unless they end up equal).
 make bump VERSION=0.2.2
 
-# 2. Set PURRDF_MAJOR, PURRDF_MINOR and PURRDF_PATCH in the committed C-ABI header
-# to the bumped version; make capi-check fails while they differ.
+# 2. The bump regenerated the committed C-ABI header (PURRDF_MAJOR, PURRDF_MINOR and
+# PURRDF_PATCH come from the version); make capi-check fails while it differs from
+# the header generated from the sources.
 make capi-check
 
 # 3. Complete the changelog and reviewed summary, preserving migration guidance.

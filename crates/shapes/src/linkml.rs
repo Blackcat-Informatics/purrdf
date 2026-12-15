@@ -30,6 +30,7 @@ pub const LINKML_METAMODEL_VERSION: &str = "1.11.0";
 const LINKML_PREFIX: &str = "linkml";
 const MAX_LINKML_YAML_DEPTH: usize = 256;
 const MAX_LINKML_YAML_NODES: usize = 1_000_000;
+const MAX_LINKML_YAML_WORK_PER_INPUT_BYTE: u64 = 4;
 const MAX_LINKML_STRING_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_LINKML_SOURCE_KEY_BYTES: usize = 1024 * 1024;
 
@@ -585,11 +586,22 @@ pub fn parse_linkml(input: &str) -> Result<LinkmlDocument, LinkmlError> {
     // alias-free document holds takes at least a byte), and never below the
     // fixed floor; there is no fixed byte ceiling on the input itself.
     let max_nodes = MAX_LINKML_YAML_NODES.max(input.len());
+    // The numeric-work account scales with the input as the node account does.
+    // Each input byte is charged at most four units: a plain scalar is
+    // classified once (and a root scalar once more by the root check), and a
+    // number's materialized spelling adds two units per byte. Aliases reuse the
+    // cached scalar and charge nothing again. The fixed floor still applies to
+    // small inputs.
+    let input_bytes = u64::try_from(input.len()).unwrap_or(u64::MAX);
+    let max_numeric_work = purrdf_lex::yaml::Limits::DEFAULT
+        .max_numeric_work
+        .max(input_bytes.saturating_mul(MAX_LINKML_YAML_WORK_PER_INPUT_BYTE));
     let value = purrdf_lex::yaml::read_with(
         input,
         purrdf_lex::yaml::Limits {
             max_depth: MAX_LINKML_YAML_DEPTH,
             max_nodes: u64::try_from(max_nodes).unwrap_or(u64::MAX),
+            max_numeric_work,
             aliases: true,
             scalar_keys: false,
             ..purrdf_lex::yaml::Limits::DEFAULT

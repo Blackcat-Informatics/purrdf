@@ -8,6 +8,14 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ## [Unreleased]
 
+### Added
+
+- `purrdf_gts::v2::forward::walk_structure` lists the segments and frames of a
+  generation 2 file from frame heads and identifiers, seeking over payloads,
+  including segments an append writer opens with a resync opener. It verifies
+  the identifier chain from each opener and each commit's count and root,
+  reports a torn tail, and does not verify payload bytes.
+
 ### Security
 
 - Add four versioned secure profiles in `purrdf_validate::profile`: hostile
@@ -129,6 +137,17 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 - The optimization guide and the usage guide are published in The PurRDF Book,
   generated from the crates' `OPTIMIZATIONS.md` sources.
+
+### C ABI
+
+- The committed `purrdf.h` is generated from the `purrdf-capi` sources by the
+  `purrdf-capi-bundle` header generator, with no external header tool.
+  `make capi-header` regenerates it and `make capi-check` compares the
+  generated text with the committed file byte for byte. The generator refuses
+  a construct it cannot reproduce faithfully, naming the file and line: a
+  struct representation other than plain `#[repr(C)]`, an unevaluated `cfg`
+  condition on a declaration, a recursive type, a type name declared twice and
+  an integer literal with no C spelling of the same value.
 
 ## [5.1.1] - 2026-12-05
 
@@ -9881,7 +9900,7 @@ between the two.
   `PURRDF_ABI_MAJOR.PURRDF_ABI_MINOR` = 0.7) is versioned separately and
   remains 0.x. The changelog header, its `cliff.toml` template and the release
   docs now state that policy instead of the pre-1.0 one.
-- **release:** `make bump` now regenerates `purrdf.h`, because cbindgen derives
+- **release:** `make bump` now regenerates `purrdf.h`, because the header generator derives
   `PURRDF_MINOR` from the crate version and the 0.13.0 bump left the committed
   header one integer behind, failing `capi-check` in CI.
 

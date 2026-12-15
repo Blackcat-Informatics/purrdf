@@ -20,7 +20,7 @@ crate, so a language shim links `libpurrdf` alone and still reads/writes
 
 The library, header, and pkg-config file are produced by Cargo directly, and the
 header is the committed `purrdf.h`, packed unchanged after the bundle has
-verified it against the exported functions and the workspace version:
+checked it byte for byte against the header generated from the crate sources:
 
 ```sh
 make capi-bundle                # build libpurrdf.{so,a} + purrdf.h + purrdf.pc and the tarball

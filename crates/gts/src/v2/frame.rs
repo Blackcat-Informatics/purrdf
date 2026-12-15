@@ -443,6 +443,11 @@ impl<'a> FrameEnvelope<'a> {
         (malformed, commit_claim)
     }
 
+    /// The count and root a commit frame's content claims.
+    pub(super) fn commit_claim_content(&self) -> Result<CommitClaim<'a>, WireError> {
+        read_commit_claim(&mut self.read_field(FrameField::Content))
+    }
+
     pub(super) fn passes_framing_test(
         &self,
         predecessor: &[u8; DIGEST_LENGTH],

@@ -58,6 +58,10 @@ pub use rows::{EncodedRow, RowValue, TypedRow};
 pub use secure::{ForwardObservation, ForwardReadResult, SecureStream};
 pub use session::{Event, Resynchronization, Stream, Tail};
 pub use storage::Finding as StorageFinding;
+pub use walk::{
+    ClosingKind, ClosingSpan, FrameSpan, SegmentSpan, Verification, WalkEnd, WalkError,
+    walk_structure,
+};
 
 /// Numbered profile checks available in a forward read.
 pub const PROFILE_CAPABILITIES: &[crate::v2::ProfileCapability] =
@@ -82,4 +86,5 @@ pub use sealing::{SealFinding, SealNotice};
 mod secure;
 mod session;
 mod storage;
+mod walk;
 mod wire;

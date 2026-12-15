@@ -7,7 +7,7 @@
 //! the cost of a read follows the frame rather than the segment.
 
 use core::num::NonZeroU64;
-use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{Cursor, Write};
 use std::num::NonZeroUsize;
 
 use purrdf_gts::v2::forward::{
@@ -22,6 +22,10 @@ use purrdf_gts::v2::{
 #[path = "support/log_records.rs"]
 mod log_records;
 use log_records::log_records;
+
+#[path = "support/counting_source.rs"]
+mod counting_source;
+use counting_source::Counting;
 
 const REGISTRY: NonZeroU64 = NonZeroU64::MIN;
 
@@ -330,26 +334,6 @@ fn a_pack_reads_without_dictionary_state_and_a_failing_member_digest_is_refused(
         read_pack(failing).0,
         Err(FrameAtError::UnitDigest { mismatches: 1 })
     ));
-}
-
-/// A source that counts the bytes `read` hands out.
-struct Counting<R> {
-    inner: R,
-    read: u64,
-}
-
-impl<R: Read> Read for Counting<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let count = self.inner.read(buffer)?;
-        self.read += count as u64;
-        Ok(count)
-    }
-}
-
-impl<R: Seek> Seek for Counting<R> {
-    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        self.inner.seek(position)
-    }
 }
 
 #[test]
