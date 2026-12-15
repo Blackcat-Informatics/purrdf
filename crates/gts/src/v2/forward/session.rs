@@ -351,18 +351,22 @@ pub struct Resynchronization {
 }
 
 impl Resynchronization {
+    /// `hashed_from_start` states that `hash` covers the file from offset
+    /// zero. A stream started at a later boundary has not hashed the prefix a
+    /// declared past digest covers, so that digest is not checked.
     fn read(
         header: Header<'_>,
         offset: u64,
         reach: ResyncReach,
-        hash: &RecordHasher,
+        (hash, hashed_from_start): (&RecordHasher, bool),
         limit: u64,
     ) -> Option<Self> {
         let declaration = header.resync()?;
         let past = match declaration.past {
             None => ResyncPast::Absent,
             Some(expected)
-                if offset == declaration.offset
+                if hashed_from_start
+                    && offset == declaration.offset
                     && offset <= limit
                     && header.identifier().is_some() =>
             {
@@ -1220,8 +1224,66 @@ struct Segment {
     storage: Storage<'static>,
     content_stopped: bool,
     file_end: FileEnd,
+    seal: Seal,
     cadence: Option<Cadence>,
     profile_parity: Option<ParityCadence>,
+}
+
+/// Where the live segment's committed bytes end, for [`Stream::sealed_end`].
+///
+/// A valid commit ends the committed bytes at its own end, and a transparent
+/// frame or a closing-hint item after it (a cosignature, a parity frame)
+/// moves that end without opening new content. An index frame after the
+/// commit starts a closable writer's closing material, which stays open
+/// through its parity frame and offsets item until its locator closes the
+/// segment at the locator's end. Anything else reopens the segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seal {
+    Open,
+    Committed(u64),
+    Closing,
+    Closed(u64),
+}
+
+impl Seal {
+    const fn after_frame(
+        self,
+        valid_commit: bool,
+        transparent: bool,
+        index: bool,
+        end: u64,
+    ) -> Self {
+        match self {
+            _ if valid_commit => Self::Committed(end),
+            Self::Committed(_) | Self::Closing if index => Self::Closing,
+            Self::Committed(_) if transparent => Self::Committed(end),
+            Self::Closing if transparent => Self::Closing,
+            _ => Self::Open,
+        }
+    }
+
+    const fn after_closing_hint(self, end: u64) -> Self {
+        match self {
+            Self::Committed(_) => Self::Committed(end),
+            Self::Closed(_) => Self::Closed(end),
+            Self::Closing | Self::Open => self,
+        }
+    }
+
+    const fn after_storage_item(self, locator: bool, end: u64) -> Self {
+        match self {
+            Self::Committed(_) | Self::Closing if locator => Self::Closed(end),
+            Self::Committed(_) | Self::Closing => Self::Closing,
+            Self::Open | Self::Closed(_) => Self::Open,
+        }
+    }
+
+    const fn end(self) -> Option<u64> {
+        match self {
+            Self::Committed(end) | Self::Closed(end) => Some(end),
+            Self::Open | Self::Closing => None,
+        }
+    }
 }
 
 fn record_frame_end(
@@ -1282,7 +1344,12 @@ impl<'keys> Stream<'keys> {
     /// established, for example the end reported by [`Stream::sealed_end`]
     /// over the same file. Findings that relate a segment to the segments
     /// before it, such as the lineage finding of an opener, see only the
-    /// segments this stream reads.
+    /// segments this stream reads, and resync past digests are not checked,
+    /// because the stream has not hashed the bytes before `origin`.
+    ///
+    /// Segment ordinals count the segments this stream reads: the segment at
+    /// `origin` is ordinal zero. A caller that combines reads of one file
+    /// correlates segments by their absolute opener offset, not by ordinal.
     #[must_use]
     pub fn starting_at(limits: ReadCapacity, origin: u64) -> Self {
         Self::new(limits).at_origin(origin)
@@ -1481,19 +1548,25 @@ impl<'keys> Stream<'keys> {
     /// The end offset of the last segment when the input fed so far stands
     /// exactly there, or `None`.
     ///
-    /// `Some(end)` means the whole input is complete segments, the last frame
-    /// of the last segment is a valid commit, and nothing follows it: no byte
-    /// of a partly read item, no uncommitted frame, no recovery or unresolved
-    /// tail, no recorded read failure and no failed feed. `end` is the
-    /// absolute offset of the first byte after that segment, the only offset
-    /// at which a reader can safely start the next one. Bytes of a following
-    /// opener, even a complete one, make the answer `None` until that segment
-    /// commits.
+    /// `Some(end)` means the whole input is complete segments and the last
+    /// segment ends exactly at `end` in one of two ways: its last content
+    /// frame is a valid commit, followed only by transparent frames or
+    /// closing-hint items such as a cosignature, or a closable segment's
+    /// closing material (its index frame, parity frame and offsets item after
+    /// its last commit) ends with its locator. Nothing follows: no byte of a partly read item, no
+    /// uncommitted frame, no recovery or unresolved tail, no recorded read
+    /// failure and no failed feed. A commit's validity may come with
+    /// authentication or without it. `end` is the absolute offset of the
+    /// first byte after that commit or locator. Closing material without its
+    /// locator, and bytes of a following opener, even a complete one, make
+    /// the answer `None` until the segment ends again.
     ///
     /// The query allocates nothing, does not disturb a later [`Stream::feed`]
-    /// and never fails. It is stricter than
-    /// a [`PointChange::FileEnd`] carrying [`FileEnd::AtValidCommit`], which
-    /// does not state that the position equals the segment end or that no tail follows.
+    /// and never fails. It is stricter than a
+    /// [`PointChange::FileEnd`](super::PointChange::FileEnd) carrying
+    /// [`FileEnd::AtValidCommit`] or [`FileEnd::AtAuthenticatedCommit`], which
+    /// stays set while closing material follows the commit and does not state
+    /// that no tail follows.
     #[must_use]
     pub fn sealed_end(&self) -> Option<u64> {
         if self.feed_failed
@@ -1506,10 +1579,14 @@ impl<'keys> Stream<'keys> {
             return None;
         }
         let point = self.point(false);
+        let sealed = self.segment.as_ref().and_then(|segment| segment.seal.end());
         (point.tail.is_none()
-            && point.file_end == FileEnd::AtValidCommit
+            && matches!(
+                point.file_end,
+                FileEnd::AtValidCommit | FileEnd::AtAuthenticatedCommit
+            )
             && point.uncommitted_tail.is_none()
-            && point.segment_end == Some(point.position))
+            && sealed == Some(point.position))
         .then_some(point.position)
     }
 
@@ -2078,7 +2155,7 @@ impl<'keys> Stream<'keys> {
                     header,
                     extent.offset,
                     ResyncReach::Walked,
-                    past,
+                    (past, self.origin == 0),
                     self.limits.payload.decoded_bytes_per_read,
                 ),
             ),
@@ -2178,7 +2255,7 @@ impl<'keys> Stream<'keys> {
                     header,
                     recovered.start,
                     ResyncReach::Scanned,
-                    &recovered.past,
+                    (&recovered.past, self.origin == 0),
                     self.limits.payload.decoded_bytes_per_read,
                 )
                 .ok_or(ReadFailure::MissingContent)?;
@@ -2328,7 +2405,14 @@ impl<'keys> Stream<'keys> {
         read_failed: bool,
         emit: &mut impl FnMut(Event<'_>),
     ) -> Result<(), ReadFailure> {
-        while self.stop.is_none() && self.lost.is_none() && self.legacy.is_none() {
+        loop {
+            // A recovery applied here queues the bytes that follow it; read
+            // them before projecting again, so recovered frames and any
+            // opener among them reach the projection.
+            self.consume(&[], emit)?;
+            if self.stop.is_some() || self.lost.is_some() || self.legacy.is_some() {
+                break;
+            }
             let Some(loss) = &self.complete_loss else {
                 if ((end || read_failed) && self.project_pending_recovery(emit)?)
                     || (end && self.project_incomplete_recovery(emit)?)
@@ -3010,7 +3094,7 @@ impl<'keys> Stream<'keys> {
             opener,
             start,
             ResyncReach::Scanned,
-            &past,
+            (&past, self.origin == 0),
             self.limits.payload.decoded_bytes_per_read,
         );
         let mut observation = SegmentOpener::read(
@@ -3833,6 +3917,9 @@ impl<'keys> Stream<'keys> {
                                 finding,
                             });
                         })?;
+                        segment.seal = segment
+                            .seal
+                            .after_storage_item(kind == ItemKind::Locator, prefix.end());
                         if kind == ItemKind::SnapshotLocator {
                             segment.emit_publication(prefix.end(), emit);
                         }
@@ -3853,7 +3940,7 @@ impl<'keys> Stream<'keys> {
                     opener,
                     start,
                     ResyncReach::Walked,
-                    &past,
+                    (&past, self.origin == 0),
                     self.limits.payload.decoded_bytes_per_read,
                 );
                 let observation = SegmentOpener::read(
@@ -3974,6 +4061,7 @@ impl<'keys> Stream<'keys> {
             storage: Storage::new(opener_length, stream)?,
             content_stopped: false,
             file_end: FileEnd::NoCommit,
+            seal: Seal::Open,
             cadence: stream.then(Cadence::default),
             profile_parity: stream.then(ParityCadence::default),
         };
@@ -4107,8 +4195,11 @@ impl Segment {
         }
         extent.record(&mut self.spans, false)?;
         self.content.mark_doubt();
-        if !Item::prefix_names_closing_hint(prefix.bytes()) {
+        if Item::prefix_names_closing_hint(prefix.bytes()) {
+            self.seal = self.seal.after_closing_hint(prefix.end());
+        } else {
             self.file_end.observe_uncommitted();
+            self.seal = Seal::Open;
         }
         self.next_position += 1;
         emit(Event::ItemFinding(ItemFinding {
@@ -4355,6 +4446,12 @@ impl Segment {
             kind,
             commit,
             authenticates,
+        );
+        self.seal = self.seal.after_frame(
+            commit.is_some_and(|check| check.valid),
+            envelope.transparent(),
+            kind == Some(FrameType::Index),
+            prefix.end(),
         );
         let event = |payload| Event::Frame {
             segment,

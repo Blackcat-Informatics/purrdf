@@ -32,15 +32,7 @@ fn segment(commit: bool) -> Vec<u8> {
 
 /// Deterministic noise, so the families are reproducible.
 fn noise(length: usize) -> Vec<u8> {
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-    (0..length)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 32) as u8
-        })
-        .collect()
+    purrdf_testkit::rng::splitmix64_bytes(length, 0x9e37_79b9_7f4a_7c15)
 }
 
 fn families() -> Vec<(String, Vec<u8>)> {

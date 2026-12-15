@@ -80,7 +80,8 @@ pub enum ArrivalFinality {
 pub struct Arrival {
     /// Item category.
     pub kind: ArrivalKind,
-    /// File-relative segment ordinal.
+    /// Segment ordinal, counted from the first segment the stream reads; see
+    /// [`Stream::starting_at`](crate::v2::forward::Stream::starting_at).
     pub segment: u64,
     /// Item position within the segment.
     pub position: u64,

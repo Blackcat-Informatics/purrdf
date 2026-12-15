@@ -3,6 +3,7 @@
 
 //! A forward stream reports segment boundaries exactly, whatever the chunking.
 
+use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::forward::{PointChange, ResultCursor, Stream};
 use purrdf_gts::v2::{ReadCapacity, SegmentWriter};
 
@@ -51,6 +52,42 @@ fn an_uncommitted_frame_is_not_a_sealed_end() {
     let mut stream = Stream::new(ReadCapacity::default());
     stream.feed(&closed, |_| {}).expect("the segment feeds");
     assert_eq!(stream.sealed_end(), Some(closed.len() as u64));
+}
+
+/// A closable segment is sealed at its last commit and again at its locator,
+/// never while its closing index, parity frame or offsets item stand after
+/// the commit: a reader that restarted there would meet the rest of the same
+/// segment, not an opener.
+#[test]
+fn closing_material_is_not_a_sealed_end_until_its_locator() {
+    let mut writer = SegmentWriter::new_indexed(Vec::new()).expect("a segment opens");
+    writer
+        .add_blob(b"closable payload", None)
+        .expect("the blob appends");
+    writer.add_commit().expect("the commit appends");
+    writer
+        .close_indexed(
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        )
+        .expect("the segment closes");
+    let input = writer.into_inner();
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut sealed = Vec::new();
+    for (at, byte) in input.iter().enumerate() {
+        stream
+            .feed(std::slice::from_ref(byte), |_| {})
+            .expect("the byte feeds");
+        if let Some(end) = stream.sealed_end() {
+            assert_eq!(end, at as u64 + 1, "a seal stands at the bytes fed");
+            sealed.push(end);
+        }
+    }
+    let [commit, locator] = sealed[..] else {
+        panic!("sealed at the commit and the locator only, got {sealed:?}");
+    };
+    assert!(commit < locator, "the closing material follows the commit");
+    assert_eq!(locator, input.len() as u64);
 }
 
 /// A stream is held by value and moved. Its inline size is bounded, so growth
