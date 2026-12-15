@@ -234,16 +234,21 @@ impl Walk {
 /// order, is `target` (local nodes of the top component). `u` is the first
 /// member; each later member not in the class of `u` in `TW` is tested, a
 /// passing test joins the two classes, and a failing one does not end the
-/// tests. Returns the twin units of the tests (8.1(f)).
+/// tests. Returns the twin units of the tests (8.1(f)). `before` is called
+/// with the units of each test before it is made.
+///
+/// # Errors
+/// What `before` returns.
 pub(crate) fn twin_tests(
     twin: &TwinTest,
     set: &LineSet,
     comp: &Comp,
     tw: &mut Classes,
     target: &[usize],
-) -> u64 {
+    before: &mut dyn FnMut(u64) -> Result<(), Stop>,
+) -> Result<u64, Stop> {
     let Some((&u, rest)) = target.split_first() else {
-        return 0;
+        return Ok(0);
     };
     let mut units = 0u64;
     for &w in rest {
@@ -251,13 +256,14 @@ pub(crate) fn twin_tests(
         if ru == rw {
             continue;
         }
+        before(twin.units(comp, u, w))?;
         let (passed, charge) = twin.test(set, comp, u, w);
         units = units.saturating_add(charge);
         if passed {
             tw.join(ru, rw);
         }
     }
-    units
+    Ok(units)
 }
 
 /// The relation `~` of one branching call (step 5), over the indices of its
@@ -386,6 +392,11 @@ impl Witnesses {
             kept: BTreeMap::new(),
             cap: witness_cap(n),
         }
+    }
+
+    /// The number of witnesses kept.
+    pub(crate) fn kept(&self) -> usize {
+        self.kept.len()
     }
 
     /// A child completed with the certificate `key` and the free nodes of the

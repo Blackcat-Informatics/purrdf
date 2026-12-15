@@ -4,7 +4,10 @@
 use super::cipher::KeyMaterial;
 use super::{KeyTable, SealAddress, SealError, SealingInputs};
 use crate::FastMap;
-use crate::v2::{FrameEnvelope, FrameField, FrameType, MalformedReason, ReadFailure, WireError};
+use crate::v2::read::Credit;
+use crate::v2::{
+    FrameEnvelope, FrameField, FrameType, MalformedReason, ReadFailure, StageTag, WireError,
+};
 use std::{collections::TryReserveError, sync::LazyLock};
 
 pub(in crate::v2) static NO_KEYS: LazyLock<SealingInputs> = LazyLock::new(SealingInputs::default);
@@ -31,6 +34,14 @@ impl OpeningCounts {
         Ok(Self(values))
     }
 
+    /// Open one sealed frame. The key resolution debits tag 1 and the
+    /// opening debits tag 2, `8 + ceil(len / 8)` for a ciphertext of `len`
+    /// bytes, after the checks that make the opening eligible and before the
+    /// decryption, when `credit` is given.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the frame, its keys, its address and its credit are each a distinct borrow of the read"
+    )]
     pub(in crate::v2) fn open(
         &mut self,
         table: &mut KeyTable<'_>,
@@ -39,6 +50,7 @@ impl OpeningCounts {
         ordinal: u64,
         frame: &FrameEnvelope<'_>,
         body: &[u8],
+        mut credit: Option<&mut Credit<'_>>,
     ) -> Result<(u64, Vec<u8>), ReadFailure> {
         let mut content = frame.read_field(FrameField::Content);
         let at = content.offset();
@@ -61,7 +73,9 @@ impl OpeningCounts {
         if let Some(reason) = violation {
             return Err(WireError::new(reason, at).into());
         }
-        let Some((id, context, key)) = table.resolve(opener, index, inputs)? else {
+        let Some((id, context, key)) =
+            table.resolve(opener, index, inputs, credit.as_deref_mut())?
+        else {
             return Err(ReadFailure::SegmentKeyUnavailable);
         };
         let failed = self.0.get_mut(&key.raw);
@@ -75,6 +89,14 @@ impl OpeningCounts {
             index,
             ordinal,
         };
+        if let Some(credit) = credit {
+            credit
+                .debit(
+                    8 + (body.len() as u128).div_ceil(8),
+                    StageTag::SealedOpening,
+                )
+                .map_err(ReadFailure::Stopped)?;
+        }
         match key.open_padded(address, sv, body) {
             Ok(opened) => Ok((index, opened)),
             Err(err @ (SealError::Aead | SealError::Commitment)) => {

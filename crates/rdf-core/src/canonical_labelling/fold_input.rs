@@ -13,9 +13,9 @@ use super::lines::{
 use super::nested::{
     NestedTerms, Part, iri_source, literal_source, nested_term_digest, text_blank_source,
 };
-use super::view::{finish_nested, fixed_line_order};
+use super::view::{finish_nested, fixed_line_order, lift_halt};
 use super::{
-    Direction, GraphTerm, Halt, InputReason, Kind, Labelled, LabellingCapacity, Limit, LineSet,
+    Direction, GraphTerm, InputReason, Kind, Labelled, LabellingCapacity, Limit, LineSet,
     Placement, Quantity, Refusal, ViewError, canonical_line_hasher, optimised,
 };
 use crate::{FastMap, FastSet, RdfTextDirection};
@@ -303,11 +303,12 @@ pub fn label_fold<'a, R: FoldRecord>(
     records: impl Iterator<Item = R> + Clone,
     lookup: impl Fn(usize) -> Option<FoldTerm<'a>>,
     limits: FoldLabelling,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
 ) -> Result<(LineSet, Labelled), ViewError<R::Error>> {
     let set = lower_fold(lines, records, lookup, limits, capacity)?;
-    let labelled = optimised::label_set(&set, limits.limit.get(), false, None)
-        .map_err(|halt| ViewError::Refused(Halt::expect_refusal(halt)))?;
+    let labelled = capacity
+        .metered(|meter, stop| optimised::label_set(&set, limits.limit.get(), false, stop, meter))
+        .map_err(lift_halt)?;
     Ok((set, labelled))
 }
 
@@ -335,11 +336,14 @@ pub fn digest_fold<'a, R: FoldRecord>(
     records: impl Iterator<Item = R> + Clone,
     lookup: impl Fn(usize) -> Option<FoldTerm<'a>>,
     limits: FoldLabelling,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
 ) -> Result<FoldDigest, ViewError<R::Error>> {
     let lines = lower_fold(lines, records, lookup, limits, capacity)?;
-    let (assembly, _) = optimised::label_assembly(&lines, limits.limit.get(), false, None)
-        .map_err(|halt| ViewError::Refused(Halt::expect_refusal(halt)))?;
+    let (assembly, _) = capacity
+        .metered(|meter, stop| {
+            optimised::label_assembly(&lines, limits.limit.get(), false, stop, meter)
+        })
+        .map_err(lift_halt)?;
     let placements = assembly.into_placements();
     let (order, longest) = fixed_line_order(&lines, &placements, None)?;
     let mut buffer = Vec::new();
@@ -369,7 +373,7 @@ fn lower_fold<'a, R: FoldRecord>(
     records: impl Iterator<Item = R> + Clone,
     lookup: impl Fn(usize) -> Option<FoldTerm<'a>>,
     limits: FoldLabelling,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
 ) -> Result<LineSet, ViewError<R::Error>> {
     capacity
         .admit_exact_size(limits.size)

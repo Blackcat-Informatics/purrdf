@@ -5,10 +5,15 @@
 
 use super::{SealingInputs, SegmentKey, WrappedKey};
 use crate::v2::fields::{Fields, copy_bytes, push};
-use crate::v2::{MalformedReason, WireError};
+use crate::v2::read::Credit;
+use crate::v2::{MalformedReason, ReadFailure, StageTag, WireError};
 use crate::{FastMap, FastSet};
 use std::num::NonZeroU64;
 use std::{borrow::Cow, collections::TryReserveError};
+
+/// The cryptographic debit of one unwrap of a recipient entry: the base of
+/// `32` and one unit for each eight bytes of the `48` wrapped bytes.
+const UNWRAP_UNITS: u128 = 32 + 48 / 8;
 
 /// A clear key-table or resolution diagnostic. Its fields carry no plaintext.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,14 +325,20 @@ impl<'a> KeyTable<'a> {
 
     /// Resolve all admitted held wraps in declaration order at first use.
     /// A missing result leaves the private content unavailable.
+    /// Each unwrap is debited from `credit`, when one is given, before it
+    /// runs: `32 + ceil(48 / 8)` for each admitted recipient entry whose
+    /// recipient key the caller holds, in the order of the entries. A key
+    /// held directly debits nothing.
     /// # Errors
-    /// Propagates a host storage refusal.
+    /// Propagates a host storage refusal, or the stop of a failed debit or an
+    /// observed signal.
     pub(super) fn resolve(
         &mut self,
         opener: &[u8; 32],
         index: u64,
         inputs: &SealingInputs,
-    ) -> Result<Option<ResolvedKey<'_>>, TryReserveError> {
+        mut credit: Option<&mut Credit<'_>>,
+    ) -> Result<Option<ResolvedKey<'_>>, ReadFailure> {
         let Some(entry) = usize::try_from(index)
             .ok()
             .and_then(|i| self.keys.get_mut(i))
@@ -345,6 +356,11 @@ impl<'a> KeyTable<'a> {
                 let Some(key) = inputs.recipients.get(&wrap.recipient) else {
                     continue;
                 };
+                if let Some(credit) = credit.as_deref_mut() {
+                    credit
+                        .debit(UNWRAP_UNITS, StageTag::SealedKeyResolution)
+                        .map_err(ReadFailure::Stopped)?;
+                }
                 match key.unwrap_key(opener, &entry.id, &wrap.packet) {
                     Ok(candidate) => {
                         if let Some(existing) = &entry.key {

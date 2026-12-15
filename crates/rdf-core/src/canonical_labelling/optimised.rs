@@ -26,6 +26,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap};
 use std::rc::Rc;
 
+use super::budget::{Debits, Meter, Spent, certificate_size, per_item, rounds};
 use super::certificate::{Certificate, Entry, entry_of};
 use super::lines::{Leaf, LineSet};
 use super::reference::{
@@ -258,20 +259,42 @@ struct Inst {
     pair: [Side; 2],
 }
 
+/// Debit a spent credit as the stop of a run.
+fn spent(cause: Spent) -> Stop {
+    match cause {
+        Spent::Exhausted => Stop::Exhausted,
+        Spent::Cancelled => Stop::Stopped,
+    }
+}
+
 /// Refine `pair` until `queue` is empty; returns the label elements read.
+/// Each pop debits the label elements of its incidences before they are read
+/// (REFINE of the labelling debit schedule), and each split debits its
+/// sorts and keys before it is made.
+///
+/// # Errors
+/// A failed debit or the caller's signal.
 fn refine(
     adj: &Adj,
     occ_nums: &[usize],
     pair: &mut [Side; 2],
     queue: &mut Queue,
     scratch: &mut Scratch,
-) -> u64 {
+    ledger: &mut Debits<'_>,
+) -> Result<u64, Stop> {
     let mut units = 0u64;
     // The split buffers are live across queue pops, but no component has
     // to retain them while another component is being searched.
     let mut split = SplitScratch::default();
     while let Some((side, c)) = queue.pop() {
         let other = 1 - side;
+        if ledger.metered() {
+            let mut elements = 0u128;
+            for &x in &pair[side].elems[c..c + pair[side].size[c]] {
+                elements += adj[side][x].iter().map(|inc| inc.len as u128).sum::<u128>();
+            }
+            ledger.debit(elements).map_err(spent)?;
+        }
         scratch.touches.clear();
         for i in c..c + pair[side].size[c] {
             let x = pair[side].elems[i];
@@ -303,16 +326,21 @@ fn refine(
                 queue,
                 other,
                 &mut split,
-            );
+                ledger,
+            )?;
             at = end;
         }
     }
-    units
+    Ok(units)
 }
 
 /// Split the cell of colour `cy` of `side` by the keys of its touched members
 /// `run` (sorted by member, then label): the members with no incidence into the
 /// popped cell come first, then the groups of equal key, ascending.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the split's fixed inputs and its two scratch and ledger handles are each a distinct borrow"
+)]
 fn split_cell(
     side: &mut Side,
     cy: usize,
@@ -321,7 +349,8 @@ fn split_cell(
     queue: &mut Queue,
     side_index: usize,
     scratch: &mut SplitScratch,
-) {
+    ledger: &mut Debits<'_>,
+) -> Result<(), Stop> {
     // The touched members, ascending, each with the range of its labels.
     let SplitScratch { touched, fragments } = scratch;
     touched.clear();
@@ -334,6 +363,11 @@ fn split_cell(
             at += 1;
         }
         touched.push((y, from, at));
+    }
+    if ledger.metered() {
+        ledger
+            .debit(split_debit(run, touched, side.size[cy] > touched.len()))
+            .map_err(spent)?;
     }
     let key = |t: &(usize, usize, usize)| run[t.1..t.2].iter().map(|r| &occ_nums[r.2..r.2 + r.3]);
     touched.sort_unstable_by(|a, b| key(a).cmp(key(b)).then_with(|| a.0.cmp(&b.0)));
@@ -351,7 +385,7 @@ fn split_cell(
         at = end;
     }
     if fragments.len() == 1 {
-        return;
+        return Ok(());
     }
     // Only the order of cells matters. Branches sort by source before
     // visiting. Place each touched member once, even if an earlier swap
@@ -372,6 +406,38 @@ fn split_cell(
         }
     }
     queue.after_split(side_index, cy, fragments);
+    Ok(())
+}
+
+/// The debit of one split of a cell by a splitter (the labelling debit
+/// schedule): the label sorts of its keys, the allocation of its keys and of
+/// the bucket of untouched members, and the sort of the keys. Every size is
+/// the logical size of a key `8 + 8t + 8(m_1 + .. + m_t)` and of a label
+/// `8 + 8m`.
+fn split_debit(
+    run: &[(usize, usize, usize, usize)],
+    touched: &[(usize, usize, usize)],
+    bucket: bool,
+) -> u128 {
+    let (mut labels, mut allocation, mut key_items) = (0u128, 0u128, 0u128);
+    for &(_, from, to) in touched {
+        let t = (to - from) as u128;
+        let label_items: u128 = run[from..to].iter().map(|r| 2 + r.3 as u128).sum();
+        let integers: u128 = run[from..to].iter().map(|r| r.3 as u128).sum();
+        labels += rounds((to - from) as u64) * label_items;
+        // `1 + ceil(lambda(KEY) / 8)` with `lambda(KEY) = 8 + 8t + 8 sum m`.
+        let key = 2 + t + integers;
+        allocation += key;
+        key_items += key;
+    }
+    let mut items = touched.len() as u64;
+    if bucket {
+        // The empty key has logical size 8; the bucket is debited 2.
+        allocation += 2;
+        key_items += 2;
+        items += 1;
+    }
+    labels + allocation + rounds(items) * key_items
 }
 
 /// Individualise node `v`: it leaves its cell for a cell of its own in front
@@ -411,6 +477,10 @@ struct Nest<'a> {
     units: Units,
     /// Whether no node remains free (rule 1).
     discrete: bool,
+    /// The check charge of one map over the lines of the call (the labelling
+    /// debit schedule): `sum of 1 + ceil(b(l) / 8)`, saturated at the largest
+    /// credit; `0` when unmetered.
+    line_cost: u64,
     /// Nested instances still to run, the smallest source last.
     pending: Vec<(&'a [u8], Inst)>,
     /// The source of the nested call now running.
@@ -499,6 +569,8 @@ struct Engine<'a> {
     /// First failures: `(p, size of the target cell, local node)`.
     failures: Vec<(u64, u64, usize)>,
     stop: Option<&'a dyn StopSignal>,
+    /// The debits of this component's run against the read's credit.
+    ledger: Debits<'a>,
     /// The path position of each fixed node of the top component.
     fixed_pos: Vec<Option<u64>>,
     /// Local node of the call under a map check, by node of the top
@@ -517,6 +589,7 @@ impl<'a> Engine<'a> {
         comp: &'a Comp,
         index: &'a Index,
         stop: Option<&'a dyn StopSignal>,
+        meter: Option<&'a Meter<'a>>,
         start: Vec<u64>,
     ) -> Self {
         let n = comp.nodes.len();
@@ -532,6 +605,7 @@ impl<'a> Engine<'a> {
             twin_units: 0,
             failures: Vec::new(),
             stop,
+            ledger: Debits::new(meter),
             fixed_pos: vec![None; n],
             local: vec![usize::MAX; n],
             image: (0..n).collect(),
@@ -553,8 +627,23 @@ impl<'a> Engine<'a> {
         self.walk.charge_fixing(fix_sum, split)
     }
 
+    /// The check charge of one map over `lines` (local lines of the top
+    /// component): `1 + ceil(b(l) / 8)` for each, `b(l)` the free encoding.
+    fn line_cost(&self, lines: &[usize]) -> u128 {
+        if !self.ledger.metered() {
+            return 0;
+        }
+        lines
+            .iter()
+            .map(|&l| per_item(u128::from(self.set.free_len(self.comp.lines[l]))))
+            .sum()
+    }
+
     /// The fresh start of the top component, refined.
-    fn fresh(&mut self) -> (Inst, u64) {
+    ///
+    /// # Errors
+    /// A failed debit or the caller's signal.
+    fn fresh(&mut self) -> Result<(Inst, u64), Stop> {
         let comp = self.comp;
         let (n, m) = (comp.nodes.len(), comp.lines.len());
         let mut by_encoding: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
@@ -584,8 +673,9 @@ impl<'a> Engine<'a> {
             &mut inst.pair,
             &mut queue,
             &mut self.scratch,
-        );
-        (inst, units)
+            &mut self.ledger,
+        )?;
+        Ok((inst, units))
     }
 
     /// Begin the call on `inst` with argument `p`: a frame to run.
@@ -631,6 +721,9 @@ impl<'a> Engine<'a> {
                 if ru == rw {
                     continue;
                 }
+                self.ledger
+                    .debit(u128::from(self.twin.units(self.comp, u, w)))
+                    .map_err(spent)?;
                 let (passed, units) = self.twin.test(self.set, self.comp, u, w);
                 self.twin_units = self.twin_units.saturating_add(units);
                 self.charge(Kind::Twin, units)?;
@@ -725,6 +818,18 @@ impl<'a> Engine<'a> {
         // FIX-SUM: the fixing without the split of its remainder, with its
         // entries.
         let fix_sum = units.fix.saturating_add(units.entries);
+        // FIX-SUM, then the sort of the entries, each before the entries are
+        // used; every fixed child pays both, stopped or not.
+        if self.ledger.metered() {
+            self.ledger.debit(u128::from(fix_sum)).map_err(spent)?;
+            let sizes: u128 = entries
+                .iter()
+                .map(|entry| per_item(8 + entry.encoding().len() as u128))
+                .sum();
+            self.ledger
+                .debit(rounds(entries.len() as u64) * sizes)
+                .map_err(spent)?;
+        }
         // A child is stopped when its `s` is greater than the best's, or when
         // its `s` is equal and its sorted entries come after the best's in list
         // order (10.4).
@@ -743,11 +848,17 @@ impl<'a> Engine<'a> {
             .starts()
             .filter(|&c| call.pair[0].size[c] >= 2)
             .count();
-        let (components, split) = if free_nodes == 0 {
-            (Vec::new(), 0)
+        let (components, split, remainder) = if free_nodes == 0 {
+            (Vec::new(), 0, 0)
         } else {
             self.split(call)
         };
+        // SPLIT-REMAINDER: the nodes and lines of the free remainder, paid
+        // when nested components are discovered.
+        if !components.is_empty() {
+            self.ledger.debit(remainder).map_err(spent)?;
+        }
+        let line_cost = u64::try_from(self.line_cost(call.line_g)).unwrap_or(u64::MAX);
         units.fix += split;
         self.explored = self.explored.saturating_add(units);
         self.charge_fixing(fix_sum, split)?;
@@ -758,6 +869,7 @@ impl<'a> Engine<'a> {
             entries,
             units,
             discrete: free_nodes == 0,
+            line_cost,
             pending: components,
             current: &[],
             sourced: Vec::new(),
@@ -773,8 +885,9 @@ impl<'a> Engine<'a> {
     }
 
     /// The free components of the call after its fixing, as instances, the
-    /// smallest source last, with the charge for the split (8.1(c)).
-    fn split(&self, call: &CallRef<'_>) -> (Vec<(&'a [u8], Inst)>, u64) {
+    /// smallest source last, with the charge for the split (8.1(c)) and the
+    /// total of their nodes and lines.
+    fn split(&self, call: &CallRef<'_>) -> (Vec<(&'a [u8], Inst)>, u64, u128) {
         let (nodes, lines) = (&call.pair[0], &call.pair[1]);
         let free = |v: usize| nodes.cell_size_of(v) >= 2;
         let mut comp_of_node = vec![usize::MAX; call.node_g.len()];
@@ -811,7 +924,7 @@ impl<'a> Engine<'a> {
             }
         }
         if count == 0 {
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, 0);
         }
         let mut node_cells: Vec<Vec<(usize, usize)>> = vec![Vec::new(); count];
         let mut line_cells: Vec<Vec<(usize, usize)>> = vec![Vec::new(); count];
@@ -886,6 +999,7 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
+        let remainder = sizes.iter().map(|&size| u128::from(size)).sum();
         let mut out: Vec<(&'a [u8], Inst)> = Vec::with_capacity(count);
         for (ci, rows) in line_adj.into_iter().enumerate() {
             let n = node_g[ci].len();
@@ -911,7 +1025,7 @@ impl<'a> Engine<'a> {
         // The smallest source last, so that popping runs them in ascending
         // order of source.
         out.sort_by(|a, b| b.0.cmp(a.0));
-        (out, split)
+        (out, split, remainder)
     }
 
     /// Relate the members of the target cell that a known map moves onto one
@@ -968,7 +1082,7 @@ impl<'a> Engine<'a> {
                     }
                     (Frame::Nest(nest), Event::Failed) => nest.failed = true,
                     (Frame::Branch(branch), Event::Child(child, carried, target_index)) => {
-                        self.child_done(branch, child, carried, target_index);
+                        self.child_done(branch, child, carried, target_index)?;
                     }
                     (Frame::Branch(_), Event::Failed) => {
                         stack.pop();
@@ -1003,7 +1117,7 @@ impl<'a> Engine<'a> {
                 Act::Push(frame) => stack.push(frame),
                 Act::Again => {}
                 Act::Finish => match stack.pop() {
-                    Some(Frame::Nest(nest)) => event = Some(self.finish_nest(*nest)),
+                    Some(Frame::Nest(nest)) => event = Some(self.finish_nest(*nest)?),
                     Some(Frame::Branch(branch)) => event = Some(self.finish_branch(*branch)?),
                     None => return Err(Stop::Failed),
                 },
@@ -1039,7 +1153,8 @@ impl<'a> Engine<'a> {
                 &mut pair,
                 &mut queue,
                 &mut self.scratch,
-            );
+                &mut self.ledger,
+            )?;
             self.explored.refine = self.explored.refine.saturating_add(refine_units);
             self.charge(Kind::Refine, refine_units)?;
             let call = CallRef {
@@ -1061,8 +1176,15 @@ impl<'a> Engine<'a> {
             match self.nest(&call, kind, bound)? {
                 Nested::Frame(nest) => {
                     if self.walking && !b.tested {
-                        let units =
-                            twin_tests(&self.twin, self.set, self.comp, &mut self.tw, &b.members);
+                        let ledger = &mut self.ledger;
+                        let units = twin_tests(
+                            &self.twin,
+                            self.set,
+                            self.comp,
+                            &mut self.tw,
+                            &b.members,
+                            &mut |units| ledger.debit(u128::from(units)).map_err(spent),
+                        )?;
                         self.charge(Kind::Twin, units)?;
                         b.tested = true;
                     }
@@ -1080,14 +1202,39 @@ impl<'a> Engine<'a> {
     /// (K3), each used only when it passes its check; then the best so far and
     /// the attaining children. The best is replaced only by a strictly smaller
     /// certificate, so it ends as the attaining child of smallest source.
-    fn child_done(&mut self, b: &mut Branch, child: Child, carried: Vec<Map>, ti: usize) {
+    fn child_done(
+        &mut self,
+        b: &mut Branch,
+        child: Child,
+        carried: Vec<Map>,
+        ti: usize,
+    ) -> Result<(), Stop> {
         if self.walking {
             let by_position: Vec<usize> = nodes_below(&child.fixed, b.p, &child.nested)
                 .into_iter()
                 .map(|(_, node)| node)
                 .collect();
+            // SEARCH-WITNESSES: the one lookup of the walk, before the
+            // certificate is tested against the kept witnesses.
+            if self.ledger.metered() {
+                self.ledger
+                    .debit(
+                        b.witnesses.kept() as u128
+                            * per_item(u128::from(certificate_size(&child.cert))),
+                    )
+                    .map_err(spent)?;
+            }
             let known = b.witnesses.complete(&child.cert, by_position);
-            for map in known.into_iter().chain(carried) {
+            // MAP-CHECK: a map formed here is checked once, over the lines of
+            // the call. A carried map was paid for where it was formed.
+            if let Some(map) = known {
+                let line_cost = self.line_cost(&b.line_g);
+                self.ledger.debit(line_cost).map_err(spent)?;
+                if self.relate_by(b, &map) {
+                    b.own.push(map);
+                }
+            }
+            for map in carried {
                 if self.relate_by(b, &map) {
                     b.own.push(map);
                 }
@@ -1106,31 +1253,66 @@ impl<'a> Engine<'a> {
             Ordering::Equal => b.attain.push(ti),
             Ordering::Greater => {}
         }
+        Ok(())
     }
 
     /// The nest is complete: undo its fixing and deliver what it made, with
     /// the maps it carries in a walk: those its nested calls own and the
     /// exchanges of its tied nested calls.
-    fn finish_nest(&mut self, nest: Nest<'a>) -> Event {
+    ///
+    /// # Errors
+    /// A failed debit or the caller's signal.
+    fn finish_nest(&mut self, nest: Nest<'a>) -> Result<Event, Stop> {
         self.undo(&nest.fixed);
         if nest.failed {
-            return Event::Failed;
+            return Ok(Event::Failed);
         }
         // Ascending by certificate, equal certificates by smallest source
         // (6.4): a stable sort of the source order.
         let mut sourced = nest.sourced;
+        // SORT-CHILDREN: a fixing with two nested components or more pays the
+        // sort of their certificates, each with the rank of its smallest
+        // source, before they are ordered.
+        if sourced.len() >= 2 && self.ledger.metered() {
+            let sizes: u128 = sourced
+                .iter()
+                .map(|(_, tree)| per_item(u128::from(certificate_size(&tree.cert)) + 8))
+                .sum();
+            self.ledger
+                .debit(rounds(sourced.len() as u64) * sizes)
+                .map_err(spent)?;
+        }
         sourced.sort_by(|a, b| a.0.cmp(b.0));
         sourced.sort_by(|a, b| a.1.cert.cmp(&b.1.cert));
         let nested: Vec<Tree> = sourced.into_iter().map(|(_, tree)| tree).collect();
         let mut carried = nest.carried;
         if self.walking {
-            carried.extend(tied_exchanges(&nested));
+            // MAP-CHECK: each exchange is checked once, when it is formed.
+            let exchanges = tied_exchanges(&nested);
+            self.ledger
+                .debit(exchanges.len() as u128 * u128::from(nest.line_cost))
+                .map_err(spent)?;
+            carried.extend(exchanges);
+        } else if self.ledger.metered() {
+            let tied = nested
+                .windows(2)
+                .filter(|pair| pair[0].cert == pair[1].cert)
+                .count();
+            self.ledger
+                .add_tied(tied as u128 * u128::from(nest.line_cost));
         }
+        // CERTIFICATE: `1 + ceil(lambda(c) / 8)` for the logical size
+        // `24 + sum of (8 + |line|) over the entries + the nested sizes`.
         let cert = Certificate {
             s: nest.fixed.len() as u64,
             entries: nest.entries,
             nested: nested.iter().map(|t| t.cert.clone()).collect(),
         };
+        if self.ledger.metered() {
+            self.ledger
+                .debit(per_item(u128::from(certificate_size(&cert))))
+                .map_err(spent)?;
+        }
         let mut child = Child {
             fixed: nest.fixed,
             nested,
@@ -1138,7 +1320,7 @@ impl<'a> Engine<'a> {
             rule: if nest.discrete { 1 } else { 2 },
             units: nest.units,
         };
-        match nest.kind {
+        Ok(match nest.kind {
             NestKind::Call { n_k } => Event::Tree(Tree::of_child(child, nest.p, n_k), carried),
             NestKind::Child {
                 target_index,
@@ -1147,7 +1329,7 @@ impl<'a> Engine<'a> {
                 child.units.refine += refine;
                 Event::Child(child, carried, target_index)
             }
-        }
+        })
     }
 
     /// The branching call is complete: its tree, the chosen child being the
@@ -1219,7 +1401,6 @@ fn identity_side(cells: &[(usize, usize)], n: usize) -> Side {
 struct Run<'a> {
     engine: Engine<'a>,
     fresh: Inst,
-    fresh_units: u64,
     record: ComponentRecord,
     w: u64,
     smallest_node: usize,
@@ -1233,14 +1414,22 @@ impl<'a> Run<'a> {
         index: &'a Index,
         stat: Static,
         stop: Option<&'a dyn StopSignal>,
-    ) -> Self {
+        meter: Option<&'a Meter<'a>>,
+    ) -> Result<Self, Stop> {
         let Static {
             mut record,
             start,
             w,
         } = stat;
-        let mut engine = Engine::new(set, comp, index, stop, start);
-        let (fresh, fresh_units) = engine.fresh();
+        let mut engine = Engine::new(set, comp, index, stop, meter, start);
+        // START is debited once, in the first pass that discovers the
+        // component; the walk does not debit it again.
+        engine
+            .ledger
+            .debit_uncounted(u128::from(record.units.start))
+            .map_err(spent)?;
+        let (fresh, fresh_units) = engine.fresh()?;
+        engine.ledger.mark_fresh();
         let sizes: Vec<usize> = fresh.pair[0]
             .starts()
             .map(|c| fresh.pair[0].size[c])
@@ -1259,15 +1448,14 @@ impl<'a> Run<'a> {
         let smallest_node = (0..comp.nodes.len())
             .min_by(|&a, &b| engine.source_of(a).cmp(engine.source_of(b)))
             .unwrap_or(0);
-        Self {
+        Ok(Self {
             engine,
             fresh,
-            fresh_units,
             record,
             w,
             smallest_node,
             tree: None,
-        }
+        })
     }
 }
 
@@ -1290,9 +1478,14 @@ impl ComponentRun for Run<'_> {
             // here are its own, made at once unless the walk ends among them.
             let mut totals = std::mem::take(&mut self.engine.walk).totals();
             totals.add(Kind::Start, self.record.units.start);
-            totals.add(Kind::Refine, self.fresh_units);
+            totals.add(Kind::Refine, self.record.units.refine);
             if walk.absorb(&totals) {
-                return (walk, Ok(()));
+                // The walk pass makes the debits of the search-free pass,
+                // by the same formulas, and the checks of the exchanges it
+                // forms.
+                let replay = self.engine.ledger.spent() + self.engine.ledger.tied();
+                let debited = self.engine.ledger.debit_uncounted(replay).map_err(spent);
+                return (walk, debited);
             }
         }
         let saved = self.engine.explored;
@@ -1301,7 +1494,13 @@ impl ComponentRun for Run<'_> {
         let result = self
             .engine
             .charge(Kind::Start, self.record.units.start)
-            .and_then(|()| self.engine.charge(Kind::Refine, self.fresh_units))
+            .and_then(|()| self.engine.charge(Kind::Refine, self.record.units.refine))
+            .and_then(|()| {
+                self.engine
+                    .ledger
+                    .debit_uncounted(self.engine.ledger.fresh())
+                    .map_err(spent)
+            })
             .and_then(|()| self.engine.run(self.fresh.clone(), 0));
         let outcome = result.map(|tree| {
             if label {
@@ -1364,8 +1563,9 @@ pub(crate) fn label_set(
     limit: u64,
     force_search: bool,
     stop: Option<&dyn StopSignal>,
+    meter: Option<&Meter<'_>>,
 ) -> Result<Labelled, Halt> {
-    label_walked(set, limit, force_search, stop).map(|(labelled, _)| labelled)
+    label_walked(set, limit, force_search, stop, meter).map(|(labelled, _)| labelled)
 }
 
 /// [`label_set`] with the walk of 8.3 that decided the outcome.
@@ -1377,8 +1577,9 @@ pub(crate) fn label_walked(
     limit: u64,
     force_search: bool,
     stop: Option<&dyn StopSignal>,
+    meter: Option<&Meter<'_>>,
 ) -> Result<(Labelled, Walk), Halt> {
-    let (assembly, walk) = label_assembly(set, limit, force_search, stop)?;
+    let (assembly, walk) = label_assembly(set, limit, force_search, stop, meter)?;
     Ok((assembly.into_labelled(set), walk))
 }
 
@@ -1388,6 +1589,7 @@ pub(super) fn label_assembly(
     limit: u64,
     force_search: bool,
     stop: Option<&dyn StopSignal>,
+    meter: Option<&Meter<'_>>,
 ) -> Result<(super::reference::Assembly, Walk), Halt> {
     if is_stopped(stop) {
         return Err(Halt::Stopped);
@@ -1398,13 +1600,33 @@ pub(super) fn label_assembly(
         allowance,
         split_charge,
     } = prepare(set).map_err(Halt::Refused)?;
+    if let Some(meter) = meter {
+        // SOURCE-ID-RANK, once before the passes: the sort of the source
+        // identifiers of the blank nodes.
+        let sources: u128 = (0..set.nodes.len())
+            .map(|node| per_item(set.source(node).len() as u128))
+            .sum();
+        meter
+            .debit(rounds(set.nodes.len() as u64) * sources)
+            .map_err(Halt::from)?;
+        // SPLIT-INPUT, once for the input: every node and every line that
+        // holds a blank node, with no largest component left out.
+        let split: u128 = comps
+            .iter()
+            .map(|comp| (comp.nodes.len() + comp.lines.len()) as u128)
+            .sum();
+        meter.debit(split).map_err(Halt::from)?;
+    }
     let indexes: Vec<Index> = comps.iter().map(Index::new).collect();
-    let runs: Vec<Run<'_>> = comps
-        .iter()
-        .zip(&indexes)
-        .zip(statics)
-        .map(|((comp, index), stat)| Run::new(set, comp, index, stat, stop))
-        .collect();
+    let mut runs: Vec<Run<'_>> = Vec::with_capacity(comps.len());
+    for ((comp, index), stat) in comps.iter().zip(&indexes).zip(statics) {
+        runs.push(
+            Run::new(set, comp, index, stat, stop, meter).map_err(|cause| match cause {
+                Stop::Exhausted => Halt::Exhausted,
+                _ => Halt::Stopped,
+            })?,
+        );
+    }
     let (assembly, _, walk) = drive(
         set,
         &comps,
@@ -1413,6 +1635,7 @@ pub(super) fn label_assembly(
         limit,
         force_search,
         false,
+        meter,
     )?;
     Ok((assembly, walk))
 }

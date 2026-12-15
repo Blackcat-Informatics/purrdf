@@ -18,6 +18,7 @@ use purrdf_core::canonical_labelling::{
 use purrdf_iri::vocab::rdf;
 use purrdf_lex::cbor::head::{self, write_bytes, write_text};
 
+use super::read::{ReadStop, StageTag};
 use crate::FastMap;
 
 mod check_labels;
@@ -151,6 +152,9 @@ pub enum ReadLabellingError {
     Resource(TryReserveError),
     /// The input had no fold to label.
     MissingFold,
+    /// A debit of the labelling credit failed or the caller's signal was
+    /// observed during the run of the named stage; the read has no result.
+    Stopped(ReadStop),
 }
 
 impl fmt::Display for ReadLabellingError {
@@ -164,6 +168,7 @@ impl fmt::Display for ReadLabellingError {
                 write!(f, "could not reserve segment labelling results ({error})")
             }
             Self::MissingFold => f.write_str("the GTS read has no fold to label"),
+            Self::Stopped(stop) => stop.fmt(f),
         }
     }
 }
@@ -176,7 +181,7 @@ impl std::error::Error for ReadLabellingError {
             Self::CanonicalLabels(error) => Some(error),
             Self::CanonicalStructure(error) => Some(error),
             Self::Resource(error) => Some(error),
-            Self::MissingFold => None,
+            Self::MissingFold | Self::Stopped(_) => None,
         }
     }
 }
@@ -189,6 +194,7 @@ impl purrdf_hash::error::StructuredError for ReadLabellingError {
         CanonicalStructure(cause) => "gts-v2-canonical-structure-check" { "cause" => Cause(cause) },
         Resource(cause) => "gts-v2-read-labelling-resource" { "cause" => Cause(cause) },
         MissingFold => "gts-v2-read-labelling-missing-fold" {},
+        Stopped(stop) => "gts-v2-read-labelling-stopped" { "stop" => Cause(stop) },
     }
 }
 
@@ -311,7 +317,7 @@ impl<'a> RdfGraph<'a> {
     pub fn label_read(
         &self,
         limit: Limit,
-        capacity: &mut LabellingCapacity,
+        capacity: &mut LabellingCapacity<'_>,
     ) -> Result<ReadContentLabelling, ReadLabellingError> {
         let mut segments = Vec::new();
         segments
@@ -344,11 +350,28 @@ impl<'a> RdfGraph<'a> {
     fn label_read_folds(
         &self,
         limit: Limit,
-        capacity: &mut LabellingCapacity,
+        capacity: &mut LabellingCapacity<'_>,
         segments: &mut Vec<SegmentContentLabelling>,
     ) -> Result<Result<ContentLabelling, ContentLabellingRefusal>, ReadLabellingError> {
+        // The own-fold run of each segment that claims the canonical form is
+        // charged again at the canonical check, after the labelling of the
+        // file: the run is a function of the labelled set, so its charge is
+        // the one the first run spent.
+        let mut checks = Vec::new();
         self.for_segment_folds(None, |segment, fold| {
-            let labelled = read_labelling(fold.label_scoped(limit, capacity, Some(0)))?;
+            let before = capacity.remaining_credit();
+            let labelled = read_labelling(
+                fold.label_scoped(limit, capacity, Some(0)),
+                StageTag::OwnFoldLabelling,
+            )?;
+            if let (true, Some(before), Some(after)) =
+                (fold.canonical_claim, before, capacity.remaining_credit())
+            {
+                checks
+                    .try_reserve(1)
+                    .map_err(ReadLabellingError::Resource)?;
+                checks.push(before - after);
+            }
             let closing_index = labelled.as_ref().ok().and_then(|result| {
                 let (offset, check) = fold.own_closing_index()?;
                 let (statistics_match, content_digest_matches) =
@@ -377,18 +400,38 @@ impl<'a> RdfGraph<'a> {
             });
             Ok(())
         })?;
-        read_labelling(self.label_content(limit, capacity))
+        let file = read_labelling(self.label_content(limit, capacity), StageTag::FoldLabelling)?;
+        for units in checks {
+            match capacity.charge_repeat::<io::Error>(units) {
+                Ok(()) => {}
+                Err(ViewError::Exhausted) => {
+                    return Err(ReadLabellingError::Stopped(ReadStop::budget(
+                        StageTag::CanonicalCheck,
+                    )));
+                }
+                Err(ViewError::Stopped) => {
+                    return Err(ReadLabellingError::Stopped(ReadStop::cancelled(Some(
+                        StageTag::CanonicalCheck,
+                    ))));
+                }
+                Err(error) => return Err(ReadLabellingError::Labeller(error)),
+            }
+        }
+        Ok(file)
     }
 
     pub(super) fn label_for_compaction(
         &self,
         limit: Limit,
-        capacity: &mut LabellingCapacity,
+        capacity: &mut LabellingCapacity<'_>,
     ) -> Result<Result<CompactContent, ContentLabellingRefusal>, ReadLabellingError> {
         if !self.has_single_unreplayed_fold() {
             self.charge_own_folds(limit, capacity, None)?;
         }
-        read_labelling(self.digest_scoped(limit, capacity, None))
+        read_labelling(
+            self.digest_scoped(limit, capacity, None),
+            StageTag::ConverterCompaction,
+        )
     }
 
     pub(super) fn label_segment_for_compaction(
@@ -396,22 +439,28 @@ impl<'a> RdfGraph<'a> {
         ordinal: u64,
         fold: &Self,
         limit: Limit,
-        capacity: &mut LabellingCapacity,
+        capacity: &mut LabellingCapacity<'_>,
     ) -> Result<Result<CompactContent, ContentLabellingRefusal>, ReadLabellingError> {
         self.charge_own_folds(limit, capacity, Some(ordinal))?;
-        read_labelling(fold.digest_scoped(limit, capacity, Some(0)))
+        read_labelling(
+            fold.digest_scoped(limit, capacity, Some(0)),
+            StageTag::ConverterCompaction,
+        )
     }
 
     fn charge_own_folds(
         &self,
         limit: Limit,
-        capacity: &mut LabellingCapacity,
+        capacity: &mut LabellingCapacity<'_>,
         before: Option<u64>,
     ) -> Result<(), ReadLabellingError> {
         self.for_segment_folds(before, |_, fold| {
             // Replay or engine failures stop compaction. An individual fold's
             // typed labelling refusal does not replace the file fold's outcome.
-            let _ = read_labelling(fold.digest_scoped(limit, capacity, Some(0)))?;
+            let _ = read_labelling(
+                fold.digest_scoped(limit, capacity, Some(0)),
+                StageTag::ConverterLabelling,
+            )?;
             Ok(())
         })
     }
@@ -419,7 +468,7 @@ impl<'a> RdfGraph<'a> {
     fn digest_scoped(
         &self,
         limit: Limit,
-        capacity: &mut LabellingCapacity,
+        capacity: &mut LabellingCapacity<'_>,
         ordinal: Option<u64>,
     ) -> Result<Option<CompactContent>, ViewError<io::Error>> {
         let Some(limits) = self.scoped_limits(limit) else {
@@ -467,7 +516,7 @@ impl<'a> RdfGraph<'a> {
     pub fn label_content(
         &self,
         limit: Limit,
-        capacity: &mut LabellingCapacity,
+        capacity: &mut LabellingCapacity<'_>,
     ) -> Result<Option<ContentLabelling>, ViewError<io::Error>> {
         self.label_scoped(limit, capacity, None)
     }
@@ -475,7 +524,7 @@ impl<'a> RdfGraph<'a> {
     fn label_scoped(
         &self,
         limit: Limit,
-        capacity: &mut LabellingCapacity,
+        capacity: &mut LabellingCapacity<'_>,
         ordinal: Option<u64>,
     ) -> Result<Option<ContentLabelling>, ViewError<io::Error>> {
         let Some(limits) = self.scoped_limits(limit) else {
@@ -537,7 +586,7 @@ pub(super) fn label_constructed_content<'a>(
     blobs: impl Iterator<Item = &'a BlobEntry<'a>> + Clone,
     size: u128,
     limit: Limit,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
 ) -> Result<ContentLabelling, ViewError<io::Error>> {
     label_rdf(
         rdf,
@@ -558,7 +607,7 @@ pub(super) fn digest_constructed_content<'a>(
     blobs: impl Iterator<Item = &'a BlobEntry<'a>> + Clone,
     size: u128,
     limit: Limit,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
 ) -> Result<CompactContent, ViewError<io::Error>> {
     let fold = digest_fold(
         rdf.lines().map(fold_line),
@@ -601,7 +650,7 @@ pub(super) fn label_written_segment(
     fold: &RdfFold,
     blobs: &[BlobEntry<'_>],
     limit: Limit,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
 ) -> Result<ContentLabelling, ViewError<io::Error>> {
     let declarations: u128 = blobs
         .iter()
@@ -621,7 +670,7 @@ pub(super) fn label_constructed_rdf(
     fold: &RdfFold,
     sources: BlankSource,
     limit: Limit,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
 ) -> Result<ContentLabelling, ViewError<io::Error>> {
     let mut labels = Vec::new();
     let size = constructed_size(fold);
@@ -661,7 +710,7 @@ fn label_rdf<'a>(
     fold: &'a RdfFold,
     records: impl Iterator<Item = Record<'a>> + Clone,
     limits: FoldLabelling,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
     blank: impl Fn(usize, u64, &'a [u8]) -> (u64, &'a [u8]),
 ) -> Result<ContentLabelling, ViewError<io::Error>> {
     let (lines, labelled) = label_fold(
@@ -682,6 +731,7 @@ fn label_rdf<'a>(
 
 fn read_labelling<T>(
     labelled: Result<Option<T>, ViewError<io::Error>>,
+    stage: StageTag,
 ) -> Result<Result<T, ContentLabellingRefusal>, ReadLabellingError> {
     match labelled {
         Ok(Some(result)) => Ok(Ok(result)),
@@ -690,6 +740,10 @@ fn read_labelling<T>(
         Err(ViewError::Refused(refusal @ (Refusal::Width { .. } | Refusal::Limit { .. }))) => {
             Ok(Err(ContentLabellingRefusal::Engine(refusal)))
         }
+        Err(ViewError::Exhausted) => Err(ReadLabellingError::Stopped(ReadStop::budget(stage))),
+        Err(ViewError::Stopped) => Err(ReadLabellingError::Stopped(ReadStop::cancelled(Some(
+            stage,
+        )))),
         Err(error) => Err(ReadLabellingError::Labeller(error)),
     }
 }

@@ -32,6 +32,9 @@
 //! stops of 10.4 and the skips of checked automorphisms), with the same
 //! result. Both engines decide the refusal `limit` by that walk.
 
+mod budget;
+#[cfg(test)]
+mod budget_tests;
 mod certificate;
 mod document;
 #[cfg(test)]
@@ -356,6 +359,18 @@ pub(crate) enum Halt {
     Refused(Refusal),
     /// The caller's stop signal was set. Not a refusal of the definition.
     Stopped,
+    /// A debit of the labelling credit failed. Not a refusal of the
+    /// definition: the run was neither accepted nor refused.
+    Exhausted,
+}
+
+impl From<budget::Spent> for Halt {
+    fn from(spent: budget::Spent) -> Self {
+        match spent {
+            budget::Spent::Exhausted => Self::Exhausted,
+            budget::Spent::Cancelled => Self::Stopped,
+        }
+    }
 }
 
 impl Halt {
@@ -365,7 +380,9 @@ impl Halt {
             Self::Refused(refusal) => refusal,
             // INVARIANT: an engine reports a stop only when it was given a
             // signal, and the caller of this function gave none.
-            Self::Stopped => unreachable!("a run with no stop signal was stopped"),
+            Self::Stopped | Self::Exhausted => {
+                unreachable!("a run with no stop signal and no credit was stopped")
+            }
         }
     }
 }
@@ -576,7 +593,7 @@ pub fn write_label<W: TextOut + ?Sized>(position: u64, out: &mut W) {
 /// not guaranteed.
 pub fn label(lines: &[Line]) -> Result<(LineSet, Labelled), Refusal> {
     let set = admit(lines)?;
-    let labelled = optimised::label_set(&set, optimised::ENGINE_LIMIT, false, None)
+    let labelled = optimised::label_set(&set, optimised::ENGINE_LIMIT, false, None, None)
         .map_err(Halt::expect_refusal)?;
     Ok((set, labelled))
 }
@@ -593,8 +610,8 @@ pub fn label_with_walk(
     limit: Limit,
 ) -> Result<(LineSet, Labelled, WalkTotals), Refusal> {
     let set = admit(lines)?;
-    let (labelled, walk) =
-        optimised::label_walked(&set, limit.get(), false, None).map_err(Halt::expect_refusal)?;
+    let (labelled, walk) = optimised::label_walked(&set, limit.get(), false, None, None)
+        .map_err(Halt::expect_refusal)?;
     Ok((set, labelled, walk.totals()))
 }
 

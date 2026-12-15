@@ -94,7 +94,7 @@ impl IndexObservations {
 pub fn write_indexed_rdf_segment<W: Write>(
     fold: &RdfFold,
     limit: Limit,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
     sink: W,
 ) -> Result<W, SegmentWriteError> {
     write_indexed(fold, limit, capacity, sink, false)
@@ -111,7 +111,7 @@ pub fn write_indexed_rdf_segment<W: Write>(
 pub fn write_live_indexed_rdf_segment<W: Write>(
     fold: &RdfFold,
     limit: Limit,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
     sink: W,
 ) -> Result<W, SegmentWriteError> {
     write_indexed(fold, limit, capacity, sink, true)
@@ -120,7 +120,7 @@ pub fn write_live_indexed_rdf_segment<W: Write>(
 fn write_indexed<W: Write>(
     fold: &RdfFold,
     limit: Limit,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
     sink: W,
     live: bool,
 ) -> Result<W, SegmentWriteError> {
@@ -193,7 +193,7 @@ impl<W: Write> SegmentWriter<W> {
     pub(super) fn close_retained(
         &mut self,
         limit: Limit,
-        capacity: &mut LabellingCapacity,
+        capacity: &mut LabellingCapacity<'_>,
     ) -> Result<(), SegmentWriteError> {
         let Some(retained) = self
             .index

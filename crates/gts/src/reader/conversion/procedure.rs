@@ -979,6 +979,7 @@ fn read_result(result: &[u8], capacity: ConversionCapacity) -> Result<[u8; 32], 
             bytes_per_read: capacity.labelled_bytes_per_read,
             work: Limit::new(capacity.labelling_units),
         }),
+        work: v2::ReadWork::default(),
     };
     let signatures = v2::SignatureInputs::default();
     let graph = match v2::read_second_only_with_file_outcome(result, limits, &signatures, None) {

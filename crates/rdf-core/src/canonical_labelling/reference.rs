@@ -13,6 +13,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::budget::{Meter, per_item, rounds};
 use super::certificate::{Certificate, Entry, entry_of};
 use super::lines::{Leaf, LineSet, Tok};
 use super::walk::{
@@ -228,6 +229,8 @@ pub(crate) enum Stop {
     Limit,
     /// The caller's stop signal was set.
     Stopped,
+    /// A debit of the labelling credit failed.
+    Exhausted,
 }
 
 /// A completed child of a call: what its fixing and nested calls produced.
@@ -591,7 +594,7 @@ impl<'a> Engine<'a> {
                     sourced.push(called.tree);
                 }
                 Err(Stop::Failed) => failed = true,
-                Err(halt @ (Stop::Limit | Stop::Stopped)) => return Err(halt),
+                Err(halt @ (Stop::Limit | Stop::Stopped | Stop::Exhausted)) => return Err(halt),
             }
         }
         if failed {
@@ -969,7 +972,14 @@ impl<'a> Engine<'a> {
             // (vii) The twin tests, after the fixing of the first child and
             // before its nested calls.
             if !tested {
-                let units = twin_tests(&self.twin, self.set, self.comp, &mut self.tw, target);
+                let units = twin_tests(
+                    &self.twin,
+                    self.set,
+                    self.comp,
+                    &mut self.tw,
+                    target,
+                    &mut |_| Ok(()),
+                )?;
                 self.charge(Kind::Twin, units)?;
                 tested = true;
             }
@@ -1105,6 +1115,12 @@ impl TwinTest {
     /// no part. The units depend on the pairs tested, hence on the source
     /// order.
     pub(crate) fn test(&self, set: &LineSet, comp: &Comp, u: usize, w: usize) -> (bool, u64) {
+        (self.is_pair(set, comp, u, w), self.units(comp, u, w))
+    }
+
+    /// The twin units of testing `u` and `w`: the start charge of every line
+    /// that holds either.
+    pub(crate) fn units(&self, comp: &Comp, u: usize, w: usize) -> u64 {
         let mut holding: Vec<usize> = comp.node_lines[u]
             .iter()
             .chain(&comp.node_lines[w])
@@ -1112,10 +1128,9 @@ impl TwinTest {
             .collect();
         holding.sort_unstable();
         holding.dedup();
-        let charge = holding
+        holding
             .iter()
-            .fold(0u64, |sum, &l| sum.saturating_add(self.start_charge[l]));
-        (self.is_pair(set, comp, u, w), charge)
+            .fold(0u64, |sum, &l| sum.saturating_add(self.start_charge[l]))
     }
 
     /// Whether the component holds a line of exactly these tokens.
@@ -1763,6 +1778,7 @@ pub(crate) fn label_walked(
         limit,
         force_search,
         tracing,
+        None,
     )
     .map(|(assembly, traces, walk)| (assembly.into_labelled(set), traces, walk))
 }
@@ -1833,6 +1849,10 @@ pub(crate) fn failure_diagnostics(
 /// The refusal `limit`, with the walk's fields, when the walk carries its
 /// running total above `max(limit, A)`; `width` when a sum overflows;
 /// [`Halt::Stopped`] when the caller's signal is set.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the walk's inputs, its limits and the optional meter are each a distinct borrow or switch"
+)]
 pub(super) fn drive<R: ComponentRun>(
     set: &LineSet,
     comps: &[Comp],
@@ -1841,13 +1861,17 @@ pub(super) fn drive<R: ComponentRun>(
     limit: u64,
     force_search: bool,
     tracing: bool,
+    meter: Option<&Meter<'_>>,
 ) -> Result<(Assembly, Vec<ComponentTrace>, Walk), Halt> {
     let (allowance, split_charge) = charges;
     if !force_search {
         for run in &mut runs {
             // The search-free run records its failures and charges no walk, so
             // the caller's stop is the one way it ends early.
-            run.search_free().map_err(|_: Stop| Halt::Stopped)?;
+            run.search_free().map_err(|stop| match stop {
+                Stop::Exhausted => Halt::Exhausted,
+                _ => Halt::Stopped,
+            })?;
         }
     }
     let mut failures: Vec<FailureDiagnostic> =
@@ -1865,6 +1889,7 @@ pub(super) fn drive<R: ComponentRun>(
         match outcome {
             Ok(()) => {}
             Err(Stop::Stopped) => return Err(Halt::Stopped),
+            Err(Stop::Exhausted) => return Err(Halt::Exhausted),
             // A walked branching call always completes its first child, so no
             // call of the walk fails; a stop of the walk is its limit.
             Err(Stop::Limit | Stop::Failed) => {
@@ -1886,6 +1911,14 @@ pub(super) fn drive<R: ComponentRun>(
     if force_search {
         failures = full_search_failures(set, comps, &labellings);
     }
+    // COMPONENT-ORDER of the labelling debit schedule: after every identity is
+    // formed and before the top components are ordered.
+    if let Some(meter) = meter {
+        let k = comps.len() as u64;
+        meter
+            .debit(rounds(k) * 6 * u128::from(k))
+            .map_err(Halt::from)?;
+    }
     let (assembly, traces) = assemble(
         set,
         comps,
@@ -1895,6 +1928,21 @@ pub(super) fn drive<R: ComponentRun>(
         split_charge,
         tracing,
     )?;
+    // CANONICAL-LINE-SEQUENCE: after the final positions are known and before
+    // any final line encoding is formed, ordered or hashed.
+    if let Some(meter) = meter {
+        let q = set.lines.len() as u64;
+        let mut sum = 0u128;
+        for line in 0..set.lines.len() {
+            sum = sum.saturating_add(per_item(
+                set.fixed_len(line)
+                    .map_or(u128::MAX >> 4, |len| len as u128),
+            ));
+        }
+        meter
+            .debit((1 + rounds(q)).saturating_mul(sum))
+            .map_err(Halt::from)?;
+    }
     Ok((assembly, traces, walk))
 }
 
