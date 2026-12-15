@@ -42,27 +42,42 @@ fn layout() -> Arc<Layout> {
     let spec = LayoutSpec {
         schema: SchemaSpec {
             fields: vec![
-                FieldSpec::new(1, "temperature", KindSpec::Signed { bits: 16 }, Some(4)),
-                FieldSpec::new(2, "exposure", KindSpec::Unsigned { bits: 16 }, Some(4)),
+                FieldSpec::new(
+                    1,
+                    "temperature".to_owned(),
+                    KindSpec::Signed { bits: 16 },
+                    Some(4),
+                ),
+                FieldSpec::new(
+                    2,
+                    "exposure".to_owned(),
+                    KindSpec::Unsigned { bits: 16 },
+                    Some(4),
+                ),
                 FieldSpec::new(
                     3,
-                    "temperature-present",
+                    "temperature-present".to_owned(),
                     KindSpec::Presence { of: 1 },
                     Some(4),
                 ),
                 FieldSpec::new(
                     4,
-                    "level",
+                    "level".to_owned(),
                     KindSpec::Enum {
                         bits: 2,
                         dictionary: 1,
                     },
                     None,
                 ),
-                FieldSpec::new(5, "label", KindSpec::Reference { bits: 2, table: 1 }, None),
+                FieldSpec::new(
+                    5,
+                    "label".to_owned(),
+                    KindSpec::Reference { bits: 2, table: 1 },
+                    None,
+                ),
                 FieldSpec::new(
                     6,
-                    "load",
+                    "load".to_owned(),
                     KindSpec::Scaled {
                         bits: 12,
                         signed: true,
@@ -71,10 +86,10 @@ fn layout() -> Arc<Layout> {
                     },
                     None,
                 ),
-                FieldSpec::new(7, "flag", KindSpec::Boolean, None),
-                FieldSpec::new(8, "tag", KindSpec::Bytes { length: 2 }, None),
-                FieldSpec::new(9, "total", KindSpec::Unsigned { bits: 64 }, None),
-                FieldSpec::new(10, "count", KindSpec::Signed { bits: 32 }, None),
+                FieldSpec::new(7, "flag".to_owned(), KindSpec::Boolean, None),
+                FieldSpec::new(8, "tag".to_owned(), KindSpec::Bytes { length: 2 }, None),
+                FieldSpec::new(9, "total".to_owned(), KindSpec::Unsigned { bits: 64 }, None),
+                FieldSpec::new(10, "count".to_owned(), KindSpec::Signed { bits: 32 }, None),
             ],
             records: vec![],
             dictionaries: vec![DictionarySpec {
@@ -304,6 +319,15 @@ fn a_negative_zero_unsigned_is_zero_by_value_and_refused_exactly() {
     let mapping = Mapping::new("http://example.org/Reading", FIELDS).expect("valid mapping");
     let binding = LayoutBinding::new(&mapping, &layout, ASSIGNMENTS).expect("bindable");
     let mut image = StateImage::new(Arc::clone(&layout), InstanceId([7; 16])).expect("allocated");
+    binding
+        .write(
+            &mut image,
+            "exposure",
+            0,
+            Some(&literal("46", XsdDatatype::UnsignedShort)),
+            TermFidelity::Exact,
+        )
+        .expect("a nonzero exposure");
     let before = image.as_bytes().to_vec();
     let negative_zero = literal("-0", XsdDatatype::UnsignedShort);
     let declined = binding.write(
@@ -443,10 +467,10 @@ fn bindings_outside_the_domain_are_refused() {
 /// A scaled field with one unsigned 64-bit count and a reference table, for
 /// the scale and table-value boundaries.
 fn scaled_layout(table_value: &[u8]) -> Arc<Layout> {
-    let scaled = |id, name, bits, exponent| {
+    let scaled = |id: u32, name: &str, bits: u8, exponent: i8| {
         FieldSpec::new(
             id,
-            name,
+            name.to_owned(),
             KindSpec::Scaled {
                 bits,
                 signed: false,
@@ -461,7 +485,12 @@ fn scaled_layout(table_value: &[u8]) -> Arc<Layout> {
             fields: vec![
                 scaled(1, "big", 64, 20),
                 scaled(2, "small", 8, -39),
-                FieldSpec::new(3, "label", KindSpec::Reference { bits: 1, table: 1 }, None),
+                FieldSpec::new(
+                    3,
+                    "label".to_owned(),
+                    KindSpec::Reference { bits: 1, table: 1 },
+                    None,
+                ),
             ],
             records: vec![],
             dictionaries: vec![],

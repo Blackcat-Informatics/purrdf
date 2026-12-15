@@ -32,11 +32,21 @@ fn pairs_spec(count: u64) -> LayoutSpec {
     LayoutSpec {
         schema: SchemaSpec {
             fields: vec![
-                FieldSpec::new(1, "temperature", KindSpec::Signed { bits: 16 }, Some(count)),
-                FieldSpec::new(2, "exposure", KindSpec::Unsigned { bits: 16 }, Some(count)),
+                FieldSpec::new(
+                    1,
+                    "temperature".to_owned(),
+                    KindSpec::Signed { bits: 16 },
+                    Some(count),
+                ),
+                FieldSpec::new(
+                    2,
+                    "exposure".to_owned(),
+                    KindSpec::Unsigned { bits: 16 },
+                    Some(count),
+                ),
                 FieldSpec::new(
                     3,
-                    "temperature-present",
+                    "temperature-present".to_owned(),
                     KindSpec::Presence { of: 1 },
                     Some(count),
                 ),
@@ -66,14 +76,19 @@ fn status_spec() -> LayoutSpec {
             fields: vec![
                 FieldSpec::new(
                     1,
-                    "status",
+                    "status".to_owned(),
                     KindSpec::Enum {
                         bits: 2,
                         dictionary: 1,
                     },
                     Some(1000),
                 ),
-                FieldSpec::new(2, "counter", KindSpec::Unsigned { bits: 16 }, None),
+                FieldSpec::new(
+                    2,
+                    "counter".to_owned(),
+                    KindSpec::Unsigned { bits: 16 },
+                    None,
+                ),
             ],
             records: vec![],
             dictionaries: vec![DictionarySpec {
@@ -250,20 +265,25 @@ fn kinds() -> LayoutSpec {
             fields: vec![
                 FieldSpec::new(
                     1,
-                    "level",
+                    "level".to_owned(),
                     KindSpec::Enum {
                         bits: 3,
                         dictionary: 1,
                     },
                     None,
                 ),
-                FieldSpec::new(2, "label", KindSpec::Reference { bits: 2, table: 1 }, None),
-                FieldSpec::new(3, "total", KindSpec::Unsigned { bits: 64 }, None),
-                FieldSpec::new(4, "tag", KindSpec::Bytes { length: 4 }, None),
-                FieldSpec::new(5, "flag", KindSpec::Boolean, None),
+                FieldSpec::new(
+                    2,
+                    "label".to_owned(),
+                    KindSpec::Reference { bits: 2, table: 1 },
+                    None,
+                ),
+                FieldSpec::new(3, "total".to_owned(), KindSpec::Unsigned { bits: 64 }, None),
+                FieldSpec::new(4, "tag".to_owned(), KindSpec::Bytes { length: 4 }, None),
+                FieldSpec::new(5, "flag".to_owned(), KindSpec::Boolean, None),
                 FieldSpec::new(
                     6,
-                    "load",
+                    "load".to_owned(),
                     KindSpec::Scaled {
                         bits: 12,
                         signed: true,
@@ -272,9 +292,24 @@ fn kinds() -> LayoutSpec {
                     },
                     None,
                 ),
-                FieldSpec::new(7, "counts", KindSpec::Unsigned { bits: 10 }, Some(6)),
-                FieldSpec::new(8, "deltas", KindSpec::Signed { bits: 7 }, Some(5)),
-                FieldSpec::new(9, "serial", KindSpec::Unsigned { bits: 32 }, None),
+                FieldSpec::new(
+                    7,
+                    "counts".to_owned(),
+                    KindSpec::Unsigned { bits: 10 },
+                    Some(6),
+                ),
+                FieldSpec::new(
+                    8,
+                    "deltas".to_owned(),
+                    KindSpec::Signed { bits: 7 },
+                    Some(5),
+                ),
+                FieldSpec::new(
+                    9,
+                    "serial".to_owned(),
+                    KindSpec::Unsigned { bits: 32 },
+                    None,
+                ),
             ],
             records: vec![],
             dictionaries: vec![DictionarySpec {
@@ -494,8 +529,8 @@ fn patches_are_bound_to_their_epoch_and_layout() {
     assert!(matches!(
         next.apply(&patch),
         Err(AccessError::StaleEpoch {
-            expected: 0,
-            actual: 1
+            expected: Epoch { sequence: 0, .. },
+            actual: Epoch { sequence: 1, .. }
         })
     ));
     assert_eq!(next.as_bytes(), before.as_slice());
@@ -790,8 +825,8 @@ fn a_dense_array_compiles_without_visiting_its_elements() {
     let spec = LayoutSpec {
         schema: SchemaSpec {
             fields: vec![
-                FieldSpec::new(1, "bits", KindSpec::Boolean, Some(count)),
-                FieldSpec::new(2, "tail", KindSpec::Unsigned { bits: 8 }, None),
+                FieldSpec::new(1, "bits".to_owned(), KindSpec::Boolean, Some(count)),
+                FieldSpec::new(2, "tail".to_owned(), KindSpec::Unsigned { bits: 8 }, None),
             ],
             records: vec![],
             dictionaries: vec![],
@@ -805,4 +840,25 @@ fn a_dense_array_compiles_without_visiting_its_elements() {
     };
     let layout = Layout::compile(spec).expect("a dense array and its neighbour");
     assert_eq!(layout.size() as u64, count / 8 + 1);
+}
+
+/// A relayout carries a scaled count only when its unit is unchanged: a changed
+/// unit gives the same stored count a new meaning, so it is refused, and an
+/// unchanged unit carries.
+#[test]
+fn a_relayout_that_changes_a_scaled_unit_is_refused() {
+    let source = compile(kinds());
+    let image = StateImage::new(Arc::clone(&source), INSTANCE).expect("allocated");
+    let (_, report) = image
+        .relayout(&compile(kinds()))
+        .expect("the same unit carries");
+    assert!(report.carried.contains(&6));
+    let mut spec = kinds();
+    if let KindSpec::Scaled { unit, .. } = &mut spec.schema.fields[5].kind {
+        *unit = "http://example.org/unit/ratio".to_owned();
+    }
+    let Err(error) = image.relayout(&compile(spec)) else {
+        panic!("a changed unit is refused");
+    };
+    assert!(matches!(error, AccessError::Incompatible { field: 6 }));
 }

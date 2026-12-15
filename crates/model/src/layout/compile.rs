@@ -209,7 +209,7 @@ pub(super) struct Access {
     pub(super) big_endian: bool,
     pub(super) presence: Option<u32>,
     pub(super) governs: Option<u32>,
-    unit: Option<String>,
+    pub(super) unit: Option<String>,
     pub(super) vocabulary: u32,
 }
 

@@ -19,7 +19,7 @@ use purrdf_model::layout::{
     DictionarySpec, EntrySpec, Epoch, FieldSpec, InstanceId, KindSpec, Layout, LayoutSpec,
     PhysicalSpec, PlacementSpec, RegionSpec, SchemaSpec, StateImage, Value,
 };
-use purrdf_testkit::bench::{Bench, bench_group, bench_main};
+use purrdf_testkit::bench::{BatchSize, Bench, bench_group, bench_main};
 
 const INSTANCE: InstanceId = InstanceId([1; 16]);
 
@@ -36,11 +36,21 @@ fn pairs() -> LayoutSpec {
     LayoutSpec {
         schema: SchemaSpec {
             fields: vec![
-                FieldSpec::new(1, "temperature", KindSpec::Signed { bits: 16 }, Some(32)),
-                FieldSpec::new(2, "exposure", KindSpec::Unsigned { bits: 16 }, Some(32)),
+                FieldSpec::new(
+                    1,
+                    "temperature".to_owned(),
+                    KindSpec::Signed { bits: 16 },
+                    Some(32),
+                ),
+                FieldSpec::new(
+                    2,
+                    "exposure".to_owned(),
+                    KindSpec::Unsigned { bits: 16 },
+                    Some(32),
+                ),
                 FieldSpec::new(
                     3,
-                    "temperature-present",
+                    "temperature-present".to_owned(),
                     KindSpec::Presence { of: 1 },
                     Some(32),
                 ),
@@ -63,14 +73,19 @@ fn status() -> LayoutSpec {
             fields: vec![
                 FieldSpec::new(
                     1,
-                    "status",
+                    "status".to_owned(),
                     KindSpec::Enum {
                         bits: 2,
                         dictionary: 1,
                     },
                     Some(1000),
                 ),
-                FieldSpec::new(2, "counter", KindSpec::Unsigned { bits: 16 }, None),
+                FieldSpec::new(
+                    2,
+                    "counter".to_owned(),
+                    KindSpec::Unsigned { bits: 16 },
+                    None,
+                ),
             ],
             records: vec![],
             dictionaries: vec![DictionarySpec {
@@ -99,10 +114,18 @@ fn status() -> LayoutSpec {
 fn compile(c: &mut Bench) {
     let mut group = c.benchmark_group("layout-compile");
     group.bench_function("pairs-132", |b| {
-        b.iter(|| black_box(Layout::compile(black_box(pairs())).expect("valid")));
+        b.iter_batched(
+            pairs,
+            |spec| black_box(Layout::compile(spec).expect("valid")),
+            BatchSize::SmallInput,
+        );
     });
     group.bench_function("status-256", |b| {
-        b.iter(|| black_box(Layout::compile(black_box(status())).expect("valid")));
+        b.iter_batched(
+            status,
+            |spec| black_box(Layout::compile(spec).expect("valid")),
+            BatchSize::SmallInput,
+        );
     });
     group.finish();
 }

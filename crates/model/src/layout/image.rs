@@ -497,7 +497,8 @@ impl<B: AsRef<[u8]>> StateImage<B> {
             let same_domain = old.kind == access.kind
                 && old.presence.is_some() == access.presence.is_some()
                 && self.layout.entries(old) == target.entries(access)
-                && self.layout.table(old) == target.table(access);
+                && self.layout.table(old) == target.table(access)
+                && old.unit == access.unit;
             if !same_domain {
                 return Err(AccessError::Incompatible { field: access.id });
             }
@@ -698,8 +699,8 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
         self.layout.check(patch.layout.pins().layout)?;
         if patch.epoch != self.epoch {
             return Err(AccessError::StaleEpoch {
-                expected: patch.epoch.sequence,
-                actual: self.epoch.sequence,
+                expected: patch.epoch,
+                actual: self.epoch,
             });
         }
         let bytes = self.bytes.as_mut();

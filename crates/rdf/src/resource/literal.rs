@@ -108,11 +108,11 @@ pub(super) fn parse_scalar(
             Scalar::Signed(value.to_i128().map_err(|_| ValueError::Representation)?)
         }
         (XsdValue::Integer { value, .. }, Shape::Unsigned(_)) => {
-            // Native XSD validation already established the lexical grammar and
-            // produced the integer value (a negative zero is zero). Only the
-            // machine range remains, and it is checked on the value itself.
-            let value = value.to_i128().map_err(|_| ValueError::Representation)?;
-            Scalar::Unsigned(u128::try_from(value).map_err(|_| ValueError::Representation)?)
+            // The canonical decimal spelling is the integer's value: a negative
+            // zero spells "0", and a value above i128 keeps its full u128 range.
+            // A negative value fails the unsigned parse.
+            let spelled = value.to_string();
+            Scalar::Unsigned(spelled.parse().map_err(|_| ValueError::Representation)?)
         }
         (XsdValue::Float(value), Shape::Float32) => Scalar::Float32(value),
         (XsdValue::Double(value), Shape::Float64) => Scalar::Float64(value),
@@ -208,4 +208,21 @@ pub(super) fn scalar_text(
         _ => return Err(ValueError::Representation),
     };
     Ok(lexical)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The unsigned scalar keeps the full u128 range, and a negative integer
+    /// is refused rather than wrapped.
+    #[test]
+    fn an_unsigned_integer_keeps_the_full_u128_range() {
+        let top = "170141183460469231731687303715884105728";
+        assert!(matches!(
+            parse_scalar(top, XsdDatatype::Integer, Shape::Unsigned(128)),
+            Ok(Scalar::Unsigned(value)) if value == 1_u128 << 127
+        ));
+        assert!(parse_scalar("-1", XsdDatatype::Integer, Shape::Unsigned(128)).is_err());
+    }
 }

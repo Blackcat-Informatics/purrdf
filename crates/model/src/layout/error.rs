@@ -7,7 +7,7 @@ use std::fmt;
 
 use purrdf_lex::allocation::StorageError;
 
-use super::Pin;
+use super::{Epoch, Pin};
 
 /// What occupies a bit range of the image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,10 +312,10 @@ pub enum AccessError {
     },
     /// The patch was staged against another epoch of the image.
     StaleEpoch {
-        /// The epoch sequence the patch expects.
-        expected: u64,
-        /// The epoch sequence of the image.
-        actual: u64,
+        /// The epoch the patch was staged against.
+        expected: Epoch,
+        /// The epoch of the image.
+        actual: Epoch,
     },
     /// The layout has no field or record with this identifier.
     Unknown {
@@ -436,7 +436,10 @@ impl purrdf_hash::error::StructuredError for AccessError {
             "expected" => Bytes(expected.as_bytes()), "actual" => Bytes(actual.as_bytes())
         },
         StaleEpoch { expected, actual } => "layout-stale-epoch" {
-            "expected" => Unsigned(u128::from(*expected)), "actual" => Unsigned(u128::from(*actual))
+            "expected-instance" => Bytes(&expected.instance.0),
+            "expected-sequence" => Unsigned(u128::from(expected.sequence)),
+            "actual-instance" => Bytes(&actual.instance.0),
+            "actual-sequence" => Unsigned(u128::from(actual.sequence))
         },
         Unknown { space, id } => "layout-unknown" {
             "space" => Code(space), "id" => Unsigned(u128::from(*id))
@@ -491,9 +494,14 @@ impl fmt::Display for AccessError {
             Self::StaleLayout { expected, actual } => {
                 write!(f, "expected layout {expected}, the image has {actual}")
             }
-            Self::StaleEpoch { expected, actual } => {
-                write!(f, "expected epoch {expected}, the image is at {actual}")
+            Self::StaleEpoch { expected, actual } if expected.instance != actual.instance => {
+                write!(f, "the patch is for another instance")
             }
+            Self::StaleEpoch { expected, actual } => write!(
+                f,
+                "expected epoch {}, the image is at {}",
+                expected.sequence, actual.sequence
+            ),
             Self::Unknown { space, id } => write!(f, "the layout has no {space} {id}"),
             Self::IndexOutOfRange {
                 field,
