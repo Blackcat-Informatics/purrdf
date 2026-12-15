@@ -253,6 +253,7 @@ impl<'a> Seals<'a> {
             scope.ordinal,
             frame,
             body,
+            None,
         )?;
         let opened = OpenedInner::decode(&plain, scope.registry, scope.budget, |kind| {
             self.members.opened(kind);

@@ -329,3 +329,14 @@ allocation across source read sizes), `benches/v2_native_snapshot.rs` and
 `benches/rfc3339.rs` (RFC 3339 `modified` stamps). All are report-only, and the
 repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
 - The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
+- A whole read holds two credits, `labelling_units` and `cryptographic_units` of
+  `ReadLimits::work`, each a single remaining value shared by the outer file and
+  every nested file it reads, so a nested file starts with what the files before
+  it left. Each debit observes the caller's signal, supplied through
+  `SignatureInputs::with_stop`, and checks the remaining value; a read with the
+  credit of `u64::MAX` still makes those calls, and the cost of that is
+  not measured. The caller key-input schedule is a function of the lists as
+  offered, so a list with repeated entries pays for every repetition. The
+  canonical check of a segment that claims the canonical form pays the labelling
+  of its own fold a second time, as one debit and without a second run. Forward
+  access makes no debit.

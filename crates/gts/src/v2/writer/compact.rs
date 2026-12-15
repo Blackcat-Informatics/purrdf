@@ -83,7 +83,7 @@ pub fn compact<W: Write>(
     graph: &RdfGraph<'_>,
     profile: Option<Profile>,
     limit: Limit,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
     sink: W,
 ) -> Result<Compaction<W>, SegmentWriteError> {
     let compression = FrameCompression::level(CANONICAL_LEVEL).map_err(io::Error::other)?;
@@ -104,7 +104,7 @@ pub fn compact_with<W: Write>(
     profile: Option<Profile>,
     compression: FrameCompression,
     limit: Limit,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
     sink: W,
 ) -> Result<Compaction<W>, SegmentWriteError> {
     compact_fold(graph, graph, profile, None, compression, sink, || {
@@ -170,7 +170,7 @@ pub fn write_canonical_segment<W: Write>(
     blobs: &[CanonicalBlob<'_>],
     compression: FrameCompression,
     limit: Limit,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
     sink: W,
 ) -> Result<W, SegmentWriteError> {
     let mut entries = Vec::new();
@@ -243,7 +243,7 @@ pub fn compact_segment<W: Write>(
     ordinal: u64,
     profile: Option<Profile>,
     limit: Limit,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
     sink: W,
 ) -> Result<Option<Compaction<W>>, SegmentWriteError> {
     let Some(segment) = graph
@@ -394,7 +394,7 @@ impl ConstructedCanonical<'_> {
     pub(crate) fn label(
         &self,
         limit: Limit,
-        capacity: &mut LabellingCapacity,
+        capacity: &mut LabellingCapacity<'_>,
     ) -> Result<CompactContent, SegmentWriteError> {
         if self.rdf.has_held_rows() {
             return Err(SegmentWriteError::IncompleteFold);

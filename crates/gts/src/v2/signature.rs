@@ -5,6 +5,8 @@
 
 use core::num::NonZeroU64;
 
+use purrdf_core::StopSignal;
+
 use purrdf_hash::blake3::Hasher;
 use purrdf_lex::cbor::head;
 
@@ -12,6 +14,7 @@ use crate::cose::composite;
 use crate::mldsa65;
 
 use super::fields::{Fields, push};
+use super::read::{Credit, ReadStop, StageTag};
 use super::{DIGEST_LENGTH, MalformedReason, REGISTRY_VERSION, ReadFailure, WireError};
 
 type Digest = [u8; DIGEST_LENGTH];
@@ -39,10 +42,33 @@ impl HeldKey<'_> {
 }
 
 /// Caller-held keys and caller trust, in deterministic record order.
+///
+/// The inputs also record the logical size of every entry exactly as the
+/// caller offered it, repetitions and caller order included, which the key
+/// input schedule of the cryptographic credit charges, and the caller's
+/// cancellation signal, which a read observes at each of its debits.
 #[derive(Debug, Default)]
 pub struct SignatureInputs<'a> {
     trusted: Vec<Digest>,
     held: Vec<HeldKey<'a>>,
+    /// The deterministic encoding length of each offered trusted entry.
+    offered_trusted: Vec<u64>,
+    /// The deterministic encoding length of each offered held entry.
+    offered_held: Vec<u64>,
+    stop: Option<&'a dyn StopSignal>,
+}
+
+/// The length of the deterministic CBOR head of `value`.
+fn head_length(value: u64) -> u64 {
+    head::head_len(value) as u64
+}
+
+/// The length of the deterministic encoding of `[key_id, algorithm, public_key]`.
+fn held_entry_length(key: &HeldKey<'_>) -> u64 {
+    let bytes = |length: u64| head_length(length) + length;
+    1 + bytes(DIGEST_LENGTH as u64)
+        + head_length(key.algorithm)
+        + bytes(key.public_key.len() as u64)
 }
 
 pub(super) struct SignatureScope<'a> {
@@ -59,6 +85,12 @@ impl<'a> SignatureInputs<'a> {
     /// Sort the two sets by their encodings and remove exact duplicates.
     #[must_use]
     pub fn new(mut trusted: Vec<Digest>, mut held: Vec<HeldKey<'a>>) -> Self {
+        let bytes = |length: u64| head_length(length) + length;
+        let offered_trusted = trusted
+            .iter()
+            .map(|_| bytes(DIGEST_LENGTH as u64))
+            .collect();
+        let offered_held = held.iter().map(held_entry_length).collect();
         trusted.sort_unstable();
         trusted.dedup();
         // Deterministic CBOR orders uint heads by value and byte strings by
@@ -72,7 +104,47 @@ impl<'a> SignatureInputs<'a> {
             )
         });
         held.dedup();
-        Self { trusted, held }
+        Self {
+            trusted,
+            held,
+            offered_trusted,
+            offered_held,
+            stop: None,
+        }
+    }
+
+    /// These inputs with the caller's cancellation signal, which a read
+    /// observes immediately before each debit of its work budget and at each
+    /// stage boundary.
+    #[must_use]
+    pub fn with_stop(mut self, stop: &'a dyn StopSignal) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+
+    pub(super) const fn stop(&self) -> Option<&'a dyn StopSignal> {
+        self.stop
+    }
+
+    /// The caller key-input schedule for the lists these inputs hold: for
+    /// each list in turn, a scan debit of `1 + ceil(k / 8)` for each offered
+    /// entry in caller order, then the ordering debit `R(m)` times the sum of
+    /// the scan debits; after the ordering of the held keys, the identifier of
+    /// each canonical held key of the performed algorithm.
+    pub(super) fn debit_key_inputs(&self, credit: &mut Credit<'_>) -> Result<(), ReadStop> {
+        let stage = StageTag::KeyInputValidation;
+        for (list, offered) in [&self.offered_trusted, &self.offered_held]
+            .into_iter()
+            .enumerate()
+        {
+            credit.debit_list(offered, stage)?;
+            if list == 1 {
+                for key in self.held.iter().filter(|key| key.algorithm == COMPOSITE) {
+                    credit.debit(64 + (key.public_key.len() as u128).div_ceil(8), stage)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The caller's trusted key identifiers, in deterministic order.
@@ -91,15 +163,37 @@ impl<'a> SignatureInputs<'a> {
         &self,
         mut fields: Fields<'_>,
         scope: &SignatureScope<'_>,
+        mut credit: Option<&mut Credit<'_>>,
     ) -> Result<(Vec<SignatureCheck>, bool), ReadFailure> {
+        // The stage boundary of the signature check of one record list.
+        if let Some(credit) = credit.as_deref() {
+            credit
+                .observe(StageTag::SignatureVerification)
+                .map_err(ReadFailure::Stopped)?;
+        }
         let count = fields.array()?;
         let mut checks = Vec::new();
         let mut authenticates = false;
         for _ in 0..count {
             let signature = SignatureRecord::read(&mut fields, scope.registry)?;
-            let status = self
-                .verify(&signature, scope.header, scope.identifier)
-                .map_err(ReadFailure::Signature)?;
+            let status = match Self::select(&self.held, &signature) {
+                Selection::Settled(status) => status,
+                Selection::Verify(key) => {
+                    // The debit of one verification follows the algorithm,
+                    // key-held, key-consistent and length steps and precedes
+                    // the verification itself: `64 + ceil(32 / 8)`.
+                    if let Some(credit) = credit.as_deref_mut() {
+                        credit
+                            .debit(
+                                64 + (DIGEST_LENGTH as u128).div_ceil(8),
+                                StageTag::SignatureVerification,
+                            )
+                            .map_err(ReadFailure::Stopped)?;
+                    }
+                    Self::verify_key(key, &signature, scope.header, scope.identifier)
+                        .map_err(ReadFailure::Signature)?
+                }
+            };
             let covered = status == SignatureStatus::Valid && scope.link_holds;
             let authenticated =
                 covered && scope.eligible && self.trusted.binary_search(signature.key_id).is_ok();
@@ -133,15 +227,24 @@ impl<'a> SignatureInputs<'a> {
     }
 
     pub(super) fn verify_held(
-        held: &[HeldKey<'_>],
+        held: &[HeldKey<'a>],
         record: &SignatureRecord<'_>,
         header: &Digest,
         frame: &Digest,
     ) -> Result<SignatureStatus, mldsa65::Error> {
+        match Self::select(held, record) {
+            Selection::Settled(status) => Ok(status),
+            Selection::Verify(key) => Self::verify_key(key, record, header, frame),
+        }
+    }
+
+    /// The steps before a verification: the algorithm, the key held, the key
+    /// consistent with its identifier, and the lengths.
+    fn select<'k>(held: &'k [HeldKey<'a>], record: &SignatureRecord<'_>) -> Selection<'k, 'a> {
         use SignatureStatus as Status;
 
         if record.algorithm != COMPOSITE {
-            return Ok(Status::Unverified(SignatureUnverified::UnknownAlgorithm));
+            return Selection::Settled(Status::Unverified(SignatureUnverified::UnknownAlgorithm));
         }
         let first = held.partition_point(|key| key.key_id < *record.key_id);
         let mut named = held[first..]
@@ -149,18 +252,29 @@ impl<'a> SignatureInputs<'a> {
             .take_while(|key| key.key_id == *record.key_id)
             .peekable();
         if named.peek().is_none() {
-            return Ok(Status::Unverified(SignatureUnverified::KeyNotHeld));
+            return Selection::Settled(Status::Unverified(SignatureUnverified::KeyNotHeld));
         }
         let Some(key) = named
             .find(|key| key.algorithm == record.algorithm && key.identifier_matches_material())
         else {
-            return Ok(Status::Invalid(SignatureInvalid::KeyMismatch));
+            return Selection::Settled(Status::Invalid(SignatureInvalid::KeyMismatch));
         };
         if key.public_key.len() != composite::PUBLIC_KEY_LENGTH
             || record.value.len() != composite::SIGNATURE_LENGTH
         {
-            return Ok(Status::Invalid(SignatureInvalid::ValueLength));
+            return Selection::Settled(Status::Invalid(SignatureInvalid::ValueLength));
         }
+        Selection::Verify(key)
+    }
+
+    fn verify_key(
+        key: &HeldKey<'_>,
+        record: &SignatureRecord<'_>,
+        header: &Digest,
+        frame: &Digest,
+    ) -> Result<SignatureStatus, mldsa65::Error> {
+        use SignatureStatus as Status;
+
         let message = signature_message(record.algorithm, record.key_id, header, frame);
         Ok(
             match composite::verify_components(key.public_key, &message, record.value) {
@@ -178,6 +292,14 @@ impl<'a> SignatureInputs<'a> {
             },
         )
     }
+}
+
+/// What the steps before a verification decide.
+enum Selection<'k, 'a> {
+    /// The status is settled and no verification is made.
+    Settled(SignatureStatus),
+    /// The signature is verified under this held key.
+    Verify(&'k HeldKey<'a>),
 }
 
 /// Why a signature could not be verified.
@@ -355,7 +477,7 @@ impl AuthenticationProgress {
             return Ok((Vec::new(), false));
         };
         scope.run_start = self.run_start;
-        let (checks, trusted) = inputs.check_records(fields, &scope)?;
+        let (checks, trusted) = inputs.check_records(fields, &scope, None)?;
         if trusted {
             self.authenticate(kind == Some(super::FrameType::Commit) && scope.eligible);
         }

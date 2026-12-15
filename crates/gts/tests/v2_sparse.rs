@@ -54,8 +54,9 @@ fn sparse_read_refusal_preserves_the_holder_error() {
         suppression: false,
     };
     let mut limits = ReadLimits::default();
+    limits.work.labelling_units = 8;
+    limits.work.cryptographic_units = 9;
     limits.labelling = Some(ReadLabellingLimits {
-        work: purrdf_core::canonical_labelling::Limit::new(8),
         lines_per_fold: 2,
         bytes_per_read: 3,
     });
@@ -69,8 +70,20 @@ fn sparse_read_refusal_preserves_the_holder_error() {
     let fields = record.as_array().unwrap();
     let capacity = fields[1].as_array().unwrap();
     assert_eq!(
-        (&capacity[2], &capacity[3], &capacity[8], &capacity[9]),
-        (&8_u64.into(), &2_u64.into(), &3_u64.into(), &3_u64.into())
+        (
+            &capacity[2],
+            &capacity[3],
+            &capacity[4],
+            &capacity[9],
+            &capacity[10]
+        ),
+        (
+            &8_u64.into(),
+            &9_u64.into(),
+            &2_u64.into(),
+            &3_u64.into(),
+            &3_u64.into()
+        )
     );
     let absent = Value::Array(vec![1_u64.into()]);
     assert_eq!(
@@ -138,7 +151,8 @@ fn sparse_suppression_hides_rows_and_refuses_when_it_needs_a_value() {
     assert_sparse_record(
         &answer,
         concat!(
-            "8a1a040000001a04000000001a040000001b00000010000000001a04000000",
+            "8b1a040000001a040000001b00000100000000001b0000010000000000",
+            "1a040000001b00000010000000001a04000000",
             "1b00000020000000001b00000020000000001b0000002000000000038319052582018101f5",
             "0181018202830019019e820204828502810100f48202028502810101f4820201"
         ),
@@ -181,7 +195,8 @@ fn sparse_unit_lookup_verifies_the_claimed_pack_member() {
     assert_sparse_record(
         &answer,
         concat!(
-            "8a1a040000001a04000000001a040000001b00000010000000001a04000000",
+            "8b1a040000001a040000001b00000100000000001b0000010000000000",
+            "1a040000001b00000010000000001a04000000",
             "1b00000020000000001b00000020000000001b000000200000000003831904d382025820",
             "9d03bcac13cc8d71590fa1a4630b0b75bc5362b1cc55f8c4a128c48cb6c2156b",
             "f40181018202830019012882020281850182020100f48101"

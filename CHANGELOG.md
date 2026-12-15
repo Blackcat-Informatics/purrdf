@@ -32,6 +32,42 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   retained bytes from a queue instead of recursing, so a read's stack use no
   longer depends on its input.
 
+### Changed
+
+- Breaking: a whole GTS generation 2 read enforces one work budget in two
+  credits, `ReadLimits::work` (`ReadWork`): the labelling credit charges the
+  canonical labelling walk at the events of its debit schedule, and the
+  cryptographic credit charges the caller key-input schedule, key unwraps,
+  sealed openings and signature verifications. A failed debit or an observed
+  signal ends the read with `ReadFailure::Stopped`, which names the stage and
+  the nested file. Each credit defaults to the finite `2^40` units, chosen
+  from the default `lines_per_fold` and `bytes_per_read`; a caller that wants no
+  ceiling sets `ReadLimits::work.labelling_units` or `cryptographic_units` to
+  `u64::MAX`, which makes `ReadLimits::is_finite` false. `purrdf_core::canonical_labelling::LabellingCapacity`
+  gains a lifetime for the caller's signal and no longer implements `Copy`,
+  `PartialEq`, `Eq` or `Hash`; `ViewError` gains the `Exhausted` variant.
+- Breaking: the `capacity` record of a GTS generation 2 read result, forward
+  result and sparse answer has eleven fields and states the two credits
+  `labelling_units` and `cryptographic_units` in place of the labelling walk
+  limit. A nested Bundle result states the credits that the outer read and the
+  nested reads before it left at the entry of its key-input schedule, beside
+  the five shared byte and item allowances. A forward result states both
+  credits at `2^64 - 1`, because the forward reader does not yet debit the
+  cryptographic or key-input credit. `ReadLabellingLimits::work` is removed:
+  every fold of a whole read is walked with the limit `2^64 - 1`, so the
+  capacity states every limit that applies. `ConversionCapacity::labelling_units`
+  was a per-fold walk limit with no effect below the engine's own limit; it is
+  now an `Option<u64>` labelling credit for the whole result read. With no
+  credit named, `convert` reads back its own result with no labelling ceiling,
+  and `verify_conversion_proof`, which reads result bytes it did not produce,
+  takes the finite `2^40` of an ordinary whole read. A credit that runs out
+  ends with the new `ConversionError::ReadStopped`, which carries the
+  typed `read_stopped` and its stage. `close_orphan` debits the labelling of
+  the closing index against what the whole read left of the caller's
+  labelling credit, and stops with `ReadFailure::Stopped` before any append
+  when it runs out. The sparse answer states its credits in the new
+  `RangeAnswer::work` field.
+
 ### Security
 
 - Add four versioned secure profiles in `purrdf_validate::profile`: hostile

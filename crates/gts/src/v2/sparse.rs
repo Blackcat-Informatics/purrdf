@@ -161,6 +161,8 @@ pub struct RangeAnswer<'a> {
     pub capacity: ReadCapacity,
     /// Labelling capacities carried in the answer but not applied to a sparse read.
     pub labelling: super::ReadLabellingLimits,
+    /// The credits of the work budget stated in the answer's capacity.
+    pub work: super::ReadWork,
     /// The original query.
     pub query: RangeQuery<'a>,
     /// Segment and index evidence available before any refusal.
@@ -270,6 +272,7 @@ pub fn read_range_with_limits(
         registry_version: crate::v2::REGISTRY_VERSION,
         capacity,
         labelling: limits.labelling.unwrap_or_default(),
+        work: limits.work,
         query,
         scope: read.scope,
         outcome,

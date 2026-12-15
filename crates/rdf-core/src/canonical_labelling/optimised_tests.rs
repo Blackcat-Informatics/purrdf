@@ -58,7 +58,7 @@ fn reference_of(lines: &[Line]) -> Labelled {
 
 fn optimised_of(lines: &[Line], force_search: bool) -> Labelled {
     let set = admit(lines).expect("well formed");
-    optimised::label_set(&set, optimised::ENGINE_LIMIT, force_search, None)
+    optimised::label_set(&set, optimised::ENGINE_LIMIT, force_search, None, None)
         .unwrap_or_else(|halt| panic!("the optimised engine did not label: {halt:?}"))
 }
 
@@ -73,8 +73,8 @@ fn assert_agrees(context: &str, lines: &[Line]) {
     let (oracle, _, oracle_walk) =
         reference::label_walked(&set, reference::ENGINE_LIMIT, false, false, None)
             .expect("labelled");
-    let (result, walk) =
-        optimised::label_walked(&set, optimised::ENGINE_LIMIT, false, None).expect("labelled");
+    let (result, walk) = optimised::label_walked(&set, optimised::ENGINE_LIMIT, false, None, None)
+        .expect("labelled");
     assert_same(context, &oracle, &result);
     assert_eq!(
         (oracle_walk.totals(), oracle_walk.total()),
@@ -411,10 +411,10 @@ impl StopSignal for Raised {
 fn a_raised_stop_signal_stops_the_optimised_engine() {
     let set = admit(&complement_of_cycles(4, 6, false)).expect("well formed");
     let raised = Raised(true);
-    let stopped = optimised::label_set(&set, optimised::ENGINE_LIMIT, false, Some(&raised));
+    let stopped = optimised::label_set(&set, optimised::ENGINE_LIMIT, false, Some(&raised), None);
     assert!(matches!(stopped, Err(Halt::Stopped)), "{stopped:?}");
     let quiet = Raised(false);
-    let done = optimised::label_set(&set, optimised::ENGINE_LIMIT, false, Some(&quiet));
+    let done = optimised::label_set(&set, optimised::ENGINE_LIMIT, false, Some(&quiet), None);
     assert!(done.is_ok());
 }
 
@@ -429,7 +429,7 @@ fn the_optimised_limit_refuses_what_the_reference_refuses_and_nothing_guaranteed
     lines.extend(quadratic_residue_13("w"));
     let set = admit(&lines).expect("well formed");
     let qr = failure_record(0, 13, 13, 78);
-    let refused = optimised::label_set(&set, 0, false, None);
+    let refused = optimised::label_set(&set, 0, false, None, None);
     match &refused {
         Err(Halt::Refused(Refusal::Limit {
             broken_by, nodes, ..
@@ -441,11 +441,11 @@ fn the_optimised_limit_refuses_what_the_reference_refuses_and_nothing_guaranteed
     }
     let oracle = reference::label_set(&set, 0, false).map(|_| ());
     assert_eq!(refused.map(|_| ()).map_err(Halt::expect_refusal), oracle);
-    let labelled =
-        optimised::label_set(&set, optimised::ENGINE_LIMIT, false, None).expect("the search fits");
+    let labelled = optimised::label_set(&set, optimised::ENGINE_LIMIT, false, None, None)
+        .expect("the search fits");
     assert_eq!(labelled.record.broken_by, [qr, qr]);
     let guaranteed = admit(&hub(false)).expect("well formed");
-    assert!(optimised::label_set(&guaranteed, 0, false, None).is_ok());
+    assert!(optimised::label_set(&guaranteed, 0, false, None, None).is_ok());
 }
 
 /// The twin units are those of the search-free run, in the optimised engine as
@@ -718,6 +718,7 @@ fn the_optimised_engine_polls_the_stop_signal_at_each_call() {
             optimised::ENGINE_LIMIT,
             false,
             Some(&After(std::sync::atomic::AtomicU64::new(clear_polls))),
+            None,
         )
     };
     assert!(matches!(run(1), Err(Halt::Stopped)));

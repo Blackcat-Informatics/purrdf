@@ -12,6 +12,7 @@ use core::ops::Range;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
+use purrdf_core::StopSignal;
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError};
@@ -60,6 +61,9 @@ mod report_records;
 mod resync;
 mod sealing;
 mod state;
+mod work;
+pub use work::{BudgetResource, ReadStop, ReadStopped, ReadWork, StageTag, StoppedChild};
+pub(in crate::v2) use work::{Credit, observe};
 
 use blob::{BlobClaim, RebuildBudget, UnitUsage};
 pub use blob::{BlobEntry, ExternalBlob, RebuildResult, RebuildState, UnreferencedUnit};
@@ -178,6 +182,8 @@ pub struct ReadLimits {
     pub second_generation_nesting_depth: usize,
     /// Collect the content digests and canonical checks during the whole read.
     pub labelling: Option<ReadLabellingLimits>,
+    /// The labelling and cryptographic credits of the work budget.
+    pub work: ReadWork,
 }
 
 impl Default for ReadLimits {
@@ -188,18 +194,24 @@ impl Default for ReadLimits {
             second_generation: ReadCapacity::default(),
             second_generation_nesting_depth: 256,
             labelling: None,
+            work: ReadWork::default(),
         }
     }
 }
 
 impl ReadLimits {
-    /// Whether generation detection and every selected reader have finite ceilings.
+    /// Whether generation detection and every selected reader have finite
+    /// ceilings, including both credits of [`ReadLimits::work`]. A caller that
+    /// wants no ceiling sets `work.labelling_units` or `work.cryptographic_units`
+    /// to `u64::MAX`, and this is then `false`.
     #[must_use]
     pub const fn is_finite(self) -> bool {
         self.detection.is_finite()
             && self.first_generation.is_finite()
             && self.second_generation.is_finite()
             && self.second_generation_nesting_depth != usize::MAX
+            && self.work.labelling_units != u64::MAX
+            && self.work.cryptographic_units != u64::MAX
             && match self.labelling {
                 Some(limits) => limits.is_finite(),
                 None => true,
@@ -214,8 +226,12 @@ pub struct ReadLabellingLimits {
     pub lines_per_fold: u64,
     /// Cumulative labelled weight across the own folds and the file fold.
     pub bytes_per_read: u64,
-    /// Limited units available to the labeller for each fold.
-    pub work: Limit,
+    // A whole read walks every fold with the limit `2^64 - 1`: no walk limit is
+    // offered, because a lower one would refuse folds the capacity of the
+    // result does not state. The work of the read is bounded by the whole-read
+    // labelling credit `ReadLimits::work.labelling_units` ([`ReadWork`]), whose
+    // default is the finite `2^40`, chosen against the defaults of
+    // `lines_per_fold` (`2^26`) and `bytes_per_read` (`2^37`) of this type.
 }
 
 impl Default for ReadLabellingLimits {
@@ -223,18 +239,18 @@ impl Default for ReadLabellingLimits {
         Self {
             lines_per_fold: 1 << 26,
             bytes_per_read: 1 << 37,
-            work: Limit::new(0),
         }
     }
 }
 
 impl ReadLabellingLimits {
-    /// Whether every requested labelling dimension has a finite ceiling.
+    /// Whether every requested labelling dimension has a finite ceiling. The
+    /// whole-read labelling credit `ReadLimits::work.labelling_units` bounds
+    /// the labelling work, and [`ReadLimits::is_finite`] requires it to be
+    /// finite.
     #[must_use]
     pub const fn is_finite(self) -> bool {
-        self.lines_per_fold != u64::MAX
-            && self.bytes_per_read != u64::MAX
-            && self.work.get() != u64::MAX
+        self.lines_per_fold != u64::MAX && self.bytes_per_read != u64::MAX
     }
 }
 
@@ -273,6 +289,8 @@ pub struct OpenedFile<'a, 'keys> {
     /// The whole reader's result, without translation between generations.
     pub graph: ReadGraph<'a>,
     header: report_header::ReportHeader<'keys>,
+    /// The cryptographic credit spent by the key-input schedule of this read.
+    key_input_spent: u64,
 }
 
 /// P7 work charged by a shallow whole read. Unlike the delivered fold,
@@ -284,6 +302,10 @@ struct WholeReadCharge {
     rebuilt: u64,
     formed: u64,
     labelled: u64,
+    /// The labelling credit spent.
+    labelling_units: u64,
+    /// The cryptographic credit spent.
+    cryptographic_units: u64,
 }
 
 impl WholeReadCharge {
@@ -312,6 +334,16 @@ impl WholeReadCharge {
         )?;
         capacity.formed_bytes =
             deduct(capacity.formed_bytes, self.formed, "formed_bytes_per_read")?;
+        limits.work.labelling_units = deduct(
+            limits.work.labelling_units,
+            self.labelling_units,
+            "labelling_units",
+        )?;
+        limits.work.cryptographic_units = deduct(
+            limits.work.cryptographic_units,
+            self.cryptographic_units,
+            "cryptographic_units",
+        )?;
         if let Some(labelling) = &mut limits.labelling {
             labelling.bytes_per_read = deduct(
                 labelling.bytes_per_read,
@@ -1051,6 +1083,9 @@ pub enum ReadFailure {
     SegmentOwnFold(u64),
     /// The requested whole-read canonical and labelling report could not run.
     Labelling(Box<ReadLabellingError>),
+    /// The read ended at a failed debit of its work budget or at the caller's
+    /// signal, and returns no result.
+    Stopped(ReadStop),
     /// The report for the nested read could not be retained.
     BundleReport(purrdf_hash::error::IoFailure),
     /// The work receipt disagrees with the allowance supplied to the reader.
@@ -1144,6 +1179,7 @@ impl fmt::Display for ReadFailure {
             Self::Content(error) => error.fmt(f),
             Self::Fold(error) => error.fmt(f),
             Self::Labelling(error) => error.fmt(f),
+            Self::Stopped(stop) => stop.fmt(f),
             Self::BundleReport(error) => error.fmt(f),
             Self::BundleCharge {
                 field,
@@ -1286,6 +1322,10 @@ pub fn read_with_signature_inputs<'a>(
         second_generation: capacity,
         ..ReadLimits::default()
     };
+    let mut evidence = InitialReadEvidence::default();
+    let mut graph_limits = limits;
+    charge_key_inputs(&mut graph_limits, signatures, None, &mut evidence)?;
+    let credit = graph_limits.work.cryptographic_units;
     require_next_item(bytes, capacity)?;
     let opener = match delimit(bytes, 0) {
         Ok(Some(item)) => item,
@@ -1296,10 +1336,15 @@ pub fn read_with_signature_inputs<'a>(
             });
         }
         Err(error) => {
-            let result = GraphReader::new(bytes, capacity, None, None, signatures)
-                .recover_initial(error, None, &mut InitialReadEvidence::default())
+            let mut result = GraphReader::new(bytes, capacity, None, None, signatures)
+                .with_cryptographic_credit(credit)
+                .recover_initial(error, None, &mut evidence)
                 .map(ReadGraph::Second)?;
-            let result = label_and_evaluate_profiles(result, limits, bytes.len())?;
+            if let ReadGraph::Second(graph) = &mut result {
+                graph.whole_read_charge.cryptographic_units += evidence.key_input_spent;
+            }
+            let result =
+                label_and_evaluate_profiles(result, limits, signatures.stop(), bytes.len())?;
             return evaluate_bundle(result, limits, signatures, None);
         }
     };
@@ -1311,7 +1356,8 @@ pub fn read_with_signature_inputs<'a>(
         Generation::First => Ok(ReadGraph::First(crate::reader::read(bytes, true, None))),
         Generation::Second | Generation::Unrecognized => {
             GraphReader::new(bytes, capacity, None, None, signatures)
-                .read_first(opener, generation, &mut InitialReadEvidence::default())
+                .with_cryptographic_credit(credit)
+                .read_first(opener, generation, &mut evidence)
                 .map(ReadGraph::Second)
         }
         generation => Err(ReadError {
@@ -1319,7 +1365,11 @@ pub fn read_with_signature_inputs<'a>(
             failure: ReadFailure::Generation(generation),
         }),
     }?;
-    let result = label_and_evaluate_profiles(result, limits, bytes.len())?;
+    let mut result = result;
+    if let ReadGraph::Second(graph) = &mut result {
+        graph.whole_read_charge.cryptographic_units += evidence.key_input_spent;
+    }
+    let result = label_and_evaluate_profiles(result, limits, signatures.stop(), bytes.len())?;
     evaluate_bundle(result, limits, signatures, None)
 }
 
@@ -1357,12 +1407,15 @@ pub fn read_with_inputs<'a>(
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
 ) -> Result<ReadGraph<'a>, ReadError> {
+    let mut evidence = InitialReadEvidence::default();
+    let mut graph_limits = limits;
+    charge_key_inputs(&mut graph_limits, signatures, sealing, &mut evidence)?;
     let result = read_and_label(
         bytes,
-        limits,
+        graph_limits,
         signatures,
         sealing,
-        &mut InitialReadEvidence::default(),
+        &mut evidence,
         None,
     )?;
     evaluate_bundle(result, limits, signatures, sealing)
@@ -1396,6 +1449,9 @@ struct InitialReadEvidence<'a> {
     closing_read: orphan::ClosingRead,
     nested: bool,
     unopened_charge: WholeReadCharge,
+    /// The cryptographic credit spent by the key-input schedule, which is
+    /// debited before the first byte of the file is read.
+    key_input_spent: u64,
 }
 
 /// Read a whole slice, retaining a typed file finding even when no segment opens.
@@ -1590,6 +1646,39 @@ pub(super) fn read_proof_file<'a, 'keys>(
     )
 }
 
+/// The caller key-input schedule of the cryptographic credit, which precedes
+/// every byte of a file read under any entry point. Its entry is a stage
+/// boundary of its tag. The credit the file stages may use is what is left in
+/// `limits`, and the units spent are recorded in `evidence` for the charge of
+/// the read.
+///
+/// # Errors
+/// The stop of a failed debit or of an observed signal, at offset zero.
+fn charge_key_inputs(
+    limits: &mut ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&super::sealing::SealingInputs>,
+    evidence: &mut InitialReadEvidence<'_>,
+) -> Result<(), ReadError> {
+    let stopped = |stop| ReadError {
+        offset: 0,
+        failure: ReadFailure::Stopped(stop),
+    };
+    observe(signatures.stop(), Some(StageTag::KeyInputValidation)).map_err(stopped)?;
+    let mut cryptographic = Credit::new(limits.work.cryptographic_units, signatures.stop());
+    signatures
+        .debit_key_inputs(&mut cryptographic)
+        .map_err(stopped)?;
+    if let Some(sealing) = sealing {
+        sealing
+            .debit_key_inputs(&mut cryptographic)
+            .map_err(stopped)?;
+    }
+    evidence.key_input_spent = limits.work.cryptographic_units - cryptographic.remaining();
+    limits.work.cryptographic_units = cryptographic.remaining();
+    Ok(())
+}
+
 fn file_outcome_with_evidence<'a, 'keys>(
     bytes: &'a [u8],
     mut limits: ReadLimits,
@@ -1600,6 +1689,10 @@ fn file_outcome_with_evidence<'a, 'keys>(
 ) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
     let source_failure = evidence.source_failure;
     let readers = evidence.readers;
+    // The capacity states the credits before the key input schedule: for a
+    // nested read, the remaining values at its entry.
+    let work = limits.work;
+    charge_key_inputs(&mut limits, signatures, sealing, &mut evidence)?;
     let labelling = *limits
         .labelling
         .get_or_insert_with(ReadLabellingLimits::default);
@@ -1607,10 +1700,15 @@ fn file_outcome_with_evidence<'a, 'keys>(
         readers,
         read: limits.second_generation,
         labelling,
+        work,
         signatures,
     };
     match read_and_label(bytes, limits, signatures, sealing, &mut evidence, proof) {
-        Ok(graph) => Ok(WholeFileRead::Opened(OpenedFile { graph, header })),
+        Ok(graph) => Ok(WholeFileRead::Opened(OpenedFile {
+            graph,
+            header,
+            key_input_spent: evidence.key_input_spent,
+        })),
         Err(error) => {
             let (finding, recovery) = if let Some((finding, refused)) = evidence.recovery {
                 (
@@ -1644,7 +1742,10 @@ fn file_outcome_with_evidence<'a, 'keys>(
                 earlier_damage,
                 recovery,
                 header,
-                charge: evidence.unopened_charge,
+                charge: WholeReadCharge {
+                    cryptographic_units: evidence.key_input_spent,
+                    ..evidence.unopened_charge
+                },
             }))
         }
     }
@@ -1702,14 +1803,19 @@ fn read_and_label<'a>(
         ReadGraph::First(_) => 0,
     };
     let input_length = bytes.len() + extra;
-    label_and_evaluate_profiles(result, limits, input_length)
+    let mut result = label_and_evaluate_profiles(result, limits, signatures.stop(), input_length)?;
+    if let ReadGraph::Second(graph) = &mut result {
+        graph.whole_read_charge.cryptographic_units += evidence.key_input_spent;
+    }
+    Ok(result)
 }
 
-fn label_and_evaluate_profiles(
-    mut result: ReadGraph<'_>,
+fn label_and_evaluate_profiles<'a>(
+    mut result: ReadGraph<'a>,
     limits: ReadLimits,
+    stop: Option<&dyn StopSignal>,
     input_length: usize,
-) -> Result<ReadGraph<'_>, ReadError> {
+) -> Result<ReadGraph<'a>, ReadError> {
     if let ReadGraph::Second(graph) = &mut result {
         graph.whole_read_limits = limits;
     }
@@ -1717,15 +1823,32 @@ fn label_and_evaluate_profiles(
         matches!(&result, ReadGraph::Second(graph) if bundle::reporting_segment(graph).is_some())
             .then(ReadLabellingLimits::default)
     });
-    if let (Some(limits), ReadGraph::Second(graph)) = (labelling, &mut result) {
-        let mut capacity = LabellingCapacity::new(limits.lines_per_fold, limits.bytes_per_read);
+    let credit = limits.work.labelling_units;
+    let stopped = |stop| ReadError {
+        offset: input_length,
+        failure: ReadFailure::Stopped(stop),
+    };
+    // The stage boundary that precedes the labelling of the own folds.
+    if matches!(result, ReadGraph::Second(_)) {
+        observe(stop, Some(StageTag::OwnFoldLabelling)).map_err(stopped)?;
+    }
+    if let (Some(fold_limits), ReadGraph::Second(graph)) = (labelling, &mut result) {
+        let mut capacity =
+            LabellingCapacity::new(fold_limits.lines_per_fold, fold_limits.bytes_per_read)
+                .with_credit(credit, stop);
         let report = graph
-            .label_read(limits.work, &mut capacity)
+            .label_read(Limit::new(u64::MAX), &mut capacity)
             .map_err(|cause| {
                 let offset = match &cause {
                     ReadLabellingError::Segment(error) => error.offset,
                     _ => input_length,
                 };
+                if let ReadLabellingError::Stopped(stop) = &cause {
+                    return ReadError {
+                        offset,
+                        failure: ReadFailure::Stopped(*stop),
+                    };
+                }
                 let failure = match try_boxed(cause) {
                     Ok(cause) => ReadFailure::Labelling(cause),
                     Err(error) => error.into(),
@@ -1737,8 +1860,16 @@ fn label_and_evaluate_profiles(
             failure: error.into(),
         })?);
         graph.whole_read_charge.labelled = capacity.total();
+        graph.whole_read_charge.labelling_units =
+            credit - capacity.remaining_credit().unwrap_or(credit);
     }
-    evaluate_profiles(result, input_length)
+    let result = evaluate_profiles(result, input_length)?;
+    // The last stage boundary: a signal raised after the final debit still
+    // ends the read.
+    if matches!(result, ReadGraph::Second(_)) {
+        observe(stop, None).map_err(stopped)?;
+    }
+    Ok(result)
 }
 
 fn evaluate_profiles(mut result: ReadGraph<'_>, offset: usize) -> Result<ReadGraph<'_>, ReadError> {
@@ -1800,6 +1931,7 @@ fn read_whole_graph<'a>(
                 Some(limits.second_generation_nesting_depth),
                 signatures,
             )
+            .with_cryptographic_credit(limits.work.cryptographic_units)
             .with_sealing(sealing)
             .with_source_failure(evidence.source_failure)
             .with_proof_observation(proof)
@@ -1841,6 +1973,7 @@ fn read_whole_graph<'a>(
                 Some(limits.second_generation_nesting_depth),
                 signatures,
             )
+            .with_cryptographic_credit(limits.work.cryptographic_units)
             .with_sealing(sealing)
             .with_source_failure(evidence.source_failure)
             .with_proof_observation(proof)
@@ -2164,6 +2297,10 @@ struct GraphReader<'a, 'keys> {
     sealing: Option<&'a super::sealing::SealingInputs>,
     failures: super::sealing::OpeningCounts,
     signature_inputs: &'keys SignatureInputs<'keys>,
+    /// The cryptographic credit left for the stages of the file, and what it
+    /// was when the file began.
+    cryptographic: Credit<'keys>,
+    cryptographic_initial: u64,
     proof_observation: Option<&'keys mut super::proof::file::Observations>,
 }
 
@@ -2255,9 +2392,18 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             labelling_size: 0,
             sealing: None,
             failures: super::sealing::OpeningCounts::default(),
+            cryptographic: Credit::new(u64::MAX, signature_inputs.stop()),
+            cryptographic_initial: u64::MAX,
             signature_inputs,
             proof_observation: None,
         }
+    }
+
+    /// Give the file the cryptographic credit its read has left.
+    fn with_cryptographic_credit(mut self, units: u64) -> Self {
+        self.cryptographic = Credit::new(units, self.signature_inputs.stop());
+        self.cryptographic_initial = units;
+        self
     }
 
     fn with_sealing(mut self, sealing: Option<&'a super::sealing::SealingInputs>) -> Self {
@@ -3426,7 +3572,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             decoded: self.payload.charged(),
             rebuilt: self.rebuilt.admitted(),
             formed: self.formed.charged(),
-            labelled: 0,
+            cryptographic_units: self.cryptographic_initial - self.cryptographic.remaining(),
+            ..WholeReadCharge::default()
         };
         Ok(self.graph)
     }
@@ -4689,6 +4836,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 link_holds,
                 eligible,
             },
+            Some(&mut self.cryptographic),
         )?;
         if checks.is_empty() {
             return Ok(false);

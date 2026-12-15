@@ -434,7 +434,7 @@ impl<W: Write> SegmentWriter<W> {
     pub fn close_indexed(
         &mut self,
         limit: Limit,
-        capacity: &mut LabellingCapacity,
+        capacity: &mut LabellingCapacity<'_>,
     ) -> Result<(), SegmentWriteError> {
         self.close_retained(limit, capacity)
     }

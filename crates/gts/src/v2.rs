@@ -74,18 +74,18 @@ pub use rdf::{
     ValueStore,
 };
 pub use read::{
-    BlobEntry, BundleCheck, BundleWriteProblem, DetectionCapacity, ExternalBlob, FileEnd,
-    FileFinding, FrameRecordFinding, FrameRecordParts, FrameSignatures, FrameWireFindings,
+    BlobEntry, BudgetResource, BundleCheck, BundleWriteProblem, DetectionCapacity, ExternalBlob,
+    FileEnd, FileFinding, FrameRecordFinding, FrameRecordParts, FrameSignatures, FrameWireFindings,
     FrameWireResult, FramingDamage, GraphIndexCheck, ItemRefusal, LineageFinding, NestedBundleRead,
     OpenedFile, OrderedContent, ParityRecovery, PayloadDamageReason, PayloadOutcome,
     PayloadUnchecked, ProfileNotChecked, RdfGraph, ReadCapacity, ReadError, ReadFailure, ReadGraph,
-    ReadLabellingLimits, ReadLimits, RebuildResult, RebuildState, RecoveryRefusal, ResyncOpener,
-    ResyncPast, ResyncReach, Resynchronization, SegmentDurability, SegmentExtent, SkippedSegment,
-    SourceReadFailure, StateFold, UncommittedTail, UnopenedFile, UnprotectedTail, UnreferencedUnit,
-    VerifiedBlob, Visibility, WholeFileRead, detect_generation_with_capacity, read,
-    read_second_only_with_file_outcome, read_v2_with_failed_source, read_with_file_outcome,
-    read_with_inputs, read_with_limits, read_with_limits_and_signature_inputs,
-    read_with_signature_inputs,
+    ReadLabellingLimits, ReadLimits, ReadStop, ReadStopped, ReadWork, RebuildResult, RebuildState,
+    RecoveryRefusal, ResyncOpener, ResyncPast, ResyncReach, Resynchronization, SegmentDurability,
+    SegmentExtent, SkippedSegment, SourceReadFailure, StageTag, StateFold, StoppedChild,
+    UncommittedTail, UnopenedFile, UnprotectedTail, UnreferencedUnit, VerifiedBlob, Visibility,
+    WholeFileRead, detect_generation_with_capacity, read, read_second_only_with_file_outcome,
+    read_v2_with_failed_source, read_with_file_outcome, read_with_inputs, read_with_limits,
+    read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
 pub(crate) use read::{ConversionRead, ReportError};
 pub use rows::{DecodedRows, Row, RowHeader, RowOrder};
