@@ -703,3 +703,64 @@ fn the_reader_refuses_out_of_range_numbers_and_admits_the_boundary() {
     let max = decode::<Single>(&codec, b"a = 3.4028235e38", LIMITS).unwrap();
     assert_eq!(max.a, f32::MAX);
 }
+
+#[derive(Model, Debug, PartialEq)]
+enum Step {
+    Stop,
+    Wait(u32),
+    Move(i8, i8),
+    Say { text: String },
+}
+
+#[derive(Model, Debug, PartialEq)]
+struct Plan {
+    steps: std::collections::BTreeMap<String, Step>,
+    gates: std::collections::BTreeMap<Gate, u8>,
+}
+
+#[derive(Model, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Gate {
+    Open,
+    Shut,
+}
+
+/// Every variant shape uses the external representation in TOML, a unit
+/// variant also keys a table, and the document reads back to the same value.
+#[test]
+fn derived_enum_variants_round_trip_in_their_external_toml_form() {
+    let plan = Plan {
+        steps: [
+            ("a", Step::Stop),
+            ("b", Step::Wait(5)),
+            ("c", Step::Move(-1, 2)),
+            (
+                "d",
+                Step::Say {
+                    text: "hi".to_owned(),
+                },
+            ),
+        ]
+        .into_iter()
+        .map(|(key, step)| (key.to_owned(), step))
+        .collect(),
+        gates: [(Gate::Shut, 0), (Gate::Open, 1)].into_iter().collect(),
+    };
+    let toml = Toml::default();
+    let mut out = Vec::new();
+    encode(&toml, &plan, &mut out).unwrap();
+    assert_eq!(
+        std::str::from_utf8(&out).unwrap(),
+        concat!(
+            "\"gates\".\"Open\" = 1\n",
+            "\"gates\".\"Shut\" = 0\n",
+            "\"steps\".\"a\" = \"Stop\"\n",
+            "\"steps\".\"b\".\"Wait\" = 5\n",
+            "\"steps\".\"c\".\"Move\" = [-1, 2]\n",
+            "\"steps\".\"d\".\"Say\".\"text\" = \"hi\"\n",
+        )
+    );
+    let limits = InputLimits {
+        max_bytes: out.len(),
+    };
+    assert_eq!(decode::<Plan>(&toml, &out, limits).unwrap(), plan);
+}

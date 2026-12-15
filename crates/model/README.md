@@ -68,6 +68,50 @@ or `Cow<[u8]>` for a binary scalar. For text, use a borrowed string slice
 when the codec can borrow, `Cow<str>` when it may transform the input, or
 `String` when the model owns the text.
 
+Fixed arrays `[T; N]` map to sequences and refuse input of another length.
+Tuples of one to twelve members map to tuples and refuse another arity.
+`Box<T>` is transparent. `usize` and `isize` use the 64-bit model width on
+every target, and decoding refuses a value outside the platform's range with
+a typed error. `BTreeMap<K, V>` and `HashMap<K, V, FixedState>` map to maps
+with typed keys, so each adapter decides which key types it can carry. A map
+is written in key order, so a hash map on the fixed-key hasher writes the same
+bytes for the same entries whatever its insertion history. A hash map on the
+randomly seeded standard hasher has no mapping. A key that occurs twice in
+the input is refused at its entry.
+
+## Enum representations
+
+An enum without a tag setting uses the external representation in every
+self-describing model codec. A unit variant is its name as text. Any other
+variant is a map with one text key, the variant name, whose value is the
+payload: the value of a newtype variant, a tuple for a tuple variant and a
+record for a record variant. Readers accept a read alias in place of the
+variant name. Because a unit variant is text, it can also key a map in every
+format that has text keys.
+
+The table shows a field `mode` holding each variant shape. YAML output uses
+flow layout with explicit keys, and TOML output uses dotted keys.
+
+| Variant | JSON | YAML | TOML |
+| --- | --- | --- | --- |
+| `Stop` | `"mode":"Stop"` | `? "mode" : "Stop"` | `"mode" = "Stop"` |
+| `Wait(5)` | `"mode":{"Wait":5}` | `? "mode" : {? "Wait" : 5}` | `"mode"."Wait" = 5` |
+| `Move(-1, 2)` | `"mode":{"Move":[-1,2]}` | `? "mode" : {? "Move" : [-1, 2]}` | `"mode"."Move" = [-1, 2]` |
+| `Say { text }` | `"mode":{"Say":{"text":"hi"}}` | `? "mode" : {? "Say" : {? "text" : "hi"}}` | `"mode"."Say"."text" = "hi"` |
+
+CBOR uses the same structure: a text string for a unit variant and a
+one-entry map from the variant name to the payload otherwise.
+
+`ExternalEnumWriter` and `ExternalEnumReader` implement this representation
+over any adapter that carries text, text-keyed maps, tuples and records, so an
+independent codec can reuse it. The reader refuses an unknown variant name, a
+unit variant written as a map, a payload variant written as text and a variant
+map with more than one member, each at the model path of the variant. The
+internal, adjacent and untagged representations need input buffering that
+these streaming codecs do not provide, so they are refused with a typed error
+when written. The XML codec keeps its own element-based variant mapping
+described in [the XML mapping guide](XML.md).
+
 The [independent codec example](examples/independent_codec.rs) implements a
 borrowing application model and a separate binary codec using only the
 public interfaces. It checks the input byte ceiling, retained output prefixes,

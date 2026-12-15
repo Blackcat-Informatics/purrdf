@@ -326,7 +326,7 @@ impl ValueWriter for Writer {
                     Compound::Some => (Kind::Some, ""),
                     Compound::Newtype => (Kind::Newtype, ""),
                     Compound::Variant { .. } | Compound::TaggedVariant { .. } => {
-                        return Err(ModelError::mismatch(path, "YAML enum representation"));
+                        return Err(ModelError::mismatch(path, "external enum representation"));
                     }
                 };
                 if !opening.is_empty() {

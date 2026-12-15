@@ -9,6 +9,12 @@
 //! to `None`. Encoding a missing option omits its record field. TOML has
 //! no null spelling for a map entry, an array element or a present option.
 //!
+//! Enums use the external representation of
+//! [`ExternalEnumWriter`](purrdf_model::ExternalEnumWriter): a unit variant is
+//! its name as a string, and any other variant is a table with one key, the
+//! variant name, whose value is the payload. A document root is a table, so a
+//! root enum value must be a variant with a payload.
+//!
 //! Fresh output uses deterministic key order. It preserves semantic table and
 //! array values rather than their source presentation.
 

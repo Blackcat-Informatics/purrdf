@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Typed JSON and CBOR behavior at the model and wire boundaries.
+//! Typed JSON, CBOR and YAML behavior at the model and wire boundaries.
+use std::collections::{BTreeMap, HashMap};
 use std::{borrow::Cow, error::Error as _};
 
+use purrdf_hash::fixed::FixedState;
 use purrdf_model::{
-    Codec, Compound, Describe, Event, InputLimits, ModelPath, PathSegment, ReadHint, Scalar, Shape,
-    ValueReader, ValueWriter, cbor::Cbor, decode, encode, json::Json,
+    Codec, Compound, Describe, Event, InputLimits, ModelErrorKind, ModelPath, PathSegment,
+    ReadHint, Scalar, Shape, ValueReader, ValueWriter, cbor::Cbor, decode, encode, json::Json,
 };
 
 fn read<'de, T: purrdf_model::Decode<'de>>(
@@ -537,4 +539,356 @@ fn json_sink_refusal_cannot_be_reported_as_complete_output() {
         }
         assert_eq!(sink.accepted, if refuse { &b"["[..] } else { &b"[]"[..] });
     }
+}
+
+#[derive(purrdf_model::Model, Debug, PartialEq, Eq)]
+enum Mode {
+    Off,
+    #[model(alias = "Constant")]
+    Fixed(u32),
+    Range(i8, i8),
+    Named {
+        label: String,
+        weight: Option<u16>,
+    },
+}
+
+#[derive(purrdf_model::Model, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    Low,
+    High,
+}
+
+#[derive(purrdf_model::Model, Debug, PartialEq)]
+struct Settings {
+    mode: Mode,
+    levels: BTreeMap<Level, u8>,
+    by_name: BTreeMap<String, Mode>,
+    hashed: HashMap<String, u8, FixedState>,
+    pair: (bool, Box<Mode>),
+    window: [usize; 2],
+    offset: isize,
+}
+
+fn settings() -> Settings {
+    Settings {
+        mode: Mode::Named {
+            label: "main".to_owned(),
+            weight: Some(3),
+        },
+        levels: BTreeMap::from([(Level::High, 2), (Level::Low, 1)]),
+        by_name: BTreeMap::from([
+            ("a".to_owned(), Mode::Off),
+            ("b".to_owned(), Mode::Fixed(7)),
+            ("c".to_owned(), Mode::Range(-1, 2)),
+        ]),
+        hashed: ["z", "y", "x"]
+            .into_iter()
+            .zip(1..)
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+        pair: (true, Box::new(Mode::Off)),
+        window: [0, usize::MAX],
+        offset: isize::MIN,
+    }
+}
+
+/// Every variant shape, maps, tuples, boxes, fixed arrays and pointer-sized
+/// integers survive JSON, CBOR and YAML, and the JSON bytes state the external
+/// enum representation and the key order of a hash map.
+#[test]
+fn derived_enums_and_maps_round_trip_through_json_cbor_and_yaml() {
+    let value = settings();
+    let json = Json::default();
+    let mut out = Vec::new();
+    encode(&json, &value, &mut out).unwrap();
+    let expected = format!(
+        concat!(
+            r#"{{"mode":{{"Named":{{"label":"main","weight":3}}}},"levels":{{"Low":1,"High":2}},"#,
+            r#""by_name":{{"a":"Off","b":{{"Fixed":7}},"c":{{"Range":[-1,2]}}}},"#,
+            r#""hashed":{{"x":3,"y":2,"z":1}},"pair":[true,"Off"],"#,
+            r#""window":[0,{}],"offset":{}}}"#
+        ),
+        usize::MAX,
+        isize::MIN
+    );
+    assert_eq!(std::str::from_utf8(&out).unwrap(), expected);
+    let limits = InputLimits { max_bytes: 4096 };
+    assert_eq!(decode::<Settings>(&json, &out, limits).unwrap(), value);
+
+    let cbor = Cbor::default();
+    let mut out = Vec::new();
+    encode(&cbor, &value, &mut out).unwrap();
+    assert_eq!(decode::<Settings>(&cbor, &out, limits).unwrap(), value);
+
+    let yaml = purrdf_model::yaml::Yaml::default();
+    let mut out = Vec::new();
+    yaml.encode(&value, &mut out).unwrap();
+    let text = std::str::from_utf8(&out).unwrap();
+    assert!(text.contains(r#"? "b" : {? "Fixed" : 7}, ? "c" : {? "Range" : [-1, 2]}"#));
+    assert_eq!(yaml.decode::<Settings>(text).unwrap(), value);
+}
+
+/// Each refusal of the external representation, map keys, arity, length and
+/// pointer width, beside the neighbouring input that must still decode.
+#[test]
+fn enum_map_and_width_refusals_keep_their_valid_neighbours() {
+    let json = Json::default();
+    let cbor = Cbor::default();
+    let refused = |input: &[u8]| read::<Mode>(&json, input).unwrap_err();
+    for (bad, good, expected) in [
+        (&br#""Of""#[..], &br#""Off""#[..], Mode::Off),
+        (br#"{"Off":null}"#, br#""Off""#, Mode::Off),
+        (br#""Fixed""#, br#"{"Fixed":4}"#, Mode::Fixed(4)),
+        (
+            br#"{"Fixed":4,"Off":null}"#,
+            br#"{"Constant":4}"#,
+            Mode::Fixed(4),
+        ),
+        (
+            br#"{"Range":[1]}"#,
+            br#"{"Range":[1,-2]}"#,
+            Mode::Range(1, -2),
+        ),
+    ] {
+        assert!(matches!(
+            refused(bad).kind(),
+            ModelErrorKind::Mismatch { .. }
+        ));
+        assert_eq!(read::<Mode>(&json, good).unwrap(), expected);
+    }
+    // Wire shapes the external adapter refuses itself, each with the expected
+    // refusal and a valid neighbour. JSON reports no member count, so the
+    // member-count row uses YAML, which does, and the trailing-member row
+    // uses CBOR, which reports none.
+    let yaml = purrdf_model::yaml::Yaml::default();
+    let expect = |error: &purrdf_model::ModelError, expected: &str| {
+        assert!(
+            matches!(error.kind(), ModelErrorKind::Mismatch { expected: found } if *found == expected),
+            "{error:?}"
+        );
+    };
+    expect(&refused(b"5"), "variant name or one-member variant map");
+    expect(&refused(br#"{"Range":5}"#), "tuple variant payload");
+    expect(&refused(br#"{"Named":5}"#), "record variant payload");
+    assert_eq!(
+        read::<Mode>(&json, br#"{"Named":{"label":"x","weight":null}}"#).unwrap(),
+        Mode::Named {
+            label: "x".to_owned(),
+            weight: None
+        }
+    );
+    expect(
+        &read::<Mode>(&cbor, &[0xa1, 0x01, 0x04]).unwrap_err(),
+        "CBOR text field name",
+    );
+    assert_eq!(
+        read::<Mode>(&cbor, &[0xa1, 0x65, b'F', b'i', b'x', b'e', b'd', 0x04]).unwrap(),
+        Mode::Fixed(4)
+    );
+    expect(
+        match yaml
+            .decode::<Mode>(r#"{"Fixed": 4, "Off": null}"#)
+            .unwrap_err()
+            .kind()
+        {
+            purrdf_model::yaml::ErrorKind::Model(error) => error,
+            other => panic!("expected a model error, found {other:?}"),
+        },
+        "one-member variant map",
+    );
+    assert_eq!(
+        yaml.decode::<Mode>(r#"{"Fixed": 4}"#).unwrap(),
+        Mode::Fixed(4)
+    );
+    // {"Range": [1, 2], "Off": null}: the CBOR reader reports no count, so the
+    // second member surfaces where the variant map must end.
+    let extra = [
+        0xa2, 0x65, b'R', b'a', b'n', b'g', b'e', 0x82, 0x01, 0x02, 0x63, b'O', b'f', b'f', 0xf6,
+    ];
+    expect(
+        &read::<Mode>(&cbor, &extra).unwrap_err(),
+        "end of one-member variant map",
+    );
+    let mut single = extra[..10].to_vec();
+    single[0] = 0xa1;
+    assert_eq!(read::<Mode>(&cbor, &single).unwrap(), Mode::Range(1, 2));
+    let error = refused(br#""Of""#);
+    assert_eq!(error.path().unwrap(), [PathSegment::Key("Of".to_owned())]);
+
+    let tagged = {
+        #[derive(purrdf_model::Model)]
+        #[model(tag = "kind")]
+        enum Tagged {
+            Unit,
+        }
+        purrdf_model::check_encoding(&json, &Tagged::Unit).unwrap_err()
+    };
+    assert!(matches!(
+        tagged.kind(),
+        ModelErrorKind::Mismatch {
+            expected: "external enum representation"
+        }
+    ));
+
+    assert!(read::<[u8; 2]>(&json, b"[1,2,3]").is_err());
+    assert_eq!(read::<[u8; 2]>(&json, b"[1,2]").unwrap(), [1, 2]);
+    assert!(read::<(u8, u8)>(&json, b"[1,2,3]").is_err());
+    assert!(read::<(u8, u8)>(&json, b"[1]").is_err());
+    assert_eq!(read::<(u8, u8)>(&json, b"[1,2]").unwrap(), (1, 2));
+
+    let above = (usize::MAX as u128 + 1).to_string();
+    let error = read::<usize>(&json, above.as_bytes()).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ModelErrorKind::Malformed {
+            expected: "usize",
+            ..
+        }
+    ));
+    assert!(read::<usize>(&json, b"-1").is_err());
+    let max = usize::MAX.to_string();
+    assert_eq!(read::<usize>(&json, max.as_bytes()).unwrap(), usize::MAX);
+    let below = (isize::MIN as i128 - 1).to_string();
+    let error = read::<isize>(&json, below.as_bytes()).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ModelErrorKind::Malformed {
+            expected: "isize",
+            ..
+        }
+    ));
+    let min = isize::MIN.to_string();
+    assert_eq!(read::<isize>(&json, min.as_bytes()).unwrap(), isize::MIN);
+
+    // A CBOR map with a repeated text key: {"a": 1, "a": 2}, then distinct keys.
+    let repeated = [0xa2, 0x61, b'a', 0x01, 0x61, b'a', 0x02];
+    let distinct = [0xa2, 0x61, b'a', 0x01, 0x61, b'b', 0x02];
+    let once = |error: purrdf_model::ModelError| {
+        assert!(matches!(
+            error.kind(),
+            ModelErrorKind::Mismatch {
+                expected: "map key supplied once"
+            }
+        ));
+        assert_eq!(error.path().unwrap(), [PathSegment::Index(1)]);
+    };
+    once(read::<BTreeMap<String, u8>>(&cbor, &repeated).unwrap_err());
+    once(read::<HashMap<String, u8, FixedState>>(&cbor, &repeated).unwrap_err());
+    assert_eq!(
+        read::<BTreeMap<String, u8>>(&cbor, &distinct).unwrap(),
+        BTreeMap::from([("a".to_owned(), 1), ("b".to_owned(), 2)])
+    );
+}
+
+/// Replays prepared events, so the public enum adapter can be driven with
+/// wire shapes the shipped codecs never produce.
+struct Script(std::collections::VecDeque<Event<'static>>);
+
+impl<'de> ValueReader<'de> for Script {
+    fn read(
+        &mut self,
+        _: &ModelPath<'_>,
+        _: ReadHint,
+    ) -> Result<Option<Event<'de>>, purrdf_model::ModelError> {
+        Ok(self.0.pop_front())
+    }
+}
+
+fn through_adapter(
+    members: Option<usize>,
+    key: Scalar<'static>,
+) -> Result<Mode, purrdf_model::ModelError> {
+    let mut reader = purrdf_model::ExternalEnumReader::new(Script(
+        [
+            Event::Begin {
+                kind: Compound::Map,
+                members,
+            },
+            Event::Scalar(key),
+            Event::Scalar(Scalar::Unsigned(4)),
+            Event::End,
+        ]
+        .into(),
+    ));
+    <Mode as purrdf_model::Decode>::decode(&ModelPath::root(), &mut reader)
+}
+
+/// A variant key that is not text and a variant map with a declared count
+/// other than one are refused by the public adapter itself, each beside the
+/// neighbouring map that decodes.
+#[test]
+fn the_public_enum_adapter_refuses_a_non_text_key_and_a_wrong_member_count() {
+    let mismatch = |result: Result<Mode, purrdf_model::ModelError>, expected: &str| {
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error.kind(), ModelErrorKind::Mismatch { expected: found } if *found == expected),
+            "{error:?}"
+        );
+    };
+    let text = || Scalar::Text(Cow::Borrowed("Fixed"));
+    mismatch(through_adapter(Some(1), Scalar::Signed(1)), "variant name");
+    assert_eq!(through_adapter(Some(1), text()).unwrap(), Mode::Fixed(4));
+    mismatch(through_adapter(Some(2), text()), "one-member variant map");
+    assert_eq!(through_adapter(None, text()).unwrap(), Mode::Fixed(4));
+}
+
+/// An encoder that writes a unit variant by hand, then whatever follows.
+struct HandWritten {
+    members: usize,
+    follow: bool,
+}
+
+impl purrdf_model::Encode for HandWritten {
+    fn encode(
+        &self,
+        path: &ModelPath<'_>,
+        writer: &mut dyn ValueWriter,
+    ) -> Result<(), purrdf_model::ModelError> {
+        writer.write(
+            path,
+            Event::Begin {
+                kind: Compound::Variant {
+                    name: Cow::Borrowed("Off"),
+                    ordinal: None,
+                    shape: purrdf_model::VariantShape::Unit,
+                },
+                members: Some(self.members),
+            },
+        )?;
+        if self.follow {
+            writer.write(path, Event::Scalar(Scalar::Unsigned(5)))?;
+        }
+        writer.write(path, Event::End)
+    }
+}
+
+/// A hand-written unit variant that declares members, or writes a value
+/// before its end, is refused rather than emitting `["Off",5]`. The derived
+/// unit variant in the same position is written.
+#[test]
+fn the_enum_writer_refuses_a_hand_written_unit_variant_with_a_payload() {
+    let json = Json::default();
+    let mut out = Vec::new();
+    encode(&json, &vec![Mode::Off, Mode::Off], &mut out).unwrap();
+    assert_eq!(out, br#"["Off","Off"]"#);
+    for (members, follow, expected) in [
+        (1, false, "unit variant without members"),
+        (0, true, "end of unit variant"),
+    ] {
+        let mut out = Vec::new();
+        let value = vec![HandWritten { members, follow }];
+        let error = encode(&json, &value, &mut out).unwrap_err();
+        assert!(
+            matches!(error.kind(), ModelErrorKind::Mismatch { expected: found } if *found == expected),
+            "{error:?}"
+        );
+    }
+    let mut out = Vec::new();
+    let value = vec![HandWritten {
+        members: 0,
+        follow: false,
+    }];
+    encode(&json, &value, &mut out).unwrap();
+    assert_eq!(out, br#"["Off"]"#);
 }

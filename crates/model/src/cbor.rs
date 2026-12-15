@@ -8,8 +8,10 @@
 //! refused. Text and bytes retain their distinct types, and definite strings
 //! borrow the input. Typed keys use their own CBOR representations. Records
 //! have text field names. Options use an array of zero or one element, unit
-//! uses null, and newtypes are transparent. This codec does not choose a wire
-//! representation for enum compounds.
+//! uses null, and newtypes are transparent. Enums use the external
+//! representation of [`ExternalEnumWriter`]: a unit variant is its name as a
+//! text string, and any other variant is a one-entry map from the variant name
+//! to the payload.
 
 use std::{borrow::Cow, fmt};
 
@@ -23,8 +25,8 @@ use purrdf_lex::{
 
 use crate::codec::push_resident;
 use crate::{
-    Codec, Compound, Event, ModelError, ModelPath, ReadHint, Scalar, Shape, Sink, ValueReader,
-    ValueWriter,
+    Codec, Compound, Event, ExternalEnumReader, ExternalEnumWriter, ModelError, ModelPath,
+    ReadHint, Scalar, Shape, Sink, ValueReader, ValueWriter,
 };
 
 const POSITIVE_BIGNUM: u64 = 2;
@@ -50,12 +52,14 @@ impl Codec for Cbor {
 
     fn reader<'de>(&self, input: &'de [u8]) -> Result<Reader<'de>, ModelError> {
         Ok(Reader {
-            input,
-            limits: self.limits,
-            at: 0,
-            index: None,
-            frames: Vec::new(),
-            pending: None,
+            events: ExternalEnumReader::new(Items {
+                input,
+                limits: self.limits,
+                at: 0,
+                index: None,
+                frames: Vec::new(),
+                pending: None,
+            }),
         })
     }
 
@@ -64,12 +68,14 @@ impl Codec for Cbor {
         sink: &'out mut S,
     ) -> Result<Writer<'out, S>, ModelError> {
         Ok(Writer {
-            sink,
-            maximum_depth: self.limits.max_depth,
-            depth: 0,
-            frames: Vec::new(),
-            pieces: Vec::new(),
-            wrote_root: false,
+            events: ExternalEnumWriter::new(Definite {
+                sink,
+                maximum_depth: self.limits.max_depth,
+                depth: 0,
+                frames: Vec::new(),
+                pieces: Vec::new(),
+                wrote_root: false,
+            }),
         })
     }
 }
@@ -145,6 +151,22 @@ enum InputFrame<'de> {
 
 /// Source-backed typed CBOR event reader.
 pub struct Reader<'de> {
+    events: ExternalEnumReader<Items<'de>>,
+}
+
+purrdf_hash::debug_non_exhaustive!(Reader<'_> { events });
+
+impl<'de> ValueReader<'de> for Reader<'de> {
+    fn read(
+        &mut self,
+        path: &ModelPath<'_>,
+        hint: ReadHint,
+    ) -> Result<Option<Event<'de>>, ModelError> {
+        self.events.read(path, hint)
+    }
+}
+
+struct Items<'de> {
     input: &'de [u8],
     limits: lex::Limits,
     at: usize,
@@ -153,9 +175,9 @@ pub struct Reader<'de> {
     pending: Option<BorrowedItem<'de>>,
 }
 
-purrdf_hash::debug_non_exhaustive!(Reader<'_> { limits, at });
+purrdf_hash::debug_non_exhaustive!(Items<'_> { limits, at });
 
-impl<'de> Reader<'de> {
+impl<'de> Items<'de> {
     fn refuse(
         &self,
         path: &ModelPath<'_>,
@@ -376,7 +398,7 @@ impl<'de> Reader<'de> {
     }
 }
 
-impl<'de> ValueReader<'de> for Reader<'de> {
+impl<'de> ValueReader<'de> for Items<'de> {
     fn read(
         &mut self,
         path: &ModelPath<'_>,
@@ -468,6 +490,22 @@ struct Piece {
 
 /// Definite-length writer with bytewise deterministic key ordering.
 pub struct Writer<'out, S: ?Sized> {
+    events: ExternalEnumWriter<Definite<'out, S>>,
+}
+
+purrdf_hash::debug_non_exhaustive!(['out, S: ?Sized] Writer<'out, S> { events });
+
+impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
+    fn write(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
+        self.events.write(path, event)
+    }
+
+    fn finish(&mut self, path: &ModelPath<'_>) -> Result<(), ModelError> {
+        self.events.finish(path)
+    }
+}
+
+struct Definite<'out, S: ?Sized> {
     sink: &'out mut S,
     maximum_depth: usize,
     depth: usize,
@@ -476,7 +514,7 @@ pub struct Writer<'out, S: ?Sized> {
     wrote_root: bool,
 }
 
-purrdf_hash::debug_non_exhaustive!(['out, S: ?Sized] Writer<'out, S> { depth, maximum_depth });
+purrdf_hash::debug_non_exhaustive!(['out, S: ?Sized] Definite<'out, S> { depth, maximum_depth });
 
 fn append(path: &ModelPath<'_>, out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), ModelError> {
     let required = out
@@ -509,7 +547,7 @@ fn string(
     append(path, out, bytes)
 }
 
-impl<S: Sink + ?Sized> Writer<'_, S> {
+impl<S: Sink + ?Sized> Definite<'_, S> {
     fn check_depth(&self, path: &ModelPath<'_>) -> Result<(), ModelError> {
         if self.depth == self.maximum_depth {
             return Err(ModelError::mismatch(
@@ -728,7 +766,7 @@ fn verify_members(
     Ok(())
 }
 
-impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
+impl<S: Sink + ?Sized> ValueWriter for Definite<'_, S> {
     fn write(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
         match event {
             Event::Scalar(value) => self.scalar(path, value),
@@ -746,7 +784,7 @@ impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
                     Compound::Some => Kind::Some,
                     Compound::Newtype => Kind::Newtype,
                     Compound::Variant { .. } | Compound::TaggedVariant { .. } => {
-                        return Err(ModelError::mismatch(path, "CBOR enum representation"));
+                        return Err(ModelError::mismatch(path, "external enum representation"));
                     }
                 };
                 if kind.uses_wire_depth() {

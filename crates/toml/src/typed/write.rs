@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use purrdf_model::{
-    Compound, Event, ModelError, ModelPath, Scalar as EventScalar, Sink, ValueWriter,
+    Compound, Event, ExternalEnumWriter, ModelError, ModelPath, Scalar as EventScalar, Sink,
+    ValueWriter,
 };
 
 use super::{Account, temporal};
@@ -11,8 +12,35 @@ use crate::{Bounds, Float, Scalar, cost};
 mod emit;
 
 /// A fresh TOML model writer. The destination is written on completion.
+///
+/// Enums use the external representation of [`ExternalEnumWriter`]: a unit
+/// variant is its name as a string, and any other variant is a table with one
+/// key, the variant name, whose value is the payload.
 #[derive(Debug)]
 pub struct Writer<'out, S: Sink + ?Sized> {
+    events: ExternalEnumWriter<Tree<'out, S>>,
+}
+
+impl<'out, S: Sink + ?Sized> Writer<'out, S> {
+    pub(super) fn new(sink: &'out mut S, bounds: Bounds) -> Self {
+        Self {
+            events: ExternalEnumWriter::new(Tree::new(sink, bounds)),
+        }
+    }
+}
+
+impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
+    fn write(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
+        self.events.write(path, event)
+    }
+
+    fn finish(&mut self, path: &ModelPath<'_>) -> Result<(), ModelError> {
+        self.events.finish(path)
+    }
+}
+
+#[derive(Debug)]
+struct Tree<'out, S: Sink + ?Sized> {
     sink: &'out mut S,
     bounds: Bounds,
     account: Account,
@@ -62,8 +90,8 @@ enum Frame {
     },
 }
 
-impl<'out, S: Sink + ?Sized> Writer<'out, S> {
-    pub(super) fn new(sink: &'out mut S, bounds: Bounds) -> Self {
+impl<'out, S: Sink + ?Sized> Tree<'out, S> {
+    fn new(sink: &'out mut S, bounds: Bounds) -> Self {
         Self {
             sink,
             bounds,
@@ -394,7 +422,7 @@ impl<'out, S: Sink + ?Sized> Writer<'out, S> {
     }
 }
 
-impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
+impl<S: Sink + ?Sized> ValueWriter for Tree<'_, S> {
     fn write(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
         if self.complete {
             return Err(ModelError::mismatch(path, "one TOML document"));

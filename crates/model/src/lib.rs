@@ -135,7 +135,9 @@ pub use purrdf_model_derive::Model;
 
 pub mod cbor;
 mod codec;
+mod collection;
 mod describe;
+mod external;
 pub mod json;
 pub mod layout;
 mod primitive;
@@ -149,6 +151,7 @@ pub use describe::{
     Describe, Description, DescriptionFn, FieldDescription, PositionDescription, RecordMember,
     Shape, VariantAlias, VariantDescription, VariantPayload,
 };
+pub use external::{ExternalEnumReader, ExternalEnumWriter};
 pub use record::{
     DecodeRecord, EncodeRecord, FieldClaim, RecordNames, check_record_name, check_record_names,
     decode_record, read_field, read_model_end, read_position, read_record_fields,

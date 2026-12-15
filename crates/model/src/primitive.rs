@@ -66,6 +66,34 @@ macro_rules! integers {
 integers!(Signed, i128; i8, i16, i32, i64, i128);
 integers!(Unsigned, u128; u8, u16, u32, u64, u128);
 
+/// Pointer-sized integers use the 64-bit model width on every target, so a
+/// description and its encoded values do not depend on the platform. A value
+/// outside the decoding platform's range is refused.
+macro_rules! pointer_sized {
+    ($($int:ty => $kind:ident, $fixed:ty, $wide:ty);+ $(;)?) => {$(
+        impl Describe for $int {
+            fn describe() -> Description {
+                Description { name: None, shape: Shape::$kind(<$fixed>::BITS) }
+            }
+        }
+        impl Encode for $int {
+            fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
+                let value = <$fixed>::try_from(*self)
+                    .map_err(|cause| ModelError::malformed(path, stringify!($int), cause))?;
+                writer.write(path, Event::Scalar(Scalar::$kind(<$wide>::from(value))))
+            }
+        }
+        impl<'de> Decode<'de> for $int {
+            fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
+                let expected = stringify!($int);
+                integer(path, &scalar::<Self>(path, reader, expected)?, expected)
+            }
+        }
+    )+};
+}
+
+pointer_sized!(usize => Unsigned, u64, u128; isize => Signed, i64, i128);
+
 macro_rules! scalar_mapping {
     ($($ty:ty => $kind:ident),+ $(,)?) => {$(
         impl Describe for $ty {

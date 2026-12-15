@@ -40,6 +40,20 @@
   item is assembled once when ready to send to the sink. Scratch includes
   the encoded pieces, their links and the contiguous sink buffer.
 
+### External enums and maps
+
+- The JSON, CBOR, YAML and TOML codecs wrap their readers and writers in the
+  shared external enum adapter. It keeps one small frame per open compound in
+  resident storage so it can close a variant map after its payload, and it
+  reads a variant's name before its payload with no buffering. Internal,
+  adjacent and untagged tags would need buffered input and are refused.
+- A hash map on the fixed-key hasher admits one vector of entry references and
+  sorts it by key before writing, so its output does not depend on insertion
+  history. An ordered map writes in its own order without that vector.
+- The standard ordered map has no fallible insertion, so decoding one
+  allocates its nodes without an admission check. A hash map reserves each
+  entry fallibly and reports a refused reservation as a storage error.
+
 ### Typed XML
 
 - The XML reader projects Lex's depth-bounded document into a flat model
