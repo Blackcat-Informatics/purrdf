@@ -176,6 +176,31 @@ fn a_yaml_alias_expansion_is_bounded_by_the_input() {
     );
 }
 
+#[test]
+fn a_plain_text_document_past_the_default_numeric_work_round_trips() {
+    // Plain text is classified for its length, so the descriptions together
+    // charge more units than the default numeric-work allowance (2^26). Each
+    // description stays under the LinkML string ceiling, so the numeric budget
+    // alone decides. The writer reads its own canonical output back, so the
+    // round trip must hold at this size with no caller-side limit.
+    const CLASSES: usize = 128;
+    let description = "word ".repeat(110_000);
+    let description = description.trim_end();
+    let mut yaml = String::from(
+        "id: https://example.org/corpus\nname: corpus\nmetamodel_version: 1.11.0\ndefault_prefix: ex\nprefixes:\n  ex: https://example.org/\n  linkml: https://example.org/linkml/\nclasses:\n",
+    );
+    for index in 0..CLASSES {
+        let _ = writeln!(yaml, "  Class{index}:\n    description: {description}");
+    }
+    assert!(CLASSES * description.len() > 1 << 26);
+    let document = parse_linkml(&yaml).expect("read the document");
+    let canonical = purrdf_shapes::linkml::write_linkml(&document).expect("write it");
+    assert_eq!(
+        parse_linkml(&canonical).expect("read the canonical YAML"),
+        document
+    );
+}
+
 /// A JSON Schema of `definitions` object definitions, the first with
 /// `properties` properties, each property's schema nested `depth` levels deep
 /// under `allOf`.
