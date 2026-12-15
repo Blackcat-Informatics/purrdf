@@ -4471,6 +4471,21 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
         finish: Option<(usize, crate::governor::lift::DetachedLift)>,
         ctx: &mut EvalCtx<'d, D>,
     ) -> Result<DeliveryAdvance<'a, 'd, D>, EvalError> {
+        self.stage_positive(position, state, finish, ctx)?;
+        self.advance_delivery(DeliveryEvent::PositiveNext { stopped: false }, ctx)
+    }
+
+    /// Retain a positive producer beneath a delivery overlay. A refusal here
+    /// belongs to the producer's own node; once staged, every failure of the
+    /// delivery it drives belongs to that delivery chain, so the caller drives
+    /// it with [`DeliveryEvent::PositiveNext`] outside the producer's result.
+    fn stage_positive<D: DatasetView<Id = I> + Sync>(
+        &mut self,
+        position: OrdinaryPosition<'a>,
+        state: positive_cursor::PositiveExecution<'a, I, P>,
+        finish: Option<(usize, crate::governor::lift::DetachedLift)>,
+        ctx: &EvalCtx<'_, D>,
+    ) -> Result<(), EvalError> {
         if self.first.is_some() {
             self.pending.reserve_next()?;
         }
@@ -4485,7 +4500,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
             },
         );
         self.active = Some(NodeBoundary::delivery_overlay(None));
-        self.advance_delivery(DeliveryEvent::PositiveNext { stopped: false }, ctx)
+        Ok(())
     }
 
     fn advance_delivery<'d: 'a, D: DatasetView<Id = I, ProbePlan = P> + Sync>(
@@ -9051,8 +9066,7 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
             runner.state.active = Some(boundary);
             let pattern = position.pattern();
             let mut function = None;
-            let mut delivered = None;
-            let mut finished_delivery = None;
+            let mut staged_positive = false;
             let result = match (after, completed) {
                 (OrdinaryAfter::BinaryFirst { kind, first, lift }, Ok(child)) => (|| {
                     let mut lift = lift.attach(pattern);
@@ -9120,29 +9134,14 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                 prepared,
                                 &runner.ctx.growth,
                             )?;
-                            return match runner.state.start_positive(
+                            runner.state.stage_positive(
                                 position.clone(),
                                 state,
                                 Some((1, lift.detach())),
                                 runner.ctx,
-                            )? {
-                                DeliveryAdvance::Complete(returned, evaluated) => {
-                                    finished_delivery = Some((returned, evaluated));
-                                    Ok(None)
-                                }
-                                DeliveryAdvance::Descend(next) => {
-                                    current = next;
-                                    Ok(None)
-                                }
-                                DeliveryAdvance::Function(invocation) => {
-                                    function = Some(invocation);
-                                    Ok(None)
-                                }
-                                DeliveryAdvance::Yield { rows, resume } => {
-                                    delivered = Some((rows, resume));
-                                    Ok(None)
-                                }
-                            };
+                            )?;
+                            staged_positive = true;
+                            return Ok(None);
                         }
                         return crate::binop::finish_seeded_join(
                             lift, rows, other, 1, None, runner.ctx,
@@ -9303,29 +9302,14 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                                 lift.detach(),
                                 runner.ctx,
                             )?;
-                            return match runner.state.start_positive(
+                            runner.state.stage_positive(
                                 position.clone(),
                                 state,
                                 None,
                                 runner.ctx,
-                            )? {
-                                DeliveryAdvance::Complete(returned, evaluated) => {
-                                    finished_delivery = Some((returned, evaluated));
-                                    Ok(None)
-                                }
-                                DeliveryAdvance::Descend(next) => {
-                                    current = next;
-                                    Ok(None)
-                                }
-                                DeliveryAdvance::Function(invocation) => {
-                                    function = Some(invocation);
-                                    Ok(None)
-                                }
-                                DeliveryAdvance::Yield { rows, resume } => {
-                                    delivered = Some((rows, resume));
-                                    Ok(None)
-                                }
-                            };
+                            )?;
+                            staged_positive = true;
+                            return Ok(None);
                         }
                         let joined = match kind {
                             OrdinaryBinary::Join => {
@@ -9847,15 +9831,12 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     unreachable!("application body handled before ordinary parents")
                 }
             };
-            if let Some((returned, evaluated)) = finished_delivery {
-                // The retained producer already finished its original boundary.
-                // Unwind its callers without finishing that boundary twice.
-                current = returned;
-                completed = evaluated;
-                continue;
-            }
-            if let Some((rows, resume)) = delivered {
-                return Ok(runner.yield_rows(rows, resume));
+            if staged_positive {
+                // The staged producer owns this node's boundary. A failure while
+                // it delivers belongs to its consumers' chain and leaves this
+                // run like any other delivery failure, never as this node's
+                // result: that would unwind past consumers still holding a block.
+                delivery_event!(DeliveryEvent::PositiveNext { stopped: false });
             }
             if let Some(invocation) = function {
                 return Ok(runner.suspend(invocation));

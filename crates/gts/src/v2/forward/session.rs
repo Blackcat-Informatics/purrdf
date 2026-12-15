@@ -244,13 +244,24 @@ pub enum Event<'a> {
 }
 
 /// Incremental reader for a GTS byte stream.
+///
+/// A `Stream` is at most 16 KiB inline: the per-frame capture, the open
+/// segment and the recovery run are held behind boxes, so a consumer may keep
+/// a stream by value in its own types and futures. The two record hashers and
+/// the previous item's state account for the rest and are not boxed, because
+/// they are touched for every item. A test holds the bound, and growth past it
+/// is a deliberate change.
 #[derive(Debug)]
 pub struct Stream<'keys> {
     input: InputItem,
+    origin: u64,
+    replays: Vec<Replay>,
+    fresh: Vec<Replay>,
     limits: ReadCapacity,
     observed: u64,
     left_out: u64,
-    segment: Option<Segment>,
+    segment: Option<Box<Segment>>,
+    earlier: Earlier,
     next_ordinal: u64,
     skipped_items: Option<u64>,
     skipped_registry: Option<NonZeroU64>,
@@ -259,7 +270,7 @@ pub struct Stream<'keys> {
     context: Context<'keys>,
     stop: Option<Tail>,
     feed_failed: bool,
-    lost: Option<LostRun>,
+    lost: Option<Box<LostRun>>,
     complete_loss: Option<CompleteLoss>,
     last_scanned_end: u64,
     previous: Option<KeptItem>,
@@ -341,18 +352,22 @@ pub struct Resynchronization {
 }
 
 impl Resynchronization {
+    /// `hashed_from_start` states that `hash` covers the file from offset
+    /// zero. A stream started at a later boundary has not hashed the prefix a
+    /// declared past digest covers, so that digest is not checked.
     fn read(
         header: Header<'_>,
         offset: u64,
         reach: ResyncReach,
-        hash: &RecordHasher,
+        (hash, hashed_from_start): (&RecordHasher, bool),
         limit: u64,
     ) -> Option<Self> {
         let declaration = header.resync()?;
         let past = match declaration.past {
             None => ResyncPast::Absent,
             Some(expected)
-                if offset == declaration.offset
+                if hashed_from_start
+                    && offset == declaration.offset
                     && offset <= limit
                     && header.identifier().is_some() =>
             {
@@ -375,9 +390,16 @@ struct KeptItem {
     past: RecordHasher,
 }
 
+/// Retained bytes that recovery reads again, from `at`.
+#[derive(Debug)]
+struct Replay {
+    bytes: Vec<u8>,
+    at: usize,
+}
+
 #[derive(Debug)]
 struct PendingFrame {
-    capture: FrameCapture,
+    capture: Box<FrameCapture>,
     position: u64,
     payload: PendingPayload,
     span_start: Option<u64>,
@@ -1203,8 +1225,74 @@ struct Segment {
     storage: Storage<'static>,
     content_stopped: bool,
     file_end: FileEnd,
+    seal: Seal,
     cadence: Option<Cadence>,
     profile_parity: Option<ParityCadence>,
+}
+
+/// Whether every segment before the live one ended sealed and undamaged, for
+/// [`Stream::sealed_end`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Earlier {
+    Sealed,
+    Unsealed,
+}
+
+/// Where the live segment's committed bytes end, for [`Stream::sealed_end`].
+///
+/// A valid commit ends the committed bytes at its own end, and a transparent
+/// frame or a closing-hint item after it (a cosignature, a parity frame)
+/// moves that end without opening new content. An index frame after the
+/// commit starts a closable writer's closing material, which stays open
+/// through its parity frame and offsets item until its locator closes the
+/// segment at the locator's end. Anything else reopens the segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seal {
+    Open,
+    Committed(u64),
+    Closing,
+    Closed(u64),
+}
+
+impl Seal {
+    const fn after_frame(
+        self,
+        valid_commit: bool,
+        transparent: bool,
+        index: bool,
+        end: u64,
+    ) -> Self {
+        match self {
+            _ if valid_commit => Self::Committed(end),
+            Self::Committed(_) | Self::Closing if index => Self::Closing,
+            Self::Committed(_) if transparent => Self::Committed(end),
+            Self::Closing if transparent => Self::Closing,
+            _ => Self::Open,
+        }
+    }
+
+    const fn after_closing_hint(self, end: u64) -> Self {
+        match self {
+            Self::Committed(_) => Self::Committed(end),
+            Self::Closed(_) => Self::Closed(end),
+            Self::Closing | Self::Open => self,
+        }
+    }
+
+    const fn after_storage_item(self, locator: bool, end: u64) -> Self {
+        match self {
+            Self::Committed(_) | Self::Closing if locator => Self::Closed(end),
+            Self::Committed(_) | Self::Closing => Self::Closing,
+            Self::Open | Self::Closed(_) => Self::Open,
+        }
+    }
+
+    const fn end(self) -> Option<u64> {
+        match self {
+            Self::Committed(end) | Self::Closed(end) => Some(end),
+            Self::Open | Self::Closing => None,
+        }
+    }
 }
 
 fn record_frame_end(
@@ -1253,6 +1341,58 @@ impl<'keys> Stream<'keys> {
         )
     }
 
+    /// Start a stream whose first byte is at file offset `origin`.
+    ///
+    /// Every offset the stream reports (positions, segment ends, tails,
+    /// recovered openers) and the place a resync opener declares are in file
+    /// coordinates, and the first item is treated as the start of the input:
+    /// it must be a segment opener, and a byte that is not one is reported as
+    /// a framing finding, as at offset zero.
+    ///
+    /// The caller holds the invariant that `origin` is a segment start it has
+    /// established. An end reported by [`Stream::sealed_end`] over the same
+    /// file qualifies only when an opener stands there: the end can also
+    /// mark a committed prefix of a segment its writer has not finished, or
+    /// one an indexed writer later closes in place, and a restart there meets
+    /// that segment's remaining frames, not an opener. Findings that relate a segment to the segments
+    /// before it, such as the lineage finding of an opener, see only the
+    /// segments this stream reads, and resync past digests are not checked,
+    /// because the stream has not hashed the bytes before `origin`.
+    ///
+    /// Segment ordinals count the segments this stream reads: the segment at
+    /// `origin` is ordinal zero. A caller that combines reads of one file
+    /// correlates segments by their absolute opener offset, not by ordinal.
+    #[must_use]
+    pub fn starting_at(limits: ReadCapacity, origin: u64) -> Self {
+        Self::new(limits).at_origin(origin)
+    }
+
+    /// Return to the state of [`Stream::starting_at`] for the segment that
+    /// begins at `origin`, with the same capacity and signature inputs.
+    ///
+    /// Everything read so far, including a recorded failure, is discarded, so
+    /// a stream that stopped can read the next segment. A caller that holds a
+    /// [`ResultCursor`] from before the restart creates a new cursor: the
+    /// cursor's baseline and its ordinals belong to the discarded session.
+    pub fn restart_at(&mut self, origin: u64) {
+        let fresh = Self::with_shared_signatures(
+            self.limits,
+            Arc::clone(&self.context.signatures),
+            self.context.sealing,
+            self.context.decode_errors,
+        )
+        .at_origin(origin);
+        *self = fresh;
+    }
+
+    fn at_origin(mut self, origin: u64) -> Self {
+        self.origin = origin;
+        self.input =
+            InputItem::starting_at(origin, self.limits.payload.stored_bytes_per_frame, origin);
+        self.last_scanned_end = origin;
+        self
+    }
+
     fn with_shared_signatures(
         limits: ReadCapacity,
         signatures: Arc<SignatureInputs<'keys>>,
@@ -1261,10 +1401,14 @@ impl<'keys> Stream<'keys> {
     ) -> Self {
         Self {
             input: InputItem::new(0, limits.payload.stored_bytes_per_frame),
+            origin: 0,
+            replays: Vec::new(),
+            fresh: Vec::new(),
             limits,
             observed: 0,
             left_out: 0,
             segment: None,
+            earlier: Earlier::Sealed,
             next_ordinal: 0,
             skipped_items: None,
             skipped_registry: None,
@@ -1414,6 +1558,60 @@ impl<'keys> Stream<'keys> {
                 .as_ref()
                 .map(|segment| segment.authentication.summary(segment.ordinal)),
         }
+    }
+
+    /// The end offset of the last segment when the input fed so far stands
+    /// exactly there, or `None`.
+    ///
+    /// `Some(end)` means the whole input is complete segments and the last
+    /// segment ends exactly at `end` in one of two ways: its last content
+    /// frame is a valid commit, followed only by transparent frames or
+    /// closing-hint items such as a cosignature, or a closable segment's
+    /// closing material (its index frame, parity frame and offsets item after
+    /// its last commit) ends with its locator. Nothing follows: no byte of a partly read item, no
+    /// uncommitted frame, no recovery or unresolved tail, no recorded read
+    /// failure and no failed feed. A commit's validity may come with
+    /// authentication or without it. `end` is the absolute offset of the
+    /// first byte after that commit or locator. Every earlier segment of the
+    /// fed prefix must itself have ended sealed and undamaged: an earlier
+    /// segment left uncommitted or unclosed, a damaged stretch before a
+    /// recovered opener and an unreadable opener make the answer `None` for
+    /// the rest of the stream. Closing material without its
+    /// locator, and bytes of a following opener, even a complete one, make
+    /// the answer `None` until the segment ends again.
+    ///
+    /// A seal marks a committed prefix, not a restart point: a writer can
+    /// still append to the segment, and an indexed writer can close it in
+    /// place after the commit. A restart offset also needs an opener there.
+    ///
+    /// The query allocates nothing, does not disturb a later [`Stream::feed`]
+    /// and never fails. It is stricter than a
+    /// [`PointChange::FileEnd`](super::PointChange::FileEnd) carrying
+    /// [`FileEnd::AtValidCommit`] or [`FileEnd::AtAuthenticatedCommit`], which
+    /// stays set while closing material follows the commit and does not state
+    /// that no tail follows.
+    #[must_use]
+    pub fn sealed_end(&self) -> Option<u64> {
+        if self.feed_failed
+            || self.stop.is_some()
+            || self.lost.is_some()
+            || self.complete_loss.is_some()
+            || self.legacy.is_some()
+            || self.pending.is_some()
+            || self.earlier == Earlier::Unsealed
+        {
+            return None;
+        }
+        let point = self.point(false);
+        let sealed = self.segment.as_ref().and_then(|segment| segment.seal.end());
+        (point.tail.is_none()
+            && matches!(
+                point.file_end,
+                FileEnd::AtValidCommit | FileEnd::AtAuthenticatedCommit
+            )
+            && point.uncommitted_tail.is_none()
+            && sealed == Some(point.position))
+        .then_some(point.position)
     }
 
     /// Record a terminal input source failure with the requested byte count.
@@ -1670,7 +1868,11 @@ impl<'keys> Stream<'keys> {
             // A live pending frame already projects provisional placement.
             output: output.nested(self.complete_loss.is_some()),
         };
-        let mut scope = self.segment.as_ref().map(Segment::end_chain).transpose()?;
+        let mut scope = self
+            .segment
+            .as_deref()
+            .map(Segment::end_chain)
+            .transpose()?;
         let Some(loss) = &self.complete_loss else {
             if let Some(scope) = &mut scope {
                 point.left_out = self.left_out + point.tail.map_or(0, Tail::left_out);
@@ -1977,7 +2179,7 @@ impl<'keys> Stream<'keys> {
                     header,
                     extent.offset,
                     ResyncReach::Walked,
-                    past,
+                    (past, self.origin == 0),
                     self.limits.payload.decoded_bytes_per_read,
                 ),
             ),
@@ -2077,7 +2279,7 @@ impl<'keys> Stream<'keys> {
                     header,
                     recovered.start,
                     ResyncReach::Scanned,
-                    &recovered.past,
+                    (&recovered.past, self.origin == 0),
                     self.limits.payload.decoded_bytes_per_read,
                 )
                 .ok_or(ReadFailure::MissingContent)?;
@@ -2091,6 +2293,7 @@ impl<'keys> Stream<'keys> {
                     self.context.sealing,
                     self.context.decode_errors,
                 );
+                projection.origin = self.origin;
                 projection.context.failures = self.context.failures.try_clone()?;
                 projection.context.payload = budget.clone();
                 projection.context.formed = self.context.formed.clone();
@@ -2227,7 +2430,14 @@ impl<'keys> Stream<'keys> {
         read_failed: bool,
         emit: &mut impl FnMut(Event<'_>),
     ) -> Result<(), ReadFailure> {
-        while self.stop.is_none() && self.lost.is_none() && self.legacy.is_none() {
+        loop {
+            // A recovery applied here queues the bytes that follow it; read
+            // them before projecting again, so recovered frames and any
+            // opener among them reach the projection.
+            self.consume(&[], emit)?;
+            if self.stop.is_some() || self.lost.is_some() || self.legacy.is_some() {
+                break;
+            }
             let Some(loss) = &self.complete_loss else {
                 if ((end || read_failed) && self.project_pending_recovery(emit)?)
                     || (end && self.project_incomplete_recovery(emit)?)
@@ -2378,11 +2588,15 @@ impl<'keys> Stream<'keys> {
         self.span_in_flight = None;
         let replaced = core::mem::replace(
             &mut self.input,
-            InputItem::new(offset, self.limits.payload.stored_bytes_per_frame),
+            InputItem::starting_at(
+                offset,
+                self.limits.payload.stored_bytes_per_frame,
+                self.origin,
+            ),
         );
         let preceding = self.previous.take().map(|item| item.prefix);
         self.resume(offset, damage, recovered, self.previous_link(), emit)?;
-        self.replay_recovery_prefix(start, at, [preceding, Some(replaced.prefix)], emit)?;
+        self.replay_recovery_prefix(start, at, [preceding, Some(replaced.prefix)])?;
         Ok(true)
     }
 
@@ -2494,18 +2708,79 @@ impl<'keys> Stream<'keys> {
         self.retain_legacy = false;
     }
 
+    /// Consume consecutive bytes, then every byte that recovery asks to read
+    /// again, in stream order.
+    ///
+    /// Recovery re-reads retained bytes: the bytes held behind a failed item,
+    /// the rest of a recovered opener's buffer and the prefixes replayed after
+    /// a recovery. Each is queued as a [`Replay`] and read here, before the
+    /// bytes that follow it, so a recovery never calls back into the reader.
+    /// The call depth is constant for every input; the queue holds the
+    /// retained windows that are waiting, each bounded by the read capacity.
     fn consume(
         &mut self,
-        mut bytes: &[u8],
+        bytes: &[u8],
         emit: &mut impl FnMut(Event<'_>),
     ) -> Result<(), ReadFailure> {
-        while !bytes.is_empty() {
-            if matches!(self.stop, Some(Tail::ReadFailed { .. })) {
+        let mut rest = bytes;
+        loop {
+            self.promote_fresh()?;
+            if let Some(mut job) = self.replays.pop() {
+                let left = self.consume_step(&job.bytes[job.at..], emit)?.len();
+                job.at = job.bytes.len() - left;
+                if job.at < job.bytes.len() {
+                    // The slot the pop freed holds it again.
+                    self.replays.push(job);
+                }
+            } else if rest.is_empty() {
                 return Ok(());
+            } else {
+                rest = self.consume_step(rest, emit)?;
+            }
+        }
+    }
+
+    /// Queue `bytes` from offset `at` to be read before everything that
+    /// follows the current step. Queued bytes are read in the order queued.
+    fn defer(&mut self, bytes: Vec<u8>, at: usize) -> Result<(), ReadFailure> {
+        if at < bytes.len() {
+            self.fresh.try_reserve(1)?;
+            self.fresh.push(Replay { bytes, at });
+        }
+        Ok(())
+    }
+
+    fn defer_copy(&mut self, bytes: &[u8]) -> Result<(), ReadFailure> {
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(bytes.len())?;
+        copy.extend_from_slice(bytes);
+        self.defer(copy, 0)
+    }
+
+    /// Put the work queued by the last step on top of the waiting work, so the
+    /// first one queued is read first.
+    fn promote_fresh(&mut self) -> Result<(), ReadFailure> {
+        self.replays.try_reserve(self.fresh.len())?;
+        while let Some(job) = self.fresh.pop() {
+            self.replays.push(job);
+        }
+        Ok(())
+    }
+
+    /// Read `bytes` until they are used up or a step queued work that must be
+    /// read first. The bytes not yet read are returned.
+    fn consume_step<'a>(
+        &mut self,
+        mut bytes: &'a [u8],
+        emit: &mut impl FnMut(Event<'_>),
+    ) -> Result<&'a [u8], ReadFailure> {
+        while !bytes.is_empty() && self.fresh.is_empty() {
+            if matches!(self.stop, Some(Tail::ReadFailed { .. })) {
+                return Ok(&bytes[bytes.len()..]);
             }
             if let Some(legacy) = &mut self.legacy {
                 legacy.append(bytes)?;
-                return Ok(());
+                return Ok(&bytes[bytes.len()..]);
             }
             if self.lost.is_some() {
                 bytes = self.scan(bytes, emit)?;
@@ -2535,7 +2810,7 @@ impl<'keys> Stream<'keys> {
                     },
                     Some(other) => other,
                 });
-                return Ok(());
+                return Ok(&bytes[bytes.len()..]);
             }
             let predecessors = || {
                 self.segment
@@ -2562,7 +2837,7 @@ impl<'keys> Stream<'keys> {
                 self.record_oversized_span(before, &bytes[..consumed])?;
             }
             match step {
-                InputStep::InFlight => return Ok(()),
+                InputStep::InFlight => return Ok(&bytes[bytes.len()..]),
                 InputStep::Lost(_, error) if matches!(error.kind(), DecodeErrorKind::TooLong) => {
                     return Err(ReadFailure::Framing(error));
                 }
@@ -2575,7 +2850,11 @@ impl<'keys> Stream<'keys> {
                     let end = self.input.prefix.end();
                     let item = core::mem::replace(
                         &mut self.input,
-                        InputItem::new(end, self.limits.payload.stored_bytes_per_frame),
+                        InputItem::starting_at(
+                            end,
+                            self.limits.payload.stored_bytes_per_frame,
+                            self.origin,
+                        ),
                     );
                     let past = core::mem::replace(&mut self.item_past, self.past.clone());
                     self.accept_complete(item, past, emit)?;
@@ -2583,7 +2862,7 @@ impl<'keys> Stream<'keys> {
                 }
             }
         }
-        Ok(())
+        Ok(bytes)
     }
 
     fn record_oversized_span(&mut self, before: u64, bytes: &[u8]) -> Result<(), ReadFailure> {
@@ -2638,7 +2917,7 @@ impl<'keys> Stream<'keys> {
         let end = self.input.prefix.end();
         let item = core::mem::replace(
             &mut self.input,
-            InputItem::new(end, self.limits.payload.stored_bytes_per_frame),
+            InputItem::starting_at(end, self.limits.payload.stored_bytes_per_frame, self.origin),
         );
         if self
             .pending
@@ -2693,18 +2972,18 @@ impl<'keys> Stream<'keys> {
                 };
                 Scanner::new(start, past.clone())
             });
-        self.lost = Some(LostRun {
+        self.lost = Some(try_boxed(LostRun {
             offset,
             malformed_end: end,
             end: start,
             scanner,
-        });
+        })?);
         if let Some((_, before, _)) = preceding {
             let remaining = self.scan(before, emit)?;
-            self.consume(remaining, emit)?;
+            self.defer_copy(remaining)?;
         }
         if let Some(initial) = initial {
-            self.consume(initial, emit)?;
+            self.defer_copy(initial)?;
         }
         Ok(())
     }
@@ -2716,7 +2995,7 @@ impl<'keys> Stream<'keys> {
         count: u64,
     ) -> Option<SegmentRecoveryRefusal> {
         if self.next_ordinal == 0
-            && failed.start() == 0
+            && failed.start() == self.origin
             && Item::opener_generation_prefix(failed.bytes()) == Some(Generation::Second)
         {
             // The complete recognized opener still defines a segment when no
@@ -2827,9 +3106,10 @@ impl<'keys> Stream<'keys> {
         let opener = Header::decode_resync(item).map_err(ReadFailure::Wire)?;
         self.observed += 1;
         self.left_out += u64::from(start > damaged_start);
-        self.input = InputItem::new(
+        self.input = InputItem::starting_at(
             start + length as u64,
             self.limits.payload.stored_bytes_per_frame,
+            self.origin,
         );
         emit(Event::Recovered {
             damaged_start,
@@ -2839,7 +3119,7 @@ impl<'keys> Stream<'keys> {
             opener,
             start,
             ResyncReach::Scanned,
-            &past,
+            (&past, self.origin == 0),
             self.limits.payload.decoded_bytes_per_read,
         );
         let mut observation = SegmentOpener::read(
@@ -2861,7 +3141,7 @@ impl<'keys> Stream<'keys> {
             healed: false,
             past,
         });
-        self.consume(&bytes[length..], emit)
+        self.defer(bytes, length)
     }
 
     fn accept_complete(
@@ -2870,7 +3150,7 @@ impl<'keys> Stream<'keys> {
         past: RecordHasher,
         emit: &mut impl FnMut(Event<'_>),
     ) -> Result<(), ReadFailure> {
-        if item.prefix.start() == 0 {
+        if item.prefix.start() == self.origin {
             let generation = item.generation();
             match generation {
                 Generation::First => {
@@ -3176,7 +3456,7 @@ impl<'keys> Stream<'keys> {
             .complete_loss
             .as_ref()
             .expect("the failed item is awaiting a witness");
-        let segment = self.segment.as_ref();
+        let segment = self.segment.as_deref();
         let predecessors = || Self::held_witness_predecessors(segment, loss);
         let before = self.input.prefix.end();
         let lengths = segment.map(|segment| {
@@ -3217,7 +3497,7 @@ impl<'keys> Stream<'keys> {
         let end = self.input.prefix.end();
         let witness = core::mem::replace(
             &mut self.input,
-            InputItem::new(end, self.limits.payload.stored_bytes_per_frame),
+            InputItem::starting_at(end, self.limits.payload.stored_bytes_per_frame, self.origin),
         );
         loss.run.hold_witness(end, delimitable);
         let past = self.item_past.clone();
@@ -3348,7 +3628,7 @@ impl<'keys> Stream<'keys> {
             }
             FailedFrame::BrokenLink => self.settle_pending(None, emit)?,
         }
-        self.consume(held, emit)
+        self.defer(loss.held.into_bytes(), 0)
     }
 
     fn apply_complete_recovery(
@@ -3365,7 +3645,11 @@ impl<'keys> Stream<'keys> {
             let end = self.input.prefix.end();
             core::mem::replace(
                 &mut self.input,
-                InputItem::new(end, self.limits.payload.stored_bytes_per_frame),
+                InputItem::starting_at(
+                    end,
+                    self.limits.payload.stored_bytes_per_frame,
+                    self.origin,
+                ),
             )
             .prefix
         } else {
@@ -3406,7 +3690,6 @@ impl<'keys> Stream<'keys> {
                 Some(failed),
                 Some(held),
             ],
-            emit,
         )
     }
 
@@ -3415,16 +3698,15 @@ impl<'keys> Stream<'keys> {
         start: u64,
         at: u64,
         prefixes: impl IntoIterator<Item = Option<KeptPrefix>>,
-        emit: &mut impl FnMut(Event<'_>),
     ) -> Result<(), ReadFailure> {
         for prefix in prefixes
             .into_iter()
             .flatten()
             .filter(|prefix| prefix.end() > start)
         {
-            let bytes = prefix.whole().ok_or(ReadFailure::MissingContent)?;
-            let skip = at.saturating_sub(prefix.start()).min(bytes.len() as u64) as usize;
-            self.consume(&bytes[skip..], emit)?;
+            let length = prefix.whole().ok_or(ReadFailure::MissingContent)?.len();
+            let skip = at.saturating_sub(prefix.start()).min(length as u64) as usize;
+            self.defer(prefix.into_bytes(), skip)?;
         }
         Ok(())
     }
@@ -3437,7 +3719,7 @@ impl<'keys> Stream<'keys> {
         links: Option<AdjacentLinks>,
         emit: &mut impl FnMut(Event<'_>),
     ) -> Result<(), ReadFailure> {
-        if item.prefix.start() == 0
+        if item.prefix.start() == self.origin
             && Item::opener_generation_prefix(item.prefix.bytes()) != Some(Generation::Second)
         {
             return Err(ReadFailure::Generation(Generation::Unrecognized));
@@ -3449,7 +3731,7 @@ impl<'keys> Stream<'keys> {
         );
         let header = item.elided_opener();
         let (prefix, capture) = item.into_parts();
-        let envelope = capture.as_ref().and_then(FrameCapture::envelope);
+        let envelope = capture.as_deref().and_then(FrameCapture::envelope);
         let links = links.unwrap_or_else(|| {
             self.segment
                 .as_ref()
@@ -3566,6 +3848,11 @@ impl<'keys> Stream<'keys> {
                         finding,
                     });
                 })?;
+            segment.seal = segment.seal.after_storage_item(
+                matches!(claim, crate::v2::forward::storage::Claim::Locator(_))
+                    && segment.storage.closed_by_locator(),
+                prefix.end(),
+            );
             if matches!(
                 claim,
                 crate::v2::forward::storage::Claim::SnapshotLocator(_)
@@ -3581,7 +3868,7 @@ impl<'keys> Stream<'keys> {
             return Ok(());
         }
         let Some(bytes) = prefix.whole() else {
-            if start == 0 {
+            if start == self.origin {
                 return Err(ReadFailure::MissingContent);
             }
             let registry = self
@@ -3660,6 +3947,10 @@ impl<'keys> Stream<'keys> {
                                 finding,
                             });
                         })?;
+                        segment.seal = segment.seal.after_storage_item(
+                            kind == ItemKind::Locator && segment.storage.closed_by_locator(),
+                            prefix.end(),
+                        );
                         if kind == ItemKind::SnapshotLocator {
                             segment.emit_publication(prefix.end(), emit);
                         }
@@ -3680,7 +3971,7 @@ impl<'keys> Stream<'keys> {
                     opener,
                     start,
                     ResyncReach::Walked,
-                    &past,
+                    (&past, self.origin == 0),
                     self.limits.payload.decoded_bytes_per_read,
                 );
                 let observation = SegmentOpener::read(
@@ -3782,7 +4073,7 @@ impl<'keys> Stream<'keys> {
         let ordinal = self.advance_segment(observation.preceding_damage, emit);
         self.skipped_items = None;
         self.skipped_registry = None;
-        self.segment = Some(Segment {
+        let segment = Segment {
             seals: Seals::new(
                 opener
                     .canonical()
@@ -3801,15 +4092,18 @@ impl<'keys> Stream<'keys> {
             storage: Storage::new(opener_length, stream)?,
             content_stopped: false,
             file_end: FileEnd::NoCommit,
+            seal: Seal::Open,
             cadence: stream.then(Cadence::default),
             profile_parity: stream.then(ParityCadence::default),
-        });
+        };
+        self.segment = Some(try_boxed(segment)?);
         emit(Event::Opener(observation));
         Ok(())
     }
 
     fn open_unreadable(&mut self, opener: SegmentOpener, emit: &mut impl FnMut(Event<'_>)) {
         self.advance_segment(opener.preceding_damage, emit);
+        self.earlier = Earlier::Unsealed;
         self.skipped_items = Some(1);
         self.skipped_registry = opener.state.registry();
         emit(Event::Opener(opener));
@@ -3854,7 +4148,13 @@ impl<'keys> Stream<'keys> {
         preceding_damage: Option<Tail>,
         emit: &mut impl FnMut(Event<'_>),
     ) -> u64 {
+        if preceding_damage.is_some() {
+            self.earlier = Earlier::Unsealed;
+        }
         if let Some(previous) = self.segment.take() {
+            if previous.seal.end().is_none() {
+                self.earlier = Earlier::Unsealed;
+            }
             let progress = previous.progress(preceding_damage);
             emit(Event::SegmentClosed(progress));
             if let Some(finding) = previous
@@ -3933,8 +4233,11 @@ impl Segment {
         }
         extent.record(&mut self.spans, false)?;
         self.content.mark_doubt();
-        if !Item::prefix_names_closing_hint(prefix.bytes()) {
+        if Item::prefix_names_closing_hint(prefix.bytes()) {
+            self.seal = self.seal.after_closing_hint(prefix.end());
+        } else {
             self.file_end.observe_uncommitted();
+            self.seal = Seal::Open;
         }
         self.next_position += 1;
         emit(Event::ItemFinding(ItemFinding {
@@ -4181,6 +4484,12 @@ impl Segment {
             kind,
             commit,
             authenticates,
+        );
+        self.seal = self.seal.after_frame(
+            commit.is_some_and(|check| check.valid),
+            envelope.transparent(),
+            kind == Some(FrameType::Index),
+            prefix.end(),
         );
         let event = |payload| Event::Frame {
             segment,
