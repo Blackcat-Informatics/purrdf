@@ -807,6 +807,23 @@ fn projected_resync_offsets(stream: &Stream<'_>, end: bool) -> Vec<u64> {
         .collect()
 }
 
+/// A resync opener declares its place in file coordinates. From a stream
+/// started at a nonzero origin it passes the place check at its file offset
+/// and fails at the offset the same bytes would have from zero.
+#[test]
+fn a_resync_place_is_checked_in_file_coordinates() {
+    let origin = 100_u64;
+    let reads = |declared: u64| {
+        let mut bytes = vec![0x41];
+        bytes.extend(rebased_resync(declared));
+        let mut stream = Stream::starting_at(ReadCapacity::default(), origin);
+        stream.feed(&bytes, |_| {}).unwrap();
+        projected_resync_offsets(&stream, true)
+    };
+    assert_eq!(reads(origin + 1), [origin + 1]);
+    assert_eq!(reads(1), Vec::<u64>::new());
+}
+
 #[test]
 fn scanned_resync_can_replace_a_foreign_dispatch() {
     let mut bytes = vec![0x41];

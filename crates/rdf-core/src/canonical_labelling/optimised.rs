@@ -26,7 +26,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap};
 use std::rc::Rc;
 
-use super::budget::{Debits, Meter, Spent, per_item, rounds};
+use super::budget::{Debits, Meter, Spent, certificate_size, per_item, rounds};
 use super::certificate::{Certificate, Entry, entry_of};
 use super::lines::{Leaf, LineSet};
 use super::reference::{
@@ -478,8 +478,9 @@ struct Nest<'a> {
     /// Whether no node remains free (rule 1).
     discrete: bool,
     /// The check charge of one map over the lines of the call (the labelling
-    /// debit schedule): `sum of 1 + ceil(b(l) / 8)`; `0` when unmetered.
-    line_cost: u128,
+    /// debit schedule): `sum of 1 + ceil(b(l) / 8)`, saturated at the largest
+    /// credit; `0` when unmetered.
+    line_cost: u64,
     /// Nested instances still to run, the smallest source last.
     pending: Vec<(&'a [u8], Inst)>,
     /// The source of the nested call now running.
@@ -505,9 +506,6 @@ struct Branch {
     members: Vec<usize>,
     /// Target index by local node, `usize::MAX` off the target cell.
     target_index: Vec<usize>,
-    /// The check charge of one map over the lines of the call; `0` when
-    /// unmetered.
-    line_cost: u128,
     /// The members visited: every member in a walk, the first in the
     /// search-free run.
     visits: usize,
@@ -573,9 +571,6 @@ struct Engine<'a> {
     stop: Option<&'a dyn StopSignal>,
     /// The debits of this component's run against the read's credit.
     ledger: Debits<'a>,
-    /// The checks of the exchange maps that a walk of this component would
-    /// make where the search-free run did not form them.
-    tied_extra: u128,
     /// The path position of each fixed node of the top component.
     fixed_pos: Vec<Option<u64>>,
     /// Local node of the call under a map check, by node of the top
@@ -611,7 +606,6 @@ impl<'a> Engine<'a> {
             failures: Vec::new(),
             stop,
             ledger: Debits::new(meter),
-            tied_extra: 0,
             fixed_pos: vec![None; n],
             local: vec![usize::MAX; n],
             image: (0..n).collect(),
@@ -752,7 +746,6 @@ impl<'a> Engine<'a> {
             pair,
         } = inst;
         let witnesses = Witnesses::new(node_g.len());
-        let line_cost = self.line_cost(&line_g);
         Ok(Frame::Branch(Box::new(Branch {
             adj,
             pair,
@@ -763,7 +756,6 @@ impl<'a> Engine<'a> {
             target,
             members,
             target_index,
-            line_cost,
             visits: if self.walking { k } else { 1 },
             next: 0,
             best: None,
@@ -866,7 +858,7 @@ impl<'a> Engine<'a> {
         if !components.is_empty() {
             self.ledger.debit(remainder).map_err(spent)?;
         }
-        let line_cost = self.line_cost(call.line_g);
+        let line_cost = u64::try_from(self.line_cost(call.line_g)).unwrap_or(u64::MAX);
         units.fix += split;
         self.explored = self.explored.saturating_add(units);
         self.charge_fixing(fix_sum, split)?;
@@ -1224,14 +1216,20 @@ impl<'a> Engine<'a> {
                 .collect();
             // SEARCH-WITNESSES: the one lookup of the walk, before the
             // certificate is tested against the kept witnesses.
-            self.ledger
-                .debit(b.witnesses.kept() as u128 * per_item(u128::from(child.lambda)))
-                .map_err(spent)?;
+            if self.ledger.metered() {
+                self.ledger
+                    .debit(
+                        b.witnesses.kept() as u128
+                            * per_item(u128::from(certificate_size(&child.cert))),
+                    )
+                    .map_err(spent)?;
+            }
             let known = b.witnesses.complete(&child.cert, by_position);
             // MAP-CHECK: a map formed here is checked once, over the lines of
             // the call. A carried map was paid for where it was formed.
             if let Some(map) = known {
-                self.ledger.debit(b.line_cost).map_err(spent)?;
+                let line_cost = self.line_cost(&b.line_g);
+                self.ledger.debit(line_cost).map_err(spent)?;
                 if self.relate_by(b, &map) {
                     b.own.push(map);
                 }
@@ -1278,7 +1276,7 @@ impl<'a> Engine<'a> {
         if sourced.len() >= 2 && self.ledger.metered() {
             let sizes: u128 = sourced
                 .iter()
-                .map(|(_, tree)| per_item(u128::from(tree.lambda) + 8))
+                .map(|(_, tree)| per_item(u128::from(certificate_size(&tree.cert)) + 8))
                 .sum();
             self.ledger
                 .debit(rounds(sourced.len() as u64) * sizes)
@@ -1292,7 +1290,7 @@ impl<'a> Engine<'a> {
             // MAP-CHECK: each exchange is checked once, when it is formed.
             let exchanges = tied_exchanges(&nested);
             self.ledger
-                .debit(exchanges.len() as u128 * nest.line_cost)
+                .debit(exchanges.len() as u128 * u128::from(nest.line_cost))
                 .map_err(spent)?;
             carried.extend(exchanges);
         } else if self.ledger.metered() {
@@ -1300,32 +1298,27 @@ impl<'a> Engine<'a> {
                 .windows(2)
                 .filter(|pair| pair[0].cert == pair[1].cert)
                 .count();
-            self.tied_extra += tied as u128 * nest.line_cost;
+            self.ledger
+                .add_tied(tied as u128 * u128::from(nest.line_cost));
         }
         // CERTIFICATE: `1 + ceil(lambda(c) / 8)` for the logical size
         // `24 + sum of (8 + |line|) over the entries + the nested sizes`.
-        let lambda = 24
-            + nest
-                .entries
-                .iter()
-                .map(|entry| 8 + entry.encoding().len() as u64)
-                .sum::<u64>()
-            + nested.iter().map(|tree| tree.lambda).sum::<u64>();
-        self.ledger
-            .debit(per_item(u128::from(lambda)))
-            .map_err(spent)?;
         let cert = Certificate {
             s: nest.fixed.len() as u64,
             entries: nest.entries,
             nested: nested.iter().map(|t| t.cert.clone()).collect(),
         };
+        if self.ledger.metered() {
+            self.ledger
+                .debit(per_item(u128::from(certificate_size(&cert))))
+                .map_err(spent)?;
+        }
         let mut child = Child {
             fixed: nest.fixed,
             nested,
             cert,
             rule: if nest.discrete { 1 } else { 2 },
             units: nest.units,
-            lambda,
         };
         Ok(match nest.kind {
             NestKind::Call { n_k } => Event::Tree(Tree::of_child(child, nest.p, n_k), carried),
@@ -1408,9 +1401,6 @@ fn identity_side(cells: &[(usize, usize)], n: usize) -> Side {
 struct Run<'a> {
     engine: Engine<'a>,
     fresh: Inst,
-    fresh_units: u64,
-    /// The debits of the refinement of the fresh start.
-    fresh_spent: u128,
     record: ComponentRecord,
     w: u64,
     smallest_node: usize,
@@ -1439,7 +1429,7 @@ impl<'a> Run<'a> {
             .debit_uncounted(u128::from(record.units.start))
             .map_err(spent)?;
         let (fresh, fresh_units) = engine.fresh()?;
-        let fresh_spent = engine.ledger.spent();
+        engine.ledger.mark_fresh();
         let sizes: Vec<usize> = fresh.pair[0]
             .starts()
             .map(|c| fresh.pair[0].size[c])
@@ -1461,8 +1451,6 @@ impl<'a> Run<'a> {
         Ok(Self {
             engine,
             fresh,
-            fresh_units,
-            fresh_spent,
             record,
             w,
             smallest_node,
@@ -1490,12 +1478,12 @@ impl ComponentRun for Run<'_> {
             // here are its own, made at once unless the walk ends among them.
             let mut totals = std::mem::take(&mut self.engine.walk).totals();
             totals.add(Kind::Start, self.record.units.start);
-            totals.add(Kind::Refine, self.fresh_units);
+            totals.add(Kind::Refine, self.record.units.refine);
             if walk.absorb(&totals) {
                 // The walk pass makes the debits of the search-free pass,
                 // by the same formulas, and the checks of the exchanges it
                 // forms.
-                let replay = self.engine.ledger.spent() + self.engine.tied_extra;
+                let replay = self.engine.ledger.spent() + self.engine.ledger.tied();
                 let debited = self.engine.ledger.debit_uncounted(replay).map_err(spent);
                 return (walk, debited);
             }
@@ -1506,11 +1494,11 @@ impl ComponentRun for Run<'_> {
         let result = self
             .engine
             .charge(Kind::Start, self.record.units.start)
-            .and_then(|()| self.engine.charge(Kind::Refine, self.fresh_units))
+            .and_then(|()| self.engine.charge(Kind::Refine, self.record.units.refine))
             .and_then(|()| {
                 self.engine
                     .ledger
-                    .debit_uncounted(self.fresh_spent)
+                    .debit_uncounted(self.engine.ledger.fresh())
                     .map_err(spent)
             })
             .and_then(|()| self.engine.run(self.fresh.clone(), 0));

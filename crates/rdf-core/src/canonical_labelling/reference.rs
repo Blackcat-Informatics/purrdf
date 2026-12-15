@@ -97,8 +97,6 @@ pub(crate) struct Tree {
     pub(crate) fixed: Vec<(usize, u64)>,
     pub(crate) nested: Vec<Self>,
     pub(crate) cert: Certificate,
-    /// The logical size of `cert`; `0` from the reference engine.
-    pub(crate) lambda: u64,
     /// Branching calls: the target cell, the attaining count and the rule
     /// of the chosen child.
     pub(crate) target: Vec<usize>,
@@ -127,7 +125,6 @@ impl Tree {
             fixed: child.fixed,
             nested: child.nested,
             cert: child.cert,
-            lambda: child.lambda,
             target: Vec::new(),
             attaining: 0,
             child_rule: 0,
@@ -244,9 +241,6 @@ pub(crate) struct Child {
     pub(crate) cert: Certificate,
     pub(crate) rule: u8,
     pub(crate) units: Units,
-    /// The logical size of the certificate (the labelling debit schedule);
-    /// `0` from the reference engine, which makes no debit.
-    pub(crate) lambda: u64,
 }
 
 /// How a call is run.
@@ -633,7 +627,6 @@ impl<'a> Engine<'a> {
                 cert,
                 rule,
                 units,
-                lambda: 0,
             },
             carried,
         ))
