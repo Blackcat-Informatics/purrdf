@@ -3,6 +3,7 @@
 
 //! Source-bound updates over retained lexical and auxiliary postings.
 
+use crate::data_refusal::IndexInvariant;
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
@@ -204,8 +205,7 @@ impl<P: CorpusProfile> TextIndex<P> {
                     };
                     let Some(count) = count else {
                         return ControlFlow::Break(
-                            TextError::data("observed source coverage population is inconsistent")
-                                .into(),
+                            IndexInvariant::ObservedCoverage.into_error().into(),
                         );
                     };
                     counts[ordinal] = count;
@@ -267,7 +267,7 @@ impl<P: CorpusProfile> TextIndex<P> {
                     digest.combine(summary.literal_rows()[usize::from(P::GRAPH_FREE)])?;
                     counts[ordinal] = counts[ordinal]
                         .checked_add(summary.statement_count())
-                        .ok_or_else(|| TextError::data("source coverage population overflow"))?;
+                        .ok_or_else(|| IndexInvariant::CoverageOverflow.into_error())?;
                 }
             }
         }
@@ -522,7 +522,7 @@ fn change_count(
     if let Some(count) = changes.get_mut(&hash) {
         *count = count
             .checked_add(amount)
-            .ok_or_else(|| TextError::data("text source change count overflow"))?;
+            .ok_or_else(|| IndexInvariant::SourceChangeOverflow.into_error())?;
         if *count == 0 {
             changes.remove(&hash);
         }

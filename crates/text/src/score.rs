@@ -98,6 +98,7 @@
 //! predicate IRI is a [`TextError::Config`], and a needle asking about a document
 //! that does not exist is a [`TextError::Data`].
 
+use crate::data_refusal::{DataRefusal, IndexInvariant};
 use crate::query_workspace::{admitted, data_error, overflow, query_error};
 use crate::{TextSource, source::SourceExt};
 use purrdf_sparql_eval::{
@@ -654,9 +655,7 @@ pub fn explain<P: CorpusProfile>(
 ) -> Result<Vec<TermContribution>, TextError> {
     let terms = distinct_terms(needle);
     let Some(partition) = index.partition_key_of(document) else {
-        return Err(TextError::data(format!(
-            "document {document} is not in this index, so there is nothing to explain"
-        )));
+        return Err(DataRefusal::ExplainAbsentDocument { document }.into_error());
     };
     let corpus = index.prepared_corpus(partition)?;
     let query = prepare_terms(index, partition, &corpus, &terms)?;
@@ -927,7 +926,7 @@ fn bounded_order_owned<E: From<TextError>, P: CorpusProfile>(
                                     .is_none_or(|target| window.document < target)
                         }) {
                             return Err(data_error(
-                                "ranked posting seek did not reach its target",
+                                IndexInvariant::PostingSeek.into(),
                                 Some(workspace),
                             )
                             .into());
@@ -948,10 +947,12 @@ fn bounded_order_owned<E: From<TextError>, P: CorpusProfile>(
             if eligible {
                 let (read_document, counts, first_block) = index
                     .read_ranked_posting(state, workspace)?
-                    .ok_or_else(|| data_error("ranked cursor head is absent", Some(workspace)))?;
+                    .ok_or_else(|| {
+                        data_error(IndexInvariant::CursorHead.into(), Some(workspace))
+                    })?;
                 if read_document != document {
                     return Err(data_error(
-                        "ranked cursor head changed within its snapshot",
+                        IndexInvariant::CursorHeadChanged.into(),
                         Some(workspace),
                     )
                     .into());
@@ -976,11 +977,9 @@ fn bounded_order_owned<E: From<TextError>, P: CorpusProfile>(
                 .as_ref()
                 .is_some_and(|window| window.document <= document)
             {
-                return Err(data_error(
-                    "ranked posting cursor did not advance past its head",
-                    Some(workspace),
-                )
-                .into());
+                return Err(
+                    data_error(IndexInvariant::CursorAdvance.into(), Some(workspace)).into(),
+                );
             }
             if window.is_none() && *walked {
                 work.posting_lists = work.posting_lists.checked_add(1).ok_or_else(overflow)?;
@@ -1055,11 +1054,9 @@ fn candidates_owned<E: From<TextError>, P: CorpusProfile>(
                 .checked_add(u64::from(first_block))
                 .ok_or_else(overflow)?;
             if prior.is_some_and(|prior| prior >= document) {
-                return Err(data_error(
-                    "ranked posting cursor did not advance past its head",
-                    Some(workspace),
-                )
-                .into());
+                return Err(
+                    data_error(IndexInvariant::CursorAdvance.into(), Some(workspace)).into(),
+                );
             }
             prior = Some(document);
             admitted(occurrences.push(CandidateOccurrence {
@@ -1229,7 +1226,7 @@ pub(crate) fn score_located_owned<P: CorpusProfile, F: AsRef<[(u32, u64)]>>(
         return Err(query_error(
             workspace,
             NativeDiagnosticKind::Data,
-            format_args!("document {document} is not in this index, so there is nothing to score"),
+            DataRefusal::ScoreAbsentDocument { document },
         )?);
     };
     let corpus = index.prepared_corpus_owned(partition, workspace)?;

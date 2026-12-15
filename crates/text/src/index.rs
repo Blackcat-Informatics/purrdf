@@ -70,6 +70,7 @@
 //! their labels. The crate's test suite pins this with an adversarial test
 //! rather than leaving it implied.
 
+use crate::data_refusal::{DataRefusal, IndexInvariant};
 use purrdf_hash::Domain;
 use purrdf_hash::frame::frame_le;
 use purrdf_lex::allocation::shared::Shared;
@@ -462,14 +463,14 @@ impl SourceCoverage {
         represented: Vec<u128>,
     ) -> Result<Self, TextError> {
         if represented.len() != config.predicates().len() {
-            return Err(TextError::data(
-                "source coverage does not match configured predicate count",
-            ));
+            return Err(DataRefusal::CoverageShape {
+                configured: config.predicates().len(),
+                observed: represented.len(),
+            }
+            .into_error());
         }
         if !dataset_holds_statements && represented.iter().any(|&count| count != 0) {
-            return Err(TextError::data(
-                "an empty source has nonzero predicate coverage",
-            ));
+            return Err(DataRefusal::EmptySourceCoverage.into_error());
         }
         Ok(Self::of_counts(
             dataset_holds_statements,
@@ -591,9 +592,7 @@ impl PartitionStats {
     /// Construct exact native partition statistics from maintained populations.
     pub fn from_counts(document_count: u64, total_tokens: u64) -> Result<Self, TextError> {
         if document_count == 0 && total_tokens != 0 {
-            return Err(TextError::data(
-                "an empty scoring population has nonzero tokens",
-            ));
+            return Err(DataRefusal::EmptyPopulationTokens { total_tokens }.into_error());
         }
         Ok(Self {
             document_count,
@@ -1044,10 +1043,9 @@ impl<P: CorpusProfile> TextIndex<P> {
         &self,
         partition: &PartitionKey<P>,
     ) -> Result<PreparedCorpus<'_>, TextError> {
-        let at = self
-            .partition_index(partition)
-            .ok_or_else(|| TextError::data("ranking partition is absent"))?
-            as usize;
+        let at =
+            self.partition_index(partition)
+                .ok_or_else(|| IndexInvariant::RankingPartition.into_error())? as usize;
         let documents = self.partitions[at].stats.document_count;
         let totals = &self.partitions[at].field_totals;
         if self.ranking.uses_field_populations() {
@@ -1162,7 +1160,7 @@ impl<P: CorpusProfile> TextIndex<P> {
     /// Fill an inline field buffer, spilling for the profile's actual field count.
     pub(crate) fn field_inputs(&self, document: u32, term: &str) -> Result<FieldInputs, TextError> {
         if self.document(document).is_none() {
-            return Err(TextError::data("field input names an absent document"));
+            return Err(DataRefusal::FieldInputDocument { document }.into_error());
         }
         let frequencies = self.posted_frequencies(document, term).unwrap_or(&[]);
         crate::source::SourceExt::field_inputs_from_counts_owned(
@@ -1322,7 +1320,7 @@ impl<P: CorpusProfile> TextIndex<P> {
             (*self.partitions[at]).clone()
         } else {
             if !added {
-                return Err(TextError::data("removed document has no partition"));
+                return Err(IndexInvariant::RemovedDocumentPartition.into_error());
             }
             PartitionRow {
                 key: PartitionKey {
@@ -1345,14 +1343,14 @@ impl<P: CorpusProfile> TextIndex<P> {
             } else {
                 before.checked_sub(amount)
             }
-            .ok_or_else(|| TextError::data("partition population or token count is inconsistent"))
+            .ok_or_else(|| IndexInvariant::PartitionPopulation.into_error())
         };
         row.members = adjust(row.members, 1)?;
         row.stats.document_count =
             adjust(row.stats.document_count, u64::from(document.length != 0))?;
         row.stats.total_tokens = adjust(row.stats.total_tokens, document.length)?;
         if fields.len() != row.field_totals.len() {
-            return Err(TextError::data("partition field shape is inconsistent"));
+            return Err(IndexInvariant::PartitionFieldShape.into_error());
         }
         for ((total, population), &length) in row
             .field_totals
@@ -1365,7 +1363,7 @@ impl<P: CorpusProfile> TextIndex<P> {
             } else {
                 total.checked_sub(u128::from(length))
             }
-            .ok_or_else(|| TextError::data("partition field token total is inconsistent"))?;
+            .ok_or_else(|| IndexInvariant::PartitionFieldTotal.into_error())?;
             *population = adjust(*population, u64::from(length != 0))?;
         }
         if row.members == 0 {
@@ -2703,9 +2701,8 @@ fn analyze_rows<P: CorpusProfile>(
                 let ordinal = match ordinals.get(&projection.text) {
                     Some(&ordinal) => ordinal,
                     None => {
-                        let ordinal = u32::try_from(dictionary.len()).map_err(|_| {
-                            TextError::data("term dictionary exceeds the u32 ordinal space")
-                        })?;
+                        let ordinal = u32::try_from(dictionary.len())
+                            .map_err(|_| IndexInvariant::TermOrdinals.into_error())?;
                         dictionary.push(projection.text.clone());
                         ordinals.insert(projection.text.clone(), ordinal);
                         ordinal
@@ -2720,9 +2717,9 @@ fn analyze_rows<P: CorpusProfile>(
                         predicate_lengths.push((predicate, 1));
                     }
                 }
-                position = position.checked_add(1).ok_or_else(|| {
-                    TextError::data("document exceeds the u32 token position space")
-                })?;
+                position = position
+                    .checked_add(1)
+                    .ok_or_else(|| IndexInvariant::DocumentTokenPositions.into_error())?;
             }
             // The native token walk has consumed the lexical view. Han replay
             // reads normalized text, while SurfaceIndex consumes surface/spans
@@ -2763,9 +2760,9 @@ fn build_occurrence_order<P: CorpusProfile>(
 
 /// `total / count`, exactly, in fixed point.
 fn check_document_count(count: usize) -> Result<(), TextError> {
-    u32::try_from(count).map(|_| ()).map_err(|_| TextError::data(format!(
-        "the dataset yields {count} documents, which exceeds the u32 document-id space this index addresses"
-    )))
+    u32::try_from(count)
+        .map(|_| ())
+        .map_err(|_| DataRefusal::DocumentIdentifiers { documents: count }.into_error())
 }
 
 fn exact_average(total: u64, count: u64) -> Result<Fixed, TextError> {

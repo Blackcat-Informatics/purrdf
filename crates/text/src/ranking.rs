@@ -8,6 +8,7 @@
 //! single-field profile uses exactly the same operations. See `RANKING.md` for
 //! the arithmetic, bound proof, and independent conformance reference.
 
+use crate::data_refusal::DataRefusal;
 use crate::query_workspace::{QueryString, admitted, arithmetic_error, data_error, query_error};
 use purrdf_core::{FastSet, SmallVec, TermValue};
 use purrdf_hash::frame::frame_le;
@@ -483,9 +484,7 @@ impl<'p> PreparedCorpus<'p> {
         totals: &[u128],
     ) -> Result<Self, TextError> {
         if profile.uses_field_populations() {
-            return Err(TextError::data(
-                "this ranking profile requires explicit field populations",
-            ));
+            return Err(DataRefusal::FieldPopulationsRequired.into_error());
         }
         Self::validate(profile, documents, totals, &[])
     }
@@ -507,9 +506,12 @@ impl<'p> PreparedCorpus<'p> {
         populations: &[u64],
     ) -> Result<Self, TextError> {
         if !profile.uses_field_populations() || populations.len() != profile.fields.len() {
-            return Err(TextError::data(
-                "field populations require their ranking mode and one count per field",
-            ));
+            return Err(DataRefusal::FieldPopulationShape {
+                populations_mode: profile.uses_field_populations(),
+                fields: profile.fields.len(),
+                populations: populations.len(),
+            }
+            .into_error());
         }
         Self::validate(profile, documents, totals, populations)
     }
@@ -542,9 +544,11 @@ impl<'p> PreparedCorpus<'p> {
                 return Err(query_error(
                     workspace,
                     NativeDiagnosticKind::Data,
-                    format_args!(
-                        "field populations require their ranking mode and one count per field"
-                    ),
+                    DataRefusal::FieldPopulationShape {
+                        populations_mode: true,
+                        fields: profile.fields.len(),
+                        populations: populations.len(),
+                    },
                 )?);
             }
             Self::validate_owned(profile, documents, totals, populations, workspace)
@@ -564,7 +568,10 @@ impl<'p> PreparedCorpus<'p> {
             return Err(query_error(
                 workspace,
                 NativeDiagnosticKind::Data,
-                format_args!("corpus population or field count exceeds the ranking profile"),
+                DataRefusal::CorpusFieldCount {
+                    fields: profile.fields.len(),
+                    totals: totals.len(),
+                },
             )?);
         }
         for (at, &total) in totals.iter().enumerate() {
@@ -573,7 +580,12 @@ impl<'p> PreparedCorpus<'p> {
                 return Err(query_error(
                     workspace,
                     NativeDiagnosticKind::Data,
-                    format_args!("a field population or token total exceeds its corpus bound"),
+                    DataRefusal::CorpusFieldBound {
+                        field: at,
+                        documents,
+                        population,
+                        total,
+                    },
                 )?);
             }
         }
@@ -628,9 +640,7 @@ impl<'p> PreparedCorpus<'p> {
                 return Err(query_error(
                     workspace,
                     NativeDiagnosticKind::Data,
-                    format_args!(
-                        "prepared query terms must be nonempty, distinct and strictly sorted"
-                    ),
+                    DataRefusal::QueryTermOrder,
                 )?);
             }
             prior = Some(term);
@@ -640,9 +650,7 @@ impl<'p> PreparedCorpus<'p> {
                 return Err(query_error(
                     workspace,
                     NativeDiagnosticKind::Data,
-                    format_args!(
-                        "distinct query document frequencies exceed all tokens in their corpus"
-                    ),
+                    DataRefusal::QueryFrequencyTotal,
                 )?);
             }
             let idf = inverse_document_frequency(self.documents, frequency, native)?;
@@ -770,17 +778,17 @@ impl PreparedQuery<'_, '_> {
     pub fn contribution(&self, ordinal: usize, fields: &[FieldInput]) -> Result<Fixed, TextError> {
         let workspace = self.workspace.is_bounded().then_some(&self.workspace);
         if self.corpus.documents == 0 {
-            return Err(data_error(
-                "an empty corpus contains no document to score",
-                workspace,
-            ));
+            return Err(data_error(DataRefusal::EmptyCorpus, workspace));
         }
         let (df, idf) = self
             .term_statistics(ordinal)
-            .ok_or_else(|| data_error("query term ordinal is absent", workspace))?;
+            .ok_or_else(|| data_error(DataRefusal::QueryTermOrdinal { ordinal }, workspace))?;
         if fields.len() != self.corpus.profile.fields.len() {
             return Err(data_error(
-                "document field count disagrees with its ranking profile",
+                DataRefusal::DocumentFieldCount {
+                    expected: self.corpus.profile.fields.len(),
+                    actual: fields.len(),
+                },
                 workspace,
             ));
         }
@@ -855,14 +863,14 @@ impl PreparedQuery<'_, '_> {
     /// the exact profile bound.
     pub fn score(&self, terms: &[Vec<FieldInput>]) -> Result<BoundedScore, TextError> {
         if self.corpus.documents == 0 {
-            return Err(TextError::data(
-                "an empty corpus contains no document to score",
-            ));
+            return Err(DataRefusal::EmptyCorpus.into_error());
         }
         if terms.len() != self.terms.len() {
-            return Err(TextError::data(
-                "document term count disagrees with its prepared query",
-            ));
+            return Err(DataRefusal::QueryTermCount {
+                expected: self.terms.len(),
+                actual: terms.len(),
+            }
+            .into_error());
         }
         let mut score = Fixed::ZERO;
         let mut frequencies =
@@ -873,21 +881,15 @@ impl PreparedQuery<'_, '_> {
                 .map(|field| field.length)
                 .ne(terms[0].iter().map(|field| field.length))
             {
-                return Err(TextError::data(
-                    "one document has inconsistent field lengths across query terms",
-                ));
+                return Err(DataRefusal::FieldLengthsDisagree.into_error());
             }
             let contribution = self.contribution(ordinal, fields)?;
             for (sum, field) in frequencies.iter_mut().zip(fields) {
-                *sum = sum.checked_add(field.term_frequency).ok_or_else(|| {
-                    TextError::data(
-                        "distinct query term frequencies exceed the document field length",
-                    )
-                })?;
+                *sum = sum
+                    .checked_add(field.term_frequency)
+                    .ok_or_else(|| DataRefusal::TermFrequencyExceedsLength.into_error())?;
                 if *sum > field.length {
-                    return Err(TextError::data(
-                        "distinct query term frequencies exceed the document field length",
-                    ));
+                    return Err(DataRefusal::TermFrequencyExceedsLength.into_error());
                 }
             }
             score = score.checked_add(contribution)?;
@@ -910,19 +912,32 @@ fn validate_field(
 ) -> Result<(), TextError> {
     if input.term_frequency > input.length || u128::from(input.length) > total {
         return Err(data_error(
-            "field frequency, length, and corpus total are inconsistent",
+            DataRefusal::FieldInputInconsistent {
+                term_frequency: input.term_frequency,
+                length: input.length,
+                total,
+            },
             workspace,
         ));
     }
     if total - u128::from(input.length) > u128::from(remaining) * u128::from(u64::MAX) {
         return Err(data_error(
-            "the remaining corpus cannot hold the declared field total",
+            DataRefusal::RemainingCorpusTotal {
+                total,
+                length: input.length,
+                remaining,
+            },
             workspace,
         ));
     }
     if (documents == 0 && input.length != 0) || (df == 0 && input.term_frequency != 0) {
         return Err(data_error(
-            "a nonempty document or term cannot belong to an empty corpus or posting list",
+            DataRefusal::EmptyCorpusMember {
+                documents,
+                document_frequency: df,
+                term_frequency: input.term_frequency,
+                length: input.length,
+            },
             workspace,
         ));
     }
@@ -938,7 +953,10 @@ fn inverse_document_frequency(
 ) -> Result<Fixed, TextError> {
     if frequency > documents {
         return Err(data_error(
-            "document frequency exceeds its corpus population",
+            DataRefusal::DocumentFrequency {
+                frequency,
+                documents,
+            },
             workspace,
         ));
     }

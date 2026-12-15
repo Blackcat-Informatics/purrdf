@@ -9,6 +9,7 @@ use super::{
     MatchProjection, SubstringMatch, SurfaceIndex,
     postings::{self, GramPosting},
 };
+use crate::data_refusal::DataRefusal;
 use crate::{CorpusProfile, GraphLanguage, TextError};
 use std::fmt;
 
@@ -253,9 +254,7 @@ impl<P: CorpusProfile> SurfaceIndex<P> {
     ) -> Result<SubstringReport<'_, P>, TextError> {
         let terms = self.analyzer.substring_terms(fragment)?;
         let [needle] = terms.as_slice() else {
-            return Err(TextError::data(
-                "substring query must normalize to one nonempty span",
-            ));
+            return Err(DataRefusal::SubstringSpan.into_error());
         };
         let mut budget = Budget {
             limits: self.analyzer.profile().substring_limits(),

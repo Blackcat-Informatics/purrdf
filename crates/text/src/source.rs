@@ -3,6 +3,7 @@
 
 //! Immutable caller-owned text snapshots used by the native relations.
 
+use crate::data_refusal::{DataRefusal, IndexInvariant};
 use crate::query_workspace::{QueryString, admitted, data_error};
 use crate::ranking::{FieldInputs, PreparedCorpus};
 use crate::{
@@ -259,7 +260,7 @@ pub(crate) trait SourceExt<P: CorpusProfile>: TextSource<P> {
                 || !window.block.iter().chain(window.suffix.iter()).all(valid)
             {
                 return Err(data_error(
-                    "ranked posting window has malformed bounds",
+                    IndexInvariant::PostingWindow.into(),
                     Some(workspace),
                 ));
             }
@@ -272,19 +273,15 @@ pub(crate) trait SourceExt<P: CorpusProfile>: TextSource<P> {
         workspace: &WorkspaceCapability,
     ) -> Result<Self::Document<'_>, TextError> {
         self.read_document(document, workspace)?
-            .ok_or_else(|| data_error("source reference names an absent document", Some(workspace)))
+            .ok_or_else(|| data_error(DataRefusal::SourceDocument { document }, Some(workspace)))
     }
     fn required_term(
         &self,
         term: u32,
         workspace: &WorkspaceCapability,
     ) -> Result<Self::Term<'_>, TextError> {
-        self.read_term(term, workspace)?.ok_or_else(|| {
-            data_error(
-                "source occurrence names an absent dictionary term",
-                Some(workspace),
-            )
-        })
+        self.read_term(term, workspace)?
+            .ok_or_else(|| data_error(DataRefusal::SourceTerm { term }, Some(workspace)))
     }
     fn analyzer_fingerprint(&self) -> [u8; 32] {
         self.config().analyzer().fingerprint()
@@ -311,7 +308,7 @@ pub(crate) trait SourceExt<P: CorpusProfile>: TextSource<P> {
         };
         self.partition_at(ordinal)
             .map(|(key, _)| Some(key))
-            .ok_or_else(|| data_error("document names an absent partition", Some(workspace)))
+            .ok_or_else(|| data_error(IndexInvariant::DocumentPartition.into(), Some(workspace)))
     }
     fn prepared_corpus_owned(
         &self,
@@ -320,16 +317,16 @@ pub(crate) trait SourceExt<P: CorpusProfile>: TextSource<P> {
     ) -> Result<PreparedCorpus<'_>, TextError> {
         let key = self
             .partition_key_owned(key, workspace)?
-            .ok_or_else(|| data_error("ranking partition is absent", Some(workspace)))?;
+            .ok_or_else(|| data_error(IndexInvariant::RankingPartition.into(), Some(workspace)))?;
         let stats = self.partition_stats(key).ok_or_else(|| {
-            data_error("ranking partition statistics are absent", Some(workspace))
+            data_error(IndexInvariant::PartitionStatistics.into(), Some(workspace))
         })?;
         let totals = self
             .field_totals(key)
-            .ok_or_else(|| data_error("ranking field totals are absent", Some(workspace)))?;
+            .ok_or_else(|| data_error(IndexInvariant::FieldTotals.into(), Some(workspace)))?;
         let populations = self
             .field_populations(key)
-            .ok_or_else(|| data_error("ranking field populations are absent", Some(workspace)))?;
+            .ok_or_else(|| data_error(IndexInvariant::FieldPopulations.into(), Some(workspace)))?;
         PreparedCorpus::from_index_owned(
             self.ranking_profile(),
             stats.document_count(),
@@ -344,9 +341,12 @@ pub(crate) trait SourceExt<P: CorpusProfile>: TextSource<P> {
         frequencies: &[(u32, u64)],
         workspace: &WorkspaceCapability,
     ) -> Result<FieldInputs, TextError> {
-        let document_row = self
-            .read_document(document, workspace)?
-            .ok_or_else(|| data_error("field input names an absent document", Some(workspace)))?;
+        let document_row = self.read_document(document, workspace)?.ok_or_else(|| {
+            data_error(
+                DataRefusal::FieldInputDocument { document },
+                Some(workspace),
+            )
+        })?;
         assemble_fields_owned(
             document,
             document_row.predicate_lengths(),
@@ -359,7 +359,7 @@ pub(crate) trait SourceExt<P: CorpusProfile>: TextSource<P> {
                     .predicates()
                     .get(predicate as usize)
                     .ok_or_else(|| {
-                        data_error("posting names an absent predicate", Some(workspace))
+                        data_error(DataRefusal::PostingPredicate { predicate }, Some(workspace))
                     })?;
                 self.ranking_profile().field_for(predicate)
             },
@@ -477,17 +477,9 @@ pub(crate) fn phrase_bound<P: CorpusProfile, S: TextSource<P>>(
         let ordinal = usize::try_from(ordinal).map_err(|_| crate::query_workspace::overflow())?;
         let document = source
             .occurrence_document_at(ordinal, workspace)?
-            .ok_or_else(|| {
-                data_error(
-                    "source occurrence order contains a missing document",
-                    Some(workspace),
-                )
-            })?;
+            .ok_or_else(|| data_error(IndexInvariant::OccurrenceGap.into(), Some(workspace)))?;
         let row = source.read_document(document, workspace)?.ok_or_else(|| {
-            data_error(
-                "source occurrence order names an absent document",
-                Some(workspace),
-            )
+            data_error(IndexInvariant::OccurrenceDocument.into(), Some(workspace))
         })?;
         if let Some(ref prior) = previous
             && (prior.language() != row.language()

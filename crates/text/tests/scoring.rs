@@ -900,6 +900,19 @@ fn explaining_an_unknown_document_is_a_data_error() {
     )
     .expect_err("there is no document 999");
     assert!(matches!(error, TextError::Data(_)), "got {error:?}");
+    // The refused identifier reaches a consumer typed, not inside the message.
+    let refusal = purrdf_testkit::error_capture::Capture::read(&error)
+        .child("cause")
+        .child("cause");
+    assert_eq!(refusal.code, "text-data-explain-absent-document");
+    assert!(matches!(
+        refusal.field("document"),
+        purrdf_hash::error::ErrorValue::Unsigned(999)
+    ));
+    assert_eq!(
+        error.to_string(),
+        "text-index input error: document 999 is not in this index, so there is nothing to explain"
+    );
 
     // One past the end is the boundary that matters, and 999 is nowhere near
     // it: a bound written `id >= count - 1` would refuse the LAST document of
