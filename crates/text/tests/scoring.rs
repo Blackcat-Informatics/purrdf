@@ -1198,10 +1198,10 @@ fn the_published_text_identities_are_frozen() {
 }
 
 /// A malformed lexical-scope needle is refused as a host-function error that
-/// keeps the typed decode failure. Its presentation and code are those of the
-/// earlier rendered diagnostic, `host function error: lexical field scope
-/// requires an absolute predicate IRI`, which carried no diagnostic code. The
-/// well-formed encoding of the same needle is accepted by
+/// keeps the typed decode failure as its cause. Its `Display` is the host
+/// function error text, `host function error: lexical field scope requires an
+/// absolute predicate IRI`, and it carries no diagnostic code. The well-formed
+/// encoding of the same needle is accepted by
 /// `predicate_scope_precedes_depth_without_changing_score_weights`.
 #[test]
 fn a_malformed_lexical_scope_needle_keeps_its_typed_decode_failure() {
