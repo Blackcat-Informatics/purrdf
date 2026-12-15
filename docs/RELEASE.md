@@ -190,11 +190,11 @@ workflow, the bootstrap script and the crates.io preflight all source, and which
 - `purrdf-stack`
 - `purrdf-par`
 - `purrdf-lex`
+- `purrdf-xsd`
 - `purrdf-model-derive`
 - `purrdf-model`
 - `purrdf-events`
 - `purrdf-iri`
-- `purrdf-xsd`
 - `purrdf-cdt`
 - `purrdf-jsonschema`
 - `purrdf-deflate`
@@ -311,8 +311,8 @@ first tagged run can publish the complete workspace in dependency order.
 
 Five crates are in the release set above without crates.io records.
 `purrdf-regex` is the **third** crate in the publish order.
-`purrdf-model-derive` is the **eighth** crate in the publish order.
-`purrdf-model` is the **ninth** crate in the publish order.
+`purrdf-model-derive` is the **ninth** crate in the publish order.
+`purrdf-model` is the **tenth** crate in the publish order.
 `purrdf-capnp` is the **twenty-eighth** crate in the publish order.
 `purrdf-org` is the **thirty-sixth** crate in the publish order.
 Create their empty registry records and configure Trusted Publishing before
