@@ -5,6 +5,7 @@
 //! All matches preserve the ordinary positional join's ordered bag. Greedy
 //! longest-first selection is an explicit logical consumer, not a shape flag.
 
+use crate::data_refusal::DataRefusal;
 use crate::{CorpusProfile, GraphLanguage, TextIndex};
 use crate::{TextError, TextSource, source::SourceExt};
 use purrdf_core::{TermValue, small::Shared};
@@ -256,7 +257,11 @@ impl Dictionary {
                 .occurrence_document_at(begin, workspace)?
                 .ok_or_else(|| {
                     crate::query_workspace::data_error(
-                        "dictionary occurrence order is incomplete",
+                        DataRefusal::DictionaryOccurrenceOrder {
+                            begin,
+                            end: None,
+                            at: begin,
+                        },
                         Some(workspace),
                     )
                 })?;
@@ -268,7 +273,11 @@ impl Dictionary {
                     .occurrence_document_at(end, workspace)?
                     .ok_or_else(|| {
                         crate::query_workspace::data_error(
-                            "dictionary occurrence order is incomplete",
+                            DataRefusal::DictionaryOccurrenceOrder {
+                                begin,
+                                end: Some(end),
+                                at: end,
+                            },
                             Some(workspace),
                         )
                     })?;
@@ -287,7 +296,11 @@ impl Dictionary {
                     .occurrence_document_at(at, workspace)?
                     .ok_or_else(|| {
                         crate::query_workspace::data_error(
-                            "dictionary occurrence order is incomplete",
+                            DataRefusal::DictionaryOccurrenceOrder {
+                                begin,
+                                end: Some(end),
+                                at,
+                            },
                             Some(workspace),
                         )
                     })?;
@@ -296,7 +309,7 @@ impl Dictionary {
                     .partition_ordinal_of_owned(document, workspace)?
                     .ok_or_else(|| {
                         crate::query_workspace::data_error(
-                            "dictionary document has no partition",
+                            DataRefusal::DictionaryPartition { document },
                             Some(workspace),
                         )
                     })?;

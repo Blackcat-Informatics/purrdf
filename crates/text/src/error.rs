@@ -12,8 +12,7 @@
 //!
 //! Arithmetic refusals retain their native operands and allocation owners across
 //! clones and evaluator conversion. Their equality is retained owner identity.
-//! The v4 interface removes string-only arithmetic constructors and `Hash`;
-//! inspection uses the borrowed structured error protocol.
+//! Inspection uses the borrowed structured error protocol.
 //!
 //! At the evaluator boundary a [`TextError`] is converted to a
 //! [`purrdf_sparql_eval::EvalError`] by the [`From`] impl at the bottom of this
@@ -246,15 +245,14 @@ impl purrdf_hash::error::StructuredError for ForeignSourceTerm {
 /// A failure raised by the text index.
 ///
 /// [`purrdf_hash::error::StructuredError`] exposes every retained field without
-/// rendering. Native causes and ordered HTML diagnostics remain borrowed;
-/// message variants report their existing stored text.
+/// rendering. Native causes, typed data refusals and ordered HTML diagnostics
+/// remain borrowed; only caller-supplied configuration text is text.
+/// Retained causes compare by their shared owner, not by presentation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TextError {
     /// Native query workspace refusal, without allocating a diagnostic.
     Capacity(crate::query_workspace::CapacityFailure),
-    /// Immutable native query diagnostic retaining its allocation admission.
-    Diagnostic(purrdf_sparql_eval::NativeDiagnostic),
     /// An original refusal retained under its query allocation account.
     RetainedDiagnostic(purrdf_sparql_eval::RetainedNativeFailure),
     /// Exact substring admission or resource refusal, with generation and counters.
@@ -283,7 +281,10 @@ pub enum TextError {
     /// empty corpus is an ordinary operating state, and its emptiness travels as
     /// the answer to a query rather than as a refusal to build. See
     /// [`TextIndex::from_dataset`](crate::TextIndex::from_dataset).
-    Data(String),
+    ///
+    /// The retained cause reports a stable `text-data-*` code and the operands
+    /// the refusing site held.
+    Data(purrdf_sparql_eval::RetainedNativeFailure),
     /// The source row's object, graph or subject did not resolve to a well-formed term.
     ForeignSourceTerm(ForeignSourceTerm),
     /// The input source refused a term or iterator read. No partial index is published.
@@ -299,13 +300,6 @@ pub enum TextError {
     /// non-positive value, or a division whose divisor is zero. There is no
     /// value to return, so none is invented.
     Domain(purrdf_sparql_eval::RetainedNativeFailure),
-}
-
-purrdf_lex::constructors! {
-    impl TextError {
-        /// Construct a [`TextError::Data`] from any displayable message.
-        pub fn data(what) -> Self::Data;
-    }
 }
 
 impl TextError {
@@ -377,7 +371,6 @@ impl core::fmt::Display for TextError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Capacity(failure) => core::fmt::Display::fmt(failure, f),
-            Self::Diagnostic(diagnostic) => core::fmt::Display::fmt(diagnostic, f),
             Self::RetainedDiagnostic(failure) => core::fmt::Display::fmt(failure, f),
             Self::Substring(refusal) => core::fmt::Display::fmt(refusal, f),
             Self::Phonetic(refusal) => core::fmt::Display::fmt(refusal, f),
@@ -385,7 +378,7 @@ impl core::fmt::Display for TextError {
             Self::Config(failure) => {
                 write!(f, "invalid text-index configuration: {}", failure.cause())
             }
-            Self::Data(msg) => write!(f, "text-index input error: {msg}"),
+            Self::Data(failure) => write!(f, "text-index input error: {}", failure.cause()),
             Self::ForeignSourceTerm(cause) => write!(f, "text-index input error: {cause}"),
             Self::SourceRead(failure) => {
                 write!(f, "text-index source read error: {}", failure.cause())
@@ -400,10 +393,10 @@ impl core::fmt::Display for TextError {
 purrdf_hash::error_sources!(
     TextError,
     Capacity,
-    Diagnostic,
     RetainedDiagnostic,
     Html,
     Config,
+    Data,
     ForeignSourceTerm,
     SourceRead,
     Substring,
@@ -415,13 +408,12 @@ purrdf_hash::error_sources!(
 impl purrdf_hash::error::StructuredError for TextError {
     purrdf_hash::error_visit! {
         Capacity(cause) => "text-capacity" { "cause" => Cause(cause) },
-        Diagnostic(cause) => "text-diagnostic" { "cause" => Cause(cause) },
         RetainedDiagnostic(cause) => "text-retained-diagnostic" { "cause" => Cause(cause) },
         Substring(cause) => "text-substring" { "cause" => Cause(cause) },
         Phonetic(cause) => "text-phonetic" { "cause" => Cause(cause) },
         Config(cause) => "text-config" { "cause" => Cause(cause) },
         Html(cause) => "text-html" { "cause" => Cause(cause) },
-        Data(message) => "text-data" { "message" => Text(message) },
+        Data(cause) => "text-data" { "cause" => Cause(cause) },
         ForeignSourceTerm(cause) => "text-foreign-source-term" { "cause" => Cause(cause) },
         SourceRead(cause) => "text-source-read" { "cause" => Cause(cause) },
         Overflow(cause) => "text-overflow" { "cause" => Cause(cause) },
@@ -442,10 +434,11 @@ impl From<TextError> for purrdf_sparql_eval::EvalError {
     /// * [`TextError::Config`] is the caller's evaluation configuration, which
     ///   retains the native Config classification through evaluator conversion.
     /// * [`TextError::Data`] is the dataset failing to answer a well-formed
-    ///   question, which is
-    ///   [`EvalError::Data`](purrdf_sparql_eval::EvalError::Data).
-    /// * [`TextError::ForeignSourceTerm`] retains the native lookup failure
-    ///   with the evaluator's Data classification.
+    ///   question. Its retained refusal keeps the evaluator's Data
+    ///   classification and its original operands.
+    /// * [`TextError::ForeignSourceTerm`], [`TextError::Substring`] and
+    ///   [`TextError::Phonetic`] retain their native refusal with the
+    ///   evaluator's Data classification, so its fields survive conversion.
     /// * [`TextError::Overflow`] and [`TextError::Domain`] are both this
     ///   relation's own computation failing inside a property-function call,
     ///   and the evaluator classifies a callee that could not be invoked as
@@ -456,25 +449,30 @@ impl From<TextError> for purrdf_sparql_eval::EvalError {
     fn from(err: TextError) -> Self {
         match err {
             TextError::Capacity(failure) => failure.into_eval(),
-            TextError::Diagnostic(diagnostic) => Self::NativeDiagnostic(diagnostic),
-            TextError::Substring(refusal) => Self::data(refusal.to_string()),
-            TextError::Phonetic(refusal) => Self::data(refusal.to_string()),
-            TextError::Html(failure) => Self::RetainedNativeFailure(failure),
-            TextError::Config(failure) => Self::RetainedNativeFailure(failure),
-            TextError::Data(msg) => Self::data(msg),
-            TextError::ForeignSourceTerm(cause) => {
-                purrdf_sparql_eval::RetainedNativeFailure::error(
-                    purrdf_sparql_eval::NativeDiagnosticKind::Data,
-                    cause,
-                    &purrdf_sparql_eval::WorkspaceCapability::resident(),
-                )
-            }
-            TextError::SourceRead(failure) => Self::RetainedNativeFailure(failure),
-            TextError::Overflow(failure)
+            TextError::Substring(refusal) => retained_data(refusal),
+            TextError::Phonetic(refusal) => retained_data(refusal),
+            TextError::ForeignSourceTerm(cause) => retained_data(cause),
+            TextError::Html(failure)
+            | TextError::Config(failure)
+            | TextError::Data(failure)
+            | TextError::SourceRead(failure)
+            | TextError::Overflow(failure)
             | TextError::Domain(failure)
             | TextError::RetainedDiagnostic(failure) => Self::RetainedNativeFailure(failure),
         }
     }
+}
+
+/// Retain a native refusal with the evaluator's Data classification under the
+/// resident owner, without rendering it.
+fn retained_data(
+    cause: impl purrdf_hash::error::NativeError + 'static,
+) -> purrdf_sparql_eval::EvalError {
+    purrdf_sparql_eval::RetainedNativeFailure::error(
+        purrdf_sparql_eval::NativeDiagnosticKind::Data,
+        cause,
+        &purrdf_sparql_eval::WorkspaceCapability::resident(),
+    )
 }
 
 /// The diagnostic payload dies before the original allocation grant.
@@ -754,11 +752,6 @@ mod tests {
             captured.field("message"),
             purrdf_hash::error::ErrorValue::Text("x")
         ));
-        assert_eq!(
-            TextError::data("x"),
-            TextError::Data("x".to_owned()),
-            "data() must build Data"
-        );
     }
 
     /// Every rendering names the detail it was given, so a diagnostic never
@@ -771,8 +764,9 @@ mod tests {
                 "no predicate IRI supplied",
             ),
             (
-                TextError::data("predicate absent from the dataset"),
-                "predicate absent from the dataset",
+                crate::data_refusal::DataRefusal::ExplainAbsentDocument { document: 7 }
+                    .into_error(),
+                "document 7 is not in this index",
             ),
             (
                 TextError::source_read(purrdf_core::SegmentedError::Corrupt(
@@ -793,11 +787,42 @@ mod tests {
             "Config must retain its classification, got {config:?}"
         );
 
-        let data: EvalError = TextError::data("absent predicate").into();
-        assert!(
-            matches!(data, EvalError::Data(_)),
-            "Data must map to EvalError::Data, got {data:?}"
+        // Data keeps the evaluator's Data presentation and code, and its
+        // original refusal survives conversion as the same retained owner.
+        let error =
+            crate::data_refusal::DataRefusal::ScoreAbsentDocument { document: 9 }.into_error();
+        let expected =
+            EvalError::data("document 9 is not in this index, so there is nothing to score");
+        let TextError::Data(original) = &error else {
+            panic!("a construction-time Data refusal, got {error:?}");
+        };
+        let original = original.clone();
+        let data: EvalError = error.into();
+        let EvalError::RetainedNativeFailure(failure) = &data else {
+            panic!("Data must retain its native refusal, got {data:?}");
+        };
+        assert_eq!(
+            failure.kind(),
+            purrdf_sparql_eval::NativeDiagnosticKind::Data
         );
+        assert!(core::ptr::eq(original.cause(), failure.cause()));
+        assert_eq!(data.to_string(), expected.to_string());
+        assert_eq!(data.code(), expected.code());
+
+        // A phonetic refusal keeps its operands through the same conversion.
+        let refusal = crate::phonetic::PhoneticRefusal::SurfaceWordCount { observed: 3 };
+        let expected = EvalError::data(refusal.to_string());
+        let converted: EvalError = TextError::Phonetic(refusal).into();
+        let EvalError::RetainedNativeFailure(failure) = &converted else {
+            panic!("Phonetic must retain its native refusal, got {converted:?}");
+        };
+        let fields = purrdf_testkit::error_capture::Capture::read(failure.cause());
+        assert_eq!(fields.code, "text-phonetic-surface-word-count");
+        assert!(matches!(
+            fields.field("observed"),
+            purrdf_hash::error::ErrorValue::Unsigned(3)
+        ));
+        assert_eq!(converted.to_string(), expected.to_string());
     }
 
     #[test]

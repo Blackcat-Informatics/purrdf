@@ -39,6 +39,7 @@
 //! dataset are the same data, and that the configuration found that data rather
 //! than a misspelling of it — see [`verify_binding`].
 
+use crate::data_refusal::DataRefusal;
 use crate::query_workspace::{QueryString, admitted, query_error};
 use crate::score::{
     CandidateSelection, distinct_terms_owned, matches_predicate, score_located_owned,
@@ -614,9 +615,11 @@ impl TextSourceBounds {
 
     fn validate<P: CorpusProfile>(&self, source: &impl TextSource<P>) -> Result<(), TextError> {
         if self.fingerprint != source.fingerprint() {
-            return Err(TextError::data(
-                "text relation bounds belong to another source generation",
-            ));
+            return Err(DataRefusal::SourceGeneration {
+                expected: self.fingerprint,
+                actual: source.fingerprint(),
+            }
+            .into_error());
         }
         Ok(())
     }
@@ -1281,7 +1284,7 @@ impl<P: CorpusProfile, S: TextSource<P>> TextSearchRelation<P, S> {
                 .partition_key_of_owned(document, workspace)?
                 .ok_or_else(|| {
                     crate::query_workspace::data_error(
-                        "source subject index names an absent document partition",
+                        DataRefusal::SubjectPartition { document },
                         Some(workspace),
                     )
                 })?;
@@ -1316,7 +1319,7 @@ impl<P: CorpusProfile, S: TextSource<P>> TextSearchRelation<P, S> {
                         query_error(
                             workspace,
                             NativeDiagnosticKind::Internal,
-                            format_args!("text index document {document} has no partition"),
+                            DataRefusal::UnpartitionedDocument { document },
                         )
                         .unwrap_or_else(|failure| failure)
                     })?;
@@ -1547,9 +1550,9 @@ impl<P: CorpusProfile, S: TextSource<P>> TextSearchRelation<P, S> {
                 its declared modes — `{SEARCH_MODE}` and `{SEARCH_CANDIDATE_MODE}` — demand it"), &workspace))?;
         let query = match needle {
             TermValue::Triple { .. } => LexicalQuery::decode(needle).map_err(|error| {
-                NativeDiagnostic::error(
+                purrdf_sparql_eval::RetainedNativeFailure::error(
                     NativeDiagnosticKind::Function,
-                    format_args!("{error}"),
+                    error,
                     &workspace,
                 )
             })?,
@@ -2097,7 +2100,7 @@ impl OccurrenceBounds {
                 )?
                 .ok_or_else(|| {
                     crate::query_workspace::data_error(
-                        "source term dictionary contains a missing ordinal",
+                        DataRefusal::DictionaryOrdinal { ordinal },
                         Some(workspace),
                     )
                 })
@@ -2113,7 +2116,7 @@ impl OccurrenceBounds {
                     .map(|(key, _)| key)
                     .ok_or_else(|| {
                         crate::query_workspace::data_error(
-                            "source partition disappeared",
+                            DataRefusal::PartitionDisappeared { partition },
                             Some(workspace),
                         )
                     })?;
@@ -2123,7 +2126,10 @@ impl OccurrenceBounds {
                         counts.as_ref().iter().try_fold(0_u64, |total, (_, count)| {
                             total.checked_add(*count).ok_or_else(|| {
                                 crate::query_workspace::data_error(
-                                    "source posting frequency overflow",
+                                    DataRefusal::PostingFrequencyOverflow {
+                                        total,
+                                        count: *count,
+                                    },
                                     Some(workspace),
                                 )
                             })
@@ -2418,7 +2424,7 @@ impl<P: CorpusProfile, S: TextSource<P>> TermOccurrenceRelation<P, S> {
                     .partition_ordinal_of_owned(document, &workspace)?
                     .ok_or_else(|| {
                         crate::query_workspace::data_error(
-                            "source subject index names an absent document partition",
+                            DataRefusal::SubjectPartition { document },
                             Some(&workspace),
                         )
                     })?;
@@ -2735,24 +2741,13 @@ where
     let expected = index.source_fingerprint();
     let (actual, coverage) = source_digest(dataset, config)?;
     if expected != actual {
-        return Err(TextError::data(format!(
-            "this index was built over a different dataset: its source digest is {expected:02x?} \
-             and the supplied dataset digests to {actual:02x?}. Rebuild the index from the dataset \
-             the query runs against, or pair the query with the dataset the index was built from — \
-             an index joined to the wrong dataset returns no rows and reports nothing."
-        )));
+        return Err(DataRefusal::SourceDigest { expected, actual }.into_error());
     }
     if let Some(missing) = coverage.shortfall() {
-        return Err(TextError::data(format!(
-            "this dataset holds statements but carries none under {} of this configuration's \
-             predicates: {missing:?}. Each contributes no text, so the corpus is short by their \
-             share of it while every digest agrees. Check the spelling of those predicate IRIs and \
-             of the configured graph — a named graph the dataset does not hold leaves every \
-             configured predicate with nothing in scope. If the data is instead still arriving, \
-             read TextIndex::source_coverage rather than asking for this verdict: the index \
-             answers, and reports the corpus it has.",
-            missing.len()
-        )));
+        return Err(DataRefusal::UncoveredPredicates {
+            predicates: missing.to_vec(),
+        }
+        .into_error());
     }
     Ok(())
 }
@@ -4185,6 +4180,20 @@ mod tests {
             error.to_string().contains("different dataset"),
             "the message must be actionable: {error}"
         );
+        // Both digests reach a consumer as their original bytes.
+        let refusal = purrdf_testkit::error_capture::Capture::read(&error)
+            .child("cause")
+            .child("cause");
+        assert_eq!(refusal.code, "text-data-source-digest");
+        let expected = index.source_fingerprint();
+        assert!(matches!(
+            refusal.field("expected"),
+            purrdf_hash::error::ErrorValue::Bytes(bytes) if bytes == expected
+        ));
+        assert!(matches!(
+            refusal.field("actual"),
+            purrdf_hash::error::ErrorValue::Bytes(bytes) if bytes != expected && bytes.len() == 32
+        ));
 
         // So is one extra subject, even though every original row survives.
         let extended = dataset_of(&[

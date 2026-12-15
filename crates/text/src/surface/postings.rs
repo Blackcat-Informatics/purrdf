@@ -3,6 +3,7 @@
 
 //! Fixed scalar gram keys, persistent posting ranges and protected endpoints.
 use super::{Spelling, TextError};
+use crate::data_refusal::IndexInvariant;
 use crate::index::{Slice, Table};
 use std::{borrow::Borrow, cmp::Ordering};
 
@@ -68,7 +69,7 @@ impl<K: Ord + Clone, V: Ord + Clone> FlatPostings<K, V> {
         let at = self
             .rows
             .binary_search_by(|row| row.0.cmp(key).then_with(|| row.1.cmp(value)))
-            .map_err(|_| TextError::data("a retired surface term has no original keyed posting"))?;
+            .map_err(|_| IndexInvariant::RetiredSurfacePosting.into_error())?;
         self.rows = self.rows.remove(at)?;
         Ok(())
     }

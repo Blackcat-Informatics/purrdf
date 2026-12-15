@@ -116,6 +116,7 @@ mod query_workspace;
 pub use query_workspace::CapacityFailure;
 mod configuration;
 mod corpus;
+mod data_refusal;
 mod fixed;
 mod index;
 pub mod phonetic;

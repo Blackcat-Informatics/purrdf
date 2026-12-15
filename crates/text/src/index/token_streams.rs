@@ -5,6 +5,7 @@
 //! Leaves carry up to 32 values; an edit copies only its leaf and AVL path.
 
 use super::{Shared, TextError, TokenStream};
+use crate::data_refusal::DataRefusal;
 use crate::query_workspace::{CapacityFailure, overflow};
 use purrdf_sparql_eval::WorkspaceCapability;
 
@@ -477,9 +478,11 @@ impl<T: Clone, A: Summary<T>> Table<T, A> {
             }
         }
         if index >= self.len() {
-            return Err(TextError::data(
-                "index table replacement is outside its row space",
-            ));
+            return Err(DataRefusal::TableReplacement {
+                index,
+                length: self.len(),
+            }
+            .into_error());
         }
         Ok(Self {
             root: Some(replace(
@@ -555,9 +558,11 @@ impl<T: Clone, A: Summary<T>> Table<T, A> {
 
     pub(crate) fn insert(&self, index: usize, value: T) -> Result<Self, TextError> {
         if index > self.len() {
-            return Err(TextError::data(
-                "token table insertion is outside the document space",
-            ));
+            return Err(DataRefusal::TableInsertion {
+                index,
+                length: self.len(),
+            }
+            .into_error());
         }
         self.len().checked_add(1).ok_or_else(overflow)?;
         fn insert<T: Clone, A: Summary<T>>(
@@ -617,9 +622,11 @@ impl<T: Clone, A: Summary<T>> Table<T, A> {
 
     pub(crate) fn remove(&self, index: usize) -> Result<Self, TextError> {
         if index >= self.len() {
-            return Err(TextError::data(
-                "token table removal is outside the document space",
-            ));
+            return Err(DataRefusal::TableRemoval {
+                index,
+                length: self.len(),
+            }
+            .into_error());
         }
         fn remove<T: Clone, A: Summary<T>>(
             node: &Shared<Node<T, A::Value>>,

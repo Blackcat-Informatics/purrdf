@@ -59,7 +59,7 @@ impl purrdf_hash::error::StructuredError for CapacityFailure {
         Stopped => "text-capacity-stopped" {},
         LayoutOverflow => "text-capacity-layout-overflow" {},
         Allocator { construct } => "text-capacity-allocator" {
-            "construct" => Text(construct),
+            "construct" => Code(construct),
         },
         UnstableDiagnostic => "text-capacity-unstable-diagnostic" {},
     }
@@ -128,37 +128,40 @@ impl core::fmt::Debug for QueryString {
     }
 }
 
+/// Retain a typed refusal under the query owner, classified as `kind`.
+///
+/// An unbounded construction-time Data refusal is [`TextError::Data`]; every
+/// other refusal is a [`TextError::RetainedDiagnostic`]. Admission refusal is
+/// returned as the workspace's own capacity failure.
 pub(crate) fn query_error(
     workspace: &WorkspaceCapability,
     kind: purrdf_sparql_eval::NativeDiagnosticKind,
-    message: impl core::fmt::Display,
+    refusal: crate::data_refusal::DataRefusal,
 ) -> Result<TextError, TextError> {
-    if !workspace.is_bounded() {
-        return Ok(match kind {
-            purrdf_sparql_eval::NativeDiagnosticKind::Data => TextError::data(message.to_string()),
-            _ => TextError::Diagnostic(admitted(purrdf_sparql_eval::NativeDiagnostic::render(
-                kind, message, workspace,
-            ))?),
-        });
+    match purrdf_sparql_eval::RetainedNativeFailure::error(kind, refusal, workspace) {
+        EvalError::RetainedNativeFailure(failure) => Ok(
+            if !workspace.is_bounded() && kind == purrdf_sparql_eval::NativeDiagnosticKind::Data {
+                TextError::Data(failure)
+            } else {
+                TextError::RetainedDiagnostic(failure)
+            },
+        ),
+        error => Err(TextError::Capacity(CapacityFailure::from_workspace(&error))),
     }
-    Ok(TextError::Diagnostic(admitted(
-        purrdf_sparql_eval::NativeDiagnostic::render(kind, message, workspace),
-    )?))
 }
 
+/// Retain a Data refusal under `workspace`, or the resident owner when none.
 pub(crate) fn data_error(
-    message: impl core::fmt::Display,
+    refusal: crate::data_refusal::DataRefusal,
     workspace: Option<&WorkspaceCapability>,
 ) -> TextError {
-    match workspace {
-        Some(workspace) => query_error(
-            workspace,
-            purrdf_sparql_eval::NativeDiagnosticKind::Data,
-            message,
-        )
-        .unwrap_or_else(|failure| failure),
-        None => TextError::data(message.to_string()),
-    }
+    let resident = WorkspaceCapability::resident();
+    query_error(
+        workspace.unwrap_or(&resident),
+        purrdf_sparql_eval::NativeDiagnosticKind::Data,
+        refusal,
+    )
+    .unwrap_or_else(|failure| failure)
 }
 
 pub(crate) fn arithmetic_error(

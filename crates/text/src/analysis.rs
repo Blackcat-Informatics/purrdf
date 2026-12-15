@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! One fallible, source-aligned analysis law for documents and queries.
+use crate::data_refusal::{DataRefusal, SourceText};
 use crate::query_workspace::{QueryString, admitted, overflow, query_error};
 use crate::segment::{Dictionary, SegmentationScratch};
 use crate::{AccentFold, AnalyzerProfile, InputMode, Segmentation, Stemming, TextError, unicode};
@@ -294,8 +295,12 @@ impl Analyzer {
                 } else {
                     Cow::Owned(term.text)
                 },
-                position: u32::try_from(position)
-                    .map_err(|_| TextError::data("token positions exceed u32"))?,
+                position: u32::try_from(position).map_err(|_| {
+                    DataRefusal::TokenPositions {
+                        tokens: position.saturating_add(1),
+                    }
+                    .into_error()
+                })?,
             });
         }
         Ok(())
@@ -414,7 +419,9 @@ impl Analyzer {
             return Err(query_error(
                 &scratch.normalization.workspace,
                 NativeDiagnosticKind::Data,
-                "token positions exceed u32",
+                DataRefusal::TokenPositions {
+                    tokens: scratch.ranges.len(),
+                },
             )?);
         }
         for (position, range) in scratch.ranges.iter().cloned().enumerate() {
@@ -588,7 +595,10 @@ impl Analyzer {
             }
         }
         if lexical.len() > u32::MAX as usize {
-            return Err(TextError::data("token positions exceed u32"));
+            return Err(DataRefusal::TokenPositions {
+                tokens: lexical.len(),
+            }
+            .into_error());
         }
         Ok(Analysis {
             normalized,
@@ -815,7 +825,7 @@ fn normalize_into<A: Alignment>(
     scratch: &mut NormalizationScratch<A::Metadata>,
     alignment: &mut A,
 ) -> Result<(), TextError> {
-    admit_source_size_owned(input.len(), "analysis input", &scratch.workspace)?;
+    admit_source_size_owned(input.len(), SourceText::Analysis, &scratch.workspace)?;
     scratch.output.clear();
     let mode = match mode {
         InputMode::Plain => purrdf_lex::html::Mode::Plain,
@@ -832,7 +842,7 @@ fn normalize_into<A: Alignment>(
             purrdf_lex::html::resolve_strict(input, mode).map_err(TextError::html)?;
         &resident_decoded
     };
-    admit_source_size_owned(decoded.text.len(), "decoded input", &scratch.workspace)?;
+    admit_source_size_owned(decoded.text.len(), SourceText::Decoded, &scratch.workspace)?;
     let mut cleanup = CleanupCursor::new(&decoded.text);
     let mut surviving_scalars = 0;
     let mut surviving_bytes = 0;
@@ -1153,14 +1163,14 @@ fn normalize_run_owned<M: Copy>(
 
 fn admit_source_size_owned(
     bytes: usize,
-    kind: &str,
+    text: SourceText,
     workspace: &WorkspaceCapability,
 ) -> Result<(), TextError> {
     if bytes > u32::MAX as usize {
         return Err(query_error(
             workspace,
             NativeDiagnosticKind::Data,
-            format_args!("{kind} exceeds source record space"),
+            DataRefusal::SourceRecordSpace { text, bytes },
         )?);
     }
     Ok(())

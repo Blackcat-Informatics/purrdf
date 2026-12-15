@@ -55,6 +55,18 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   uses its original allocation account. Existing accessors keep their error
   propagation and admission behavior.
 
+### Text search
+
+- **Breaking: `TextError::Data` retains a typed refusal.** It held a formatted
+  `String`; it now holds a `RetainedNativeFailure` whose cause reports a stable
+  `text-data-*` code and the operands the refusing site held, read through
+  `StructuredError` without parsing the message. The `TextError::data`
+  constructor and the `TextError::Diagnostic` variant are removed: a bounded
+  query refusal is a `TextError::RetainedDiagnostic`. `Display` text is
+  unchanged. Conversion to `EvalError` keeps the Data classification, code and
+  message, and `TextError::Substring`, `TextError::Phonetic` and
+  `TextError::ForeignSourceTerm` now keep their native refusal as the cause.
+
 ## [5.1.2] - 2026-12-08
 
 ### Canonicalization
