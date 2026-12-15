@@ -144,6 +144,7 @@ impl<'a> GraphReader<'a, '_> {
                 ordinal,
                 &frame,
                 body,
+                Some(&mut self.cryptographic),
             )
             .and_then(|(key, plain)| {
                 let opened =

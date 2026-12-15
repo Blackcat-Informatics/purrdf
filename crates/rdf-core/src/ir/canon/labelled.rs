@@ -102,7 +102,8 @@ fn lift<E>(error: ViewError<E>) -> CanonError<E> {
         ViewError::Read(error) => CanonError::Read(error),
         ViewError::ForeignId => CanonError::SourceInconsistent,
         ViewError::Refused(refusal) => CanonError::Refused(Box::new(refusal)),
-        ViewError::Stopped => CanonError::Stopped,
+        // These runs hold no labelling credit, so the only stop is the signal.
+        ViewError::Stopped | ViewError::Exhausted => CanonError::Stopped,
         ViewError::Storage(error) => CanonError::Storage(error),
         ViewError::Lowering(refusal) => CanonError::Lowering(refusal),
     }

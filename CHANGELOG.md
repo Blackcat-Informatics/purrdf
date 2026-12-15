@@ -16,6 +16,22 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   the identifier chain from each opener and each commit's count and root,
   reports a torn tail, and does not verify payload bytes.
 
+### Changed
+
+- Breaking: a whole GTS generation 2 read enforces one work budget in two
+  credits, `ReadLimits::work` (`ReadWork`): the labelling credit charges the
+  canonical labelling walk at the events of its debit schedule, and the
+  cryptographic credit charges the caller key-input schedule, key unwraps,
+  sealed openings and signature verifications. A failed debit or an observed
+  signal ends the read with `ReadFailure::Stopped`, which names the stage and
+  the nested file. Each credit defaults to the finite `2^40` units, chosen
+  from the default `lines_per_fold` and `bytes_per_read`; a caller that wants no
+  ceiling sets `ReadLimits::work.labelling_units` or `cryptographic_units` to
+  `u64::MAX`, which makes `ReadLimits::is_finite` false. `ReadLabellingLimits::work`
+  is now the walk limit and defaults to `2^64 - 1`. `purrdf_core::canonical_labelling::LabellingCapacity`
+  gains a lifetime for the caller's signal and no longer implements `Copy`,
+  `PartialEq`, `Eq` or `Hash`; `ViewError` gains the `Exhausted` variant.
+
 ### Security
 
 - Add four versioned secure profiles in `purrdf_validate::profile`: hostile

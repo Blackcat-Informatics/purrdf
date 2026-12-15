@@ -69,6 +69,7 @@ impl StructuredError for ReadFailure {
             "segment" => Unsigned(u128::from(*segment)),
         },
         Labelling(cause) => "gts-v2-read-labelling" { "cause" => Cause(cause.as_ref()) },
+        Stopped(stop) => "gts-v2-read-work-stopped" { "stop" => Cause(stop) },
         BundleReport(cause) => "gts-v2-read-bundle-report" { "cause" => Cause(cause) },
         BundleCharge { field, allowance, charged } => "gts-v2-read-bundle-charge" {
             "field" => Code(field),
