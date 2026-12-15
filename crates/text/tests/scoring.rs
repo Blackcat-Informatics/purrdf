@@ -1196,3 +1196,61 @@ fn the_published_text_identities_are_frozen() {
         "the term-sequence fingerprint"
     );
 }
+
+/// A malformed lexical-scope needle is refused as a host-function error that
+/// keeps the typed decode failure. Its presentation and code are those of the
+/// earlier rendered diagnostic, `host function error: lexical field scope
+/// requires an absolute predicate IRI`, which carried no diagnostic code. The
+/// well-formed encoding of the same needle is accepted by
+/// `predicate_scope_precedes_depth_without_changing_score_weights`.
+#[test]
+fn a_malformed_lexical_scope_needle_keeps_its_typed_decode_failure() {
+    use purrdf_core::{TermBox, vocab::rdf};
+    use purrdf_sparql_eval::{EvalError, NativeDiagnosticKind, PfArgs, PropertyFunction};
+    use purrdf_testkit::error_capture::Capture;
+
+    let relation = purrdf_text::TextSearchRelation::new(Arc::new(golden_index()));
+    let subject = [None];
+
+    // The field is not an absolute IRI.
+    let relative = TermValue::Triple {
+        s: TermBox::new(TermValue::iri("relative-field")),
+        p: TermBox::new(TermValue::iri(rdf::VALUE)),
+        o: TermBox::new(TermValue::simple_literal("alpha")),
+    };
+    let object = [Some(&relative), None, None, None, None];
+    let error = relation
+        .open(&PfArgs::new(&subject, &object), None)
+        .err()
+        .expect("a relative field predicate is refused");
+    let EvalError::RetainedNativeFailure(failure) = &error else {
+        panic!("the decode failure keeps its native cause, got {error:?}");
+    };
+    assert_eq!(failure.kind(), NativeDiagnosticKind::Function);
+    let cause = Capture::read(failure.cause());
+    assert_eq!(cause.code, "lexical-scope-invalid-predicate");
+    assert_eq!(
+        error.to_string(),
+        "host function error: lexical field scope requires an absolute predicate IRI"
+    );
+    assert_eq!(error.code(), None);
+
+    // A triple that is not the scoped encoding is refused with its own code.
+    let unscoped = TermValue::Triple {
+        s: TermBox::new(TermValue::iri("https://example.org/field")),
+        p: TermBox::new(TermValue::iri("https://example.org/other")),
+        o: TermBox::new(TermValue::simple_literal("alpha")),
+    };
+    let object = [Some(&unscoped), None, None, None, None];
+    let error = relation
+        .open(&PfArgs::new(&subject, &object), None)
+        .err()
+        .expect("a triple without rdf:value is refused");
+    let EvalError::RetainedNativeFailure(failure) = &error else {
+        panic!("the decode failure keeps its native cause, got {error:?}");
+    };
+    assert_eq!(
+        Capture::read(failure.cause()).code,
+        "lexical-scope-invalid-encoding"
+    );
+}

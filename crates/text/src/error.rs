@@ -246,7 +246,7 @@ impl purrdf_hash::error::StructuredError for ForeignSourceTerm {
 ///
 /// [`purrdf_hash::error::StructuredError`] exposes every retained field without
 /// rendering. Native causes, typed data refusals and ordered HTML diagnostics
-/// remain borrowed; only a caller-supplied configuration message is text.
+/// remain borrowed; only caller-supplied configuration text is text.
 /// Retained causes compare by their shared owner, not by presentation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]

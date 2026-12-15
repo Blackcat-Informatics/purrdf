@@ -259,7 +259,7 @@ impl Dictionary {
                     crate::query_workspace::data_error(
                         DataRefusal::DictionaryOccurrenceOrder {
                             begin,
-                            end: begin,
+                            end: None,
                             at: begin,
                         },
                         Some(workspace),
@@ -275,7 +275,7 @@ impl Dictionary {
                         crate::query_workspace::data_error(
                             DataRefusal::DictionaryOccurrenceOrder {
                                 begin,
-                                end,
+                                end: Some(end),
                                 at: end,
                             },
                             Some(workspace),
@@ -296,7 +296,11 @@ impl Dictionary {
                     .occurrence_document_at(at, workspace)?
                     .ok_or_else(|| {
                         crate::query_workspace::data_error(
-                            DataRefusal::DictionaryOccurrenceOrder { begin, end, at },
+                            DataRefusal::DictionaryOccurrenceOrder {
+                                begin,
+                                end: Some(end),
+                                at,
+                            },
                             Some(workspace),
                         )
                     })?;

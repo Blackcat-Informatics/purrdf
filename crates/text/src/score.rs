@@ -98,7 +98,7 @@
 //! predicate IRI is a [`TextError::Config`], and a needle asking about a document
 //! that does not exist is a [`TextError::Data`].
 
-use crate::data_refusal::{DataRefusal, IndexInvariant};
+use crate::data_refusal::DataRefusal;
 use crate::query_workspace::{admitted, data_error, overflow, query_error};
 use crate::{TextSource, source::SourceExt};
 use purrdf_sparql_eval::{
@@ -951,7 +951,10 @@ fn bounded_order_owned<E: From<TextError>, P: CorpusProfile>(
                 let (read_document, counts, first_block) = index
                     .read_ranked_posting(state, workspace)?
                     .ok_or_else(|| {
-                        data_error(IndexInvariant::CursorHead.into(), Some(workspace))
+                        data_error(
+                            DataRefusal::CursorHead { document, ordinal },
+                            Some(workspace),
+                        )
                     })?;
                 if read_document != document {
                     return Err(data_error(

@@ -4,7 +4,7 @@
 //! Immutable auxiliary retrieval over source-aligned persistent tables.
 
 use crate::analysis::{AlignedText, Analysis, Projection};
-use crate::data_refusal::{DataRefusal, IndexInvariant};
+use crate::data_refusal::DataRefusal;
 use crate::index::{Document, Table, compare_document_keys, share_index};
 use crate::phonetic::{self, DoubleMetaphone, PhoneticCodes, PhoneticRefusal, PreparedDistance};
 use crate::{Analyzer, CorpusProfile, GraphLanguage, TextError};
@@ -380,7 +380,10 @@ impl<P: CorpusProfile> SurfaceIndex<P> {
         rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         for pair in rows.windows(2) {
             if pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1 && pair[0].2 != pair[1].2 {
-                return Err(IndexInvariant::ConflictingAnalyses.into_error());
+                return Err(DataRefusal::ConflictingAnalyses {
+                    identity: pair[0].1,
+                }
+                .into_error());
             }
         }
         rows.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);

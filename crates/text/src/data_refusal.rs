@@ -41,7 +41,11 @@ impl SourceText {
 macro_rules! index_invariants {
     ($($variant:ident => $code:literal, $message:literal;)+) => {
         /// A retained index structure that disagrees with itself, for a check
-        /// whose failing site holds no operand beyond which check failed.
+        /// reported without operands. Three kinds of site remain here: lookups
+        /// addressed by a partition key, whose graph and language terms are
+        /// caller-sized and would need their own admitted copy; the retired
+        /// posting row, generic over its key and value; and a membership removal
+        /// reached only when both counts are zero.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum IndexInvariant {
             $($variant,)+
@@ -71,8 +75,6 @@ index_invariants! {
         "a removed surface document membership is absent";
     RetiredSurfacePosting => "retired-surface-posting",
         "a retired surface term has no original keyed posting";
-    ConflictingAnalyses => "conflicting-analyses",
-        "one source identity names conflicting analyses";
     RankingPartition => "ranking-partition",
         "ranking partition is absent";
     RemovedDocumentPartition => "removed-document-partition",
@@ -83,8 +85,6 @@ index_invariants! {
         "ranking field totals are absent";
     FieldPopulations => "field-populations",
         "ranking field populations are absent";
-    CursorHead => "cursor-head",
-        "ranked cursor head is absent";
 }
 
 /// Data the text index cannot index, rank or query, with the operands the
@@ -140,7 +140,11 @@ pub(crate) enum DataRefusal {
     /// The occurrence order names a document the source does not hold.
     OccurrenceDocument { document: u32 },
     /// The dictionary occurrence order is incomplete within a subject run.
-    DictionaryOccurrenceOrder { begin: usize, end: usize, at: usize },
+    DictionaryOccurrenceOrder {
+        begin: usize,
+        end: Option<usize>,
+        at: usize,
+    },
     /// The source term dictionary has no term at an ordinal.
     DictionaryOrdinal { ordinal: u64 },
     /// A partition disappeared while it was being summarized.
@@ -312,6 +316,10 @@ pub(crate) enum DataRefusal {
     UncoveredPredicates { predicates: Vec<TermValue> },
     /// A retained index structure disagrees with itself.
     Invariant(IndexInvariant),
+    /// A ranked cursor reported no head for a document it was walking.
+    CursorHead { document: u32, ordinal: usize },
+    /// One source identity names two different analyses.
+    ConflictingAnalyses { identity: [u8; 32] },
 }
 
 impl purrdf_hash::error::StructuredError for DataRefusal {
@@ -359,7 +367,7 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
             "document" => Unsigned(u128::from(*document)),
         },
         DictionaryOccurrenceOrder { begin, end, at } => "text-data-dictionary-occurrence-order" {
-            "begin" => Unsigned(*begin as u128), "end" => Unsigned(*end as u128), "at" => Unsigned(*at as u128),
+            "begin" => Unsigned(*begin as u128), "end" => Value(end.map_or(purrdf_hash::error::ErrorValue::Absent, |end| purrdf_hash::error::ErrorValue::Unsigned(end as u128))), "at" => Unsigned(*at as u128),
         },
         DictionaryOrdinal { ordinal } => "text-data-dictionary-ordinal" { "ordinal" => Unsigned(u128::from(*ordinal)) },
         PartitionDisappeared { partition } => "text-data-partition-disappeared" {
@@ -522,6 +530,10 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
         UncoveredPredicates { predicates } => "text-data-uncovered-predicates" {
             "predicates" => List(predicates.iter().map(|predicate| purrdf_hash::error::ErrorValue::Term(predicate))),
         },
+        CursorHead { document, ordinal } => "text-data-cursor-head" {
+            "document" => Unsigned(u128::from(*document)), "ordinal" => Unsigned(*ordinal as u128),
+        },
+        ConflictingAnalyses { identity } => "text-data-conflicting-analyses" { "identity" => Bytes(identity) },
         Invariant(invariant) => "text-data-invariant" {
             "invariant" => Code(invariant.code()),
         },
@@ -715,6 +727,10 @@ impl core::fmt::Display for DataRefusal {
             Self::PartitionDisappeared { .. } => f.write_str("source partition disappeared"),
             Self::PostingSeek { .. } => f.write_str("ranked posting seek did not reach its target"),
             Self::PostingWindow { .. } => f.write_str("ranked posting window has malformed bounds"),
+            Self::CursorHead { .. } => f.write_str("ranked cursor head is absent"),
+            Self::ConflictingAnalyses { .. } => {
+                f.write_str("one source identity names conflicting analyses")
+            }
             Self::Invariant(invariant) => f.write_str(invariant.message()),
         }
     }
@@ -824,7 +840,7 @@ pub(crate) fn structure(error: &dyn purrdf_hash::error::StructuredError) -> Vec<
 mod tests {
     use super::{DataRefusal, IndexInvariant, SourceText};
     use purrdf_hash::error::ErrorValue;
-    use purrdf_testkit::error_capture::Capture;
+    use purrdf_testkit::error_capture::{Capture, Event};
 
     /// A comparable projection of the scalar kinds these refusals report.
     #[derive(Debug, PartialEq, Eq)]
@@ -894,6 +910,8 @@ mod tests {
             DataRefusal::SourceDigest { .. } => 35,
             DataRefusal::UncoveredPredicates { .. } => 36,
             DataRefusal::Invariant(_) => 37,
+            DataRefusal::CursorHead { .. } => 66,
+            DataRefusal::ConflictingAnalyses { .. } => 67,
             DataRefusal::SurfaceUpdateOwners { .. } => 49,
             DataRefusal::RetiredSurfaceSource { .. } => 50,
             DataRefusal::SurfaceSourceOccurrences { .. } => 51,
@@ -924,7 +942,7 @@ mod tests {
             DataRefusal::PostingFrequencyOverflow { .. } => 48,
         }
     }
-    const VARIANTS: usize = 66;
+    const VARIANTS: usize = 68;
 
     /// One refusal, its stable code, its expected fields and a message fragment.
     type Case<'a> = (
@@ -1409,7 +1427,7 @@ mod tests {
             (
                 DataRefusal::DictionaryOccurrenceOrder {
                     begin: 1,
-                    end: 4,
+                    end: Some(4),
                     at: 3,
                 },
                 "text-data-dictionary-occurrence-order",
@@ -1460,10 +1478,25 @@ mod tests {
                 "ranked posting window has malformed bounds",
             ),
             (
-                IndexInvariant::CursorHead.into(),
+                IndexInvariant::SurfaceMembership.into(),
                 "text-data-invariant",
-                vec![("invariant", Code("cursor-head"))],
+                vec![("invariant", Code("surface-membership"))],
+                "a removed surface document membership is absent",
+            ),
+            (
+                DataRefusal::CursorHead {
+                    document: 4,
+                    ordinal: 2,
+                },
+                "text-data-cursor-head",
+                vec![("document", Unsigned(4)), ("ordinal", Unsigned(2))],
                 "ranked cursor head is absent",
+            ),
+            (
+                DataRefusal::ConflictingAnalyses { identity: expected },
+                "text-data-conflicting-analyses",
+                vec![("identity", Bytes(&expected))],
+                "one source identity names conflicting analyses",
             ),
             (
                 DataRefusal::SurfaceTermIdentifiers {
@@ -1579,6 +1612,31 @@ mod tests {
         }
         assert!(seen.iter().all(|seen| *seen), "every variant has a case");
 
+        // The empty-source refusal reports each nonzero ordinal and count.
+        let (empty, ..) = cases
+            .iter()
+            .find(|case| case.1 == "text-data-empty-source-coverage")
+            .expect("the empty-source case");
+        let empty = Capture::read(empty);
+        let lists: Vec<_> = empty
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::BeginList(name, length) => Some((*name, *length)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lists, [(Some("ordinals"), 1), (Some("counts"), 1)]);
+        let entries: Vec<_> = empty
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Value(None, ErrorValue::Unsigned(value)) => Some(*value),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(entries, [1, WIDE]);
+
         // The predicate list arrives as RDF terms, not as their Debug text.
         let (uncovered, ..) = cases
             .iter()
@@ -1593,7 +1651,6 @@ mod tests {
             .find(|case| case.1 == "text-data-field-lengths-disagree")
             .expect("the field-lengths case");
         let lengths = Capture::read(lengths);
-        use purrdf_testkit::error_capture::Event;
         // Both lists keep their names, lengths, entries and order.
         let lists: Vec<_> = lengths
             .events
