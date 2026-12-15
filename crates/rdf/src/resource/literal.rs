@@ -107,10 +107,12 @@ pub(super) fn parse_scalar(
         (XsdValue::Integer { value, .. }, Shape::Signed(_)) => {
             Scalar::Signed(value.to_i128().map_err(|_| ValueError::Representation)?)
         }
-        (XsdValue::Integer { .. }, Shape::Unsigned(_)) => {
-            // Native XSD validation and the canonical spelling check already
-            // established the lexical grammar. Only the machine range remains.
-            Scalar::Unsigned(lexical.parse().map_err(|_| ValueError::Representation)?)
+        (XsdValue::Integer { value, .. }, Shape::Unsigned(_)) => {
+            // Native XSD validation already established the lexical grammar and
+            // produced the integer value (a negative zero is zero). Only the
+            // machine range remains, and it is checked on the value itself.
+            let value = value.to_i128().map_err(|_| ValueError::Representation)?;
+            Scalar::Unsigned(u128::try_from(value).map_err(|_| ValueError::Representation)?)
         }
         (XsdValue::Float(value), Shape::Float32) => Scalar::Float32(value),
         (XsdValue::Double(value), Shape::Float64) => Scalar::Float64(value),

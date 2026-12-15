@@ -298,6 +298,44 @@ fn a_noncanonical_lexical_form_is_kept_by_value_or_declined() {
     );
 }
 
+#[test]
+fn a_negative_zero_unsigned_is_zero_by_value_and_refused_exactly() {
+    let layout = layout();
+    let mapping = Mapping::new("http://example.org/Reading", FIELDS).expect("valid mapping");
+    let binding = LayoutBinding::new(&mapping, &layout, ASSIGNMENTS).expect("bindable");
+    let mut image = StateImage::new(Arc::clone(&layout), InstanceId([7; 16])).expect("allocated");
+    let before = image.as_bytes().to_vec();
+    let negative_zero = literal("-0", XsdDatatype::UnsignedShort);
+    let declined = binding.write(
+        &mut image,
+        "exposure",
+        0,
+        Some(&negative_zero),
+        TermFidelity::Exact,
+    );
+    assert!(matches!(
+        declined,
+        Err(LayoutTermError::Value {
+            field: "exposure",
+            cause: ValueError::LexicalIdentity
+        })
+    ));
+    assert_eq!(image.as_bytes(), before.as_slice());
+    binding
+        .write(
+            &mut image,
+            "exposure",
+            0,
+            Some(&negative_zero),
+            TermFidelity::Value,
+        )
+        .expect("negative zero is zero by value");
+    assert_eq!(
+        binding.read(&image, "exposure", 0).expect("readable"),
+        Some(literal("0", XsdDatatype::UnsignedShort))
+    );
+}
+
 /// Terms outside the layout's domain are refused without changing a byte,
 /// and their neighbours inside it are accepted.
 #[test]
