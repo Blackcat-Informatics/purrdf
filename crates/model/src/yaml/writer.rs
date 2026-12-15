@@ -8,7 +8,10 @@ use purrdf_lex::{
     yaml as lex,
 };
 
-use crate::{Compound, Event, ModelError, ModelPath, Scalar, Sink, ValueWriter};
+use crate::{
+    Compound, DocumentAccount, DocumentStorage, Event, ModelError, ModelPath, Scalar, Sink,
+    ValueWriter,
+};
 
 use super::{
     WriteLimits, WriteProgress,
@@ -77,40 +80,31 @@ impl Frame {
     }
 }
 
-struct Scratch {
-    ceiling: Ceiling,
-    live: usize,
-}
-
-impl Scratch {
-    fn memory<T, E>(
-        &mut self,
-        body: impl FnOnce(&mut Memory<'_, Ceiling>) -> Result<T, E>,
-    ) -> Result<T, E> {
-        let mut memory = Memory::resume(&mut self.ceiling, self.live);
-        let result = body(&mut memory);
-        self.live = memory.admitted_bytes();
-        result
-    }
-}
-
 pub(super) struct Writer {
     limits: WriteLimits,
-    scratch: Scratch,
+    scratch: DocumentAccount<Ceiling>,
     frames: Vec<Frame>,
     started: bool,
     depth: usize,
     pub(super) output: String,
 }
 
+impl DocumentStorage for Writer {
+    type Admission = Ceiling;
+
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, Ceiling>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.scratch.document_memory(body)
+    }
+}
+
 impl Writer {
     pub(super) const fn new(limits: WriteLimits) -> Self {
         Self {
             limits,
-            scratch: Scratch {
-                ceiling: Ceiling(limits.max_allocation_bytes),
-                live: 0,
-            },
+            scratch: DocumentAccount::new(Ceiling(limits.max_allocation_bytes)),
             frames: Vec::new(),
             started: false,
             depth: 0,
@@ -128,7 +122,7 @@ impl Writer {
             ));
         }
         self.scratch
-            .memory(|memory| memory.push_str(&mut self.output, text))
+            .document_memory(|memory| memory.push_str(&mut self.output, text))
             .map_err(|cause| ModelError::storage(path, cause))
     }
 
@@ -202,8 +196,9 @@ impl Writer {
         if frame.kind != kind || frame.waiting_for_value || frame.expected == Some(frame.count) {
             return Err(ModelError::mismatch(path, "YAML map key position"));
         }
-        self.scratch
-            .memory(|memory| frame.keys.remember(path, scalar, self.output.len(), memory))?;
+        self.scratch.document_memory(|memory| {
+            frame.keys.remember(path, scalar, self.output.len(), memory)
+        })?;
         let comma = frame.count > 0;
         frame.waiting_for_value = true;
         if comma {
@@ -229,14 +224,14 @@ impl Writer {
                 max_allocation_bytes: self
                     .limits
                     .max_allocation_bytes
-                    .saturating_sub(self.scratch.live),
+                    .saturating_sub(self.scratch.live()),
             },
         )
         .map_err(|error| ModelError::malformed(path, "YAML text spelling", error))?;
         // Lex admitted the temporary spelling under the remaining share of
         // this document's ceiling. Transfer that grant before buffering it.
         self.scratch
-            .memory(|memory| memory.add_bytes(lexeme.text.capacity()))
+            .document_memory(|memory| memory.add_bytes(lexeme.text.capacity()))
             .map_err(|cause| ModelError::storage(path, cause))?;
         self.emit_owned(path, lexeme.text)
     }
@@ -245,7 +240,7 @@ impl Writer {
         let emitted = self.emit(path, &text);
         let released = self
             .scratch
-            .memory(|memory| memory.release_string(text))
+            .document_memory(|memory| memory.release_string(text))
             .map_err(|cause| ModelError::storage(path, cause));
         emitted.and(released)
     }
@@ -257,7 +252,7 @@ impl Writer {
     ) -> Result<(), ModelError> {
         let text = self
             .scratch
-            .memory(|memory| memory.format(value))
+            .document_memory(|memory| memory.format(value))
             .map_err(|cause| ModelError::storage(path, cause))?;
         self.emit_owned(path, text)
     }
@@ -342,7 +337,9 @@ impl ValueWriter for Writer {
                 }
                 self.value(path, false)?;
                 self.scratch
-                    .memory(|memory| memory.push(&mut self.frames, Frame::new(kind, members)))
+                    .document_memory(|memory| {
+                        memory.push(&mut self.frames, Frame::new(kind, members))
+                    })
                     .map_err(|cause| ModelError::storage(path, cause))?;
                 self.emit(path, opening)
             }
@@ -352,7 +349,7 @@ impl ValueWriter for Writer {
                     .pop()
                     .ok_or_else(|| ModelError::mismatch(path, "open YAML compound"))?;
                 self.scratch
-                    .memory(|memory| frame.keys.release(memory))
+                    .document_memory(|memory| frame.keys.release(memory))
                     .map_err(|cause| ModelError::storage(path, cause))?;
                 let expect = if matches!(frame.kind, Kind::Some | Kind::Newtype) {
                     Some(1)
@@ -381,7 +378,7 @@ impl ValueWriter for Writer {
         }
         let frames = std::mem::take(&mut self.frames);
         self.scratch
-            .memory(|memory| memory.release_vec(frames))
+            .document_memory(|memory| memory.release_vec(frames))
             .map_err(|cause| ModelError::storage(path, cause))?;
         self.emit(path, "\n")
     }

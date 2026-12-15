@@ -3,9 +3,10 @@
 
 use std::borrow::Cow;
 
+use purrdf_lex::allocation::{Ceiling, Memory};
 use purrdf_model::{
-    Compound, Event, ExternalEnumReader, ModelError, ModelPath, ReadHint, Scalar as EventScalar,
-    Shape, TemporalKind, ValueReader,
+    Compound, DocumentStorage, Event, ExternalEnumReader, ModelError, ModelPath, ReadHint,
+    Scalar as EventScalar, Shape, TemporalKind, ValueReader,
 };
 
 use super::Account;
@@ -59,6 +60,17 @@ struct Frame {
     next: usize,
     mode: Mode,
     has_key: bool,
+}
+
+impl DocumentStorage for Arena {
+    type Admission = Ceiling;
+
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, Ceiling>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.account.memory(body)
+    }
 }
 
 impl Arena {

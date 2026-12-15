@@ -9,11 +9,12 @@
 //! its insertion history. A key read twice is refused at its entry. Tuples and
 //! arrays refuse input of another arity or length.
 
-use std::collections::{BTreeMap, HashMap, btree_map};
+use std::collections::HashMap;
+use std::fmt;
 use std::hash::Hash;
 
 use purrdf_hash::fixed::FixedState;
-use purrdf_lex::allocation::{Memory, Resident, StorageError};
+use purrdf_lex::allocation::{Admission, Memory, OrderedTable, Resident, StorageError};
 
 use crate::record::decode_from_event;
 use crate::{
@@ -222,33 +223,144 @@ fn repeated_key(path: &ModelPath<'_>) -> ModelError {
     ModelError::mismatch(path, "map key supplied once")
 }
 
-impl<K: Describe, V: Describe> Describe for BTreeMap<K, V> {
+/// An ordered map whose storage is admitted before it is allocated.
+///
+/// Entries are kept in key order, and an insertion that the storage account or
+/// the allocator refuses is a [`ModelError`] with a storage cause and leaves
+/// every existing entry unchanged. Decoding a map admits its storage as
+/// resident memory; [`OrderedMap::insert`] takes the account of a caller that
+/// bounds its own storage.
+pub struct OrderedMap<K, V> {
+    table: OrderedTable<K, V>,
+}
+
+impl<K, V> Default for OrderedMap<K, V> {
+    fn default() -> Self {
+        Self {
+            table: OrderedTable::default(),
+        }
+    }
+}
+
+impl<K, V> OrderedMap<K, V> {
+    /// The number of entries.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.table.len()
+    }
+
+    /// Whether the map has no entry.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.table.is_empty()
+    }
+
+    /// The entries in ascending key order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&K, &V)> + DoubleEndedIterator {
+        self.table.ordered()
+    }
+}
+
+impl<K: Ord, V> OrderedMap<K, V> {
+    /// The value stored under `key`.
+    #[must_use]
+    pub fn get(&self, key: &K) -> Option<&V> {
+        self.table.get(key)
+    }
+
+    /// Store `value` under `key`, returning the value it replaces. Storage for
+    /// a new key is admitted through `memory` before it is allocated.
+    ///
+    /// # Errors
+    /// Returns a storage error at `path` when the account or the allocator
+    /// refuses the entry. The map is unchanged.
+    pub fn insert<S: Admission + ?Sized>(
+        &mut self,
+        path: &ModelPath<'_>,
+        key: K,
+        value: V,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<Option<V>, ModelError> {
+        self.table
+            .insert(key, value, memory)
+            .map_err(|cause| ModelError::storage(path, cause))
+    }
+
+    /// Build a map from entries in resident storage; a later entry replaces
+    /// an earlier one with the same key.
+    ///
+    /// # Errors
+    /// Returns a storage error at `path` when the allocator refuses an entry.
+    pub fn from_entries(
+        path: &ModelPath<'_>,
+        entries: impl IntoIterator<Item = (K, V)>,
+    ) -> Result<Self, ModelError> {
+        let mut map = Self::default();
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        for (key, value) in entries {
+            map.insert(path, key, value, &mut memory)?;
+        }
+        Ok(map)
+    }
+
+    /// Store a value under a key that must not be present yet.
+    fn insert_new<S: Admission + ?Sized>(
+        &mut self,
+        path: &ModelPath<'_>,
+        key: K,
+        value: V,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<(), ModelError> {
+        let entry = self
+            .table
+            .prepare_insert(key, memory, |a, b| Ok::<_, StorageError>(a.cmp(b)))
+            .map_err(|cause| ModelError::storage(path, cause))?;
+        if entry.is_occupied() {
+            return Err(repeated_key(path));
+        }
+        entry.publish(value);
+        Ok(())
+    }
+}
+
+impl<K: fmt::Debug, V: fmt::Debug> fmt::Debug for OrderedMap<K, V> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_map().entries(self.table.ordered()).finish()
+    }
+}
+
+impl<K: PartialEq, V: PartialEq> PartialEq for OrderedMap<K, V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.table.ordered().eq(other.table.ordered())
+    }
+}
+
+impl<K: Eq, V: Eq> Eq for OrderedMap<K, V> {}
+
+impl<K: Describe, V: Describe> Describe for OrderedMap<K, V> {
     fn describe() -> Description {
         map_description::<K, V>()
     }
 }
 
-impl<K: Encode, V: Encode> Encode for BTreeMap<K, V> {
+impl<K: Encode, V: Encode> Encode for OrderedMap<K, V> {
     fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
-        encode_entries(path, writer, self.len(), self.iter())
+        encode_entries(path, writer, self.len(), self.table.ordered())
     }
 }
 
-impl<'de, K, V> Decode<'de> for BTreeMap<K, V>
+impl<'de, K, V> Decode<'de> for OrderedMap<K, V>
 where
     K: Decode<'de> + Describe + Ord,
     V: Decode<'de> + Describe,
 {
-    /// The standard ordered map has no fallible insertion, so its node
-    /// storage is allocated without an admission check.
     fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
-        let mut map = Self::new();
-        decode_entries(path, reader, |at, key: K, value: V| match map.entry(key) {
-            btree_map::Entry::Vacant(slot) => {
-                slot.insert(value);
-                Ok(())
-            }
-            btree_map::Entry::Occupied(_) => Err(repeated_key(at)),
+        let mut map = Self::default();
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        decode_entries(path, reader, |at, key: K, value: V| {
+            map.insert_new(at, key, value, &mut memory)
         })?;
         Ok(map)
     }

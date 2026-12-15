@@ -4673,10 +4673,10 @@ reason = "Each narrows a wide counter to usize with saturation at the crate boun
 
 [[distinct]]
 members = [
-    "purrdf_model::external::ExternalEnumReader::new",
-    "purrdf_model::external::ExternalEnumWriter::new",
+    "purrdf_datalog::seminaive::maintained::storage::Storage::with_memory",
+    "purrdf_model::external::DocumentAccount::document_memory",
 ]
-kind = "shim"
-criterion = "a"
-anchor = "purrdf_model::external::ExternalEnumReader::new"
-reason = "One wraps a reader and the other a writer; each starts an empty variant-frame stack for its own direction. The two types share no trait and no field type, so one constructor cannot serve both."
+kind = "body"
+criterion = "b"
+anchor = "purrdf_model::external::DocumentAccount"
+reason = "The Datalog storage owns an original supplemental admission and must refund it, failing hard otherwise, when it is destroyed after its payloads. A document account refunds and checks nothing on drop, so a codec can drop a refused document's storage in any order."

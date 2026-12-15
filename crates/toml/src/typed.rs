@@ -92,15 +92,23 @@ impl Account {
         }
     }
 
+    fn memory<T, E>(
+        &mut self,
+        use_memory: impl FnOnce(&mut Memory<'_, Ceiling>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut memory = Memory::resume(&mut self.ceiling, self.live);
+        let result = use_memory(&mut memory);
+        self.live = memory.admitted_bytes();
+        result
+    }
+
     fn admit<T>(
         &mut self,
         path: &ModelPath<'_>,
         use_memory: impl FnOnce(&mut Memory<'_, Ceiling>) -> Result<T, StorageError>,
     ) -> Result<T, ModelError> {
-        let mut memory = Memory::resume(&mut self.ceiling, self.live);
-        let result = use_memory(&mut memory);
-        self.live = memory.admitted_bytes();
-        result.map_err(|cause| ModelError::storage(path, cause))
+        self.memory(use_memory)
+            .map_err(|cause| ModelError::storage(path, cause))
     }
 }
 

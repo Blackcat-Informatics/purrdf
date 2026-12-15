@@ -16,7 +16,7 @@
 use std::{borrow::Cow, fmt};
 
 use purrdf_lex::{
-    allocation::{Memory, OrderedTable, Resident},
+    allocation::{Memory, OrderedTable, Resident, StorageError},
     cbor::{
         self as lex, BorrowedChildren, BorrowedEntries, BorrowedItem, CompoundIndex,
         StructuralItem, head,
@@ -25,8 +25,9 @@ use purrdf_lex::{
 
 use crate::codec::push_resident;
 use crate::{
-    Codec, Compound, Event, ExternalEnumReader, ExternalEnumWriter, ModelError, ModelPath,
-    ReadHint, Scalar, Shape, Sink, ValueReader, ValueWriter,
+    Codec, Compound, DocumentAccount, DocumentStorage, Event, ExternalEnumReader,
+    ExternalEnumWriter, ModelError, ModelPath, ReadHint, Scalar, Shape, Sink, ValueReader,
+    ValueWriter,
 };
 
 const POSITIVE_BIGNUM: u64 = 2;
@@ -59,6 +60,7 @@ impl Codec for Cbor {
                 index: None,
                 frames: Vec::new(),
                 pending: None,
+                account: DocumentAccount::new(Resident),
             }),
         })
     }
@@ -75,6 +77,7 @@ impl Codec for Cbor {
                 frames: Vec::new(),
                 pieces: Vec::new(),
                 wrote_root: false,
+                account: DocumentAccount::new(Resident),
             }),
         })
     }
@@ -173,6 +176,18 @@ struct Items<'de> {
     index: Option<CompoundIndex<'de>>,
     frames: Vec<InputFrame<'de>>,
     pending: Option<BorrowedItem<'de>>,
+    account: DocumentAccount<Resident>,
+}
+
+impl DocumentStorage for Items<'_> {
+    type Admission = Resident;
+
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, Resident>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.account.document_memory(body)
+    }
 }
 
 purrdf_hash::debug_non_exhaustive!(Items<'_> { limits, at });
@@ -512,6 +527,18 @@ struct Definite<'out, S: ?Sized> {
     frames: Vec<OutputFrame>,
     pieces: Vec<Piece>,
     wrote_root: bool,
+    account: DocumentAccount<Resident>,
+}
+
+impl<S: ?Sized> DocumentStorage for Definite<'_, S> {
+    type Admission = Resident;
+
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, Resident>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.account.document_memory(body)
+    }
 }
 
 purrdf_hash::debug_non_exhaustive!(['out, S: ?Sized] Definite<'out, S> { depth, maximum_depth });
@@ -520,7 +547,7 @@ fn append(path: &ModelPath<'_>, out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), M
     let required = out
         .len()
         .checked_add(bytes.len())
-        .ok_or_else(|| ModelError::storage(path, crate::StorageError::SizeOverflow))?;
+        .ok_or_else(|| ModelError::storage(path, StorageError::SizeOverflow))?;
     Memory::resume(&mut Resident, out.capacity())
         .reserve(out, required)
         .map_err(|cause| ModelError::storage(path, cause))?;
@@ -650,7 +677,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
             part.len = part
                 .len
                 .checked_add(child.len)
-                .ok_or_else(|| ModelError::storage(path, crate::StorageError::SizeOverflow))?;
+                .ok_or_else(|| ModelError::storage(path, StorageError::SizeOverflow))?;
             self.pieces[part.last].next = Some(child.first);
             part.last = child.last;
         }

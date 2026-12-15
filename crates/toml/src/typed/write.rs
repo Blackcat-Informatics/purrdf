@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use purrdf_lex::allocation::{Ceiling, Memory};
 use purrdf_model::{
-    Compound, Event, ExternalEnumWriter, ModelError, ModelPath, Scalar as EventScalar, Sink,
-    ValueWriter,
+    Compound, DocumentStorage, Event, ExternalEnumWriter, ModelError, ModelPath,
+    Scalar as EventScalar, Sink, ValueWriter,
 };
 
 use super::{Account, temporal};
@@ -88,6 +89,17 @@ enum Frame {
     Wrapped {
         has_child: bool,
     },
+}
+
+impl<S: Sink + ?Sized> DocumentStorage for Tree<'_, S> {
+    type Admission = Ceiling;
+
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, Ceiling>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.account.memory(body)
+    }
 }
 
 impl<'out, S: Sink + ?Sized> Tree<'out, S> {

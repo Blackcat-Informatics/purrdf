@@ -43,16 +43,21 @@
 ### External enums and maps
 
 - The JSON, CBOR, YAML and TOML codecs wrap their readers and writers in the
-  shared external enum adapter. It keeps one small frame per open compound in
-  resident storage so it can close a variant map after its payload, and it
-  reads a variant's name before its payload with no buffering. Internal,
+  shared external enum adapter. It keeps one small frame per open compound so
+  it can close a variant map after its payload, and it reads a variant's name
+  before its payload with no buffering. The frames are admitted through the
+  wrapped codec's document account, so the YAML and TOML ceilings cover them,
+  and their buffer is released when the root value completes. Internal,
   adjacent and untagged tags would need buffered input and are refused.
 - A hash map on the fixed-key hasher admits one vector of entry references and
   sorts it by key before writing, so its output does not depend on insertion
   history. An ordered map writes in its own order without that vector.
-- The standard ordered map has no fallible insertion, so decoding one
-  allocates its nodes without an admission check. A hash map reserves each
-  entry fallibly and reports a refused reservation as a storage error.
+- The ordered map is a balanced tree in one slot array, so each insertion
+  admits the array growth before allocating and refuses with a typed storage
+  error; the standard ordered map allocates a node per entry with no such
+  refusal. The array doubles, so decoding allocates logarithmically often.
+  A hash map reserves each entry fallibly and reports a refused reservation as
+  a storage error.
 
 ### Typed XML
 
@@ -72,7 +77,8 @@
   stack and key indexes. Input-backed text can borrow where its original
   bytes equal the decoded value.
 - The writer buffers one complete document. Its allocation ceiling includes
-  output, scalar spelling, keys and transparent frames. Model failures leave
+  output, scalar spelling, keys, transparent frames and the adapter frame
+  stack. Model failures leave
   that document unsent, and sink failures report only the confirmed prefix.
 
 ### Fixed state layouts

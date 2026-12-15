@@ -17,14 +17,15 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use purrdf_lex::allocation::{Memory, Resident};
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_lex::json::{self as lex, ErrorKind, Event as LexEvent, Number, NumberRef};
 use purrdf_lex::json_escape::{JsonEscapes, try_escape_body};
 
 use crate::codec::push_resident;
 use crate::{
-    Codec, Compound, EnumTag, Event, ExternalEnumReader, ExternalEnumWriter, ModelError, ModelPath,
-    ReadHint, Scalar, Shape, Sink, ValueReader, ValueWriter,
+    Codec, Compound, DocumentAccount, DocumentStorage, EnumTag, Event, ExternalEnumReader,
+    ExternalEnumWriter, ModelError, ModelPath, ReadHint, Scalar, Shape, Sink, ValueReader,
+    ValueWriter,
 };
 
 /// JSON adapter with Lex input limits.
@@ -62,6 +63,7 @@ impl Codec for Json {
                 pending: None,
                 wrappers: Vec::new(),
                 containers: Vec::new(),
+                account: DocumentAccount::new(Resident),
             }),
         })
     }
@@ -76,7 +78,7 @@ impl Codec for Json {
                 frames: Vec::new(),
                 started: false,
                 emitted: 0,
-                failed: false,
+                account: DocumentAccount::new(Resident),
             }),
         })
     }
@@ -153,6 +155,18 @@ struct Lexed<'de> {
     pending: Option<LexEvent<'de>>,
     wrappers: Vec<usize>,
     containers: Vec<Container<'de>>,
+    account: DocumentAccount<Resident>,
+}
+
+impl DocumentStorage for Lexed<'_> {
+    type Admission = Resident;
+
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, Resident>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.account.document_memory(body)
+    }
 }
 
 purrdf_hash::debug_non_exhaustive!(Lexed<'_> { source });
@@ -348,7 +362,18 @@ struct Compact<'out, S: ?Sized> {
     frames: Vec<Frame>,
     started: bool,
     emitted: usize,
-    failed: bool,
+    account: DocumentAccount<Resident>,
+}
+
+impl<S: ?Sized> DocumentStorage for Compact<'_, S> {
+    type Admission = Resident;
+
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, Resident>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.account.document_memory(body)
+    }
 }
 
 purrdf_hash::debug_non_exhaustive!(['out, S: ?Sized] Compact<'out, S> { started });
@@ -358,7 +383,7 @@ impl<S: Sink + ?Sized> Compact<'_, S> {
         let end = self
             .emitted
             .checked_add(bytes.len())
-            .ok_or_else(|| ModelError::storage(path, crate::StorageError::SizeOverflow))?;
+            .ok_or_else(|| ModelError::storage(path, StorageError::SizeOverflow))?;
         self.sink
             .write_all_bytes(bytes)
             .map_err(|error| ModelError::sink(path, error))?;
@@ -455,7 +480,7 @@ impl<S: Sink + ?Sized> Compact<'_, S> {
         let at = self
             .emitted
             .checked_add(usize::from(comma))
-            .ok_or_else(|| ModelError::storage(path, crate::StorageError::SizeOverflow))?;
+            .ok_or_else(|| ModelError::storage(path, StorageError::SizeOverflow))?;
         let storage = frame.names.table_storage_bytes();
         frame
             .names
@@ -523,7 +548,7 @@ impl<S: Sink + ?Sized> Compact<'_, S> {
     fn float(
         &mut self,
         path: &ModelPath<'_>,
-        number: Result<Option<Number>, crate::StorageError>,
+        number: Result<Option<Number>, StorageError>,
     ) -> Result<(), ModelError> {
         let number = number
             .map_err(|cause| ModelError::storage(path, cause))?
@@ -624,16 +649,11 @@ impl<S: Sink + ?Sized> Compact<'_, S> {
 
 impl<S: Sink + ?Sized> ValueWriter for Compact<'_, S> {
     fn write(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
-        if self.failed {
-            return Err(ModelError::mismatch(path, "writer without a failed event"));
-        }
-        let result = self.event(path, event);
-        self.failed = result.is_err();
-        result
+        self.event(path, event)
     }
 
     fn finish(&mut self, path: &ModelPath<'_>) -> Result<(), ModelError> {
-        if !self.failed && self.started && self.frames.is_empty() {
+        if self.started && self.frames.is_empty() {
             Ok(())
         } else {
             Err(ModelError::mismatch(path, "complete JSON value"))

@@ -147,11 +147,12 @@ pub mod xml;
 pub mod yaml;
 
 pub use codec::{Codec, InputLimits, check_encoding, decode, encode};
+pub use collection::OrderedMap;
 pub use describe::{
     Describe, Description, DescriptionFn, FieldDescription, PositionDescription, RecordMember,
     Shape, VariantAlias, VariantDescription, VariantPayload,
 };
-pub use external::{ExternalEnumReader, ExternalEnumWriter};
+pub use external::{DocumentAccount, DocumentStorage, ExternalEnumReader, ExternalEnumWriter};
 pub use record::{
     DecodeRecord, EncodeRecord, FieldClaim, RecordNames, check_record_name, check_record_names,
     decode_record, read_field, read_model_end, read_position, read_record_fields,

@@ -10,14 +10,109 @@
 //! records gets derived enums by wrapping its reader and writer in
 //! [`ExternalEnumReader`] and [`ExternalEnumWriter`]. Other wire tag choices
 //! (internal, adjacent and untagged) are refused at the variant.
+//!
+//! The adapters keep one frame for each open compound. That storage is
+//! admitted through the wrapped codec's own document account, given by
+//! [`DocumentStorage`], so a configured allocation ceiling bounds the codec
+//! and the adapter together. The frame buffer is released when the root value
+//! completes.
 
 use std::borrow::Cow;
 
-use crate::codec::push_resident;
+use purrdf_lex::allocation::{Admission, Memory};
+
 use crate::{
     Compound, EnumTag, Event, ModelError, ModelPath, ReadHint, Scalar, Shape, ValueReader,
     ValueWriter, VariantAlias, VariantDescription, VariantPayload, VariantShape,
 };
+
+/// The allocation account that bounds one document of a reader or writer.
+///
+/// [`ExternalEnumReader`] and [`ExternalEnumWriter`] admit their frame stacks
+/// through this account, so the wrapped codec's ceiling covers them too. A
+/// codec that keeps its own account in a [`DocumentAccount`] lends it here.
+pub trait DocumentStorage {
+    /// The admission policy of the document's account.
+    type Admission: Admission + ?Sized;
+
+    /// Run `body` with the document's account resumed at its live total, and
+    /// keep the total `body` leaves admitted, whether it succeeds or fails.
+    ///
+    /// # Errors
+    /// Returns the failure of `body`, including the account's admission refusal.
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, Self::Admission>) -> Result<T, E>,
+    ) -> Result<T, E>;
+}
+
+/// An admission policy with the live byte total it has granted to one
+/// document.
+///
+/// The account lives and dies with the reader or writer of its document.
+/// Dropping it refunds nothing and checks nothing, so a codec can drop a
+/// refused document's storage in any order; storage that outlives a document
+/// is released through [`DocumentStorage::document_memory`] by its owner.
+#[derive(Debug, Default)]
+pub struct DocumentAccount<A> {
+    admission: A,
+    live: usize,
+}
+
+impl<A> DocumentAccount<A> {
+    /// An account with nothing admitted under `admission`.
+    #[must_use]
+    pub const fn new(admission: A) -> Self {
+        Self { admission, live: 0 }
+    }
+
+    /// The bytes this account has admitted and not released.
+    #[must_use]
+    pub const fn live(&self) -> usize {
+        self.live
+    }
+}
+
+impl<A: Admission> DocumentStorage for DocumentAccount<A> {
+    type Admission = A;
+
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, A>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut memory = Memory::resume(&mut self.admission, self.live);
+        let result = body(&mut memory);
+        self.live = memory.admitted_bytes();
+        result
+    }
+}
+
+fn push_frame<F>(
+    path: &ModelPath<'_>,
+    account: &mut impl DocumentStorage,
+    frames: &mut Vec<F>,
+    frame: F,
+) -> Result<(), ModelError> {
+    account
+        .document_memory(|memory| memory.push(frames, frame))
+        .map_err(|cause| ModelError::storage(path, cause))
+}
+
+/// Return an empty frame buffer's capacity to the document account once the
+/// root value has completed.
+fn release_frames<F>(
+    path: &ModelPath<'_>,
+    account: &mut impl DocumentStorage,
+    frames: &mut Vec<F>,
+) -> Result<(), ModelError> {
+    if !frames.is_empty() || frames.capacity() == 0 {
+        return Ok(());
+    }
+    let frames = std::mem::take(frames);
+    account
+        .document_memory(|memory| memory.release_vec(frames))
+        .map_err(|cause| ModelError::storage(path, cause))
+}
 
 #[derive(Clone, Copy, Debug)]
 enum WriteFrame {
@@ -31,11 +126,14 @@ enum WriteFrame {
 
 /// Write [`Compound::Variant`] events in the external enum representation.
 ///
-/// All other events pass to the inner writer unchanged.
+/// All other events pass to the inner writer unchanged. After a refused event
+/// from the adapter or the inner writer, the writer refuses more events and
+/// cannot report complete output.
 #[derive(Debug)]
 pub struct ExternalEnumWriter<W> {
     inner: W,
     frames: Vec<WriteFrame>,
+    failed: bool,
 }
 
 impl<W> ExternalEnumWriter<W> {
@@ -45,6 +143,7 @@ impl<W> ExternalEnumWriter<W> {
         Self {
             inner,
             frames: Vec::new(),
+            failed: false,
         }
     }
 
@@ -69,7 +168,7 @@ fn external_tag(path: &ModelPath<'_>, tag: EnumTag) -> Result<(), ModelError> {
     }
 }
 
-impl<W: ValueWriter> ExternalEnumWriter<W> {
+impl<W: ValueWriter + DocumentStorage> ExternalEnumWriter<W> {
     fn variant(
         &mut self,
         path: &ModelPath<'_>,
@@ -107,12 +206,10 @@ impl<W: ValueWriter> ExternalEnumWriter<W> {
                 container: has_container,
             }
         };
-        push_resident(path, &mut self.frames, frame)
+        push_frame(path, &mut self.inner, &mut self.frames, frame)
     }
-}
 
-impl<W: ValueWriter> ValueWriter for ExternalEnumWriter<W> {
-    fn write(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
+    fn event(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
         if matches!(self.frames.last(), Some(WriteFrame::Unit)) && event != Event::End {
             return Err(ModelError::mismatch(path, "end of unit variant"));
         }
@@ -132,25 +229,50 @@ impl<W: ValueWriter> ValueWriter for ExternalEnumWriter<W> {
                 self.variant(path, &name, shape, members)
             }
             Event::Begin { kind, members } => {
-                push_resident(path, &mut self.frames, WriteFrame::Plain)?;
+                push_frame(path, &mut self.inner, &mut self.frames, WriteFrame::Plain)?;
                 self.inner.write(path, Event::Begin { kind, members })
             }
-            Event::End => match self.frames.pop() {
-                Some(WriteFrame::Unit) => Ok(()),
-                Some(WriteFrame::Variant { container: true }) => {
-                    self.inner.write(path, Event::End)?;
-                    self.inner.write(path, Event::End)
+            Event::End => {
+                match self.frames.pop() {
+                    Some(WriteFrame::Unit) => {}
+                    Some(WriteFrame::Variant { container: true }) => {
+                        self.inner.write(path, Event::End)?;
+                        self.inner.write(path, Event::End)?;
+                    }
+                    Some(WriteFrame::Plain | WriteFrame::Variant { container: false }) | None => {
+                        self.inner.write(path, Event::End)?;
+                    }
                 }
-                Some(WriteFrame::Plain | WriteFrame::Variant { container: false }) | None => {
-                    self.inner.write(path, Event::End)
-                }
-            },
+                release_frames(path, &mut self.inner, &mut self.frames)
+            }
             event => self.inner.write(path, event),
         }
     }
+}
+
+impl<W: ValueWriter + DocumentStorage> ValueWriter for ExternalEnumWriter<W> {
+    fn write(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
+        if self.failed {
+            return Err(ModelError::mismatch(path, "writer without a failed event"));
+        }
+        let result = self.event(path, event);
+        self.failed = result.is_err();
+        result
+    }
 
     fn finish(&mut self, path: &ModelPath<'_>) -> Result<(), ModelError> {
-        self.inner.finish(path)
+        if self.failed {
+            return Err(ModelError::mismatch(path, "writer without a failed event"));
+        }
+        // A unit variant's begin reaches the inner writer as a complete
+        // scalar, so only this stack shows that its end is missing.
+        let result = if self.frames.is_empty() {
+            self.inner.finish(path)
+        } else {
+            Err(ModelError::mismatch(path, "complete external enum value"))
+        };
+        self.failed = result.is_err();
+        result
     }
 }
 
@@ -252,7 +374,7 @@ const fn payload_shape(payload: VariantPayload) -> (VariantShape, Option<Shape>)
     }
 }
 
-impl<'de, R: ValueReader<'de>> ExternalEnumReader<R> {
+impl<'de, R: ValueReader<'de> + DocumentStorage> ExternalEnumReader<R> {
     fn variant(
         &mut self,
         path: &ModelPath<'_>,
@@ -326,7 +448,7 @@ impl<'de, R: ValueReader<'de>> ExternalEnumReader<R> {
                 }
             }
         };
-        push_resident(path, &mut self.frames, frame)?;
+        push_frame(path, &mut self.inner, &mut self.frames, frame)?;
         Ok(Event::Begin {
             kind: Compound::Variant {
                 name,
@@ -347,11 +469,12 @@ impl<'de, R: ValueReader<'de>> ExternalEnumReader<R> {
                 _ => return Err(ModelError::mismatch(path, "end of one-member variant map")),
             }
         }
+        release_frames(path, &mut self.inner, &mut self.frames)?;
         Ok(Event::End)
     }
 }
 
-impl<'de, R: ValueReader<'de>> ValueReader<'de> for ExternalEnumReader<R> {
+impl<'de, R: ValueReader<'de> + DocumentStorage> ValueReader<'de> for ExternalEnumReader<R> {
     fn read(
         &mut self,
         path: &ModelPath<'_>,
@@ -359,6 +482,7 @@ impl<'de, R: ValueReader<'de>> ValueReader<'de> for ExternalEnumReader<R> {
     ) -> Result<Option<Event<'de>>, ModelError> {
         if matches!(self.frames.last(), Some(ReadFrame::Unit)) {
             self.frames.pop();
+            release_frames(path, &mut self.inner, &mut self.frames)?;
             return Ok(Some(Event::End));
         }
         let Some(event) = self.inner.read(path, hint)? else {
@@ -371,7 +495,7 @@ impl<'de, R: ValueReader<'de>> ValueReader<'de> for ExternalEnumReader<R> {
             return self.variant(path, event, variants, aliases).map(Some);
         }
         if matches!(event, Event::Begin { .. }) {
-            push_resident(path, &mut self.frames, ReadFrame::Plain)?;
+            push_frame(path, &mut self.inner, &mut self.frames, ReadFrame::Plain)?;
         }
         Ok(Some(event))
     }

@@ -4,9 +4,9 @@
 //! Take one derived configuration with an enum field and a map field through
 //! TOML, JSON and CBOR, and check that each format returns the same value.
 
-use std::collections::BTreeMap;
-
-use purrdf_model::{Codec, InputLimits, Model, ModelError, cbor::Cbor, decode, encode, json::Json};
+use purrdf_model::{
+    Codec, InputLimits, Model, ModelError, OrderedMap, cbor::Cbor, decode, encode, json::Json,
+};
 use purrdf_toml::typed::Toml;
 
 #[derive(Debug, PartialEq, Eq, Model)]
@@ -20,8 +20,8 @@ enum Retry {
 struct Service {
     name: String,
     retry: Retry,
-    ports: BTreeMap<String, u16>,
-    fallbacks: BTreeMap<String, Retry>,
+    ports: OrderedMap<String, u16>,
+    fallbacks: OrderedMap<String, Retry>,
 }
 
 const TOML: &str = r#"name = "ingest"
@@ -64,8 +64,11 @@ fn main() -> Result<(), ModelError> {
             limit: 5000
         }
     );
-    assert_eq!(service.ports["http"], 8080);
-    assert_eq!(service.fallbacks["stream"], Retry::Fixed(250));
+    assert_eq!(service.ports.get(&"http".to_owned()), Some(&8080));
+    assert_eq!(
+        service.fallbacks.get(&"stream".to_owned()),
+        Some(&Retry::Fixed(250))
+    );
 
     let toml_out = round_trip(&toml, &service)?;
     assert_eq!(

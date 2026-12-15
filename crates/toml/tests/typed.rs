@@ -8,8 +8,8 @@ use std::borrow::Cow;
 use purrdf_hash::error::ErrorValue;
 use purrdf_model::{
     Codec, Compound, Decode, Describe, Description, Encode, Event, InputLimits, Model, ModelError,
-    ModelErrorKind, ModelPath, PathSegment, ReadHint, Scalar, Shape, TemporalKind, ValueReader,
-    ValueWriter, cbor::Cbor, check_encoding, decode, encode, json::Json,
+    ModelErrorKind, ModelPath, OrderedMap, PathSegment, ReadHint, Scalar, Shape, TemporalKind,
+    ValueReader, ValueWriter, cbor::Cbor, check_encoding, decode, encode, json::Json,
 };
 use purrdf_testkit::error_capture::Capture;
 use purrdf_toml::Bounds;
@@ -714,8 +714,8 @@ enum Step {
 
 #[derive(Model, Debug, PartialEq)]
 struct Plan {
-    steps: std::collections::BTreeMap<String, Step>,
-    gates: std::collections::BTreeMap<Gate, u8>,
+    steps: OrderedMap<String, Step>,
+    gates: OrderedMap<Gate, u8>,
 }
 
 #[derive(Model, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -729,21 +729,24 @@ enum Gate {
 #[test]
 fn derived_enum_variants_round_trip_in_their_external_toml_form() {
     let plan = Plan {
-        steps: [
-            ("a", Step::Stop),
-            ("b", Step::Wait(5)),
-            ("c", Step::Move(-1, 2)),
-            (
-                "d",
-                Step::Say {
-                    text: "hi".to_owned(),
-                },
-            ),
-        ]
-        .into_iter()
-        .map(|(key, step)| (key.to_owned(), step))
-        .collect(),
-        gates: [(Gate::Shut, 0), (Gate::Open, 1)].into_iter().collect(),
+        steps: OrderedMap::from_entries(
+            &ModelPath::root(),
+            [
+                ("a", Step::Stop),
+                ("b", Step::Wait(5)),
+                ("c", Step::Move(-1, 2)),
+                (
+                    "d",
+                    Step::Say {
+                        text: "hi".to_owned(),
+                    },
+                ),
+            ]
+            .map(|(key, step)| (key.to_owned(), step)),
+        )
+        .unwrap(),
+        gates: OrderedMap::from_entries(&ModelPath::root(), [(Gate::Shut, 0), (Gate::Open, 1)])
+            .unwrap(),
     };
     let toml = Toml::default();
     let mut out = Vec::new();
