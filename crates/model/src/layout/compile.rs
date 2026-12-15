@@ -1172,6 +1172,12 @@ fn single_against_run(x0: i128, wx: i128, y0: i128, wy: i128, dy: i128, cy: i128
 /// inverse are below `2^64` and their product is formed in `u128`. An index
 /// `i0` of `ca` or more has no solution and is skipped before it is
 /// multiplied, so `i0 * da` stays below `2^64`.
+///
+/// When the candidate count is over the limit but the shorter array has no
+/// more elements than the limit, the pair is decided element by element
+/// instead: each element of the shorter array is tested against the other
+/// array's progression, and the first shared bit is the least found. Only a
+/// pair over the limit on both routes is refused.
 #[allow(
     clippy::too_many_arguments,
     reason = "two progressions of four parameters each"

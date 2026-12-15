@@ -127,15 +127,16 @@ pub enum LayoutError {
         bit: u64,
     },
     /// Deciding whether two interleaved arrays share a bit would examine more
-    /// candidate offsets than the declaration may spend.
+    /// work than the declaration may spend: the candidate offsets of the pair,
+    /// or the elements of its shorter array when that is fewer.
     OverlapCheckTooCostly {
         /// The occupant that starts earlier.
         first: Occupant,
         /// The other occupant.
         second: Occupant,
-        /// The candidate offsets the pair needs.
+        /// The work the pair needs, in checks.
         candidates: u64,
-        /// The most candidate offsets one pair may need.
+        /// The most checks one pair may need.
         limit: u64,
     },
     /// A schema field has no placement.
@@ -287,7 +288,7 @@ impl fmt::Display for LayoutError {
                 limit,
             } => write!(
                 f,
-                "{first} and {second} interleave so finely that proving them disjoint needs {candidates} candidate offsets, above the limit of {limit}"
+                "{first} and {second} interleave so finely that proving them disjoint needs {candidates} checks, above the limit of {limit}"
             ),
             Self::OutOfBounds {
                 occupant,
