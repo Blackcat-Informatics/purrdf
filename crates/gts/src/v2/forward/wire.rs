@@ -5,6 +5,7 @@ use core::num::NonZeroU64;
 use std::collections::TryReserveError;
 
 use purrdf_hash::blake3::RecordHasher;
+use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::{StructuralAdvance, StructuralError, StructuralFramer, StructuralPart};
 
 use crate::v2::fields::Fields;
@@ -70,17 +71,19 @@ pub(super) struct ItemFramer {
     framer: StructuralFramer,
     walk: Walk,
     first_map: Option<MapGeneration>,
+    origin: u64,
     identifier: Digest,
     identifier_length: usize,
     indefinite_identifier: Option<bool>,
 }
 
 impl ItemFramer {
-    pub(super) const fn new(offset: u64) -> Self {
+    pub(super) const fn new(offset: u64, origin: u64) -> Self {
         Self {
             framer: StructuralFramer::new(offset),
             walk: Walk::Prefix { array: false },
             first_map: None,
+            origin,
             identifier: [0; DIGEST_LENGTH],
             identifier_length: 0,
             indefinite_identifier: None,
@@ -113,7 +116,7 @@ impl ItemFramer {
                 });
             }
         };
-        if self.offset() == 0 {
+        if self.offset() == self.origin {
             self.first_map = MapGeneration::candidate(input);
         }
         let advance = match &mut self.first_map {
@@ -384,7 +387,7 @@ impl FrameCapture {
 #[derive(Debug)]
 pub(super) struct InputItem {
     framer: ItemFramer,
-    frame: Option<FrameCapture>,
+    frame: Option<Box<FrameCapture>>,
     uncertain_span: Option<Box<SpanHistory<'static>>>,
     pub(super) prefix: KeptPrefix,
     stored_limit: u64,
@@ -408,8 +411,13 @@ pub(super) enum SpanInclusion {
 
 impl InputItem {
     pub(super) const fn new(start: u64, stored_limit: u64) -> Self {
+        Self::starting_at(start, stored_limit, 0)
+    }
+
+    /// An item at `start` in a stream whose first byte is at `origin`.
+    pub(super) const fn starting_at(start: u64, stored_limit: u64, origin: u64) -> Self {
         Self {
-            framer: ItemFramer::new(start),
+            framer: ItemFramer::new(start, origin),
             frame: None,
             uncertain_span: None,
             prefix: KeptPrefix::new(start, stored_limit.saturating_add(RESYNC_MAX_BYTES as u64)),
@@ -450,7 +458,7 @@ impl InputItem {
             self.prefix.append(part)?;
             if let Part::Field(field) = step.part {
                 if self.frame.is_none() {
-                    self.frame = Some(FrameCapture::new(self.stored_limit)?);
+                    self.frame = Some(try_boxed(FrameCapture::new(self.stored_limit)?)?);
                 }
                 let frame = self
                     .frame
@@ -603,14 +611,14 @@ impl InputItem {
     }
 
     pub(super) fn frame(&self) -> Option<&FrameCapture> {
-        self.frame.as_ref()
+        self.frame.as_deref()
     }
 
     pub(super) fn oversized_span(&mut self, registry: NonZeroU64) -> Option<SpanInclusion> {
         if self.prefix.whole().is_some() {
             return None;
         }
-        let enters = self.frame.as_ref().map_or_else(
+        let enters = self.frame.as_deref().map_or_else(
             || {
                 Some(matches!(
                     Item::classify_prefix(self.prefix.bytes(), registry),
@@ -648,9 +656,7 @@ impl InputItem {
                 &mut *spans
             } else {
                 self.uncertain_span
-                    .insert(purrdf_lex::allocation::try_boxed(
-                        spans.ordinary_branch(self.prefix.start())?,
-                    )?)
+                    .insert(try_boxed(spans.ordinary_branch(self.prefix.start())?)?)
                     .as_mut()
             };
             destination.advance(kept)?;
@@ -665,7 +671,7 @@ impl InputItem {
         Ok(None)
     }
 
-    pub(super) fn into_parts(self) -> (KeptPrefix, Option<FrameCapture>) {
+    pub(super) fn into_parts(self) -> (KeptPrefix, Option<Box<FrameCapture>>) {
         (self.prefix, self.frame)
     }
 
@@ -706,7 +712,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let mut walk = ItemFramer::new(0);
+        let mut walk = ItemFramer::new(0, 0);
         let mut at = 0;
         loop {
             let step = walk.advance(&bytes[at..]).unwrap();

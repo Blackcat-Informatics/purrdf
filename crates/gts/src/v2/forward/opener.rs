@@ -93,7 +93,8 @@ impl OpenerState {
 pub struct SegmentOpener {
     /// Framing damage before a scanned opener, when it ended a damaged region.
     pub preceding_damage: Option<super::Tail>,
-    /// File-relative ordinal.
+    /// Segment ordinal, counted from the first segment the stream reads; see
+    /// [`Stream::starting_at`](crate::v2::forward::Stream::starting_at).
     pub segment: u64,
     /// Offset of the first opener byte.
     pub offset: u64,
