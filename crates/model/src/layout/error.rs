@@ -125,6 +125,18 @@ pub enum LayoutError {
         /// The first shared bit.
         bit: u64,
     },
+    /// Deciding whether two interleaved arrays share a bit would examine more
+    /// candidate offsets than the declaration may spend.
+    OverlapCheckTooCostly {
+        /// The occupant that starts earlier.
+        first: Occupant,
+        /// The other occupant.
+        second: Occupant,
+        /// The candidate offsets the pair needs.
+        candidates: u64,
+        /// The most candidate offsets one pair may need.
+        limit: u64,
+    },
     /// A schema field has no placement.
     Unplaced {
         /// The field.
@@ -204,6 +216,10 @@ impl purrdf_hash::error::StructuredError for LayoutError {
         },
         Overflow { occupant } => "layout-span-overflow" { "occupant" => Record(occupant) },
         EmptyRegion { region } => "layout-empty-region" { "region" => Unsigned(u128::from(*region)) },
+        OverlapCheckTooCostly { first, second, candidates, limit } => "layout-overlap-check-too-costly" {
+            "first" => Record(first), "second" => Record(second),
+            "candidates" => Unsigned(u128::from(*candidates)), "limit" => Unsigned(u128::from(*limit))
+        },
         OutOfBounds { occupant, end_bit, size_bits } => "layout-out-of-bounds" {
             "occupant" => Record(occupant), "end-bit" => Unsigned(u128::from(*end_bit)),
             "size-bits" => Unsigned(u128::from(*size_bits))
@@ -263,6 +279,15 @@ impl fmt::Display for LayoutError {
             Self::EmptyRegion { region } => {
                 write!(f, "reserved region {region} covers no bits")
             }
+            Self::OverlapCheckTooCostly {
+                first,
+                second,
+                candidates,
+                limit,
+            } => write!(
+                f,
+                "{first} and {second} interleave so finely that proving them disjoint needs {candidates} candidate offsets, above the limit of {limit}"
+            ),
             Self::OutOfBounds {
                 occupant,
                 end_bit,

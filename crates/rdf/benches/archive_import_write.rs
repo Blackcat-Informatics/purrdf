@@ -163,27 +163,27 @@ fn phases(c: &mut Bench) {
         );
     });
     group.bench_function("add", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || frozen(&src),
             |frozen| {
                 let mut snapshot = SnapshotBuilder::default();
-                snapshot.add_dataset(&frozen).unwrap();
+                snapshot.add_dataset(frozen).unwrap();
                 black_box(snapshot)
             },
             BatchSize::LargeInput,
         );
     });
     group.bench_function("to_writer", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || frozen(&src),
-            |frozen| black_box(to_writer(&frozen, &RdfLookaside::default(), "purrdf").unwrap()),
+            |frozen| black_box(to_writer(frozen, &RdfLookaside::default(), "purrdf").unwrap()),
             BatchSize::LargeInput,
         );
     });
     group.bench_function("write", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || frozen(&src),
-            |frozen| black_box(to_gts(&frozen, &RdfLookaside::default(), "purrdf").unwrap()),
+            |frozen| black_box(to_gts(frozen, &RdfLookaside::default(), "purrdf").unwrap()),
             BatchSize::LargeInput,
         );
     });

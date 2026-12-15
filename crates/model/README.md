@@ -157,12 +157,18 @@ fields or reserved regions.
 
 Shared bits are decided on the element arithmetic of each pair of runs, not by
 visiting elements: two elements meet exactly when the difference of their
-starts lies in a window of at most `width_a + width_b - 1` values, and each
-candidate difference is solved as a linear congruence over the element
-indices. The refusal reports the first shared bit and the occupant that starts
-earlier. The check compares every pair of runs whose bounding intervals meet,
-so its cost is quadratic in the number of runs and independent of the number
-of elements a run declares.
+starts lies in a window of at most `width_a + width_b - 1` values and is a
+multiple of the gcd of the two strides, and each such candidate difference is
+solved as a linear congruence over the element indices. The refusal reports
+the first shared bit and the occupant that starts earlier. The check compares
+every pair of runs whose bounding intervals meet, so its cost is quadratic in
+the number of runs and independent of the number of elements a run declares.
+It does depend on element width: a pair of interleaved arrays may need at most
+2^22 candidate differences, about `(width_a + width_b) / gcd(stride_a, stride_b)`,
+and a declaration above that is refused with
+`LayoutError::OverlapCheckTooCostly`, naming the pair, the count and the limit.
+Strides that share a large factor, as aligned power-of-two strides do, stay far
+below it whatever the element width.
 
 A required enum field admits code zero and a required reference field has at
 least one table entry, because a new image is all zero and each such field

@@ -108,11 +108,18 @@ pub(super) fn parse_scalar(
             Scalar::Signed(value.to_i128().map_err(|_| ValueError::Representation)?)
         }
         (XsdValue::Integer { value, .. }, Shape::Unsigned(_)) => {
-            // The canonical decimal spelling is the integer's value: a negative
-            // zero spells "0", and a value above i128 keeps its full u128 range.
-            // A negative value fails the unsigned parse.
-            let spelled = value.to_string();
-            Scalar::Unsigned(spelled.parse().map_err(|_| ValueError::Representation)?)
+            // The magnitude is read from the binary limbs, so a value above
+            // i128 keeps its full u128 range and nothing is rendered or
+            // allocated. A negative zero is zero; any other negative value is
+            // not an unsigned one.
+            let operand = value.bigint_operand();
+            let magnitude = operand
+                .unsigned_abs_u128()
+                .ok_or(ValueError::Representation)?;
+            if magnitude != 0 && value.is_negative() {
+                return Err(ValueError::Representation);
+            }
+            Scalar::Unsigned(magnitude)
         }
         (XsdValue::Float(value), Shape::Float32) => Scalar::Float32(value),
         (XsdValue::Double(value), Shape::Float64) => Scalar::Float64(value),

@@ -921,3 +921,65 @@ fn progressions_are_refused_at_their_first_shared_bit() {
         "{error:?}"
     );
 }
+
+/// Deciding two interleaved arrays costs at most the stated number of
+/// candidate offsets. Wide elements whose strides share a large factor are
+/// decided at once and compile; the same widths on strides that share only a
+/// byte need more candidates than the limit, and are refused with the pair and
+/// the count rather than stalling the compiler.
+#[test]
+fn a_pair_that_needs_too_many_candidates_is_refused() {
+    const LENGTH: u32 = 4 << 20;
+    let width = u64::from(LENGTH) * 8;
+    let spec = |second_offset: u64, first_stride: u64, second_stride: u64| LayoutSpec {
+        schema: SchemaSpec {
+            fields: vec![
+                FieldSpec::new(
+                    1,
+                    "first".to_owned(),
+                    KindSpec::Bytes { length: LENGTH },
+                    Some(2),
+                ),
+                FieldSpec::new(
+                    2,
+                    "second".to_owned(),
+                    KindSpec::Bytes { length: LENGTH },
+                    Some(2),
+                ),
+            ],
+            records: vec![],
+            dictionaries: vec![],
+            tables: vec![],
+        },
+        physical: PhysicalSpec {
+            size: 1 << 27,
+            placements: vec![
+                place(1, 0, first_stride),
+                PlacementSpec {
+                    field: 2,
+                    bit_offset: second_offset,
+                    stride_bits: second_stride,
+                    big_endian: false,
+                },
+            ],
+            reserved: vec![],
+        },
+    };
+    // Strides of two widths share the factor of a width: one candidate.
+    Layout::compile(spec(width, 2 * width, 2 * width)).expect("aligned interleaving compiles");
+    // Strides that differ by one byte share only a byte: 2^23 candidates.
+    let error = Layout::compile(spec(8, width + 8, width + 16))
+        .expect_err("the check would exceed its limit");
+    assert!(
+        matches!(
+            error,
+            LayoutError::OverlapCheckTooCostly {
+                first: Occupant::Field(1),
+                second: Occupant::Field(2),
+                limit: 4_194_304,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}

@@ -409,7 +409,7 @@ impl Layout {
         }
         reserved.sort_unstable_by_key(|(_, region)| (region.bit_offset, region.bits));
         let runs = compile_runs(&accesses, &reserved, size_bits)?;
-        if let Some((first, second, bit)) = first_overlap(&runs) {
+        if let Some((first, second, bit)) = first_overlap(&runs)? {
             return Err(LayoutError::Overlap { first, second, bit });
         }
 
@@ -1060,36 +1060,62 @@ fn compile_records(
     })
 }
 
+/// The most candidate start differences one pair of interleaved arrays may
+/// need. A pair that needs more is refused, because a host that compiles an
+/// untrusted declaration must not spend unbounded time on it.
+const CANDIDATE_LIMIT: u64 = 1 << 22;
+
+/// Why a pair of progressions could not be decided.
+enum Undecided {
+    /// The pair needs this many candidate differences, above the limit.
+    Costly(u64),
+}
+
 /// The first bit that two occupants share, reported with the occupant that
 /// starts earlier first, or `None` when no bit is shared.
 ///
 /// Every pair of runs is compared, and each pair is decided by arithmetic on
 /// its element indices rather than by visiting elements. A pair whose
 /// bounding intervals are disjoint is skipped. A pair of progressions is
-/// checked for each start difference that makes two elements meet, which is
-/// at most `wa + wb - 1` values, and each candidate is solved as a linear
-/// congruence. A single-element run against a progression is a window test.
-fn first_overlap(runs: &[Run]) -> Option<(Occupant, Occupant, u64)> {
+/// checked for each start difference that makes two elements meet and that
+/// the gcd of the strides allows, at most [`CANDIDATE_LIMIT`] of them, and
+/// each candidate is solved as a linear congruence. A single-element run
+/// against a progression is a window test.
+///
+/// # Errors
+///
+/// [`LayoutError::OverlapCheckTooCostly`] when a pair of progressions needs
+/// more candidate differences than the limit.
+fn first_overlap(runs: &[Run]) -> Result<Option<(Occupant, Occupant, u64)>, LayoutError> {
     let mut best: Option<(Occupant, Occupant, u64)> = None;
     for (index, a) in runs.iter().enumerate() {
         for b in &runs[index + 1..] {
             if !bounds_meet(a, b) {
                 continue;
             }
-            let Some(bit) = first_shared_bit(a, b) else {
-                continue;
+            let (first, second) = if a.start <= b.start {
+                (a.occupant, b.occupant)
+            } else {
+                (b.occupant, a.occupant)
+            };
+            let bit = match first_shared_bit(a, b) {
+                Ok(Some(bit)) => bit,
+                Ok(None) => continue,
+                Err(Undecided::Costly(candidates)) => {
+                    return Err(LayoutError::OverlapCheckTooCostly {
+                        first,
+                        second,
+                        candidates,
+                        limit: CANDIDATE_LIMIT,
+                    });
+                }
             };
             if best.is_none_or(|(_, _, current)| bit < current) {
-                let (first, second) = if a.start <= b.start {
-                    (a.occupant, b.occupant)
-                } else {
-                    (b.occupant, a.occupant)
-                };
                 best = Some((first, second, bit));
             }
         }
     }
-    best
+    Ok(best)
 }
 
 /// Whether the bounding intervals of two runs meet.
@@ -1101,7 +1127,7 @@ fn bounds_meet(a: &Run, b: &Run) -> bool {
 /// The first shared bit of two runs, or `None`. Element `i` of a run covers
 /// `[start + i*stride, start + i*stride + width)`. A run of one element has
 /// index zero only, so its stride is immaterial and is taken as one.
-fn first_shared_bit(a: &Run, b: &Run) -> Option<u64> {
+fn first_shared_bit(a: &Run, b: &Run) -> Result<Option<u64>, Undecided> {
     let (ca, cb) = (i128::from(a.count), i128::from(b.count));
     let (sa, sb) = (i128::from(a.start), i128::from(b.start));
     let (wa, wb) = (i128::from(a.width), i128::from(b.width));
@@ -1111,9 +1137,9 @@ fn first_shared_bit(a: &Run, b: &Run) -> Option<u64> {
         (1, 1) => (sa < sb + wb && sb < sa + wa).then(|| sa.max(sb)),
         (1, _) => single_against_run(sa, wa, sb, wb, db, cb),
         (_, 1) => single_against_run(sb, wb, sa, wa, da, ca),
-        _ => progressions_share(sa, da, wa, ca, sb, db, wb, cb),
+        _ => progressions_share(sa, da, wa, ca, sb, db, wb, cb)?,
     };
-    bit.map(|bit| u64::try_from(bit).unwrap_or(u64::MAX))
+    Ok(bit.map(|bit| u64::try_from(bit).unwrap_or(u64::MAX)))
 }
 
 /// The first shared bit of one interval `[x0, x0 + wx)` and a progression
@@ -1135,6 +1161,13 @@ fn single_against_run(x0: i128, wx: i128, y0: i128, wy: i128, dy: i128, cy: i128
 /// `i*da - j*db = t - (sa - sb)` is solved over the boxes of indices. The
 /// solutions form a progression in `k`, and both elements rise with `k`, so
 /// the least feasible `k` gives the first shared bit for that difference.
+///
+/// The equation has a solution only when the gcd `g` of the strides divides
+/// `t - (sa - sb)`, so only those `t` are visited, `g` apart. The strides and
+/// every span end are below `2^64` bits, so the residues `m` and `n` and the
+/// inverse are below `2^64` and their product is formed in `u128`. An index
+/// `i0` of `ca` or more has no solution and is skipped before it is
+/// multiplied, so `i0 * da` stays below `2^64`.
 #[allow(
     clippy::too_many_arguments,
     reason = "two progressions of four parameters each"
@@ -1148,22 +1181,41 @@ fn progressions_share(
     db: i128,
     wb: i128,
     cb: i128,
-) -> Option<i128> {
+) -> Result<Option<i128>, Undecided> {
     let offset = sa - sb;
     let g = gcd(da, db);
     let (m, n) = (db / g, da / g);
+    let (low, high) = (-(wa - 1), wb - 1);
+    let first = low + (offset - low).rem_euclid(g);
+    if first > high {
+        return Ok(None);
+    }
+    let candidates = u64::try_from((high - first) / g + 1).unwrap_or(u64::MAX);
+    if candidates > CANDIDATE_LIMIT {
+        return Err(Undecided::Costly(candidates));
+    }
+    // The inverse of `n` modulo `m` is the same for every candidate.
+    let inverse = if m == 1 {
+        0
+    } else {
+        modinv(n.rem_euclid(m), m)
+    };
     let mut best: Option<i128> = None;
-    for t in -(wa - 1)..wb {
+    let mut t = first;
+    while t <= high {
         let r = t - offset;
-        if r.rem_euclid(g) != 0 {
-            continue;
-        }
+        t += g;
         // i*n ≡ r/g (mod m) fixes i modulo m; j follows from the equation.
         let i0 = if m == 1 {
             0
         } else {
-            ((r / g).rem_euclid(m) * modinv(n.rem_euclid(m), m)).rem_euclid(m)
+            let residue = u128::try_from((r / g).rem_euclid(m)).unwrap_or(0);
+            let product = residue * u128::try_from(inverse).unwrap_or(0);
+            i128::try_from(product % u128::try_from(m).unwrap_or(1)).unwrap_or(0)
         };
+        if i0 >= ca {
+            continue;
+        }
         let j0 = (i0 * da - r) / db;
         let k_lo = ceil_div(-i0, m).max(ceil_div(-j0, n));
         let k_hi = floor_div(ca - 1 - i0, m).min(floor_div(cb - 1 - j0, n));
@@ -1174,7 +1226,7 @@ fn progressions_share(
         let bit = (sa + i * da).max(sb + j * db);
         best = Some(best.map_or(bit, |current| current.min(bit)));
     }
-    best
+    Ok(best)
 }
 
 fn gcd(a: i128, b: i128) -> i128 {

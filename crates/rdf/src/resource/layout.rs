@@ -612,32 +612,35 @@ fn decimal_count(lexical: &str, exponent: i8) -> Option<i128> {
     };
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
     let fraction = fraction.trim_end_matches('0');
+    // The digits are walked in place: a spelling of any length costs no scratch.
     let all = whole.as_bytes().iter().chain(fraction.as_bytes());
-    let digits: Vec<u8> = all.skip_while(|digit| **digit == b'0').copied().collect();
-    if digits.is_empty() {
+    let leading = all.clone().take_while(|digit| **digit == b'0').count();
+    let length = whole.len() + fraction.len() - leading;
+    if length == 0 {
         return Some(0);
     }
-    if !digits.iter().all(u8::is_ascii_digit) {
+    let digits = all.skip(leading);
+    if !digits.clone().all(u8::is_ascii_digit) {
         return None;
     }
     // value = digits * 10^-fraction_len; count = value * 10^-exponent.
     let shift = -i64::try_from(fraction.len()).ok()? - i64::from(exponent);
     let (kept, zeros) = if shift >= 0 {
-        (digits.as_slice(), usize::try_from(shift).ok()?)
+        (length, usize::try_from(shift).ok()?)
     } else {
         let dropped = usize::try_from(-shift).ok()?;
-        let keep = digits.len().checked_sub(dropped)?;
-        if digits[keep..].iter().any(|digit| *digit != b'0') {
+        let keep = length.checked_sub(dropped)?;
+        if digits.clone().skip(keep).any(|digit| *digit != b'0') {
             return None;
         }
-        (&digits[..keep], 0)
+        (keep, 0)
     };
     // i128 holds 39 decimal digits at most.
-    if kept.len().checked_add(zeros)? > 39 {
+    if kept.checked_add(zeros)? > 39 {
         return None;
     }
     let mut magnitude: i128 = 0;
-    for digit in kept {
+    for digit in digits.take(kept) {
         magnitude = magnitude
             .checked_mul(10)?
             .checked_add(i128::from(digit - b'0'))?;

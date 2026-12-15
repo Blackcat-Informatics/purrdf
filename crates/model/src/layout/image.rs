@@ -321,8 +321,17 @@ impl<B: AsRef<[u8]>> StateImage<B> {
             let field = opened
                 .layout
                 .slot_ref(u32::try_from(slot).unwrap_or(u32::MAX));
-            let count = opened.layout.access(field)?.count;
-            for index in 0..count {
+            let access = opened.layout.access(field)?;
+            // Only a stored code or reference outside its table, or a bit set
+            // in an absent element, can fail a read. The gap and padding check
+            // above covers every other bit, so a dense array of any other kind
+            // costs nothing per element.
+            if access.presence.is_none()
+                && !matches!(access.kind, Kind::Enum { .. } | Kind::Reference { .. })
+            {
+                continue;
+            }
+            for index in 0..access.count {
                 opened.read(field, index)?;
             }
         }
