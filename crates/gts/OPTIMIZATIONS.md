@@ -193,6 +193,16 @@ explicit trusted-input choice.
   supplies the store.
 - **Read generation 2 incrementally.** `v2::forward::Stream::new(ReadCapacity)`
   takes consecutive byte chunks through `feed` and reports arrivals as events.
+  A `Stream` is at most 16 KiB inline: the per-frame capture, the open segment
+  and the lost-byte run live behind admitted boxes, so many readers held at
+  once cost little until they read. Recovery from a failed item replays retained
+  bytes from a queue instead of by recursion, so the stack a read needs is one
+  fixed call chain and does not grow with the input; a 256 KiB thread stack
+  reads every hostile input family the same as a large one. A reader that
+  resumes at a known segment boundary uses `Stream::starting_at` or
+  `Stream::restart_at` instead of reading from offset zero, and
+  `Stream::sealed_end` tells it when the bytes fed so far end on a committed
+  segment.
 - **Bound untrusted input** with `GtsReadLimits` (encoded input, items, frame
   and blob sizes, aggregate decoded bytes, terms, rows, metadata, diagnostics,
   work). `v2::ReadLimits` adds generation 2 capacity and nesting depth.
