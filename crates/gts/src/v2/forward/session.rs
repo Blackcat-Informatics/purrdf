@@ -261,6 +261,7 @@ pub struct Stream<'keys> {
     observed: u64,
     left_out: u64,
     segment: Option<Box<Segment>>,
+    earlier: Earlier,
     next_ordinal: u64,
     skipped_items: Option<u64>,
     skipped_registry: Option<NonZeroU64>,
@@ -1229,6 +1230,14 @@ struct Segment {
     profile_parity: Option<ParityCadence>,
 }
 
+/// Whether every segment before the live one ended sealed and undamaged, for
+/// [`Stream::sealed_end`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Earlier {
+    Sealed,
+    Unsealed,
+}
+
 /// Where the live segment's committed bytes end, for [`Stream::sealed_end`].
 ///
 /// A valid commit ends the committed bytes at its own end, and a transparent
@@ -1396,6 +1405,7 @@ impl<'keys> Stream<'keys> {
             observed: 0,
             left_out: 0,
             segment: None,
+            earlier: Earlier::Sealed,
             next_ordinal: 0,
             skipped_items: None,
             skipped_registry: None,
@@ -1559,7 +1569,11 @@ impl<'keys> Stream<'keys> {
     /// uncommitted frame, no recovery or unresolved tail, no recorded read
     /// failure and no failed feed. A commit's validity may come with
     /// authentication or without it. `end` is the absolute offset of the
-    /// first byte after that commit or locator. Closing material without its
+    /// first byte after that commit or locator. Every earlier segment of the
+    /// fed prefix must itself have ended sealed and undamaged: an earlier
+    /// segment left uncommitted or unclosed, a damaged stretch before a
+    /// recovered opener and an unreadable opener make the answer `None` for
+    /// the rest of the stream. Closing material without its
     /// locator, and bytes of a following opener, even a complete one, make
     /// the answer `None` until the segment ends again.
     ///
@@ -1577,6 +1591,7 @@ impl<'keys> Stream<'keys> {
             || self.complete_loss.is_some()
             || self.legacy.is_some()
             || self.pending.is_some()
+            || self.earlier == Earlier::Unsealed
         {
             return None;
         }
@@ -2271,6 +2286,7 @@ impl<'keys> Stream<'keys> {
                     self.context.sealing,
                     self.context.decode_errors,
                 );
+                projection.origin = self.origin;
                 projection.context.failures = self.context.failures.try_clone()?;
                 projection.context.payload = budget.clone();
                 projection.context.formed = self.context.formed.clone();
@@ -3825,6 +3841,11 @@ impl<'keys> Stream<'keys> {
                         finding,
                     });
                 })?;
+            segment.seal = segment.seal.after_storage_item(
+                matches!(claim, crate::v2::forward::storage::Claim::Locator(_))
+                    && segment.storage.closed_by_locator(),
+                prefix.end(),
+            );
             if matches!(
                 claim,
                 crate::v2::forward::storage::Claim::SnapshotLocator(_)
@@ -3919,9 +3940,10 @@ impl<'keys> Stream<'keys> {
                                 finding,
                             });
                         })?;
-                        segment.seal = segment
-                            .seal
-                            .after_storage_item(kind == ItemKind::Locator, prefix.end());
+                        segment.seal = segment.seal.after_storage_item(
+                            kind == ItemKind::Locator && segment.storage.closed_by_locator(),
+                            prefix.end(),
+                        );
                         if kind == ItemKind::SnapshotLocator {
                             segment.emit_publication(prefix.end(), emit);
                         }
@@ -4074,6 +4096,7 @@ impl<'keys> Stream<'keys> {
 
     fn open_unreadable(&mut self, opener: SegmentOpener, emit: &mut impl FnMut(Event<'_>)) {
         self.advance_segment(opener.preceding_damage, emit);
+        self.earlier = Earlier::Unsealed;
         self.skipped_items = Some(1);
         self.skipped_registry = opener.state.registry();
         emit(Event::Opener(opener));
@@ -4119,6 +4142,9 @@ impl<'keys> Stream<'keys> {
         emit: &mut impl FnMut(Event<'_>),
     ) -> u64 {
         if let Some(previous) = self.segment.take() {
+            if previous.seal.end().is_none() || preceding_damage.is_some() {
+                self.earlier = Earlier::Unsealed;
+            }
             let progress = previous.progress(preceding_damage);
             emit(Event::SegmentClosed(progress));
             if let Some(finding) = previous

@@ -90,6 +90,54 @@ fn closing_material_is_not_a_sealed_end_until_its_locator() {
     assert_eq!(locator, input.len() as u64);
 }
 
+/// A segment left without its commit is never sealed, so no later segment
+/// that does commit makes the prefix sealed; the same two segments, each
+/// committed, are sealed at the end of the second.
+#[test]
+fn an_earlier_uncommitted_segment_keeps_a_later_commit_from_sealing() {
+    let committed = segment(b"committed", true);
+    let later = segment(b"later", true);
+    let mut sealed = committed;
+    sealed.extend_from_slice(&later);
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(&sealed, |_| {}).expect("the segments feed");
+    assert_eq!(stream.sealed_end(), Some(sealed.len() as u64));
+
+    let mut unsealed = segment(b"uncommitted", false);
+    unsealed.extend_from_slice(&later);
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(&unsealed, |_| {}).expect("the segments feed");
+    assert_eq!(stream.sealed_end(), None);
+}
+
+/// A closable segment is closed only by a locator whose distance names its
+/// index frame: the same file with a damaged locator is not sealed at its end.
+#[test]
+fn a_locator_that_fails_its_check_does_not_close_the_segment() {
+    let mut writer = SegmentWriter::new_indexed(Vec::new()).expect("a segment opens");
+    writer
+        .add_blob(b"closable payload", None)
+        .expect("the blob appends");
+    writer.add_commit().expect("the commit appends");
+    writer
+        .close_indexed(
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        )
+        .expect("the segment closes");
+    let input = writer.into_inner();
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(&input, |_| {}).expect("the segment feeds");
+    assert_eq!(stream.sealed_end(), Some(input.len() as u64));
+
+    let mut damaged = input;
+    let last = damaged.len() - 1;
+    damaged[last] ^= 0x01;
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(&damaged, |_| {}).expect("the segment feeds");
+    assert_eq!(stream.sealed_end(), None);
+}
+
 /// A stream is held by value and moved. Its inline size is bounded, so growth
 /// is a deliberate change: the per-frame capture, the open segment and the
 /// recovery run live behind boxes.
