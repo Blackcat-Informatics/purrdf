@@ -6,7 +6,7 @@ use core::num::NonZeroU64;
 use std::borrow::Cow;
 use std::collections::TryReserveError;
 
-use purrdf_hash::blake3::{Hasher, derive_key};
+use purrdf_hash::blake3::Hasher;
 use purrdf_lex::cbor::head;
 use purrdf_zstd::decoding::{FrameDecoder, errors::FrameDecoderError};
 
@@ -550,7 +550,19 @@ fn check_digest<'a>(decoded: Cow<'a, [u8]>, expected: &[u8; DIGEST_LENGTH]) -> P
 }
 
 pub(super) fn payload_digest(bytes: &[u8]) -> [u8; DIGEST_LENGTH] {
-    derive_key("gts2 payload", bytes)
+    payload_digest_parts(core::iter::once(bytes))
+}
+
+/// The payload digest of the concatenation of `parts`, computed without
+/// joining them. It equals [`payload_digest`] of the concatenated bytes.
+pub(super) fn payload_digest_parts<'a>(
+    parts: impl IntoIterator<Item = &'a [u8]>,
+) -> [u8; DIGEST_LENGTH] {
+    let mut hasher = Hasher::new_derive_key("gts2 payload");
+    for part in parts {
+        hasher.update(part);
+    }
+    *hasher.finalize().as_bytes()
 }
 
 pub(super) fn matches_zstd_header(length: u64, payload: &[u8]) -> bool {

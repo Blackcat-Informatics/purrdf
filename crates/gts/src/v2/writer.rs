@@ -14,9 +14,11 @@ use super::fields::write_option;
 use super::header::HEADER_CONTEXT;
 use super::link::frame_hasher;
 use super::parity::{EncodedParity, GEOMETRY_ONE, Recorder, RecordingWriter};
-use super::payload::{ZSTD, matches_zstd_header, payload_digest, stored_digest};
+use super::payload::{
+    ZSTD, matches_zstd_header, payload_digest, payload_digest_parts, stored_digest,
+};
 use super::profile::DIST_SIZE_CEILING;
-use super::rdf::unit_digest;
+use super::rdf::{unit_digest, unit_digest_parts};
 use super::{
     BLAKE3_256, CanonicalForm, DIGEST_LENGTH, FRAME_FIELDS, FRAME_KIND, FoldError, FrameField,
     FrameType, Profile, Range, RangeFull, ReadLabellingError, ValueName,
@@ -703,11 +705,52 @@ impl<W: Write> SegmentWriter<W> {
     ) -> Result<Digest, SegmentWriteError> {
         let digest = unit_digest(bytes);
         self.append(FrameType::Blob, bytes, |output| {
-            head::write_head(output, head::ARRAY, 2)?;
-            head::write_bytes(output, &digest)?;
-            write_option(output, media_type, head::write_text)
+            write_blob_content(output, &digest, media_type)
         })?;
         self.retain_blob(ValueName::of(bytes), true, media_type)?;
+        Ok(digest)
+    }
+
+    /// Append a whole blob given as the concatenation of `parts`, and return
+    /// its unit digest. The frame is byte-identical to [`Self::add_blob`] over
+    /// the concatenated bytes.
+    ///
+    /// With compression off, the parts are streamed: each is hashed and then
+    /// written in turn, so the blob is never joined in memory and the writer
+    /// holds only the parts the caller already owns. With compression on, the
+    /// codec encodes the whole payload at once, so the parts are gathered into
+    /// one buffer for it and this method then behaves as [`Self::add_blob`].
+    ///
+    /// The iterator is walked twice on the streamed path, once for the unit
+    /// and payload digests and once to write, so it must yield the same parts
+    /// both times.
+    ///
+    /// # Errors
+    /// Returns a range or sink error. A sink error prevents further appends.
+    pub fn add_blob_parts<'a>(
+        &mut self,
+        parts: impl IntoIterator<Item = &'a [u8]> + Clone,
+        media_type: Option<&str>,
+    ) -> Result<Digest, SegmentWriteError> {
+        if self.compression.is_some() {
+            let mut gathered = Vec::new();
+            for part in parts {
+                gathered.extend_from_slice(part);
+            }
+            return self.add_blob(&gathered, media_type);
+        }
+        let length: u64 = parts
+            .clone()
+            .into_iter()
+            .map(|part| part.len() as u64)
+            .sum();
+        let digest = unit_digest_parts(parts.clone());
+        let payload = payload_digest_parts(parts.clone());
+        self.check_distribution_size(FrameType::Blob, FrameField::DecodedLength, length)?;
+        self.append_stored(FrameType::Blob, parts, length, &payload, None, |output| {
+            write_blob_content(output, &digest, media_type)
+        })?;
+        self.retain_blob(ValueName { digest, length }, true, media_type)?;
         Ok(digest)
     }
 
@@ -789,6 +832,7 @@ impl<W: Write> SegmentWriter<W> {
         content: impl FnOnce(&mut HashingWriter<'_, RecordingWriter<'_, W>>) -> io::Result<()>,
     ) -> Result<Digest, SegmentWriteError> {
         self.check_distribution_size(frame_type, FrameField::DecodedLength, payload.len() as u64)?;
+        let digest = payload_digest(payload);
         let compressed = match &mut self.compression {
             Some(encoder) if payload.len() >= 64 => {
                 let stored = encoder.compress(payload);
@@ -801,7 +845,14 @@ impl<W: Write> SegmentWriter<W> {
             }
             _ => None,
         };
-        let result = self.append_stored(frame_type, payload, compressed.as_deref(), content);
+        let result = self.append_stored(
+            frame_type,
+            core::iter::once(payload),
+            payload.len() as u64,
+            &digest,
+            compressed.as_deref(),
+            content,
+        );
         if let (Some(encoder), Some(stored)) = (&mut self.compression, compressed) {
             encoder.recycle(stored);
         }
@@ -811,30 +862,37 @@ impl<W: Write> SegmentWriter<W> {
     /// Checks and appends one frame whose stored form is `compressed`, or
     /// `payload` itself when `compressed` is `None`. The caller keeps
     /// ownership of the compressed buffer so it is recycled on every path.
-    fn append_stored(
+    fn append_stored<'a, P>(
         &mut self,
         frame_type: FrameType,
-        payload: &[u8],
+        parts: P,
+        length: u64,
+        digest: &Digest,
         compressed: Option<&[u8]>,
         content: impl FnOnce(&mut HashingWriter<'_, RecordingWriter<'_, W>>) -> io::Result<()>,
-    ) -> Result<Digest, SegmentWriteError> {
+    ) -> Result<Digest, SegmentWriteError>
+    where
+        P: IntoIterator<Item = &'a [u8]>,
+    {
         if let Some(stored) = compressed
-            && !matches_zstd_header(payload.len() as u64, stored)
+            && !matches_zstd_header(length, stored)
         {
             return Err(
                 io::Error::other("GTS compression produced an incompatible zstd header").into(),
             );
         }
-        let stored_length = compressed.unwrap_or(payload).len() as u64;
+        let stored_length = compressed.map_or(length, |stored| stored.len() as u64);
         self.check_distribution_size(frame_type, FrameField::Payload, stored_length)?;
         // This ordinary path has a one-byte empty signatures array. Parity is
         // independently bounded by the fixed geometry and bypasses this path.
         self.append_with(frame_type, |sink, predecessor| {
-            let identifier = write_stored_frame_body(
+            let identifier = write_stored_frame_parts(
                 sink,
                 predecessor,
                 frame_type,
-                payload,
+                parts,
+                length,
+                digest,
                 compressed,
                 content,
             )?;
@@ -1008,6 +1066,37 @@ fn write_stored_frame_body<W: Write>(
     compressed: Option<&[u8]>,
     content: impl FnOnce(&mut HashingWriter<'_, W>) -> io::Result<()>,
 ) -> io::Result<Digest> {
+    write_stored_frame_parts(
+        sink,
+        predecessor,
+        frame_type,
+        core::iter::once(payload),
+        payload.len() as u64,
+        &payload_digest(payload),
+        compressed,
+        content,
+    )
+}
+
+/// Write one frame whose payload is the concatenation of `parts`, of
+/// `length` bytes in all, with the payload digest `digest`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct frame field"
+)]
+fn write_stored_frame_parts<'a, W: Write, P>(
+    sink: &mut W,
+    predecessor: &Digest,
+    frame_type: FrameType,
+    parts: P,
+    length: u64,
+    digest: &Digest,
+    compressed: Option<&[u8]>,
+    content: impl FnOnce(&mut HashingWriter<'_, W>) -> io::Result<()>,
+) -> io::Result<Digest>
+where
+    P: IntoIterator<Item = &'a [u8]>,
+{
     let prefix = [
         frame_type as u8,
         0xf4 + u8::from(frame_type.critical()),
@@ -1017,22 +1106,44 @@ fn write_stored_frame_body<W: Write>(
         sink,
         predecessor,
         prefix,
-        payload,
-        &payload_digest(payload),
+        parts,
+        length,
+        digest,
         compressed,
         content,
     )
 }
 
-fn write_envelope_body<W: Write>(
+/// The blob frame content: the unit digest and the optional media type.
+fn write_blob_content<W: Write + ?Sized>(
+    output: &mut W,
+    digest: &Digest,
+    media_type: Option<&str>,
+) -> io::Result<()> {
+    head::write_head(output, head::ARRAY, 2)?;
+    head::write_bytes(output, digest)?;
+    write_option(output, media_type, head::write_text)
+}
+
+/// Write an envelope whose payload is the concatenation of `parts`, of
+/// `length` bytes, streaming each part after the byte-string head.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct frame field"
+)]
+fn write_envelope_body<'a, W: Write, P>(
     sink: &mut W,
     predecessor: &Digest,
     prefix: [u8; 3],
-    payload: &[u8],
+    parts: P,
+    length: u64,
     digest: &Digest,
     compressed: Option<&[u8]>,
     content: impl FnOnce(&mut HashingWriter<'_, W>) -> io::Result<()>,
-) -> io::Result<Digest> {
+) -> io::Result<Digest>
+where
+    P: IntoIterator<Item = &'a [u8]>,
+{
     let mut hasher = frame_hasher(predecessor);
     head::write_head(sink, head::ARRAY, FRAME_FIELDS as u64)?;
     head::write_head(sink, head::UNSIGNED, FRAME_KIND)?;
@@ -1043,7 +1154,7 @@ fn write_envelope_body<W: Write>(
         };
         identity.write_all(&prefix)?;
         content(&mut identity)?;
-        head::write_head(&mut identity, head::UNSIGNED, payload.len() as u64)?;
+        head::write_head(&mut identity, head::UNSIGNED, length)?;
         head::write_bytes(&mut identity, digest)?;
     }
     let identifier = *hasher.finalize().as_bytes();
@@ -1057,7 +1168,10 @@ fn write_envelope_body<W: Write>(
     } else {
         head::write_head(sink, head::ARRAY, 1)?;
         head::write_head(sink, head::UNSIGNED, 1)?;
-        head::write_bytes(sink, payload)?;
+        head::write_head(sink, head::BYTES, length)?;
+        for part in parts {
+            sink.write_all(part)?;
+        }
     }
     head::write_bytes(sink, &identifier)?;
     Ok(identifier)
@@ -1095,9 +1209,16 @@ fn snapshot_frame_body(
 ) -> io::Result<(Digest, Digest)> {
     let digest = payload_digest(payload);
     let prefix = [super::snapshot::transport::TYPE, 0xf4, 0xf4];
-    let identifier = write_envelope_body(sink, predecessor, prefix, payload, &digest, None, |w| {
-        w.write_all(&[0x80])
-    })?;
+    let identifier = write_envelope_body(
+        sink,
+        predecessor,
+        prefix,
+        core::iter::once(payload),
+        payload.len() as u64,
+        &digest,
+        None,
+        |w| w.write_all(&[0x80]),
+    )?;
     Ok((digest, identifier))
 }
 
@@ -1849,5 +1970,63 @@ mod tests {
             writer.add_commit(),
             Err(SegmentWriteError::IncompleteFrame)
         ));
+    }
+}
+
+#[cfg(test)]
+mod blob_parts_tests {
+    use super::{FrameCompression, SegmentWriter};
+
+    /// `add_blob_parts` writes the same frames and returns the same digest as
+    /// `add_blob` over the concatenated bytes, for zero-length, one-part and
+    /// many-part blobs, with and without compression and a media type.
+    #[test]
+    fn add_blob_parts_is_byte_identical_to_add_blob_over_the_concatenation() {
+        let compressible = vec![b'a'; 300];
+        let many: Vec<Vec<u8>> = (0..200_u8).map(|index| vec![index; 7]).collect();
+        let shapes: Vec<Vec<&[u8]>> = vec![
+            vec![],
+            vec![b""],
+            vec![b"alpha"],
+            vec![b"al", b"", b"pha"],
+            vec![&compressible[..100], &compressible[100..]],
+            many.iter().map(Vec::as_slice).collect(),
+        ];
+        for compressed in [false, true] {
+            for media in [None, Some("text/plain")] {
+                for parts in &shapes {
+                    let concatenated: Vec<u8> = parts.concat();
+                    let open = || {
+                        let writer = SegmentWriter::new(Vec::new()).expect("a segment opens");
+                        if compressed {
+                            writer.compressed(FrameCompression::level(3).expect("level 3"))
+                        } else {
+                            writer
+                        }
+                    };
+                    let mut whole = open();
+                    let whole_digest = whole
+                        .add_blob(&concatenated, media)
+                        .expect("the blob appends");
+                    let mut streamed = open();
+                    let streamed_digest = streamed
+                        .add_blob_parts(parts.iter().copied(), media)
+                        .expect("the parts append");
+                    assert_eq!(
+                        streamed_digest,
+                        whole_digest,
+                        "digest, {} parts",
+                        parts.len()
+                    );
+                    assert!(!whole.sink.is_empty(), "the frames reach the sink");
+                    assert_eq!(
+                        streamed.sink,
+                        whole.sink,
+                        "frames, {} parts, compressed {compressed}",
+                        parts.len()
+                    );
+                }
+            }
+        }
     }
 }
