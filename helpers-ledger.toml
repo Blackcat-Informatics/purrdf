@@ -4670,3 +4670,13 @@ kind = "shim"
 criterion = "layering"
 anchor = "purrdf_validate::profile::size"
 reason = "Each narrows a wide counter to usize with saturation at the crate boundary; the SPARQL evaluator does not depend on the validation boundary crate, and the two quantities (plan memory total and budget value) have different widths."
+
+[[distinct]]
+members = [
+    "purrdf_model::external::ExternalEnumReader::new",
+    "purrdf_model::external::ExternalEnumWriter::new",
+]
+kind = "shim"
+criterion = "a"
+anchor = "purrdf_model::external::ExternalEnumReader::new"
+reason = "One wraps a reader and the other a writer; each starts an empty variant-frame stack for its own direction. The two types share no trait and no field type, so one constructor cannot serve both."
