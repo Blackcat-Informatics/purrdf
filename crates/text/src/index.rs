@@ -1343,14 +1343,25 @@ impl<P: CorpusProfile> TextIndex<P> {
             } else {
                 before.checked_sub(amount)
             }
-            .ok_or_else(|| IndexInvariant::PartitionPopulation.into_error())
+            .ok_or_else(|| {
+                DataRefusal::PartitionPopulation {
+                    before,
+                    amount,
+                    added,
+                }
+                .into_error()
+            })
         };
         row.members = adjust(row.members, 1)?;
         row.stats.document_count =
             adjust(row.stats.document_count, u64::from(document.length != 0))?;
         row.stats.total_tokens = adjust(row.stats.total_tokens, document.length)?;
         if fields.len() != row.field_totals.len() {
-            return Err(IndexInvariant::PartitionFieldShape.into_error());
+            return Err(DataRefusal::PartitionFieldShape {
+                expected: row.field_totals.len(),
+                actual: fields.len(),
+            }
+            .into_error());
         }
         for ((total, population), &length) in row
             .field_totals
@@ -1358,12 +1369,20 @@ impl<P: CorpusProfile> TextIndex<P> {
             .zip(&mut row.field_populations)
             .zip(fields)
         {
+            let before = *total;
             *total = if added {
                 total.checked_add(u128::from(length))
             } else {
                 total.checked_sub(u128::from(length))
             }
-            .ok_or_else(|| IndexInvariant::PartitionFieldTotal.into_error())?;
+            .ok_or_else(|| {
+                DataRefusal::PartitionFieldTotal {
+                    before,
+                    amount: u128::from(length),
+                    added,
+                }
+                .into_error()
+            })?;
             *population = adjust(*population, u64::from(length != 0))?;
         }
         if row.members == 0 {
@@ -2701,8 +2720,12 @@ fn analyze_rows<P: CorpusProfile>(
                 let ordinal = match ordinals.get(&projection.text) {
                     Some(&ordinal) => ordinal,
                     None => {
-                        let ordinal = u32::try_from(dictionary.len())
-                            .map_err(|_| IndexInvariant::TermOrdinals.into_error())?;
+                        let ordinal = u32::try_from(dictionary.len()).map_err(|_| {
+                            DataRefusal::TermOrdinals {
+                                terms: dictionary.len(),
+                            }
+                            .into_error()
+                        })?;
                         dictionary.push(projection.text.clone());
                         ordinals.insert(projection.text.clone(), ordinal);
                         ordinal
@@ -2719,7 +2742,7 @@ fn analyze_rows<P: CorpusProfile>(
                 }
                 position = position
                     .checked_add(1)
-                    .ok_or_else(|| IndexInvariant::DocumentTokenPositions.into_error())?;
+                    .ok_or_else(|| DataRefusal::DocumentTokenPositions { position }.into_error())?;
             }
             // The native token walk has consumed the lexical view. Han replay
             // reads normalized text, while SurfaceIndex consumes surface/spans

@@ -952,7 +952,10 @@ fn bounded_order_owned<E: From<TextError>, P: CorpusProfile>(
                     })?;
                 if read_document != document {
                     return Err(data_error(
-                        IndexInvariant::CursorHeadChanged.into(),
+                        DataRefusal::CursorHeadChanged {
+                            expected: document,
+                            read: read_document,
+                        },
                         Some(workspace),
                     )
                     .into());
@@ -977,9 +980,14 @@ fn bounded_order_owned<E: From<TextError>, P: CorpusProfile>(
                 .as_ref()
                 .is_some_and(|window| window.document <= document)
             {
-                return Err(
-                    data_error(IndexInvariant::CursorAdvance.into(), Some(workspace)).into(),
-                );
+                return Err(data_error(
+                    DataRefusal::CursorAdvance {
+                        prior: document,
+                        current: window.as_ref().map_or(document, |window| window.document),
+                    },
+                    Some(workspace),
+                )
+                .into());
             }
             if window.is_none() && *walked {
                 work.posting_lists = work.posting_lists.checked_add(1).ok_or_else(overflow)?;
@@ -1054,9 +1062,14 @@ fn candidates_owned<E: From<TextError>, P: CorpusProfile>(
                 .checked_add(u64::from(first_block))
                 .ok_or_else(overflow)?;
             if prior.is_some_and(|prior| prior >= document) {
-                return Err(
-                    data_error(IndexInvariant::CursorAdvance.into(), Some(workspace)).into(),
-                );
+                return Err(data_error(
+                    DataRefusal::CursorAdvance {
+                        prior: prior.unwrap_or(document),
+                        current: document,
+                    },
+                    Some(workspace),
+                )
+                .into());
             }
             prior = Some(document);
             admitted(occurrences.push(CandidateOccurrence {

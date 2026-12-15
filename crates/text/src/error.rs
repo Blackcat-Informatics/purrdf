@@ -12,8 +12,7 @@
 //!
 //! Arithmetic refusals retain their native operands and allocation owners across
 //! clones and evaluator conversion. Their equality is retained owner identity.
-//! The v4 interface removes string-only arithmetic constructors and `Hash`;
-//! inspection uses the borrowed structured error protocol.
+//! Inspection uses the borrowed structured error protocol.
 //!
 //! At the evaluator boundary a [`TextError`] is converted to a
 //! [`purrdf_sparql_eval::EvalError`] by the [`From`] impl at the bottom of this

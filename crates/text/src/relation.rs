@@ -1284,7 +1284,7 @@ impl<P: CorpusProfile, S: TextSource<P>> TextSearchRelation<P, S> {
                 .partition_key_of_owned(document, workspace)?
                 .ok_or_else(|| {
                     crate::query_workspace::data_error(
-                        IndexInvariant::SubjectPartition.into(),
+                        DataRefusal::SubjectPartition { document },
                         Some(workspace),
                     )
                 })?;
@@ -1550,9 +1550,9 @@ impl<P: CorpusProfile, S: TextSource<P>> TextSearchRelation<P, S> {
                 its declared modes — `{SEARCH_MODE}` and `{SEARCH_CANDIDATE_MODE}` — demand it"), &workspace))?;
         let query = match needle {
             TermValue::Triple { .. } => LexicalQuery::decode(needle).map_err(|error| {
-                NativeDiagnostic::error(
+                purrdf_sparql_eval::RetainedNativeFailure::error(
                     NativeDiagnosticKind::Function,
-                    format_args!("{error}"),
+                    error,
                     &workspace,
                 )
             })?,
@@ -2126,7 +2126,10 @@ impl OccurrenceBounds {
                         counts.as_ref().iter().try_fold(0_u64, |total, (_, count)| {
                             total.checked_add(*count).ok_or_else(|| {
                                 crate::query_workspace::data_error(
-                                    IndexInvariant::PostingFrequencyOverflow.into(),
+                                    DataRefusal::PostingFrequencyOverflow {
+                                        total,
+                                        count: *count,
+                                    },
                                     Some(workspace),
                                 )
                             })
@@ -2421,7 +2424,7 @@ impl<P: CorpusProfile, S: TextSource<P>> TermOccurrenceRelation<P, S> {
                     .partition_ordinal_of_owned(document, &workspace)?
                     .ok_or_else(|| {
                         crate::query_workspace::data_error(
-                            IndexInvariant::SubjectPartition.into(),
+                            DataRefusal::SubjectPartition { document },
                             Some(&workspace),
                         )
                     })?;

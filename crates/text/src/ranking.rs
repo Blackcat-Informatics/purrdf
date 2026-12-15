@@ -635,12 +635,16 @@ impl<'p> PreparedCorpus<'p> {
         let mut frequency_sum = Scaled::ZERO;
         let mut maximum = Fixed::ZERO;
         let saturation_ceiling = K1.checked_add(Fixed::ONE)?;
-        for &(term, frequency) in frequencies {
+        for (position, &(term, frequency)) in frequencies.iter().enumerate() {
             if term.is_empty() || prior.is_some_and(|prior| prior >= term) {
                 return Err(query_error(
                     workspace,
                     NativeDiagnosticKind::Data,
-                    DataRefusal::QueryTermOrder,
+                    DataRefusal::QueryTermOrder {
+                        position,
+                        term: term.to_owned(),
+                        prior: prior.map(str::to_owned),
+                    },
                 )?);
             }
             prior = Some(term);
@@ -650,7 +654,18 @@ impl<'p> PreparedCorpus<'p> {
                 return Err(query_error(
                     workspace,
                     NativeDiagnosticKind::Data,
-                    DataRefusal::QueryFrequencyTotal,
+                    DataRefusal::QueryFrequencyTotal {
+                        position,
+                        frequency_sum: frequencies[..=position]
+                            .iter()
+                            .try_fold(0_u128, |sum, (_, frequency)| {
+                                sum.checked_add(u128::from(*frequency))
+                            }),
+                        total: self
+                            .totals
+                            .iter()
+                            .try_fold(0_u128, |sum, total| sum.checked_add(*total)),
+                    },
                 )?);
             }
             let idf = inverse_document_frequency(self.documents, frequency, native)?;
@@ -881,15 +896,28 @@ impl PreparedQuery<'_, '_> {
                 .map(|field| field.length)
                 .ne(terms[0].iter().map(|field| field.length))
             {
-                return Err(DataRefusal::FieldLengthsDisagree.into_error());
+                return Err(DataRefusal::FieldLengthsDisagree {
+                    ordinal,
+                    first: terms[0].iter().map(|field| field.length).collect(),
+                    found: fields.iter().map(|field| field.length).collect(),
+                }
+                .into_error());
             }
             let contribution = self.contribution(ordinal, fields)?;
             for (sum, field) in frequencies.iter_mut().zip(fields) {
-                *sum = sum
-                    .checked_add(field.term_frequency)
-                    .ok_or_else(|| DataRefusal::TermFrequencyExceedsLength.into_error())?;
+                let running = *sum;
+                let exceeds = || {
+                    DataRefusal::TermFrequencyExceedsLength {
+                        ordinal,
+                        running,
+                        term_frequency: field.term_frequency,
+                        length: field.length,
+                    }
+                    .into_error()
+                };
+                *sum = sum.checked_add(field.term_frequency).ok_or_else(exceeds)?;
                 if *sum > field.length {
-                    return Err(DataRefusal::TermFrequencyExceedsLength.into_error());
+                    return Err(exceeds());
                 }
             }
             score = score.checked_add(contribution)?;

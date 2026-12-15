@@ -847,8 +847,12 @@ mod tests {
         if let (Some(actual), Some(fresh)) = (&actual.surface, &fresh.surface) {
             for needle in ["r", "iv", "bank", "東京", "é", "c++"] {
                 assert_eq!(
-                    format!("{:?}", actual.substring_report(needle)),
-                    format!("{:?}", fresh.substring_report(needle))
+                    actual
+                        .substring_report(needle)
+                        .map_err(|error| crate::data_refusal::cause_codes(&error)),
+                    fresh
+                        .substring_report(needle)
+                        .map_err(|error| crate::data_refusal::cause_codes(&error))
                 );
             }
             assert_eq!(

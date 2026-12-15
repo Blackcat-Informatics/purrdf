@@ -5,7 +5,7 @@
 //! All matches preserve the ordinary positional join's ordered bag. Greedy
 //! longest-first selection is an explicit logical consumer, not a shape flag.
 
-use crate::data_refusal::IndexInvariant;
+use crate::data_refusal::{DataRefusal, IndexInvariant};
 use crate::{CorpusProfile, GraphLanguage, TextIndex};
 use crate::{TextError, TextSource, source::SourceExt};
 use purrdf_core::{TermValue, small::Shared};
@@ -297,7 +297,7 @@ impl Dictionary {
                     .partition_ordinal_of_owned(document, workspace)?
                     .ok_or_else(|| {
                         crate::query_workspace::data_error(
-                            IndexInvariant::DictionaryPartition.into(),
+                            DataRefusal::DictionaryPartition { document },
                             Some(workspace),
                         )
                     })?;

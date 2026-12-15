@@ -4,7 +4,7 @@
 //! Immutable auxiliary retrieval over source-aligned persistent tables.
 
 use crate::analysis::{AlignedText, Analysis, Projection};
-use crate::data_refusal::IndexInvariant;
+use crate::data_refusal::{DataRefusal, IndexInvariant};
 use crate::index::{Document, Table, compare_document_keys, share_index};
 use crate::phonetic::{self, DoubleMetaphone, PhoneticCodes, PhoneticRefusal, PreparedDistance};
 use crate::{Analyzer, CorpusProfile, GraphLanguage, TextError};
@@ -779,7 +779,7 @@ fn finish<P: CorpusProfile>(
 fn check_terms(count: usize) -> Result<(), TextError> {
     u32::try_from(count)
         .map(|_| ())
-        .map_err(|_| IndexInvariant::SurfaceTermIdentifiers.into_error())
+        .map_err(|_| DataRefusal::SurfaceTermIdentifiers { terms: count }.into_error())
 }
 fn distinct_codes(codes: &PhoneticCodes) -> impl Iterator<Item = &str> {
     [codes.primary.as_str(), codes.alternate.as_str()]
@@ -904,23 +904,21 @@ mod tests {
         assert_eq!(updated.generation(), fresh.generation());
         for needle in ["a", "a-", "a-b", "alpha", "café", "🧑🏽‍💻", "river", "not here"] {
             assert_eq!(
-                // Retained refusals compare by owner; compare what each reports.
                 updated
                     .substring_report(needle)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
                 fresh
                     .substring_report(needle)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
                 "{needle}"
             );
             assert_eq!(
-                // Retained refusals compare by owner; compare what each reports.
                 updated
                     .substring_exhaustive_report(needle)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
                 fresh
                     .substring_exhaustive_report(needle)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
                 "{needle}"
             );
         }
@@ -1011,23 +1009,21 @@ mod tests {
         assert_eq!(updated.generation(), fresh.generation());
         for needle in ["alpha", "café", "🧑🏽‍💻", "a-b", "river", "not here"] {
             assert_eq!(
-                // Retained refusals compare by owner; compare what each reports.
                 updated
                     .substring_report(needle)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
                 fresh
                     .substring_report(needle)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
                 "{needle}"
             );
             assert_eq!(
-                // Retained refusals compare by owner; compare what each reports.
                 updated
                     .substring_exhaustive_report(needle)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
                 fresh
                     .substring_exhaustive_report(needle)
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
                 "{needle}"
             );
         }

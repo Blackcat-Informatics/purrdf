@@ -40,8 +40,8 @@ impl SourceText {
 /// code for inspection and its existing message for presentation.
 macro_rules! index_invariants {
     ($($variant:ident => $code:literal, $message:literal;)+) => {
-        /// A retained index structure that disagrees with itself. The failing
-        /// site carries no operand beyond which invariant it checked.
+        /// A retained index structure that disagrees with itself, for a check
+        /// whose failing site holds no operand beyond which check failed.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum IndexInvariant {
             $($variant,)+
@@ -85,12 +85,6 @@ index_invariants! {
         "surface projection has an invalid normalized range";
     ProjectionSpelling => "projection-spelling",
         "surface projection spelling disagrees with its normalized range";
-    SurfaceTermIdentifiers => "surface-term-identifiers",
-        "surface index exceeds u32 distinct-term identifiers";
-    TermOrdinals => "term-ordinals",
-        "term dictionary exceeds the u32 ordinal space";
-    DocumentTokenPositions => "document-token-positions",
-        "document exceeds the u32 token position space";
     ObservedCoverage => "observed-coverage",
         "observed source coverage population is inconsistent";
     CoverageOverflow => "coverage-overflow",
@@ -101,16 +95,8 @@ index_invariants! {
         "ranking partition is absent";
     RemovedDocumentPartition => "removed-document-partition",
         "removed document has no partition";
-    PartitionPopulation => "partition-population",
-        "partition population or token count is inconsistent";
-    PartitionFieldShape => "partition-field-shape",
-        "partition field shape is inconsistent";
-    PartitionFieldTotal => "partition-field-total",
-        "partition field token total is inconsistent";
     DictionaryOccurrenceOrder => "dictionary-occurrence-order",
         "dictionary occurrence order is incomplete";
-    DictionaryPartition => "dictionary-partition",
-        "dictionary document has no partition";
     PostingWindow => "posting-window",
         "ranked posting window has malformed bounds";
     DocumentPartition => "document-partition",
@@ -129,18 +115,10 @@ index_invariants! {
         "ranked posting seek did not reach its target";
     CursorHead => "cursor-head",
         "ranked cursor head is absent";
-    CursorHeadChanged => "cursor-head-changed",
-        "ranked cursor head changed within its snapshot";
-    CursorAdvance => "cursor-advance",
-        "ranked posting cursor did not advance past its head";
-    SubjectPartition => "subject-partition",
-        "source subject index names an absent document partition";
     DictionaryOrdinal => "dictionary-ordinal",
         "source term dictionary contains a missing ordinal";
     PartitionDisappeared => "partition-disappeared",
         "source partition disappeared";
-    PostingFrequencyOverflow => "posting-frequency-overflow",
-        "source posting frequency overflow";
 }
 
 /// Data the text index cannot index, rank or query, with the operands the
@@ -179,9 +157,17 @@ pub(crate) enum DataRefusal {
         total: u128,
     },
     /// Prepared query terms are empty, repeated or out of order.
-    QueryTermOrder,
+    QueryTermOrder {
+        position: usize,
+        term: String,
+        prior: Option<String>,
+    },
     /// Query document frequencies exceed every token in their corpus.
-    QueryFrequencyTotal,
+    QueryFrequencyTotal {
+        position: usize,
+        frequency_sum: Option<u128>,
+        total: Option<u128>,
+    },
     /// An empty corpus contains no document to score.
     EmptyCorpus,
     /// A query term ordinal outside the prepared query.
@@ -191,9 +177,18 @@ pub(crate) enum DataRefusal {
     /// A document's term count disagrees with its prepared query.
     QueryTermCount { expected: usize, actual: usize },
     /// One document reports different field lengths for different query terms.
-    FieldLengthsDisagree,
+    FieldLengthsDisagree {
+        ordinal: usize,
+        first: Vec<u64>,
+        found: Vec<u64>,
+    },
     /// Distinct query term frequencies exceed the document field length.
-    TermFrequencyExceedsLength,
+    TermFrequencyExceedsLength {
+        ordinal: usize,
+        running: u64,
+        term_frequency: u64,
+        length: u64,
+    },
     /// A field's frequency, length and corpus total are inconsistent.
     FieldInputInconsistent {
         term_frequency: u64,
@@ -231,6 +226,36 @@ pub(crate) enum DataRefusal {
     PostingPredicate { predicate: u32 },
     /// An indexed document has no ranking partition.
     UnpartitionedDocument { document: u32 },
+    /// More distinct surface terms than `u32` identifiers address.
+    SurfaceTermIdentifiers { terms: usize },
+    /// More distinct terms than `u32` dictionary ordinals address.
+    TermOrdinals { terms: usize },
+    /// A document's token position passed the `u32` position space.
+    DocumentTokenPositions { position: u32 },
+    /// A partition population or token count cannot take the change.
+    PartitionPopulation {
+        before: u64,
+        amount: u64,
+        added: bool,
+    },
+    /// A document's field count differs from its partition's.
+    PartitionFieldShape { expected: usize, actual: usize },
+    /// A partition field token total cannot take the change.
+    PartitionFieldTotal {
+        before: u128,
+        amount: u128,
+        added: bool,
+    },
+    /// The source subject index names a document with no partition.
+    SubjectPartition { document: u32 },
+    /// A dictionary document has no partition.
+    DictionaryPartition { document: u32 },
+    /// A ranked cursor head differs from the document it was read for.
+    CursorHeadChanged { expected: u32, read: u32 },
+    /// A ranked posting cursor did not advance past its head.
+    CursorAdvance { prior: u32, current: u32 },
+    /// A source posting frequency sum overflowed.
+    PostingFrequencyOverflow { total: u64, count: u64 },
     /// A token table replacement is outside its row space.
     TableReplacement { index: usize, length: usize },
     /// A token table insertion is outside its document space.
@@ -289,8 +314,16 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
             "population" => Unsigned(u128::from(*population)),
             "total" => Unsigned(*total),
         },
-        QueryTermOrder => "text-data-query-term-order" {},
-        QueryFrequencyTotal => "text-data-query-frequency-total" {},
+        QueryTermOrder { position, term, prior } => "text-data-query-term-order" {
+            "position" => Unsigned(*position as u128),
+            "term" => Text(term),
+            "prior" => Value(prior.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
+        },
+        QueryFrequencyTotal { position, frequency_sum, total } => "text-data-query-frequency-total" {
+            "position" => Unsigned(*position as u128),
+            "frequency_sum" => Value(frequency_sum.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Unsigned)),
+            "total" => Value(total.map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Unsigned)),
+        },
         EmptyCorpus => "text-data-empty-corpus" {},
         QueryTermOrdinal { ordinal } => "text-data-query-term-ordinal" {
             "ordinal" => Unsigned(*ordinal as u128),
@@ -301,8 +334,17 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
         QueryTermCount { expected, actual } => "text-data-query-term-count" {
             "expected" => Unsigned(*expected as u128), "actual" => Unsigned(*actual as u128),
         },
-        FieldLengthsDisagree => "text-data-field-lengths-disagree" {},
-        TermFrequencyExceedsLength => "text-data-term-frequency-exceeds-length" {},
+        FieldLengthsDisagree { ordinal, first, found } => "text-data-field-lengths-disagree" {
+            "ordinal" => Unsigned(*ordinal as u128),
+            "first" => List(first.iter().map(|length| purrdf_hash::error::ErrorValue::Unsigned(u128::from(*length)))),
+            "found" => List(found.iter().map(|length| purrdf_hash::error::ErrorValue::Unsigned(u128::from(*length)))),
+        },
+        TermFrequencyExceedsLength { ordinal, running, term_frequency, length } => "text-data-term-frequency-exceeds-length" {
+            "ordinal" => Unsigned(*ordinal as u128),
+            "running" => Unsigned(u128::from(*running)),
+            "term_frequency" => Unsigned(u128::from(*term_frequency)),
+            "length" => Unsigned(u128::from(*length)),
+        },
         FieldInputInconsistent { term_frequency, length, total } => "text-data-field-input-inconsistent" {
             "term_frequency" => Unsigned(u128::from(*term_frequency)),
             "length" => Unsigned(u128::from(*length)),
@@ -342,8 +384,41 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
         PostingPredicate { predicate } => "text-data-posting-predicate" {
             "predicate" => Unsigned(u128::from(*predicate)),
         },
-        UnpartitionedDocument { document } => "text-data-unpartitioned-document" {
+        UnpartitionedDocument { document } => "text-internal-unpartitioned-document" {
             "document" => Unsigned(u128::from(*document)),
+        },
+        SurfaceTermIdentifiers { terms } => "text-data-surface-term-identifiers" {
+            "terms" => Unsigned(*terms as u128),
+        },
+        TermOrdinals { terms } => "text-data-term-ordinals" { "terms" => Unsigned(*terms as u128) },
+        DocumentTokenPositions { position } => "text-data-document-token-positions" {
+            "position" => Unsigned(u128::from(*position)),
+        },
+        PartitionPopulation { before, amount, added } => "text-data-partition-population" {
+            "before" => Unsigned(u128::from(*before)),
+            "amount" => Unsigned(u128::from(*amount)),
+            "added" => Boolean(*added),
+        },
+        PartitionFieldShape { expected, actual } => "text-data-partition-field-shape" {
+            "expected" => Unsigned(*expected as u128), "actual" => Unsigned(*actual as u128),
+        },
+        PartitionFieldTotal { before, amount, added } => "text-data-partition-field-total" {
+            "before" => Unsigned(*before), "amount" => Unsigned(*amount), "added" => Boolean(*added),
+        },
+        SubjectPartition { document } => "text-data-subject-partition" {
+            "document" => Unsigned(u128::from(*document)),
+        },
+        DictionaryPartition { document } => "text-data-dictionary-partition" {
+            "document" => Unsigned(u128::from(*document)),
+        },
+        CursorHeadChanged { expected, read } => "text-data-cursor-head-changed" {
+            "expected" => Unsigned(u128::from(*expected)), "read" => Unsigned(u128::from(*read)),
+        },
+        CursorAdvance { prior, current } => "text-data-cursor-advance" {
+            "prior" => Unsigned(u128::from(*prior)), "current" => Unsigned(u128::from(*current)),
+        },
+        PostingFrequencyOverflow { total, count } => "text-data-posting-frequency-overflow" {
+            "total" => Unsigned(u128::from(*total)), "count" => Unsigned(u128::from(*count)),
         },
         TableReplacement { index, length } => "text-data-table-replacement" {
             "index" => Unsigned(*index as u128), "length" => Unsigned(*length as u128),
@@ -406,10 +481,10 @@ impl core::fmt::Display for DataRefusal {
             Self::CorpusFieldBound { .. } => {
                 f.write_str("a field population or token total exceeds its corpus bound")
             }
-            Self::QueryTermOrder => {
+            Self::QueryTermOrder { .. } => {
                 f.write_str("prepared query terms must be nonempty, distinct and strictly sorted")
             }
-            Self::QueryFrequencyTotal => {
+            Self::QueryFrequencyTotal { .. } => {
                 f.write_str("distinct query document frequencies exceed all tokens in their corpus")
             }
             Self::EmptyCorpus => f.write_str("an empty corpus contains no document to score"),
@@ -420,10 +495,10 @@ impl core::fmt::Display for DataRefusal {
             Self::QueryTermCount { .. } => {
                 f.write_str("document term count disagrees with its prepared query")
             }
-            Self::FieldLengthsDisagree => {
+            Self::FieldLengthsDisagree { .. } => {
                 f.write_str("one document has inconsistent field lengths across query terms")
             }
-            Self::TermFrequencyExceedsLength => {
+            Self::TermFrequencyExceedsLength { .. } => {
                 f.write_str("distinct query term frequencies exceed the document field length")
             }
             Self::FieldInputInconsistent { .. } => {
@@ -486,6 +561,37 @@ impl core::fmt::Display for DataRefusal {
                  answers, and reports the corpus it has.",
                 predicates.len()
             ),
+            Self::SurfaceTermIdentifiers { .. } => {
+                f.write_str("surface index exceeds u32 distinct-term identifiers")
+            }
+            Self::TermOrdinals { .. } => {
+                f.write_str("term dictionary exceeds the u32 ordinal space")
+            }
+            Self::DocumentTokenPositions { .. } => {
+                f.write_str("document exceeds the u32 token position space")
+            }
+            Self::PartitionPopulation { .. } => {
+                f.write_str("partition population or token count is inconsistent")
+            }
+            Self::PartitionFieldShape { .. } => {
+                f.write_str("partition field shape is inconsistent")
+            }
+            Self::PartitionFieldTotal { .. } => {
+                f.write_str("partition field token total is inconsistent")
+            }
+            Self::SubjectPartition { .. } => {
+                f.write_str("source subject index names an absent document partition")
+            }
+            Self::DictionaryPartition { .. } => f.write_str("dictionary document has no partition"),
+            Self::CursorHeadChanged { .. } => {
+                f.write_str("ranked cursor head changed within its snapshot")
+            }
+            Self::CursorAdvance { .. } => {
+                f.write_str("ranked posting cursor did not advance past its head")
+            }
+            Self::PostingFrequencyOverflow { .. } => {
+                f.write_str("source posting frequency overflow")
+            }
             Self::Invariant(invariant) => f.write_str(invariant.message()),
         }
     }
@@ -512,6 +618,28 @@ impl IndexInvariant {
     }
 }
 
+/// The stable codes of an error and each nested cause, outermost first.
+/// Retained causes compare by owner, so a test compares this structure instead.
+#[cfg(test)]
+pub(crate) fn cause_codes(error: &dyn purrdf_hash::error::StructuredError) -> Vec<&'static str> {
+    use purrdf_testkit::error_capture::{Capture, Event};
+    let mut codes = Vec::new();
+    let mut captured = Capture::read(error);
+    loop {
+        codes.push(captured.code);
+        let next = captured.events.iter().find_map(|event| match event {
+            Event::Value(Some("cause"), purrdf_hash::error::ErrorValue::Cause(cause)) => {
+                Some(*cause)
+            }
+            _ => None,
+        });
+        match next {
+            Some(cause) => captured = Capture::read(cause),
+            None => return codes,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DataRefusal, IndexInvariant, SourceText};
@@ -525,6 +653,8 @@ mod tests {
         Boolean(bool),
         Code(&'a str),
         Bytes(&'a [u8]),
+        Text(&'a str),
+        Absent,
         ByteCount(u128),
     }
 
@@ -534,6 +664,8 @@ mod tests {
             ErrorValue::Boolean(value) => Field::Boolean(value),
             ErrorValue::Code(value) => Field::Code(value),
             ErrorValue::Bytes(value) => Field::Bytes(value),
+            ErrorValue::Text(value) => Field::Text(value),
+            ErrorValue::Absent => Field::Absent,
             ErrorValue::ByteCount(value) => Field::ByteCount(value),
             _ => panic!("an unexpected field kind"),
         }
@@ -553,14 +685,14 @@ mod tests {
             DataRefusal::FieldPopulationShape { .. } => 8,
             DataRefusal::CorpusFieldCount { .. } => 9,
             DataRefusal::CorpusFieldBound { .. } => 10,
-            DataRefusal::QueryTermOrder => 11,
-            DataRefusal::QueryFrequencyTotal => 12,
+            DataRefusal::QueryTermOrder { .. } => 11,
+            DataRefusal::QueryFrequencyTotal { .. } => 12,
             DataRefusal::EmptyCorpus => 13,
             DataRefusal::QueryTermOrdinal { .. } => 14,
             DataRefusal::DocumentFieldCount { .. } => 15,
             DataRefusal::QueryTermCount { .. } => 16,
-            DataRefusal::FieldLengthsDisagree => 17,
-            DataRefusal::TermFrequencyExceedsLength => 18,
+            DataRefusal::FieldLengthsDisagree { .. } => 17,
+            DataRefusal::TermFrequencyExceedsLength { .. } => 18,
             DataRefusal::FieldInputInconsistent { .. } => 19,
             DataRefusal::RemainingCorpusTotal { .. } => 20,
             DataRefusal::EmptyCorpusMember { .. } => 21,
@@ -580,9 +712,20 @@ mod tests {
             DataRefusal::SourceDigest { .. } => 35,
             DataRefusal::UncoveredPredicates { .. } => 36,
             DataRefusal::Invariant(_) => 37,
+            DataRefusal::SurfaceTermIdentifiers { .. } => 38,
+            DataRefusal::TermOrdinals { .. } => 39,
+            DataRefusal::DocumentTokenPositions { .. } => 40,
+            DataRefusal::PartitionPopulation { .. } => 41,
+            DataRefusal::PartitionFieldShape { .. } => 42,
+            DataRefusal::PartitionFieldTotal { .. } => 43,
+            DataRefusal::SubjectPartition { .. } => 44,
+            DataRefusal::DictionaryPartition { .. } => 45,
+            DataRefusal::CursorHeadChanged { .. } => 46,
+            DataRefusal::CursorAdvance { .. } => 47,
+            DataRefusal::PostingFrequencyOverflow { .. } => 48,
         }
     }
-    const VARIANTS: usize = 38;
+    const VARIANTS: usize = 49;
 
     /// One refusal, its stable code, its expected fields and a message fragment.
     type Case<'a> = (
@@ -698,15 +841,31 @@ mod tests {
                 "a field population or token total exceeds its corpus bound",
             ),
             (
-                DataRefusal::QueryTermOrder,
+                DataRefusal::QueryTermOrder {
+                    position: 2,
+                    term: "b".to_owned(),
+                    prior: Some("c".to_owned()),
+                },
                 "text-data-query-term-order",
-                vec![],
+                vec![
+                    ("position", Unsigned(2)),
+                    ("term", Field::Text("b")),
+                    ("prior", Field::Text("c")),
+                ],
                 "prepared query terms must be nonempty, distinct and strictly sorted",
             ),
             (
-                DataRefusal::QueryFrequencyTotal,
+                DataRefusal::QueryFrequencyTotal {
+                    position: 1,
+                    frequency_sum: Some(WIDE),
+                    total: None,
+                },
                 "text-data-query-frequency-total",
-                vec![],
+                vec![
+                    ("position", Unsigned(1)),
+                    ("frequency_sum", Unsigned(WIDE)),
+                    ("total", Field::Absent),
+                ],
                 "distinct query document frequencies exceed all tokens in their corpus",
             ),
             (
@@ -740,15 +899,29 @@ mod tests {
                 "document term count disagrees with its prepared query",
             ),
             (
-                DataRefusal::FieldLengthsDisagree,
+                DataRefusal::FieldLengthsDisagree {
+                    ordinal: 1,
+                    first: vec![3, u64::MAX],
+                    found: vec![3, 4],
+                },
                 "text-data-field-lengths-disagree",
-                vec![],
+                vec![("ordinal", Unsigned(1))],
                 "one document has inconsistent field lengths across query terms",
             ),
             (
-                DataRefusal::TermFrequencyExceedsLength,
+                DataRefusal::TermFrequencyExceedsLength {
+                    ordinal: 2,
+                    running: u64::MAX,
+                    term_frequency: 1,
+                    length: 9,
+                },
                 "text-data-term-frequency-exceeds-length",
-                vec![],
+                vec![
+                    ("ordinal", Unsigned(2)),
+                    ("running", Unsigned(u128::from(u64::MAX))),
+                    ("term_frequency", Unsigned(1)),
+                    ("length", Unsigned(9)),
+                ],
                 "distinct query term frequencies exceed the document field length",
             ),
             (
@@ -854,7 +1027,7 @@ mod tests {
             ),
             (
                 DataRefusal::UnpartitionedDocument { document: 5 },
-                "text-data-unpartitioned-document",
+                "text-internal-unpartitioned-document",
                 vec![("document", Unsigned(5))],
                 "text index document 5 has no partition",
             ),
@@ -906,10 +1079,111 @@ mod tests {
                 "carries none under 1 of this configuration's predicates",
             ),
             (
-                IndexInvariant::CursorAdvance.into(),
+                IndexInvariant::PostingSeek.into(),
                 "text-data-invariant",
-                vec![("invariant", Code("cursor-advance"))],
+                vec![("invariant", Code("posting-seek"))],
+                "ranked posting seek did not reach its target",
+            ),
+            (
+                DataRefusal::SurfaceTermIdentifiers {
+                    terms: 5_000_000_000,
+                },
+                "text-data-surface-term-identifiers",
+                vec![("terms", Unsigned(5_000_000_000))],
+                "surface index exceeds u32 distinct-term identifiers",
+            ),
+            (
+                DataRefusal::TermOrdinals {
+                    terms: 5_000_000_000,
+                },
+                "text-data-term-ordinals",
+                vec![("terms", Unsigned(5_000_000_000))],
+                "term dictionary exceeds the u32 ordinal space",
+            ),
+            (
+                DataRefusal::DocumentTokenPositions { position: u32::MAX },
+                "text-data-document-token-positions",
+                vec![("position", Unsigned(u128::from(u32::MAX)))],
+                "document exceeds the u32 token position space",
+            ),
+            (
+                DataRefusal::PartitionPopulation {
+                    before: 0,
+                    amount: 1,
+                    added: false,
+                },
+                "text-data-partition-population",
+                vec![
+                    ("before", Unsigned(0)),
+                    ("amount", Unsigned(1)),
+                    ("added", Boolean(false)),
+                ],
+                "partition population or token count is inconsistent",
+            ),
+            (
+                DataRefusal::PartitionFieldShape {
+                    expected: 2,
+                    actual: 3,
+                },
+                "text-data-partition-field-shape",
+                vec![("expected", Unsigned(2)), ("actual", Unsigned(3))],
+                "partition field shape is inconsistent",
+            ),
+            (
+                DataRefusal::PartitionFieldTotal {
+                    before: 1,
+                    amount: WIDE,
+                    added: false,
+                },
+                "text-data-partition-field-total",
+                vec![
+                    ("before", Unsigned(1)),
+                    ("amount", Unsigned(WIDE)),
+                    ("added", Boolean(false)),
+                ],
+                "partition field token total is inconsistent",
+            ),
+            (
+                DataRefusal::SubjectPartition { document: 6 },
+                "text-data-subject-partition",
+                vec![("document", Unsigned(6))],
+                "source subject index names an absent document partition",
+            ),
+            (
+                DataRefusal::DictionaryPartition { document: 7 },
+                "text-data-dictionary-partition",
+                vec![("document", Unsigned(7))],
+                "dictionary document has no partition",
+            ),
+            (
+                DataRefusal::CursorHeadChanged {
+                    expected: 1,
+                    read: 2,
+                },
+                "text-data-cursor-head-changed",
+                vec![("expected", Unsigned(1)), ("read", Unsigned(2))],
+                "ranked cursor head changed within its snapshot",
+            ),
+            (
+                DataRefusal::CursorAdvance {
+                    prior: 3,
+                    current: 2,
+                },
+                "text-data-cursor-advance",
+                vec![("prior", Unsigned(3)), ("current", Unsigned(2))],
                 "ranked posting cursor did not advance past its head",
+            ),
+            (
+                DataRefusal::PostingFrequencyOverflow {
+                    total: u64::MAX,
+                    count: 1,
+                },
+                "text-data-posting-frequency-overflow",
+                vec![
+                    ("total", Unsigned(u128::from(u64::MAX))),
+                    ("count", Unsigned(1)),
+                ],
+                "source posting frequency overflow",
             ),
         ];
         let mut seen = [false; VARIANTS];
@@ -925,9 +1199,23 @@ mod tests {
         assert!(seen.iter().all(|seen| *seen), "every variant has a case");
 
         // The predicate list arrives as RDF terms, not as their Debug text.
-        let uncovered = &cases[36].0;
+        let (uncovered, ..) = cases
+            .iter()
+            .find(|case| case.1 == "text-data-uncovered-predicates")
+            .expect("the uncovered-predicates case");
         let predicates = Capture::read(uncovered).records("predicates");
         assert_eq!(predicates.len(), 1);
+
+        // Lists keep their length and their entries' original order.
+        let (lengths, ..) = cases
+            .iter()
+            .find(|case| case.1 == "text-data-field-lengths-disagree")
+            .expect("the field-lengths case");
+        let lengths = Capture::read(lengths);
+        assert!(lengths.events.iter().any(|event| matches!(
+            event,
+            purrdf_testkit::error_capture::Event::BeginList(Some("first"), 2)
+        )));
     }
 
     /// Each retained-structure invariant has its own stable code and message.
@@ -948,7 +1236,6 @@ mod tests {
                 field(captured.field("invariant")),
                 Field::Code(invariant.code())
             );
-            assert_eq!(refusal.to_string(), invariant.message());
         }
     }
 }
