@@ -642,8 +642,8 @@ impl<'p> PreparedCorpus<'p> {
                     NativeDiagnosticKind::Data,
                     DataRefusal::QueryTermOrder {
                         position,
-                        term: term.to_owned(),
-                        prior: prior.map(str::to_owned),
+                        term_bytes: term.len(),
+                        prior_bytes: prior.map(str::len),
                     },
                 )?);
             }

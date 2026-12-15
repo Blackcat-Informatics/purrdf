@@ -694,10 +694,20 @@ fn add_projections<P: CorpusProfile>(
         let mut names = Vec::with_capacity(32);
         for (ordinal, projection) in input.by_ref().take(32) {
             let Some(origin) = source.normalized.text.get(projection.range.clone()) else {
-                return Err(IndexInvariant::ProjectionRange.into_error());
+                return Err(DataRefusal::ProjectionRange {
+                    ordinal,
+                    start: projection.range.start,
+                    end: projection.range.end,
+                }
+                .into_error());
             };
             if projection.text.is_empty() || !projection.coarse && origin != projection.text {
-                return Err(IndexInvariant::ProjectionSpelling.into_error());
+                return Err(DataRefusal::ProjectionSpelling {
+                    ordinal,
+                    start: projection.range.start,
+                    end: projection.range.end,
+                }
+                .into_error());
             }
             names.push(pool[&projection.text].clone());
             values.push(OccurrenceData {
@@ -906,19 +916,19 @@ mod tests {
             assert_eq!(
                 updated
                     .substring_report(needle)
-                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
+                    .map_err(|error| crate::data_refusal::structure(&error)),
                 fresh
                     .substring_report(needle)
-                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
+                    .map_err(|error| crate::data_refusal::structure(&error)),
                 "{needle}"
             );
             assert_eq!(
                 updated
                     .substring_exhaustive_report(needle)
-                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
+                    .map_err(|error| crate::data_refusal::structure(&error)),
                 fresh
                     .substring_exhaustive_report(needle)
-                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
+                    .map_err(|error| crate::data_refusal::structure(&error)),
                 "{needle}"
             );
         }
@@ -1011,19 +1021,19 @@ mod tests {
             assert_eq!(
                 updated
                     .substring_report(needle)
-                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
+                    .map_err(|error| crate::data_refusal::structure(&error)),
                 fresh
                     .substring_report(needle)
-                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
+                    .map_err(|error| crate::data_refusal::structure(&error)),
                 "{needle}"
             );
             assert_eq!(
                 updated
                     .substring_exhaustive_report(needle)
-                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
+                    .map_err(|error| crate::data_refusal::structure(&error)),
                 fresh
                     .substring_exhaustive_report(needle)
-                    .map_err(|error| crate::data_refusal::cause_codes(&error)),
+                    .map_err(|error| crate::data_refusal::structure(&error)),
                 "{needle}"
             );
         }

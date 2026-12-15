@@ -470,7 +470,13 @@ impl SourceCoverage {
             .into_error());
         }
         if !dataset_holds_statements && represented.iter().any(|&count| count != 0) {
-            return Err(DataRefusal::EmptySourceCoverage.into_error());
+            let (ordinals, counts) = represented
+                .iter()
+                .enumerate()
+                .filter(|(_, count)| **count != 0)
+                .map(|(ordinal, count)| (ordinal, *count))
+                .unzip();
+            return Err(DataRefusal::EmptySourceCoverage { ordinals, counts }.into_error());
         }
         Ok(Self::of_counts(
             dataset_holds_statements,

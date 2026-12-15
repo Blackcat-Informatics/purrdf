@@ -39,7 +39,7 @@
 //! dataset are the same data, and that the configuration found that data rather
 //! than a misspelling of it — see [`verify_binding`].
 
-use crate::data_refusal::{DataRefusal, IndexInvariant};
+use crate::data_refusal::DataRefusal;
 use crate::query_workspace::{QueryString, admitted, query_error};
 use crate::score::{
     CandidateSelection, distinct_terms_owned, matches_predicate, score_located_owned,
@@ -2100,7 +2100,7 @@ impl OccurrenceBounds {
                 )?
                 .ok_or_else(|| {
                     crate::query_workspace::data_error(
-                        IndexInvariant::DictionaryOrdinal.into(),
+                        DataRefusal::DictionaryOrdinal { ordinal },
                         Some(workspace),
                     )
                 })
@@ -2116,7 +2116,7 @@ impl OccurrenceBounds {
                     .map(|(key, _)| key)
                     .ok_or_else(|| {
                         crate::query_workspace::data_error(
-                            IndexInvariant::PartitionDisappeared.into(),
+                            DataRefusal::PartitionDisappeared { partition },
                             Some(workspace),
                         )
                     })?;

@@ -3,7 +3,7 @@
 
 //! Source-bound updates over retained lexical and auxiliary postings.
 
-use crate::data_refusal::IndexInvariant;
+use crate::data_refusal::DataRefusal;
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
@@ -205,7 +205,13 @@ impl<P: CorpusProfile> TextIndex<P> {
                     };
                     let Some(count) = count else {
                         return ControlFlow::Break(
-                            IndexInvariant::ObservedCoverage.into_error().into(),
+                            DataRefusal::ObservedCoverage {
+                                ordinal,
+                                count: counts[ordinal],
+                                next: matches!(side, SourceSide::Next),
+                            }
+                            .into_error()
+                            .into(),
                         );
                     };
                     counts[ordinal] = count;
@@ -265,9 +271,16 @@ impl<P: CorpusProfile> TextIndex<P> {
                         .map_err(TextError::source_read)?
                         .ok_or(TextDeltaError::SourceObservationUnavailable)?;
                     digest.combine(summary.literal_rows()[usize::from(P::GRAPH_FREE)])?;
-                    counts[ordinal] = counts[ordinal]
-                        .checked_add(summary.statement_count())
-                        .ok_or_else(|| IndexInvariant::CoverageOverflow.into_error())?;
+                    let before = counts[ordinal];
+                    let added = summary.statement_count();
+                    counts[ordinal] = before.checked_add(added).ok_or_else(|| {
+                        DataRefusal::CoverageOverflow {
+                            ordinal,
+                            count: before,
+                            added,
+                        }
+                        .into_error()
+                    })?;
                 }
             }
         }
@@ -520,9 +533,15 @@ fn change_count(
     amount: i128,
 ) -> Result<(), TextError> {
     if let Some(count) = changes.get_mut(&hash) {
-        *count = count
-            .checked_add(amount)
-            .ok_or_else(|| IndexInvariant::SourceChangeOverflow.into_error())?;
+        let before = *count;
+        *count = before.checked_add(amount).ok_or_else(|| {
+            DataRefusal::SourceChangeOverflow {
+                hash,
+                count: before,
+                amount,
+            }
+            .into_error()
+        })?;
         if *count == 0 {
             changes.remove(&hash);
         }
@@ -849,10 +868,10 @@ mod tests {
                 assert_eq!(
                     actual
                         .substring_report(needle)
-                        .map_err(|error| crate::data_refusal::cause_codes(&error)),
+                        .map_err(|error| crate::data_refusal::structure(&error)),
                     fresh
                         .substring_report(needle)
-                        .map_err(|error| crate::data_refusal::cause_codes(&error))
+                        .map_err(|error| crate::data_refusal::structure(&error))
                 );
             }
             assert_eq!(

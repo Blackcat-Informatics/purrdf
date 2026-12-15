@@ -254,7 +254,7 @@ impl<P: CorpusProfile> SurfaceIndex<P> {
     ) -> Result<SubstringReport<'_, P>, TextError> {
         let terms = self.analyzer.substring_terms(fragment)?;
         let [needle] = terms.as_slice() else {
-            return Err(DataRefusal::SubstringSpan.into_error());
+            return Err(DataRefusal::SubstringSpan { terms: terms.len() }.into_error());
         };
         let mut budget = Budget {
             limits: self.analyzer.profile().substring_limits(),

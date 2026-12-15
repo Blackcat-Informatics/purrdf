@@ -926,7 +926,10 @@ fn bounded_order_owned<E: From<TextError>, P: CorpusProfile>(
                                     .is_none_or(|target| window.document < target)
                         }) {
                             return Err(data_error(
-                                IndexInvariant::PostingSeek.into(),
+                                DataRefusal::PostingSeek {
+                                    document: window.as_ref().map(|window| window.document),
+                                    target: if terminal { None } else { end.checked_add(1) },
+                                },
                                 Some(workspace),
                             )
                             .into());

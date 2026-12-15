@@ -67,64 +67,97 @@ macro_rules! index_invariants {
 }
 
 index_invariants! {
-    SurfaceUpdateOwners => "surface-update-owners",
-        "indexed surface update requires original document-coordinate owners";
-    RetiredSurfaceSource => "retired-surface-source",
-        "a retired surface source has no original term";
-    SurfaceSourceOccurrences => "surface-source-occurrences",
-        "a surface source has no original term occurrences";
-    SurfaceOccurrencePopulation => "surface-occurrence-population",
-        "surface document occurrence population is inconsistent";
     SurfaceMembership => "surface-membership",
         "a removed surface document membership is absent";
     RetiredSurfacePosting => "retired-surface-posting",
         "a retired surface term has no original keyed posting";
     ConflictingAnalyses => "conflicting-analyses",
         "one source identity names conflicting analyses";
-    ProjectionRange => "projection-range",
-        "surface projection has an invalid normalized range";
-    ProjectionSpelling => "projection-spelling",
-        "surface projection spelling disagrees with its normalized range";
-    ObservedCoverage => "observed-coverage",
-        "observed source coverage population is inconsistent";
-    CoverageOverflow => "coverage-overflow",
-        "source coverage population overflow";
-    SourceChangeOverflow => "source-change-overflow",
-        "text source change count overflow";
     RankingPartition => "ranking-partition",
         "ranking partition is absent";
     RemovedDocumentPartition => "removed-document-partition",
         "removed document has no partition";
-    DictionaryOccurrenceOrder => "dictionary-occurrence-order",
-        "dictionary occurrence order is incomplete";
-    PostingWindow => "posting-window",
-        "ranked posting window has malformed bounds";
-    DocumentPartition => "document-partition",
-        "document names an absent partition";
     PartitionStatistics => "partition-statistics",
         "ranking partition statistics are absent";
     FieldTotals => "field-totals",
         "ranking field totals are absent";
     FieldPopulations => "field-populations",
         "ranking field populations are absent";
-    OccurrenceGap => "occurrence-gap",
-        "source occurrence order contains a missing document";
-    OccurrenceDocument => "occurrence-document",
-        "source occurrence order names an absent document";
-    PostingSeek => "posting-seek",
-        "ranked posting seek did not reach its target";
     CursorHead => "cursor-head",
         "ranked cursor head is absent";
-    DictionaryOrdinal => "dictionary-ordinal",
-        "source term dictionary contains a missing ordinal";
-    PartitionDisappeared => "partition-disappeared",
-        "source partition disappeared";
 }
 
 /// Data the text index cannot index, rank or query, with the operands the
 /// refusing site held.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DataRefusal {
+    /// An indexed surface update lacks original document-coordinate owners.
+    SurfaceUpdateOwners { current: bool, added: bool },
+    /// A retired surface source names no original term.
+    RetiredSurfaceSource { span: bool },
+    /// A retired surface source has no original term occurrences.
+    SurfaceSourceOccurrences { span: bool },
+    /// A surface document occurrence population cannot take the change.
+    SurfaceOccurrencePopulation {
+        before: usize,
+        count: usize,
+        added: bool,
+    },
+    /// A surface projection range lies outside its normalized text.
+    ProjectionRange {
+        ordinal: usize,
+        start: usize,
+        end: usize,
+    },
+    /// A surface projection spelling disagrees with its normalized range.
+    ProjectionSpelling {
+        ordinal: usize,
+        start: usize,
+        end: usize,
+    },
+    /// Observed source coverage cannot take one more or one fewer statement.
+    ObservedCoverage {
+        ordinal: usize,
+        count: u128,
+        next: bool,
+    },
+    /// Source coverage overflowed while adding a summary's statements.
+    CoverageOverflow {
+        ordinal: usize,
+        count: u128,
+        added: u128,
+    },
+    /// A source change count overflowed.
+    SourceChangeOverflow {
+        hash: [u8; 32],
+        count: i128,
+        amount: i128,
+    },
+    /// A document's partition ordinal names no partition.
+    DocumentPartition { document: u32, ordinal: usize },
+    /// The occurrence order has no document at an ordinal.
+    OccurrenceGap { ordinal: usize },
+    /// The occurrence order names a document the source does not hold.
+    OccurrenceDocument { document: u32 },
+    /// The dictionary occurrence order is incomplete within a subject run.
+    DictionaryOccurrenceOrder { begin: usize, end: usize, at: usize },
+    /// The source term dictionary has no term at an ordinal.
+    DictionaryOrdinal { ordinal: u64 },
+    /// A partition disappeared while it was being summarized.
+    PartitionDisappeared { partition: usize },
+    /// A ranked posting seek stopped short of its target.
+    PostingSeek {
+        document: Option<u32>,
+        target: Option<u32>,
+    },
+    /// A ranked posting window has malformed bounds.
+    PostingWindow {
+        document: u32,
+        block_end: u32,
+        fields: usize,
+        block: usize,
+        suffix: usize,
+    },
     /// An analysis produced more tokens than `u32` positions address.
     TokenPositions { tokens: usize },
     /// A source text is longer than the `u32` source record space.
@@ -134,7 +167,7 @@ pub(crate) enum DataRefusal {
     /// An edit-distance input is longer than the native scalar limit.
     EditDistanceInput { limit: usize },
     /// A substring needle does not normalize to one nonempty span.
-    SubstringSpan,
+    SubstringSpan { terms: usize },
     /// An explanation names a document the index does not hold.
     ExplainAbsentDocument { document: u32 },
     /// A score request names a document the index does not hold.
@@ -159,8 +192,8 @@ pub(crate) enum DataRefusal {
     /// Prepared query terms are empty, repeated or out of order.
     QueryTermOrder {
         position: usize,
-        term: String,
-        prior: Option<String>,
+        term_bytes: usize,
+        prior_bytes: Option<usize>,
     },
     /// Query document frequencies exceed every token in their corpus.
     QueryFrequencyTotal {
@@ -213,7 +246,10 @@ pub(crate) enum DataRefusal {
     /// Source coverage counts disagree with the configured predicate count.
     CoverageShape { configured: usize, observed: usize },
     /// A source holding no statement reports nonzero predicate coverage.
-    EmptySourceCoverage,
+    EmptySourceCoverage {
+        ordinals: Vec<usize>,
+        counts: Vec<u128>,
+    },
     /// An empty scoring population reports nonzero tokens.
     EmptyPopulationTokens { total_tokens: u64 },
     /// A field input names a document the index does not hold.
@@ -292,7 +328,52 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
         EditDistanceInput { limit } => "text-data-edit-distance-input" {
             "limit" => Unsigned(*limit as u128),
         },
-        SubstringSpan => "text-data-substring-span" {},
+        SurfaceUpdateOwners { current, added } => "text-data-surface-update-owners" {
+            "current" => Boolean(*current), "added" => Boolean(*added),
+        },
+        RetiredSurfaceSource { span } => "text-data-retired-surface-source" { "span" => Boolean(*span) },
+        SurfaceSourceOccurrences { span } => "text-data-surface-source-occurrences" { "span" => Boolean(*span) },
+        SurfaceOccurrencePopulation { before, count, added } => "text-data-surface-occurrence-population" {
+            "before" => Unsigned(*before as u128), "count" => Unsigned(*count as u128), "added" => Boolean(*added),
+        },
+        ProjectionRange { ordinal, start, end } => "text-data-projection-range" {
+            "ordinal" => Unsigned(*ordinal as u128), "start" => Unsigned(*start as u128), "end" => Unsigned(*end as u128),
+        },
+        ProjectionSpelling { ordinal, start, end } => "text-data-projection-spelling" {
+            "ordinal" => Unsigned(*ordinal as u128), "start" => Unsigned(*start as u128), "end" => Unsigned(*end as u128),
+        },
+        ObservedCoverage { ordinal, count, next } => "text-data-observed-coverage" {
+            "ordinal" => Unsigned(*ordinal as u128), "count" => Unsigned(*count), "next" => Boolean(*next),
+        },
+        CoverageOverflow { ordinal, count, added } => "text-data-coverage-overflow" {
+            "ordinal" => Unsigned(*ordinal as u128), "count" => Unsigned(*count), "added" => Unsigned(*added),
+        },
+        SourceChangeOverflow { hash, count, amount } => "text-data-source-change-overflow" {
+            "hash" => Bytes(hash), "count" => Signed(*count), "amount" => Signed(*amount),
+        },
+        DocumentPartition { document, ordinal } => "text-data-document-partition" {
+            "document" => Unsigned(u128::from(*document)), "ordinal" => Unsigned(*ordinal as u128),
+        },
+        OccurrenceGap { ordinal } => "text-data-occurrence-gap" { "ordinal" => Unsigned(*ordinal as u128) },
+        OccurrenceDocument { document } => "text-data-occurrence-document" {
+            "document" => Unsigned(u128::from(*document)),
+        },
+        DictionaryOccurrenceOrder { begin, end, at } => "text-data-dictionary-occurrence-order" {
+            "begin" => Unsigned(*begin as u128), "end" => Unsigned(*end as u128), "at" => Unsigned(*at as u128),
+        },
+        DictionaryOrdinal { ordinal } => "text-data-dictionary-ordinal" { "ordinal" => Unsigned(u128::from(*ordinal)) },
+        PartitionDisappeared { partition } => "text-data-partition-disappeared" {
+            "partition" => Unsigned(*partition as u128),
+        },
+        PostingSeek { document, target } => "text-data-posting-seek" {
+            "document" => Value(document.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))),
+            "target" => Value(target.map_or(purrdf_hash::error::ErrorValue::Absent, |value| purrdf_hash::error::ErrorValue::Unsigned(u128::from(value)))),
+        },
+        PostingWindow { document, block_end, fields, block, suffix } => "text-data-posting-window" {
+            "document" => Unsigned(u128::from(*document)), "block_end" => Unsigned(u128::from(*block_end)),
+            "fields" => Unsigned(*fields as u128), "block" => Unsigned(*block as u128), "suffix" => Unsigned(*suffix as u128),
+        },
+        SubstringSpan { terms } => "text-data-substring-span" { "terms" => Unsigned(*terms as u128) },
         ExplainAbsentDocument { document } => "text-data-explain-absent-document" {
             "document" => Unsigned(u128::from(*document)),
         },
@@ -314,10 +395,10 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
             "population" => Unsigned(u128::from(*population)),
             "total" => Unsigned(*total),
         },
-        QueryTermOrder { position, term, prior } => "text-data-query-term-order" {
+        QueryTermOrder { position, term_bytes, prior_bytes } => "text-data-query-term-order" {
             "position" => Unsigned(*position as u128),
-            "term" => Text(term),
-            "prior" => Value(prior.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Text)),
+            "term_bytes" => ByteCount(*term_bytes as u128),
+            "prior_bytes" => Value(prior_bytes.map_or(purrdf_hash::error::ErrorValue::Absent, |bytes| purrdf_hash::error::ErrorValue::ByteCount(bytes as u128))),
         },
         QueryFrequencyTotal { position, frequency_sum, total } => "text-data-query-frequency-total" {
             "position" => Unsigned(*position as u128),
@@ -368,7 +449,10 @@ impl purrdf_hash::error::StructuredError for DataRefusal {
         CoverageShape { configured, observed } => "text-data-coverage-shape" {
             "configured" => Unsigned(*configured as u128), "observed" => Unsigned(*observed as u128),
         },
-        EmptySourceCoverage => "text-data-empty-source-coverage" {},
+        EmptySourceCoverage { ordinals, counts } => "text-data-empty-source-coverage" {
+            "ordinals" => List(ordinals.iter().map(|value| purrdf_hash::error::ErrorValue::Unsigned(*value as u128))),
+            "counts" => List(counts.iter().map(|value| purrdf_hash::error::ErrorValue::Unsigned(*value))),
+        },
         EmptyPopulationTokens { total_tokens } => "text-data-empty-population-tokens" {
             "total_tokens" => Unsigned(u128::from(*total_tokens)),
         },
@@ -458,7 +542,7 @@ impl core::fmt::Display for DataRefusal {
             Self::EditDistanceInput { limit } => {
                 write!(f, "edit-distance input exceeds {limit} scalars")
             }
-            Self::SubstringSpan => {
+            Self::SubstringSpan { .. } => {
                 f.write_str("substring query must normalize to one nonempty span")
             }
             Self::ExplainAbsentDocument { document } => write!(
@@ -516,7 +600,7 @@ impl core::fmt::Display for DataRefusal {
             Self::CoverageShape { .. } => {
                 f.write_str("source coverage does not match configured predicate count")
             }
-            Self::EmptySourceCoverage => {
+            Self::EmptySourceCoverage { .. } => {
                 f.write_str("an empty source has nonzero predicate coverage")
             }
             Self::EmptyPopulationTokens { .. } => {
@@ -592,6 +676,45 @@ impl core::fmt::Display for DataRefusal {
             Self::PostingFrequencyOverflow { .. } => {
                 f.write_str("source posting frequency overflow")
             }
+            Self::SurfaceUpdateOwners { .. } => {
+                f.write_str("indexed surface update requires original document-coordinate owners")
+            }
+            Self::RetiredSurfaceSource { .. } => {
+                f.write_str("a retired surface source has no original term")
+            }
+            Self::SurfaceSourceOccurrences { .. } => {
+                f.write_str("a surface source has no original term occurrences")
+            }
+            Self::SurfaceOccurrencePopulation { .. } => {
+                f.write_str("surface document occurrence population is inconsistent")
+            }
+            Self::ProjectionRange { .. } => {
+                f.write_str("surface projection has an invalid normalized range")
+            }
+            Self::ProjectionSpelling { .. } => {
+                f.write_str("surface projection spelling disagrees with its normalized range")
+            }
+            Self::ObservedCoverage { .. } => {
+                f.write_str("observed source coverage population is inconsistent")
+            }
+            Self::CoverageOverflow { .. } => f.write_str("source coverage population overflow"),
+            Self::SourceChangeOverflow { .. } => f.write_str("text source change count overflow"),
+            Self::DocumentPartition { .. } => f.write_str("document names an absent partition"),
+            Self::OccurrenceGap { .. } => {
+                f.write_str("source occurrence order contains a missing document")
+            }
+            Self::OccurrenceDocument { .. } => {
+                f.write_str("source occurrence order names an absent document")
+            }
+            Self::DictionaryOccurrenceOrder { .. } => {
+                f.write_str("dictionary occurrence order is incomplete")
+            }
+            Self::DictionaryOrdinal { .. } => {
+                f.write_str("source term dictionary contains a missing ordinal")
+            }
+            Self::PartitionDisappeared { .. } => f.write_str("source partition disappeared"),
+            Self::PostingSeek { .. } => f.write_str("ranked posting seek did not reach its target"),
+            Self::PostingWindow { .. } => f.write_str("ranked posting window has malformed bounds"),
             Self::Invariant(invariant) => f.write_str(invariant.message()),
         }
     }
@@ -618,26 +741,83 @@ impl IndexInvariant {
     }
 }
 
-/// The stable codes of an error and each nested cause, outermost first.
-/// Retained causes compare by owner, so a test compares this structure instead.
+/// One original scalar of a structured error, owned so tests can compare it.
 #[cfg(test)]
-pub(crate) fn cause_codes(error: &dyn purrdf_hash::error::StructuredError) -> Vec<&'static str> {
-    use purrdf_testkit::error_capture::{Capture, Event};
-    let mut codes = Vec::new();
-    let mut captured = Capture::read(error);
-    loop {
-        codes.push(captured.code);
-        let next = captured.events.iter().find_map(|event| match event {
-            Event::Value(Some("cause"), purrdf_hash::error::ErrorValue::Cause(cause)) => {
-                Some(*cause)
-            }
-            _ => None,
-        });
-        match next {
-            Some(cause) => captured = Capture::read(cause),
-            None => return codes,
+#[derive(Debug, PartialEq)]
+pub(crate) enum Flat {
+    Variant(&'static str),
+    Absent,
+    Unsigned(u128),
+    Signed(i128),
+    Boolean(bool),
+    Float32(u32),
+    Float64(u64),
+    Character(char),
+    Code(String),
+    Text(String),
+    Message(String),
+    Iri(String),
+    Bytes(Vec<u8>),
+    ByteCount(u128),
+    Field(Option<&'static str>),
+    Begin(Option<&'static str>, usize),
+    Record(Option<&'static str>, &'static str),
+    End,
+}
+
+/// Every variant code, field name and value of an error and of each nested
+/// cause, record and term, in visiting order. Retained causes compare by owner,
+/// so a test compares this complete structure instead.
+#[cfg(test)]
+pub(crate) fn structure(error: &dyn purrdf_hash::error::StructuredError) -> Vec<Flat> {
+    use purrdf_hash::error::{ErrorValue, ErrorVisitor};
+    struct Flatten(Vec<Flat>);
+    impl<'error> ErrorVisitor<'error> for Flatten {
+        fn variant(&mut self, code: &'static str) {
+            self.0.push(Flat::Variant(code));
+        }
+        fn value(&mut self, name: Option<&'static str>, value: ErrorValue<'error>) {
+            self.0.push(Flat::Field(name));
+            let flat = match value {
+                ErrorValue::Absent => Flat::Absent,
+                ErrorValue::Unsigned(value) => Flat::Unsigned(value),
+                ErrorValue::Signed(value) => Flat::Signed(value),
+                ErrorValue::Boolean(value) => Flat::Boolean(value),
+                ErrorValue::Float32Bits(value) => Flat::Float32(value),
+                ErrorValue::Float64Bits(value) => Flat::Float64(value),
+                ErrorValue::Character(value) => Flat::Character(value),
+                ErrorValue::Code(value) => Flat::Code(value.to_owned()),
+                ErrorValue::Text(value) => Flat::Text(value.to_owned()),
+                ErrorValue::Message(value) => Flat::Message(value.to_owned()),
+                ErrorValue::Iri(value) => Flat::Iri(value.to_owned()),
+                ErrorValue::Bytes(value) => Flat::Bytes(value.to_vec()),
+                ErrorValue::ByteCount(value) => Flat::ByteCount(value),
+                ErrorValue::Cause(nested)
+                | ErrorValue::Record(nested)
+                | ErrorValue::Term(nested) => {
+                    self.0.push(Flat::Begin(name, 0));
+                    nested.visit(self);
+                    Flat::End
+                }
+            };
+            self.0.push(flat);
+        }
+        fn begin_list(&mut self, name: Option<&'static str>, length: usize) {
+            self.0.push(Flat::Begin(name, length));
+        }
+        fn end_list(&mut self) {
+            self.0.push(Flat::End);
+        }
+        fn begin_record(&mut self, name: Option<&'static str>, code: &'static str) {
+            self.0.push(Flat::Record(name, code));
+        }
+        fn end_record(&mut self) {
+            self.0.push(Flat::End);
         }
     }
+    let mut flatten = Flatten(Vec::new());
+    error.visit(&mut flatten);
+    flatten.0
 }
 
 #[cfg(test)]
@@ -654,6 +834,7 @@ mod tests {
         Code(&'a str),
         Bytes(&'a [u8]),
         Text(&'a str),
+        Signed(i128),
         Absent,
         ByteCount(u128),
     }
@@ -665,6 +846,7 @@ mod tests {
             ErrorValue::Code(value) => Field::Code(value),
             ErrorValue::Bytes(value) => Field::Bytes(value),
             ErrorValue::Text(value) => Field::Text(value),
+            ErrorValue::Signed(value) => Field::Signed(value),
             ErrorValue::Absent => Field::Absent,
             ErrorValue::ByteCount(value) => Field::ByteCount(value),
             _ => panic!("an unexpected field kind"),
@@ -678,7 +860,7 @@ mod tests {
             DataRefusal::SourceRecordSpace { .. } => 1,
             DataRefusal::DocumentIdentifiers { .. } => 2,
             DataRefusal::EditDistanceInput { .. } => 3,
-            DataRefusal::SubstringSpan => 4,
+            DataRefusal::SubstringSpan { .. } => 4,
             DataRefusal::ExplainAbsentDocument { .. } => 5,
             DataRefusal::ScoreAbsentDocument { .. } => 6,
             DataRefusal::FieldPopulationsRequired => 7,
@@ -698,7 +880,7 @@ mod tests {
             DataRefusal::EmptyCorpusMember { .. } => 21,
             DataRefusal::DocumentFrequency { .. } => 22,
             DataRefusal::CoverageShape { .. } => 23,
-            DataRefusal::EmptySourceCoverage => 24,
+            DataRefusal::EmptySourceCoverage { .. } => 24,
             DataRefusal::EmptyPopulationTokens { .. } => 25,
             DataRefusal::FieldInputDocument { .. } => 26,
             DataRefusal::SourceDocument { .. } => 27,
@@ -712,6 +894,23 @@ mod tests {
             DataRefusal::SourceDigest { .. } => 35,
             DataRefusal::UncoveredPredicates { .. } => 36,
             DataRefusal::Invariant(_) => 37,
+            DataRefusal::SurfaceUpdateOwners { .. } => 49,
+            DataRefusal::RetiredSurfaceSource { .. } => 50,
+            DataRefusal::SurfaceSourceOccurrences { .. } => 51,
+            DataRefusal::SurfaceOccurrencePopulation { .. } => 52,
+            DataRefusal::ProjectionRange { .. } => 53,
+            DataRefusal::ProjectionSpelling { .. } => 54,
+            DataRefusal::ObservedCoverage { .. } => 55,
+            DataRefusal::CoverageOverflow { .. } => 56,
+            DataRefusal::SourceChangeOverflow { .. } => 57,
+            DataRefusal::DocumentPartition { .. } => 58,
+            DataRefusal::OccurrenceGap { .. } => 59,
+            DataRefusal::OccurrenceDocument { .. } => 60,
+            DataRefusal::DictionaryOccurrenceOrder { .. } => 61,
+            DataRefusal::DictionaryOrdinal { .. } => 62,
+            DataRefusal::PartitionDisappeared { .. } => 63,
+            DataRefusal::PostingSeek { .. } => 64,
+            DataRefusal::PostingWindow { .. } => 65,
             DataRefusal::SurfaceTermIdentifiers { .. } => 38,
             DataRefusal::TermOrdinals { .. } => 39,
             DataRefusal::DocumentTokenPositions { .. } => 40,
@@ -725,7 +924,7 @@ mod tests {
             DataRefusal::PostingFrequencyOverflow { .. } => 48,
         }
     }
-    const VARIANTS: usize = 49;
+    const VARIANTS: usize = 66;
 
     /// One refusal, its stable code, its expected fields and a message fragment.
     type Case<'a> = (
@@ -778,9 +977,9 @@ mod tests {
                 "edit-distance input exceeds 2048 scalars",
             ),
             (
-                DataRefusal::SubstringSpan,
+                DataRefusal::SubstringSpan { terms: 2 },
                 "text-data-substring-span",
-                vec![],
+                vec![("terms", Unsigned(2))],
                 "substring query must normalize to one nonempty span",
             ),
             (
@@ -843,14 +1042,14 @@ mod tests {
             (
                 DataRefusal::QueryTermOrder {
                     position: 2,
-                    term: "b".to_owned(),
-                    prior: Some("c".to_owned()),
+                    term_bytes: 1,
+                    prior_bytes: Some(1),
                 },
                 "text-data-query-term-order",
                 vec![
                     ("position", Unsigned(2)),
-                    ("term", Field::Text("b")),
-                    ("prior", Field::Text("c")),
+                    ("term_bytes", ByteCount(1)),
+                    ("prior_bytes", ByteCount(1)),
                 ],
                 "prepared query terms must be nonempty, distinct and strictly sorted",
             ),
@@ -990,7 +1189,10 @@ mod tests {
                 "source coverage does not match configured predicate count",
             ),
             (
-                DataRefusal::EmptySourceCoverage,
+                DataRefusal::EmptySourceCoverage {
+                    ordinals: vec![1],
+                    counts: vec![WIDE],
+                },
                 "text-data-empty-source-coverage",
                 vec![],
                 "an empty source has nonzero predicate coverage",
@@ -1079,10 +1281,189 @@ mod tests {
                 "carries none under 1 of this configuration's predicates",
             ),
             (
-                IndexInvariant::PostingSeek.into(),
-                "text-data-invariant",
-                vec![("invariant", Code("posting-seek"))],
+                DataRefusal::SurfaceUpdateOwners {
+                    current: true,
+                    added: false,
+                },
+                "text-data-surface-update-owners",
+                vec![("current", Boolean(true)), ("added", Boolean(false))],
+                "indexed surface update requires original document-coordinate owners",
+            ),
+            (
+                DataRefusal::RetiredSurfaceSource { span: true },
+                "text-data-retired-surface-source",
+                vec![("span", Boolean(true))],
+                "a retired surface source has no original term",
+            ),
+            (
+                DataRefusal::SurfaceSourceOccurrences { span: false },
+                "text-data-surface-source-occurrences",
+                vec![("span", Boolean(false))],
+                "a surface source has no original term occurrences",
+            ),
+            (
+                DataRefusal::SurfaceOccurrencePopulation {
+                    before: 1,
+                    count: 2,
+                    added: false,
+                },
+                "text-data-surface-occurrence-population",
+                vec![
+                    ("before", Unsigned(1)),
+                    ("count", Unsigned(2)),
+                    ("added", Boolean(false)),
+                ],
+                "surface document occurrence population is inconsistent",
+            ),
+            (
+                DataRefusal::ProjectionRange {
+                    ordinal: 3,
+                    start: 4,
+                    end: 99,
+                },
+                "text-data-projection-range",
+                vec![
+                    ("ordinal", Unsigned(3)),
+                    ("start", Unsigned(4)),
+                    ("end", Unsigned(99)),
+                ],
+                "surface projection has an invalid normalized range",
+            ),
+            (
+                DataRefusal::ProjectionSpelling {
+                    ordinal: 3,
+                    start: 4,
+                    end: 6,
+                },
+                "text-data-projection-spelling",
+                vec![
+                    ("ordinal", Unsigned(3)),
+                    ("start", Unsigned(4)),
+                    ("end", Unsigned(6)),
+                ],
+                "surface projection spelling disagrees with its normalized range",
+            ),
+            (
+                DataRefusal::ObservedCoverage {
+                    ordinal: 1,
+                    count: 0,
+                    next: false,
+                },
+                "text-data-observed-coverage",
+                vec![
+                    ("ordinal", Unsigned(1)),
+                    ("count", Unsigned(0)),
+                    ("next", Boolean(false)),
+                ],
+                "observed source coverage population is inconsistent",
+            ),
+            (
+                DataRefusal::CoverageOverflow {
+                    ordinal: 1,
+                    count: WIDE,
+                    added: 3,
+                },
+                "text-data-coverage-overflow",
+                vec![
+                    ("ordinal", Unsigned(1)),
+                    ("count", Unsigned(WIDE)),
+                    ("added", Unsigned(3)),
+                ],
+                "source coverage population overflow",
+            ),
+            (
+                DataRefusal::SourceChangeOverflow {
+                    hash: expected,
+                    count: i128::MAX,
+                    amount: 1,
+                },
+                "text-data-source-change-overflow",
+                vec![
+                    ("hash", Bytes(&expected)),
+                    ("count", Field::Signed(i128::MAX)),
+                    ("amount", Field::Signed(1)),
+                ],
+                "text source change count overflow",
+            ),
+            (
+                DataRefusal::DocumentPartition {
+                    document: 4,
+                    ordinal: 9,
+                },
+                "text-data-document-partition",
+                vec![("document", Unsigned(4)), ("ordinal", Unsigned(9))],
+                "document names an absent partition",
+            ),
+            (
+                DataRefusal::OccurrenceGap { ordinal: 5 },
+                "text-data-occurrence-gap",
+                vec![("ordinal", Unsigned(5))],
+                "source occurrence order contains a missing document",
+            ),
+            (
+                DataRefusal::OccurrenceDocument { document: 6 },
+                "text-data-occurrence-document",
+                vec![("document", Unsigned(6))],
+                "source occurrence order names an absent document",
+            ),
+            (
+                DataRefusal::DictionaryOccurrenceOrder {
+                    begin: 1,
+                    end: 4,
+                    at: 3,
+                },
+                "text-data-dictionary-occurrence-order",
+                vec![
+                    ("begin", Unsigned(1)),
+                    ("end", Unsigned(4)),
+                    ("at", Unsigned(3)),
+                ],
+                "dictionary occurrence order is incomplete",
+            ),
+            (
+                DataRefusal::DictionaryOrdinal { ordinal: 8 },
+                "text-data-dictionary-ordinal",
+                vec![("ordinal", Unsigned(8))],
+                "source term dictionary contains a missing ordinal",
+            ),
+            (
+                DataRefusal::PartitionDisappeared { partition: 2 },
+                "text-data-partition-disappeared",
+                vec![("partition", Unsigned(2))],
+                "source partition disappeared",
+            ),
+            (
+                DataRefusal::PostingSeek {
+                    document: Some(5),
+                    target: None,
+                },
+                "text-data-posting-seek",
+                vec![("document", Unsigned(5)), ("target", Field::Absent)],
                 "ranked posting seek did not reach its target",
+            ),
+            (
+                DataRefusal::PostingWindow {
+                    document: 9,
+                    block_end: 3,
+                    fields: 2,
+                    block: 1,
+                    suffix: 2,
+                },
+                "text-data-posting-window",
+                vec![
+                    ("document", Unsigned(9)),
+                    ("block_end", Unsigned(3)),
+                    ("fields", Unsigned(2)),
+                    ("block", Unsigned(1)),
+                    ("suffix", Unsigned(2)),
+                ],
+                "ranked posting window has malformed bounds",
+            ),
+            (
+                IndexInvariant::CursorHead.into(),
+                "text-data-invariant",
+                vec![("invariant", Code("cursor-head"))],
+                "ranked cursor head is absent",
             ),
             (
                 DataRefusal::SurfaceTermIdentifiers {
@@ -1212,10 +1593,26 @@ mod tests {
             .find(|case| case.1 == "text-data-field-lengths-disagree")
             .expect("the field-lengths case");
         let lengths = Capture::read(lengths);
-        assert!(lengths.events.iter().any(|event| matches!(
-            event,
-            purrdf_testkit::error_capture::Event::BeginList(Some("first"), 2)
-        )));
+        use purrdf_testkit::error_capture::Event;
+        // Both lists keep their names, lengths, entries and order.
+        let lists: Vec<_> = lengths
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::BeginList(name, length) => Some((*name, *length)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lists, [(Some("first"), 2), (Some("found"), 2)]);
+        let entries: Vec<_> = lengths
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Value(None, ErrorValue::Unsigned(value)) => Some(*value),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(entries, [3, u128::from(u64::MAX), 3, 4]);
     }
 
     /// Each retained-structure invariant has its own stable code and message.

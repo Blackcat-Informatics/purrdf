@@ -260,7 +260,13 @@ pub(crate) trait SourceExt<P: CorpusProfile>: TextSource<P> {
                 || !window.block.iter().chain(window.suffix.iter()).all(valid)
             {
                 return Err(data_error(
-                    IndexInvariant::PostingWindow.into(),
+                    DataRefusal::PostingWindow {
+                        document: window.document,
+                        block_end: window.block_end,
+                        fields,
+                        block: window.block.len(),
+                        suffix: window.suffix.len(),
+                    },
                     Some(workspace),
                 ));
             }
@@ -308,7 +314,12 @@ pub(crate) trait SourceExt<P: CorpusProfile>: TextSource<P> {
         };
         self.partition_at(ordinal)
             .map(|(key, _)| Some(key))
-            .ok_or_else(|| data_error(IndexInvariant::DocumentPartition.into(), Some(workspace)))
+            .ok_or_else(|| {
+                data_error(
+                    DataRefusal::DocumentPartition { document, ordinal },
+                    Some(workspace),
+                )
+            })
     }
     fn prepared_corpus_owned(
         &self,
@@ -477,9 +488,12 @@ pub(crate) fn phrase_bound<P: CorpusProfile, S: TextSource<P>>(
         let ordinal = usize::try_from(ordinal).map_err(|_| crate::query_workspace::overflow())?;
         let document = source
             .occurrence_document_at(ordinal, workspace)?
-            .ok_or_else(|| data_error(IndexInvariant::OccurrenceGap.into(), Some(workspace)))?;
+            .ok_or_else(|| data_error(DataRefusal::OccurrenceGap { ordinal }, Some(workspace)))?;
         let row = source.read_document(document, workspace)?.ok_or_else(|| {
-            data_error(IndexInvariant::OccurrenceDocument.into(), Some(workspace))
+            data_error(
+                DataRefusal::OccurrenceDocument { document },
+                Some(workspace),
+            )
         })?;
         if let Some(ref prior) = previous
             && (prior.language() != row.language()
