@@ -1359,7 +1359,9 @@ impl<'keys> Stream<'keys> {
     /// begins at `origin`, with the same capacity and signature inputs.
     ///
     /// Everything read so far, including a recorded failure, is discarded, so
-    /// a stream that stopped can read the next segment.
+    /// a stream that stopped can read the next segment. A caller that holds a
+    /// [`ResultCursor`] from before the restart creates a new cursor: the
+    /// cursor's baseline and its ordinals belong to the discarded session.
     pub fn restart_at(&mut self, origin: u64) {
         let fresh = Self::with_shared_signatures(
             self.limits,

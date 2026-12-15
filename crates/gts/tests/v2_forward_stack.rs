@@ -151,12 +151,26 @@ fn read(input: &[u8], capacity: ReadCapacity) -> String {
             break;
         }
     }
-    match stream.result_delta(true, &mut ResultCursor::default(), |_| {}) {
+    let mut fold_digest = |line: &mut String, change: &dyn std::fmt::Debug| {
+        line.clear();
+        write!(line, "{change:?}").expect("a String accepts every write");
+        digest.update(line.as_bytes());
+    };
+    match stream.result_delta(true, &mut ResultCursor::default(), |fold| {
+        fold_digest(&mut line, &fold)
+    }) {
         Ok(changes) => {
             for change in changes.iter() {
-                line.clear();
-                write!(line, "{change:?}").expect("a String accepts every write");
-                digest.update(line.as_bytes());
+                fold_digest(&mut line, &change);
+            }
+            for change in changes.openers() {
+                fold_digest(&mut line, &change);
+            }
+            for change in changes.segments() {
+                fold_digest(&mut line, &change);
+            }
+            for change in changes.items() {
+                fold_digest(&mut line, &change);
             }
         }
         Err(error) => write!(report, "result {error:?};").expect("a String accepts every write"),
