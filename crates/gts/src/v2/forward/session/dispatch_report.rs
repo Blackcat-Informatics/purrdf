@@ -7,7 +7,7 @@ use crate::model::Graph;
 use crate::v2::read::file_findings::{
     FileReportFinding, write_legacy_result, write_unopened_result,
 };
-use crate::v2::read::report_header::{ReaderClaim, ReportHeader};
+use crate::v2::read::report_header::{FORWARD_WORK, ReaderClaim, ReportHeader};
 use crate::v2::{FileEnd, RESYNC_MAX_BYTES, ReadFailure, ReadLabellingLimits};
 
 use super::{DispatchRejection, EndEvent, EndOutput, RecoveryFinding, Stream, Tail};
@@ -60,6 +60,7 @@ impl Stream<'_> {
             readers: ReaderClaim::FirstAndSecond,
             read: self.limits,
             labelling,
+            work: FORWARD_WORK,
             signatures: &self.context.signatures,
         };
         write_forward_file_body(
@@ -107,6 +108,7 @@ impl Stream<'_> {
             readers: ReaderClaim::FirstAndSecond,
             read: self.limits,
             labelling,
+            work: FORWARD_WORK,
             signatures: &self.context.signatures,
         };
         if self.legacy.is_some()
@@ -210,7 +212,8 @@ mod tests {
     // The frame-independent envelope declares this reader's actual dual
     // generation, registry 2 and stream-profile capabilities.
     const HEADER: &str = concat!(
-        "870202818203028a1a040000001a04000000001a040000001b00000010000000001a04000000",
+        "870202818203028b1a040000001a040000001bffffffffffffffff1bffffffffffffffff",
+        "1a040000001b00000010000000001a04000000",
         "1b00000020000000001b00000020000000001b0000002000000000028101828080",
     );
     const NO_ITEM: &str = "8702808081018201000400";

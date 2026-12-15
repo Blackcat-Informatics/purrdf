@@ -44,7 +44,13 @@ pub struct ConversionCapacity {
     pub labelled_lines: u64,
     /// Maximum aggregate labelled weight.
     pub labelled_bytes_per_read: u64,
-    /// Limited labelling work for the result read only.
+    /// The labelling credit of the result read: one credit for every labelling
+    /// run of that read, drawn down as the runs proceed. The default is
+    /// `u64::MAX`, so a conversion has no labelling ceiling unless the caller
+    /// sets one. A credit that cannot cover the next debit ends the conversion
+    /// with [`ConversionError::ReadStopped`], which carries the stage and the
+    /// resource of the failed debit, and not with a [`ConversionReason`]. The
+    /// source and compaction labelling of the conversion draw on no credit.
     pub labelling_units: u64,
 }
 
@@ -55,7 +61,7 @@ impl Default for ConversionCapacity {
             read: v2::ReadCapacity::default(),
             labelled_lines: labelling.lines_per_fold,
             labelled_bytes_per_read: labelling.bytes_per_read,
-            labelling_units: labelling.work.get(),
+            labelling_units: u64::MAX,
         }
     }
 }
@@ -168,6 +174,10 @@ pub struct ConversionOutcome {
 pub enum ConversionError {
     /// Normative P9 semantic stop.
     Stopped(ConversionStop),
+    /// The result read ended at a failed debit of its work budget or at the
+    /// caller's signal: the typed `read_stopped` with its stage, not a
+    /// conversion stop.
+    ReadStopped(v2::ReadStop),
     /// Allocation, storage or implementation failure outside the semantic result.
     Physical(Box<dyn Error + Send + Sync>),
     /// Native storage refusal, retained inline without allocating an error owner.
@@ -182,6 +192,7 @@ impl fmt::Display for ConversionError {
                 "conversion stopped at byte {} ({:?})",
                 stop.offset, stop.reason
             ),
+            Self::ReadStopped(stop) => stop.fmt(f),
             Self::Physical(cause) => cause.fmt(f),
             Self::Allocation(cause) => cause.fmt(f),
         }
@@ -191,7 +202,7 @@ impl fmt::Display for ConversionError {
 impl Error for ConversionError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Stopped(_) => None,
+            Self::Stopped(_) | Self::ReadStopped(_) => None,
             Self::Physical(cause) => Some(cause.as_ref()),
             Self::Allocation(cause) => Some(cause),
         }
@@ -977,9 +988,11 @@ fn read_result(result: &[u8], capacity: ConversionCapacity) -> Result<[u8; 32], 
         labelling: Some(ReadLabellingLimits {
             lines_per_fold: capacity.labelled_lines,
             bytes_per_read: capacity.labelled_bytes_per_read,
-            work: Limit::new(capacity.labelling_units),
         }),
-        work: v2::ReadWork::default(),
+        work: v2::ReadWork {
+            labelling_units: capacity.labelling_units,
+            ..v2::ReadWork::default()
+        },
     };
     let signatures = v2::SignatureInputs::default();
     let graph = match v2::read_second_only_with_file_outcome(result, limits, &signatures, None) {
@@ -1001,6 +1014,10 @@ fn read_result(result: &[u8], capacity: ConversionCapacity) -> Result<[u8; 32], 
             };
             return Err(stop(reason, 0));
         }
+        Err(v2::ReadError {
+            failure: ReadFailure::Stopped(read_stop),
+            ..
+        }) => return Err(ConversionError::ReadStopped(read_stop)),
         Err(error) if result_capacity_failure(&error.failure) => {
             return Err(stop(ConversionReason::SourceExceedsCapacity, 0));
         }
@@ -2279,5 +2296,67 @@ mod tests {
                 })
             ));
         }
+    }
+
+    /// The result read draws its labelling runs on the credit of the capacity.
+    /// The smallest credit that completes is the exact cost of the result read:
+    /// one unit less ends the conversion with the typed read stop of the
+    /// labelling resource and the stage of the failed debit, which is no
+    /// conversion reason, and the exact credit completes with the same digest
+    /// as an unbounded one.
+    #[test]
+    fn an_exhausted_labelling_credit_gives_the_typed_read_stop() {
+        let mut writer = Writer::with_layout("generic", Some("streamable"));
+        writer.add_frame(
+            "terms",
+            Some(Value::Array(vec![
+                term(0, "https://example.org/subject"),
+                term(0, "https://example.org/predicate"),
+                term(0, "https://example.org/object"),
+            ])),
+            None,
+            None,
+            None,
+        );
+        writer.add_quads(&[(0, 1, 2, None)]);
+        writer.add_index();
+        let source = writer.into_bytes();
+        let unbounded = convert(&source, ConversionCapacity::default()).unwrap();
+        let with = |labelling_units| ConversionCapacity {
+            labelling_units,
+            ..ConversionCapacity::default()
+        };
+        // The cost is found by search: a credit completes exactly when it
+        // covers the whole of the result read.
+        let (mut low, mut high) = (0, 1_u64 << 20);
+        convert(&source, with(high)).expect("a generous credit completes");
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if convert(&source, with(middle)).is_ok() {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        let exact = high;
+        assert!(exact > 0, "the result read labels at least one fold");
+        let exact_outcome = convert(&source, with(exact)).unwrap();
+        assert_eq!(format!("{exact_outcome:?}"), format!("{unbounded:?}"));
+        let Err(ConversionError::ReadStopped(stop)) = convert(&source, with(exact - 1)) else {
+            panic!("a credit one unit short gives the typed read stop");
+        };
+        assert!(matches!(
+            stop.stopped,
+            v2::ReadStopped::Budget {
+                resource: v2::BudgetResource::Labelling,
+                ..
+            }
+        ));
+        assert!(stop.stage.is_some_and(|stage| matches!(
+            stage,
+            v2::StageTag::OwnFoldLabelling
+                | v2::StageTag::FoldLabelling
+                | v2::StageTag::CanonicalCheck
+        )));
     }
 }

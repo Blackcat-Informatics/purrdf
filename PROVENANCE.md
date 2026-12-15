@@ -215,6 +215,12 @@ Nested read ordering and shared allowances follow
 [PF-bundle](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-bundle.md).
 The Bundle test inputs come unchanged from the
 [Bundle profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/PF-bundle).
+The work budget shared across a Bundle traversal, the credits each nested
+result states and the eleven-field `capacity` record follow
+[PF-bundle section 4](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/PF-bundle.md)
+and [P7 section 2.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P7.md).
+The eleven work cases and the seven bundle cases derived from the text come
+unchanged from the [corrected Bundle corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/vectors/v2/PF-bundle).
 Named-state snapshots project the selected run under P3 section 10a. The
 dataset digest labels the resulting import. The ten projection cases and
 their source files come from the

@@ -106,7 +106,12 @@ impl RdfGraph<'_> {
         let limits = limits.labelling.unwrap_or_default();
         let mut capacity = LabellingCapacity::new(limits.lines_per_fold, limits.bytes_per_read);
         let labelled = self
-            .label_segment_for_compaction(prefix.ordinal, &fold, limits.work, &mut capacity)
+            .label_segment_for_compaction(
+                prefix.ordinal,
+                &fold,
+                purrdf_core::canonical_labelling::Limit::new(u64::MAX),
+                &mut capacity,
+            )
             .map_err(|cause| ReadError {
                 offset: segment.offset(),
                 failure: match try_boxed(cause) {

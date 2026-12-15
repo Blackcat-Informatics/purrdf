@@ -22,7 +22,13 @@ impl RangeAnswer<'_> {
     pub fn write_answer<W: Write + ?Sized>(&self, sink: &mut W) -> io::Result<()> {
         sink.write_all(&[0x87])?;
         uint(sink, self.registry_version)?;
-        write_capacity(sink, self.capacity, self.labelling, ReportAccess::Sparse)?;
+        write_capacity(
+            sink,
+            self.capacity,
+            self.labelling,
+            self.work,
+            ReportAccess::Sparse,
+        )?;
         write_query(sink, self.query)?;
         let reason = self.outcome.as_ref().err().copied();
         uint(sink, if reason.is_some() { 2 } else { 1 })?;
