@@ -14,7 +14,7 @@ use purrdf_lex::allocation::{Memory, Resident};
 
 use super::{
     Cardinality, Fault, Field, FieldFault, ListSpine, Mapping, ResourceModel, ResourceRef,
-    ResourceTerm, StatementLayer, push, validate_resource,
+    ResourceTerm, StatementLayer, validate_resource,
 };
 
 /// A write of the declared fields. Values are staged until the complete model
@@ -125,7 +125,7 @@ pub(super) fn encode_fields<'a, T: ResourceModel>(
 ) -> Result<ResourceWriter<'a>, Fault> {
     let mut fields = Vec::new();
     for _ in mapping.fields() {
-        push(&mut fields, None)?;
+        Resident::push(&mut fields, None)?;
     }
     let mut writer = ResourceWriter {
         mapping,
@@ -186,7 +186,7 @@ fn write_lists(
             nil
         };
         staged.objects.clear();
-        push(&mut staged.objects, head)?;
+        Resident::push(&mut staged.objects, head)?;
     }
     let check_claim = |predicate, expected| {
         let Some((field, staged)) = fields
@@ -268,7 +268,7 @@ fn stage_fields(
             .transpose()?;
         let mut objects = Vec::new();
         for value in values {
-            push(&mut objects, builder.intern_value(value)?)?;
+            Resident::push(&mut objects, builder.intern_value(value)?)?;
         }
         let retained_cells = statements
             .list_spines()
@@ -276,7 +276,7 @@ fn stage_fields(
             .find(|spine| spine.field == field.name)
             .map(|spine| retain_cells(builder, writer, field, spine, values))
             .transpose()?;
-        push(
+        Resident::push(
             &mut staged,
             StagedField {
                 predicate,
@@ -310,7 +310,7 @@ fn retain_cells(
     }
     let mut cells = Vec::new();
     for cell in &spine.cells {
-        push(&mut cells, builder.intern_value(&cell.identity)?)?;
+        Resident::push(&mut cells, builder.intern_value(&cell.identity)?)?;
     }
     Ok(cells)
 }
@@ -333,7 +333,7 @@ fn fresh_cells(
         if before == builder.term_count() {
             return Err(writer.field_fault(field, FieldFault::ListCell));
         }
-        push(&mut cells, id)?;
+        Resident::push(&mut cells, id)?;
     }
     Ok(cells)
 }
@@ -354,7 +354,7 @@ fn write_statements(
                 "admitted reifier target must be a triple term",
             ));
         };
-        push(
+        Resident::push(
             &mut assertions,
             StagedAssertion {
                 target: QuadIds {
@@ -443,7 +443,7 @@ impl ResourceWriter<'_> {
                 Cow::Borrowed(term) => term.try_clone()?,
                 Cow::Owned(term) => term,
             };
-            push(&mut prepared, term)?;
+            Resident::push(&mut prepared, term)?;
         }
         self.fields[index] = Some(prepared);
         Ok(())

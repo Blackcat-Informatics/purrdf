@@ -189,7 +189,7 @@ Cost on each frontier:
 | `purrdf-hash` | [crates/hash/OPTIMIZATIONS.md](../crates/hash/OPTIMIZATIONS.md) | `FixedState` map hasher, caller-scheduled `hash_with_join`, `RecordHasher`, caller buffers for SHAKE, hex and word IDs, `Multiset256` accounting |
 | `purrdf-lex` | [crates/lex/OPTIMIZATIONS.md](../crates/lex/OPTIMIZATIONS.md) | JSON pull validation and admission, NFC quick check, percent decoding, XML attribute checks and egress, CBOR extent indexes, YAML stream limits |
 | `purrdf-regex` | [crates/regex/OPTIMIZATIONS.md](../crates/regex/OPTIMIZATIONS.md) | Shared programs, Boolean bitsets, ordered captures, execution budgets |
-| `purrdf-model` | [crates/model/OPTIMIZATIONS.md](../crates/model/OPTIMIZATIONS.md) | Borrowed scalars, streaming JSON events, linked CBOR output pieces, caller-owned sinks, bounded XML staging |
+| `purrdf-model` | [crates/model/OPTIMIZATIONS.md](../crates/model/OPTIMIZATIONS.md) | Borrowed scalars, streaming JSON events, linked CBOR output pieces, caller-owned sinks, bounded XML staging, masked fixed-layout field writes |
 | `purrdf-model-derive` | [crates/model-derive/OPTIMIZATIONS.md](../crates/model-derive/OPTIMIZATIONS.md) | Compiler-native generation, typed field slots and flatten routing |
 | `purrdf-capnp` | [crates/capnp/OPTIMIZATIONS.md](../crates/capnp/OPTIMIZATIONS.md) | Borrowed terms, shared wire references, bounded result pages, direct builder writes |
 | `purrdf-iri` | [crates/iri/OPTIMIZATIONS.md](../crates/iri/OPTIMIZATIONS.md) | Allocation-free `absolute_verdict`, borrowed `components`, single-allocation resolution without dot segments, `BaseIri::relativize`, `*_with_memory` variants |

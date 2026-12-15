@@ -60,7 +60,7 @@ deps = []
 
 [[crate]]
 name = "purrdf-model"
-deps = ["purrdf-hash", "purrdf-lex", "purrdf-model-derive"]
+deps = ["purrdf-hash", "purrdf-lex", "purrdf-model-derive", "purrdf-xsd"]
 external = []
 
 [[crate]]

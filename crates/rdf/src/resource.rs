@@ -26,12 +26,14 @@ use purrdf_xsd::XsdDatatype;
 
 mod edit;
 mod error;
+mod layout;
 mod literal;
 mod read;
 mod write;
 
 pub use edit::{EditError, ResourceEdit, ResourceEditPlan, open_resource_edit};
 pub use error::{Fault, FieldFailure, FieldFault, FieldLocation, ReadError, ValueError};
+pub use layout::{LayoutBinding, LayoutTermError, TermFidelity};
 pub use literal::ModelLiteral;
 pub use read::{ResourceReader, read_resource};
 pub use write::{ResourceWriter, write_resource};
@@ -440,9 +442,4 @@ fn copy_graph(graph: &GraphSelector) -> Result<GraphSelector, std::collections::
         GraphSelector::Any => GraphSelector::Any,
         GraphSelector::Named(name) => GraphSelector::Named(name.try_clone()?),
     })
-}
-
-fn push<T>(values: &mut Vec<T>, value: T) -> Result<(), purrdf_lex::allocation::StorageError> {
-    let allocated = values.capacity() * size_of::<T>();
-    Memory::resume(&mut Resident, allocated).push(values, value)
 }

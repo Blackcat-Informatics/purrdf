@@ -514,6 +514,9 @@ extern "C" {
     #[wasm_bindgen(method, setter = executionReceiptJson)]
     fn set_execution_receipt_json(this: &CodedError, receipt: &str);
 
+    #[wasm_bindgen(method, setter = nativeCauseJson)]
+    fn set_native_cause_json(this: &CodedError, cause: &str);
+
     #[wasm_bindgen(method, setter = diagnostic)]
     fn set_diagnostic(this: &CodedError, diagnostic: &JsValue);
 
@@ -540,6 +543,18 @@ extern "C" {
 pub(crate) fn coded_error(message: &str, code: &str) -> JsValue {
     let error = CodedError::new(message);
     error.set_code(code);
+    error.into()
+}
+
+/// An `Error` whose message is `message`, whose `code` property is `code` and,
+/// when the failure has native structured fields, whose `nativeCauseJson`
+/// property is their JSON rendering. Built only on wasm.
+pub(crate) fn coded_error_with_cause(message: &str, code: &str, cause: Option<&str>) -> JsValue {
+    let error = CodedError::new(message);
+    error.set_code(code);
+    if let Some(cause) = cause {
+        error.set_native_cause_json(cause);
+    }
     error.into()
 }
 

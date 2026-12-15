@@ -87,6 +87,13 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **Import closure.** Linked roots stay borrowed until their first visit.
   A fixed-key set identifies repeats. The breadth-first queue determines
   document order and the ordered map supplies the unreached names.
+- **View replay.** `DatasetImporter` reads each distinct source term from the
+  view once and answers every repeat from its memo. A literal's datatype is
+  read once per distinct datatype id and kept as an owned IRI, so a source
+  whose reads are expensive pays one read per datatype and not one per
+  distinct literal. The cache holds one map entry and one complete IRI per
+  distinct datatype id, so its storage grows with the number of datatypes and
+  the total bytes of their IRIs. It is released with the importer.
 - **FnO output.** The N-Triples writer consumes quads in catalog order and
   appends to one string. The list link precedes the first cell. An empty
   list links directly to `rdf:nil`. The quad API collects the same sequence.

@@ -367,12 +367,17 @@ const BIND_ALLOC_CONST: u64 = 59;
 /// and twice when checking the restored identity. Each previously allocated a
 /// domain frame and then grew its buffer for the population frame. Streaming
 /// removes those ten allocations; the resident capability and empty declaration
-/// ordering allocate nothing. The measured restore is therefore 206 for both
-/// instance sizes. This is work on the carried product rather than a scan or copy
-/// of the instance dataset. The equality across sizes and the live restored-validator
-/// checks below remain
-/// part of the contract.
-const ADMIT_ALLOC_CONST: u64 = 206;
+/// ordering allocate nothing. The measured restore is 208 for both instance
+/// sizes. This is work on the carried product rather than a scan or copy of the
+/// instance dataset. The equality across sizes and the live restored-validator
+/// checks below remain part of the contract.
+///
+/// Two of the 208 allocations come from the archive importer, which caches each
+/// distinct literal datatype IRI as an owned string in a fixed-key map. The seam
+/// shapes graph's only literals are `sh:minCount 1` values typed `xsd:integer`,
+/// so the cache holds one string, and the map's first table adds one more
+/// allocation. The count is the same at both instance sizes.
+const ADMIT_ALLOC_CONST: u64 = 208;
 
 /// Conforming focus nodes per case in the golden fixture.
 const GOLDEN_CONFORMING: usize = 2;

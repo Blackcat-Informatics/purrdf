@@ -907,7 +907,7 @@ floor of 0 and says so. A crate-level row names no function and has no cells.
 | `capnp.crate` | `purrdf-capnp` | — | — | — | — | — | — | leave | the adapter uses external message accessors and native term traversal; `crates/capnp/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `jsonschema.compile-validate` | `purrdf-jsonschema` | `schema::Schema::from_document`, `schema::Schema::is_valid` | `crates/jsonschema/src/lib.rs:162` | `validate` | — | I | — | leave | compiling walks the schema document and validating walks the instance, both ordinary recursion over `serde_json::Value`; regular `pattern` and `patternProperties` expressions run through `regex`; lookaround, backreferences and scoped modifiers use a bounded first-party explicit-stack VM, while `format: regex` checks syntax. These control-flow-heavy paths have no fixed-width independent work identified for SIMD | scalar on both builds | from_document v0·f0·r0<br>is_valid v0·f0·r0 | from_document v0·f0·r0<br>is_valid v0·f0·r0 | from_document v0·f0·r0<br>is_valid v0·f0·r0 | from_document v0·f0·r0<br>is_valid v0·f0·r0 | from_document v0·f0·r0<br>is_valid v0·f0·r0 | from_document v0·f0·r0<br>is_valid v0·f0·r0 | from_document v0·f0·r0<br>is_valid v0·f0·r0 |
 | `events.crate` | `purrdf-events` | — | — | — | — | — | — | leave | a zero-dependency event vocabulary with no hot path; `crates/rdf-events/benches/` does not exist | — | — | — | — | — | — | — | — |
-| `model.crate` | `purrdf-model` | — | — | — | — | — | — | leave | typed value events and format adapter dispatch, without a vector kernel; `crates/model/benches/` does not exist | — | — | — | — | — | — | — | — |
+| `model.layout` | `purrdf-model` | `Layout::compile`, `image::put` | `crates/model/src/layout/compile.rs:344` | `layout` | — | I | — | leave | layout compilation validates a specification field by field, and `image::put` is the out-of-line store behind every checked `StateImage` write, placing one element's bits at a time after the checks; any vector instructions in the store are compiler autovectorization of that scalar placement, not a written kernel | scalar on both builds | compile v0·f0·r0<br>put v180·f0·r0 | compile v0·f0·r0<br>put v224·f0·r0 | compile v0·f0·r0<br>put v164·f0·r0 | compile v0·f0·r0<br>put v76·f0·r0 | compile v0·f0·r0<br>put v0·f0·r0 | compile v0·f0·r0<br>put v0·f0·r0 | compile v0·f0·r0<br>put v30·f0·r0 |
 | `model-derive.crate` | `purrdf-model-derive` | — | — | — | — | — | — | leave | compiler-host token transformation with no runtime kernel; `crates/model-derive/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `mime.crate` | `purrdf-mime` | — | — | — | — | — | — | leave | lossless MIME parsing and RDF projection use ordered structural state and the shared lexical, transfer and digest homes; `crates/mime/benches/` does not exist, so no MIME benchmark site is registered | — | — | — | — | — | — | — | — |
 | `org.crate` | `purrdf-org` | — | — | — | — | — | — | leave | lossless Org parsing and RDF projection use ordered structural state and the shared lexical and digest homes; `crates/org/benches/` does not exist, so no Org benchmark site is registered | — | — | — | — | — | — | — | — |
@@ -1033,8 +1033,10 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/lex/benches/codec_counts.rs` | json.parser-string |
 | `crates/lex/benches/scan.rs` | lex.scan-trivia, lex.scan-iri-body, lex.scan-json-string, lex.scan-xml, lex.json-escape-controls, lex.json-escape-ascii |
 | `crates/markdown/benches/slicer.rs` | markdown.lines |
+| `crates/model/benches/layout.rs` | model.layout |
 | `crates/purrdf/benches/multimodal_on_demand_read.rs` | facade.multimodal-read, retrieval.fusion-frontier, retrieval.rrf, text.bm25f, hnsw.search-build, hnsw.distance-cache, distance.exact.dot, distance.exact.sqeuclid |
 | `crates/rdf/benches/archive_scope.rs` | gts.cbor-writer |
+| `crates/rdf/benches/archive_import_write.rs` | gts.cbor-writer, blake3.hash-many-dispatch, blake3.single-block |
 | `crates/rdf/benches/segment_set.rs` | blake3.hash-many-dispatch, blake3.single-block |
 | `crates/rdf/benches/flat_view_canon.rs` | core.canon-escape |
 | `crates/rdf/benches/flat_view_canon_alloc.rs` | core.canon-escape |
@@ -1187,7 +1189,7 @@ when a member has no row.
 | `purrdf-jsonschema` | `crates/jsonschema` | present | `jsonschema.compile-validate` |
 | `purrdf-lex` | `crates/lex` | present | `lex.scan-trivia`, `lex.scan-iri-body`, `lex.scan-json-string`, `lex.json-escape-controls`, `lex.json-escape-ascii`, `lex.scan-xml`, `lex.terminals-in-ranges` |
 | `purrdf-markdown` | `crates/markdown` | present | `markdown.lines` |
-| `purrdf-model` | `crates/model` | absent | `model.crate` |
+| `purrdf-model` | `crates/model` | present | `model.layout` |
 | `purrdf-model-derive` | `crates/model-derive` | absent | `model-derive.crate` |
 | `purrdf-org` | `crates/org` | absent | `org.crate` |
 | `purrdf` | `crates/purrdf` | present | `facade.multimodal-read` |

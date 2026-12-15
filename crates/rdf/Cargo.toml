@@ -246,3 +246,11 @@ harness = false
 # benches so allocator atomics do not perturb timing. Report-only.
 name = "flat_view_canon_alloc"
 harness = false
+
+[[bench]]
+# Wall time of the archive-shaped path: importer replay, freeze and the
+# generation-one GTS writer over 128 markdown-shaped records. Report-only;
+# asserts nothing and prints a digest of the emitted bytes for before/after
+# comparison.
+name = "archive_import_write"
+harness = false

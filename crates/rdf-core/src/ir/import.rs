@@ -212,6 +212,7 @@ pub struct DatasetImporter<'builder, 'view, D: DatasetView> {
     pub(super) builder: &'builder mut RdfDatasetBuilder,
     view: &'view D,
     terms: FastMap<D::Id, TermId>,
+    datatypes: FastMap<D::Id, String>,
     stats: DatasetImportStats,
 }
 
@@ -231,6 +232,7 @@ impl<'builder, 'view, D: DatasetView> DatasetImporter<'builder, 'view, D> {
             builder,
             view,
             terms: FastMap::default(),
+            datatypes: FastMap::default(),
             stats: DatasetImportStats::default(),
         }
     }
@@ -329,17 +331,27 @@ impl<'builder, 'view, D: DatasetView> DatasetImporter<'builder, 'view, D> {
                         language,
                         direction,
                     } => {
-                        let datatype_guard =
-                            view.resolve(datatype).map_err(DatasetImportError::Read)?;
-                        let TermRef::Iri(datatype) = datatype_guard.term() else {
-                            unreachable!("a literal datatype must resolve to an IRI");
+                        if !this.datatypes.contains_key(&datatype) {
+                            let datatype_guard =
+                                view.resolve(datatype).map_err(DatasetImportError::Read)?;
+                            let TermRef::Iri(iri) = datatype_guard.term() else {
+                                unreachable!("a literal datatype must resolve to an IRI");
+                            };
+                            let mut owned = String::new();
+                            owned
+                                .try_reserve_exact(iri.len())
+                                .map_err(|_| StorageError::AllocationFailed)?;
+                            owned.push_str(iri);
+                            this.datatypes
+                                .try_reserve(1)
+                                .map_err(|_| StorageError::AllocationFailed)?;
+                            this.datatypes.insert(datatype, owned);
+                        }
+                        let Some(iri) = this.datatypes.get(&datatype) else {
+                            unreachable!("the datatype was cached above");
                         };
-                        this.builder.intern_literal_parts(
-                            lexical,
-                            Some(datatype),
-                            language,
-                            direction,
-                        )
+                        this.builder
+                            .intern_literal_parts(lexical, Some(iri), language, direction)
                     }
                     TermRef::Triple { s, p, o } => return Ok(Nested::Triple(s, p, o)),
                 }?;

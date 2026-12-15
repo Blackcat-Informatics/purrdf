@@ -11,7 +11,7 @@ use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use super::{
     Cardinality, Fault, Field, ListCell, ListLayer, ListSpine, Mapping, ReadError, ReadResource,
     Reification, ResourceModel, ResourceRef, ResourceTerm, StatementLayer, copy_graph,
-    error::FieldFault, push, text,
+    error::FieldFault, text,
 };
 
 /// A read of the declared fields in one already selected graph.
@@ -102,10 +102,10 @@ pub(super) fn read_for_edit<D: DatasetView, T: ResourceModel>(
                 .map_or_else(Vec::new, |spine| std::mem::take(&mut spine.cells));
             let mut objects = Vec::new();
             for id in reader.objects(reader.predicates[index]) {
-                push(&mut objects, term(view, id)?)?;
+                Resident::push(&mut objects, term(view, id)?)?;
             }
             super::edit::sort_terms(&mut objects)?;
-            push(&mut fields, OriginalField { objects, cells })?;
+            Resident::push(&mut fields, OriginalField { objects, cells })?;
         }
         Ok(Some(EditRead {
             value,
@@ -146,8 +146,8 @@ fn open_reader<'a, D: DatasetView, T>(
     let mut predicates = Vec::new();
     let mut taken = Vec::new();
     for field in mapping.fields() {
-        push(&mut predicates, lookup(view, field.predicate)?)?;
-        push(&mut taken, false)?;
+        Resident::push(&mut predicates, lookup(view, field.predicate)?)?;
+        Resident::push(&mut taken, false)?;
     }
     Ok(Some(ResourceReader {
         view,
@@ -263,7 +263,7 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
         let (field, predicate) = self.field(name, Cardinality::Set)?;
         let mut terms = Vec::new();
         for id in self.objects(predicate) {
-            push(&mut terms, term(self.view, id)?)?;
+            Resident::push(&mut terms, term(self.view, id)?)?;
         }
         self.view.checked_read(|_| ()).map_err(ReadError::Dataset)?;
         terms.sort_unstable();
@@ -272,7 +272,7 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
         for term in terms {
             let value = V::from_term(term, field.value, self.graph())
                 .map_err(|error| self.field_fault(&field, FieldFault::Value(error)))?;
-            push(&mut values, value)?;
+            Resident::push(&mut values, value)?;
         }
         Ok(values)
     }
@@ -323,15 +323,15 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
                 member.map_err(|fault| self.field_fault(&field, FieldFault::List(fault.kind)))?;
             let original = term(self.view, member)?;
             let value = self.convert(&field, original.try_clone().map_err(Fault::from)?)?;
-            push(&mut values, value)?;
-            push(
+            Resident::push(&mut values, value)?;
+            Resident::push(
                 &mut cells,
                 ListCell {
                     identity: term(self.view, cell)?,
                     member: original,
                 },
             )?;
-            push(&mut self.cell_ids, cell)?;
+            Resident::push(&mut self.cell_ids, cell)?;
         }
         self.view.checked_read(|_| ()).map_err(ReadError::Dataset)?;
         let spine = ListSpine {
@@ -339,7 +339,7 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
             predicate: text(field.predicate)?,
             cells,
         };
-        push(&mut self.lists, spine)?;
+        Resident::push(&mut self.lists, spine)?;
         Ok(values)
     }
 
@@ -446,7 +446,7 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
                     o: object,
                     g: graph,
                 };
-                push(
+                Resident::push(
                     &mut layer.annotations,
                     self.record(quad, RecordKind::Annotation)?,
                 )?;
@@ -496,8 +496,8 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
             }
             let asserted = exists(self.view, s, p, o, self.graph)?;
             let binding_record = self.record(binding, RecordKind::Reifier)?;
-            push(reifiers, binding.s)?;
-            push(
+            Resident::push(reifiers, binding.s)?;
+            Resident::push(
                 &mut layer.reifications,
                 Reification {
                     binding: binding_record,

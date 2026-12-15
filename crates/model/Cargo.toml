@@ -29,6 +29,11 @@ name = "purrdf_model"
 purrdf-hash = { workspace = true }
 purrdf-lex = { workspace = true }
 purrdf-model-derive = { workspace = true }
+purrdf-xsd = { workspace = true }
 
 [dev-dependencies]
 purrdf-testkit = { workspace = true }
+
+[[bench]]
+name = "layout"
+harness = false

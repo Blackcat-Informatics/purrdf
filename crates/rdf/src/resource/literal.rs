@@ -82,7 +82,7 @@ impl<T: Encode + for<'de> Decode<'de>> ResourceTerm for ModelLiteral<T> {
     }
 }
 
-fn parse_scalar(
+pub(super) fn parse_scalar(
     lexical: &str,
     datatype: XsdDatatype,
     shape: Shape,
@@ -107,10 +107,19 @@ fn parse_scalar(
         (XsdValue::Integer { value, .. }, Shape::Signed(_)) => {
             Scalar::Signed(value.to_i128().map_err(|_| ValueError::Representation)?)
         }
-        (XsdValue::Integer { .. }, Shape::Unsigned(_)) => {
-            // Native XSD validation and the canonical spelling check already
-            // established the lexical grammar. Only the machine range remains.
-            Scalar::Unsigned(lexical.parse().map_err(|_| ValueError::Representation)?)
+        (XsdValue::Integer { value, .. }, Shape::Unsigned(_)) => {
+            // The magnitude is read from the binary limbs, so a value above
+            // i128 keeps its full u128 range and nothing is rendered or
+            // allocated. A negative zero is zero; any other negative value is
+            // not an unsigned one.
+            let operand = value.bigint_operand();
+            let magnitude = operand
+                .unsigned_abs_u128()
+                .ok_or(ValueError::Representation)?;
+            if magnitude != 0 && value.is_negative() {
+                return Err(ValueError::Representation);
+            }
+            Scalar::Unsigned(magnitude)
         }
         (XsdValue::Float(value), Shape::Float32) => Scalar::Float32(value),
         (XsdValue::Double(value), Shape::Float64) => Scalar::Float64(value),
@@ -180,7 +189,7 @@ fn write_scalar(
     })
 }
 
-fn scalar_text(
+pub(super) fn scalar_text(
     scalar: &Scalar<'_>,
     datatype: XsdDatatype,
     memory: &mut Memory<'_, Resident>,
@@ -206,4 +215,21 @@ fn scalar_text(
         _ => return Err(ValueError::Representation),
     };
     Ok(lexical)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The unsigned scalar keeps the full u128 range, and a negative integer
+    /// is refused rather than wrapped.
+    #[test]
+    fn an_unsigned_integer_keeps_the_full_u128_range() {
+        let top = "170141183460469231731687303715884105728";
+        assert!(matches!(
+            parse_scalar(top, XsdDatatype::Integer, Shape::Unsigned(128)),
+            Ok(Scalar::Unsigned(value)) if value == 1_u128 << 127
+        ));
+        assert!(parse_scalar("-1", XsdDatatype::Integer, Shape::Unsigned(128)).is_err());
+    }
 }

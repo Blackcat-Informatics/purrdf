@@ -928,6 +928,25 @@ export class AuthenticatedGtsImportV1 {
   readonly trustedKeysSupplied: number;
 }
 
+/**
+ * A compiled fixed state layout and one canonical image of it. The
+ * constructor takes a JSON layout declaration. Field identifiers, indexes
+ * and integer values are a `bigint` or a safe nonnegative integral `number`;
+ * reads return a `bigint`, or `undefined` for an absent element. A refused
+ * write throws an `Error` whose `code` names the refusal and leaves the
+ * image unchanged.
+ */
+export class FixedState {
+  free(): void;
+  constructor(declaration: string);
+  readonly layoutPin: string;
+  bytes(): Uint8Array;
+  getUnsigned(field: bigint | number, index: bigint | number): bigint | undefined;
+  getSigned(field: bigint | number, index: bigint | number): bigint | undefined;
+  setUnsigned(field: bigint | number, index: bigint | number, value: bigint | number): void;
+  setSigned(field: bigint | number, index: bigint | number, value: bigint | number): void;
+}
+
 export class GtsReadLimits {
   free(): void;
   constructor(

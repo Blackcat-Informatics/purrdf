@@ -152,6 +152,10 @@ const CASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "fixed-state.test.mjs",
+        &["fixed state 64-bit fields cross the host boundary exactly as BigInt"],
+    ),
+    (
         "trap-poison.test.mjs",
         &["a trap that is not a panic, in a synchronous call, poisons every entry point"],
     ),

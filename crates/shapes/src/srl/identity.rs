@@ -12,9 +12,7 @@ const PROGRAM: purrdf_hash::Domain = purrdf_hash::Domain::new(b"purrdf-shapes/ru
 struct Encoder(Hasher);
 impl Encoder {
     fn field(&mut self, value: &[u8]) {
-        purrdf_hash::frame::frame_le_with(value, &mut |bytes| {
-            self.0.update(bytes);
-        });
+        purrdf_hash::frame::frame_le_into(&mut self.0, value);
     }
     fn count(&mut self, count: usize) {
         self.field(&(count as u64).to_le_bytes());

@@ -65,6 +65,10 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   fields and publishes only its admitted physical record changes to the
   mutable delta. Changing a list builds a new spine without rewriting shared
   old cells.
+- **Layout field terms.** `resource::LayoutBinding` checks each assignment's
+  datatype against its layout field once, then converts one term per access
+  through the shared literal conversion. It holds no dataset and writes
+  straight into the image; a byte string is decoded into one scratch buffer.
 - **Governed parsing.** `parse_dataset_controlled` parses Turtle 1.2 or TriG
   under an `Admission` and a `Progress` for caller-owned storage, work and stop
   authority. It refuses every other format and always retains the source

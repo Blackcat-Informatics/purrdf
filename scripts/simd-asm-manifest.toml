@@ -1135,6 +1135,30 @@ summary = "`SerGraph::sort_canonical`, the serializer's canonical statement sort
   forbid_relaxed = true
 
 [[site]]
+id = "model.layout"
+summary = "`Layout::compile` and `image::put`, layout compilation and the out-of-line store behind every checked `StateImage` write"
+
+  # Specification validation and run building, field at a time.
+  [[site.measure]]
+  label = "compile"
+  configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
+  crate = "purrdf_model"
+  symbol = "<purrdf_model::layout::compile::Layout>::compile"
+  min_vector_ops = 0
+  max_fma = 0
+  forbid_relaxed = true
+
+  # One element's bit placement after the checks; the entry records what it compiles to.
+  [[site.measure]]
+  label = "put"
+  configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
+  crate = "purrdf_model"
+  symbol = "purrdf_model::layout::image::put"
+  min_vector_ops = 0
+  max_fma = 0
+  forbid_relaxed = true
+
+[[site]]
 id = "iri.delimiter-scan"
 summary = "`parse::find_scheme_end` and `parse::find_authority_end`, the IRI component splitter's `:`/`/`/`?`/`#` and `/`/`?`/`#` scans, each a `purrdf_lex::scan::ByteClass` kernel compiled out of line (the path and query ends are `scan::find_byte2` / `scan::find_byte`)"
 

@@ -137,6 +137,7 @@ pub mod cbor;
 mod codec;
 mod describe;
 pub mod json;
+pub mod layout;
 mod primitive;
 mod record;
 mod value;

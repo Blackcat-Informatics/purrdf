@@ -143,6 +143,14 @@ and names the host control` checks BigInt argument transport, a JavaScript Error
 and its host-specific control name, and returned string ownership. Its fixture
 has three input statements; native Rust owns capacity-scale correctness.
 
+The exact package case `fixed state 64-bit fields cross the host boundary exactly as BigInt`
+in `fixed-state.test.mjs` checks the `FixedState` host interface: the largest
+unsigned and smallest signed 64-bit values cross wasm-bindgen exactly as
+BigInt, lossy BigInt and number host values are refused with their code, and
+a refused write leaves the image bytes unchanged. Run only this named case
+with `node --test --test-name-pattern` against fresh `make wasm-pkg` output.
+Native Rust owns layout validation, masked writes and every refusal.
+
 ## Audited focused execution
 
 The packaged case `CORS: preflight, echo and Vary with cors; no CORS header and a 405 OPTIONS without`
