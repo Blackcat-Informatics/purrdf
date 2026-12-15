@@ -1350,8 +1350,11 @@ impl<'keys> Stream<'keys> {
     /// a framing finding, as at offset zero.
     ///
     /// The caller holds the invariant that `origin` is a segment start it has
-    /// established, for example the end reported by [`Stream::sealed_end`]
-    /// over the same file. Findings that relate a segment to the segments
+    /// established. An end reported by [`Stream::sealed_end`] over the same
+    /// file qualifies only when an opener stands there: the end can also
+    /// mark a committed prefix of a segment its writer has not finished, or
+    /// one an indexed writer later closes in place, and a restart there meets
+    /// that segment's remaining frames, not an opener. Findings that relate a segment to the segments
     /// before it, such as the lineage finding of an opener, see only the
     /// segments this stream reads, and resync past digests are not checked,
     /// because the stream has not hashed the bytes before `origin`.
@@ -1576,6 +1579,10 @@ impl<'keys> Stream<'keys> {
     /// the rest of the stream. Closing material without its
     /// locator, and bytes of a following opener, even a complete one, make
     /// the answer `None` until the segment ends again.
+    ///
+    /// A seal marks a committed prefix, not a restart point: a writer can
+    /// still append to the segment, and an indexed writer can close it in
+    /// place after the commit. A restart offset also needs an opener there.
     ///
     /// The query allocates nothing, does not disturb a later [`Stream::feed`]
     /// and never fails. It is stricter than a
@@ -4141,8 +4148,11 @@ impl<'keys> Stream<'keys> {
         preceding_damage: Option<Tail>,
         emit: &mut impl FnMut(Event<'_>),
     ) -> u64 {
+        if preceding_damage.is_some() {
+            self.earlier = Earlier::Unsealed;
+        }
         if let Some(previous) = self.segment.take() {
-            if previous.seal.end().is_none() || preceding_damage.is_some() {
+            if previous.seal.end().is_none() {
                 self.earlier = Earlier::Unsealed;
             }
             let progress = previous.progress(preceding_damage);

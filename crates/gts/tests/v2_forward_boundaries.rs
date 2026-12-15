@@ -6,6 +6,7 @@
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::forward::{PointChange, ResultCursor, Stream};
 use purrdf_gts::v2::{ReadCapacity, SegmentWriter};
+use std::num::NonZeroUsize;
 
 fn segment(payload: &[u8], commit: bool) -> Vec<u8> {
     let mut writer = SegmentWriter::new(Vec::new()).expect("a segment opens");
@@ -108,6 +109,37 @@ fn an_earlier_uncommitted_segment_keeps_a_later_commit_from_sealing() {
     let mut stream = Stream::new(ReadCapacity::default());
     stream.feed(&unsealed, |_| {}).expect("the segments feed");
     assert_eq!(stream.sealed_end(), None);
+}
+
+/// Damage before the first readable segment leaves the prefix unsealed: a
+/// committed segment recovered after it does not make `sealed_end` answer,
+/// while the same segment with nothing before it does.
+#[test]
+fn initial_damage_keeps_a_recovered_commit_from_sealing() {
+    let junk = [0xff_u8; 9];
+    let mut writer = SegmentWriter::append_resync(
+        junk.to_vec(),
+        junk.len() as u64,
+        NonZeroUsize::MIN,
+        |sink: &mut Vec<u8>, bytes: &[u8]| {
+            sink.extend_from_slice(bytes);
+            Ok(sink.len() as u64)
+        },
+    )
+    .expect("the resync opener appends");
+    writer
+        .add_blob(b"recovered", None)
+        .expect("the blob appends");
+    writer.add_commit().expect("the commit appends");
+    let damaged = writer.into_inner();
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(&damaged, |_| {}).expect("the bytes feed");
+    assert_eq!(stream.sealed_end(), None);
+
+    let clean = segment(b"recovered", true);
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(&clean, |_| {}).expect("the segment feeds");
+    assert_eq!(stream.sealed_end(), Some(clean.len() as u64));
 }
 
 /// A closable segment is closed only by a locator whose distance names its
