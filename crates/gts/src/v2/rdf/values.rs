@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use purrdf_hash::{blake3::derive_key, hex::Lower};
+use purrdf_hash::{blake3::Hasher, hex::Lower};
 
 use super::FoldError;
 use crate::FastMap;
@@ -12,7 +12,19 @@ use crate::v2::{DIGEST_LENGTH, ValueReference};
 pub(in crate::v2) const UNIT_CONTEXT: &str = "gts2 unit";
 
 pub(in crate::v2) fn unit_digest(bytes: &[u8]) -> [u8; DIGEST_LENGTH] {
-    derive_key(UNIT_CONTEXT, bytes)
+    unit_digest_parts(core::iter::once(bytes))
+}
+
+/// The unit digest of the concatenation of `parts`, computed without joining
+/// them. It equals [`unit_digest`] of the concatenated bytes.
+pub(in crate::v2) fn unit_digest_parts<'a>(
+    parts: impl IntoIterator<Item = &'a [u8]>,
+) -> [u8; DIGEST_LENGTH] {
+    let mut hasher = Hasher::new_derive_key(UNIT_CONTEXT);
+    for part in parts {
+        hasher.update(part);
+    }
+    *hasher.finalize().as_bytes()
 }
 
 /// The digest and length of a GTS v2 reconstructed value.

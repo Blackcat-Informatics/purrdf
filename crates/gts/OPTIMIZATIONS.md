@@ -67,6 +67,12 @@ explicit trusted-input choice.
   file split into independent segments reads faster than a single long log.
 - **Pass owned buffers.** `Writer::add_blob_owned` avoids the clone that
   `add_blob` makes of the payload.
+- **Pass a blob in parts.** `SegmentWriter::add_blob_parts` writes one blob frame
+  from several slices without gathering them into a contiguous buffer when frame
+  compression is off, so peak memory does not grow with the blob. It walks the
+  parts three times (length and unit digest, payload digest, write), so the
+  iterator must be cheap to clone. With compression on, the parts are gathered
+  once because the compressor needs the whole payload.
 - **Batch rows.** `add_quads`, `add_reifies` and `add_annot` take slices, so
   emit one frame per batch rather than per row.
 - **Choose the transform deliberately.** A zstd-family transform trades CPU for
