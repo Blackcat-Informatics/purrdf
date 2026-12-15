@@ -15,7 +15,7 @@ pub use dictionary::{DefinitionFindings, RowDisposition, RowFindings, SegmentDic
 pub(super) use lines::LineKey;
 pub use lines::{Line, RdfFold};
 pub use terms::{LiteralDirection, LiteralValue, Term, TermId};
-pub(super) use values::{UNIT_CONTEXT, unit_digest};
+pub(super) use values::{UNIT_CONTEXT, unit_digest, unit_digest_parts};
 pub use values::{ValueName, ValueStore};
 
 /// A resource refusal or inconsistent input supplied to the RDF fold.
