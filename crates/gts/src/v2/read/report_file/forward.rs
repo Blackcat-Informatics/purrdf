@@ -502,6 +502,7 @@ mod tests {
             readers: ReaderClaim::FirstAndSecond,
             read: ReadCapacity::default(),
             labelling,
+            work: crate::v2::read::report_header::FORWARD_WORK,
             signatures: &SignatureInputs::default(),
         }
         .write_forward(&mut envelope)

@@ -1,0 +1,19 @@
+{
+  "name": "work",
+  "status": "derived from the text",
+  "section": "PF-bundle section 4 and P7 section 2.2",
+  "note": "Use the matching bundle case with only the named initial credit changed. Child numbers are one-based in nested_results order. Each child stop identifies that child's qualified name and depth 1. All stops suppress the normal result and entire nested list.",
+  "cases": [
+    {"label":"before-child","base":"bundle-read-order","labelling_units":1229,"stop":[1,0,4],"child":null},
+    {"label":"first-child","base":"bundle-read-order","labelling_units":1230,"stop":[1,0,3],"child":1},
+    {"label":"second-child","base":"bundle-read-order","labelling_units":1254,"stop":[1,0,3],"child":2},
+    {"label":"last-debit","base":"bundle-read-order","labelling_units":1913,"stop":[1,0,4],"child":3},
+    {"label":"exact","base":"bundle-read-order","labelling_units":1914,"child_labelling_credits":[684,660,24],"distinct_reads":3,"remaining":0},
+    {"label":"one-scan-short","base":"bundle-signed-file-whole","cryptographic_units":1669,"stop":[1,1,9],"child":1},
+    {"label":"key-reuse","base":"bundle-signed-file-whole","cryptographic_units":1664,"stop":[1,1,9],"child":1},
+    {"label":"signature-short","base":"bundle-signed-file-whole","cryptographic_units":3463,"stop":[1,1,5],"child":1},
+    {"label":"exact-signatures","base":"bundle-signed-file-whole","cryptographic_units":3464,"child_cryptographic_credits":[1800],"remaining":0},
+    {"label":"cancel-at-debit","base":"bundle-read-order","labelling_units":1254,"signal":"before first debit at child 2 tag 3","stop":[2],"child":2,"diagnostic_stage":[2,3]},
+    {"label":"cancel-at-entry","base":"bundle-signed-file-whole","cryptographic_units":1664,"signal":"at child 1 key schedule entry","stop":[2],"child":1,"diagnostic_stage":[2,9]}
+  ]
+}
