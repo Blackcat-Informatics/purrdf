@@ -4,6 +4,7 @@
 //! Corpus-independent posting envelopes retained by the persistent table.
 
 use super::{CorpusProfile, Posting, Shared, Table, TextError, share_index};
+use crate::data_refusal::DataRefusal;
 use crate::query_workspace::{admitted, data_error};
 use crate::ranking::FieldEnvelope;
 use purrdf_sparql_eval::{AdmittedVec, WorkspaceCapability};
@@ -177,7 +178,7 @@ impl<P: CorpusProfile> super::token_streams::Summary<Shared<Posting<P>>> for Pos
                         .get(predicate as usize)
                         .copied()
                         .ok_or_else(|| {
-                            data_error("posting names an absent predicate", Some(workspace))
+                            data_error(DataRefusal::PostingPredicate { predicate }, Some(workspace))
                         })
                 },
             )?;

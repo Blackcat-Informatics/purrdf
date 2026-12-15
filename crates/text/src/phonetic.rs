@@ -10,6 +10,7 @@
 //! supplies code. Canonical spelling is separate from pronunciation codes and
 //! is the spelling on which candidate refinement must operate.
 
+use crate::data_refusal::DataRefusal;
 use crate::{TextError, unicode};
 
 /// The pronunciation, canonicalization and resource law.
@@ -832,7 +833,10 @@ fn read_scalars(input: &str, target: &mut Vec<char>) -> Result<(), TextError> {
     target.clear();
     target.extend(input.chars().take(MAX_INPUT_SCALARS + 1));
     if target.len() > MAX_INPUT_SCALARS {
-        Err(TextError::data("edit-distance input exceeds 2048 scalars"))
+        Err(DataRefusal::EditDistanceInput {
+            limit: MAX_INPUT_SCALARS,
+        }
+        .into_error())
     } else {
         Ok(())
     }

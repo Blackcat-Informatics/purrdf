@@ -98,6 +98,7 @@
 //! predicate IRI is a [`TextError::Config`], and a needle asking about a document
 //! that does not exist is a [`TextError::Data`].
 
+use crate::data_refusal::DataRefusal;
 use crate::query_workspace::{admitted, data_error, overflow, query_error};
 use crate::{TextSource, source::SourceExt};
 use purrdf_sparql_eval::{
@@ -654,9 +655,7 @@ pub fn explain<P: CorpusProfile>(
 ) -> Result<Vec<TermContribution>, TextError> {
     let terms = distinct_terms(needle);
     let Some(partition) = index.partition_key_of(document) else {
-        return Err(TextError::data(format!(
-            "document {document} is not in this index, so there is nothing to explain"
-        )));
+        return Err(DataRefusal::ExplainAbsentDocument { document }.into_error());
     };
     let corpus = index.prepared_corpus(partition)?;
     let query = prepare_terms(index, partition, &corpus, &terms)?;
@@ -927,7 +926,10 @@ fn bounded_order_owned<E: From<TextError>, P: CorpusProfile>(
                                     .is_none_or(|target| window.document < target)
                         }) {
                             return Err(data_error(
-                                "ranked posting seek did not reach its target",
+                                DataRefusal::PostingSeek {
+                                    document: window.as_ref().map(|window| window.document),
+                                    target: if terminal { None } else { end.checked_add(1) },
+                                },
                                 Some(workspace),
                             )
                             .into());
@@ -948,10 +950,18 @@ fn bounded_order_owned<E: From<TextError>, P: CorpusProfile>(
             if eligible {
                 let (read_document, counts, first_block) = index
                     .read_ranked_posting(state, workspace)?
-                    .ok_or_else(|| data_error("ranked cursor head is absent", Some(workspace)))?;
+                    .ok_or_else(|| {
+                        data_error(
+                            DataRefusal::CursorHead { document, ordinal },
+                            Some(workspace),
+                        )
+                    })?;
                 if read_document != document {
                     return Err(data_error(
-                        "ranked cursor head changed within its snapshot",
+                        DataRefusal::CursorHeadChanged {
+                            expected: document,
+                            read: read_document,
+                        },
                         Some(workspace),
                     )
                     .into());
@@ -977,7 +987,10 @@ fn bounded_order_owned<E: From<TextError>, P: CorpusProfile>(
                 .is_some_and(|window| window.document <= document)
             {
                 return Err(data_error(
-                    "ranked posting cursor did not advance past its head",
+                    DataRefusal::CursorAdvance {
+                        prior: document,
+                        current: window.as_ref().map_or(document, |window| window.document),
+                    },
                     Some(workspace),
                 )
                 .into());
@@ -1056,7 +1069,10 @@ fn candidates_owned<E: From<TextError>, P: CorpusProfile>(
                 .ok_or_else(overflow)?;
             if prior.is_some_and(|prior| prior >= document) {
                 return Err(data_error(
-                    "ranked posting cursor did not advance past its head",
+                    DataRefusal::CursorAdvance {
+                        prior: prior.unwrap_or(document),
+                        current: document,
+                    },
                     Some(workspace),
                 )
                 .into());
@@ -1229,7 +1245,7 @@ pub(crate) fn score_located_owned<P: CorpusProfile, F: AsRef<[(u32, u64)]>>(
         return Err(query_error(
             workspace,
             NativeDiagnosticKind::Data,
-            format_args!("document {document} is not in this index, so there is nothing to score"),
+            DataRefusal::ScoreAbsentDocument { document },
         )?);
     };
     let corpus = index.prepared_corpus_owned(partition, workspace)?;

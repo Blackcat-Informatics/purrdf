@@ -4,6 +4,7 @@
 //! Immutable auxiliary retrieval over source-aligned persistent tables.
 
 use crate::analysis::{AlignedText, Analysis, Projection};
+use crate::data_refusal::DataRefusal;
 use crate::index::{Document, Table, compare_document_keys, share_index};
 use crate::phonetic::{self, DoubleMetaphone, PhoneticCodes, PhoneticRefusal, PreparedDistance};
 use crate::{Analyzer, CorpusProfile, GraphLanguage, TextError};
@@ -379,9 +380,10 @@ impl<P: CorpusProfile> SurfaceIndex<P> {
         rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         for pair in rows.windows(2) {
             if pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1 && pair[0].2 != pair[1].2 {
-                return Err(TextError::data(
-                    "one source identity names conflicting analyses",
-                ));
+                return Err(DataRefusal::ConflictingAnalyses {
+                    identity: pair[0].1,
+                }
+                .into_error());
             }
         }
         rows.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
@@ -695,14 +697,20 @@ fn add_projections<P: CorpusProfile>(
         let mut names = Vec::with_capacity(32);
         for (ordinal, projection) in input.by_ref().take(32) {
             let Some(origin) = source.normalized.text.get(projection.range.clone()) else {
-                return Err(TextError::data(
-                    "surface projection has an invalid normalized range",
-                ));
+                return Err(DataRefusal::ProjectionRange {
+                    ordinal,
+                    start: projection.range.start,
+                    end: projection.range.end,
+                }
+                .into_error());
             };
             if projection.text.is_empty() || !projection.coarse && origin != projection.text {
-                return Err(TextError::data(
-                    "surface projection spelling disagrees with its normalized range",
-                ));
+                return Err(DataRefusal::ProjectionSpelling {
+                    ordinal,
+                    start: projection.range.start,
+                    end: projection.range.end,
+                }
+                .into_error());
             }
             names.push(pool[&projection.text].clone());
             values.push(OccurrenceData {
@@ -784,7 +792,7 @@ fn finish<P: CorpusProfile>(
 fn check_terms(count: usize) -> Result<(), TextError> {
     u32::try_from(count)
         .map(|_| ())
-        .map_err(|_| TextError::data("surface index exceeds u32 distinct-term identifiers"))
+        .map_err(|_| DataRefusal::SurfaceTermIdentifiers { terms: count }.into_error())
 }
 fn distinct_codes(codes: &PhoneticCodes) -> impl Iterator<Item = &str> {
     [codes.primary.as_str(), codes.alternate.as_str()]
@@ -909,13 +917,21 @@ mod tests {
         assert_eq!(updated.generation(), fresh.generation());
         for needle in ["a", "a-", "a-b", "alpha", "café", "🧑🏽‍💻", "river", "not here"] {
             assert_eq!(
-                updated.substring_report(needle),
-                fresh.substring_report(needle),
+                updated
+                    .substring_report(needle)
+                    .map_err(|error| crate::data_refusal::structure(&error)),
+                fresh
+                    .substring_report(needle)
+                    .map_err(|error| crate::data_refusal::structure(&error)),
                 "{needle}"
             );
             assert_eq!(
-                updated.substring_exhaustive_report(needle),
-                fresh.substring_exhaustive_report(needle),
+                updated
+                    .substring_exhaustive_report(needle)
+                    .map_err(|error| crate::data_refusal::structure(&error)),
+                fresh
+                    .substring_exhaustive_report(needle)
+                    .map_err(|error| crate::data_refusal::structure(&error)),
                 "{needle}"
             );
         }
@@ -1006,13 +1022,21 @@ mod tests {
         assert_eq!(updated.generation(), fresh.generation());
         for needle in ["alpha", "café", "🧑🏽‍💻", "a-b", "river", "not here"] {
             assert_eq!(
-                updated.substring_report(needle),
-                fresh.substring_report(needle),
+                updated
+                    .substring_report(needle)
+                    .map_err(|error| crate::data_refusal::structure(&error)),
+                fresh
+                    .substring_report(needle)
+                    .map_err(|error| crate::data_refusal::structure(&error)),
                 "{needle}"
             );
             assert_eq!(
-                updated.substring_exhaustive_report(needle),
-                fresh.substring_exhaustive_report(needle),
+                updated
+                    .substring_exhaustive_report(needle)
+                    .map_err(|error| crate::data_refusal::structure(&error)),
+                fresh
+                    .substring_exhaustive_report(needle)
+                    .map_err(|error| crate::data_refusal::structure(&error)),
                 "{needle}"
             );
         }

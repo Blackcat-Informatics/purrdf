@@ -900,6 +900,19 @@ fn explaining_an_unknown_document_is_a_data_error() {
     )
     .expect_err("there is no document 999");
     assert!(matches!(error, TextError::Data(_)), "got {error:?}");
+    // The refused identifier reaches a consumer typed, not inside the message.
+    let refusal = purrdf_testkit::error_capture::Capture::read(&error)
+        .child("cause")
+        .child("cause");
+    assert_eq!(refusal.code, "text-data-explain-absent-document");
+    assert!(matches!(
+        refusal.field("document"),
+        purrdf_hash::error::ErrorValue::Unsigned(999)
+    ));
+    assert_eq!(
+        error.to_string(),
+        "text-index input error: document 999 is not in this index, so there is nothing to explain"
+    );
 
     // One past the end is the boundary that matters, and 999 is nowhere near
     // it: a bound written `id >= count - 1` would refuse the LAST document of
@@ -1181,5 +1194,63 @@ fn the_published_text_identities_are_frozen() {
         hex(purrdf_text::fingerprint_terms(&terms).expect("every term encodes")),
         "8c96f9ceb8d5896ffd9a7c608b6b337c1e312192576ee4e69b7dd50a242e8550",
         "the term-sequence fingerprint"
+    );
+}
+
+/// A malformed lexical-scope needle is refused as a host-function error that
+/// keeps the typed decode failure as its cause. Its `Display` is the host
+/// function error text, `host function error: lexical field scope requires an
+/// absolute predicate IRI`, and it carries no diagnostic code. The well-formed
+/// encoding of the same needle is accepted by
+/// `predicate_scope_precedes_depth_without_changing_score_weights`.
+#[test]
+fn a_malformed_lexical_scope_needle_keeps_its_typed_decode_failure() {
+    use purrdf_core::{TermBox, vocab::rdf};
+    use purrdf_sparql_eval::{EvalError, NativeDiagnosticKind, PfArgs, PropertyFunction};
+    use purrdf_testkit::error_capture::Capture;
+
+    let relation = purrdf_text::TextSearchRelation::new(Arc::new(golden_index()));
+    let subject = [None];
+
+    // The field is not an absolute IRI.
+    let relative = TermValue::Triple {
+        s: TermBox::new(TermValue::iri("relative-field")),
+        p: TermBox::new(TermValue::iri(rdf::VALUE)),
+        o: TermBox::new(TermValue::simple_literal("alpha")),
+    };
+    let object = [Some(&relative), None, None, None, None];
+    let error = relation
+        .open(&PfArgs::new(&subject, &object), None)
+        .err()
+        .expect("a relative field predicate is refused");
+    let EvalError::RetainedNativeFailure(failure) = &error else {
+        panic!("the decode failure keeps its native cause, got {error:?}");
+    };
+    assert_eq!(failure.kind(), NativeDiagnosticKind::Function);
+    let cause = Capture::read(failure.cause());
+    assert_eq!(cause.code, "lexical-scope-invalid-predicate");
+    assert_eq!(
+        error.to_string(),
+        "host function error: lexical field scope requires an absolute predicate IRI"
+    );
+    assert_eq!(error.code(), None);
+
+    // A triple that is not the scoped encoding is refused with its own code.
+    let unscoped = TermValue::Triple {
+        s: TermBox::new(TermValue::iri("https://example.org/field")),
+        p: TermBox::new(TermValue::iri("https://example.org/other")),
+        o: TermBox::new(TermValue::simple_literal("alpha")),
+    };
+    let object = [Some(&unscoped), None, None, None, None];
+    let error = relation
+        .open(&PfArgs::new(&subject, &object), None)
+        .err()
+        .expect("a triple without rdf:value is refused");
+    let EvalError::RetainedNativeFailure(failure) = &error else {
+        panic!("the decode failure keeps its native cause, got {error:?}");
+    };
+    assert_eq!(
+        Capture::read(failure.cause()).code,
+        "lexical-scope-invalid-encoding"
     );
 }

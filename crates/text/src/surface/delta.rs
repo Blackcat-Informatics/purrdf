@@ -7,6 +7,7 @@ use super::{
     Member, Source, Spelling, StoredTerm, SurfaceDocument, SurfaceIndex, TermMetadata,
     compare_sources, distinct_codes, postings,
 };
+use crate::data_refusal::{DataRefusal, IndexInvariant};
 use crate::index::{Document, Table};
 use crate::{CorpusProfile, TextDeltaError, TextError};
 use purrdf_lex::allocation::shared::Shared;
@@ -77,9 +78,11 @@ impl<P: CorpusProfile> SurfaceIndex<P> {
     ) -> Result<Self, TextDeltaError> {
         self.check_analyzer(&added)?;
         if self.document_order.is_none() || added.document_order.is_none() {
-            return Err(TextError::data(
-                "indexed surface update requires original document-coordinate owners",
-            )
+            return Err(DataRefusal::SurfaceUpdateOwners {
+                current: self.document_order.is_some(),
+                added: added.document_order.is_some(),
+            }
+            .into_error()
             .into());
         }
         let removed = removed.into_iter().map(SurfaceDocument::Indexed).collect();
@@ -137,7 +140,7 @@ impl<P: CorpusProfile> SurfaceIndex<P> {
         let table = if span { &self.spans } else { &self.words };
         let at = table
             .binary_search_by(|term| term.text.cmp(name))
-            .map_err(|_| TextError::data("a retired surface source has no original term"))?;
+            .map_err(|_| DataRefusal::RetiredSurfaceSource { span }.into_error())?;
         let prior = table[at].clone();
         let start = prior
             .occurrences
@@ -146,9 +149,7 @@ impl<P: CorpusProfile> SurfaceIndex<P> {
             .occurrences
             .partition_point(|occurrence| !compare_sources(occurrence.source(), source).is_gt());
         if start == end {
-            return Err(TextError::data(
-                "a surface source has no original term occurrences",
-            ));
+            return Err(DataRefusal::SurfaceSourceOccurrences { span }.into_error());
         }
         let mut occurrences = prior.occurrences.clone();
         for position in (start..end).rev() {
@@ -295,12 +296,16 @@ fn adjust_member<P: CorpusProfile>(
     } else {
         before.checked_sub(count)
     }
-    .ok_or_else(|| TextError::data("surface document occurrence population is inconsistent"))?;
+    .ok_or_else(|| {
+        DataRefusal::SurfaceOccurrencePopulation {
+            before,
+            count,
+            added,
+        }
+        .into_error()
+    })?;
     if after == 0 {
-        members.remove(
-            position
-                .map_err(|_| TextError::data("a removed surface document membership is absent"))?,
-        )
+        members.remove(position.map_err(|_| IndexInvariant::SurfaceMembership.into_error())?)
     } else {
         let member = Member {
             document: document.clone(),
