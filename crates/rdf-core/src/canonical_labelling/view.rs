@@ -86,6 +86,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use super::budget::{Meter as CreditMeter, Spent as CreditSpent};
 use super::document::{
     Composites, DocumentError, composite_payload, composite_source, is_composite_source,
     write_line_with,
@@ -164,6 +165,11 @@ pub enum ViewError<E> {
     /// not a refusal of the definition: the input was neither accepted nor
     /// refused.
     Stopped,
+    /// A debit of the read's labelling credit exceeded what remained
+    /// ([`LabellingCapacity::with_credit`]). This is not a refusal of the
+    /// definition: the input was neither accepted nor refused, and no
+    /// labelling result exists.
+    Exhausted,
     /// The caller's admission refused the working state of the labelling
     /// ([`compare_view_with_memory`]); nothing was labelled.
     Storage(StorageError),
@@ -260,17 +266,20 @@ impl purrdf_hash::error::StructuredError for LoweringRefusal {
 /// The capacities of a read that labels a sequence of inputs, and the total
 /// labelled weight it has admitted so far. One value is kept for the whole
 /// read and handed to [`label_view_with_capacity`] for each input in turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct LabellingCapacity {
+#[derive(Clone, Debug)]
+pub struct LabellingCapacity<'a> {
     lines: u64,
     bytes: u64,
     total: u64,
     /// Whether an input of the read was refused by weight, after which every
     /// input whose size is admitted is refused by weight.
     spent: bool,
+    /// The labelling credit of the read still unspent, when the read has one,
+    /// and the caller's signal observed at every debit against it.
+    work: Option<(u64, Option<&'a dyn StopSignal>)>,
 }
 
-impl LabellingCapacity {
+impl<'a> LabellingCapacity<'a> {
     /// A read that admits an input of at most `lines` in size and inputs whose
     /// weights sum to at most `bytes`. A size or a total equal to its capacity
     /// is admitted.
@@ -281,7 +290,61 @@ impl LabellingCapacity {
             bytes,
             total: 0,
             spent: false,
+            work: None,
         }
+    }
+
+    /// This read with the labelling credit `credit` and the caller's signal.
+    /// Every input labelled with it debits the credit at the events of the
+    /// labelling debit schedule before the operation each measures, observes
+    /// the signal immediately before each debit, and ends with
+    /// [`ViewError::Exhausted`] at a debit above the remaining credit or with
+    /// [`ViewError::Stopped`] at an observed signal. A debit that is made stays
+    /// spent whatever follows it. A read with no credit debits nothing.
+    #[must_use]
+    pub const fn with_credit(mut self, credit: u64, stop: Option<&'a dyn StopSignal>) -> Self {
+        self.work = Some((credit, stop));
+        self
+    }
+
+    /// The labelling credit still unspent, `None` for a read with no credit.
+    #[must_use]
+    pub fn remaining_credit(&self) -> Option<u64> {
+        self.work.map(|(credit, _)| credit)
+    }
+
+    /// Debit `units` once more against the credit: the charge of a run of the
+    /// labelling over an input already labelled, whose debits are those of the
+    /// first run. The signal is observed before the debit. A read with no
+    /// credit debits nothing.
+    ///
+    /// # Errors
+    /// [`ViewError::Exhausted`] for a charge above the remaining credit,
+    /// [`ViewError::Stopped`] at an observed signal; nothing is spent then.
+    pub fn charge_repeat<E>(&mut self, units: u64) -> Result<(), ViewError<E>> {
+        self.metered(|meter, _| {
+            meter.map_or(Ok(()), |meter| {
+                meter.debit(u128::from(units)).map_err(|spent| match spent {
+                    CreditSpent::Exhausted => ViewError::Exhausted,
+                    CreditSpent::Cancelled => ViewError::Stopped,
+                })
+            })
+        })
+    }
+
+    /// Run `labelling` with this read's meter, if it has one, and its signal,
+    /// and keep what it spent. The credit spent by a run that fails stays spent.
+    pub(super) fn metered<T>(
+        &mut self,
+        labelling: impl FnOnce(Option<&CreditMeter<'_>>, Option<&dyn StopSignal>) -> T,
+    ) -> T {
+        let Some((credit, stop)) = self.work else {
+            return labelling(None, None);
+        };
+        let meter = CreditMeter::new(credit, stop);
+        let result = labelling(Some(&meter), stop);
+        self.work = Some((meter.remaining(), stop));
+        result
     }
 
     /// The total labelled weight: the sum of the weights of the inputs the
@@ -343,6 +406,7 @@ impl<E: fmt::Display> fmt::Display for ViewError<E> {
                 )
             }
             Self::Stopped => f.write_str("the labelling was stopped by the caller"),
+            Self::Exhausted => f.write_str("the labelling credit of the read is exhausted"),
             Self::Storage(error) => {
                 write!(f, "the labelling's working state was not admitted: {error}")
             }
@@ -357,7 +421,7 @@ impl<E: std::error::Error + 'static> std::error::Error for ViewError<E> {
             Self::Read(error) => Some(error),
             Self::Storage(error) => Some(error),
             Self::Lowering(refusal) => Some(refusal),
-            Self::ForeignId | Self::Refused(_) | Self::Stopped => None,
+            Self::ForeignId | Self::Refused(_) | Self::Stopped | Self::Exhausted => None,
         }
     }
 }
@@ -371,6 +435,7 @@ impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
             "refusal" => Cause(refusal),
         },
         Stopped => "labelling-view-stopped" {},
+        Exhausted => "labelling-view-exhausted" {},
         Storage(cause) => "labelling-view-storage" { "cause" => Cause(cause) },
         Lowering(cause) => "labelling-view-lowering" { "cause" => Cause(cause) },
     }
@@ -1015,14 +1080,14 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
 /// What a lowering is given beside the view: the caller's stop signal, the
 /// admission of its storage, the capacity of the read and the digest of the
 /// term nodes.
-pub(super) struct Run<'s, 'm, 'c> {
+pub(super) struct Run<'s, 'm, 'c, 'k> {
     pub(super) stop: Option<&'s dyn StopSignal>,
     pub(super) meter: Option<&'m mut Meter<'m>>,
-    pub(super) capacity: Option<&'c mut LabellingCapacity>,
+    pub(super) capacity: Option<&'c mut LabellingCapacity<'k>>,
     pub(super) hash: NestedHash,
 }
 
-impl<'s> Run<'s, '_, '_> {
+impl<'s> Run<'s, '_, '_, '_> {
     /// A run with no meter and no capacity, its term nodes digested by the
     /// one construction.
     pub(super) const fn plain(stop: Option<&'s dyn StopSignal>) -> Self {
@@ -1075,7 +1140,7 @@ pub(super) fn lowered<D: DatasetView>(
     view: &D,
     scope: Scope<'_>,
     records: &[Record<'_>],
-    run: Run<'_, '_, '_>,
+    run: Run<'_, '_, '_, '_>,
 ) -> Result<Lowered, ViewError<D::ReadError>> {
     let Run {
         stop,
@@ -1316,7 +1381,7 @@ pub fn compare_view<D: DatasetView>(
         .admission
         .into_result()
         .map_err(ViewError::Refused)?;
-    let (labelled, _) = label_lines(&lines, limit, stop)?;
+    let (labelled, _) = label_lines(&lines, limit, stop, None)?;
     Ok(Comparison {
         present: outcome,
         lines,
@@ -1331,16 +1396,18 @@ fn label_lines<E>(
     lines: &LineSet,
     limit: Limit,
     stop: Option<&dyn StopSignal>,
+    meter: Option<&CreditMeter<'_>>,
 ) -> Result<(Labelled, u64), ViewError<E>> {
-    optimised::label_walked(lines, limit.get(), false, stop)
+    optimised::label_walked(lines, limit.get(), false, stop, meter)
         .map(|(labelled, walk)| (labelled, walk.totals().total()))
         .map_err(lift_halt)
 }
 
-fn lift_halt<E>(halt: super::Halt) -> ViewError<E> {
+pub(super) fn lift_halt<E>(halt: super::Halt) -> ViewError<E> {
     match halt {
         super::Halt::Refused(refusal) => ViewError::Refused(refusal),
         super::Halt::Stopped => ViewError::Stopped,
+        super::Halt::Exhausted => ViewError::Exhausted,
     }
 }
 
@@ -1486,7 +1553,7 @@ pub fn compare_view_with_memory<D: DatasetView, S: StorageAdmission + ?Sized>(
     let stop = present.stop_signal();
     let (admitted, charged) = lowered_in(view, Scope::Dataset, records, stop, memory)?;
     let (lines, bytes) = grant(admitted.lines, charged, memory)?;
-    match label_lines(&lines, limit, stop) {
+    match label_lines(&lines, limit, stop, None) {
         Ok((labelled, _)) => Ok(Comparison {
             present: outcome,
             lines,
@@ -1658,6 +1725,7 @@ fn labelling_of<D: DatasetView>(
     admitted: Admitted,
     limit: Limit,
     stop: Option<&dyn StopSignal>,
+    meter: Option<&CreditMeter<'_>>,
 ) -> Result<Labelling<D::Id>, ViewError<D::ReadError>> {
     let Admitted {
         lines,
@@ -1665,7 +1733,7 @@ fn labelling_of<D: DatasetView>(
         size,
         weight,
     } = admitted;
-    let (labelled, walked) = label_lines(&lines, limit, stop)?;
+    let (labelled, walked) = label_lines(&lines, limit, stop, meter)?;
     let text_form = term_nodes > 0;
     let mut blanks = Vec::with_capacity(lines.blank_nodes());
     visit_view_blanks(view, &lines, text_form, |id| blanks.push(id))?;
@@ -1702,7 +1770,7 @@ pub fn label_view<D: DatasetView>(
     stop: Option<&dyn StopSignal>,
 ) -> Result<Labelling<D::Id>, ViewError<D::ReadError>> {
     let admitted = Admitted::of(lowered(view, scope, records, Run::plain(stop))?)?;
-    labelling_of(view, admitted, limit, stop)
+    labelling_of(view, admitted, limit, stop, None)
 }
 
 /// [`label_view`] as one input of a read with the capacities of `capacity`:
@@ -1728,14 +1796,14 @@ pub fn label_view_with_capacity<D: DatasetView>(
     scope: Scope<'_>,
     limit: Limit,
     stop: Option<&dyn StopSignal>,
-    capacity: &mut LabellingCapacity,
+    capacity: &mut LabellingCapacity<'_>,
 ) -> Result<Labelling<D::Id>, ViewError<D::ReadError>> {
     let run = Run {
-        capacity: Some(capacity),
+        capacity: Some(&mut *capacity),
         ..Run::plain(stop)
     };
     let admitted = Admitted::of(lowered(view, scope, records, run)?)?;
-    labelling_of(view, admitted, limit, stop)
+    capacity.metered(|meter, signal| labelling_of(view, admitted, limit, signal.or(stop), meter))
 }
 
 /// A labelling and the bytes of working state still granted for it.
@@ -1761,7 +1829,7 @@ pub fn label_view_with_memory<D: DatasetView, S: StorageAdmission + ?Sized>(
     let (admitted, charged) = lowered_in(view, scope, records, stop, memory)?;
     let (lines, bytes) = grant(admitted.lines, charged, memory)?;
     let admitted = Admitted { lines, ..admitted };
-    match labelling_of(view, admitted, limit, stop) {
+    match labelling_of(view, admitted, limit, stop, None) {
         Ok(labelling) => Ok((labelling, bytes)),
         Err(error) => {
             // A refusal of the refund cannot replace the error that ended the
@@ -1905,7 +1973,7 @@ pub(crate) fn compact_view_with_memory<D: DatasetView, S: StorageAdmission + ?Si
     let term_nodes = admitted.term_nodes > 0;
     let result = (|| {
         let (assembly, walk) =
-            optimised::label_assembly(&lines, limit.get(), false, stop).map_err(lift_halt)?;
+            optimised::label_assembly(&lines, limit.get(), false, stop, None).map_err(lift_halt)?;
         let placements = assembly.into_placements();
         // Keep the same fallible inverse reads as the owning document, but
         // the text fold does not need the returned identifiers.
@@ -1964,9 +2032,9 @@ mod compact_tests {
         ])
         .unwrap();
         let (owning, _) =
-            optimised::label_walked(&lines, Limit::ENGINE.get(), false, None).unwrap();
+            optimised::label_walked(&lines, Limit::ENGINE.get(), false, None, None).unwrap();
         let (assembly, _) =
-            optimised::label_assembly(&lines, Limit::ENGINE.get(), false, None).unwrap();
+            optimised::label_assembly(&lines, Limit::ENGINE.get(), false, None, None).unwrap();
         let compact = CompactLines {
             lines,
             placements: assembly.into_placements(),

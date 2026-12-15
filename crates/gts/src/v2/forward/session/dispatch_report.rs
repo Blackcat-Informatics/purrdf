@@ -210,7 +210,7 @@ mod tests {
     // The frame-independent envelope declares this reader's actual dual
     // generation, registry 2 and stream-profile capabilities.
     const HEADER: &str = concat!(
-        "870202818203028a1a040000001a04000000001a040000001b00000010000000001a04000000",
+        "870202818203028a1a040000001a040000001bffffffffffffffff1a040000001b00000010000000001a04000000",
         "1b00000020000000001b00000020000000001b0000002000000000028101828080",
     );
     const NO_ITEM: &str = "8702808081018201000400";

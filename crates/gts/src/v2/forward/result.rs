@@ -32,7 +32,8 @@ pub struct FrameFoldResult {
     pub(in crate::v2) class: crate::v2::link::FrameClass,
     pub(super) authenticated: u64,
     pub(super) skipped_rebuilds: Vec<Option<u64>>,
-    /// File-relative segment ordinal.
+    /// Segment ordinal, counted from the first segment the stream reads; see
+    /// [`Stream::starting_at`](crate::v2::forward::Stream::starting_at).
     pub segment: u64,
     /// Item position within the segment.
     pub position: u64,
@@ -297,7 +298,8 @@ pub enum FrameFoldChange<'a> {
     Set(&'a FrameFoldResult),
     /// Withdraw a temporary frame record from the result view.
     Remove {
-        /// File-relative segment ordinal.
+        /// Segment ordinal, counted from the first segment the stream reads; see
+        /// [`Stream::starting_at`](crate::v2::forward::Stream::starting_at).
         segment: u64,
         /// Item position within the segment.
         position: u64,

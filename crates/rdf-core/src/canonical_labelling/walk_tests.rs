@@ -220,8 +220,8 @@ fn walked(lines: &[Line], limit: u64) -> Result<(Labelled, Walk), Refusal> {
     let reference = reference::label_walked(&set, limit, false, false, None)
         .map(|(labelled, _, walk)| (labelled, walk))
         .map_err(super::Halt::expect_refusal);
-    let optimised =
-        optimised::label_walked(&set, limit, false, None).map_err(super::Halt::expect_refusal);
+    let optimised = optimised::label_walked(&set, limit, false, None, None)
+        .map_err(super::Halt::expect_refusal);
     match (&reference, &optimised) {
         (Ok((r, r_walk)), Ok((o, o_walk))) => {
             assert_eq!(
@@ -809,7 +809,7 @@ fn the_twin_relation_is_read_in_passes_not_per_member_scans() {
     // for small inputs).
     walked(&directed_cycle(12), Limit::ENGINE.get()).expect("the neighbour labels");
     let set = admit(&directed_cycle(N)).expect("well formed");
-    optimised::label_walked(&set, Limit::ENGINE.get(), false, None)
+    optimised::label_walked(&set, Limit::ENGINE.get(), false, None, None)
         .map_err(super::Halt::expect_refusal)
         .expect("a directed cycle of 2,000 nodes labels");
 }

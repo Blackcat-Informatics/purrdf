@@ -5,6 +5,7 @@
 
 use purrdf_ed25519::SigningKey;
 use purrdf_gts::cose::{SigningKeyRef, composite};
+use purrdf_gts::v2::forward::Stream;
 use purrdf_gts::v2::{
     Authenticity, CoSignError, FileEnd, HeldKey, ReadCapacity, ReadGraph, ReadLimits,
     SegmentWriteError, SegmentWriter, SignatureInputs, SignatureInvalid, SignatureStatus,
@@ -947,6 +948,37 @@ fn an_unsigned_index_leaves_a_fully_authenticated_segment_authenticated() {
     assert_eq!(summary.authenticity, Authenticity::Authenticated);
     assert_eq!(summary.authenticated_frames, 5);
     assert_eq!(graph.end, FileEnd::AfterCommit);
+}
+
+/// A forward stream that authenticates a segment's final commit seals the
+/// segment there, as it seals a commit it cannot authenticate.
+#[test]
+fn a_stream_seals_a_segment_at_its_authenticated_commit() {
+    let bytes = include_bytes!("fixtures/v2/P6/composite-honest.bin");
+    let ReadGraph::Second(unverified) = read(bytes, ReadCapacity::default()).unwrap() else {
+        panic!("the vector uses generation 2");
+    };
+    let key_id = unverified.signatures[0].checks[0].key_id;
+    let public_key = honest_key().verifying_key().to_bytes();
+    let held = || {
+        SignatureInputs::new(
+            vec![key_id],
+            vec![HeldKey {
+                algorithm: 2,
+                key_id,
+                public_key: &public_key,
+            }],
+        )
+    };
+    let ReadGraph::Second(verified) =
+        read_with_signature_inputs(bytes, ReadCapacity::default(), &held()).unwrap()
+    else {
+        panic!("the vector uses generation 2");
+    };
+    assert_eq!(verified.end, FileEnd::AtAuthenticatedCommit);
+    let mut stream = Stream::with_signatures(ReadCapacity::default(), held());
+    stream.feed(bytes, |_| {}).unwrap();
+    assert_eq!(stream.sealed_end(), Some(bytes.len() as u64));
 }
 
 #[test]

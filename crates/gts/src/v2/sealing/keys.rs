@@ -5,6 +5,8 @@
 
 use super::{RecipientSecretKey, SegmentKey};
 use crate::FastMap;
+use crate::v2::StageTag;
+use crate::v2::read::{Credit, ReadStop};
 use std::collections::TryReserveError;
 
 /// One directly provisioned key with an independently assigned public identifier.
@@ -107,6 +109,11 @@ impl purrdf_hash::error::StructuredError for InputError {
 pub struct SealingInputs {
     pub(super) direct: FastMap<[u8; 32], SegmentKey>,
     pub(super) recipients: FastMap<[u8; 32], RecipientSecretKey>,
+    /// The deterministic encoding length of each offered segment entry, in
+    /// caller order, for the key-input schedule.
+    offered_segments: Vec<u64>,
+    /// The same for each offered recipient entry.
+    offered_recipients: Vec<u64>,
 }
 purrdf_hash::debug_non_exhaustive!(SealingInputs {});
 impl SealingInputs {
@@ -118,6 +125,18 @@ impl SealingInputs {
         recipients: &[RecipientInput<'_>],
     ) -> Result<Self, InputError> {
         let mut inputs = Self::default();
+        // `[key_id, segment_key]`: an array head and two 32-byte strings.
+        inputs.offered_segments.try_reserve(segments.len())?;
+        inputs
+            .offered_segments
+            .extend(segments.iter().map(|_| 1 + 2 * (2 + 32)));
+        // `[suite, key_id, seed]`: the registered suite is a one-byte head.
+        inputs.offered_recipients.try_reserve(recipients.len())?;
+        inputs.offered_recipients.extend(
+            recipients.iter().map(|entry| {
+                1 + purrdf_lex::cbor::head::head_len(entry.suite) as u64 + 2 * (2 + 32)
+            }),
+        );
         for (index, entry) in segments.iter().enumerate() {
             if inputs.direct.contains_key(&entry.id) {
                 return Err(InputError::Refused {
@@ -154,5 +173,25 @@ impl SealingInputs {
             inputs.recipients.insert(entry.id, held);
         }
         Ok(inputs)
+    }
+
+    /// The caller key-input schedule for the segment and recipient lists these
+    /// inputs were built from: for each list in caller order the scan and
+    /// ordering debits, then for each recipient entry the derivation and
+    /// identifier of its public key, `64 + ceil(32 / 8)`. A direct segment key
+    /// needs no primitive charge. A list that holds a duplicate or a
+    /// mismatched entry never becomes an input, so every entry here is the
+    /// first of its kind and derives.
+    ///
+    /// # Errors
+    /// The stop of a failed debit or an observed signal.
+    pub(in crate::v2) fn debit_key_inputs(&self, credit: &mut Credit<'_>) -> Result<(), ReadStop> {
+        let stage = StageTag::KeyInputValidation;
+        credit.debit_list(&self.offered_segments, stage)?;
+        credit.debit_list(&self.offered_recipients, stage)?;
+        for _ in &self.offered_recipients {
+            credit.debit(64 + 32u128.div_ceil(8), stage)?;
+        }
+        Ok(())
     }
 }

@@ -299,4 +299,15 @@ let ds = b.freeze()?;
   over a frozen dataset keeps its locations. The shared rewrite resolves each
   term through the view's guard and copies each declaration-only blank graph
   label once to order the continuation numbering.
+- A `LabellingCapacity` that carries a labelling credit (`with_credit`) meters
+  the canonical labelling walk. Each event of the labelling debit schedule makes
+  one observation of the caller's signal and one checked debit before the
+  operation it measures, and a split or a sort debits its charge once for the
+  whole operation, not once per element. The sizes a debit needs are computed
+  only when the run is metered. A run with no credit tests one `Option` per
+  event and computes no size and observes no signal; the cost of that test is not
+  measured. `charge_repeat` debits a run that is a function of an input already
+  labelled, as the canonical check of a claiming segment is, without running the
+  labelling again, so it costs one debit and observes the signal once, not at each
+  event inside a second run. The metered cost of a run is not measured.
 - Hash-table order is unspecified: determinism costs an explicit sort at egress.

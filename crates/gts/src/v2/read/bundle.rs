@@ -21,7 +21,7 @@ use super::report_file::RetainedFileReport;
 use super::report_header::ReaderClaim;
 use super::{
     RdfGraph, ReadError, ReadFailure, ReadGraph, ReadLimits, RebuildState, SignatureInputs,
-    WholeFileRead, WholeReadCharge, shallow_file_outcome,
+    StoppedChild, WholeFileRead, WholeReadCharge, shallow_file_outcome,
 };
 
 const CLASS: &str = "https://w3id.org/gts/pf/bundle#NestedFile";
@@ -694,6 +694,7 @@ fn visit(
                     apply_charge(
                         WholeReadCharge {
                             items: 1,
+                            cryptographic_units: file.key_input_spent,
                             ..WholeReadCharge::default()
                         },
                         allowance,
@@ -795,7 +796,18 @@ pub(super) fn evaluate(
                 signatures,
                 sealing,
                 readers,
-            )?;
+            )
+            .map_err(|mut error| {
+                // A stop of a nested read names the nested file beside the
+                // unchanged `read_stopped` value.
+                if let ReadFailure::Stopped(stop) = &mut error.failure {
+                    stop.child.get_or_insert(StoppedChild {
+                        name: digest,
+                        depth,
+                    });
+                }
+                error
+            })?;
             by_name.try_reserve(1).map_err(storage)?;
             by_name.insert(digest, tree.len());
             push(&mut tree, visited.tree).map_err(storage)?;

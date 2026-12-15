@@ -193,6 +193,16 @@ explicit trusted-input choice.
   supplies the store.
 - **Read generation 2 incrementally.** `v2::forward::Stream::new(ReadCapacity)`
   takes consecutive byte chunks through `feed` and reports arrivals as events.
+  A `Stream` is at most 16 KiB inline: the per-frame capture, the open segment
+  and the lost-byte run live behind admitted boxes, so many readers held at
+  once cost little until they read. Recovery from a failed item replays retained
+  bytes from a queue instead of by recursion, so the stack a read needs is one
+  fixed call chain and does not grow with the input; a 256 KiB thread stack
+  reads every hostile input family the same as a large one. A reader that
+  resumes at a known segment boundary uses `Stream::starting_at` or
+  `Stream::restart_at` instead of reading from offset zero, and
+  `Stream::sealed_end` tells it when the bytes fed so far end on a committed
+  segment.
 - **Bound untrusted input** with `GtsReadLimits` (encoded input, items, frame
   and blob sizes, aggregate decoded bytes, terms, rows, metadata, diagnostics,
   work). `v2::ReadLimits` adds generation 2 capacity and nesting depth.
@@ -319,3 +329,14 @@ allocation across source read sizes), `benches/v2_native_snapshot.rs` and
 `benches/rfc3339.rs` (RFC 3339 `modified` stamps). All are report-only, and the
 repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
 - The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
+- A whole read holds two credits, `labelling_units` and `cryptographic_units` of
+  `ReadLimits::work`, each a single remaining value shared by the outer file and
+  every nested file it reads, so a nested file starts with what the files before
+  it left. Each debit observes the caller's signal, supplied through
+  `SignatureInputs::with_stop`, and checks the remaining value; a read with the
+  credit of `u64::MAX` still makes those calls, and the cost of that is
+  not measured. The caller key-input schedule is a function of the lists as
+  offered, so a list with repeated entries pays for every repetition. The
+  canonical check of a segment that claims the canonical form pays the labelling
+  of its own fold a second time, as one debit and without a second run. Forward
+  access makes no debit.

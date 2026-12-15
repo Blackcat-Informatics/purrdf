@@ -199,7 +199,7 @@ fn agree<Id: Copy>(labelling: &Labelling<Id>, lines: &[Line]) -> Labelled {
     let (set, expected, walk) =
         label_with_walk(lines, Limit::ENGINE).expect("the lowered set of the text is labelled");
     let (got, got_walk) =
-        optimised::label_walked(labelling.lines(), Limit::ENGINE.get(), false, None)
+        optimised::label_walked(labelling.lines(), Limit::ENGINE.get(), false, None, None)
             .expect("the lowered view is labelled");
     assert_eq!(labelling.lines().len(), set.len(), "one line per member");
     assert_eq!(got.lines, expected.lines, "the canonical line sequence");
@@ -461,7 +461,7 @@ fn the_size_and_the_weight_of_a_read_are_refused_past_their_capacities() {
         data.quad(a, a, a);
         data.freeze()
     };
-    let run = |capacity: &mut LabellingCapacity, view: &RdfDataset| {
+    let run = |capacity: &mut LabellingCapacity<'_>, view: &RdfDataset| {
         label_view_with_capacity(view, &[], Scope::Dataset, Limit::ENGINE, None, capacity)
             .map(|labelling| labelling.weight())
     };
@@ -742,7 +742,7 @@ fn two_nested_terms_with_one_digest_are_refused_after_the_size_and_the_weight() 
     data.quad(a, p, outer);
     let one = data.freeze();
 
-    let lower = |view: &RdfDataset, capacity: Option<&mut LabellingCapacity>| {
+    let lower = |view: &RdfDataset, capacity: Option<&mut LabellingCapacity<'_>>| {
         let run = Run {
             capacity,
             hash: collide,

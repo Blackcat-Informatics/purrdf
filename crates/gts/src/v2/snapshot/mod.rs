@@ -207,7 +207,7 @@ impl RdfGraph<'_> {
         state: [u8; 32],
         variant: ProjectionVariant,
         limit: Limit,
-        capacity: &mut LabellingCapacity,
+        capacity: &mut LabellingCapacity<'_>,
     ) -> Result<SnapshotProjection, ProjectionError> {
         let selected = self
             .read_state(&state)?

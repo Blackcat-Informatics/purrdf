@@ -589,6 +589,13 @@ mod tests {
                 "SELECT ?s WHERE { ?s <https://example.org/p> ?o } LIMIT 5",
                 &[][..],
             ),
+            // The substituted copy streams a seeded join through PROJECT into
+            // the LIMIT; a denial inside the LIMIT's step must not unwind as
+            // the join's own result past consumers still holding a block.
+            (
+                "SELECT ?s WHERE { ?s <https://example.org/p> ?o } LIMIT 5",
+                &owned[..],
+            ),
             ("SELECT ?v WHERE { VALUES ?v { 1 2 3 4 5 6 7 8 } }", &[][..]),
             (
                 "SELECT ?v WHERE { VALUES ?v { 1 2 3 4 5 6 7 8 } }",

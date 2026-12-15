@@ -1626,18 +1626,28 @@ mod tests {
                 ..ReadLabellingLimits::default()
             });
         });
+        rejects(|limits| limits.work.labelling_units = u64::MAX);
+        rejects(|limits| limits.work.cryptographic_units = u64::MAX);
         rejects(|limits| {
             limits.labelling = Some(ReadLabellingLimits {
                 bytes_per_read: u64::MAX,
                 ..ReadLabellingLimits::default()
             });
         });
-        rejects(|limits| {
-            limits.labelling = Some(ReadLabellingLimits {
-                work: Limit::new(u64::MAX),
-                ..ReadLabellingLimits::default()
-            });
+        // The walk limit stays at its maximum and the finite credit bounds the
+        // work, so explicit default labelling limits are admitted.
+        let mut named = ReadLimits::default();
+        named.labelling = Some(ReadLabellingLimits {
+            work: Limit::new(u64::MAX),
+            ..ReadLabellingLimits::default()
         });
+        AuthenticatedGtsPolicyV1::new(
+            vec![clone_key(&valid_key)],
+            [0; 32],
+            AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            named,
+        )
+        .expect("default labelling limits under the finite credit are admitted");
         AuthenticatedGtsPolicyV1::new(
             vec![valid_key],
             [0; 32],
