@@ -45,13 +45,18 @@ pub struct ConversionCapacity {
     /// Maximum aggregate labelled weight.
     pub labelled_bytes_per_read: u64,
     /// The labelling credit of the result read: one credit for every labelling
-    /// run of that read, drawn down as the runs proceed. The default is
-    /// `u64::MAX`, so a conversion has no labelling ceiling unless the caller
-    /// sets one. A credit that cannot cover the next debit ends the conversion
-    /// with [`ConversionError::ReadStopped`], which carries the stage and the
+    /// run of that read, drawn down as the runs proceed. `None`, the default,
+    /// selects the default of the entry point. [`convert`] reads back the
+    /// result it has just written and defaults to `u64::MAX`, so a conversion
+    /// has no labelling ceiling unless the caller sets one.
+    /// [`verify_conversion_proof`] reads result bytes it did not produce and
+    /// defaults to the finite credit of an ordinary whole read,
+    /// `v2::ReadWork::default().labelling_units` (`2^40`). A credit that cannot
+    /// cover the next debit ends either entry point with
+    /// [`ConversionError::ReadStopped`], which carries the stage and the
     /// resource of the failed debit, and not with a [`ConversionReason`]. The
     /// source and compaction labelling of the conversion draw on no credit.
-    pub labelling_units: u64,
+    pub labelling_units: Option<u64>,
 }
 
 impl Default for ConversionCapacity {
@@ -61,8 +66,28 @@ impl Default for ConversionCapacity {
             read: v2::ReadCapacity::default(),
             labelled_lines: labelling.lines_per_fold,
             labelled_bytes_per_read: labelling.bytes_per_read,
-            labelling_units: u64::MAX,
+            labelling_units: None,
         }
+    }
+}
+
+/// Whose bytes the result read of a conversion reads, which decides the
+/// labelling credit it takes when the capacity names none.
+#[derive(Clone, Copy)]
+enum ResultBytes {
+    /// The result the conversion has just written.
+    Produced,
+    /// Result bytes supplied to the verifier, which it did not produce.
+    Supplied,
+}
+
+impl ResultBytes {
+    /// The labelling credit of the result read under `capacity`.
+    fn labelling_credit(self, capacity: ConversionCapacity) -> u64 {
+        capacity.labelling_units.unwrap_or_else(|| match self {
+            Self::Produced => u64::MAX,
+            Self::Supplied => v2::ReadWork::default().labelling_units,
+        })
     }
 }
 
@@ -309,7 +334,7 @@ pub fn convert(
         Ok((result, source_content))
     })?;
 
-    let result_content = read_result(&result, capacity)?;
+    let result_content = read_result(&result, capacity, ResultBytes::Produced)?;
     if result_content != source_content {
         return Err(stop(ConversionReason::ContentMismatch, 0));
     }
@@ -341,7 +366,10 @@ pub fn verify_conversion_proof(
     capacity: ConversionCapacity,
 ) -> Result<ConversionProofChecks, ConversionError> {
     let source_bytes = blake3::derive_key(SOURCE_BYTES_CONTEXT, source) == proof.source_bytes;
-    let result_content = proof_digest_holds(read_result(result, capacity), proof.content)?;
+    let result_content = proof_digest_holds(
+        read_result(result, capacity, ResultBytes::Supplied),
+        proof.content,
+    )?;
     let (source_structure, mapped_content) =
         match fold_source(source_items(source), source, capacity) {
             Ok((mapped, segments, signatures)) => (
@@ -973,7 +1001,11 @@ impl<'a> Index<'a> {
     }
 }
 
-fn read_result(result: &[u8], capacity: ConversionCapacity) -> Result<[u8; 32], ConversionError> {
+fn read_result(
+    result: &[u8],
+    capacity: ConversionCapacity,
+    bytes: ResultBytes,
+) -> Result<[u8; 32], ConversionError> {
     let stored_limit =
         usize::try_from(capacity.read.payload.stored_bytes_per_frame).unwrap_or(usize::MAX);
     let limits = ReadLimits {
@@ -990,7 +1022,7 @@ fn read_result(result: &[u8], capacity: ConversionCapacity) -> Result<[u8; 32], 
             bytes_per_read: capacity.labelled_bytes_per_read,
         }),
         work: v2::ReadWork {
-            labelling_units: capacity.labelling_units,
+            labelling_units: bytes.labelling_credit(capacity),
             ..v2::ReadWork::default()
         },
     };
@@ -1754,7 +1786,12 @@ mod tests {
             blake3::derive_key(SOURCE_BYTES_CONTEXT, &source)
         );
         assert_eq!(
-            read_result(&converted.result, ConversionCapacity::default()).unwrap(),
+            read_result(
+                &converted.result,
+                ConversionCapacity::default(),
+                ResultBytes::Supplied
+            )
+            .unwrap(),
             converted.proof.content
         );
         assert!(
@@ -2303,7 +2340,9 @@ mod tests {
     /// one unit less ends the conversion with the typed read stop of the
     /// labelling resource and the stage of the failed debit, which is no
     /// conversion reason, and the exact credit completes with the same digest
-    /// as an unbounded one.
+    /// as an unbounded one. The verifier's result read charges the same credit:
+    /// the exact credit verifies the proof and one unit less gives the same
+    /// typed read stop instead of a failed check.
     #[test]
     fn an_exhausted_labelling_credit_gives_the_typed_read_stop() {
         let mut writer = Writer::with_layout("generic", Some("streamable"));
@@ -2323,7 +2362,7 @@ mod tests {
         let source = writer.into_bytes();
         let unbounded = convert(&source, ConversionCapacity::default()).unwrap();
         let with = |labelling_units| ConversionCapacity {
-            labelling_units,
+            labelling_units: Some(labelling_units),
             ..ConversionCapacity::default()
         };
         // The cost is found by search: a credit completes exactly when it
@@ -2358,5 +2397,41 @@ mod tests {
                 | v2::StageTag::FoldLabelling
                 | v2::StageTag::CanonicalCheck
         )));
+        let proof = exact_outcome.proof;
+        let result = &exact_outcome.result;
+        assert!(
+            verify_conversion_proof(&source, result, proof, with(exact))
+                .unwrap()
+                .holds()
+        );
+        assert!(matches!(
+            verify_conversion_proof(&source, result, proof, with(exact - 1)),
+            Err(ConversionError::ReadStopped(v2::ReadStop {
+                stopped: v2::ReadStopped::Budget {
+                    resource: v2::BudgetResource::Labelling,
+                    ..
+                },
+                ..
+            }))
+        ));
+    }
+
+    /// The verifier reads result bytes it did not produce, so with no credit
+    /// named it takes the finite labelling credit of an ordinary whole read;
+    /// the converter reading back its own result takes no ceiling. A named
+    /// credit governs both.
+    #[test]
+    fn the_verifier_defaults_to_the_finite_whole_read_credit() {
+        let default = ConversionCapacity::default();
+        let finite = v2::ReadWork::default().labelling_units;
+        assert_ne!(finite, u64::MAX);
+        assert_eq!(ResultBytes::Supplied.labelling_credit(default), finite);
+        assert_eq!(ResultBytes::Produced.labelling_credit(default), u64::MAX);
+        let named = ConversionCapacity {
+            labelling_units: Some(7),
+            ..default
+        };
+        assert_eq!(ResultBytes::Supplied.labelling_credit(named), 7);
+        assert_eq!(ResultBytes::Produced.labelling_credit(named), 7);
     }
 }

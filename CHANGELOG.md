@@ -57,11 +57,15 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   every fold of a whole read is walked with the limit `2^64 - 1`, so the
   capacity states every limit that applies. `ConversionCapacity::labelling_units`
   was a per-fold walk limit with no effect below the engine's own limit; it is
-  now one labelling credit for the whole result read of a conversion. Its
-  default is `u64::MAX`, so a conversion has no labelling ceiling unless the
-  caller sets one, and a credit that runs out ends the conversion with the new
-  `ConversionError::ReadStopped`, which carries the typed `read_stopped` and
-  its stage. The sparse answer states its credits in the new
+  now an `Option<u64>` labelling credit for the whole result read. With no
+  credit named, `convert` reads back its own result with no labelling ceiling,
+  and `verify_conversion_proof`, which reads result bytes it did not produce,
+  takes the finite `2^40` of an ordinary whole read. A credit that runs out
+  ends with the new `ConversionError::ReadStopped`, which carries the
+  typed `read_stopped` and its stage. `close_orphan` debits the labelling of
+  the closing index against what the whole read left of the caller's
+  labelling credit, and stops with `ReadFailure::Stopped` before any append
+  when it runs out. The sparse answer states its credits in the new
   `RangeAnswer::work` field.
 
 ### Security

@@ -3,10 +3,11 @@
 
 //! Closing observations retained only for a restarted writer.
 
-use purrdf_core::canonical_labelling::LabellingCapacity;
+use purrdf_core::StopSignal;
+use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_lex::allocation::try_boxed;
 
-use crate::v2::canonical::CompactContent;
+use crate::v2::canonical::{CompactContent, ReadLabellingError};
 use crate::v2::index::{IndexContent, TypeRuns};
 use crate::v2::range::Range;
 use crate::v2::sealing::SealingInputs;
@@ -70,13 +71,21 @@ pub(in crate::v2) fn read_for_orphan_close(
     let Some(prefix) = graph.orphan_close.take() else {
         return Ok(None);
     };
-    let Some(labelled) = graph.label_closing_prefix(&prefix, limits)? else {
+    let Some(labelled) =
+        graph.label_closing_prefix(&prefix, limits, signatures.stop(), bytes.len())?
+    else {
         return Ok(None);
     };
     Ok(Some((prefix, labelled)))
 }
 
 impl RdfGraph<'_> {
+    /// Label the closing prefix for its index claims. The labelling debits
+    /// what is left of the whole-read labelling credit
+    /// `limits.work.labelling_units` after the charge of the read, and observes
+    /// the caller's signal at each debit; a credit that cannot cover a debit
+    /// ends the closure with the read's typed [`ReadFailure::Stopped`] before
+    /// anything is staged.
     #[expect(
         clippy::result_large_err,
         reason = "preserve the native fold replay error"
@@ -85,6 +94,8 @@ impl RdfGraph<'_> {
         &self,
         prefix: &ClosingPrefix,
         limits: ReadLimits,
+        stop: Option<&dyn StopSignal>,
+        input_length: usize,
     ) -> Result<Option<CompactContent>, ReadError> {
         let Some(segment) = self.own_segments().last() else {
             return Ok(None);
@@ -103,21 +114,40 @@ impl RdfGraph<'_> {
         {
             return Ok(None);
         }
-        let limits = limits.labelling.unwrap_or_default();
-        let mut capacity = LabellingCapacity::new(limits.lines_per_fold, limits.bytes_per_read);
+        let credit = self
+            .whole_read_charge
+            .deduct_from(limits)
+            .map_err(|failure| ReadError {
+                offset: input_length,
+                failure,
+            })?
+            .work
+            .labelling_units;
+        let labelling = limits.labelling.unwrap_or_default();
+        let mut capacity =
+            LabellingCapacity::new(labelling.lines_per_fold, labelling.bytes_per_read)
+                .with_credit(credit, stop);
         let labelled = self
             .label_segment_for_compaction(
                 prefix.ordinal,
                 &fold,
-                purrdf_core::canonical_labelling::Limit::new(u64::MAX),
+                Limit::new(u64::MAX),
                 &mut capacity,
             )
-            .map_err(|cause| ReadError {
-                offset: segment.offset(),
-                failure: match try_boxed(cause) {
-                    Ok(cause) => ReadFailure::Labelling(cause),
-                    Err(error) => error.into(),
-                },
+            .map_err(|cause| {
+                if let ReadLabellingError::Stopped(stop) = &cause {
+                    return ReadError {
+                        offset: input_length,
+                        failure: ReadFailure::Stopped(*stop),
+                    };
+                }
+                ReadError {
+                    offset: segment.offset(),
+                    failure: match try_boxed(cause) {
+                        Ok(cause) => ReadFailure::Labelling(cause),
+                        Err(error) => error.into(),
+                    },
+                }
             })?;
         Ok(labelled.ok().filter(|label| label.content_digest.is_some()))
     }

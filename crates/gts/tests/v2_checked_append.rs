@@ -68,6 +68,70 @@ fn restart_closes_the_frozen_orphan_at_its_observed_end() {
     assert!(claims.statistics_match && claims.content_digest_matches);
 }
 
+/// The labelling that prepares the closing index debits the caller's
+/// whole-read labelling credit. The smallest credit that closes is the exact
+/// cost of that labelling: one unit less, and a zero credit, end the closure
+/// with the read's typed labelling budget stop before the append callback
+/// runs, and the exact credit closes to the same bytes as the default.
+#[test]
+fn orphan_closure_debits_the_whole_read_labelling_credit() {
+    use purrdf_gts::v2::{BudgetResource, OrphanCloseError, ReadFailure, ReadStopped};
+
+    let signatures = SignatureInputs::default();
+    let close = |labelling_units| {
+        let mut limits = ReadLimits::default();
+        limits.second_generation.items = 5;
+        limits.work.labelling_units = labelling_units;
+        let mut file = ORPHAN.to_vec();
+        let mut appends = 0;
+        let result = close_orphan(
+            &mut file,
+            ORPHAN,
+            limits,
+            &signatures,
+            None,
+            |file, _, suffix| {
+                appends += 1;
+                file.write_all(suffix)?;
+                Ok(true)
+            },
+        );
+        (result, file, appends)
+    };
+    let (mut low, mut high) = (0, 1_u64 << 20);
+    assert!(close(high).0.is_ok(), "a generous credit closes");
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if close(middle).0.is_ok() {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    let exact = high;
+    assert!(exact > 0, "the closing index labels the segment's fold");
+    let (closed, file, appends) = close(exact);
+    assert_eq!(closed.unwrap(), OrphanClose::Closed);
+    assert_eq!((file.as_slice(), appends), (CLOSED, 1));
+    for short in [0, exact - 1] {
+        let (refused, file, appends) = close(short);
+        let Err(OrphanCloseError::Read(error)) = refused else {
+            panic!("a short credit stops the closure in its read");
+        };
+        assert!(matches!(
+            error.failure,
+            ReadFailure::Stopped(stop) if matches!(
+                stop.stopped,
+                ReadStopped::Budget {
+                    resource: BudgetResource::Labelling,
+                    ..
+                }
+            )
+        ));
+        assert_eq!((file.as_slice(), appends), (ORPHAN, 0));
+    }
+}
+
 #[test]
 fn orphan_closure_does_not_write_after_length_changes() {
     let mut file = CLOSED.to_vec();
