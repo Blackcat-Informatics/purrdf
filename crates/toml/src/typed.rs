@@ -9,6 +9,12 @@
 //! to `None`. Encoding a missing option omits its record field. TOML has
 //! no null spelling for a map entry, an array element or a present option.
 //!
+//! Enums use the external representation of
+//! [`ExternalEnumWriter`](purrdf_model::ExternalEnumWriter): a unit variant is
+//! its name as a string, and any other variant is a table with one key, the
+//! variant name, whose value is the payload. A document root is a table, so a
+//! root enum value must be a variant with a payload.
+//!
 //! Fresh output uses deterministic key order. It preserves semantic table and
 //! array values rather than their source presentation.
 
@@ -86,15 +92,23 @@ impl Account {
         }
     }
 
+    fn memory<T, E>(
+        &mut self,
+        use_memory: impl FnOnce(&mut Memory<'_, Ceiling>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut memory = Memory::resume(&mut self.ceiling, self.live);
+        let result = use_memory(&mut memory);
+        self.live = memory.admitted_bytes();
+        result
+    }
+
     fn admit<T>(
         &mut self,
         path: &ModelPath<'_>,
         use_memory: impl FnOnce(&mut Memory<'_, Ceiling>) -> Result<T, StorageError>,
     ) -> Result<T, ModelError> {
-        let mut memory = Memory::resume(&mut self.ceiling, self.live);
-        let result = use_memory(&mut memory);
-        self.live = memory.admitted_bytes();
-        result.map_err(|cause| ModelError::storage(path, cause))
+        self.memory(use_memory)
+            .map_err(|cause| ModelError::storage(path, cause))
     }
 }
 

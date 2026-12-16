@@ -8,19 +8,23 @@
 //! keys have no implicit JSON representation. Unit and absence use `null`,
 //! and newtypes and present options are transparent. A present option cannot
 //! contain a value that would itself encode as `null`. Integer destinations
-//! require integer lexemes and never round a value through a float. This codec
-//! does not choose a wire representation for enum compounds.
+//! require integer lexemes and never round a value through a float. Enums use
+//! the external representation of [`ExternalEnumWriter`]: a unit variant is
+//! its name as a string, and any other variant is an object with one member,
+//! the variant name, whose value is the payload (`{"Name":[1,2]}`). A unit
+//! variant is also a text map key.
 
 use std::borrow::Cow;
 use std::fmt;
 
-use purrdf_lex::allocation::{Memory, Resident};
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_lex::json::{self as lex, ErrorKind, Event as LexEvent, Number, NumberRef};
 use purrdf_lex::json_escape::{JsonEscapes, try_escape_body};
 
 use crate::codec::push_resident;
 use crate::{
-    Codec, Compound, Event, ModelError, ModelPath, ReadHint, Scalar, Shape, Sink, ValueReader,
+    Codec, Compound, DocumentAccount, DocumentStorage, EnumTag, Event, ExternalEnumReader,
+    ExternalEnumWriter, ModelError, ModelPath, ReadHint, Scalar, Shape, Sink, ValueReader,
     ValueWriter,
 };
 
@@ -54,10 +58,13 @@ impl Codec for Json {
         let reader = lex::Reader::from_slice(input, self.limits)
             .map_err(|cause| malformed(&ModelPath::root(), "UTF-8 JSON", cause))?;
         Ok(Reader {
-            source: reader,
-            pending: None,
-            wrappers: Vec::new(),
-            containers: Vec::new(),
+            events: ExternalEnumReader::new(Lexed {
+                source: reader,
+                pending: None,
+                wrappers: Vec::new(),
+                containers: Vec::new(),
+                account: DocumentAccount::new(Resident),
+            }),
         })
     }
 
@@ -66,11 +73,13 @@ impl Codec for Json {
         sink: &'out mut S,
     ) -> Result<Writer<'out, S>, ModelError> {
         Ok(Writer {
-            sink,
-            frames: Vec::new(),
-            started: false,
-            emitted: 0,
-            failed: false,
+            events: ExternalEnumWriter::new(Compact {
+                sink,
+                frames: Vec::new(),
+                started: false,
+                emitted: 0,
+                account: DocumentAccount::new(Resident),
+            }),
         })
     }
 }
@@ -126,15 +135,43 @@ enum Container<'de> {
 
 /// Event reader over borrowed JSON input.
 pub struct Reader<'de> {
+    events: ExternalEnumReader<Lexed<'de>>,
+}
+
+purrdf_hash::debug_non_exhaustive!(Reader<'_> { events });
+
+impl<'de> ValueReader<'de> for Reader<'de> {
+    fn read(
+        &mut self,
+        path: &ModelPath<'_>,
+        hint: ReadHint,
+    ) -> Result<Option<Event<'de>>, ModelError> {
+        self.events.read(path, hint)
+    }
+}
+
+struct Lexed<'de> {
     source: lex::Reader<'de>,
     pending: Option<LexEvent<'de>>,
     wrappers: Vec<usize>,
     containers: Vec<Container<'de>>,
+    account: DocumentAccount<Resident>,
 }
 
-purrdf_hash::debug_non_exhaustive!(Reader<'_> { source });
+impl DocumentStorage for Lexed<'_> {
+    type Admission = Resident;
 
-impl<'de> Reader<'de> {
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, Resident>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.account.document_memory(body)
+    }
+}
+
+purrdf_hash::debug_non_exhaustive!(Lexed<'_> { source });
+
+impl<'de> Lexed<'de> {
     fn text(&self, path: &ModelPath<'_>, raw: lex::Str<'de>) -> Result<Cow<'de, str>, ModelError> {
         self.source
             .decode_string(raw)
@@ -162,7 +199,19 @@ impl<'de> Reader<'de> {
             .map_err(|cause| malformed(&key_path, "unique JSON object member", cause))?;
         Ok(if matches!(hint, ReadHint::Field) {
             Event::Field(text)
-        } else if matches!(hint, ReadHint::Any | ReadHint::Value(Shape::Text)) {
+        } else if matches!(
+            hint,
+            ReadHint::Any
+                | ReadHint::Value(
+                    Shape::Text
+                        | Shape::Enum(_)
+                        | Shape::TaggedEnum {
+                            tag: EnumTag::External,
+                            ..
+                        }
+                )
+        ) {
+            // A unit variant key is its name; the enum adapter reads it.
             Event::Scalar(Scalar::Text(text))
         } else {
             return Err(ModelError::mismatch(&key_path, "text JSON map key"));
@@ -185,7 +234,7 @@ fn text_scalar<'de>(
     Ok(Scalar::Text(text))
 }
 
-impl<'de> ValueReader<'de> for Reader<'de> {
+impl<'de> ValueReader<'de> for Lexed<'de> {
     fn read(
         &mut self,
         path: &ModelPath<'_>,
@@ -293,21 +342,48 @@ struct Frame {
 /// Streaming writer for compact JSON. After a failed event, the writer
 /// refuses more events and cannot report complete output.
 pub struct Writer<'out, S: ?Sized> {
+    events: ExternalEnumWriter<Compact<'out, S>>,
+}
+
+purrdf_hash::debug_non_exhaustive!(['out, S: ?Sized] Writer<'out, S> { events });
+
+impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
+    fn write(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
+        self.events.write(path, event)
+    }
+
+    fn finish(&mut self, path: &ModelPath<'_>) -> Result<(), ModelError> {
+        self.events.finish(path)
+    }
+}
+
+struct Compact<'out, S: ?Sized> {
     sink: &'out mut S,
     frames: Vec<Frame>,
     started: bool,
     emitted: usize,
-    failed: bool,
+    account: DocumentAccount<Resident>,
 }
 
-purrdf_hash::debug_non_exhaustive!(['out, S: ?Sized] Writer<'out, S> { started });
+impl<S: ?Sized> DocumentStorage for Compact<'_, S> {
+    type Admission = Resident;
 
-impl<S: Sink + ?Sized> Writer<'_, S> {
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, Resident>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.account.document_memory(body)
+    }
+}
+
+purrdf_hash::debug_non_exhaustive!(['out, S: ?Sized] Compact<'out, S> { started });
+
+impl<S: Sink + ?Sized> Compact<'_, S> {
     fn bytes(&mut self, path: &ModelPath<'_>, bytes: &[u8]) -> Result<(), ModelError> {
         let end = self
             .emitted
             .checked_add(bytes.len())
-            .ok_or_else(|| ModelError::storage(path, crate::StorageError::SizeOverflow))?;
+            .ok_or_else(|| ModelError::storage(path, StorageError::SizeOverflow))?;
         self.sink
             .write_all_bytes(bytes)
             .map_err(|error| ModelError::sink(path, error))?;
@@ -404,7 +480,7 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
         let at = self
             .emitted
             .checked_add(usize::from(comma))
-            .ok_or_else(|| ModelError::storage(path, crate::StorageError::SizeOverflow))?;
+            .ok_or_else(|| ModelError::storage(path, StorageError::SizeOverflow))?;
         let storage = frame.names.table_storage_bytes();
         frame
             .names
@@ -472,7 +548,7 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
     fn float(
         &mut self,
         path: &ModelPath<'_>,
-        number: Result<Option<Number>, crate::StorageError>,
+        number: Result<Option<Number>, StorageError>,
     ) -> Result<(), ModelError> {
         let number = number
             .map_err(|cause| ModelError::storage(path, cause))?
@@ -481,7 +557,7 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
     }
 }
 
-impl<S: Sink + ?Sized> Writer<'_, S> {
+impl<S: Sink + ?Sized> Compact<'_, S> {
     fn event(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
         match event {
             Event::Scalar(scalar) => self.scalar(path, scalar),
@@ -512,7 +588,7 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
                     Compound::Some => (Kind::Some, &b""[..]),
                     Compound::Newtype => (Kind::Newtype, &b""[..]),
                     Compound::Variant { .. } | Compound::TaggedVariant { .. } => {
-                        return Err(ModelError::mismatch(path, "JSON enum representation"));
+                        return Err(ModelError::mismatch(path, "external enum representation"));
                     }
                 };
                 self.value(path, false)?;
@@ -571,18 +647,13 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
     }
 }
 
-impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
+impl<S: Sink + ?Sized> ValueWriter for Compact<'_, S> {
     fn write(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
-        if self.failed {
-            return Err(ModelError::mismatch(path, "writer without a failed event"));
-        }
-        let result = self.event(path, event);
-        self.failed = result.is_err();
-        result
+        self.event(path, event)
     }
 
     fn finish(&mut self, path: &ModelPath<'_>) -> Result<(), ModelError> {
-        if !self.failed && self.started && self.frames.is_empty() {
+        if self.started && self.frames.is_empty() {
             Ok(())
         } else {
             Err(ModelError::mismatch(path, "complete JSON value"))
