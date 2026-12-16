@@ -14,7 +14,7 @@ use crate::v2::rdf::UNIT_CONTEXT;
 use crate::v2::read::read_for_append;
 use crate::v2::sealing::SealingInputs;
 use crate::v2::{
-    FileFinding, FramingDamage, Generation, Item, Lineage, RESYNC_MAX_BYTES, ReadError,
+    FileFinding, FramingDamage, Generation, Item, ItemKind, Lineage, RESYNC_MAX_BYTES, ReadError,
     ReadFailure, ReadGraph, ReadLimits, SignatureInputs, SourceReadFailure, WholeFileRead,
 };
 
@@ -194,6 +194,9 @@ pub enum CheckedAppendError {
     /// A dedicated segment does not end at an item boundary: an item after
     /// its header is incomplete or malformed.
     DedicatedIncomplete,
+    /// A dedicated input holds more than one segment: an item after its
+    /// header is another header or a resync opener.
+    DedicatedSegments,
 }
 
 impl std::fmt::Display for CheckedAppendError {
@@ -213,6 +216,9 @@ impl std::fmt::Display for CheckedAppendError {
             }
             Self::DedicatedIncomplete => {
                 f.write_str("a dedicated GTS segment must end at an item boundary")
+            }
+            Self::DedicatedSegments => {
+                f.write_str("a dedicated GTS input must hold exactly one segment")
             }
         }
     }
@@ -237,6 +243,7 @@ impl purrdf_hash::error::StructuredError for CheckedAppendError {
         InitialFrames(cause) => "gts-v2-append-initial-frames" { "cause" => Cause(cause) },
         DedicatedOpener => "gts-v2-append-dedicated-opener" {},
         DedicatedIncomplete => "gts-v2-append-dedicated-incomplete" {},
+        DedicatedSegments => "gts-v2-append-dedicated-segments" {},
     }
 }
 
@@ -277,7 +284,9 @@ pub enum DedicatedAppend<W> {
 /// with [`append_checked`] first. Earlier damage that the whole read recovers
 /// past, to an end at an item boundary, does not refuse the segment. The
 /// callback appends the segment as one write and returns the position after
-/// it.
+/// it. A whole read that stops at its item limit before the end of the prefix
+/// is refused with `RefusedRead`, because the tail it did not reach is
+/// unverified.
 ///
 /// The check observes `bytes` and the write lands wherever the callback
 /// appends. The caller serializes the observation and the write against other
@@ -289,7 +298,8 @@ pub enum DedicatedAppend<W> {
 /// [`CheckedAppendError::DedicatedOpener`] when `segment` does not begin with
 /// the minimal header followed by at least one item, and
 /// [`CheckedAppendError::DedicatedIncomplete`] when an item after that header
-/// is incomplete or malformed; neither writes. A read or allocation error
+/// is incomplete or malformed, and [`CheckedAppendError::DedicatedSegments`]
+/// when one is another header or a resync opener; none writes. A read or allocation error
 /// leaves the sink untouched. A write that does not end at the observed end
 /// plus the segment length returns a write error carrying a
 /// [`super::DisplacedAppend`] with the reported end.
@@ -319,6 +329,9 @@ pub fn append_dedicated_checked<W: Write>(
         != AppendOutcome::Appended
     {
         return Err(CheckedAppendError::DedicatedIncomplete);
+    }
+    if opens_another_segment(segment) {
+        return Err(CheckedAppendError::DedicatedSegments);
     }
     let read_end = bytes.len() as u64;
     if source_failure.is_some_and(|failure| {
@@ -350,6 +363,14 @@ pub fn append_dedicated_checked<W: Write>(
     }
     let tail = read_tail(&bytes, read_end as usize, None, limits, signatures, sealing)?;
     drop(bytes);
+    // A read stopped by its item limit never reached the physical end, so a
+    // torn item there is unobserved, whatever the structural walk found.
+    if tail.item_limited {
+        return Ok(DedicatedAppend::Refused {
+            outcome: AppendOutcome::RefusedRead,
+            sink,
+        });
+    }
     // A walk stopped by earlier damage defers to the whole read, which must
     // recover past it and end at an item boundary.
     let recovered = outcome == AppendOutcome::Appended || tail.clean_end;
@@ -569,6 +590,8 @@ struct Tail {
     /// The whole read opened generation 2 and ends at an item boundary with
     /// no unrecovered framing damage.
     clean_end: bool,
+    /// The whole read stopped at its item limit before the physical end.
+    item_limited: bool,
     changed_healing_witness: bool,
     observed: FramingObservations,
 }
@@ -638,6 +661,7 @@ fn read_tail(
                     filler,
                     torn_start,
                     clean_end: filled.is_none() && graph.framing_tail.is_none(),
+                    item_limited: graph.item_refusal.is_some(),
                     changed_healing_witness: graph.append_tail.changed_healing_witness,
                     observed,
                 }
@@ -663,6 +687,27 @@ fn read_tail(
             tail
         }
     })
+}
+
+/// Whether an item after the opener of a dedicated segment is another header
+/// or a resync opener. The dedicated input is complete, so every item
+/// delimits.
+fn opens_another_segment(segment: &[u8]) -> bool {
+    let registry = crate::v2::snapshot::transport::REGISTRY;
+    let Ok(Some(opener)) = Item::first(segment) else {
+        return false;
+    };
+    let mut rest = &segment[opener.bytes().len()..];
+    while let Ok(Some(item)) = Item::first(rest) {
+        if matches!(
+            item.classify(registry),
+            Ok(ItemKind::Header | ItemKind::Resync)
+        ) {
+            return true;
+        }
+        rest = &rest[item.bytes().len()..];
+    }
+    false
 }
 
 fn tear(damage: Option<FramingDamage>) -> Option<u64> {

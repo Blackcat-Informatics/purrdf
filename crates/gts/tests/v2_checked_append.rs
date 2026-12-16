@@ -1253,6 +1253,80 @@ fn a_dedicated_segment_that_does_not_end_at_an_item_boundary_is_not_written() {
     assert_eq!(sink, archive);
 }
 
+/// A dedicated input is one segment: a later header or resync opener after
+/// its items is refused without a write, while the one-segment carrier beside
+/// it lands.
+#[test]
+fn a_dedicated_input_with_a_second_segment_is_not_written() {
+    use purrdf_gts::v2::{CheckedAppendError, append_dedicated_checked};
+    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
+    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
+    let offset = archive
+        .windows(MINIMAL.len())
+        .rposition(|window| window == MINIMAL)
+        .unwrap();
+    let (prefix, carrier) = archive.split_at(offset);
+    let mut doubled = carrier.to_vec();
+    doubled.extend_from_slice(&MINIMAL);
+    assert!(matches!(
+        append_dedicated_checked(
+            prefix.to_vec(),
+            prefix.to_vec(),
+            None,
+            ReadLimits::default(),
+            &SignatureInputs::default(),
+            None,
+            &doubled,
+            |_: &mut Vec<u8>, _: &[u8]| -> std::io::Result<u64> {
+                unreachable!("two segments are not written")
+            },
+        ),
+        Err(CheckedAppendError::DedicatedSegments)
+    ));
+}
+
+/// A whole read that stops at its item limit has not verified the physical
+/// end of the prefix, so nothing is written; the smallest limit that reaches
+/// the end lets the same segment land.
+#[test]
+fn a_dedicated_segment_needs_the_whole_read_to_reach_the_prefix_end() {
+    use purrdf_gts::v2::{DedicatedAppend, append_dedicated_checked};
+    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
+    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
+    let offset = archive
+        .windows(MINIMAL.len())
+        .rposition(|window| window == MINIMAL)
+        .unwrap();
+    let (prefix, carrier) = archive.split_at(offset);
+    let keys = SignatureInputs::default();
+    let attempt = |items: u64| {
+        let mut limits = ReadLimits::default();
+        limits.second_generation.items = items;
+        append_dedicated_checked(
+            prefix.to_vec(),
+            prefix.to_vec(),
+            None,
+            limits,
+            &keys,
+            None,
+            carrier,
+            |file: &mut Vec<u8>, bytes: &[u8]| {
+                file.write_all(bytes)?;
+                Ok(file.len() as u64)
+            },
+        )
+        .unwrap()
+    };
+    let reaching = (1..256)
+        .find(|&items| matches!(attempt(items), DedicatedAppend::Appended { .. }))
+        .expect("some limit reaches the end of the prefix");
+    assert!(reaching > 1);
+    let DedicatedAppend::Refused { outcome, .. } = attempt(reaching - 1) else {
+        panic!("a read that stops at its limit is refused");
+    };
+    assert_eq!(outcome, AppendOutcome::RefusedRead);
+}
+
 /// Earlier damage that stops the no-recovery walk does not refuse a
 /// dedicated segment once the whole read recovers past it to a clean end,
 /// whether the file already resumes after the damage or `append_checked`
