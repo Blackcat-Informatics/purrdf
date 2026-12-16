@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use purrdf_core::{
     FastMap, FastSet, GraphSelector, RdfDataset, RdfDatasetBuilder, RdfDiagnostic, RdfLiteral,
-    TermId,
+    TermId, ViewLimits,
 };
 use purrdf_iri::vocab::{rdf, sh};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
@@ -178,7 +178,24 @@ impl crate::engine::PreparedShapes {
         data: &Arc<RdfDataset>,
         graph: &GraphSelector,
     ) -> Result<crate::engine::PreparedValidator, RustModelError> {
-        self.bind(resource_data(data, graph, self.shapes())?)
+        self.bind_resource_graph_with_limits(data, graph, ViewLimits::default())
+    }
+
+    /// Bind an exact graph with explicit retention limits for the SPARQL
+    /// composite when the shapes graph has a name. Core reads the original
+    /// selection. If retaining the full source exceeds the composite budget,
+    /// only the selected records are copied and charged alongside the shapes.
+    ///
+    /// # Errors
+    /// Refuses invalid selectors, failure to admit the selected graph and
+    /// shapes together, storage failure or target acquisition failure.
+    pub fn bind_resource_graph_with_limits(
+        &self,
+        data: &Arc<RdfDataset>,
+        graph: &GraphSelector,
+        limits: ViewLimits,
+    ) -> Result<crate::engine::PreparedValidator, RustModelError> {
+        self.bind(resource_data(data, graph, self.shapes(), limits)?)
             .map_err(validation_error)
     }
 }
@@ -191,9 +208,10 @@ fn resource_data(
     data: &Arc<RdfDataset>,
     graph: &GraphSelector,
     shapes: &Shapes,
+    limits: ViewLimits,
 ) -> Result<crate::data::ShaclData, RustModelError> {
     use crate::data_view::ShaclDatasetView;
-    use purrdf_rdf::ir::{CompositeSource, GraphPlacement, ViewLimits};
+    use purrdf_rdf::ir::{CompositeSource, GraphPlacement};
 
     purrdf_rdf::resource::validate_graph(graph)
         .map_err(|error| RustModelError::boxed(error, RustModelError::GraphSelector))?;
@@ -220,15 +238,21 @@ fn resource_data(
         .map(purrdf_core::TermValue::try_clone)
         .transpose()
         .map_err(|_| StorageError::AllocationFailed)?;
-    let (sparql, iri) = crate::engine::build_sparql_view(
-        CompositeSource::new(Arc::clone(data))
-            .with_graph_placement(GraphPlacement::Selected(selected)),
-        Arc::clone(&core),
-        shapes,
-        None,
-        ViewLimits::default(),
-    )
-    .map_err(validation_error)?;
+    let compose =
+        |source| crate::engine::build_sparql_view(source, Arc::clone(&core), shapes, None, limits);
+    let shared = CompositeSource::new(Arc::clone(data))
+        .with_graph_placement(GraphPlacement::Selected(selected));
+    let (sparql, iri) = match compose(shared) {
+        Ok(view) => view,
+        Err(ShapesError::ViewAdmission(error)) if error.is_retention_limit() => {
+            let compact = CompositeSource::from_compact_graph(data, name, limits)
+                .map_err(|error| RustModelError::boxed(error, RustModelError::Graph))?;
+            let view = compose(compact).map_err(validation_error)?;
+            view.0.record_materialization();
+            view
+        }
+        Err(error) => return Err(validation_error(error)),
+    };
     Ok(crate::data::ShaclData::from_views(core, sparql, iri))
 }
 

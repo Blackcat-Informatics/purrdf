@@ -607,7 +607,7 @@ impl ShaclDatasetView {
                 let mut builder = RdfDatasetBuilder::new();
                 DatasetImporter::new(&mut builder, self)?.append()?;
                 let dataset = builder.freeze()?;
-                self.materializations.fetch_add(1, Ordering::Relaxed);
+                self.record_materialization();
                 Ok(dataset)
             })
             .as_ref()
@@ -640,6 +640,10 @@ impl ShaclDatasetView {
             }
             Source::Native(_) | Source::Composite(_) => None,
         }
+    }
+
+    pub(crate) fn record_materialization(&self) {
+        self.materializations.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Retained handle mapping and explicit materialization work.

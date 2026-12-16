@@ -132,6 +132,63 @@ impl CompositeSource {
             literals: Arc::default(),
         }
     }
+    /// Copy one graph into a default-graph source with its own dictionary.
+    /// A missing name gives an empty source. Blank scopes, triple terms and
+    /// the physical reifier and annotation tables survive the transfer.
+    /// Use this when retaining the original dataset would exceed the view
+    /// limits. Composition still charges all sources and view bookkeeping.
+    ///
+    /// # Errors
+    /// Refuses a non-resource name, a projected source above the supplied
+    /// retention limits, or a native import or freeze failure.
+    pub fn from_compact_graph(
+        data: &RdfDataset,
+        name: Option<&TermValue>,
+        limits: ViewLimits,
+    ) -> Result<Self, RdfDiagnostic> {
+        use super::import::{DatasetImporter, record_ids};
+        let graph = match name {
+            None => Some(GraphMatch::Default),
+            Some(name @ (TermValue::Iri(_) | TermValue::Blank { .. })) => {
+                data.term_id_by_value(name).map(GraphMatch::Named)
+            }
+            Some(_) => {
+                return Err(RdfDiagnostic::error(
+                    "view-graph-name",
+                    "graph selection requires an IRI or blank node",
+                ));
+            }
+        };
+        let mut builder = RdfDatasetBuilder::new();
+        let mut stats = ViewStats {
+            retained_sources: 1,
+            ..ViewStats::default()
+        };
+        limits.check(&stats)?;
+        if let Some(graph) = graph {
+            let mut importer = DatasetImporter::sparse(&mut builder, data);
+            for (kind, row) in record_ids(data).filter(|(_, row)| graph.matches(row.g)) {
+                let ids = QuadIds {
+                    s: importer.term(row.s)?,
+                    p: importer.term(row.p)?,
+                    o: importer.term(row.o)?,
+                    g: None,
+                };
+                importer.builder.push_record_ids(kind, ids)?;
+                // These tables deduplicate on insertion. The projected source
+                // has no graph declarations, so this is its exact frozen charge.
+                (
+                    stats.retained_terms,
+                    stats.retained_rows,
+                    stats.retained_payload_bytes,
+                ) = importer.builder.pending_extent(0);
+                stats.auxiliary_bytes = importer.auxiliary_bytes();
+                limits.check(&stats)?;
+            }
+        }
+        Ok(Self::new(builder.freeze()?))
+    }
+
     /// Retain a delta snapshot without compacting its base.
     #[must_use]
     pub fn from_delta(view: Arc<DeltaDatasetView>) -> Self {
@@ -1219,6 +1276,13 @@ impl CompositeDatasetView {
         sources: Vec<CompositeSource>,
         limits: ViewLimits,
     ) -> Result<Self, RdfDiagnostic> {
+        // Refuse oversized owners before walking their dictionaries to
+        // collect blank scopes. Prefix admission adds the mapping charges.
+        let mut retained = ViewStats::default();
+        for source in &sources {
+            source.retain(&mut retained);
+            limits.check(&retained)?;
+        }
         let blanks: Vec<BTreeSet<BlankScope>> =
             sources.iter().map(CompositeSource::blank_scopes).collect();
         let mut prefix = Prefix::default();

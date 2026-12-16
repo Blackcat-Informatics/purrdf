@@ -59,9 +59,9 @@ for data_nt in graphs {
   `Arc<RdfDataset>`; `bind_dataset(&data)` takes a borrowed dataset and builds
   an owned projection), set request options once with
   `PreparedShapes::with_validation_options`, and render with
-  `report_to_sarif_string(&report, &options)`. This crate's own product path
-  instead calls `engine::validate_dataset_with_shapes_graph` with
-  `prepared.shapes()` on every call.
+  `report_to_sarif_string(&report, &options)`. The product path calls
+  `validate_shared_dataset` on the selected `PreparedShapes` and reuses its
+  analysis.
 - **Validate edits with the change path** when the data changes by a small
   delta; a bounded scope validates only the affected focus nodes.
 - **Data graphs are N-Triples text.** Producing N-Triples once and passing the

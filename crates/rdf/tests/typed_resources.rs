@@ -178,6 +178,7 @@ fn native_document_terms_validate_nested_identity_in_both_directions() {
         })
     };
     for invalid in [
+        triple(triple(iri(A), iri(SCORE), iri(B)).0, iri(SCORE), iri(B)),
         triple(iri(A), iri(SCORE), iri("relative")),
         triple(iri(A), scoped_blank(7), iri(B)),
         triple(TermValue::blank(""), iri(SCORE), iri(B)),

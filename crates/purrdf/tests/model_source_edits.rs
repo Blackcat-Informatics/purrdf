@@ -98,6 +98,56 @@ fn source_edits_reparse_and_retain_unrelated_spelling_and_line_endings() {
 }
 
 #[test]
+fn toml_edits_escape_del_in_keys_and_values() {
+    let profile = toml::Profile::standard().unwrap();
+    let doc = toml::analyze(
+        toml::SourceDocument {
+            id: ID,
+            bytes: b"name = 'old'\n",
+        },
+        &profile,
+    )
+    .unwrap();
+    let changes = [
+        Edit::Set(&[Field("name")], Scalar::Text(Cow::Borrowed("\u{7f}"))),
+        Edit::Insert("k\u{7f}", Scalar::Char('\u{7f}')),
+    ];
+    let (text, _) = doc
+        .edit::<purrdf::model::OrderedMap<String, String>>(&profile, &changes)
+        .unwrap();
+    assert_eq!(text, "\"k\\u007f\" = \"\\u007f\"\nname = \"\\u007f\"\n");
+}
+
+#[test]
+fn yaml_insertion_preserves_mapping_properties_and_comments() {
+    let profile = yaml::Profile::standard().unwrap();
+    for (source, expected) in [
+        (
+            "!!map {name: old, keep: a, ports: []}",
+            "!!map {\"active\": true, name: old, keep: a, ports: []}",
+        ),
+        (
+            "&root # {comment}\rname: old\rkeep: a\rports: []\r",
+            "&root # {comment}\r\"active\": true\rname: old\rkeep: a\rports: []\r",
+        ),
+    ] {
+        let doc = yaml::analyze(
+            yaml::SourceDocument {
+                id: ID,
+                bytes: source.as_bytes(),
+            },
+            &profile,
+        )
+        .unwrap();
+        let (text, value) = doc
+            .edit::<Config>(&profile, &[Edit::Insert("active", Scalar::Bool(true))])
+            .unwrap();
+        assert_eq!(text, expected);
+        assert_eq!(value.active, Some(true));
+    }
+}
+
+#[test]
 fn duplicate_and_aliased_targets_report_both_positions_and_allow_a_neighbor() {
     use std::error::Error;
     let profile = json::Profile::standard().unwrap();

@@ -318,4 +318,8 @@ Use `DatasetView::find_iri` for repeated vocabulary probes. Native,
 composite and delta views use the retained dictionaries. A custom backend
 can use the default fallible owned lookup. `GraphPlacement::Selected`
 restricts a source to one physical graph and exposes it as the default graph
-without constructing a second dataset.
+without constructing a second dataset. When a composite cannot retain a
+whole source, `CompositeSource::from_compact_graph` scans the three physical
+tables and copies only the selected records and their reachable terms. Its
+import memo grows with the selection. The projected source must fit the
+retention limits before freezing and counts toward the composite totals.

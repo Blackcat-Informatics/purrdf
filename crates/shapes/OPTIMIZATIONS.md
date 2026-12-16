@@ -283,6 +283,10 @@ Reuse `PreparedShapes` and call `bind_resource_graph` with a shared dataset
 and an exact selector. The view probes the selected graph in the original
 indexes. A shapes graph in SPARQL shares the same selection. A missing
 graph keeps its name and the source dictionary and exposes zero rows.
+If the composite cannot retain the whole source, SPARQL uses one compact
+copy of the selected graph. Core keeps the original view. Set the composite
+budget with `bind_resource_graph_with_limits`. Both the copy and the
+composite with the shapes graph must fit. Check `view_stats` for this copy.
 `RustModels::validate` prepares a copy of the borrowed shapes on its
 first call. Repeated calls share the analysis. Source generation alone
 does not trigger preparation.

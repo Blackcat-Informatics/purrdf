@@ -38,6 +38,28 @@ fn unshared<'a>(arena: &'a SyntaxStream<'_>, id: NodeId) -> Result<&'a SyntaxNod
     Ok(node)
 }
 
+// A node span includes its properties. Skip the last property and its
+// contiguous presentation bytes without scanning inside tags or comments.
+fn mapping_start(arena: &SyntaxStream<'_>, node: &SyntaxNode) -> usize {
+    let Some(mut at) = node
+        .tag
+        .into_iter()
+        .chain(node.anchor)
+        .map(|span| span.end)
+        .max()
+    else {
+        return node.span.start;
+    };
+    let trivia = arena.trivia();
+    for item in &trivia[trivia.partition_point(|item| item.span.start < at)..] {
+        if item.span.start != at {
+            break;
+        }
+        at = item.span.end;
+    }
+    at
+}
+
 fn lookup(
     arena: &SyntaxStream<'_>,
     entries: &[SyntaxEntry],
@@ -119,8 +141,9 @@ impl<'a> Document<'a> {
                         let found = unshared(arena, existing)?.span;
                         return Err(conflict(found.start, found.end, "absent YAML key"));
                     }
+                    let at = mapping_start(arena, node);
                     if *style == CollectionStyle::Flow {
-                        let at = span.start + 1;
+                        let at = at + 1;
                         let suffix = if entries.is_empty() { "" } else { ", " };
                         Ok(Location::Member {
                             at,
@@ -130,9 +153,8 @@ impl<'a> Document<'a> {
                             indent: "",
                         })
                     } else {
-                        let at = span.start;
                         let indent = source[..at]
-                            .rsplit('\n')
+                            .rsplit(['\r', '\n'])
                             .next()
                             .unwrap_or_default()
                             .trim_start_matches('\u{feff}');

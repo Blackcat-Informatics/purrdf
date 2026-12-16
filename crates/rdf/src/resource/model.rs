@@ -164,7 +164,8 @@ fn validate_node(term: &TermValue, path: &ModelPath<'_>) -> Result<(), ModelErro
                 .map_err(|cause| ModelError::malformed(path, "RDF literal", cause))
         }
         TermValue::Triple { s, p, .. }
-            if matches!(&**s, TermValue::Literal { .. }) || !matches!(&**p, TermValue::Iri(_)) =>
+            if !matches!(&**s, TermValue::Iri(_) | TermValue::Blank { .. })
+                || !matches!(&**p, TermValue::Iri(_)) =>
         {
             Err(ModelError::mismatch(
                 path,

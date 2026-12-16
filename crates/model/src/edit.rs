@@ -124,11 +124,23 @@ impl Output {
         crate::stream::append(&mut self.bytes, bytes, self.limit)
     }
 
+    fn quoted(&mut self, text: &str) -> Result<(), ModelError> {
+        use purrdf_lex::json_escape::{JsonEscapes, try_escape_body};
+        // All three carriers accept Unicode escapes. TOML forbids raw DEL.
+        let sink = |cause| ModelError::sink(&ModelPath::root(), cause);
+        self.append(b"\"").map_err(sink)?;
+        try_escape_body(text, JsonEscapes::Controls, |part| {
+            self.append(part.as_bytes())
+        })
+        .map_err(sink)?;
+        self.append(b"\"").map_err(sink)
+    }
+
     fn scalar(&mut self, value: &Scalar<'_>) -> Result<(), ModelError> {
         let json = crate::json::Json::default();
         match value {
-            Scalar::Text(text) => crate::encode(&json, &text.as_ref(), self),
-            Scalar::Char(ch) => crate::encode(&json, ch, self),
+            Scalar::Text(text) => self.quoted(text),
+            Scalar::Char(ch) => self.quoted(ch.encode_utf8(&mut [0; 4])),
             Scalar::Bool(v) => crate::encode(&json, v, self),
             Scalar::Signed(v) => crate::encode(&json, v, self),
             Scalar::Unsigned(v) => crate::encode(&json, v, self),
@@ -155,13 +167,10 @@ fn storage(cause: StorageError) -> ModelError {
 
 /// Line ending of the first source line, defaulting to LF.
 pub fn newline(source: &str) -> &'static str {
-    if source
-        .split_once('\n')
-        .is_some_and(|(first, _)| first.ends_with('\r'))
-    {
-        "\r\n"
-    } else {
-        "\n"
+    match source.find(['\r', '\n']).map(|at| &source.as_bytes()[at..]) {
+        Some([b'\r', b'\n', ..]) => "\r\n",
+        Some([b'\r', ..]) => "\r",
+        _ => "\n",
     }
 }
 

@@ -453,6 +453,29 @@ fn exact_resource_binding_keeps_the_shapes_graph_separate_from_every_data_graph(
             expected.to_ntriples().unwrap()
         );
     }
+    // The selected graph has two ordinary rows, one reifier and two annotations.
+    // The sibling graphs alone push the shared carrier past this limit.
+    let selected = GraphSelector::Named(TermValue::iri(GRAPH));
+    let bind = |rows| {
+        prepared.bind_resource_graph_with_limits(
+            &source,
+            &selected,
+            purrdf_core::ViewLimits {
+                max_rows: prepared.shapes().dataset().rdf_row_count() + rows,
+                ..purrdf_core::ViewLimits::default()
+            },
+        )
+    };
+    let compact = bind(5).unwrap();
+    assert_eq!(compact.view_stats().map(|s| s.materializations), [0, 1]);
+    assert_eq!(
+        compact.validate().unwrap().to_ntriples().unwrap(),
+        validate_resource_graph(&source, &selected, &prepared)
+            .unwrap()
+            .to_ntriples()
+            .unwrap()
+    );
+    assert!(bind(4).is_err());
     assert!(
         prepared
             .bind_resource_graph(&source, &GraphSelector::Any)
