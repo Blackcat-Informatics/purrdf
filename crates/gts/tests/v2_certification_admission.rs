@@ -844,7 +844,9 @@ fn the_declared_end_projection_carries_the_misplaced_carrier() {
 /// then the empty signature list. A malformed record reports its own
 /// WrongType under either storage. Compressed storage with a well-formed
 /// non-empty list reports the storage error, and a valid carrier reports
-/// nothing.
+/// nothing. The non-empty list yields `ForbiddenCombination`, which both the
+/// storage rule and the empty-list rule return, so this case does not show
+/// which of the two fired.
 #[test]
 fn certification_storage_follows_the_signature_record_check() {
     let (offset, original) = archival();
