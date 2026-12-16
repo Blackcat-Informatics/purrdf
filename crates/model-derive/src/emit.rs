@@ -106,26 +106,30 @@ impl<'a> Emitter<'a> {
         let generics = &item.generics;
         let mut borrowed = BTreeSet::new();
         let mut analyze = |field: &'a Field| {
-            let mut uses_generic = false;
-            let mut recursive = false;
-            if field.attributes.skip.is_none() && !generics.arguments.is_empty() {
-                let words = token_words(&field.ty);
-                uses_generic = generics
-                    .arguments
-                    .iter()
-                    .filter(|name| !name.starts_with('\''))
-                    .any(|name| words.contains(name.trim_start_matches("r#")));
-                if !uses_generic || field.attributes.with.is_some() {
-                    borrowed.extend(
-                        generics
-                            .lifetime_names
-                            .iter()
-                            .filter(|name| words.contains(name.trim_start_matches('\'')))
-                            .map(String::as_str),
-                    );
-                }
-                recursive = uses_generic && refers_to_model(&field.ty, &item.name);
-            }
+            let (uses_generic, recursive) =
+                if field.attributes.skip.is_none() && !generics.arguments.is_empty() {
+                    let words = token_words(&field.ty);
+                    let uses_generic = generics
+                        .arguments
+                        .iter()
+                        .filter(|name| !name.starts_with('\''))
+                        .any(|name| words.contains(name.trim_start_matches("r#")));
+                    if !uses_generic || field.attributes.with.is_some() {
+                        borrowed.extend(
+                            generics
+                                .lifetime_names
+                                .iter()
+                                .filter(|name| words.contains(name.trim_start_matches('\'')))
+                                .map(String::as_str),
+                        );
+                    }
+                    (
+                        uses_generic,
+                        uses_generic && refers_to_model(&field.ty, &item.name),
+                    )
+                } else {
+                    (false, false)
+                };
             FieldBounds {
                 field,
                 uses_generic,

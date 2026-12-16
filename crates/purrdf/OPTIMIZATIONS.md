@@ -71,7 +71,7 @@ Prefer the streaming and writer-based entry points of the sub-crates, and the
 
 Run `cargo bench -p purrdf --bench document_counts -- --counts` on Linux
 with user instruction counters available. The benchmark measures TOML,
-XML and YAML writes and SHACL Rust generation. It retains the output
+XML and YAML reads and writes and SHACL Rust generation. It retains the output
 through each window, checks decoded records or generated field counts
 afterward and excludes input construction. Set `PURRDF_DOCUMENT_ROWS`
 and `PURRDF_DOCUMENT_SAMPLES` to vary the workload and sample count.

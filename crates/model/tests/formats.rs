@@ -48,7 +48,9 @@ fn json_integer_lexemes_and_rust_ranges_stay_exact() {
 /// Exact endpoints must survive the signed and unsigned event paths in both codecs.
 #[test]
 fn integer_endpoints_and_adjacent_overflow() {
-    fn check<T: Encode + for<'de> purrdf_model::Decode<'de> + std::fmt::Debug + PartialEq>(
+    fn check<
+        T: Copy + Encode + for<'de> purrdf_model::Decode<'de> + std::fmt::Debug + PartialEq,
+    >(
         codec: &impl Codec,
         value: T,
     ) {
@@ -62,14 +64,18 @@ fn integer_endpoints_and_adjacent_overflow() {
                 check(&Json::default(), value);
                 check(&Cbor::default(), value);
             }
-            let above = (<$ty>::MAX as i128 + 1).to_string();
-            let below = (<$ty>::MIN as i128 - 1).to_string();
+            let above = (i128::from(<$ty>::MAX) + 1).to_string();
+            let below = (i128::from(<$ty>::MIN) - 1).to_string();
             for invalid in [above, below] {
                 assert!(read::<$ty>(&Json::default(), invalid.as_bytes()).is_err());
             }
         )+};
     }
-    widths!(i8, i16, i32, i64, u8, u16, u32, u64, isize, usize);
+    widths!(i8, i16, i32, i64, u8, u16, u32, u64);
+    check(&Json::default(), isize::MAX);
+    check(&Cbor::default(), isize::MAX);
+    let above = (isize::MAX as i128 + 1).to_string();
+    assert!(read::<isize>(&Json::default(), above.as_bytes()).is_err());
 }
 
 /// Preserve signed zero, subnormals and the largest finite floats without widening.

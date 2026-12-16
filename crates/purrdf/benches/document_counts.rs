@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Count fresh document writes and SHACL generation, excluding input setup.
+//! Count document reads, writes and SHACL generation, excluding input setup.
 #![allow(missing_docs)]
 use purrdf_alloc_probe::CountingAllocator;
 use purrdf_core::RdfDatasetBuilder;
@@ -92,10 +92,7 @@ fn generate(size: usize, window: &CountWindow<'_>) -> (u64, String) {
     result
 }
 
-fn measure(row: &str, size: usize, window: &CountWindow<'_>) -> (u64, String) {
-    if row == "generate" {
-        return generate(size, window);
-    }
+fn measure(row: &str, reading: bool, size: usize, window: &CountWindow<'_>) -> (u64, String) {
     let doc = Document {
         rows: (0..size)
             .map(|i| Row {
@@ -109,38 +106,67 @@ fn measure(row: &str, size: usize, window: &CountWindow<'_>) -> (u64, String) {
     let xml = Xml::new(&ROOT, Limits::default());
     let toml = Toml::default();
     let yaml = Yaml::default();
-    let result = window(Box::new(|| {
-        match row {
-            "toml" => encode(&toml, &doc, &mut buffer).unwrap(),
-            "xml" => encode(&xml, &doc, &mut buffer).unwrap(),
-            "yaml" => {
-                yaml.encode(&doc, &mut buffer).unwrap();
-            }
-            _ => unreachable!(),
+    let write = |buffer: &mut Vec<u8>| match row {
+        "toml" => encode(&toml, &doc, buffer).unwrap(),
+        "xml" => encode(&xml, &doc, buffer).unwrap(),
+        "yaml" => {
+            yaml.encode(&doc, buffer).unwrap();
         }
-        buffer.len() as u64
-    }));
-    let limits = InputLimits {
-        max_bytes: buffer.len(),
-    };
-    let restored: Document = match row {
-        "toml" => decode(&toml, &buffer, limits).unwrap(),
-        "xml" => decode(&xml, &buffer, limits).unwrap(),
-        "yaml" => yaml.decode(std::str::from_utf8(&buffer).unwrap()).unwrap(),
         _ => unreachable!(),
     };
-    assert_eq!(restored, doc);
-    result
+    let read = |buffer: &[u8]| -> Document {
+        let limits = InputLimits {
+            max_bytes: buffer.len(),
+        };
+        match row {
+            "toml" => decode(&toml, buffer, limits).unwrap(),
+            "xml" => decode(&xml, buffer, limits).unwrap(),
+            "yaml" => yaml.decode(std::str::from_utf8(buffer).unwrap()).unwrap(),
+            _ => unreachable!(),
+        }
+    };
+    if reading {
+        write(&mut buffer);
+        let mut restored = None;
+        let result = window(Box::new(|| {
+            restored.insert(read(&buffer)).rows.len() as u64
+        }));
+        assert_eq!(restored.unwrap(), doc);
+        result
+    } else {
+        let result = window(Box::new(|| {
+            write(&mut buffer);
+            buffer.len() as u64
+        }));
+        assert_eq!(read(&buffer), doc);
+        result
+    }
 }
 
 fn main() {
     let spec = CountRows {
         bench: "document_counts",
-        rows: &["toml", "yaml", "xml", "generate"],
+        rows: &[
+            "toml",
+            "yaml",
+            "xml",
+            "read_toml",
+            "read_yaml",
+            "read_xml",
+            "generate",
+        ],
         size: ("PURRDF_DOCUMENT_ROWS", 256),
         samples: "PURRDF_DOCUMENT_SAMPLES",
     };
-    run_prepared_count_rows(&spec, &measure, &|work| {
-        purrdf_alloc_probe::whole_process_report(work)
-    });
+    run_prepared_count_rows(
+        &spec,
+        &|row, size, window| match row {
+            "generate" => generate(size, window),
+            _ => match row.strip_prefix("read_") {
+                Some(codec) => measure(codec, true, size, window),
+                None => measure(row, false, size, window),
+            },
+        },
+        &|work| purrdf_alloc_probe::whole_process_report(work),
+    );
 }

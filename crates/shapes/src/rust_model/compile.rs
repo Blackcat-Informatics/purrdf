@@ -106,7 +106,7 @@ impl<'a> RustModels<'a> {
     /// violations are returned in the report.
     pub fn validate(
         &self,
-        data: &std::sync::Arc<RdfDataset>,
+        data: &Arc<RdfDataset>,
         graph: &GraphSelector,
     ) -> Result<ValidationReport, RustModelError> {
         let prepared = self

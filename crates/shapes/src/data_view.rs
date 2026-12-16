@@ -1318,18 +1318,14 @@ impl DatasetView for ShaclDatasetView {
             Source::Composite(dense) => dense.source.stats_fingerprint(),
             Source::Delta(dense) => dense.source.stats_fingerprint(),
         };
-        let graph = self.rule_base_graph().map_or_else(
-            || match self.selected_graph {
-                Selection::Absent(_) => 1 << 60,
-                Selection::Default => 1 << 61,
-                _ => 0,
-            },
-            |graph| {
-                purrdf_hash::mix::splitmix64_step(
-                    u64::try_from(graph.index()).expect("resident term index fits u64"),
-                )
-            },
-        );
+        let graph = match self.selected_graph {
+            Selection::Any => 0,
+            Selection::Absent(_) => 1 << 60,
+            Selection::Default => 1 << 61,
+            Selection::Named(graph) => purrdf_hash::mix::splitmix64_step(
+                u64::try_from(graph.index()).expect("resident term index fits u64"),
+            ),
+        };
         source
             ^ graph
             ^ (u64::from(self.projected) << 62)
