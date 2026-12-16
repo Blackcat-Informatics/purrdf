@@ -6640,12 +6640,12 @@ summary = "`sssom::serialize_tsv`, the SSSOM TSV document writer"
 
 [[site]]
 id = "shapes.pydantic-emit"
-summary = "`pydantic::emit_pydantic`, the deterministic Pydantic package emitter"
+summary = "`EmissionInput::emit_pydantic`, the shared Pydantic package emitter"
 
   [[site.measure]]
   configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
   crate = "purrdf_shapes"
-  symbol = "purrdf_shapes::pydantic::emit_pydantic"
+  symbol = "<purrdf_shapes::schema_catalog::EmissionInput>::emit_pydantic"
   min_vector_ops = 0
   max_fma = 0
   forbid_relaxed = true

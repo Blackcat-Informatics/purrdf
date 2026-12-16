@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use purrdf_shapes::{
-    GraphqlConfig, LinkmlConfig, Namespaces, PydanticConfig, SchemaDatatypeMap, SchemaImportConfig,
-    TypeScriptConfig, emit_graphql, emit_linkml, emit_pydantic, emit_typescript,
-    import_graphql_package, import_json_schema, import_linkml, import_linkml_package,
-    import_pydantic_package, import_typescript_package, parse_linkml, write_linkml,
+    CompiledSchemaCatalog, GraphqlConfig, LinkmlConfig, Namespaces, PydanticConfig,
+    SchemaDatatypeMap, SchemaImportConfig, TypeScriptConfig, import_graphql_package,
+    import_json_schema, import_linkml, import_linkml_package, import_pydantic_package,
+    import_typescript_package, parse_linkml, write_linkml,
 };
 
 const EX: &str = "https://example.org/";
@@ -73,7 +73,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             ("linkml".to_owned(), LINKML.to_owned()),
         ]),
     )?;
-    let linkml_package = emit_linkml(&compiled, &linkml_config)?;
+    let catalog = CompiledSchemaCatalog::parse(&compiled)?;
+    let linkml_package = catalog.emit_linkml(&linkml_config)?;
     let linkml_document = parse_linkml(&linkml_package.yaml)?;
     if write_linkml(&linkml_document)? != linkml_package.yaml {
         return Err("native LinkML read/write path drifted".into());
@@ -87,35 +88,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     let verified_linkml = import_linkml_package(&linkml_package, &config)?;
 
-    let pydantic_package = emit_pydantic(
-        &compiled,
-        &PydanticConfig::new(
-            "example_models",
-            "Models owned by the example.org caller.",
-            "Validation models generated from the caller's shapes.",
-        )?,
-    )?;
+    let pydantic_package = catalog.emit_pydantic(&PydanticConfig::new(
+        "example_models",
+        "Models owned by the example.org caller.",
+        "Validation models generated from the caller's shapes.",
+    )?)?;
     let pydantic = import_pydantic_package(&pydantic_package, &config)?;
 
-    let typescript_package = emit_typescript(
-        &compiled,
-        &TypeScriptConfig::new(
-            "@example/schema-types",
-            "Types owned by the example.org caller.",
-            "Declarations generated from the caller's shapes.",
-        )?,
-    )?;
+    let typescript_package = catalog.emit_typescript(&TypeScriptConfig::new(
+        "@example/schema-types",
+        "Types owned by the example.org caller.",
+        "Declarations generated from the caller's shapes.",
+    )?)?;
     let typescript = import_typescript_package(&typescript_package, &config)?;
 
-    let graphql_package = emit_graphql(
-        &compiled,
-        &GraphqlConfig::new(
-            "ExampleSchema",
-            "GraphQL package owned by the example.org caller.",
-            "Types generated from the caller's shapes.",
-            "JsonCarrier",
-        )?,
-    )?;
+    let graphql_package = catalog.emit_graphql(&GraphqlConfig::new(
+        "ExampleSchema",
+        "GraphQL package owned by the example.org caller.",
+        "Types generated from the caller's shapes.",
+        "JsonCarrier",
+    )?)?;
     let graphql = import_graphql_package(&graphql_package, &config)?;
 
     for (label, profile, imported) in [
