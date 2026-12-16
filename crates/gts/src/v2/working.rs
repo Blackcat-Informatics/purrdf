@@ -56,6 +56,22 @@ fn later_revision(revision: u64, greatest: u64, registry: NonZeroU64) -> bool {
     revision > greatest && registry.get() > REGISTRY_VERSION
 }
 
+/// The outcome of a working-state check that is not a pass.
+#[derive(Debug)]
+pub(super) enum Working {
+    /// A violation of the registry's own grammar or bounds.
+    Malformed(WireError),
+    /// A revision a later registry assigns, at this frame offset: the frame
+    /// is a frame of unknown type (P2-62).
+    Later(usize),
+}
+
+impl From<WireError> for Working {
+    fn from(error: WireError) -> Self {
+        Self::Malformed(error)
+    }
+}
+
 /// Judge the content record of a `state_page` against the decoded length
 /// of its frame (P12-4).
 ///
@@ -65,35 +81,35 @@ pub(super) fn check_page(
     mut content: Fields<'_>,
     decoded_length: u64,
     registry: NonZeroU64,
-) -> Result<(), WireError> {
+) -> Result<(), Working> {
     content.record(6)?;
     let at = content.offset();
     let revision = content.uint()?;
     if later_revision(revision, PAGE_REVISIONS, registry) {
-        return Ok(());
+        return Err(Working::Later(at));
     }
     if !(1..=PAGE_REVISIONS).contains(&revision) {
-        return Err(error(MalformedReason::OutOfRange, at));
+        return Err(error(MalformedReason::OutOfRange, at).into());
     }
     content.fixed_bytes::<DIGEST_LENGTH>()?;
     pin(&mut content)?;
     let at = content.offset();
     if content.uint()? > 1 {
-        return Err(error(MalformedReason::OutOfRange, at));
+        return Err(error(MalformedReason::OutOfRange, at).into());
     }
     let at = content.offset();
     if content.uint()? > LAST_COORDINATE {
-        return Err(error(MalformedReason::OutOfRange, at));
+        return Err(error(MalformedReason::OutOfRange, at).into());
     }
     let at = content.offset();
     let slot = content.uint()?;
     if !(SLOT_LENGTHS.0..=SLOT_LENGTHS.1).contains(&slot) {
-        return Err(error(MalformedReason::OutOfRange, at));
+        return Err(error(MalformedReason::OutOfRange, at).into());
     }
     if slot != decoded_length {
-        return Err(error(MalformedReason::InconsistentCounts, at));
+        return Err(error(MalformedReason::InconsistentCounts, at).into());
     }
-    content.finish()
+    Ok(content.finish()?)
 }
 
 /// Judge the content record and the descriptor record of an `executable`
@@ -105,18 +121,18 @@ pub(super) fn check_descriptor(
     mut content: Fields<'_>,
     descriptor: Fields<'_>,
     registry: NonZeroU64,
-) -> Result<(), WireError> {
+) -> Result<(), Working> {
     content.record(1)?;
     let at = content.offset();
     let revision = content.uint()?;
     if later_revision(revision, DESCRIPTOR_REVISION, registry) {
-        return Ok(());
+        return Err(Working::Later(at));
     }
     if revision != DESCRIPTOR_REVISION {
-        return Err(error(MalformedReason::OutOfRange, at));
+        return Err(error(MalformedReason::OutOfRange, at).into());
     }
     content.finish()?;
-    read_descriptor(descriptor)
+    Ok(read_descriptor(descriptor)?)
 }
 
 fn read_descriptor(mut fields: Fields<'_>) -> Result<(), WireError> {
@@ -194,17 +210,16 @@ fn members(fields: &mut Fields<'_>) -> Result<u64, WireError> {
 /// those of the state schema except `enum`.
 fn parameters(fields: &mut Fields<'_>) -> Result<(), WireError> {
     let count = members(fields)?;
-    let mut seen: Vec<&str> = Vec::new();
-    for _ in 0..count {
+    // `members` bounds the count, so the labels seen fit one fixed array.
+    let mut seen = [""; MEMBER_LIMIT as usize];
+    for index in 0..count as usize {
         fields.record(4)?;
         let at = fields.offset();
         let name = label(fields)?;
-        if seen.contains(&name) {
+        if seen[..index].contains(&name) {
             return Err(error(MalformedReason::UnorderedOrRepeated, at));
         }
-        seen.try_reserve(1)
-            .map_err(|_| error(MalformedReason::OutOfRange, at))?;
-        seen.push(name);
+        seen[index] = name;
         let at = fields.offset();
         let kind = label(fields)?;
         label(fields)?;

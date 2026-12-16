@@ -100,8 +100,9 @@ fn contains(record: &[u8], needle: &[u8]) -> bool {
 }
 
 /// The forward stream ends the read at the first item at depth 1025 exactly
-/// where the whole read does, and reads every input the whole read accepts
-/// to its end.
+/// where the whole read does, with the same refused byte and the same end of
+/// the readable bytes, whatever the size of the chunks it is fed, and reads
+/// every input the whole read accepts to its end.
 #[test]
 fn the_forward_nesting_bound_refuses_where_the_whole_read_refuses() {
     let vectors = purrdf_lex::json::read(WIRE).unwrap();
@@ -113,34 +114,283 @@ fn the_forward_nesting_bound_refuses_where_the_whole_read_refuses() {
         }
         let frozen = purrdf_hash::hex::decode(case["read_result"].as_str().unwrap()).unwrap();
         let bytes = input(case["input_file"].as_str().unwrap());
-        let mut stream = Stream::with_work(
-            ReadCapacity::default(),
-            frozen_limits().work,
-            SignatureInputs::default(),
-            None,
-        );
-        stream.feed(&bytes, |_| {}).unwrap();
-        let mut cursor = ResultCursor::default();
-        let changes = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
-        let mut tail = None;
-        for change in changes.iter() {
-            if let PointChange::Tail(value) = change {
-                tail = value;
+        let whole_boundary = match purrdf_gts::v2::read(&bytes, ReadCapacity::default()) {
+            Ok(purrdf_gts::v2::ReadGraph::Second(graph)) => {
+                graph.item_refusal.map(|refusal| refusal.boundary as u64)
+            }
+            _ => None,
+        };
+        let expected = case["result"]["file"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|finding| finding[2]["offset"].as_u64());
+        for chunk in [usize::MAX, 1, 2, 7, 64] {
+            let mut stream = Stream::with_work(
+                ReadCapacity::default(),
+                frozen_limits().work,
+                SignatureInputs::default(),
+                None,
+            );
+            for part in bytes.chunks(chunk.min(bytes.len())) {
+                stream
+                    .feed(part, |_| {})
+                    .unwrap_or_else(|error| panic!("{label} in chunks of {chunk}: {error:?}"));
+            }
+            let mut cursor = ResultCursor::default();
+            let changes = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+            let mut tail = None;
+            for change in changes.iter() {
+                if let PointChange::Tail(value) = change {
+                    tail = value;
+                }
+            }
+            if contains(&frozen, &NESTING_FINDING) {
+                let Some(Tail::NestingDepth {
+                    offset,
+                    boundary,
+                    count,
+                }) = tail
+                else {
+                    panic!(
+                        "{label} in chunks of {chunk}: the forward read stops at depth 1025: {tail:?}"
+                    );
+                };
+                assert_eq!(count, 1025, "{label}");
+                assert_eq!(Some(offset), expected, "{label} in chunks of {chunk}");
+                if let Some(whole) = whole_boundary {
+                    assert_eq!(boundary, whole, "{label} in chunks of {chunk}");
+                }
+            } else {
+                assert!(
+                    !matches!(tail, Some(Tail::NestingDepth { .. })),
+                    "{label} in chunks of {chunk}: {tail:?}"
+                );
             }
         }
         if contains(&frozen, &NESTING_FINDING) {
-            let Some(Tail::NestingDepth { count, .. }) = tail else {
-                panic!("{label}: the forward read stops at depth 1025: {tail:?}");
-            };
-            assert_eq!(count, 1025, "{label}");
             refused += 1;
         } else {
-            assert!(
-                !matches!(tail, Some(Tail::NestingDepth { .. })),
-                "{label}: {tail:?}"
-            );
             accepted += 1;
         }
     }
     assert_eq!((refused, accepted), (12, 9));
+}
+
+/// The file of `original` with the decoded payload of its one frame replaced
+/// and its length, payload digest and identifier restamped, so that the frame
+/// stays linked and verified.
+fn restamped(original: &[u8], payload: &[u8]) -> Vec<u8> {
+    use purrdf_gts::v2::{FrameField, Header};
+    use purrdf_lex::cbor::head;
+    let opener = Item::first(original).unwrap().unwrap();
+    let identifier = Header::decode(opener).unwrap().identifier().unwrap();
+    let start = opener.bytes().len();
+    let frame = Item::first(&original[start..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let mut bytes = vec![0x8b, 2];
+    for field in [
+        FrameField::FrameType,
+        FrameField::Critical,
+        FrameField::Transparent,
+        FrameField::Content,
+    ] {
+        bytes.extend_from_slice(frame.field(field));
+    }
+    head::write_head(&mut bytes, head::UNSIGNED, payload.len() as u64).unwrap();
+    head::write_bytes(
+        &mut bytes,
+        &purrdf_hash::blake3::derive_key("gts2 payload", payload),
+    )
+    .unwrap();
+    bytes.extend_from_slice(frame.field(FrameField::Storage));
+    head::write_bytes(&mut bytes, payload).unwrap();
+    head::write_bytes(&mut bytes, &[0; 32]).unwrap();
+    bytes.extend_from_slice(frame.field(FrameField::Signatures));
+    let signatures = frame.field(FrameField::Signatures).len();
+    let computed = Item::first(&bytes)
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap()
+        .check_link(&identifier, None, std::num::NonZeroU64::new(3).unwrap())
+        .computed_identifier
+        .unwrap();
+    let end = bytes.len() - signatures;
+    bytes[end - 32..end].copy_from_slice(&computed);
+    let mut file = original[..start].to_vec();
+    file.extend(bytes);
+    file
+}
+
+/// The decoded payload of the one frame of a vector.
+fn payload_of(original: &[u8]) -> Vec<u8> {
+    use purrdf_gts::v2::FrameField;
+    let start = Item::first(original).unwrap().unwrap().bytes().len();
+    let frame = Item::first(&original[start..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let mut field = frame.field(FrameField::Payload);
+    purrdf_lex::cbor::head::read_bytes(&mut field)
+        .unwrap()
+        .to_vec()
+}
+
+/// P1 section 6.3a, SHALLOW FINDINGS: a typed failure of a shallower item that
+/// is decided before the refusal point keeps its finding, and the frame is
+/// refused for depth only when no such failure precedes the first byte at
+/// depth 1025.
+#[test]
+fn a_shallower_typed_failure_precedes_the_depth_refusal_in_a_payload() {
+    use purrdf_gts::v2::{ContentError, MalformedReason, PayloadRefusal, ReadFailure, ReadGraph};
+    // Whether the frame failed for depth, and whether for a wrong type at
+    // byte 1 of the payload.
+    let failures = |file: &[u8]| -> (bool, bool) {
+        let ReadGraph::Second(graph) = purrdf_gts::v2::read(file, ReadCapacity::default()).unwrap()
+        else {
+            panic!("a generation 2 file")
+        };
+        let depth = graph.frame_failures.iter().any(|failure| {
+            matches!(
+                failure.failure,
+                ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth)
+            )
+        });
+        let typed = graph.frame_failures.iter().any(|failure| {
+            matches!(
+                &failure.failure,
+                ReadFailure::Content(ContentError::Malformed(error))
+                    if error.reason == MalformedReason::WrongType && error.offset == 1
+            )
+        });
+        (depth, typed)
+    };
+    let refused = input("nesting-payload.plain-1025-refused.bin");
+    let original = payload_of(&refused);
+    assert_eq!(original[0], 0x81);
+
+    assert_eq!(
+        failures(&restamped(&refused, &original)),
+        (true, false),
+        "the unmodified payload is refused for depth"
+    );
+
+    // The first element is an empty text, a wrong type decided at byte 1,
+    // before the deep item that follows it.
+    let mut shallow = vec![0x82, 0x60];
+    shallow.extend_from_slice(&original[1..]);
+    assert_eq!(
+        failures(&restamped(&refused, &shallow)),
+        (false, true),
+        "the shallower typed finding wins"
+    );
+}
+
+/// P1 section 6.3a, form 2, and P1-117: a sealed frame whose decrypted inner
+/// payload holds an item at depth 1025 is left unchecked, opaque with
+/// `exceeds_capacity`, with the finding `nesting_depth` at the sealed frame's
+/// extent and the count 1025, and the read continues; an inner payload with
+/// its deepest item at depth 1024 is read.
+#[test]
+fn a_sealed_inner_payload_is_measured_after_the_cipher_accepts_it() {
+    use purrdf_gts::v2::sealing::{InnerFrame, InnerKind, SealingInputs, SegmentInput, SegmentKey};
+    use purrdf_gts::v2::{Audience, ReadGraph, ReadLimits, RecipientWriter, read_with_inputs};
+    use purrdf_lex::cbor;
+
+    let record = |name: &str| {
+        let file = input(name);
+        let start = Item::first(&file).unwrap().unwrap().bytes().len();
+        let frame = Item::first(&file[start..])
+            .unwrap()
+            .unwrap()
+            .frame()
+            .unwrap()
+            .unwrap();
+        (
+            payload_of(&file),
+            frame.field(purrdf_gts::v2::FrameField::Content).to_vec(),
+        )
+    };
+    let key = SegmentKey::from_bytes(std::array::from_fn(|index| index as u8));
+    let id = [0x11; 32];
+    let sealed_state = |name: &str| -> (Vec<u64>, bool) {
+        let (payload, content) = record(name);
+        let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+        writer
+            .add_audience(Audience {
+                id,
+                key: &key,
+                recipients: &[],
+                context: b"nesting",
+            })
+            .unwrap();
+        writer
+            .add_sealed(
+                &id,
+                InnerFrame {
+                    kind: InnerKind::Bindings,
+                    content: &content,
+                    payload: &payload,
+                },
+                || Ok(0),
+            )
+            .unwrap();
+        let wire = writer.into_inner();
+        let raw = std::array::from_fn(|index| index as u8);
+        let direct = SealingInputs::new(&[SegmentInput { id, key: &raw }], &[]).unwrap();
+        let ReadGraph::Second(graph) = read_with_inputs(
+            &wire,
+            ReadLimits::default(),
+            &SignatureInputs::default(),
+            Some(&direct),
+        )
+        .unwrap() else {
+            panic!("a generation two graph")
+        };
+        let sealed = graph
+            .frame_wire
+            .iter()
+            .position(|wire| wire.frame_type == Some(18))
+            .expect("the sealed frame");
+        let position = graph.frame_wire[sealed].position;
+        let mut encoded = Vec::new();
+        graph
+            .write_frame_read_result(0, position, &mut encoded)
+            .unwrap();
+        let frame = cbor::decode_deterministic(&encoded, cbor::Limits::DEFAULT).unwrap();
+        let record = frame.as_array().unwrap();
+        let unsigned = |value: &cbor::Value| value.as_integer().and_then(|n| u64::try_from(n).ok());
+        let state = record[5]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| unsigned(value).unwrap())
+            .collect();
+        let depth = record[10].as_array().unwrap().iter().any(|finding| {
+            let fields = finding.as_array().unwrap();
+            unsigned(&fields[0]) == Some(20)
+                && fields[1].as_array().unwrap().get(1).and_then(unsigned) == Some(100)
+                && fields
+                    .last()
+                    .and_then(|count| count.as_array()?.get(1).and_then(unsigned))
+                    == Some(1025)
+        });
+        (state, depth)
+    };
+    assert_eq!(
+        sealed_state("nesting-payload.plain-1025-refused.bin"),
+        (vec![3, 2], true)
+    );
+    assert_eq!(
+        sealed_state("nesting-payload.plain-1024-accepted.bin"),
+        (vec![1], false)
+    );
 }

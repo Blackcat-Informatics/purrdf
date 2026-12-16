@@ -171,8 +171,9 @@ pub(super) fn permissive_identifier(mut field: &[u8]) -> Option<Digest> {
     }
 
     // The structural envelope already delimited this byte string. Its
-    // children are definite chunks with no container nesting.
-    let (item, _) = borrowed_prefix(field, Limits { max_depth: 0 }).ok()?;
+    // children are definite chunks, so the string and its chunks are the
+    // only depth.
+    let (item, _) = borrowed_prefix(field, Limits { max_depth: 2 }).ok()?;
     let mut digest = [0; DIGEST_LENGTH];
     let mut remaining = &mut digest[..];
     for chunk in item.byte_chunks()? {

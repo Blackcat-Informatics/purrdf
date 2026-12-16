@@ -28,8 +28,8 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Items down to depth 256.
-    pub const DEFAULT: Self = Self { max_depth: 256 };
+    /// Items down to depth 257: 256 open containers around a scalar leaf.
+    pub const DEFAULT: Self = Self { max_depth: 257 };
 }
 
 impl Default for Limits {

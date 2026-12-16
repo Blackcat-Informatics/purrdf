@@ -14,6 +14,7 @@ use super::{
 };
 
 mod payload;
+pub(super) use payload::first_payload_fault;
 pub use payload::{
     DecodedTerms, FormedBudget, LiteralForm, TermDefinition, TermText, TypedValue, ValueReference,
 };

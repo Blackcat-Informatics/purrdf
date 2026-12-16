@@ -202,6 +202,10 @@ impl<'a> OpenedInner<'a> {
                 )));
             }
         };
+        let data = match kind.and_then(InnerKind::frame) {
+            Some(frame) => payload::nesting_refusal(frame as u64, Fields::new(content), data),
+            None => data,
+        };
         let payload = match data {
             PayloadState::Verified(data) => data,
             PayloadState::Damaged(cause) => return Err(ReadFailure::PayloadDamage(cause)),

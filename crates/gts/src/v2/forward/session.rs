@@ -1281,10 +1281,11 @@ impl EndChain<'_> {
             && malformed.is_none()
             && link.state != LinkState::Broken
             && (kind == FrameType::StatePage || decoded.is_some())
-            && let Some(error) =
+            && let Some(failure) =
                 envelope.working_state_error(kind, decoded.unwrap_or_default(), self.registry)
         {
-            let finding = ContentFinding::Malformed(error);
+            let finding = ContentFinding::read(failure, kind.critical())?;
+            self.content_stopped |= finding.reason() == OpaqueReason::UnsupportedCritical;
             findings.content = Some(finding);
             fold = FrameFold::Opaque(finding.reason());
         }
@@ -3180,7 +3181,11 @@ impl<'keys> Stream<'keys> {
             if !replayed {
                 self.release_settled_ledger();
             }
-            if matches!(self.stop, Some(Tail::ReadFailed { .. })) {
+            // P1-118: no byte after the refused one is read or delimited.
+            if matches!(
+                self.stop,
+                Some(Tail::ReadFailed { .. } | Tail::NestingDepth { .. })
+            ) {
                 return Ok(&bytes[bytes.len()..]);
             }
             if let Some(legacy) = &mut self.legacy {

@@ -422,6 +422,21 @@ fn truncated_input_is_refused_without_allocating_its_declared_length() {
     );
 }
 
+/// The default limit admits 256 open containers around a scalar leaf, the
+/// bound the first-generation reader and writer apply, and refuses a 257th.
+#[test]
+fn the_default_limit_admits_256_open_containers_around_a_scalar() {
+    let mut accepted = vec![0x81_u8; 256];
+    accepted.push(0x00);
+    assert!(decode(&accepted, Limits::DEFAULT).is_ok());
+    let mut refused = vec![0x81_u8; 257];
+    refused.push(0x00);
+    assert!(matches!(
+        decode(&refused, Limits::DEFAULT).unwrap_err().kind(),
+        DecodeErrorKind::Depth { .. }
+    ));
+}
+
 #[test]
 fn the_depth_cap_accepts_an_item_at_depth_n_and_refuses_the_first_at_n_plus_one() {
     for cap in [1_usize, 2, 5, 256, 1024] {

@@ -561,30 +561,79 @@ impl<'a> FrameEnvelope<'a> {
 }
 
 impl<'a> FrameEnvelope<'a> {
-    // P1 §6.3a: a verified payload of a CBOR-walked frame type is measured
-    // after decompression. An item deeper than the bound leaves the payload
-    // unchecked; any other framing failure is the content decoder's to judge.
+    // P1 §6.3a, form 2, for the stored payload of this frame.
     fn refuse_nesting(&self, state: PayloadState<'a>) -> PayloadState<'a> {
-        let PayloadState::Verified(bytes) = &state else {
+        let Ok(kind) = self.read_field(FrameField::FrameType).uint() else {
             return state;
         };
-        let walked = matches!(
-            self.read_field(FrameField::FrameType).uint(),
-            Ok(1..=7 | 10 | 11 | 13 | 15 | 17 | 19..=22 | 24)
-        );
-        if !walked || bytes.len() <= super::NESTING_LIMIT {
-            return state;
+        nesting_refusal(kind, self.read_field(FrameField::Content), state)
+    }
+}
+
+/// P1 §6.3a, form 2: a verified payload of a frame type whose grammar nests
+/// (terms, bindings, suppressions, snapshots), measured after decompression
+/// and, for a sealed frame, after the cipher and the commitment accept it,
+/// is left unchecked when an item stands at depth 1025, unless a typed
+/// failure of a shallower item is decided before that item's first byte: that
+/// failure is the frame's finding. Any other framing failure is the content
+/// decoder's to judge.
+///
+/// `kind` is the type code of the frame whose payload this is and `content`
+/// its content record.
+pub(super) fn nesting_refusal<'a>(
+    kind: u64,
+    content: Fields<'_>,
+    state: PayloadState<'a>,
+) -> PayloadState<'a> {
+    let PayloadState::Verified(bytes) = &state else {
+        return state;
+    };
+    if !matches!(kind, 1 | 6 | 7 | 19) || bytes.len() <= super::NESTING_LIMIT {
+        return state;
+    }
+    let mut rest: &[u8] = bytes;
+    loop {
+        match Item::first_with_depth(rest, super::NESTING_LIMIT) {
+            Ok(Some(item)) => rest = &rest[item.bytes().len()..],
+            Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => {
+                let point = bytes.len() - rest.len() + error.offset() as usize;
+                return if typed_failure_before(kind, content, bytes, point) {
+                    state
+                } else {
+                    PayloadState::Unchecked(PayloadRefusal::NestingDepth)
+                };
+            }
+            Ok(None) | Err(_) => return state,
         }
-        let mut rest: &[u8] = bytes;
-        loop {
-            match Item::first_with_depth(rest, super::NESTING_LIMIT) {
-                Ok(Some(item)) => rest = &rest[item.bytes().len()..],
-                Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => {
-                    return PayloadState::Unchecked(PayloadRefusal::NestingDepth);
-                }
-                Ok(None) | Err(_) => return state,
+    }
+}
+
+/// Whether the grammar of the frame type fails on a typed finding decided
+/// before the byte at `point` of the payload.
+fn typed_failure_before(kind: u64, mut content: Fields<'_>, payload: &[u8], point: usize) -> bool {
+    use super::{ContentError, FrameType};
+    let registry = NonZeroU64::new(REGISTRY_VERSION).expect("the registry version is nonzero");
+    let failure = match kind {
+        k if k == FrameType::Terms as u64 => super::terms::first_payload_fault(payload, registry),
+        k if k == FrameType::Bindings as u64 || k == FrameType::Suppress as u64 => {
+            let Ok(()) = content.record(1) else {
+                return false;
+            };
+            let Ok(count) = content.uint() else {
+                return false;
+            };
+            if k == FrameType::Bindings as u64 {
+                super::references::decode_bindings(payload, count, registry).err()
+            } else {
+                super::references::decode_suppressions(payload, count, registry).err()
             }
         }
+        _ => None,
+    };
+    match failure {
+        Some(ContentError::Malformed(error)) => error.offset < point,
+        Some(ContentError::UnknownEnumeration { offset, .. }) => offset < point,
+        _ => false,
     }
 }
 

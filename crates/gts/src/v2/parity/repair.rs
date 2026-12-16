@@ -407,7 +407,8 @@ mod tests {
             items: &items,
             opener: [0; 32],
             registry: NonZeroU64::MIN,
-            nesting_depth: Some(depth),
+            // The scalar leaf stands one deeper than the arrays around it.
+            nesting_depth: Some(depth + 1),
             direct: &NO_PAYLOADS,
         };
         assert!(matches!(
@@ -416,7 +417,7 @@ mod tests {
         ));
 
         let input = SegmentInput {
-            nesting_depth: Some(depth - 1),
+            nesting_depth: Some(depth),
             ..input
         };
         let Err(error) = input.walk(
@@ -431,7 +432,7 @@ mod tests {
         assert!(matches!(
             error,
             ReadFailure::ItemDepth { required, limit, .. }
-                if required == depth && limit == depth - 1
+                if required == depth + 1 && limit == depth
         ));
     }
 

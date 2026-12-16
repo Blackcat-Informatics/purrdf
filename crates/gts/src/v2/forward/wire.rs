@@ -207,7 +207,7 @@ pub(super) struct FrameCapture {
     content_shape: Option<Result<ContentShape, WireError>>,
     /// The grammar of a registry three type over a code 21 to 26 content, beside the
     /// registry-free shape, until the segment's registry picks one.
-    registered_shape: Option<[Result<ContentShape, WireError>; 2]>,
+    registered_shape: Option<Result<ContentShape, WireError>>,
     signature_shape: Option<SignatureShape>,
     stored: Option<StoredBytes>,
 }
@@ -264,14 +264,9 @@ impl FrameCapture {
                     FrameType::registered_content(code, crate::v2::snapshot::transport::REGISTRY)
                 })
                 .map(|kind| {
-                    [false, true].map(|later| {
-                        let mut shape = ContentShape::of_kind(kind, self.elision.start(field));
-                        if later {
-                            shape = shape.lenient();
-                        }
-                        shape.feed(&self.bytes[start..])?;
-                        Ok(shape)
-                    })
+                    let mut shape = ContentShape::of_kind(kind, self.elision.start(field));
+                    shape.feed(&self.bytes[start..])?;
+                    Ok(shape)
                 });
             let (primary, alternate) = predecessors();
             let retained = &self.bytes[self.ends[0]..];
@@ -292,15 +287,11 @@ impl FrameCapture {
             self.content_shape = Some(Err(cause));
         }
         if field == FrameField::Content
-            && let Some(shapes) = &mut self.registered_shape
+            && let Some(shape) = &mut self.registered_shape
+            && let Ok(open) = shape
+            && let Err(cause) = open.feed(bytes)
         {
-            for shape in shapes {
-                if let Ok(open) = shape
-                    && let Err(cause) = open.feed(bytes)
-                {
-                    *shape = Err(cause);
-                }
-            }
+            *shape = Err(cause);
         }
         if field == FrameField::Storage && retain < bytes.len() {
             let shape = self.storage_shape.take().unwrap_or_else(|| {
@@ -363,12 +354,9 @@ impl FrameCapture {
             && let Some(shape) = self.content_shape.take()
         {
             let shape = shape.and_then(ContentShape::finish);
-            let registered = self
-                .registered_shape
-                .take()
-                .map_or([Ok(()), Ok(())], |shapes| {
-                    shapes.map(|shape| shape.and_then(ContentShape::finish))
-                });
+            let registered = self.registered_shape.take().map_or(Ok(None), |shape| {
+                shape.and_then(ContentShape::finish_valued)
+            });
             let start = self.elision.start(FrameField::Content);
             // A typed parity claim is at most 96 bytes. It and the valid
             // frame prefix before it both fit within the kept item prefix.

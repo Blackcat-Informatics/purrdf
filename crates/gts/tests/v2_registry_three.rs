@@ -15,7 +15,8 @@ use core::num::NonZeroU64;
 
 use purrdf_gts::v2::forward::{Event, FrameFold, Stream};
 use purrdf_gts::v2::{
-    FrameRecordFinding, Header, Item, MalformedReason, RdfGraph, ReadCapacity, ReadGraph, read,
+    FrameRecordFinding, Header, Item, LinkState, MalformedReason, RdfGraph, ReadCapacity,
+    ReadGraph, UnknownFrameType, read,
 };
 use purrdf_lex::cbor::{self, Value, head};
 
@@ -101,6 +102,43 @@ const CLEAN: Verdict = Verdict {
     content: None,
     clean_segment: true,
 };
+
+/// The link state and the frame of unknown type a whole read reports for the
+/// one frame of a file, with the fold it gives.
+#[derive(Debug, PartialEq, Eq)]
+struct Standing {
+    link: LinkState,
+    unknown: Option<UnknownFrameType>,
+    opaque: bool,
+}
+
+fn standing(file: &[u8]) -> Standing {
+    let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file")
+    };
+    let wire = graph
+        .frame_wire
+        .iter()
+        .find(|wire| wire.offset == HEADER.len())
+        .unwrap();
+    let unknown = graph
+        .frame_envelope_findings(wire.segment, wire.position)
+        .unwrap()
+        .chain(
+            graph
+                .frame_content_findings(wire.segment, wire.position)
+                .unwrap(),
+        )
+        .find_map(|finding| match finding {
+            FrameRecordFinding::UnknownType(kind) => Some(kind),
+            _ => None,
+        });
+    Standing {
+        link: wire.link,
+        unknown,
+        opaque: matches!(wire.fold, FrameFold::Opaque(_)),
+    }
+}
 
 fn judge(file: &[u8]) -> Verdict {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
@@ -299,25 +337,43 @@ fn a_registry_three_file_reads_each_assigned_frame_type_clean() {
     }
 }
 
-/// Protects P2 section 7: a registry three reader refuses an enumeration
-/// value the registry does not assign, and a segment of a later registry
-/// leaves that value to a reader that knows it.
+/// Protects P2 section 7 and P1 section 5.1: a registry three reader refuses
+/// an enumeration value the registry does not assign as a value violation,
+/// which leaves the frame linked, and a segment of a later registry makes
+/// the frame a frame of unknown type (P2-62).
 #[test]
 fn enumeration_values_above_the_registry_are_refused_only_at_registry_three() {
-    for (name, valid, invalid) in [
+    for (name, code, valid, invalid) in [
         (
             "source family",
+            SOURCE_INDEX,
             source_index(6, 1, 2),
             source_index(7, 1, 2),
         ),
         (
             "source revision",
+            SOURCE_INDEX,
             source_index(1, 1, 1),
             source_index(1, 2, 1),
         ),
-        ("source law", source_index(1, 1, 2), source_index(1, 1, 3)),
-        ("string scheme", string_index(1, 1), string_index(2, 1)),
-        ("string law", string_index(1, 2), string_index(1, 3)),
+        (
+            "source law",
+            SOURCE_INDEX,
+            source_index(1, 1, 2),
+            source_index(1, 1, 3),
+        ),
+        (
+            "string scheme",
+            STRING_INDEX,
+            string_index(1, 1),
+            string_index(2, 1),
+        ),
+        (
+            "string law",
+            STRING_INDEX,
+            string_index(1, 2),
+            string_index(1, 3),
+        ),
     ] {
         assert_eq!(judge(&valid.file(3)), CLEAN, "{name}: neighbour");
         let refused = judge(&invalid.file(3));
@@ -327,9 +383,23 @@ fn enumeration_values_above_the_registry_are_refused_only_at_registry_three() {
             "{name}"
         );
         assert_eq!(
-            judge(&invalid.file(4)).envelope,
-            None,
+            standing(&invalid.file(3)).link,
+            LinkState::Linked,
+            "{name}: a value violation leaves the frame linked"
+        );
+        assert_eq!(
+            standing(&invalid.file(4)),
+            Standing {
+                link: LinkState::Linked,
+                unknown: Some(UnknownFrameType::Noncritical(code)),
+                opaque: true,
+            },
             "{name}: a later registry"
+        );
+        assert_eq!(
+            standing(&valid.file(4)).unknown,
+            None,
+            "{name}: a later registry, assigned value"
         );
     }
 }
@@ -451,9 +521,18 @@ fn a_state_page_content_is_judged_by_its_bounds_and_decoded_length() {
         assert_eq!(content(frame), Some(reason), "{name}");
     }
     assert_eq!(
-        judge(&page(3, 0, 0, 9, 9).file(4)).content,
+        standing(&page(3, 0, 0, 9, 9).file(4)),
+        Standing {
+            link: LinkState::Linked,
+            unknown: Some(UnknownFrameType::Noncritical(STATE_PAGE)),
+            opaque: true,
+        },
+        "a later registry's revision makes the frame a frame of unknown type"
+    );
+    assert_eq!(
+        standing(&valid_page().file(4)).unknown,
         None,
-        "a later registry's revision is left to its reader"
+        "the neighbouring assigned revision"
     );
 }
 
@@ -493,6 +572,15 @@ fn an_executable_descriptor_is_judged_by_its_local_rules() {
     assert_eq!(
         content(&Descriptor::valid(), 0),
         Some(MalformedReason::OutOfRange)
+    );
+    let later = standing(&Descriptor::valid().frame(2).file(4));
+    assert!(later.opaque, "a later revision is a frame of unknown type");
+    assert!(
+        matches!(later.unknown, Some(UnknownFrameType::Noncritical(code) | UnknownFrameType::Critical(code)) if code == EXECUTABLE)
+    );
+    assert_eq!(
+        standing(&Descriptor::valid().frame(1).file(4)).unknown,
+        None
     );
 
     let mut abi = Descriptor::valid();
@@ -608,5 +696,63 @@ fn the_nesting_bound_is_one_thousand_and_twenty_four() {
     assert_eq!(
         unlimited, refused,
         "an unlimited capacity does not lift the format bound"
+    );
+}
+
+/// Protects P2-62 for a forward read: a value a later registry assigns makes
+/// the frame opaque as a frame of unknown type, and an assigned value does
+/// not.
+#[test]
+fn a_forward_read_makes_a_later_registry_value_a_frame_of_unknown_type() {
+    use purrdf_gts::v2::forward::OpaqueReason;
+    for (name, later, assigned) in [
+        ("string scheme", string_index(2, 1), string_index(1, 1)),
+        (
+            "source family",
+            source_index(7, 1, 2),
+            source_index(6, 1, 2),
+        ),
+        ("page revision", page(3, 0, 0, 9, 9), valid_page()),
+        (
+            "descriptor revision",
+            Descriptor::valid().frame(2),
+            Descriptor::valid().frame(1),
+        ),
+    ] {
+        assert_eq!(
+            forward_fold(&later.file(4)),
+            FrameFold::Opaque(OpaqueReason::UnknownFrameType),
+            "{name}"
+        );
+        assert_eq!(
+            forward_fold(&assigned.file(4)),
+            FrameFold::NotContent,
+            "{name}: neighbour"
+        );
+    }
+}
+
+/// Protects P1 section 3.4 and 5.1: an identifier of the digest length is the
+/// identifier whatever the form of its head, so a frame whose identifier is
+/// an indefinite byte string is linked and carries the finding
+/// `not_deterministic`, as its definite neighbour is linked and has none.
+#[test]
+fn an_indefinite_identifier_leaves_the_frame_linked() {
+    let definite = summary().file(3);
+    assert_eq!(standing(&definite).link, LinkState::Linked);
+    assert_eq!(judge(&definite), CLEAN);
+
+    let mut indefinite = definite;
+    let end = indefinite.len() - summary().signatures.len();
+    let identifier: Vec<u8> = indefinite[end - 32..end].to_vec();
+    assert_eq!(indefinite[end - 34..end - 32], [0x58, 0x20]);
+    let mut replaced = vec![0x5f, 0x58, 0x20];
+    replaced.extend(&identifier);
+    replaced.push(0xff);
+    indefinite.splice(end - 34..end, replaced);
+    assert_eq!(standing(&indefinite).link, LinkState::Linked);
+    assert_eq!(
+        judge(&indefinite).envelope,
+        Some(MalformedReason::NotDeterministic)
     );
 }

@@ -43,6 +43,18 @@ const SOURCE_INDEX_FAMILIES: u64 = 6;
 /// The greatest `source_index_revision` registry version three assigns.
 const SOURCE_INDEX_REVISIONS: u64 = 1;
 
+/// An enumeration value of a content record that the registry does not
+/// assign. The record stays well typed: a reader judges the value by the
+/// registry of the segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::v2) struct ValueRefusal {
+    /// Offset of the value in the frame.
+    pub(in crate::v2) offset: usize,
+    /// Whether the value lies above the registry's assignments, and so may be
+    /// assigned by a later registry, and not zero, which no registry assigns.
+    pub(in crate::v2) above: bool,
+}
+
 /// Registry content grammar, independent of how the caller supplies the bytes.
 #[derive(Debug)]
 pub(in crate::v2) struct ContentShape {
@@ -52,7 +64,7 @@ pub(in crate::v2) struct ContentShape {
     closed: u128,
     option: (usize, u64),
     pending: Option<Field>,
-    strict: bool,
+    value: Option<ValueRefusal>,
     external_algorithm: u64,
     offset: usize,
     token_offset: usize,
@@ -73,14 +85,6 @@ impl ContentShape {
     /// registry three `structural_index`, which [`Self::new`] cannot name.
     pub(in crate::v2) const fn of_kind(kind: FrameType, offset: usize) -> Self {
         Self::fields(Some(kind), offset)
-    }
-
-    /// The grammar of a registered type for a segment of a later registry:
-    /// an enumeration value above the registry's assignments is a value the
-    /// reader does not know, not a malformed one.
-    pub(in crate::v2) const fn lenient(mut self) -> Self {
-        self.strict = false;
-        self
     }
 
     pub(in crate::v2) const fn closed(offset: usize) -> Self {
@@ -163,7 +167,7 @@ impl ContentShape {
             closed: if frame_type.is_none() { 1 } else { 0 },
             option: (0, 0),
             pending: None,
-            strict: true,
+            value: None,
             external_algorithm: 0,
             offset,
             token_offset: offset,
@@ -236,6 +240,12 @@ impl ContentShape {
     }
 
     pub(in crate::v2) fn finish(self) -> Result<(), WireError> {
+        self.finish_valued().map(drop)
+    }
+
+    /// Finish the record and name the first enumeration value outside the
+    /// registry's assignments. Such a value leaves the record well typed.
+    pub(in crate::v2) fn finish_valued(self) -> Result<Option<ValueRefusal>, WireError> {
         if self.body != 0 || self.token_len != 0 {
             return Err(WireError::new(
                 MalformedReason::WrongLength,
@@ -245,7 +255,7 @@ impl ContentShape {
         if !self.fields_done() {
             return Err(WireError::new(MalformedReason::WrongLength, self.offset));
         }
-        Ok(())
+        Ok(self.value)
     }
 
     fn next_field(&mut self) -> Option<Field> {
@@ -310,8 +320,11 @@ impl ContentShape {
                 self.option = (offset, argument);
             }
             Some(Enum(greatest)) if major == uint => {
-                if argument == 0 || (self.strict && argument > greatest) {
-                    return Err(WireError::new(MalformedReason::UnregisteredValue, offset));
+                if (argument == 0 || argument > greatest) && self.value.is_none() {
+                    self.value = Some(ValueRefusal {
+                        offset,
+                        above: argument > greatest,
+                    });
                 }
             }
             Some(tag @ (MediaTag | OptionUintTag)) if major == uint => {

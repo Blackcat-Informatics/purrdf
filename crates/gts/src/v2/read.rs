@@ -96,7 +96,10 @@ use state::StateSource;
 pub struct DetectionCapacity {
     /// Maximum encoded bytes in the opening item.
     pub encoded_opener_bytes: usize,
-    /// Maximum arrays, maps and tags open while delimiting the opener.
+    /// The deepest item depth admitted while delimiting the opener. The
+    /// root is depth 1, and a scalar leaf counts. A value above the format
+    /// bound of 1024 is read as 1024, and a refusal at that bound is the
+    /// typed depth finding.
     pub nesting_depth: usize,
     /// Maximum structural work. A complete opener charges
     /// [`Self::OPENER_WORK_PER_BYTE`] units per encoded byte; damaged-prefix
@@ -184,7 +187,10 @@ pub struct ReadLimits {
     pub first_generation: crate::reader::GtsReadLimits,
     /// Generation 2 graph materialization limits.
     pub second_generation: ReadCapacity,
-    /// Maximum arrays, maps and tags open while delimiting a generation 2 item.
+    /// The deepest item depth admitted while delimiting a generation 2
+    /// item. The root is depth 1, and a scalar leaf counts. A value above the
+    /// format bound of 1024 is read as 1024, and a refusal at that bound is
+    /// the typed depth finding. A smaller value is a hard caller refusal.
     pub second_generation_nesting_depth: usize,
     /// Collect the content digests and canonical checks during the whole read.
     pub labelling: Option<ReadLabellingLimits>,
@@ -4168,11 +4174,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             | FrameType::SourceIndex => {}
             FrameType::StatePage | FrameType::Executable => {
                 let payload = verified_payload(checked.frame.payload.state)?;
-                if let Some(error) = frame.working_state_error(kind, &payload, segment.registry) {
-                    segment.index_content.opaque_frame(Some(kind));
-                    self.graph.left_out += 1;
-                    self.graph
-                        .retain_content_failure(offset, ReadFailure::Wire(error))?;
+                match frame.working_state_error(kind, &payload, segment.registry) {
+                    None => {}
+                    Some(failure @ ReadFailure::Content(_)) => return Err(failure),
+                    Some(failure) => {
+                        segment.index_content.opaque_frame(Some(kind));
+                        self.graph.left_out += 1;
+                        self.graph.retain_content_failure(offset, failure)?;
+                    }
                 }
             }
             FrameType::Certification => {

@@ -4,7 +4,7 @@
 mod content_shape;
 mod signature_shape;
 
-pub(super) use content_shape::ContentShape;
+pub(super) use content_shape::{ContentShape, ValueRefusal};
 pub(super) use signature_shape::SignatureShape;
 
 use super::signature::SignatureRecord;
@@ -16,7 +16,8 @@ use super::payload::PayloadWire;
 use super::stored_reference::{NoTargets, ReferenceTargets};
 use super::{
     CommitClaim, DIGEST_LENGTH, FRAME_FIELDS, LinkCheck, LinkState, MalformedReason, PayloadBudget,
-    PayloadCheck, PayloadResourceError, PayloadState, REGISTRY_VERSION, StoredState, WireError,
+    PayloadCheck, PayloadResourceError, PayloadState, REGISTRY_VERSION, ReadFailure, StoredState,
+    WireError,
 };
 
 /// Frame types of GTS registry version 1.
@@ -291,10 +292,8 @@ pub(super) struct ElidedContent {
     pub(super) shape: Result<(), WireError>,
     /// The grammar of a type that registry three assigns (codes 21 to 26),
     /// which a segment of registry three or later applies in place of
-    /// `shape`: the first result judges enumeration values strictly, as a
-    /// segment of registry three needs, and the second leaves values above
-    /// the registry's assignments to a later reader.
-    pub(super) registered: [Result<(), WireError>; 2],
+    /// `shape`, with the first enumeration value the registry does not assign.
+    pub(super) registered: Result<Option<ValueRefusal>, WireError>,
     pub(super) empty_record: bool,
     pub(super) parity: Option<ParityClaim>,
     pub(super) identities: [Option<([u8; DIGEST_LENGTH], [u8; DIGEST_LENGTH])>; 2],
@@ -502,21 +501,28 @@ impl<'a> FrameEnvelope<'a> {
         kind: FrameType,
         payload: &[u8],
         registry: NonZeroU64,
-    ) -> Option<WireError> {
-        match kind {
+    ) -> Option<ReadFailure> {
+        let checked = match kind {
             FrameType::StatePage => {
                 let length = self.read_field(FrameField::DecodedLength).uint().ok()?;
                 super::working::check_page(self.read_field(FrameField::Content), length, registry)
-                    .err()
             }
             FrameType::Executable => super::working::check_descriptor(
                 self.read_field(FrameField::Content),
                 Fields::new(payload),
                 registry,
-            )
-            .err(),
-            _ => None,
-        }
+            ),
+            _ => return None,
+        };
+        Some(match checked.err()? {
+            super::working::Working::Malformed(error) => ReadFailure::Wire(error),
+            super::working::Working::Later(offset) => {
+                ReadFailure::Content(super::ContentError::UnknownEnumeration {
+                    code: kind as u64,
+                    offset,
+                })
+            }
+        })
     }
 
     pub(super) fn commit_claim(
@@ -619,14 +625,39 @@ impl<'a> FrameEnvelope<'a> {
         };
         let signature_error = self.check_signatures(registry).err();
         let payload = self.payload_wire(registry);
+        // P2-57 and P2-62: a content value the registry does not assign is
+        // judged only for a frame that is linked or healed.
+        let value = match frame_type {
+            Ok(code)
+                if outer.is_ok()
+                    && link.identity_error.is_none()
+                    && link.state != LinkState::Broken =>
+            {
+                self.content_value_refusal(code, registry)
+            }
+            _ => None,
+        };
+        let later_value = value.filter(|value| value.above && registry.get() > REGISTRY_VERSION);
+        let value_error = value
+            .filter(|_| later_value.is_none())
+            .map(|value| WireError::new(MalformedReason::UnregisteredValue, value.offset));
         let malformed = outer
             .err()
             .or(link.identity_error)
+            .or(value_error)
             .or_else(|| payload.grammar_error())
             .or(link.identifier_error)
             .or(signature_error)
             .or_else(|| self.plain_storage_error(known))
             .or_else(|| self.empty_signatures_error(known));
+        let unknown_type = match (unknown_type, later_value, frame_type, critical) {
+            (None, Some(_), Ok(code), Ok(critical)) if malformed.is_none() => Some(if critical {
+                UnknownFrameType::Critical(code)
+            } else {
+                UnknownFrameType::Noncritical(code)
+            }),
+            (unknown, ..) => unknown,
+        };
         let parity_envelope_damaged = known == Some(FrameType::Parity)
             && (malformed.is_some()
                 || self.field(FrameField::Storage) != [0x81, 1]
@@ -753,28 +784,36 @@ impl<'a> FrameEnvelope<'a> {
 
     /// The content grammar of `frame_type` under `registry`: codes 21 to 26
     /// take their own grammar only where the registry defines them, and are
-    /// closed values elsewhere.
-    fn check_content(&self, frame_type: u64, registry: NonZeroU64) -> Result<(), WireError> {
+    /// closed values elsewhere. An enumeration value that the registry does not
+    /// assign leaves the record well typed and is returned for the caller to
+    /// judge.
+    fn check_content(
+        &self,
+        frame_type: u64,
+        registry: NonZeroU64,
+    ) -> Result<Option<ValueRefusal>, WireError> {
         let registered = FrameType::registered_content(frame_type, registry);
-        let later = registry.get() > REGISTRY_VERSION;
         if let Some(content) = self.content_elision() {
             return if registered.is_some() {
-                content.registered[usize::from(later)]
+                content.registered
             } else {
-                content.shape
+                content.shape.map(|()| None)
             };
         }
         let fields = self.read_field(FrameField::Content);
         if let Some(kind) = registered {
             let mut shape = ContentShape::of_kind(kind, fields.offset());
-            if later {
-                shape = shape.lenient();
-            }
             shape.feed(fields.remaining())?;
-            shape.finish()
+            shape.finish_valued()
         } else {
-            check_content_shape(frame_type, fields)
+            check_content_shape(frame_type, fields).map(|()| None)
         }
+    }
+
+    /// The first enumeration value of the content record that the registry
+    /// does not assign, for a record that is well typed.
+    fn content_value_refusal(&self, frame_type: u64, registry: NonZeroU64) -> Option<ValueRefusal> {
+        self.check_content(frame_type, registry).ok().flatten()
     }
 
     pub(super) fn check_range_head(&self, registry: NonZeroU64) -> Result<(), WireError> {

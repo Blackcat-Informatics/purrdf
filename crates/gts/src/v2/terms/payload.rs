@@ -151,6 +151,15 @@ impl FormedBudget {
     }
 }
 
+/// The first fault of the payload grammar of a terms payload, judged before
+/// any count of its content record or any formed capacity.
+pub(in crate::v2) fn first_payload_fault(
+    bytes: &[u8],
+    registry: NonZeroU64,
+) -> Option<ContentError> {
+    Parsed::read(bytes, registry).err()
+}
+
 impl TermsHeader<'_> {
     /// Decode the verified payload associated with this terms header.
     ///
