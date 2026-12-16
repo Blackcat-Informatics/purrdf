@@ -850,14 +850,22 @@ impl ShaclDatasetView {
                         self.selected_graph,
                         Selection::Named(_) | Selection::Default
                     );
-                Either::Left(overlay_probe(
-                    source.as_ref(),
-                    s,
-                    p,
-                    o,
-                    g,
-                    full_selection.then_some(&self.selected_statements_empty),
-                ))
+                let mut empty = full_selection.then_some(&self.selected_statements_empty);
+                let mut rows = overlay_rows(source.as_ref(), s, g);
+                Either::Left(std::iter::from_fn(move || {
+                    for q in rows.by_ref() {
+                        // A predicate or object miss still witnesses a visible statement.
+                        empty = None;
+                        if overlay_matches(&q, p, o) {
+                            return Some(q);
+                        }
+                    }
+                    // Missing this hint only repeats a scan of the immutable source.
+                    if let Some(flag) = empty.take() {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    None
+                }))
             }
             Source::Composite(dense) => Either::Right(dense_overlay_probe(dense, s, p, o, g)),
             Source::Delta(dense) => Either::Right(dense_overlay_probe(dense, s, p, o, g)),
@@ -979,14 +987,15 @@ impl ProjectionDedup {
     }
 }
 
-fn overlay_probe<'a, D: DatasetView>(
-    source: &'a D,
+fn overlay_matches<I: Eq>(q: &QuadIds<I>, p: Option<I>, o: Option<I>) -> bool {
+    p.is_none_or(|id| q.p == id) && o.is_none_or(|id| q.o == id)
+}
+
+fn overlay_rows<D: DatasetView>(
+    source: &D,
     s: Option<D::Id>,
-    p: Option<D::Id>,
-    o: Option<D::Id>,
     g: GraphMatch<D::Id>,
-    empty: Option<&'a AtomicBool>,
-) -> impl Iterator<Item = QuadIds<D::Id>> + 'a {
+) -> impl Iterator<Item = QuadIds<D::Id>> + '_ {
     let reifiers = s
         .into_iter()
         .flat_map(|subject| source.reifier_quads_of(subject))
@@ -1012,23 +1021,7 @@ fn overlay_probe<'a, D: DatasetView>(
                 .annotation_quads()
                 .take(if s.is_none() { usize::MAX } else { 0 }),
         );
-    let mut rows = reifiers.chain(annotations).filter(move |q| g.matches(q.g));
-    let mut empty = empty;
-    std::iter::from_fn(move || {
-        for q in rows.by_ref() {
-            // A predicate or object miss still witnesses a visible statement.
-            empty = None;
-            if p.is_none_or(|id| q.p == id) && o.is_none_or(|id| q.o == id) {
-                return Some(q);
-            }
-        }
-        // The source is immutable. A concurrent reader missing this hint
-        // merely scans the same rows again.
-        if let Some(flag) = empty.take() {
-            flag.store(true, Ordering::Relaxed);
-        }
-        None
-    })
+    reifiers.chain(annotations).filter(move |q| g.matches(q.g))
 }
 
 // Composite and delta iterators contain several indexed source alternatives.
@@ -1053,15 +1046,15 @@ where
     for<'a> D: DatasetView<ReadError = Infallible, TermGuard<'a> = TermRef<'a, <D as DatasetView>::Id>>
         + 'static,
 {
+    let p = p.map(|id| dense.source_id(id));
+    let o = o.map(|id| dense.source_id(id));
     boxed(
-        overlay_probe(
+        overlay_rows(
             dense.source.as_ref(),
             s.map(|id| dense.source_id(id)),
-            p.map(|id| dense.source_id(id)),
-            o.map(|id| dense.source_id(id)),
             dense.graph(g),
-            None,
         )
+        .filter(move |q| overlay_matches(q, p, o))
         .map(|q| dense.quad(q)),
     )
 }

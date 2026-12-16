@@ -300,7 +300,9 @@ indexes. An exhausted scan
 over all subjects can prove that the selected graph has no reifiers or
 annotations. The view remembers that fact and skips those tables on
 later probes. A predicate or object mismatch alone cannot prove absence.
-Composite and delta unions retain general duplicate detection.
+Composite and delta unions retain general duplicate detection. Their boxed
+iterators filter the requested predicates and objects without carrying the
+native graph's empty-statement hint.
 
 Run `cargo bench -p purrdf-shapes --bench resource_counts -- --counts`
 on Linux for allocation reports and retired user instructions. Validation
