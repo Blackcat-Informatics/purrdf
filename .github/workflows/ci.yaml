@@ -438,6 +438,9 @@ jobs:
         if: matrix.shard == 'lib'
         uses: ./.github/actions/binaryen-toolchain
 
+      - name: Mark the beginning of native timing collection
+        run: touch "$RUNNER_TEMP/shard-start"
+
       - name: Run this workspace test shard
         # A hosted x86_64 runner guarantees only the SSE2 baseline, so SSE2 is the one
         # vector path of each family this job requires; the distance, kNN and HNSW
@@ -448,9 +451,7 @@ jobs:
           PURRDF_REQUIRE_SIMD_PATHS: distance:portable,distance:sse2,blake3:sse2,deflate:sse2,csv:sse2
           CARGO_UNSTABLE_BUILD_ANALYSIS: 'true'
           CARGO_BUILD_ANALYSIS_ENABLED: 'true'
-        run: |
-          touch "$RUNNER_TEMP/shard-start"
-          make test-shard SHARD=${{ matrix.shard }}
+        run: make test-shard SHARD=${{ matrix.shard }}
 
       # Nested builds also run Cargo. Select the timed session explicitly
       # and exclude reports from restored target directories.
