@@ -13,6 +13,9 @@
 
 #[path = "../examples/certification/openssl.rs"]
 mod openssl;
+#[path = "support/p11.rs"]
+mod p11;
+use p11::load;
 use purrdf_gts::v2::{
     FrameField, Item,
     certification::{
@@ -24,7 +27,6 @@ use purrdf_hash::{hex, sha2::Sha512};
 use purrdf_lex::{cbor, json};
 use std::path::Path;
 
-const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/v2/P11");
 const LIMITS: Limits = Limits {
     bytes: 200_000,
     items: 100,
@@ -34,10 +36,6 @@ const LIMITS: Limits = Limits {
     crypto_operations: 400,
     evidence_bytes: 200_000,
 };
-fn load(name: &str) -> Vec<u8> {
-    std::fs::read(Path::new(DIR).join(name)).unwrap()
-}
-
 fn granted(name: &str, manifest: &json::Value) -> openssl::Grant {
     let row = &manifest["grant_sequences"][name];
     openssl::Grant {

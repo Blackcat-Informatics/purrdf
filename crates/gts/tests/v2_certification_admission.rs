@@ -8,6 +8,9 @@
 //! no WebAssembly branch, so `docs/WASM_TESTING.md` gives them no
 //! WebAssembly execution. They read their fixtures from the filesystem.
 
+#[path = "support/p11.rs"]
+mod p11;
+use p11::load;
 use purrdf_gts::v2::{
     FrameField, FrameRecordFinding, FrameType, Header, Item, MalformedReason, Range, RdfGraph,
     ReadCapacity, ReadGraph, read,
@@ -17,14 +20,8 @@ use purrdf_lex::{
     cbor::{self, Value, head},
     json,
 };
-use std::path::Path;
 
-const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/v2/P11");
 const HEADER: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-
-fn load(name: &str) -> Vec<u8> {
-    std::fs::read(Path::new(DIR).join(name)).unwrap()
-}
 
 /// The editable parts of a carrier; `assemble` repairs digests, identifiers
 /// and the commit root after each edit.

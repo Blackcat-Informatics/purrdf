@@ -461,12 +461,7 @@ fn rdf_fold(rows: u32) -> RdfFold {
 /// Deterministic incompressible bytes.
 fn noise(length: usize, mut state: u64) -> Vec<u8> {
     (0..length)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state.to_le_bytes()[0]
-        })
+        .map(|_| purrdf_hash::mix::splitmix64_next(&mut state).to_le_bytes()[0])
         .collect()
 }
 
@@ -486,7 +481,7 @@ fn reused_segment(reuse: PayloadReuse) -> (Vec<u8>, ReuseCounters) {
 }
 
 fn reused_segment_with(mut writer: SegmentWriter<Vec<u8>>) -> (Vec<u8>, ReuseCounters) {
-    let data = noise(600 << 10, 0x9e37_79b9_7f4a_7c15);
+    let data = noise(600 << 10, 0x0dd5);
     writer.add_chunked_blob(&data, None).unwrap();
     let mut longer = data;
     longer.extend_from_slice(b"a different tail");

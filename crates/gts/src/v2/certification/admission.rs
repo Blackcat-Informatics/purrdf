@@ -7,12 +7,14 @@
 //! placement. It decodes no DER, hashes no prefix and evaluates no evidence;
 //! those claims belong to the explicit certification operations.
 
+use purrdf_hash::Domain;
+
 use crate::v2::fields::Fields;
 use crate::v2::{MalformedReason, WireError};
 
 /// The largest decoded certification payload, checked before parsing.
 const MAX_PAYLOAD: usize = 1 << 20;
-const DOMAIN: &str = "gts2 certification";
+const DOMAIN: Domain = Domain::new(b"gts2 certification");
 const MAX_CRLS: u64 = 16;
 const DIGEST_WIDTH: usize = 64;
 const ARCHIVE_WIDTH: usize = 32;
@@ -232,7 +234,7 @@ fn check_statement(mut fields: Fields<'_>, header_offset: u64) -> Result<Stateme
     };
     fields.record(10)?;
     let at = fields.offset();
-    if fields.text()? != DOMAIN {
+    if fields.text()? != DOMAIN.as_str() {
         return Err(WireError::new(ForbiddenCombination, at));
     }
     fields.fixed_uint(1, OutOfRange)?;
