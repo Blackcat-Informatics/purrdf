@@ -28,17 +28,17 @@
 
 ### Typed JSON and CBOR
 
-- JSON writes to the sink as events arrive. Reads and writes use an admitted
-  ordered index for decoded names in each open object. Reads borrow unescaped
-  names and text, and check decoded length before allocating escaped text.
-  Writes admit one copy per member name because its event borrow ends before
-  the next member.
+- JSON streams events to the sink. Each open object reserves four borrowed
+  names inline and an ordered index for overflow and owned names. Static
+  record fields use their model path when the emitted name matches exactly.
+  Dynamic names retain a copy. Small records trade a larger frame for fewer
+  allocations. Integer output uses a stack buffer.
 - CBOR validates strings in place and retains a sparse array and map extent
   index instead of traversing each nested subtree again. Definite text and
   bytes still borrow the input. The writer links encoded pieces at compound
   close and compares map keys across those pieces in byte order. An output
   item is assembled once when ready to send to the sink. Scratch includes
-  the encoded pieces, their links and the contiguous sink buffer.
+  one growing byte arena, range links and the final contiguous sink buffer.
 
 ### External enums and maps
 
@@ -127,9 +127,15 @@ uses the same JSON records, borrowed fields and fresh output buffers for the
 derived, handwritten and external baseline mappings. It measures reads and
 writes separately and keeps the counting allocator out of the timing binary.
 
-The recorded results show the derived and handwritten mappings requesting the
-same allocations as each other and retaining the same bytes as the external
-baseline. They
-also show the external baseline requesting far fewer transient allocations and
-decoding about eight times faster on 256 records. Treat that gap as the
-measured cost of this workload. The comparison does not isolate its cause.
+The derived and handwritten mappings have identical allocation counts.
+At 256 records each uses ten allocations to decode and fourteen to encode.
+The external baseline uses seven and twelve respectively. The derived
+decoder takes about four times as long as the external baseline on this
+input.
+
+`cargo bench -p purrdf-model --bench codec_allocs` checks round trips and
+reports allocation counts, requested bytes, retained bytes and peak working
+bytes separately for JSON and CBOR. The fixture defaults to 256 records.
+Set `PURRDF_MODEL_ROWS` to vary the count. Append `-- --counts` on Linux
+to collect retired user instructions through perf. The input, fixture and
+round-trip comparison are outside each measurement window.

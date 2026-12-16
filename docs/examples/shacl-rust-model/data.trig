@@ -1,9 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 @prefix ex: <https://example.org/> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 ex:selected {
     ex:book a ex:Book ; ex:rank 2 ; ex:limit 10 ; ex:offset "-1"^^xsd:negativeInteger ; ex:author ex:person ; ex:note_label "a", "b" .
+    ex:second a ex:Book ; ex:muted false ; ex:rank 1 ; ex:limit 10 ; ex:author ex:person .
+    ex:prior rdf:reifies <<( ex:book ex:rank 2 )>> ; ex:source ex:original .
     ex:book ex:muted true ; ex:context "retained" .
     ex:person a ex:Person ; ex:name "Ada" .
 }

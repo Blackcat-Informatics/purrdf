@@ -130,7 +130,7 @@ fn number(
 
 enum Container<'de> {
     Array,
-    Object(lex::MemberNames<'de>),
+    Object(lex::MemberNames<'de, 4>),
 }
 
 /// Event reader over borrowed JSON input.
@@ -336,7 +336,7 @@ struct Frame {
     count: usize,
     expected: Option<usize>,
     pending_value: bool,
-    names: lex::MemberNames<'static>,
+    names: lex::MemberNames<'static, 4>,
 }
 
 /// Streaming writer for compact JSON. After a failed event, the writer
@@ -404,10 +404,13 @@ impl<S: Sink + ?Sized> Compact<'_, S> {
         path: &ModelPath<'_>,
         value: impl fmt::Display,
     ) -> Result<(), ModelError> {
-        let text = Memory::new(&mut Resident)
-            .format(&value)
-            .map_err(|cause| ModelError::storage(path, cause))?;
-        self.bytes(path, text.as_bytes())
+        use std::io::Write as _;
+        // A 128-bit integer has at most 39 decimal digits and one sign.
+        let mut digits = [0; 40];
+        let mut out = digits.as_mut_slice();
+        write!(out, "{value}").map_err(|error| ModelError::sink(path, error))?;
+        let used = 40 - out.len();
+        self.bytes(path, &digits[..used])
     }
 
     fn value(&mut self, path: &ModelPath<'_>, null: bool) -> Result<(), ModelError> {
@@ -482,10 +485,13 @@ impl<S: Sink + ?Sized> Compact<'_, S> {
             .checked_add(usize::from(comma))
             .ok_or_else(|| ModelError::storage(path, StorageError::SizeOverflow))?;
         let storage = frame.names.table_storage_bytes();
-        frame
-            .names
-            .remember_copy(text, at, &mut Memory::resume(&mut Resident, storage))
-            .map_err(|cause| malformed(path, "unique JSON object member", cause))?;
+        let mut resident = Resident;
+        let mut memory = Memory::resume(&mut resident, storage);
+        match path.field_name(text) {
+            Some(name) => frame.names.remember(&Cow::Borrowed(name), at, &mut memory),
+            None => frame.names.remember_copy(text, at, &mut memory),
+        }
+        .map_err(|cause| malformed(path, "unique JSON object member", cause))?;
         frame.pending_value = true;
         if comma {
             self.bytes(path, b",")?;

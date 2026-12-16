@@ -192,13 +192,25 @@ impl<'a> Str<'a> {
 }
 
 /// Decoded names already admitted for one JSON object.
-#[derive(Debug, Default)]
-pub struct MemberNames<'a>(OrderedTable<Cow<'a, str>, ()>);
+#[derive(Debug)]
+pub struct MemberNames<'a, const INLINE: usize = 0> {
+    table: OrderedTable<Cow<'a, str>, ()>,
+    borrowed: [Option<&'a str>; INLINE],
+}
 
-impl<'a> MemberNames<'a> {
+impl<const INLINE: usize> Default for MemberNames<'_, INLINE> {
+    fn default() -> Self {
+        Self {
+            table: OrderedTable::default(),
+            borrowed: [None; INLINE],
+        }
+    }
+}
+
+impl<'a, const INLINE: usize> MemberNames<'a, INLINE> {
     /// Bytes held by the name index, exclusive of decoded text.
     pub const fn table_storage_bytes(&self) -> usize {
-        match self.0.storage_bytes() {
+        match self.table.storage_bytes() {
             Ok(bytes) => bytes,
             // An allocated Vec already satisfies its physical array layout.
             Err(_) => unreachable!(),
@@ -221,6 +233,25 @@ impl<'a> MemberNames<'a> {
         at: usize,
         memory: &mut Memory<'_, S>,
     ) -> Result<(), Error> {
+        // Only store borrowed spellings inline until the first owned key or
+        // overflow. Later keys must check both indexes before insertion.
+        if INLINE != 0
+            && self.table.is_empty()
+            && let Cow::Borrowed(name) = text
+        {
+            for slot in &mut self.borrowed {
+                match slot {
+                    Some(earlier) if earlier == name => {
+                        return Err(Error::new(ErrorKind::DuplicateMember, at));
+                    }
+                    Some(_) => {}
+                    None => {
+                        *slot = Some(name);
+                        return Ok(());
+                    }
+                }
+            }
+        }
         self.remember_with(text, at, memory, |memory| match text {
             Cow::Borrowed(text) => Ok(Cow::Borrowed(*text)),
             Cow::Owned(text) => memory.string(text).map(Cow::Owned),
@@ -255,7 +286,7 @@ impl<'a> MemberNames<'a> {
         let storage = |cause| Error::new(ErrorKind::Storage(cause), at);
         self.admit_name(text, at, memory)?;
         let retained = retain(memory).map_err(storage)?;
-        self.0.insert(retained, (), memory).map_err(storage)?;
+        self.table.insert(retained, (), memory).map_err(storage)?;
         Ok(())
     }
 
@@ -265,10 +296,11 @@ impl<'a> MemberNames<'a> {
         at: usize,
         memory: &mut Memory<'_, S>,
     ) -> Result<(), Error> {
-        if self.0.get_by(|name| text.cmp(name)).is_some() {
+        if self.borrowed.contains(&Some(text)) || self.table.get_by(|name| text.cmp(name)).is_some()
+        {
             return Err(Error::new(ErrorKind::DuplicateMember, at));
         }
-        self.0
+        self.table
             .reserve_insert(memory)
             .map_err(|cause| Error::new(ErrorKind::Storage(cause), at))
     }
@@ -1265,7 +1297,7 @@ impl<'a> Reader<'a> {
                                 return Err(error);
                             }
                             names
-                                .0
+                                .table
                                 .insert(decoded, (), memory)
                                 .map_err(|error| self.error(ErrorKind::Storage(error)))?;
                         } else {
@@ -1382,10 +1414,10 @@ fn release_names<S: Admission + ?Sized>(
     mut names: MemberNames<'_>,
     memory: &mut Memory<'_, S>,
 ) -> Result<(), StorageError> {
-    while let Some((name, ())) = names.0.pop_first() {
+    while let Some((name, ())) = names.table.pop_first() {
         release_text(name, memory)?;
     }
-    names.0.release(memory)
+    names.table.release(memory)
 }
 
 /// Read `text` as one JSON document under [`Limits::DEFAULT`].

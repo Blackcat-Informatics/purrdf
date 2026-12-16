@@ -29,9 +29,8 @@ use std::sync::Arc;
 
 use purrdf::model::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf::model::layout::{
-    AccessError, DictionarySpec, EntrySpec, FieldSpec, InstanceId, Kind, KindSpec, Layout,
-    LayoutSpec, PhysicalSpec, PlacementSpec, RecordSpec, RegionSpec, SchemaSpec, StateImage,
-    TableSpec, Value,
+    AccessError, DictionarySpec, FieldSpec, InstanceId, Kind, KindSpec, Layout, LayoutSpec,
+    PhysicalSpec, PlacementSpec, RecordSpec, RegionSpec, SchemaSpec, StateImage, TableSpec, Value,
 };
 use purrdf::model::{InputLimits, Model, json::Json};
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
@@ -50,13 +49,13 @@ struct WireLayout {
     size: u64,
     fields: Vec<WireField>,
     #[model(default)]
-    dictionaries: Vec<WireDictionary>,
+    dictionaries: Vec<DictionarySpec>,
     #[model(default)]
     tables: Vec<WireTable>,
     #[model(default)]
-    records: Vec<WireRecord>,
+    records: Vec<RecordSpec>,
     #[model(default)]
-    reserved: Vec<WireRegion>,
+    reserved: Vec<RegionSpec>,
 }
 
 #[derive(Model)]
@@ -93,40 +92,10 @@ struct WireField {
 
 #[derive(Model)]
 #[model(crate = ::purrdf::model)]
-struct WireDictionary {
-    id: u32,
-    name: String,
-    entries: Vec<WireEntry>,
-}
-
-#[derive(Model)]
-#[model(crate = ::purrdf::model)]
-struct WireEntry {
-    code: u64,
-    name: String,
-}
-
-#[derive(Model)]
-#[model(crate = ::purrdf::model)]
 struct WireTable {
     id: u32,
     name: String,
     values: Vec<String>,
-}
-
-#[derive(Model)]
-#[model(crate = ::purrdf::model)]
-struct WireRecord {
-    id: u32,
-    name: String,
-    members: Vec<u32>,
-}
-
-#[derive(Model)]
-#[model(crate = ::purrdf::model)]
-struct WireRegion {
-    bit_offset: u64,
-    bits: u64,
 }
 
 /// A refused declaration or host value, with its stable code. A refusal
@@ -210,7 +179,8 @@ fn need<T>(field: &WireField, value: Option<T>, parameter: &str) -> Result<T, Re
     })
 }
 
-fn kind(field: &WireField) -> Result<KindSpec, Refusal> {
+fn kind(field: &mut WireField) -> Result<KindSpec, Refusal> {
+    let unit = field.unit.take();
     Ok(match field.kind.as_str() {
         "unsigned" => KindSpec::Unsigned {
             bits: need(field, field.bits, "bits")?,
@@ -222,7 +192,7 @@ fn kind(field: &WireField) -> Result<KindSpec, Refusal> {
             bits: need(field, field.bits, "bits")?,
             signed: need(field, field.signed, "signed")?,
             exponent: need(field, field.exponent, "exponent")?,
-            unit: need(field, field.unit.clone(), "unit")?,
+            unit: need(field, unit, "unit")?,
         },
         "boolean" => KindSpec::Boolean,
         "enum" => KindSpec::Enum {
@@ -253,10 +223,18 @@ pub(crate) fn compile(declaration: &str) -> Result<StateImage, Refusal> {
         },
     )
     .map_err(|error| Refusal::native(&error))?;
-    let mut fields = Vec::with_capacity(wire.fields.len());
-    let mut placements = Vec::with_capacity(wire.fields.len());
-    for field in wire.fields {
-        let kind = kind(&field)?;
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    let mut fields = Vec::new();
+    let mut placements = Vec::new();
+    memory
+        .reserve(&mut fields, wire.fields.len())
+        .map_err(|cause| Refusal::native(&cause))?;
+    memory
+        .reserve(&mut placements, wire.fields.len())
+        .map_err(|cause| Refusal::native(&cause))?;
+    for mut field in wire.fields {
+        let kind = kind(&mut field)?;
         placements.push(PlacementSpec {
             field: field.id,
             bit_offset: field.bit_offset,
@@ -273,52 +251,24 @@ pub(crate) fn compile(declaration: &str) -> Result<StateImage, Refusal> {
     let spec = LayoutSpec {
         schema: SchemaSpec {
             fields,
-            records: wire
-                .records
-                .into_iter()
-                .map(|record| RecordSpec {
-                    id: record.id,
-                    name: record.name,
-                    members: record.members,
+            records: wire.records,
+            dictionaries: wire.dictionaries,
+            tables: memory
+                .try_map(wire.tables, |table, memory| {
+                    Ok::<_, StorageError>(TableSpec {
+                        id: table.id,
+                        name: table.name,
+                        values: memory.try_map(table.values, |value, _| {
+                            Ok::<_, StorageError>(value.into_bytes())
+                        })?,
+                    })
                 })
-                .collect(),
-            dictionaries: wire
-                .dictionaries
-                .into_iter()
-                .map(|dictionary| DictionarySpec {
-                    id: dictionary.id,
-                    name: dictionary.name,
-                    entries: dictionary
-                        .entries
-                        .into_iter()
-                        .map(|entry| EntrySpec {
-                            code: entry.code,
-                            name: entry.name,
-                        })
-                        .collect(),
-                })
-                .collect(),
-            tables: wire
-                .tables
-                .into_iter()
-                .map(|table| TableSpec {
-                    id: table.id,
-                    name: table.name,
-                    values: table.values.into_iter().map(String::into_bytes).collect(),
-                })
-                .collect(),
+                .map_err(|cause| Refusal::native(&cause))?,
         },
         physical: PhysicalSpec {
             size: wire.size,
             placements,
-            reserved: wire
-                .reserved
-                .into_iter()
-                .map(|region| RegionSpec {
-                    bit_offset: region.bit_offset,
-                    bits: region.bits,
-                })
-                .collect(),
+            reserved: wire.reserved,
         },
     };
     let layout = Arc::new(Layout::compile(spec).map_err(|error| Refusal::native(&error))?);

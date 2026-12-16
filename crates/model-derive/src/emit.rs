@@ -69,6 +69,7 @@ enum Mode {
     Decode,
     Describe,
     Names,
+    Resource,
 }
 
 struct Emitter<'a> {
@@ -123,7 +124,12 @@ impl<'a> Emitter<'a> {
         );
         out.push_str(&self.implementation("Describe", Mode::Describe, &describe));
         match &self.item.body {
-            Body::Struct(Fields::Record(fields)) => out.push_str(&self.record(fields)),
+            Body::Struct(Fields::Record(fields)) => {
+                out.push_str(&self.record(fields));
+                if let Some(resource) = &self.item.attributes.resource {
+                    out.push_str(&self.resource(fields, resource));
+                }
+            }
             Body::Struct(fields) => out.push_str(&self.positional_struct(fields)),
             Body::Enum(variants) => out.push_str(&self.enumeration(variants)),
         }
@@ -149,7 +155,10 @@ impl<'a> Emitter<'a> {
             params.insert(0, self.de.clone());
         }
         for field in self.all_fields() {
-            if matches!(mode, Mode::Decode) && takes_default(&field.attributes) {
+            if (matches!(mode, Mode::Decode)
+                || (matches!(mode, Mode::Resource) && field.attributes.skip.is_some()))
+                && takes_default(&field.attributes)
+            {
                 bounds.insert(format!("{}: ::core::default::Default", field.ty));
             }
             if field.attributes.skip.is_some() {
@@ -171,6 +180,23 @@ impl<'a> Emitter<'a> {
                     }
                 }
             }
+            if matches!(mode, Mode::Resource) {
+                let resource = self
+                    .item
+                    .attributes
+                    .resource
+                    .as_deref()
+                    .expect("resource derive");
+                let contract = if field.attributes.flatten.is_some() {
+                    "ResourceModel"
+                } else {
+                    "ResourceField"
+                };
+                if uses_generic && !refers_to_model(&field.ty, &self.item.name) {
+                    bounds.insert(format!("{}: {resource}::{contract}", field.ty));
+                }
+                continue;
+            }
             if field.attributes.with.is_some() {
                 continue;
             }
@@ -180,6 +206,7 @@ impl<'a> Emitter<'a> {
                     Mode::Decode => format!("{base}::DecodeRecord<{}> + {base}::Describe", self.de),
                     Mode::Describe => format!("{base}::Describe"),
                     Mode::Names => format!("{base}::RecordNames"),
+                    Mode::Resource => unreachable!(),
                 };
                 bounds.insert(format!("{}: {trait_}", field.ty));
                 continue;
@@ -190,7 +217,7 @@ impl<'a> Emitter<'a> {
                     Mode::Encode => format!("{base}::Encode"),
                     Mode::Decode => format!("{base}::Decode<{}> + {base}::Describe", self.de),
                     Mode::Describe => format!("{base}::Describe"),
-                    Mode::Names => continue,
+                    Mode::Names | Mode::Resource => continue,
                 };
                 bounds.insert(format!("{}: {trait_}", field.ty));
             }
@@ -291,6 +318,54 @@ impl<'a> Emitter<'a> {
             Fields::Record(_) => unreachable!("record generation uses field dispatch"),
         };
         self.encode_impl(&encode) + &self.decode_impl(&decode)
+    }
+
+    fn resource(&self, fields: &[Field], rdf: &str) -> String {
+        let local = &self.local;
+        let dataset = unused_name("PurrdfDataset", &self.item.identifiers);
+        let mut read = String::new();
+        let mut write = String::new();
+        for field in fields {
+            let member = field.name.as_deref().expect("named resource field");
+            let key = field_name(field);
+            if field.attributes.skip.is_some() {
+                let default = default_fn(&field.attributes)
+                    .unwrap_or_else(|| "::core::default::Default::default".to_owned());
+                append(&mut read, format_args!("{member}: {default}(),"));
+            } else if field.attributes.flatten.is_some() {
+                append(
+                    &mut read,
+                    format_args!("{member}: {rdf}::ResourceModel::read({local}reader)?,"),
+                );
+                append(
+                    &mut write,
+                    format_args!("{rdf}::ResourceModel::write(&self.{member}, {local}writer)?;"),
+                );
+            } else {
+                append(
+                    &mut read,
+                    format_args!(
+                        "{member}: {rdf}::ResourceField::read_field({local}reader, {key:?})?,"
+                    ),
+                );
+                append(
+                    &mut write,
+                    format_args!(
+                        "{rdf}::ResourceField::write_field(&self.{member}, {local}writer, {key:?})?;"
+                    ),
+                );
+            }
+        }
+        self.trait_impl(&format!("{rdf}::ResourceModel"), Mode::Resource, &format!(
+            "fn read<{dataset}: {rdf}::DatasetView>({local}reader: &mut {rdf}::ResourceReader<'_, {dataset}>)
+             -> ::core::result::Result<Self, {rdf}::ReadError<{dataset}::ReadError>> {{
+                {OK}(Self {{ {read} }})
+             }}
+             fn write(&self, {local}writer: &mut {rdf}::ResourceWriter<'_>)
+             -> ::core::result::Result<(), {rdf}::Fault> {{
+                {write} {OK}(())
+             }}"
+        ))
     }
 
     fn record(&self, fields: &[Field]) -> String {

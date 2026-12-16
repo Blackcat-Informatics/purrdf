@@ -13,6 +13,8 @@ use purrdf_xsd::{XsdDatatype, XsdValue, value::ParsedValue};
 use super::{ResourceTerm, ValueError, ValueKind, text};
 
 /// A neutral scalar model represented by an exact canonical XSD literal.
+/// Its document description and events are the wrapped scalar's own, so
+/// codecs and the RDF mapping see the same scalar shape.
 ///
 /// The neutral shape must be text, character, Boolean, integer, float, or
 /// bytes, and it must agree with the declared XSD datatype family.
@@ -44,12 +46,17 @@ impl<T: Encode + for<'de> Decode<'de>> ResourceTerm for ModelLiteral<T> {
             return Err(ValueError::Representation);
         }
         let shape = describe().shape;
-        let scalar = parse_scalar(&lexical_form, datatype, shape)?;
-        let mut resident = Resident;
-        let mut memory = Memory::new(&mut resident);
-        if scalar_text(&scalar, datatype, &mut memory)? != lexical_form {
-            return Err(ValueError::LexicalIdentity);
-        }
+        let scalar = if datatype == XsdDatatype::String && matches!(shape, Shape::Text) {
+            Scalar::Text(Cow::Owned(lexical_form))
+        } else {
+            let scalar = parse_scalar(&lexical_form, datatype, shape)?;
+            let mut resident = Resident;
+            let mut memory = Memory::new(&mut resident);
+            if scalar_text(&scalar, datatype, &mut memory)? != lexical_form {
+                return Err(ValueError::LexicalIdentity);
+            }
+            scalar
+        };
         let path = ModelPath::root();
         let mut reader = LiteralReader(Some(scalar));
         let result = T::decode(&path, &mut reader)?;
@@ -64,22 +71,57 @@ impl<T: Encode + for<'de> Decode<'de>> ResourceTerm for ModelLiteral<T> {
         kind: ValueKind<'_>,
         _: &GraphSelector,
     ) -> Result<Cow<'_, TermValue>, ValueError> {
-        let ValueKind::Literal { datatype, describe } = kind else {
-            return Err(ValueError::Representation);
-        };
-        let path = ModelPath::root();
-        let mut writer = LiteralWriter {
-            datatype,
-            shape: describe().shape,
-            term: None,
-        };
-        self.0.encode(&path, &mut writer)?;
-        writer.finish(&path)?;
-        writer
-            .term
-            .map(Cow::Owned)
-            .ok_or(ValueError::Representation)
+        encoded_term(&self.0, kind).map(Cow::Owned)
     }
+}
+
+macro_rules! literal_terms {
+    ($($ty:ty),+) => {$(
+        impl ResourceTerm for $ty {
+            fn from_term(term: TermValue, kind: ValueKind<'_>, graph: &GraphSelector) -> Result<Self, ValueError> {
+                ModelLiteral::<Self>::from_term(term, kind, graph).map(|literal| literal.0)
+            }
+            fn to_term(&self, kind: ValueKind<'_>, _: &GraphSelector) -> Result<Cow<'_, TermValue>, ValueError> {
+                encoded_term(self, kind).map(Cow::Owned)
+            }
+        }
+    )+};
+}
+
+literal_terms!(
+    String,
+    char,
+    bool,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    usize,
+    f32,
+    f64,
+    purrdf_model::Bytes
+);
+
+fn encoded_term(value: &impl Encode, kind: ValueKind<'_>) -> Result<TermValue, ValueError> {
+    let ValueKind::Literal { datatype, describe } = kind else {
+        return Err(ValueError::Representation);
+    };
+    let path = ModelPath::root();
+    let mut writer = LiteralWriter {
+        datatype,
+        shape: describe().shape,
+        term: None,
+    };
+    value.encode(&path, &mut writer)?;
+    writer.finish(&path)?;
+    writer.term.ok_or(ValueError::Representation)
 }
 
 pub(super) fn parse_scalar(
@@ -174,12 +216,33 @@ fn write_scalar(
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
     let lexical = scalar_text(scalar, datatype, &mut memory)?;
-    let parsed = parse_scalar(&lexical, datatype, shape)?;
-    if core::mem::discriminant(scalar) != core::mem::discriminant(&parsed) {
-        return Err(ValueError::Representation);
-    }
-    if scalar_text(&parsed, datatype, &mut memory)? != lexical {
-        return Err(ValueError::LexicalIdentity);
+    // These formatters produce canonical forms over the entire Rust domain.
+    // Restricted integer types and derived strings still need facet validation.
+    let canonical = matches!(
+        (datatype, shape, scalar),
+        (XsdDatatype::String, Shape::Text, Scalar::Text(_))
+            | (XsdDatatype::String, Shape::Char, Scalar::Char(_))
+            | (XsdDatatype::Integer, Shape::Signed(_), Scalar::Signed(_))
+            | (
+                XsdDatatype::Integer,
+                Shape::Unsigned(_),
+                Scalar::Unsigned(_)
+            )
+            | (XsdDatatype::Boolean, Shape::Bool, Scalar::Bool(_))
+            | (
+                XsdDatatype::Base64Binary | XsdDatatype::HexBinary,
+                Shape::Bytes,
+                Scalar::Bytes(_)
+            )
+    );
+    if !canonical {
+        let parsed = parse_scalar(&lexical, datatype, shape)?;
+        if core::mem::discriminant(scalar) != core::mem::discriminant(&parsed) {
+            return Err(ValueError::Representation);
+        }
+        if scalar_text(&parsed, datatype, &mut memory)? != lexical {
+            return Err(ValueError::LexicalIdentity);
+        }
     }
     Ok(TermValue::Literal {
         lexical_form: lexical,

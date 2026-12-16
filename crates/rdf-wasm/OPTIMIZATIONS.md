@@ -90,3 +90,10 @@ changes.
 The benches `benches/query_engine_reuse.rs` and `js/bench/parse.bench.mjs` are
 report-only. `parse.bench.mjs` reads `BENCH_TRIPLES`, `BENCH_ITERS` and
 `BENCH_WARMUP`; its run time and memory grow with the triple count.
+
+## Fixed state declarations
+
+The model decoder reads record, dictionary and reserved range declarations
+directly into layout specifications. Compilation moves unit strings and
+table payloads into their destinations and reserves both field vectors
+using the decoded count.

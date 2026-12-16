@@ -7,8 +7,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use purrdf_core::{
-    FastMap, FastSet, GraphSelector, NonIriPredicate, RdfDataset, RdfDatasetBuilder, RdfDiagnostic,
-    RdfLiteral, TermId,
+    FastMap, FastSet, GraphSelector, RdfDataset, RdfDatasetBuilder, RdfDiagnostic, RdfLiteral,
+    TermId,
 };
 use purrdf_iri::vocab::{rdf, sh};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
@@ -59,8 +59,6 @@ pub enum RustModelError {
     },
     /// The requested data graph is not an exact supported RDF graph.
     GraphSelector(Box<Fault>),
-    /// The selected graph name has no owned RDF term form.
-    GraphName(NonIriPredicate),
     /// The selected native data or emitted shape graph could not be built.
     Graph(Box<RdfDiagnostic>),
     /// Native storage admission refused.
@@ -83,7 +81,6 @@ impl purrdf_hash::error::StructuredError for RustModelError {
             "name" => Text(name), "reason" => Text(reason)
         },
         GraphSelector(cause) => "shacl-rust-model-graph-selector" { "cause" => Cause(cause.as_ref()) },
-        GraphName(cause) => "shacl-rust-model-graph-name" { "cause" => Cause(cause) },
         Graph(cause) => "shacl-rust-model-graph" { "cause" => Cause(cause.as_ref()) },
         Storage(cause) => "shacl-rust-model-storage" { "cause" => Cause(cause) },
         Validation(cause) => "shacl-rust-model-validation" { "cause" => Cause(cause.as_ref()) },
@@ -115,7 +112,6 @@ impl fmt::Display for RustModelError {
                 write!(f, "resource shape binding {name:?}: {reason}")
             }
             Self::GraphSelector(error) => error.fmt(f),
-            Self::GraphName(error) => error.fmt(f),
             Self::Graph(error) => error.fmt(f),
             Self::Storage(error) => error.fmt(f),
             Self::Validation(error) => error.fmt(f),
@@ -128,7 +124,6 @@ impl std::error::Error for RustModelError {
         match self {
             Self::Schema(error) => Some(error.as_ref()),
             Self::GraphSelector(error) => Some(error.as_ref()),
-            Self::GraphName(error) => Some(error),
             Self::Graph(error) => Some(error.as_ref()),
             Self::Storage(error) => Some(error),
             Self::Validation(error) => Some(error.as_ref()),
@@ -162,22 +157,81 @@ impl From<crate::json_schema::SchemaCompileError> for RustModelError {
 /// native validation failure. A graph that violates a shape returns its
 /// complete report rather than a mapping error.
 pub fn validate_resource_graph(
-    data: &RdfDataset,
+    data: &Arc<RdfDataset>,
     graph: &GraphSelector,
     shapes: &Shapes,
 ) -> Result<ValidationReport, RustModelError> {
+    let selected = resource_data(data, graph, shapes)?;
+    crate::engine::validate_with(&selected, shapes).map_err(validation_error)
+}
+
+impl crate::engine::PreparedShapes {
+    /// Bind only the requested graph. An absent graph is empty. A declared
+    /// shapes graph remains visible to SHACL-SPARQL under its own name.
+    ///
+    /// # Errors
+    /// Refuses invalid selectors, failed admission or target acquisition.
+    pub fn bind_resource_graph(
+        &self,
+        data: &Arc<RdfDataset>,
+        graph: &GraphSelector,
+    ) -> Result<crate::engine::PreparedValidator, RustModelError> {
+        self.bind(resource_data(data, graph, self.shapes())?)
+            .map_err(validation_error)
+    }
+}
+
+fn validation_error(error: ShapesError) -> RustModelError {
+    RustModelError::boxed(error, RustModelError::Validation)
+}
+
+fn resource_data(
+    data: &Arc<RdfDataset>,
+    graph: &GraphSelector,
+    shapes: &Shapes,
+) -> Result<crate::data::ShaclData, RustModelError> {
+    use crate::data_view::ShaclDatasetView;
+    use purrdf_rdf::ir::{CompositeSource, GraphPlacement, ViewLimits};
+
     purrdf_rdf::resource::validate_graph(graph)
         .map_err(|error| RustModelError::boxed(error, RustModelError::GraphSelector))?;
-    let name = if let GraphSelector::Named(value) = graph {
-        Some(value.to_rdf_term().map_err(RustModelError::GraphName)?)
-    } else {
-        None
+    let (view, name) = match graph {
+        GraphSelector::Default => (ShaclDatasetView::default_graph(Arc::clone(data)), None),
+        GraphSelector::Named(name) => {
+            let view = match data.as_ref().term_id_by_value(name) {
+                Some(id) => ShaclDatasetView::named_graph(Arc::clone(data), id),
+                None => ShaclDatasetView::default_graph(
+                    RdfDatasetBuilder::new()
+                        .freeze()
+                        .map_err(|error| RustModelError::boxed(error, RustModelError::Graph))?,
+                ),
+            };
+            (view, Some(name))
+        }
+        GraphSelector::Any => unreachable!("validated exact selector"),
     };
-    let projected = data
-        .project_graph(name.as_ref())
-        .map_err(|error| RustModelError::boxed(error, RustModelError::Graph))?;
-    crate::engine::validate_dataset(&projected, shapes)
-        .map_err(|error| RustModelError::boxed(error, RustModelError::Validation))
+    let core = Arc::new(view);
+    if shapes.shapes_graph.is_none() {
+        return Ok(crate::data::ShaclData::from_views(
+            Arc::clone(&core),
+            core,
+            None,
+        ));
+    }
+    let selected = name
+        .map(purrdf_core::TermValue::try_clone)
+        .transpose()
+        .map_err(|_| StorageError::AllocationFailed)?;
+    let (sparql, iri) = crate::engine::build_sparql_view(
+        CompositeSource::new(Arc::clone(data))
+            .with_graph_placement(GraphPlacement::Selected(selected)),
+        Arc::clone(&core),
+        shapes,
+        None,
+        ViewLimits::default(),
+    )
+    .map_err(validation_error)?;
+    Ok(crate::data::ShaclData::from_views(core, sparql, iri))
 }
 
 /// Caller-supplied identity for a mapped property's SHACL declaration.

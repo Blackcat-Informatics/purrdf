@@ -222,7 +222,7 @@ deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-par"]
 
 [[crate]]
 name = "purrdf-json"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-lex"]
+deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-model"]
 
 [[crate]]
 name = "purrdf-toml"
@@ -230,7 +230,7 @@ deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-model", "purrdf-xsd"
 
 [[crate]]
 name = "purrdf-yaml"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-lex"]
+deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-model"]
 
 [[crate]]
 name = "purrdf-glob"

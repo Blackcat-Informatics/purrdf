@@ -950,9 +950,9 @@ impl PyShapes {
     /// [`purrdf_validate::ShapesError::Invalid`] on a hard validation failure.
     pub fn validate_against_dataset(
         &self,
-        data: &RdfDataset,
+        data: Arc<RdfDataset>,
     ) -> Result<ValidationReport, purrdf_validate::ShapesError> {
-        engine::validate_dataset(data, &self.inner)
+        engine::PreparedShapes::new(Arc::clone(&self.inner)).validate_shared_dataset(data, None)
     }
 }
 
@@ -962,10 +962,10 @@ impl PyShapes {
 /// [`shapes_error`] as `ShapesImportError`.
 fn validate_nt_against(
     data_nt: &str,
-    shapes: &purrdf_shapes::shapes::Shapes,
+    prepared: &engine::PreparedShapes,
 ) -> Result<ValidationReport, purrdf_validate::ShapesError> {
     let data = parse_data_nt(data_nt)?;
-    engine::validate_dataset(data.as_ref(), shapes)
+    prepared.validate_shared_dataset(data, None)
 }
 
 /// Parse an N-Triples data graph through the native codec ingest: lenient on
@@ -1063,17 +1063,17 @@ impl PyShapes {
         let shapes = &self.inner;
         let report = match selection {
             None => py
-                .detach(|| validate_nt_against(data_nt, shapes))
+                .detach(|| {
+                    validate_nt_against(data_nt, &engine::PreparedShapes::new(Arc::clone(shapes)))
+                })
                 .map_err(|error| shapes_error(py, error))?,
             Some((profile, limits)) => py
                 .detach(|| {
                     let data = parse_data_nt(data_nt)?;
-                    purrdf_shapes::xpath::validate_dataset(
-                        data.as_ref(),
-                        Arc::clone(shapes),
-                        profile,
-                        limits,
-                    )
+                    engine::PreparedShapes::new(Arc::clone(shapes))
+                        .with_xpath_regex(profile, limits)
+                        .bind_shared_dataset(data)?
+                        .validate()
                 })
                 .map_err(|error| xpath_error(py, error))?,
         };
@@ -1189,16 +1189,14 @@ impl PyShapes {
         let py = data.py();
         let report = match selection {
             None => py
-                .detach(|| self.validate_against_dataset(dataset.as_ref()))
+                .detach(|| self.validate_against_dataset(dataset))
                 .map_err(|error| shapes_error(py, error))?,
             Some((profile, limits)) => py
                 .detach(|| {
-                    purrdf_shapes::xpath::validate_dataset(
-                        dataset.as_ref(),
-                        Arc::clone(&self.inner),
-                        profile,
-                        limits,
-                    )
+                    engine::PreparedShapes::new(Arc::clone(&self.inner))
+                        .with_xpath_regex(profile, limits)
+                        .bind_shared_dataset(dataset)?
+                        .validate()
                 })
                 .map_err(|error| xpath_error(py, error))?,
         };
@@ -1557,7 +1555,7 @@ impl PyPreparedShapes {
         let prepared = &self.inner;
         let report = match selection {
             None => py
-                .detach(|| validate_nt_against(data_nt, prepared.shapes()))
+                .detach(|| validate_nt_against(data_nt, prepared))
                 .map_err(|error| shapes_error(py, error))?,
             Some((profile, limits)) => py
                 .detach(|| {
@@ -1565,7 +1563,7 @@ impl PyPreparedShapes {
                     prepared
                         .clone()
                         .with_xpath_regex(profile, limits)
-                        .bind_dataset(data.as_ref())?
+                        .bind_shared_dataset(data)?
                         .validate()
                 })
                 .map_err(|error| xpath_error(py, error))?,

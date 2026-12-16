@@ -35,6 +35,8 @@ pub enum Representation {
     Float,
     /// Canonical double-precision XSD float.
     Double,
+    /// Canonical XSD hex or base64 binary as one byte string.
+    Binary,
     /// Native reference to the single declared class in the selected graph.
     Reference,
 }
@@ -100,7 +102,7 @@ impl<'a> RustModels<'a> {
     /// violations are returned in the report.
     pub fn validate(
         &self,
-        data: &RdfDataset,
+        data: &std::sync::Arc<RdfDataset>,
         graph: &GraphSelector,
     ) -> Result<ValidationReport, RustModelError> {
         validate_resource_graph(data, graph, self.shapes)
@@ -279,6 +281,11 @@ fn value<'a>(
             "u128"
         }
         Some(Representation::Float) if datatype == XsdDatatype::Float => "f32",
+        Some(Representation::Binary)
+            if matches!(datatype, XsdDatatype::HexBinary | XsdDatatype::Base64Binary) =>
+        {
+            "::purrdf::model::Bytes"
+        }
         Some(Representation::Double) if datatype == XsdDatatype::Double => "f64",
         _ => return Err("the Rust scalar does not match the declared datatype"),
     };
@@ -359,7 +366,6 @@ struct Field<'a> {
     name: String,
     predicate: &'a str,
     cardinality: &'static str,
-    method: &'static str,
     wrapper: &'static str,
     value: Value<'a>,
 }
@@ -480,10 +486,10 @@ pub fn compile_rust_models<'a>(
                 continue;
             }
             let value = value(property, declarations, preference, &names).map_err(error)?;
-            let (cardinality, method, wrapper) = match (lower, upper) {
-                (1, 1) => ("Scalar", "scalar", ""),
-                (0, 1) => ("Optional", "optional", "Option"),
-                _ => ("Set", "set", "Vec"),
+            let (cardinality, wrapper) = match (lower, upper) {
+                (1, 1) => ("Scalar", ""),
+                (0, 1) => ("Optional", "Option"),
+                _ => ("Set", "Vec"),
             };
             let name = symbol("field_", predicate, &mut names_used)?;
             model_fields.push(ModelField {
@@ -494,7 +500,6 @@ pub fn compile_rust_models<'a>(
                 name,
                 predicate,
                 cardinality,
-                method,
                 wrapper,
                 value,
             });
@@ -536,7 +541,9 @@ fn emit_type(
 ) -> Result<(), StorageError> {
     push(
         out,
-        format_args!("/// RDF resource mapped to {class:?}.\npub struct {name} {{\n"),
+        format_args!(
+            "/// RDF resource mapped to {class:?}.\n#[derive(::purrdf::model::Model)]\n#[model(crate = ::purrdf::model, resource = ::purrdf::resource)]\npub struct {name} {{\n"
+        ),
     )?;
     for field in fields {
         let Field {
@@ -547,7 +554,7 @@ fn emit_type(
             ..
         } = field;
         let ty = match value {
-            Value::Native => Memory::new(&mut Resident).string("::purrdf::TermValue")?,
+            Value::Native => Memory::new(&mut Resident).string("::purrdf::resource::NativeTerm")?,
             Value::Literal(_, rust) => {
                 rendered(format_args!("::purrdf::resource::ModelLiteral<{rust}>"))?
             }
@@ -600,46 +607,10 @@ fn emit_type(
             )?,
         }
     }
-    let reader_arg = if fields.is_empty() {
-        "_reader"
-    } else {
-        "reader"
-    };
-    let writer_arg = if fields.is_empty() {
-        "_writer"
-    } else {
-        "writer"
-    };
     push(
         out,
         format_args!(
-            "        ];\n        ::purrdf::resource::Mapping::new({class:?}, FIELDS)\n    }}\n}}\nimpl ::purrdf::resource::ResourceModel for {name} {{\n    fn read<D: ::purrdf::DatasetView>({reader_arg}: &mut ::purrdf::resource::ResourceReader<'_, D>) -> Result<Self, ::purrdf::resource::ReadError<D::ReadError>> {{\n        Ok(Self {{\n"
+            "        ];\n        ::purrdf::resource::Mapping::new({class:?}, FIELDS)\n    }}\n}}\n"
         ),
-    )?;
-    for Field { name, method, .. } in fields {
-        push(
-            out,
-            format_args!("            {name}: reader.{method}({name:?})?,\n"),
-        )?;
-    }
-    push(
-        out,
-        format_args!(
-            "        }})\n    }}\n    fn write(&self, {writer_arg}: &mut ::purrdf::resource::ResourceWriter<'_>) -> Result<(), ::purrdf::resource::Fault> {{\n"
-        ),
-    )?;
-    for Field { name, method, .. } in fields {
-        if *method == "optional" {
-            push(
-                out,
-                format_args!("        writer.{method}({name:?}, self.{name}.as_ref())?;\n"),
-            )?;
-        } else {
-            push(
-                out,
-                format_args!("        writer.{method}({name:?}, &self.{name})?;\n"),
-            )?;
-        }
-    }
-    push(out, format_args!("        Ok(())\n    }}\n}}\n"))
+    )
 }

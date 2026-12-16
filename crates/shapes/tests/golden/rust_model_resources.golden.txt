@@ -1,13 +1,15 @@
 /// RDF resource mapped to "https://example.org/Book".
+#[derive(::purrdf::model::Model)]
+#[model(crate = ::purrdf::model, resource = ::purrdf::resource)]
 pub struct ModelBook {
     /// Native predicate "https://example.org/author".
     pub field_author: ::purrdf::resource::ResourceRef<ModelPerson>,
     /// Native predicate "https://example.org/limit".
     pub field_limit: Option<::purrdf::resource::ModelLiteral<u128>>,
     /// Native predicate "https://example.org/note-label".
-    pub field_note_label: Option<::purrdf::TermValue>,
+    pub field_note_label: Option<::purrdf::resource::NativeTerm>,
     /// Native predicate "https://example.org/note_label".
-    pub field_note_label_2: Vec<::purrdf::TermValue>,
+    pub field_note_label_2: Vec<::purrdf::resource::NativeTerm>,
     /// Native predicate "https://example.org/rank".
     pub field_rank: ::purrdf::resource::ModelLiteral<i128>,
 }
@@ -26,26 +28,9 @@ impl ModelBook {
         ::purrdf::resource::Mapping::new("https://example.org/Book", FIELDS)
     }
 }
-impl ::purrdf::resource::ResourceModel for ModelBook {
-    fn read<D: ::purrdf::DatasetView>(reader: &mut ::purrdf::resource::ResourceReader<'_, D>) -> Result<Self, ::purrdf::resource::ReadError<D::ReadError>> {
-        Ok(Self {
-            field_author: reader.scalar("field_author")?,
-            field_limit: reader.optional("field_limit")?,
-            field_note_label: reader.optional("field_note_label")?,
-            field_note_label_2: reader.set("field_note_label_2")?,
-            field_rank: reader.scalar("field_rank")?,
-        })
-    }
-    fn write(&self, writer: &mut ::purrdf::resource::ResourceWriter<'_>) -> Result<(), ::purrdf::resource::Fault> {
-        writer.scalar("field_author", &self.field_author)?;
-        writer.optional("field_limit", self.field_limit.as_ref())?;
-        writer.optional("field_note_label", self.field_note_label.as_ref())?;
-        writer.set("field_note_label_2", &self.field_note_label_2)?;
-        writer.scalar("field_rank", &self.field_rank)?;
-        Ok(())
-    }
-}
 /// RDF resource mapped to "https://example.org/Person".
+#[derive(::purrdf::model::Model)]
+#[model(crate = ::purrdf::model, resource = ::purrdf::resource)]
 pub struct ModelPerson {
     /// Native predicate "https://example.org/name".
     pub field_name: Option<::purrdf::resource::ModelLiteral<String>>,
@@ -59,16 +44,5 @@ impl ModelPerson {
             ::purrdf::resource::Field::literal::<String>("field_name", "https://example.org/name", ::purrdf::resource::Cardinality::Optional, ::purrdf::xsd::XsdDatatype::String),
         ];
         ::purrdf::resource::Mapping::new("https://example.org/Person", FIELDS)
-    }
-}
-impl ::purrdf::resource::ResourceModel for ModelPerson {
-    fn read<D: ::purrdf::DatasetView>(reader: &mut ::purrdf::resource::ResourceReader<'_, D>) -> Result<Self, ::purrdf::resource::ReadError<D::ReadError>> {
-        Ok(Self {
-            field_name: reader.optional("field_name")?,
-        })
-    }
-    fn write(&self, writer: &mut ::purrdf::resource::ResourceWriter<'_>) -> Result<(), ::purrdf::resource::Fault> {
-        writer.optional("field_name", self.field_name.as_ref())?;
-        Ok(())
     }
 }

@@ -464,7 +464,7 @@ impl ProjectionTerm {
     }
 }
 
-pub(super) fn validate_blank_label(label: &str) -> Result<(), ProjectionError> {
+pub(crate) fn validate_blank_label(label: &str) -> Result<(), ProjectionError> {
     if label.is_empty() || label.chars().any(char::is_control) {
         Err(ProjectionError::term(
             "blank-node label must be non-empty and control-free",
@@ -474,7 +474,7 @@ pub(super) fn validate_blank_label(label: &str) -> Result<(), ProjectionError> {
     }
 }
 
-pub(super) fn validate_literal_identity(
+pub(crate) fn validate_literal_identity(
     datatype: &str,
     language: Option<&str>,
     direction: Option<RdfTextDirection>,

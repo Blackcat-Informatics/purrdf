@@ -311,3 +311,11 @@ let ds = b.freeze()?;
   labelling again, so it costs one debit and observes the signal once, not at each
   event inside a second run. The metered cost of a run is not measured.
 - Hash-table order is unspecified: determinism costs an explicit sort at egress.
+
+## Borrowed vocabulary and graph placement
+
+Use `DatasetView::find_iri` for repeated vocabulary probes. Native,
+composite and delta views use the retained dictionaries. A custom backend
+can use the default fallible owned lookup. `GraphPlacement::Selected`
+restricts a source to one physical graph and exposes it as the default graph
+without constructing a second dataset.

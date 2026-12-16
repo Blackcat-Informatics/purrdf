@@ -406,6 +406,89 @@ fn core_classes_paths_and_sparql_return_the_same_complete_report_as_an_owned_gra
 }
 
 #[test]
+fn exact_resource_binding_keeps_the_shapes_graph_separate_from_every_data_graph() {
+    use purrdf_core::{GraphSelector, RdfTerm, TermValue};
+    use purrdf_shapes::rust_model::validate_resource_graph;
+    let (source, _) = graph_fixture();
+    let mut shapes = parse_shapes(&format!(r#"{PREFIXES}
+        ex:Core a sh:NodeShape; sh:targetNode ex:focus;
+            sh:property [ sh:path ex:value; sh:minCount 1; sh:maxCount 1 ];
+            sh:sparql [ sh:select "SELECT $this ?value WHERE {{ GRAPH $shapesGraph {{ ?shape a <http://www.w3.org/ns/shacl#NodeShape> }} $this <https://example.org/value> ?value }}" ] .
+    "#), None).unwrap();
+    // This name also identifies a physical data graph.
+    shapes.shapes_graph = Some("https://example.org/sibling".to_owned());
+    let prepared = PreparedShapes::new(Arc::new(shapes));
+    for name in [
+        None,
+        Some(GRAPH),
+        Some("https://example.org/sibling"),
+        Some("https://example.org/empty"),
+        Some("https://example.org/missing"),
+    ] {
+        let selected = name.map_or(GraphSelector::Default, |iri| {
+            GraphSelector::Named(TermValue::iri(iri))
+        });
+        let owned = source
+            .project_graph(name.map(RdfTerm::iri).as_ref())
+            .unwrap();
+        let expected = purrdf_shapes::engine::validate_dataset(&owned, prepared.shapes()).unwrap();
+        assert_eq!(expected.results.len(), 1);
+        let validator = prepared.bind_resource_graph(&source, &selected).unwrap();
+        let report = validator.validate().unwrap();
+        assert_eq!(
+            report.to_ntriples().unwrap(),
+            expected.to_ntriples().unwrap()
+        );
+        assert!(
+            validator
+                .view_stats()
+                .iter()
+                .all(|stats| stats.materializations == 0)
+        );
+        assert_eq!(
+            validate_resource_graph(&source, &selected, prepared.shapes())
+                .unwrap()
+                .to_ntriples()
+                .unwrap(),
+            expected.to_ntriples().unwrap()
+        );
+    }
+    assert!(
+        prepared
+            .bind_resource_graph(&source, &GraphSelector::Any)
+            .is_err()
+    );
+}
+
+#[test]
+fn union_probes_collapse_repeated_graph_rows_without_retaining_a_wide_set() {
+    let mut builder = RdfDatasetBuilder::new();
+    let graph = builder.intern_iri(GRAPH).unwrap();
+    let pred = builder.intern_iri("https://example.org/value").unwrap();
+    for index in 0..128 {
+        let id = builder
+            .intern_iri(&format!("https://example.org/{index}"))
+            .unwrap();
+        builder.push_quad(id, pred, graph, None).unwrap();
+        builder.push_quad(id, pred, graph, Some(graph)).unwrap();
+    }
+    let view = ShaclDatasetView::project(builder.freeze().unwrap());
+    for p in [None, Some(pred)] {
+        let probe = || {
+            view.quads_for_pattern(None, p, None, GraphMatch::Any)
+                .count()
+        };
+        assert_eq!(probe(), 128);
+        let window = CurrentThreadWindow::open();
+        let count = probe();
+        let measured = window.close();
+        assert_eq!(count, 128);
+        assert_eq!(measured.allocations, 0);
+        assert!(view.cardinality_estimate(None, p, None, GraphMatch::Any) >= 128);
+    }
+}
+
+#[test]
 fn shape_only_class_terms_preserve_the_selection_after_dictionary_supplementation() {
     let (source, graph) = validation_fixture();
     let mut shapes = parse_shapes(&format!(r#"{PREFIXES}

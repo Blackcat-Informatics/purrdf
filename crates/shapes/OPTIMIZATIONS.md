@@ -263,3 +263,25 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   form's work at each use. An enumeration that a definition references expands the same way,
   unbounded by the limit.
 - The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
+
+## Resource validation
+
+Reuse `PreparedShapes` and call `bind_resource_graph` with a shared dataset
+and an exact selector. The view probes the selected graph in the original
+indexes. A shapes graph in SPARQL shares the same selection. A missing
+graph behaves as an empty graph.
+
+For native graph unions, wildcard graph index runs keep identical triples
+adjacent. Remembering the previous triple suffices for ordinary rows.
+Statement overlays check membership in the native index and track only
+overlay duplicates. The native cardinality estimate is an upper bound,
+so overlapping graphs can increase the estimate without increasing results.
+Composite and delta unions retain general duplicate detection.
+
+Run `cargo bench -p purrdf-shapes --bench resource_counts -- --counts`
+on Linux for allocation reports and retired user instructions. Validation
+reuses the parsed shapes and immutable source. The measurement includes
+selection, binding and validation, and retains the report until the window
+closes. Set `PURRDF_RESOURCE_ROWS` to vary the number of subjects and
+`PURRDF_RESOURCE_SAMPLES` to vary the number of fresh child processes.
+The union estimate is a bound. Use the union scan to obtain an exact count.

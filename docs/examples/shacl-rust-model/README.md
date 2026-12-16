@@ -25,6 +25,12 @@ type assertion likewise stay out of the writable fields. A conditional
 count or datatype does not restrict the native field, but still applies
 when the original graph constraint is active.
 
+Two books reference one author. The generated book and an application
+record derived with the resource attribute share one mapping. The example
+decodes the generated JSON into the application record and changes one
+rank through a resource edit. It compares all physical records after the
+edit, including the original reification, annotation and neighboring graph.
+
 Native resource reads require the mapped class to be asserted on the subject
 in the selected graph and read its ordinary assertions. SHACL validation
 keeps its own target and class semantics, including subclass reasoning.

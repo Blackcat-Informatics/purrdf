@@ -234,6 +234,15 @@ fn cbor_distinguishes_borrowed_text_and_bytes_and_preserves_nested_option() {
         read::<Cow<'_, [u8]>>(&cbor, &[0x5f, 0x41, 0xff, 0x41, 0x00, 0xff]).unwrap(),
         Cow::Owned(value) if value == [0xff, 0x00]
     ));
+    let binary = purrdf_model::Bytes(vec![0xff, 0]);
+    assert_eq!(
+        read::<purrdf_model::Bytes>(&cbor, &[0x5f, 0x41, 0xff, 0x41, 0x00, 0xff]).unwrap(),
+        binary
+    );
+    let mut encoded = Vec::new();
+    encode(&cbor, &binary, &mut encoded).unwrap();
+    assert_eq!(encoded, [0x42, 0xff, 0]);
+    assert!(read::<Vec<u8>>(&cbor, &encoded).is_err());
     // Text chunks must each be UTF-8, even when their concatenation is valid.
     assert!(read::<Cow<'_, str>>(&cbor, &[0x7f, 0x61, 0xc3, 0x61, 0xa9, 0xff]).is_err());
     assert_eq!(

@@ -80,3 +80,11 @@ Every ceiling is part of profile identity. Zero is a legitimate refusal policy.
 
 The repository holds no recorded timings for this crate, and it has no bench
 target.
+
+## Typed source edits
+
+`Document::edit` resolves changes against the original YAML occurrences.
+An empty batch lends the original text. A changed batch reserves one
+revised string and copies untouched runs once. The revised source is
+analyzed under the same profile and decoded into the requested type before
+it is returned. Use fresh encoding when presentation does not matter.

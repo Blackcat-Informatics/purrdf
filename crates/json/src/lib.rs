@@ -16,6 +16,7 @@
 #![doc = include_str!("../README.md")]
 
 mod decode;
+mod edit;
 mod error;
 mod model;
 mod parse;

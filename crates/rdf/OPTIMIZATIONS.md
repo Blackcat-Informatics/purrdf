@@ -196,3 +196,16 @@ amortize that cost.
 - A write failure to a writer may leave a prefix of the document written; the
   sink is not transactional.
 - The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
+
+## Resource mappings
+
+Reuse a validated `Mapping` across subjects. Up to twelve fields need no
+lookup allocation. Wider records use one permutation of field indices to
+check predicate and name uniqueness, then retain it for binary search.
+Readers resolve borrowed vocabulary IRIs. Opening an edit captures original
+objects during field decoding, which avoids repeating the graph probes.
+Canonical string reads move their lexical buffer into the model.
+
+`NativeTerm` and `ResourceRef` use native terms in graph operations.
+Their document representations require storage for a flat sequence of
+term parts. Only an explicit follow operation reads the linked resource.

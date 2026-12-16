@@ -99,3 +99,9 @@ for data_nt in graphs {
 `tests/evaluation_limits.rs` and the DL budget tests exercise the limits; the
 repository holds no recorded throughput figures for this crate, and it has no
 bench target.
+
+## Prepared SHACL products
+
+Validation retains the parsed dataset and binds the prepared shapes to a
+shared view. Matching validation options reuse the preparation. A request
+with different options creates its own configured preparation.

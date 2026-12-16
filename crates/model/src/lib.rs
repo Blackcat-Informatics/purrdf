@@ -137,6 +137,7 @@ pub mod cbor;
 mod codec;
 mod collection;
 mod describe;
+pub mod edit;
 mod external;
 pub mod json;
 pub mod layout;
@@ -153,6 +154,7 @@ pub use describe::{
     Shape, VariantAlias, VariantDescription, VariantPayload,
 };
 pub use external::{DocumentAccount, DocumentStorage, ExternalEnumReader, ExternalEnumWriter};
+pub use primitive::Bytes;
 pub use record::{
     DecodeRecord, EncodeRecord, FieldClaim, RecordNames, check_record_name, check_record_names,
     decode_record, read_field, read_model_end, read_position, read_record_fields,
@@ -236,6 +238,15 @@ impl ModelPath<'_> {
     #[must_use]
     pub const fn step(&self) -> Option<(&Self, PathStep<'_>)> {
         self.step
+    }
+
+    /// Borrow the declared name if this step is a record field and the
+    /// emitted key matches it exactly. Dynamic keys carry no static lifetime.
+    pub fn field_name(&self, emitted: &str) -> Option<&'static str> {
+        match self.step {
+            Some((_, PathStep::Field(name))) if name == emitted => Some(name),
+            _ => None,
+        }
     }
 
     fn capture(&self) -> Result<Vec<PathSegment>, StorageError> {

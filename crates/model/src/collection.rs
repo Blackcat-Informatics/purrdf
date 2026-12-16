@@ -68,7 +68,26 @@ impl<T: Encode, const N: usize> Encode for [T; N] {
 
 impl<'de, T: Decode<'de> + Describe, const N: usize> Decode<'de> for [T; N] {
     fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
-        Vec::<T>::decode(path, reader)?
+        let Some(Event::Begin {
+            kind: Compound::Sequence,
+            members,
+        }) = reader.read(path, ReadHint::Value(Self::describe().shape))?
+        else {
+            return Err(ModelError::mismatch(path, "sequence"));
+        };
+        if members.is_some_and(|count| count != N) {
+            return Err(ModelError::mismatch(path, "array of the declared length"));
+        }
+        let mut values = Vec::new();
+        let mut ended = false;
+        for index in 0..N {
+            let at = path.index(index);
+            let value = read_position(&mut ended, &at, reader, T::describe().shape, T::decode)?
+                .ok_or_else(|| ModelError::mismatch(&at, "array member"))?;
+            Resident::push(&mut values, value).map_err(|cause| ModelError::storage(&at, cause))?;
+        }
+        read_model_end(&path.index(N), reader)?;
+        values
             .try_into()
             .map_err(|_| ModelError::mismatch(path, "array of the declared length"))
     }
@@ -261,8 +280,11 @@ impl<K, V> OrderedMap<K, V> {
 impl<K: Ord, V> OrderedMap<K, V> {
     /// The value stored under `key`.
     #[must_use]
-    pub fn get(&self, key: &K) -> Option<&V> {
-        self.table.get(key)
+    pub fn get<Q: Ord + ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        self.table.get_by(|stored| key.cmp(stored.borrow()))
     }
 
     /// Store `value` under `key`, returning the value it replaces. Storage for

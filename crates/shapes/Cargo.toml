@@ -207,6 +207,10 @@ name = "pydantic_package"
 harness = false
 
 [[bench]]
+name = "resource_counts"
+harness = false
+
+[[bench]]
 name = "shared_views"
 harness = false
 

@@ -110,3 +110,10 @@ bytes for a batch. It drops each result inside the window. The shared counter
 runner also frees its boxed callback there, so the retained delta includes
 that one release. Use `PURRDF_LEX_ROWS` to set the batch size and
 `PURRDF_LEX_COUNT_SAMPLES` to set the number of fresh processes per row.
+
+## JSON member names
+
+`MemberNames<N>` keeps the first N borrowed names inline. Escaped names
+and overflow share the ordered index. Duplicate detection compares decoded
+names across both stores. Use the default zero slots for large or deeply
+nested objects where per-frame storage dominates.

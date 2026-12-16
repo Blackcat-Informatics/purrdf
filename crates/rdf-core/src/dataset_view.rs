@@ -1166,6 +1166,21 @@ pub trait DatasetView {
     /// same coherence between their forward terms and reverse identities.
     fn term_id_by_value(&self, value: &TermValue) -> Result<Option<Self::Id>, Self::ReadError>;
 
+    /// Resolve a borrowed IRI with the same identity and absence rules as
+    /// [Self::term_id_by_value]. Map backend failures through `read_error`.
+    /// # Errors
+    /// Returns backend or temporary storage failures.
+    fn find_iri<E: From<purrdf_lex::allocation::StorageError>>(
+        &self,
+        iri: &str,
+        read_error: impl FnOnce(Self::ReadError) -> E,
+    ) -> Result<Option<Self::Id>, E> {
+        let text = purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+            .string(iri)?;
+        self.term_id_by_value(&TermValue::Iri(text))
+            .map_err(read_error)
+    }
+
     /// Look up a batch without allocating a whole batch result.
     ///
     /// # Errors
@@ -2387,6 +2402,14 @@ impl DatasetView for RdfDataset {
     }
 
     #[inline]
+    fn find_iri<E: From<purrdf_lex::allocation::StorageError>>(
+        &self,
+        iri: &str,
+        _read_error: impl FnOnce(Self::ReadError) -> E,
+    ) -> Result<Option<Self::Id>, E> {
+        Ok(Self::term_id_by_iri(self, iri))
+    }
+
     fn term_id_by_value(&self, value: &TermValue) -> Result<Option<Self::Id>, Self::ReadError> {
         Ok({
             // Delegate to the retained store-once term index (no minting).
@@ -2702,6 +2725,15 @@ impl<T: DatasetView> DatasetView for Arc<T> {
         graph: GraphMatch<Self::Id>,
     ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
         (**self).quads_for_subject_predicate(subject, predicate, object, graph)
+    }
+
+    #[inline]
+    fn find_iri<E: From<purrdf_lex::allocation::StorageError>>(
+        &self,
+        iri: &str,
+        read_error: impl FnOnce(Self::ReadError) -> E,
+    ) -> Result<Option<Self::Id>, E> {
+        (**self).find_iri(iri, read_error)
     }
 
     #[inline]

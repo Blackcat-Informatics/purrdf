@@ -42,29 +42,16 @@ cargo clippy -p purrdf-model --all-targets -- -D warnings
 
 ## Dependencies
 
-The normal dependency closure contains `purrdf-hash` for structured error
-inspection and `purrdf-lex` for fallible storage. `purrdf-model-derive` runs on
-the compiler host and adds no runtime library. The closure contains no external
-Cargo packages or build scripts.
-
-A consumer outside the PurRDF workspace that depends only on `purrdf-model`
-and runs the [wire configuration example](examples/wire_config.rs) resolves
-exactly five packages: the consumer, `purrdf-model`, `purrdf-model-derive`,
-`purrdf-hash` and `purrdf-lex`. `cargo tree -e normal,build --target all`
-lists no external package for the consumer, the runtime or the derive. The
-derive alone resolves `purrdf-hash`. The consumer builds in release
-mode natively and for the `wasm32-unknown-unknown` target, and the native run
-exits with status 0. Recorded with `rustc 1.102.0-nightly
-(2026-11-16)` on x86_64 Linux.
-
-Adding the model to the umbrella leaves the external packages of `purrdf`
-unchanged: before and after, `purrdf` and `purrdf-rdf` each resolve `cfg-if`,
-`getrandom`, `libc`, `r-efi`, `windows-link` and `windows-sys`, and
-`purrdf-toml` resolves `libc`, `windows-link` and `windows-sys`. The model
-contributes none of them.
+The standalone runtime uses `purrdf-hash` for structured errors,
+`purrdf-lex` for fallible storage and lexical processing, and `purrdf-xsd`
+for exact values. The host proc macro `purrdf-model-derive` depends on
+`purrdf-hash`. Inspect the standalone consumer with
+`cargo tree -e normal,build --target all`. Its runtime and derive require
+no third-party Cargo package. RDF and document carriers have their own
+dependency graphs.
 
 Vectors map to sequences, including vectors of octets. Use a borrowed slice
-or `Cow<[u8]>` for a binary scalar. For text, use a borrowed string slice
+or `Cow<[u8]>` for a binary scalar, or `Bytes` for an owned one. For text, use a borrowed string slice
 when the codec can borrow, `Cow<str>` when it may transform the input, or
 `String` when the model owns the text.
 
@@ -261,6 +248,38 @@ The fixtures in `tests/layout.rs` publish the 132-byte pair image, the
 `tests/golden/`. `cargo bench -p purrdf-model --bench layout` compares
 checked writes with the hand-written byte operations they replace.
 
+## Binding a model to a resource
+
+On a named record, use `#[model(crate = ::purrdf::model, resource = ::purrdf::resource)]`
+with the umbrella derive. The SHACL generator uses the same attribute.
+Supply the class, predicates and cardinalities in a separate `Mapping`.
+Field names follow the canonical document rename. A scalar is required,
+`Option` is optional and a vector follows the mapping's set or list semantics.
+A flattened record shares the reader and writer. Skipped fields use their defaults.
+Document aliases do not introduce alternative RDF predicates.
+
+A `ResourceRef` carries its subject, exact graph and optional target class.
+A document represents each native term as a preorder sequence of IRI,
+scoped blank, literal and triple parts. A triple consumes three child terms.
+Writing a document never follows references or includes a resource's
+separate statement layer. Use a resource edit to preserve that layer.
+
+## Editing a source document
+
+Call the JSON, TOML or YAML carrier's `Document::edit::<T>` with the
+original profile and a slice of `edit::Edit`. An empty slice returns the
+borrowed source. Use `Set` with decoded field names and array indices or
+`Insert` to add one absent scalar root field. Text, Boolean and finite
+numeric changes use a common token spelling subject to the native grammar.
+The carrier checks the revised source and returns its decoded value with
+the bytes. Analyze those bytes to obtain the revised cover identity.
+
+Paths name source keys, including any alias actually used in the document.
+Edits require unique occurrences and disjoint spans. YAML editing accepts
+one document and explicit, untagged, non-block scalar targets outside
+shared anchors and aliases. A conflict retains byte positions.
+Fresh encoding is independent of source preservation.
+
 ## Format capabilities
 
 The model description names the application value, not a guarantee that all
@@ -273,12 +292,12 @@ an explicit representation and decode its result when checking a round trip.
 
 | Adapter | Native representation | Requires another application representation |
 | --- | --- | --- |
-| `json::Json` | Records and text-keyed maps, sequences, finite numbers, exact integer lexemes and borrowed unescaped text. `null` represents unit or absence in the selected model. | Binary scalars, temporal values, non-text map keys, a present option whose value encodes as `null`, non-finite floats and enum compounds. |
-| `cbor::Cbor` | Typed keys, distinct text and byte strings, wide integers, floats and explicit option arrays. Definite text and byte strings can borrow the input. | Temporal values, enum compounds and tags with no native typed representation. |
-| `yaml::Yaml` | Single documents and streams, Core scalar map keys, records, sequences, finite numbers, null and bounded alias expansion. | Binary scalars, temporal values, collection keys, enum compounds, non-Core tags and a present option whose value encodes as null. |
+| `json::Json` | Records and text-keyed maps, sequences, finite numbers, exact integer lexemes and borrowed unescaped text. `null` represents unit or absence in the selected model. | Binary scalars, temporal values, non-text map keys, a present option whose value encodes as `null`, and non-finite floats. |
+| `cbor::Cbor` | Typed keys, distinct text and byte strings, wide integers, floats and explicit option arrays. Definite text and byte strings can borrow the input. | Temporal values and tags with no native typed representation. |
+| `yaml::Yaml` | Single documents and streams, Core scalar map keys, records, sequences, finite numbers, null and bounded alias expansion. | Binary scalars, temporal values, collection keys, non-Core tags and a present option whose value encodes as null. |
 | `purrdf_toml::typed::Toml` | Tables and text-keyed maps, arrays, exact integers, finite floats and the four TOML date and time kinds with their validated spelling. Absent keys are absent options. | A null, a present option that encodes as null and a map or array element with no TOML spelling. |
 | `xml::Xml` | Elements and attributes under an explicit layout, with namespace-aware names and repeated children as sequences. | Any field the layout does not place. See [the XML mapping guide](XML.md). |
-| `purrdf::resource` | Caller-mapped named or default graph resources, canonical XSD values, RDF lists and references. Native fields retain original RDF term identity and statement metadata stays in a separate layer. | Mapping a directional, language-tagged or noncanonical literal to a plain Rust string or number. Select a native `TermValue` field to retain the original RDF term. |
+| `purrdf::resource` | Caller-mapped named or default graph resources, canonical XSD values, RDF lists and references. Native fields retain original RDF term identity and statement metadata stays in a separate layer. | Mapping a directional, language-tagged or noncanonical literal to a plain Rust string or number. Select a `NativeTerm` field to retain the original RDF term. |
 
 A TOML local date-time decoded into the typed `LocalDateTime` is refused by
 the JSON and CBOR writers at its field path. Encode its validated spelling as

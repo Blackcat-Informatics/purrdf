@@ -1075,7 +1075,7 @@ fn validate_prepared_with_xpath_regex(
     };
     let report = prepared
         .with_xpath_regex(profile, Limits::new())
-        .bind_dataset(data.as_ref())?
+        .bind_shared_dataset(data)?
         .validate()?;
     Ok(report_to_sarif_string(&report, options))
 }
@@ -1140,14 +1140,18 @@ fn validate_prepared(
     // The request's options travel with the call, not with the product: a
     // restored preparation answers under the default set until a request names
     // another, and only then is the shapes value copied to carry it.
-    let report = if prepared.shapes().validation_options() == &options.validation {
-        engine::validate_dataset_with_shapes_graph(data.as_ref(), prepared.shapes(), None)
+    let configured;
+    let selected = if prepared.shapes().validation_options() == &options.validation {
+        prepared
     } else {
-        let mut shapes = (**prepared.shapes()).clone();
-        shapes.set_validation_options(options.validation.clone());
-        engine::validate_dataset_with_shapes_graph(data.as_ref(), &shapes, None)
-    }
-    .map_err(ShapesProductRefusal::Shapes)?;
+        configured = prepared
+            .clone()
+            .with_validation_options(options.validation.clone());
+        &configured
+    };
+    let report = selected
+        .validate_shared_dataset(data, None)
+        .map_err(ShapesProductRefusal::Shapes)?;
     Ok(report_to_sarif_string(&report, options))
 }
 

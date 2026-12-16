@@ -2358,6 +2358,39 @@ impl PreparedShapes {
             .map_err(crate::report::CompleteValidationError::into_shapes)
     }
 
+    /// Validate a shared dataset with its native indexes and the prepared shapes.
+    /// # Errors
+    /// Returns import, binding and constraint evaluation failures.
+    pub fn validate_shared_dataset(
+        &self,
+        data: Arc<RdfDataset>,
+        shapes_graph_iri: Option<&str>,
+    ) -> Result<ValidationReport, ShapesError> {
+        self.bind_shared_dataset_with_shapes_graph_request(
+            data,
+            shapes_graph_iri,
+            ::purrdf_rdf::ir::ViewLimits::default(),
+        )
+        .and_then(|bound| bound.validate())
+        .map_err(crate::report::CompleteValidationError::into_shapes)
+    }
+
+    /// Bind and validate a retained dataset under one budget for inference,
+    /// targets and constraints. A tripped governor returns no partial report.
+    ///
+    /// # Errors
+    /// Propagates shape admission, view, target and validation failures.
+    pub fn validate_shared_dataset_with_governors(
+        &self,
+        data: Arc<RdfDataset>,
+        shapes_graph_iri: Option<&str>,
+        governors: &QueryGovernors,
+    ) -> Result<GovernedValidation, ShapesError> {
+        governed_validation(governors, || {
+            self.validate_shared_dataset(data, shapes_graph_iri)
+        })
+    }
+
     pub(crate) fn bind_shared_dataset_request(
         &self,
         data: Arc<RdfDataset>,
@@ -2421,7 +2454,8 @@ impl PreparedShapes {
     ) -> Result<PreparedValidator, crate::report::CompleteValidationError> {
         let core = Arc::new(ShaclDatasetView::project(Arc::clone(&data)));
         let (sparql, graph) = build_sparql_view(
-            ::purrdf_rdf::ir::CompositeSource::new(data),
+            ::purrdf_rdf::ir::CompositeSource::new(data)
+                .with_graph_placement(::purrdf_rdf::ir::GraphPlacement::Default),
             Arc::clone(&core),
             &self.shapes,
             shapes_graph_iri,
@@ -2459,7 +2493,8 @@ impl PreparedShapes {
     ) -> Result<PreparedValidator, crate::report::CompleteValidationError> {
         let core = Arc::new(ShaclDatasetView::delta(Arc::clone(&data), true, limits)?);
         let (sparql, graph) = build_sparql_view(
-            ::purrdf_rdf::ir::CompositeSource::from_delta(data),
+            ::purrdf_rdf::ir::CompositeSource::from_delta(data)
+                .with_graph_placement(::purrdf_rdf::ir::GraphPlacement::Default),
             Arc::clone(&core),
             &self.shapes,
             shapes_graph_iri,
@@ -4416,7 +4451,8 @@ pub(crate) fn build_projected_data(
 ) -> Result<ShaclData, ShapesError> {
     let core = Arc::new(ShaclDatasetView::native(Arc::clone(&data)));
     let (sparql, graph) = build_sparql_view(
-        ::purrdf_rdf::ir::CompositeSource::new(data),
+        ::purrdf_rdf::ir::CompositeSource::new(data)
+            .with_graph_placement(::purrdf_rdf::ir::GraphPlacement::Default),
         Arc::clone(&core),
         shapes,
         override_graph,
@@ -4475,7 +4511,8 @@ fn complete_data(
             ShaclDatasetView::native(Arc::clone(&data))
         });
         let (sparql, graph) = build_sparql_view(
-            CompositeSource::new(data),
+            CompositeSource::new(data)
+                .with_graph_placement(::purrdf_rdf::ir::GraphPlacement::Default),
             Arc::clone(&core),
             shapes,
             override_graph,
@@ -4548,7 +4585,7 @@ fn complete_data(
     Ok((ShaclData::from_views(core, sparql, Some(graph)), context))
 }
 
-fn build_sparql_view(
+pub(crate) fn build_sparql_view(
     source: ::purrdf_rdf::ir::CompositeSource,
     core: Arc<ShaclDatasetView>,
     shapes: &Shapes,
@@ -4568,10 +4605,7 @@ fn build_sparql_view(
     // Parsed shape constants and data bindings already carry their explicit blank
     // scopes. Preserve those identities when placing their records into graphs.
     let composite = ::purrdf_rdf::ir::CompositeDatasetView::from_shared_sources(
-        vec![
-            source.with_graph_placement(::purrdf_rdf::ir::GraphPlacement::Default),
-            shapes_source,
-        ],
+        vec![source, shapes_source],
         limits,
     )
     .map_err(crate::data_view::ViewAdmissionError::composite)?;

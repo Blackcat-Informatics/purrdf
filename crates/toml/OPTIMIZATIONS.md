@@ -86,3 +86,11 @@ Bounds are part of profile identity.
 
 The repository holds no recorded TOML timings; there is no bench target in this
 crate.
+
+## Typed source edits
+
+`Document::edit` resolves changes against the original TOML occurrences.
+An empty batch lends the original text. A changed batch reserves one
+revised string and copies untouched runs once. The revised source is
+analyzed under the same profile and decoded into the requested type before
+it is returned. Use fresh encoding when presentation does not matter.

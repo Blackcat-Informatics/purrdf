@@ -100,3 +100,9 @@ The benches `benches/pack_input.rs` (timed phases: acquisition, verification,
 reasoning over the mapped view versus an owned rebuild) and
 `benches/pack_input_alloc.rs` (peak allocated bytes and resident-set delta) are
 report-only, and they are not production paths.
+
+## SHACL input
+
+Validation retains the parsed dataset for shared indexed probes, including
+runs with query governors or XPath patterns. Reuse a shapes product across
+invocations to avoid repeated shape preparation.

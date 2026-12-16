@@ -20,7 +20,7 @@ use super::{
 /// A write of the declared fields. Values are staged until the complete model
 /// and graph are ready for native construction.
 pub struct ResourceWriter<'a> {
-    mapping: &'a Mapping<'a>,
+    pub(super) mapping: &'a Mapping<'a>,
     subject: &'a TermValue,
     graph: &'a GraphSelector,
     pub(super) fields: Vec<Option<Vec<TermValue>>>,
@@ -124,9 +124,8 @@ pub(super) fn encode_fields<'a, T: ResourceModel>(
     value: &T,
 ) -> Result<ResourceWriter<'a>, Fault> {
     let mut fields = Vec::new();
-    for _ in mapping.fields() {
-        Resident::push(&mut fields, None)?;
-    }
+    Memory::new(&mut Resident).reserve(&mut fields, mapping.fields().len())?;
+    fields.resize_with(mapping.fields().len(), || None);
     let mut writer = ResourceWriter {
         mapping,
         subject: reference.subject(),
@@ -435,6 +434,8 @@ impl ResourceWriter<'_> {
             return Err(self.field_fault(field, FieldFault::Binding));
         }
         let mut prepared = Vec::new();
+        let values = values.into_iter();
+        Memory::new(&mut Resident).reserve(&mut prepared, values.size_hint().0)?;
         for value in values {
             let term = value
                 .to_term(field.value, self.graph)

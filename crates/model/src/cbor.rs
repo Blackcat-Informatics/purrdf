@@ -76,6 +76,7 @@ impl Codec for Cbor {
                 depth: 0,
                 frames: Vec::new(),
                 pieces: Vec::new(),
+                arena: Vec::new(),
                 wrote_root: false,
                 account: DocumentAccount::new(Resident),
             }),
@@ -490,7 +491,7 @@ struct OutputFrame {
     parts: Vec<Part>,
 }
 
-/// An encoded item whose leaf buffers are linked in wire order.
+/// An encoded item whose arena ranges are linked in wire order.
 #[derive(Clone, Copy)]
 struct Part {
     first: usize,
@@ -499,7 +500,7 @@ struct Part {
 }
 
 struct Piece {
-    bytes: Vec<u8>,
+    bytes: std::ops::Range<usize>,
     next: Option<usize>,
 }
 
@@ -526,6 +527,7 @@ struct Definite<'out, S: ?Sized> {
     depth: usize,
     frames: Vec<OutputFrame>,
     pieces: Vec<Piece>,
+    arena: Vec<u8>,
     wrote_root: bool,
     account: DocumentAccount<Resident>,
 }
@@ -548,9 +550,11 @@ fn append(path: &ModelPath<'_>, out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), M
         .len()
         .checked_add(bytes.len())
         .ok_or_else(|| ModelError::storage(path, StorageError::SizeOverflow))?;
-    Memory::resume(&mut Resident, out.capacity())
-        .reserve(out, required)
-        .map_err(|cause| ModelError::storage(path, cause))?;
+    if required > out.capacity() {
+        Memory::resume(&mut Resident, out.capacity())
+            .reserve(out, required.max(out.capacity().saturating_mul(2)))
+            .map_err(|cause| ModelError::storage(path, cause))?;
+    }
     out.extend_from_slice(bytes);
     Ok(())
 }
@@ -586,9 +590,8 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
     }
 
     fn integer(
-        &self,
+        &mut self,
         path: &ModelPath<'_>,
-        out: &mut Vec<u8>,
         negative: bool,
         argument: u128,
     ) -> Result<(), ModelError> {
@@ -598,7 +601,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
             } else {
                 head::UNSIGNED
             };
-            return head_bytes(path, out, major, argument);
+            return head_bytes(path, &mut self.arena, major, argument);
         }
         self.check_depth(path)?;
         let tag = if negative {
@@ -606,10 +609,10 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
         } else {
             POSITIVE_BIGNUM
         };
-        head_bytes(path, out, head::TAG, tag)?;
+        head_bytes(path, &mut self.arena, head::TAG, tag)?;
         let bytes = argument.to_be_bytes();
         let start = (argument.leading_zeros() / 8) as usize;
-        string(path, out, head::BYTES, &bytes[start..])
+        string(path, &mut self.arena, head::BYTES, &bytes[start..])
     }
 
     fn value(&mut self, path: &ModelPath<'_>, part: Part, field: bool) -> Result<(), ModelError> {
@@ -626,7 +629,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
             return Err(ModelError::mismatch(path, "one CBOR root value"));
         }
         let bytes = if part.first == part.last {
-            std::mem::take(&mut self.pieces[part.first].bytes)
+            std::mem::take(&mut self.arena)
         } else {
             let mut bytes = Vec::new();
             Memory::new(&mut Resident)
@@ -637,7 +640,8 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
             }
             bytes
         };
-        self.pieces.clear();
+        self.pieces = Vec::new();
+        self.arena = Vec::new();
         self.sink
             .write_all_bytes(&bytes)
             .map_err(|cause| ModelError::sink(path, cause))?;
@@ -645,8 +649,9 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
         Ok(())
     }
 
-    fn piece(&mut self, path: &ModelPath<'_>, bytes: Vec<u8>) -> Result<Part, ModelError> {
+    fn piece(&mut self, path: &ModelPath<'_>, start: usize) -> Result<Part, ModelError> {
         let id = self.pieces.len();
+        let bytes = start..self.arena.len();
         let len = bytes.len();
         push_resident(path, &mut self.pieces, Piece { bytes, next: None })?;
         Ok(Part {
@@ -662,14 +667,14 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
             let id = next?;
             let piece = &self.pieces[id];
             next = if id == part.last { None } else { piece.next };
-            Some(piece.bytes.as_slice())
+            Some(&self.arena[piece.bytes.clone()])
         })
     }
 
     fn joined(
         &mut self,
         path: &ModelPath<'_>,
-        prefix: Vec<u8>,
+        prefix: usize,
         children: Vec<Part>,
     ) -> Result<Part, ModelError> {
         let mut part = self.piece(path, prefix)?;
@@ -685,30 +690,35 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
     }
 
     fn scalar(&mut self, path: &ModelPath<'_>, value: Scalar<'_>) -> Result<(), ModelError> {
-        let mut bytes = Vec::new();
+        let start = self.arena.len();
         match value {
             Scalar::Bool(value) => {
-                head_bytes(path, &mut bytes, head::SIMPLE, if value { 21 } else { 20 })?;
+                head_bytes(
+                    path,
+                    &mut self.arena,
+                    head::SIMPLE,
+                    if value { 21 } else { 20 },
+                )?;
             }
-            Scalar::Unit => head_bytes(path, &mut bytes, head::SIMPLE, 22)?,
+            Scalar::Unit => head_bytes(path, &mut self.arena, head::SIMPLE, 22)?,
             Scalar::None => {
                 self.check_depth(path)?;
-                head_bytes(path, &mut bytes, head::ARRAY, 0)?;
+                head_bytes(path, &mut self.arena, head::ARRAY, 0)?;
             }
-            Scalar::Unsigned(value) => self.integer(path, &mut bytes, false, value)?,
+            Scalar::Unsigned(value) => self.integer(path, false, value)?,
             Scalar::Signed(value) => {
                 let negative = value < 0;
                 let argument = if negative { !value } else { value };
-                self.integer(path, &mut bytes, negative, argument.unsigned_abs())?;
+                self.integer(path, negative, argument.unsigned_abs())?;
             }
-            Scalar::Text(text) => string(path, &mut bytes, head::TEXT, text.as_bytes())?,
+            Scalar::Text(text) => string(path, &mut self.arena, head::TEXT, text.as_bytes())?,
             Scalar::Char(ch) => string(
                 path,
-                &mut bytes,
+                &mut self.arena,
                 head::TEXT,
                 ch.encode_utf8(&mut [0; 4]).as_bytes(),
             )?,
-            Scalar::Bytes(value) => string(path, &mut bytes, head::BYTES, &value)?,
+            Scalar::Bytes(value) => string(path, &mut self.arena, head::BYTES, &value)?,
             Scalar::Temporal { .. } => {
                 return Err(ModelError::mismatch(
                     path,
@@ -716,13 +726,13 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
                 ));
             }
             Scalar::Float32(value) => {
-                lex::with_encoded_float32(value, |item| append(path, &mut bytes, item))?;
+                lex::with_encoded_float32(value, |item| append(path, &mut self.arena, item))?;
             }
             Scalar::Float64(value) => {
-                lex::with_encoded_float(value, |item| append(path, &mut bytes, item))?;
+                lex::with_encoded_float(value, |item| append(path, &mut self.arena, item))?;
             }
         }
-        let part = self.piece(path, bytes)?;
+        let part = self.piece(path, start)?;
         self.value(path, part, false)
     }
 
@@ -730,7 +740,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
         if frame.kind.uses_wire_depth() {
             self.depth -= 1;
         }
-        let mut bytes = Vec::new();
+        let start = self.arena.len();
         match frame.kind {
             Kind::Array | Kind::Some => {
                 let count = frame.parts.len();
@@ -743,7 +753,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
                         frame.expected
                     },
                 )?;
-                head_bytes(path, &mut bytes, head::ARRAY, count as u64)?;
+                head_bytes(path, &mut self.arena, head::ARRAY, count as u64)?;
             }
             Kind::Map | Kind::Record => {
                 let (pairs, dangling) = frame.parts.as_chunks_mut::<2>();
@@ -766,7 +776,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
                 {
                     return Err(ModelError::mismatch(path, "distinct CBOR map keys"));
                 }
-                head_bytes(path, &mut bytes, head::MAP, pairs.len() as u64)?;
+                head_bytes(path, &mut self.arena, head::MAP, pairs.len() as u64)?;
             }
             Kind::Newtype => {
                 verify_members(path, frame.parts.len(), Some(1))?;
@@ -777,7 +787,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
                 return self.value(path, body, false);
             }
         }
-        let part = self.joined(path, bytes, frame.parts)?;
+        let part = self.joined(path, start, frame.parts)?;
         self.value(path, part, false)
     }
 }
@@ -798,9 +808,9 @@ impl<S: Sink + ?Sized> ValueWriter for Definite<'_, S> {
         match event {
             Event::Scalar(value) => self.scalar(path, value),
             Event::Field(name) => {
-                let mut bytes = Vec::new();
-                string(path, &mut bytes, head::TEXT, name.as_bytes())?;
-                let part = self.piece(path, bytes)?;
+                let start = self.arena.len();
+                string(path, &mut self.arena, head::TEXT, name.as_bytes())?;
+                let part = self.piece(path, start)?;
                 self.value(path, part, true)
             }
             Event::Begin { kind, members } => {

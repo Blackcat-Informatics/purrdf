@@ -49,12 +49,13 @@ fn physical_plan([s, p, o, graph_bound]: [bool; 4]) -> QuadProbePlan {
 enum SourceGraph {
     Preserve,
     Replace(Option<CompositeViewId>),
+    Selected(Option<GraphMatch<LocalId>>),
 }
 
 impl SourceGraph {
     fn named(self) -> Option<CompositeViewId> {
         match self {
-            Self::Preserve => None,
+            Self::Preserve | Self::Selected(_) => None,
             Self::Replace(graph) => graph,
         }
     }
@@ -70,6 +71,10 @@ pub enum GraphPlacement {
     Default,
     /// Project every record into one caller-supplied IRI or blank graph name.
     Named(TermValue),
+    /// Present one physical graph as the logical default graph. `None`
+    /// selects the source default. A missing name exposes no rows.
+    /// The dictionary and blank scopes remain those of the retained source.
+    Selected(Option<TermValue>),
 }
 
 /// How one source's blank node scopes bind to the composite's blank identity space.
@@ -1135,8 +1140,15 @@ impl CompositeDatasetView {
                 GraphPlacement::Default => {
                     hash.update(&[1]);
                 }
-                GraphPlacement::Named(name) => {
-                    hash.update(&[2]);
+                GraphPlacement::Selected(None) => {
+                    hash.update(&[3]);
+                }
+                GraphPlacement::Named(name) | GraphPlacement::Selected(Some(name)) => {
+                    hash.update(&[if matches!(source.placement, GraphPlacement::Named(_)) {
+                        2
+                    } else {
+                        4
+                    }]);
                     name.visit_canonical_bytes_with_memory(
                         |bytes| {
                             hash.update(bytes);
@@ -1387,8 +1399,10 @@ impl CompositeDatasetView {
     }
     fn map_row(&self, index: usize, q: QuadIds<LocalId>) -> QuadIds<CompositeViewId> {
         let mut q = q.map_ids(|id| self.map_id(index, id));
-        if let SourceGraph::Replace(graph) = self.placement[index] {
-            q.g = graph;
+        match self.placement[index] {
+            SourceGraph::Preserve => {}
+            SourceGraph::Replace(graph) => q.g = graph,
+            SourceGraph::Selected(_) => q.g = None,
         }
         q
     }
@@ -1411,6 +1425,12 @@ impl CompositeDatasetView {
                 } else {
                     return None;
                 }
+            }
+            SourceGraph::Selected(selected) => {
+                if !g.matches(None) {
+                    return None;
+                }
+                selected?
             }
             SourceGraph::Preserve => match g {
                 GraphMatch::Any => GraphMatch::Any,
@@ -1468,7 +1488,9 @@ impl CompositeDatasetView {
                 // Placement removes the logical graph constraint from the physical
                 // pattern. A graph-bound prefix would be invalid for that source;
                 // retain the caller's plan everywhere the bound axes stay intact.
-                let source_plan = if matches!(self.placement[index], SourceGraph::Replace(_))
+                let source_plan = if matches!(self.placement[index], SourceGraph::Selected(_)) {
+                    physical_plan([s.is_some(), p.is_some(), o.is_some(), true])
+                } else if matches!(self.placement[index], SourceGraph::Replace(_))
                     && !matches!(g, GraphMatch::Any)
                 {
                     physical_plan([s.is_some(), p.is_some(), o.is_some(), false])
@@ -1483,7 +1505,7 @@ impl CompositeDatasetView {
                         .map(|pattern| source.probe(table, source_plan, pattern)),
                 )
                 .filter(move |q| {
-                    matches!(self.placement[index], SourceGraph::Preserve)
+                    !matches!(self.placement[index], SourceGraph::Replace(_))
                         || source
                             .probe(
                                 table,
@@ -1604,6 +1626,7 @@ impl Prefix {
         let index = self.sources.len();
         source.retain(&mut self.stats);
         let graph_bytes = match &source.placement {
+            GraphPlacement::Selected(Some(name)) => graph_name_bytes(name),
             GraphPlacement::Named(TermValue::Iri(iri)) => iri.len(),
             GraphPlacement::Named(TermValue::Blank { label, .. }) => label.len(),
             _ => 0,
@@ -1783,6 +1806,19 @@ impl Prefix {
             placement.push(match &source.placement {
                 GraphPlacement::Preserve => SourceGraph::Preserve,
                 GraphPlacement::Default => SourceGraph::Replace(None),
+                GraphPlacement::Selected(name) => SourceGraph::Selected(match name {
+                    None => Some(GraphMatch::Default),
+                    Some(TermValue::Iri(iri)) => source.lookup_iri(iri).map(GraphMatch::Named),
+                    Some(TermValue::Blank { label, scope }) => {
+                        source.lookup_blank(label, *scope).map(GraphMatch::Named)
+                    }
+                    Some(_) => {
+                        return Err(RdfDiagnostic::error(
+                            "view-graph-name",
+                            "graph selection requires an IRI or blank node",
+                        ));
+                    }
+                }),
                 GraphPlacement::Named(_) => SourceGraph::Replace(Some(view.map_id(
                     user_sources,
                     LocalId::Base(graph_ids[index].expect("named placement has a graph ID")),
@@ -1932,6 +1968,14 @@ impl DatasetView for CompositeDatasetView {
             )
         })
     }
+    fn find_iri<E: From<purrdf_lex::allocation::StorageError>>(
+        &self,
+        iri: &str,
+        _read_error: impl FnOnce(Self::ReadError) -> E,
+    ) -> Result<Option<Self::Id>, E> {
+        Ok(self.lookup_iri(iri))
+    }
+
     fn term_id_by_value(&self, value: &TermValue) -> Result<Option<Self::Id>, Self::ReadError> {
         if let TermValue::Iri(iri) = value {
             return Ok(self.lookup_iri(iri));
@@ -2081,6 +2125,7 @@ impl DatasetView for CompositeDatasetView {
                     .filter_map(move |id| match self.placement[index] {
                         SourceGraph::Preserve => Some(self.map_id(index, id)),
                         SourceGraph::Replace(graph) => graph,
+                        SourceGraph::Selected(_) => None,
                     })
                     .chain(self.placement[index].named())
             })
@@ -2099,6 +2144,7 @@ impl DatasetView for CompositeDatasetView {
                     .local_id(index, graph)
                     .is_some_and(|local| source.has_graph(local)),
                 SourceGraph::Replace(placed) => placed == Some(graph),
+                SourceGraph::Selected(_) => false,
             })
     }
 }
