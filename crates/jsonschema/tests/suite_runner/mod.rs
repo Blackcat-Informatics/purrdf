@@ -32,7 +32,63 @@ use std::sync::Arc;
 
 use purrdf_jsonschema::{Dialect, Metaschemas, OutputFormat, Registry, Schema, SchemaError};
 use purrdf_lex::json::{self, Value};
+use purrdf_testkit::cases::{self, CaseRecord, Grade, RowUnit, SliceRecord, Source};
 use purrdf_testkit::harness::{self, Failed, Trial};
+
+/// The pinned upstream commit of the vendored suite.
+const SUITE_COMMIT: &str = "5b0ee1613e45fcc2bddac00e07c19cd49b00d8a8";
+
+/// The matrix row that counts `directory`'s cases.
+fn row_of(directory: &str) -> &'static str {
+    match directory {
+        "draft2020-12" => "JSON Schema draft 2020-12 (official suite)",
+        "draft2019-09" => "JSON Schema draft 2019-09 (official suite)",
+        _ => "JSON Schema draft-07 (official suite)",
+    }
+}
+
+/// The slice of `directory`'s cases.
+fn slice_of(directory: &str) -> String {
+    format!("jsonschema/{directory}")
+}
+
+/// The suite origin of a case under `directory`.
+fn source_of(directory: &str) -> Source<'_> {
+    Source {
+        origin: "json-schema-org/JSON-Schema-Test-Suite",
+        root: "crates/jsonschema/tests/suite",
+        revision: SUITE_COMMIT,
+        profile: directory,
+    }
+}
+
+/// Report one case: `failure` is the harness's refusal message, if any, and
+/// `observed` what the engine did.
+fn report(
+    directory: &str,
+    path: &Path,
+    id: &str,
+    kind: &str,
+    group: &str,
+    observed: &str,
+    failure: Option<&str>,
+) {
+    let record = CaseRecord::new(
+        &slice_of(directory),
+        &source_of(directory),
+        &cases::pin(path),
+        id,
+    )
+    .kind(kind)
+    .group(group)
+    .observed(observed);
+    match failure {
+        None => record.emit(),
+        Some(message) => record
+            .graded(Grade::Fail, message.lines().next().unwrap_or_default())
+            .emit(),
+    }
+}
 
 const SUITE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/suite");
 
@@ -167,6 +223,15 @@ fn compile_group(
 
 /// Run `draft`'s suite as a libtest-compatible target.
 pub(crate) fn run(draft: Draft) -> ExitCode {
+    SliceRecord::rust(
+        &slice_of(draft.directory),
+        row_of(draft.directory),
+        "suite test",
+        "suite file",
+        RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
     let metaschemas = metaschemas();
     let (base, remotes) = remotes(&metaschemas, draft.dialect);
     let mut trials = Vec::new();
@@ -213,29 +278,54 @@ pub(crate) fn run(draft: Draft) -> ExitCode {
                     test["description"].as_str().unwrap_or_default()
                 );
                 let name = format!("{}/{file}/{group_index}/{test_index}", draft.directory);
+                let id = name.clone();
+                let group_file = file.clone();
+                let path = path.clone();
+                let directory = draft.directory;
+                let kind = if format_assertion {
+                    "format-test"
+                } else {
+                    "validation-test"
+                };
                 trials.push(Trial::test(name, move || {
-                    let expected = test["valid"].as_bool().ok_or("the test has no `valid`")?;
-                    let schema = compiled
-                        .as_ref()
-                        .as_ref()
-                        .map_err(|error| format!("{label}: the schema did not compile: {error}"))?;
-                    let flag = schema.is_valid(&test["data"]).expect("evaluation");
-                    let evaluated = schema
-                        .evaluate(&test["data"])
-                        .expect("evaluation")
-                        .is_valid();
-                    if flag != evaluated {
-                        return Err(Failed::from(format!(
-                            "{label}: is_valid says {flag} but evaluate says {evaluated}"
-                        )));
-                    }
-                    if flag == expected {
-                        Ok(())
-                    } else {
-                        Err(Failed::from(format!(
-                            "{label}: expected valid={expected}, got {flag}"
-                        )))
-                    }
+                    let mut observed = "refused:compile";
+                    let result = (|| -> Result<(), Failed> {
+                        let expected = test["valid"].as_bool().ok_or("the test has no `valid`")?;
+                        let schema = compiled.as_ref().as_ref().map_err(|error| {
+                            format!("{label}: the schema did not compile: {error}")
+                        })?;
+                        let flag = schema.is_valid(&test["data"]).expect("evaluation");
+                        observed = if flag { "valid" } else { "invalid" };
+                        let evaluated = schema
+                            .evaluate(&test["data"])
+                            .expect("evaluation")
+                            .is_valid();
+                        if flag != evaluated {
+                            return Err(Failed::from(format!(
+                                "{label}: is_valid says {flag} but evaluate says {evaluated}"
+                            )));
+                        }
+                        if flag == expected {
+                            Ok(())
+                        } else {
+                            Err(Failed::from(format!(
+                                "{label}: expected valid={expected}, got {flag}"
+                            )))
+                        }
+                    })();
+                    report(
+                        directory,
+                        &path,
+                        &id,
+                        kind,
+                        &group_file,
+                        observed,
+                        result
+                            .as_ref()
+                            .err()
+                            .map(|error| error.message().unwrap_or("failed")),
+                    );
+                    result
                 }));
             }
         }
@@ -244,14 +334,36 @@ pub(crate) fn run(draft: Draft) -> ExitCode {
         inventory.output_cases = output_trials(&base, draft.directory, &mut trials);
     }
     let expected = draft.expected;
+    let directory = draft.directory;
+    let counted = format!(
+        "files:{}-groups:{}-cases:{}-format:{}-output:{}",
+        inventory.files,
+        inventory.groups,
+        inventory.cases,
+        inventory.format_cases,
+        inventory.output_cases
+    );
     trials.push(Trial::test("suite-inventory", move || {
-        if inventory == expected {
+        let result = if inventory == expected {
             Ok(())
         } else {
             Err(Failed::from(format!(
                 "counted {inventory:?}, expected {expected:?}"
             )))
-        }
+        };
+        report(
+            directory,
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/REUSE.toml"),
+            "suite-inventory",
+            "inventory-tripwire",
+            "inventory",
+            &counted,
+            result
+                .as_ref()
+                .err()
+                .map(|error| error.message().unwrap_or("failed")),
+        );
+        result
     }));
     harness::main(trials)
 }
@@ -288,40 +400,65 @@ fn output_trials(base: &Registry, directory: &str, trials: &mut Vec<Trial>) -> u
                 let retrieval = format!(
                     "https://json-schema.org/tests/suite/output/{directory}/{file}/{group_index}"
                 );
+                let id = name.clone();
+                let group_file = file.clone();
+                let path = path.clone();
+                let directory = directory.to_owned();
                 trials.push(Trial::test(name, move || {
-                    let mut registry = registry.as_ref().clone();
-                    registry
-                        .add_resource(&retrieval, schema)
-                        .map_err(|error| format!("schema: {error}"))?;
-                    let compiled = registry
-                        .compile(&retrieval)
-                        .map_err(|error| format!("schema: {error}"))?;
-                    let basic = compiled
-                        .evaluate(&test["data"])
-                        .expect("evaluation")
-                        .to_json(OutputFormat::Basic);
-                    let Some(checker) = test["output"].get("basic") else {
-                        return Err(Failed::from("the test has no basic output schema"));
-                    };
-                    let checker_uri = checker["$id"]
-                        .as_str()
-                        .ok_or("the output schema has no $id")?
-                        .to_owned();
-                    registry
-                        .add_resource(&checker_uri, checker.clone())
-                        .map_err(|error| format!("output schema: {error}"))?;
-                    let checker = registry
-                        .compile(&checker_uri)
-                        .map_err(|error| format!("output schema: {error}"))?;
-                    let verdict = checker.evaluate(&basic).expect("evaluation");
-                    if verdict.is_valid() {
-                        Ok(())
-                    } else {
-                        Err(Failed::from(format!(
-                            "basic output {basic} fails its output schema: {}",
-                            verdict.to_json(OutputFormat::Basic)
-                        )))
-                    }
+                    let mut observed = "refused:compile";
+                    let result = (|| -> Result<(), Failed> {
+                        let mut registry = registry.as_ref().clone();
+                        registry
+                            .add_resource(&retrieval, schema)
+                            .map_err(|error| format!("schema: {error}"))?;
+                        let compiled = registry
+                            .compile(&retrieval)
+                            .map_err(|error| format!("schema: {error}"))?;
+                        let basic = compiled
+                            .evaluate(&test["data"])
+                            .expect("evaluation")
+                            .to_json(OutputFormat::Basic);
+                        let Some(checker) = test["output"].get("basic") else {
+                            return Err(Failed::from("the test has no basic output schema"));
+                        };
+                        let checker_uri = checker["$id"]
+                            .as_str()
+                            .ok_or("the output schema has no $id")?
+                            .to_owned();
+                        registry
+                            .add_resource(&checker_uri, checker.clone())
+                            .map_err(|error| format!("output schema: {error}"))?;
+                        let checker = registry
+                            .compile(&checker_uri)
+                            .map_err(|error| format!("output schema: {error}"))?;
+                        let verdict = checker.evaluate(&basic).expect("evaluation");
+                        observed = if verdict.is_valid() {
+                            "basic-output-valid"
+                        } else {
+                            "basic-output-invalid"
+                        };
+                        if verdict.is_valid() {
+                            Ok(())
+                        } else {
+                            Err(Failed::from(format!(
+                                "basic output {basic} fails its output schema: {}",
+                                verdict.to_json(OutputFormat::Basic)
+                            )))
+                        }
+                    })();
+                    report(
+                        &directory,
+                        &path,
+                        &id,
+                        "output-test",
+                        &group_file,
+                        observed,
+                        result
+                            .as_ref()
+                            .err()
+                            .map(|error| error.message().unwrap_or("failed")),
+                    );
+                    result
                 }));
             }
         }

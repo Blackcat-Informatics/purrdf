@@ -24,6 +24,13 @@ the modes, and the crate documentation is `src/main.rs`.
 
 ## Opt-in
 
+- **Prioritize integration tests.** `--cargo-policy integration-order CRATE ...`
+  orders every integration shard by target count in the named packages, then
+  by affected target count. The graph includes normal and build dependencies
+  and each test package's direct development dependencies. Ties keep the
+  existing shard order. The command reads Cargo metadata once. It cannot
+  infer every shared fixture or host dependency, so it never skips a shard.
+
 - **Run one mode, not all.** The modes are separate and each is cheaper than a full
   gate: `--check`, `--index`, `--census JOB`, `--count JOB`, `--no-features`,
   `--non-rust-ratchet`, `--wasm-imports FILE`, `--job-homes`, `--dump-ledger` and

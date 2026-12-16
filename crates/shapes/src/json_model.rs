@@ -70,8 +70,12 @@ pub(crate) fn insert_sorted(
 /// every writer here uses ([`purrdf_lex::json::Format::COMPACT`]'s).
 pub(crate) fn json_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
-    purrdf_lex::json_escape::push_string(&mut out, text, purrdf_lex::json::Format::COMPACT.escapes);
+    push_json_string(&mut out, text);
     out
+}
+
+pub(crate) fn push_json_string(out: &mut String, text: &str) {
+    purrdf_lex::json_escape::push_string(out, text, purrdf_lex::json::Format::COMPACT.escapes);
 }
 
 /// Kind predicates over a [`Value`], each a `matches!` on its variant.

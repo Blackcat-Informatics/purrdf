@@ -138,6 +138,7 @@ pub use rules::{
     RuleOptions, RuleProcessor, RuleReceiptError, RuleSource, RuleSources, apply_rules,
     entail_dataset, infer, run_rules, run_rules_with_options,
 };
+pub use schema_catalog::{CompiledSchemaCatalog, SchemaCatalogError};
 pub use schema_import::{
     DEFAULT_ENUMERATION_EXPANSION_LIMIT, ImportedShapes, SchemaDatatypeMap, SchemaImportConfig,
     SchemaImportError, import_compiled_schema, import_json_schema,

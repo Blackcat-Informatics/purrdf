@@ -58,6 +58,26 @@ fn sparql_cdt_corpus() {
     let summary = purrdf_sparql_conformance::run_manifest(&manifest, &mut control)
         .unwrap_or_else(|e| panic!("run the SEP-0009 corpus: {e}"));
 
+    purrdf_testkit::cases::SliceRecord::rust(
+        "sparql/cdt",
+        "SPARQL CDT (SEP-0009, vendored corpus)",
+        "manifest entry",
+        "manifest",
+        purrdf_testkit::cases::RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    summary.emit_cases(
+        "sparql/cdt",
+        &purrdf_testkit::cases::Source {
+            origin: "awslabs/SPARQL-CDTs",
+            root: "vectors/sparql-cdt",
+            revision: "e0a746561ad6a2db0f70fdcccb57eadea04f50c8",
+            profile: "SEP-0009 at e0a7465",
+        },
+        None,
+        &manifest,
+    );
     println!(
         "SPARQL-CDT-CORPUS: passed {} xfail {} total {total}",
         summary.passed, summary.xfail

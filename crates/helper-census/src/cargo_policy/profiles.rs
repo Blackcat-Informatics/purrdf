@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! Build profiles: the gate compiles every unit at `opt-level = 3` with debug
-//! assertions and overflow checks on.
+//! assertions and overflow checks on, and no unit carries debug information.
 //!
 //! The check reads the profile Cargo resolved for every unit of the two
 //! invocations the gates make, `cargo test --workspace` and
@@ -10,8 +10,10 @@
 //! manifest: `$CARGO_HOME/config.toml`, every `.cargo/config.toml` on the
 //! upward walk (a home directory is on it), `CARGO_PROFILE_*` variables and
 //! `--config` overrides can all outrank `Cargo.toml`, and only the resolved
-//! value shows what the compiler was told. Debug-info and strip settings are
-//! deliberately not asserted; they cannot make a test lie.
+//! value shows what the compiler was told. Strip settings are not asserted.
+//! Debug information must resolve to none: Cargo links every integration test
+//! under the selected profile, and DWARF in each of several hundred test
+//! binaries multiplies the build directory. Symbol names survive without it.
 //!
 //! `run-custom-build` units execute build scripts and carry a synthetic
 //! profile, so they are skipped; a build script's own compile unit is checked
@@ -26,6 +28,9 @@ use super::Outcome;
 use super::evidence::{Error, Evidence, json_array, json_field, json_str};
 
 const REQUIRED_OPT_LEVEL: &str = "3";
+/// Resolved `debuginfo` values a unit may carry: Cargo writes no debug
+/// information as the number `0`, or as `none`.
+const ALLOWED_DEBUGINFO: [&str; 2] = ["0", "none"];
 const INVOCATIONS: [&str; 2] = ["test", "build"];
 
 fn short(package: &str) -> &str {
@@ -76,6 +81,13 @@ fn audit(
         }
         if json_field(profile, "overflow_checks", &origin, &profile_at)?.as_bool() != Some(true) {
             findings.push(format!("{label}: overflow-checks are OFF"));
+        }
+        let debuginfo = json_field(profile, "debuginfo", &origin, &profile_at)?;
+        let debuginfo = debuginfo
+            .as_str()
+            .map_or_else(|| debuginfo.to_string(), str::to_owned);
+        if !ALLOWED_DEBUGINFO.contains(&debuginfo.as_str()) {
+            findings.push(format!("{label}: debuginfo {debuginfo}, expected none"));
         }
     }
     for missing in members
@@ -137,14 +149,16 @@ pub(super) fn check(evidence: &mut Evidence) -> Result<Outcome, Error> {
     if findings.is_empty() {
         return Ok(Outcome::passed(format!(
             "build-profiles: {checked} units across {} gate invocations build at opt-level \
-             {REQUIRED_OPT_LEVEL} with debug-assertions and overflow-checks on ({} workspace members)",
+             {REQUIRED_OPT_LEVEL} with debug-assertions and overflow-checks on and no debug \
+             info ({} workspace members)",
             INVOCATIONS.len(),
             members.len()
         )));
     }
     let mut lines = vec![format!(
         "The gate is not being compiled the way it is supposed to be. Every unit must build at \
-         opt-level {REQUIRED_OPT_LEVEL} with debug-assertions and overflow-checks ON:"
+         opt-level {REQUIRED_OPT_LEVEL} with debug-assertions and overflow-checks ON and no debug \
+         info:"
     )];
     lines.extend(summarize(&findings));
     lines.push(
@@ -168,6 +182,8 @@ struct Unit<'a> {
     opt: &'a str,
     debug_assertions: bool,
     overflow_checks: bool,
+    /// A number is written as a JSON number, anything else as a string.
+    debuginfo: &'a str,
     target: &'a str,
 }
 
@@ -178,6 +194,7 @@ const fn unit(package: &str) -> Unit<'_> {
         opt: REQUIRED_OPT_LEVEL,
         debug_assertions: true,
         overflow_checks: true,
+        debuginfo: "0",
         target: "lib",
     }
 }
@@ -198,6 +215,12 @@ fn graph(units: &[Unit<'_>]) -> Value {
                             ("opt_level", Value::from(unit.opt)),
                             ("debug_assertions", Value::from(unit.debug_assertions)),
                             ("overflow_checks", Value::from(unit.overflow_checks)),
+                            (
+                                "debuginfo",
+                                unit.debuginfo
+                                    .parse::<u64>()
+                                    .map_or_else(|_| Value::from(unit.debuginfo), Value::from),
+                            ),
                         ]),
                     ),
                 ])
@@ -321,6 +344,34 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
             ]),
         ),
         (
+            "build-profiles: any debug info is caught, none passes",
+            ["1", "2", "line-tables-only"].iter().all(|level| {
+                refused(&[
+                    Unit {
+                        debuginfo: level,
+                        ..unit(MEMBER)
+                    },
+                    unit(UMBRELLA),
+                    unit(DEPENDENCY),
+                ])
+            }) && refused(&[
+                unit(MEMBER),
+                unit(UMBRELLA),
+                Unit {
+                    debuginfo: "2",
+                    ..unit(DEPENDENCY)
+                },
+            ]) && findings(&[
+                Unit {
+                    debuginfo: "none",
+                    ..unit(MEMBER)
+                },
+                unit(UMBRELLA),
+                unit(DEPENDENCY),
+            ])
+            .is_ok_and(|found| found.is_empty()),
+        ),
+        (
             "build-profiles: a build-script execution unit is skipped, not refused",
             {
                 let [a, b, c] = conforming();
@@ -351,6 +402,10 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
                 && schema(
                     r#"{"units":[{"pkg_id":"d","mode":"build","target":{"name":"lib"},"profile":{"debug_assertions":true,"overflow_checks":true}}]}"#,
                     "opt_level",
+                )
+                && schema(
+                    r#"{"units":[{"pkg_id":"d","mode":"build","target":{"name":"lib"},"profile":{"opt_level":"3","debug_assertions":true,"overflow_checks":true}}]}"#,
+                    "debuginfo",
                 ),
         ),
     ]

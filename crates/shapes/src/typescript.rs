@@ -34,9 +34,9 @@ use ::purrdf_rdf::loss::{LossEntry, LossLedger};
 
 use crate::json_schema::CompiledSchema;
 use crate::schema_catalog::{
-    CompiledSchemaCatalog, SchemaPath, definition_path, finish_text, is_annotation_keyword,
-    known_schema_keyword, pointer_escape, reference_key, schema_array_keywords,
-    schema_map_keywords, schema_single_keywords,
+    CompiledSchemaCatalog, EmissionInput, SchemaPath, definition_path, finish_text,
+    is_annotation_keyword, known_schema_keyword, pointer_escape, reference_key,
+    schema_array_keywords, schema_map_keywords, schema_single_keywords,
 };
 use crate::schema_import::{ImportedShapes, SchemaImportConfig, import_json_schema_from};
 
@@ -157,7 +157,7 @@ pub struct TypeScriptPackage {
     /// JSON Schema assertions not represented exactly by TypeScript 7.0
     /// assignability.
     pub losses: LossLedger,
-    source_schema_json: String,
+    source_schema_json: std::sync::Arc<str>,
     config: TypeScriptConfig,
 }
 
@@ -232,41 +232,65 @@ pub fn emit_typescript(
     compiled: &CompiledSchema,
     config: &TypeScriptConfig,
 ) -> Result<TypeScriptPackage, TypeScriptError> {
-    let catalog = CompiledSchemaCatalog::parse(compiled)
-        .map_err(|error| TypeScriptError::new(error.to_string()))?;
-    let definitions = catalog.definitions();
+    EmissionInput::standalone(compiled)
+        .map_err(|error| TypeScriptError::new(error.to_string()))?
+        .emit_typescript(config)
+}
 
-    let type_names = definition_names(definitions)?;
-    validate_unguarded_reference_cycles(definitions)?;
-    let (declaration, losses) = {
-        let mut renderer = Renderer::new(&type_names, definitions);
-        for (key, definition) in definitions {
-            renderer.audit_schema(definition, &definition_path(key), 0)?;
-        }
-        let declaration = renderer.render_document(config, definitions)?;
-        (declaration, renderer.ledger)
-    };
-    limits::ensure_emitted(
-        compiled.schema_json.len(),
-        declaration.len(),
-        "TypeScript declaration",
-    )
-    .map_err(TypeScriptError::new)?;
+impl CompiledSchemaCatalog {
+    /// Emit a TypeScript package from the validated snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TypeScriptError`] for the same language and resource
+    /// constraints as [`crate::emit_typescript`].
+    pub fn emit_typescript(
+        &self,
+        config: &TypeScriptConfig,
+    ) -> Result<TypeScriptPackage, TypeScriptError> {
+        EmissionInput::Shared(self).emit_typescript(config)
+    }
+}
 
-    let mut artifacts = BTreeMap::new();
-    artifacts.insert(
-        TYPESCRIPT_DECLARATION_PATH.to_owned(),
-        declaration.into_bytes(),
-    );
-    Ok(TypeScriptPackage {
-        dialect: TYPESCRIPT_DIALECT.to_owned(),
-        package_name: config.package_name.clone(),
-        artifacts,
-        type_names,
-        losses,
-        source_schema_json: compiled.schema_json.clone(),
-        config: config.clone(),
-    })
+impl EmissionInput<'_> {
+    fn emit_typescript(
+        self,
+        config: &TypeScriptConfig,
+    ) -> Result<TypeScriptPackage, TypeScriptError> {
+        let definitions = self.definitions();
+
+        let type_names = definition_names(definitions)?;
+        validate_unguarded_reference_cycles(definitions)?;
+        let (declaration, losses) = {
+            let mut renderer = Renderer::new(&type_names, definitions);
+            for (key, definition) in definitions {
+                renderer.audit_schema(definition, &definition_path(key), 0)?;
+            }
+            let declaration = renderer.render_document(config, definitions)?;
+            (declaration, renderer.ledger)
+        };
+        limits::ensure_emitted(
+            self.source().len(),
+            declaration.len(),
+            "TypeScript declaration",
+        )
+        .map_err(TypeScriptError::new)?;
+
+        let mut artifacts = BTreeMap::new();
+        artifacts.insert(
+            TYPESCRIPT_DECLARATION_PATH.to_owned(),
+            declaration.into_bytes(),
+        );
+        Ok(TypeScriptPackage {
+            dialect: TYPESCRIPT_DIALECT.to_owned(),
+            package_name: config.package_name.clone(),
+            artifacts,
+            type_names,
+            losses,
+            source_schema_json: self.retained_source(),
+            config: config.clone(),
+        })
+    }
 }
 
 /// Import a deterministic PurRDF-emitted TypeScript 7.0 package as SHACL.
@@ -292,12 +316,9 @@ pub fn import_typescript_package(
         )));
     }
     {
-        let retained = CompiledSchema {
-            schema_json: package.source_schema_json.clone(),
-            openapi_json: "{}\n".to_owned(),
-            losses: LossLedger::new(),
-        };
-        let expected = emit_typescript(&retained, &package.config)?;
+        let expected = CompiledSchemaCatalog::reparse(&package.source_schema_json)
+            .map_err(|error| TypeScriptError::new(error.to_string()))?
+            .emit_typescript(&package.config)?;
         if package.package_name != expected.package_name {
             return Err(TypeScriptError::new(
                 "TypeScript package identity differs from deterministic re-emission",

@@ -32,7 +32,9 @@ pub(super) fn assemble_surface(
     supertypes: &BTreeMap<String, BTreeSet<String>>,
     class_axioms: &[ClassAxiom],
     form: CoverageForm,
+    purpose: super::Purpose,
 ) -> Result<SchemaSurface, SchemaCompileError> {
+    let emit = purpose == super::Purpose::Emit;
     let DatatypeFacts {
         declared: datatypes,
         prior: prior_datatypes,
@@ -143,26 +145,31 @@ pub(super) fn assemble_surface(
         .map(|(iri, _)| iri.clone())
         .collect();
 
+    let mut decisions: Vec<SchemaCoverageDecision> = Vec::new();
+    if form != CoverageForm::Relation && !properties.is_empty() {
+        decisions
+            .try_reserve_exact(eligible_classes.len())
+            .map_err(|_| SchemaCompileError::SizeOverflow {
+                resource: "class/property coverage cells",
+            })?;
+    }
     for ((property_iri, facts), plan) in properties.into_iter().zip(&plans) {
         let mut template_taken = false;
         // Decided once per property rather than once per class.
         let caller_owned = request.namespaces().is_caller_owned(&property_iri);
         let kind = facts.kind();
         let mut datatype_iris = BTreeSet::new();
-        for range in &facts.ranges {
-            range.expression.named_members(&mut datatype_iris);
+        if emit {
+            for range in &facts.ranges {
+                range.expression.named_members(&mut datatype_iris);
+            }
         }
         if kind == OntologyPropertyKind::Object {
             datatype_iris.retain(|iri| prior_datatypes.contains(iri));
         } else {
             datatype_iris.retain(|iri| datatypes.contains(iri));
         }
-        let mut decisions: Vec<SchemaCoverageDecision> = Vec::new();
-        decisions
-            .try_reserve_exact(eligible_classes.len())
-            .map_err(|_| SchemaCompileError::SizeOverflow {
-                resource: "class/property coverage cells",
-            })?;
+        decisions.clear();
         let mut external_rows: Vec<SchemaSparseClassCoverage> = Vec::new();
         let mut outcomes = BTreeSet::new();
         // A range a value schema cannot state exactly (a restriction, a
@@ -282,16 +289,14 @@ pub(super) fn assemble_surface(
                     SchemaCoveragePrecision::Exact,
                 )
             } else {
-                let restrictions: Vec<Restriction> = class_expressions
-                    .and_then(|expressions| expressions.restrictions.get(property_iri.as_str()))
-                    .map_or_else(Vec::new, |set| {
-                        set.iter().map(|&restriction| restriction.clone()).collect()
+                let restrictions = class_expressions
+                    .and_then(|expressions| expressions.restrictions.get(property_iri.as_str()));
+                let restricted_approximately =
+                    restrictions.into_iter().flatten().any(|restriction| {
+                        restriction_outcomes(restriction, scope, empty_range)
+                            .iter()
+                            .any(|(outcome, _)| *outcome != SchemaExpressionOutcome::Projected)
                     });
-                let restricted_approximately = restrictions.iter().any(|restriction| {
-                    restriction_outcomes(restriction, scope, empty_range)
-                        .iter()
-                        .any(|(outcome, _)| *outcome != SchemaExpressionOutcome::Projected)
-                });
                 // A self restriction, which no schema keyword states, and a
                 // property whose values another class's restriction widens
                 // to the other kind (OWL 2 Full) are approximations too.
@@ -311,34 +316,41 @@ pub(super) fn assemble_surface(
                 } else {
                     SchemaCoveragePrecision::RepresentationApproximation
                 };
-                let class = classes
-                    .get_mut(class_iri)
-                    .expect("eligible complete-mode class has a surface entry");
-                class.properties.insert(
-                    property_iri.clone(),
-                    SurfaceProperty {
-                        iri: property_iri.clone(),
-                        kind,
-                        ranges: facts
-                            .ranges
-                            .iter()
-                            .map(|range| range.expression.clone())
-                            .collect(),
-                        datatype_iris: datatype_iris.clone(),
-                        functional: !facts.functional.is_empty(),
-                        provenance: provenance_id,
-                        restrictions,
-                        restriction_owners: owners.iter().map(|&owner| owner.to_owned()).collect(),
-                    },
-                );
-                // Fragments need a template only where some class owns
-                // restrictions; an ontology without them pays nothing here.
-                if needs_templates && !template_taken {
-                    template_taken = true;
-                    let mut template = class.properties[&property_iri].clone();
-                    template.restrictions.clear();
-                    template.restriction_owners.clear();
-                    property_templates.insert(property_iri.clone(), template);
+                if emit {
+                    let class = classes
+                        .get_mut(class_iri)
+                        .expect("eligible complete-mode class has a surface entry");
+                    class.properties.insert(
+                        property_iri.clone(),
+                        SurfaceProperty {
+                            iri: property_iri.clone(),
+                            kind,
+                            ranges: facts
+                                .ranges
+                                .iter()
+                                .map(|range| range.expression.clone())
+                                .collect(),
+                            datatype_iris: datatype_iris.clone(),
+                            functional: !facts.functional.is_empty(),
+                            provenance: provenance_id,
+                            restrictions: restrictions.map_or_else(Vec::new, |set| {
+                                set.iter().copied().cloned().collect()
+                            }),
+                            restriction_owners: owners
+                                .iter()
+                                .map(|&owner| owner.to_owned())
+                                .collect(),
+                        },
+                    );
+                    // Fragments need a template only where some class owns
+                    // restrictions; an ontology without them pays nothing here.
+                    if needs_templates && !template_taken {
+                        template_taken = true;
+                        let mut template = class.properties[&property_iri].clone();
+                        template.restrictions.clear();
+                        template.restriction_owners.clear();
+                        property_templates.insert(property_iri.clone(), template);
+                    }
                 }
                 (SchemaCoverageStatus::IncludedUnshaped, precision)
             };
@@ -346,6 +358,9 @@ pub(super) fn assemble_surface(
                 .is_some_and(|expressions| expressions.mentioned.contains(property_iri.as_str()))
             {
                 statuses.insert((property_iri.clone(), class_iri.clone()), status);
+            }
+            if form == CoverageForm::Relation {
+                continue;
             }
             outcomes.insert(status);
             decisions.push(SchemaCoverageDecision {
@@ -355,6 +370,9 @@ pub(super) fn assemble_surface(
             });
         }
 
+        if form == CoverageForm::Relation {
+            continue;
+        }
         // A shaped class may intentionally live outside the caller-owned
         // ontology boundary; retain its direct-shape audit row because legacy
         // compilation still emits it.

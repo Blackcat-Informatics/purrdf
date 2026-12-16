@@ -47,7 +47,87 @@ fn report(label: &str, measured: Measurement) {
     );
 }
 
+fn language_packages() {
+    use purrdf_shapes::{GraphqlConfig, PydanticConfig, TypeScriptConfig, emit_graphql};
+    // Keep this fixture fixed across coverage scales. The three packages
+    // retain the exact source for verified import.
+    let fixture = Corpus::scaled(64).fixture();
+    let mut control =
+        purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None);
+    let schema = compile_schema_relation(&fixture.request(), &mut control)
+        .expect("compile")
+        .compiled;
+    let graphql = GraphqlConfig::new("Bench", "x", "y", "RdfValue").expect("config");
+    let ts = TypeScriptConfig::new("bench-types", "x", "y").expect("config");
+    let py = PydanticConfig::new("bench_models", "x", "y").expect("config");
+    let window = WholeProcessWindow::open();
+    let single = emit_graphql(&schema, &graphql).expect("GraphQL");
+    report("graphql", window.close());
+    let window = WholeProcessWindow::open();
+    let catalog = purrdf_shapes::CompiledSchemaCatalog::parse(&schema).expect("catalog");
+    let packages = (
+        catalog.emit_graphql(&graphql).expect("GraphQL"),
+        catalog.emit_typescript(&ts).expect("TypeScript"),
+        catalog.emit_pydantic(&py).expect("Pydantic"),
+    );
+    drop(catalog);
+    report("three_packages", window.close());
+    assert_eq!(single.artifacts, packages.0.artifacts);
+    black_box(&packages);
+
+    // Pad with whitespace to isolate source ownership on a language refusal.
+    let mut invalid = schema;
+    invalid.schema_json = format!(
+        r#"{{"$defs":{{"Bad":{{"enum":42}}}}}}{}"#,
+        " ".repeat(1 << 20)
+    );
+    let window = WholeProcessWindow::open();
+    let error = emit_graphql(&invalid, &graphql).expect_err("malformed enum");
+    report("graphql/refused", window.close());
+    assert!(error.to_string().contains("enum must be an array"));
+}
+
+fn vocabulary_and_rules() {
+    use purrdf_shapes::{
+        data::ShaclData, engine, rules, shapes, text_ingest::parse_turtle_to_dataset,
+    };
+    use std::fmt::Write as _;
+    use std::sync::Arc;
+    let vocabulary = [
+        include_str!("../spec/shacl.ttl"),
+        include_str!("../spec/shnex.ttl"),
+        include_str!("../spec/shnex-sparql.ttl"),
+    ]
+    .join("\n");
+    let graph = parse_turtle_to_dataset(&vocabulary, None).expect("vocabulary");
+    let window = WholeProcessWindow::open();
+    let loaded = shapes::from_dataset(&graph).expect("load");
+    report("vocabulary/load", window.close());
+    black_box(loaded);
+    let mut ttl = String::from("@prefix ex: <https://example.org/> .\n");
+    for i in 0..512 {
+        writeln!(ttl, "ex:n{i} a ex:Person .").expect("write");
+    }
+    let rules = engine::parse_shapes(
+        "@prefix ex: <https://example.org/> .
+         @prefix sh: <http://www.w3.org/ns/shacl#> .
+         ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+           sh:rule [ a sh:TripleRule ; sh:predicate ex:self ] .",
+        None,
+    )
+    .expect("rules");
+    let data = parse_turtle_to_dataset(&ttl, None).expect("data");
+    let projected = engine::project_dataset(&data).expect("project");
+    let data = ShaclData::new(Arc::clone(&projected), projected, None);
+    let window = WholeProcessWindow::open();
+    let output = rules::apply_rules(&data, &rules).expect("infer");
+    report("rules/implicit_focus", window.close());
+    assert_eq!(output.quads().count(), 1024);
+}
+
 fn main() {
+    language_packages();
+    vocabulary_and_rules();
     let divisor = std::env::args()
         .skip(1)
         .find_map(|argument| argument.parse::<usize>().ok())

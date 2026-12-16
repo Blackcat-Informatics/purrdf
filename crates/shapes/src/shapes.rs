@@ -3344,16 +3344,22 @@ impl<'s> Parser<'s> {
         if !subject.is_subject() {
             return false;
         }
-        let rdf_type = Term::NamedNode(NamedNode::from(rdf::TYPE));
-        let class = Term::NamedNode(NamedNode::from(class_iri));
-        !native_quads(
+        let (Some(subject), Some(predicate), Some(class)) = (
+            crate::data::resolve_id(self.data, subject),
+            self.data.term_id_by_iri(rdf::TYPE),
+            self.data.term_id_by_iri(class_iri),
+        ) else {
+            return false;
+        };
+        crate::data::quads_for_pattern_ids(
             self.data,
             Some(subject),
-            Some(&rdf_type),
-            Some(&class),
+            Some(predicate),
+            Some(class),
             GraphFilter::AnyGraph,
         )
-        .is_empty()
+        .next()
+        .is_some()
     }
 
     /// The distinct objects of `(subject, predicate, ?)` in any graph.

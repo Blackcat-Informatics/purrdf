@@ -2021,16 +2021,18 @@ fn triple_rule_execution(
     for focus in focus_nodes {
         crate::sparql::poll_between_evaluations(governors.as_deref())?;
         let mut guard = RecursionGuard::default();
-        let mut sets: Vec<Vec<Term>> = Vec::with_capacity(3);
-        for plan in &plans {
-            sets.push(match plan {
-                // "Where sh:subject, sh:predicate, or sh:object are absent, use the list
-                // consisting of the current focus node".
-                None => vec![focus.clone()],
-                Some(plan) => plan.eval(data, focus, &mut guard)?,
-            });
-        }
-        cartesian(&sets[0], &sets[1], &sets[2], out);
+        // An absent position denotes the focus itself. Borrow it until the
+        // Cartesian product materializes a well-formed triple.
+        let mut values = |plan: &Option<ExprPlan<'_>>| match plan {
+            Some(plan) => plan
+                .eval(data, focus, &mut guard)
+                .map(std::borrow::Cow::Owned),
+            None => Ok(std::borrow::Cow::Borrowed(std::slice::from_ref(focus))),
+        };
+        let subjects = values(&plans[0])?;
+        let predicates = values(&plans[1])?;
+        let objects = values(&plans[2])?;
+        cartesian(&subjects, &predicates, &objects, out);
     }
     Ok(())
 }

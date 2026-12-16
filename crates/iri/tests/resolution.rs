@@ -9,6 +9,9 @@
 //! same table every conformant URI library is measured against. See
 //! `tests/PROVENANCE.md` for the full source map of the IRI conformance corpus.
 
+#[path = "support/vectors.rs"]
+mod vectors;
+
 use purrdf_iri::parse;
 
 const BASE: &str = "http://a/b/c/d;p?q";
@@ -20,6 +23,33 @@ fn resolve(reference: &str) -> String {
         .unwrap_or_else(|e| panic!("resolve({reference:?}) failed: {e}"))
         .as_str()
         .to_owned()
+}
+
+/// Grade every `(reference, expected)` pair of one RFC table, then assert that
+/// all of them resolved to the transcribed target.
+fn check_table(table: &str, cases: &[(&str, &str)]) {
+    let mut wrong = Vec::new();
+    for (reference, expected) in cases {
+        let resolved = resolve(reference);
+        let ok = &resolved == expected;
+        vectors::vector(
+            "resolution.rs",
+            table,
+            reference,
+            if ok {
+                "resolved"
+            } else {
+                "resolved-differently"
+            },
+            ok,
+        );
+        if !ok {
+            wrong.push(format!(
+                "{reference:?} gave {resolved:?}, expected {expected:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 #[test]
@@ -49,9 +79,7 @@ fn rfc3986_5_4_1_normal_examples() {
         ("../../", "http://a/"),
         ("../../g", "http://a/g"),
     ];
-    for (reference, expected) in cases {
-        assert_eq!(&resolve(reference), expected, "ref = {reference:?}");
-    }
+    check_table("rfc3986_5_4_1_normal_examples", cases);
 }
 
 #[test]
@@ -82,9 +110,7 @@ fn rfc3986_5_4_2_abnormal_examples() {
         // Strict resolution: a same-scheme reference is NOT treated as relative.
         ("http:g", "http:g"),
     ];
-    for (reference, expected) in cases {
-        assert_eq!(&resolve(reference), expected, "ref = {reference:?}");
-    }
+    check_table("rfc3986_5_4_2_abnormal_examples", cases);
 }
 
 #[test]

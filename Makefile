@@ -59,7 +59,7 @@ override CARGO_POLICY_FUZZ := crates/gts/fuzz
 # merge-base of this ref with HEAD. The pre-commit hook reads the same variable.
 PURRDF_RATCHET_BASE ?= origin/main
 
-.PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags release-advisory-evidence w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
+.PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags release-advisory-evidence w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance conformance-cases conformance-cases-regenerate iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
 	capi-header capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv miri geo-determinism geodtest
 
 # The changelog generator is pinned so the detailed CHANGELOG.md history stays
@@ -324,19 +324,28 @@ test test-shard: private export PURRDF_LUBM_CHECK_PROFILE := test
 test: node-prerequisite binaryen-prerequisite ## Run the workspace test suite.
 	cargo test --workspace --locked
 
-test-shard: node-prerequisite ## Run one CI shard of `make test` (SHARD=lib|doc|integration-1..7).
+.PHONY: test-integration
+test-integration: export FIRST := $(FIRST)
+test-integration: ## Run all seven integration shards, prioritizing FIRST="package ...".
+	@set -ef; \
+	order=$$(cargo run --locked -q -p helper-census -- --cargo-policy integration-order $$FIRST); \
+	set -- $$order; \
+	test "$$#" -eq 7 || { echo "Incomplete integration shard order" >&2; exit 1; }; \
+	for shard in "$$@"; do $(MAKE) test-shard SHARD="$$shard"; done
+
+test-shard: node-prerequisite $(if $(filter lib,$(SHARD)),binaryen-prerequisite) ## Run one CI shard of `make test` (SHARD=lib|doc|integration-1..7).
 	@case "$(SHARD)" in \
-		lib) $(MAKE) binaryen-prerequisite || exit $$?; set -x; cargo test --workspace --exclude purrdf-python --locked --lib --bins ;; \
+		lib) set -x; cargo test --workspace --exclude purrdf-python --locked --lib --bins --timings ;; \
 		doc) set -x; cargo test --workspace --locked --doc \
-			&& cargo build --workspace --locked --examples --profile test \
+			&& cargo build --workspace --locked --examples --profile test --timings \
 			&& cargo test --workspace --locked --example graphql_oracle_fixture --example typescript_oracle_fixture --example text_relevance --example museum_attributions --example independent_codec --example derived_config --example model_fidelity --example wire_config --example typed_config ;; \
-		integration-1) set -x; cargo test --workspace --locked --test '[a-d]*' -- --exact --skip c_abi_smoke ;; \
-		integration-2) set -x; cargo test --workspace --locked --test '[e-j]*' ;; \
-		integration-3) set -x; cargo test --workspace --locked --test '[pq]*' ;; \
-		integration-4) set -x; cargo test --workspace --locked --test '[!a-r]*' ;; \
-		integration-5) set -x; cargo test --workspace --locked --test '[k-mo]*' ;; \
-		integration-6) set -x; cargo test --workspace --locked --test 'r*' ;; \
-		integration-7) set -x; cargo test --workspace --locked --test 'n*' ;; \
+		integration-1) set -x; cargo test --workspace --locked --test '[a-d]*' --timings -- --exact --skip c_abi_smoke ;; \
+		integration-2) set -x; cargo test --workspace --locked --test '[e-j]*' --timings ;; \
+		integration-3) set -x; cargo test --workspace --locked --test '[pq]*' --timings ;; \
+		integration-4) set -x; cargo test --workspace --locked --test '[!a-r]*' --timings ;; \
+		integration-5) set -x; cargo test --workspace --locked --test '[k-mo]*' --timings ;; \
+		integration-6) set -x; cargo test --workspace --locked --test 'r*' --timings ;; \
+		integration-7) set -x; cargo test --workspace --locked --test 'n*' --timings ;; \
 		*) echo "FAIL: unknown SHARD '$(SHARD)'; expected lib, doc or integration-1..7" >&2; exit 1 ;; \
 	esac
 
@@ -430,7 +439,7 @@ bench: ## Run the purrdf_testkit::bench suites (report-only; never a gate).
 # HOW A LANE KNOB REACHES ITS SCRIPT: as environment bytes, unparsed.
 #
 # A `make` recipe line is handed to `/bin/sh`, so a knob interpolated into one
-# gets a round of SHELL evaluation the operator never asked for. That is not
+# gets a round of SHELL evaluation the caller never asked for. That is not
 # theoretical: `make scale-corpus 'SCALE_MANIFEST=/tmp/`touch /tmp/pwned`m.json'`
 # ran the backtick and then wrote the manifest to `/tmp/m.json` — a DIFFERENT
 # PATH than the one requested — and still exited 0. Quoting the interpolation
@@ -478,7 +487,7 @@ SCALE_MANIFEST ?=
 # listed, and the omission was the whole defect `lane-env` exists to stop:
 # `make scale-corpus 'SCALE_BIN=/tmp/bin/de$$xcoy'` had `$$x` expanded away by
 # `make` and the lane then EXECUTED `/tmp/bin/decoy` — a different binary than
-# the operator named, with exit 0.
+# the caller named, with exit 0.
 SCALE_BIN ?=
 
 $(foreach knob,SCALE_QUADS SCALE_IRIS SCALE_SEED SCALE_SHARDS SCALE_MODE SCALE_OUT SCALE_SINK SCALE_MANIFEST SCALE_BIN,$(eval $(call lane-env,$(knob))))
@@ -570,6 +579,29 @@ miri: ## Check SmallVec storage and BLAKE3 streaming under Miri (own lane, NOT p
 CONFORMANCE_ARGS ?=
 conformance: ## Umbrella conformance matrix: native Rust W3C suites + the Python rdflib drop-in gate, one scoreboard (see docs/CONFORMANCE.md).
 	python3 scripts/conformance-matrix.py $(CONFORMANCE_ARGS)
+
+# Case-level inventory of a sharded matrix run: reconcile every row with the unique
+# case identifiers of its slices and check the committed inventory and release table
+# (docs/CONFORMANCE.md). `make conformance-cases-regenerate` regenerates both
+# from one fresh, complete run.
+CONFORMANCE_RESULTS ?= target/conformance-results
+CASES_ARGS ?=
+conformance-cases: ## Reconcile the matrix rows with unique case identifiers; drift-check docs/conformance-cases.tsv and the release table.
+	cargo run -q --locked -p helper-census -- --conformance-cases $(CONFORMANCE_RESULTS) $(CASES_ARGS)
+
+# Regenerate the inventory and the release table from one fresh, complete matrix
+# run: every shard writes into a new empty directory, so no file of an earlier
+# run can stand in for a shard that stopped; a red shard stops the run; the
+# matrix checks the shard and row set against its registry before the checker
+# writes anything.
+conformance-cases-regenerate: ## Run every matrix shard into a fresh directory, check it whole, then rewrite docs/conformance-cases.tsv and the release table.
+	@set -e; mkdir -p target; \
+	run="$$(mktemp -d target/conformance-run.XXXXXX)"; \
+	for shard in core sparql shapes python; do \
+	  python3 scripts/conformance-matrix.py --shard "$$shard" --emit-results "$$run/$$shard.json"; \
+	done; \
+	python3 scripts/conformance-matrix.py --from-results "$$run"; \
+	cargo run -q --locked -p helper-census -- --conformance-cases "$$run" --write
 
 iri-resolver-hygiene: ## Prove the resolver ring-fence: RFC 3986 reference resolution only in crates/iri/src.
 	python3 scripts/check-iri-resolver-singleton.py
@@ -1068,7 +1100,7 @@ wasm-pkg: ## Build the purrdf npm/ESM package (release wasm + wasm-bindgen web b
 	@# --remap-path-prefix makes the artifact independent of WHERE it was built.
 	@# rustc embeds absolute source paths (panic locations, debug info); this
 	@# artifact carried 116 of them, all under the builder's home directory, so its
-	@# byte size depended on the operator's USERNAME. Both varying roots are
+	@# byte size depended on the builder's USERNAME. Both varying roots are
 	@# remapped onto fixed tokens. CARGO_HOME may be relocated, so its default is
 	@# only a fallback.
 	@# wasm-bindgen-cli must match the crate's exact wasm-bindgen pin (see [workspace.dependencies]).

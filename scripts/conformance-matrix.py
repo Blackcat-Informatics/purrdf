@@ -755,8 +755,8 @@ def _suite_gts_vectors() -> SuiteResult:
     harness's `KNOWN_DIVERGENCES` ledger — vectors whose committed expectation
     this reader knowingly contradicts, each pinned on both sides by a dedicated
     test and held to XPASS discipline (a listed vector that starts agreeing fails
-    the harness). `Fail` can only be non-zero if the corpus changed size, which
-    the harness asserts separately.
+    the harness). `Fail` counts an unledgered divergence and a ledgered vector
+    that agrees (XPASS); the harness fails on either.
     """
     cmd = [
         "cargo", "test", "-p", "purrdf-rdf", "--locked",
@@ -993,7 +993,7 @@ def _suite_py_compat(build: bool) -> SuiteResult:
                 failed=-1, detail="editable uv sync FAILED", ok=False, log=log,
             )
     rc, out = _run(
-        ["uv", "run", "--locked", "--group", "dev", "pytest", "tests", "-q",
+        ["uv", "run", "--locked", "--group", "dev", "pytest", "tests", "-q", "-rfExXsp",
          "--ignore=tests/test_rdflib_suite.py"], _PY_DIR
     )
     log += out
@@ -1120,7 +1120,7 @@ def _native_registry() -> list[tuple[str, Callable[[], SuiteResult]]]:
         )),
         ("core", lambda: _suite_cargo(
             "RDFC-1.0 canonicalization", "W3C rdf-canon",
-            ["cargo", "test", "-p", "purrdf-rdf", "--locked", "--test", "rdfc_w3c"],
+            ["cargo", "test", "-p", "purrdf-rdf", "--locked", "--test", "rdfc_w3c", "--", "--nocapture"],
             detail="65 vectors (64 eval + 1 negative), sharded",
         )),
         ("core", lambda: _suite_cargo(

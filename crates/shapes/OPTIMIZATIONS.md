@@ -21,6 +21,10 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   tests check identical results under serial and parallel chunk geometries.
 - **Canonical ordering by cached key.** Focus nodes are ordered with `sort_by_cached_key`
   so a report is deterministic (`benches/canonical_sort.rs`).
+- **SHACL declarations and triple rules.** The loader matches type and
+  subclass declarations by interned ID. It converts matching subjects to terms
+  once per declaration scan. A triple rule borrows the focus node for each
+  omitted position until it constructs the output triples.
 - **Semi-naive rules.** `srl::infer` evaluates a recursive rule by per-rule deltas, and skips
   a decomposition anchored at an atom that gained no row (`benches/srl_closure.rs`).
 - **Compact triple carrier.** `srl::infer_triples` reads a graph-free `TripleRead` and returns
@@ -44,6 +48,16 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   fresh SPARQL budget and return the tripped governor and consumption. Governed focus nodes
   run serially in source order so the budget has one charge order; ordinary validation keeps
   parallel focus execution.
+- **Emit several languages.** Call `CompiledSchemaCatalog::parse(&compiled)` once,
+  then call `emit_graphql`, `emit_typescript`, `emit_pydantic` and `emit_linkml`
+  on that catalog. Each method checks its own language constraints. GraphQL
+  uses the sorted definitions for value translation. Pydantic rewrites one
+  definition at a time and uses the same Python literal in the module and
+  model body. GraphQL, TypeScript and Pydantic packages share the source
+  bytes. Verified import parses those bytes again and checks the package
+  against a fresh emission. Standalone emitters borrow the source during
+  validation and rendering. Only a successful package that needs the
+  source pays for a copy.
 - **Schema coverage memory.** `SchemaCompileRequest::with_coverage_memory_limit(bytes)`
   bounds the class/property coverage relation. The builder counts the cells and the
   provenance they hold from the facts alone, before it allocates any cell or row, and
@@ -54,7 +68,11 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   per property plus rows only for classes that differ, with each distinct provenance record
   stored once; `SchemaSparseCoverageReport::expand` yields exactly the rows
   `coverage_report` returns. `compile_schema_relation` and `class_expression_report` build
-  the relation with no per-cell report rows.
+  the relation with no per-cell report rows. Requests for reports alone
+  skip the property maps and templates used for emission. Dense and sparse
+  reports reuse one column of decisions across properties. Memory limits
+  still charge the full relation for the selected form, so the same inputs
+  reach the same refusal boundaries.
 - **Schema import expansion limit.** `SchemaImportConfig::with_shared_expansion_limit(nodes)`
   bounds the schema nodes that the uses of generated shared property definitions read. Import
   reads a shared definition's whole body at each use, so its work and the shapes it builds grow
@@ -123,8 +141,9 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   source key, generated name and slot URI. Each class names the slot. The emitter
   retains local attributes for required properties, annotations and constraints.
   Each use consumes expression budget and counts toward the class width. The
-  document limit counts a shared slot once. The source catalog and planning
-  indexes drop before the complete YAML document is parsed and compared.
+  document limit counts a shared slot once. The standalone `emit_linkml`
+  releases its definitions and planning indexes before YAML readback. A
+  shared catalog keeps its definitions until the last owner drops them.
 - The dense schema coverage report holds one row per class and
   property, each with its own copy of its provenance, so it grows with cells times
   provenance. Prefer `sparse_coverage_report`, or `compile_schema_relation` when the report
@@ -169,39 +188,41 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   refuses an oversized relation before it is built, and an oversized emission with the
   margin measured here.
 
-  `benches/schema_surface_alloc.rs` measures it on a generated ontology of 2,132 classes,
-  814 properties and 3,258 existential restrictions fanned out over a class tree (1,735,448
-  cells; release profile, whole-process counting allocator, one host; bytes and counts, not
-  timings):
+  Run `cargo bench --locked -p purrdf-shapes --bench schema_surface_alloc -- 8`
+  to measure an eighth of the generated ontology. Its 266 classes, 101
+  properties and 407 restrictions produce 26,866 cells. The sparse form
+  retains 2,465 rows and 508 distinct provenance records. All cells emit
+  fields. JSON Schema occupies 10,532,143 bytes and OpenAPI occupies
+  11,698,260 bytes.
 
-  | Row | Retained bytes | Peak bytes | Allocations |
-  |---|---|---|---|
-  | `coverage_report` before | 640,047,461 | 1,799,004,452 | 21,203,546 |
-  | `coverage_report` (dense, interned) | 544,902,325 | 1,255,633,491 | 14,164,180 |
-  | `sparse_coverage_report` | 5,852,150 | 714,632,478 | 5,434,448 |
-  | `class_expression_report` (relation only) | 2,352,276 | 710,739,902 | 5,367,773 |
-  | `coverage_report` refused at a one MiB limit | 0 | 42,339,711 | 1,084,450 |
+  The table gives whole-process allocation counts for one run on Linux
+  x86_64 with a Ryzen AI Max+ 395 and Rust nightly `5df8c02af` in the bench
+  profile. The package rows use a separate fixed fixture at one sixty-fourth
+  scale. The refusal row isolates the cost of rejecting a malformed
+  `enum` with one MiB of trailing whitespace. The three packages share one catalog built inside the measurement
+  window. The vocabulary row loads the three SHACL vocabulary graphs from
+  an already parsed dataset. The triple rule uses the focus as subject and
+  object for 512 nodes and produces a dataset with 1,024 quads.
 
-  The sparse form holds 34,802 rows and 4,072 distinct provenance records for those
-  cells. A refusal needs only the facts, so it peaks at a few percent of a build.
-
-  The compile path at one eighth scale has 266 classes, 101 properties and
-  407 restrictions. All 26,866 cells emit a field. The JSON Schema occupies
-  10,532,143 bytes and OpenAPI occupies 11,698,260 bytes. These measurements
-  use the bench profile and the same counting allocator on one Linux host.
-
-  | API | Allocations | Requested bytes | Retained bytes | Peak bytes |
+  | Operation | Allocations | Requested bytes | Retained bytes | Peak bytes |
   |---|---:|---:|---:|---:|
-  | `compile_schema` | 1,993,070 | 214,755,684 | 42,632,346 | 81,574,002 |
-  | `compile_schema_relation` | 1,849,570 | 204,176,596 | 33,554,496 | 72,496,152 |
+  | GraphQL alone | 445,600 | 18,403,867 | 2,255,868 | 4,060,423 |
+  | GraphQL refusal | 27 | 1,244 | 44 | 854 |
+  | GraphQL, TypeScript and Pydantic | 1,090,030 | 57,959,619 | 4,450,352 | 6,800,615 |
+  | Vocabulary loading | 12,845 | 1,773,506 | 227,186 | 348,382 |
+  | Triple rule | 65,446 | 8,821,971 | 51,639 | 2,163,801 |
+  | `coverage_report` | 293,798 | 26,854,537 | 9,077,850 | 13,472,782 |
+  | `sparse_coverage_report` | 156,753 | 16,983,572 | 536,229 | 4,687,912 |
+  | `class_expression_report` | 149,992 | 16,264,316 | 293,854 | 4,391,988 |
+  | `compile_schema` | 1,960,538 | 212,556,823 | 42,632,346 | 81,574,002 |
+  | `compile_schema_relation` | 1,816,735 | 201,968,954 | 33,554,496 | 72,496,152 |
 
-  At this scale the recorded inline compilation peak is 330,276,417 bytes.
-  With shared definitions the dense relation requires 30,680,930 bytes and
-  the emission estimate adds 70,596,294 bytes. At the combined limit,
-  101,277,224 bytes, compilation succeeds at the same peak as an unlimited
-  request. A one MiB limit refuses before cell allocation, with a peak of
-  3,008,566 bytes. The relation limit alone refuses emission with a peak of
-  24,285,342 bytes.
+  The dense relation requires 30,680,930 bytes and the emission estimate
+  adds 70,596,294 bytes. At the combined limit of 101,277,224 bytes,
+  compilation succeeds at the same peak as an unlimited request. A one MiB
+  limit refuses compilation before cell allocation, with a peak of 3,008,566
+  bytes. The relation limit alone refuses emission at a peak of 24,283,054
+  bytes.
 
   The relation count against the bytes the built relation retains, by form (the retained
   bytes are measured around the build; the count is made before it):

@@ -648,7 +648,7 @@ every possible input or every language surface has been exercised:
 | Entailment (OWL 2 DL consistency) | vendored W3C OWL 2 suite | **262 / 262** agreeing, 0 ledgered, 0 unledgered |
 | Entailment (OWL 2 RL, W3C entailment tests) | vendored W3C OWL 2 entailment suite | **50 / 50** agreeing, 0 ledgered, 0 unledgered — negative lane **23 / 23** (no unsoundness), positive lane **27 / 27** |
 | RDFC-1.0 | W3C canonicalization fixtures | **65** vectors (64 eval + 1 negative), green |
-| RDF 1.2 canonicalization profile (`purrdf-rdfc12` version 3) | first-party vectors (`vectors/rdf12-canon/`) | **12 / 12** |
+| RDF 1.2 canonicalization profile (`purrdf-rdfc12` version 3) | first-party vectors (`vectors/rdf12-canon/`) | **14 / 14** |
 | GTS | frozen cross-language vectors (`vectors/`) | **38 / 39** fold byte-exactly into their committed expectation. One vector differs only in anonymous blank-node spelling and is checked for RDF isomorphism. The signed corpus is graded separately. |
 
 Performance evidence is workload- and host-specific. The benchmark harness
@@ -686,11 +686,17 @@ contracts and the implemented surfaces above are the basis for that growth.
 ```sh
 make metadata      # regenerate and verify projections and license bundles
 make check         # formatting, clippy, build, tests and hygiene
+make test-integration FIRST=purrdf-hnsw  # prioritize HNSW across all seven integration groups
 make bench         # report-only microbenchmarks
 make scale-corpus  # deterministic corpus generation
 make lubm          # comparison lane; native Rust generator, pinned external ontology/queries
 make watdiv        # comparison lane; frozen network dataset
 ```
+
+For earlier local feedback, set `FIRST` to one or more space-separated workspace
+package names. The integration groups with the most targets in those packages
+run first, with consumer targets breaking ties. The library, documentation,
+C ABI smoke and host gates remain separate.
 
 Consumers need stable Rust **1.98** or newer. Contributors use the nightly
 analysis toolchain declared in `rust-toolchain.toml`; the source uses no

@@ -55,6 +55,7 @@ use std::path::{Path, PathBuf};
 
 use manifest::SparqlTestCase;
 use paths::SuiteManifest;
+use purrdf_testkit::cases::{self, CaseRecord, Grade, Source};
 use xfail::XfailReason;
 
 /// Per-manifest run summary.
@@ -73,6 +74,58 @@ pub struct Summary {
     /// unmodeled type is a silent-skip hole, so it fails the manifest until the
     /// harness models the type (or a modeled no-op is added with a reason).
     pub unmodeled: Vec<String>,
+    /// Every case recorded, in manifest order, for its case record.
+    pub cases: Vec<CaseOutcome>,
+}
+
+/// What the engine did with one case, independent of its grade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Observed {
+    /// The engine parsed or evaluated the request.
+    Accepted,
+    /// The engine rejected a syntax test's request.
+    RefusedSyntax,
+    /// The engine failed to parse, load, entail or evaluate the case.
+    RefusedEvaluation,
+    /// A fixture the case declares could not be read or its `SERVICE` data
+    /// could not be set up, so the engine was never handed the case.
+    RefusedSetup,
+    /// The harness models no test kind for the case's `rdf:type`.
+    Unmodeled,
+}
+
+impl Observed {
+    /// The observed-outcome token of the case record.
+    #[must_use]
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::RefusedSyntax => "refused:syntax",
+            Self::RefusedEvaluation => "refused:evaluation",
+            Self::RefusedSetup => "refused:setup",
+            Self::Unmodeled => "unmodeled",
+        }
+    }
+}
+
+/// One recorded case: what the engine did and how the case was graded.
+#[derive(Debug, Clone)]
+pub struct CaseOutcome {
+    /// The case IRI.
+    pub iri: String,
+    /// The manifest test type and request form ([`run::case_form`]).
+    pub kind: String,
+    /// Whether the request is a SPARQL Update (graded under the Update
+    /// specification) rather than a query.
+    pub update: bool,
+    /// The observed engine outcome, independent of the grade.
+    pub observed: Observed,
+    /// The grade after expected-failure accounting.
+    pub grade: Grade,
+    /// The reason the grade carries: the ledger label of an expected failure
+    /// or an unexpected pass, the first line of a failure's diagnostic, or why
+    /// a case was not run.
+    pub reason: String,
 }
 
 impl Summary {
@@ -84,10 +137,11 @@ impl Summary {
     pub fn record_outcome(
         &mut self,
         case: &SparqlTestCase,
-        outcome: Result<run::RunOutcome, String>,
+        outcome: Result<run::RunOutcome, run::RunFailure>,
         control: &mut purrdf_core::CanonicalizationControl<'_>,
     ) -> Result<(), String> {
-        self.record_verdict(case, verdict_of_outcome(case, outcome, control))
+        let (verdict, observed) = verdict_of_outcome(case, outcome, control);
+        self.record_verdict(case, verdict, observed)
     }
 
     /// Record source setup failure without treating it as an expected query refusal.
@@ -100,12 +154,23 @@ impl Summary {
         case: &SparqlTestCase,
         message: String,
     ) -> Result<(), String> {
-        self.record_verdict(case, Verdict::Fail(message))
+        self.record_verdict(case, Verdict::Fail(message), Observed::RefusedSetup)
     }
 
-    fn record_verdict(&mut self, case: &SparqlTestCase, verdict: Verdict) -> Result<(), String> {
-        match verdict {
-            Verdict::Unmodeled => self.unmodeled.push(case.iri.clone()),
+    fn record_verdict(
+        &mut self,
+        case: &SparqlTestCase,
+        verdict: Verdict,
+        observed: Observed,
+    ) -> Result<(), String> {
+        let (grade, reason) = match verdict {
+            Verdict::Unmodeled => {
+                self.unmodeled.push(case.iri.clone());
+                (
+                    Grade::Unattempted,
+                    "the harness models no test kind for this rdf:type".to_owned(),
+                )
+            }
             // An ambiguous ledger entry is a hard error, not a preference — see
             // `xfail::lookup` — so it aborts the whole manifest rather than letting
             // one of the two matching entries win by registry order.
@@ -113,18 +178,77 @@ impl Summary {
                 Some(reason) => {
                     self.unexpected_pass
                         .push(format!("{} (xfail: {})", case.iri, reason.label()));
+                    (Grade::Xpass, reason.label().to_owned())
                 }
-                None => self.passed += 1,
+                None => {
+                    self.passed += 1;
+                    (Grade::Pass, String::new())
+                }
             },
             Verdict::Fail(msg) => match xfail::lookup(&case.iri)? {
                 Some(reason) => {
                     log_xfail(&case.iri, reason, &msg);
                     self.xfail += 1;
+                    (Grade::Xfail, reason.label().to_owned())
                 }
-                None => self.failed.push((case.iri.clone(), msg)),
+                None => {
+                    let first = msg.lines().next().unwrap_or_default().to_owned();
+                    self.failed.push((case.iri.clone(), msg));
+                    (Grade::Fail, first)
+                }
             },
-        }
+        };
+        self.cases.push(CaseOutcome {
+            iri: case.iri.clone(),
+            kind: run::case_form(case),
+            update: case.kind.is_update(),
+            observed,
+            grade,
+            reason,
+        });
         Ok(())
+    }
+
+    /// Emit a case record for every recorded case, in `slice`, from `source`,
+    /// with the manifest at `manifest` as the case's pinned file and group.
+    ///
+    /// A query case is graded under `source.profile`; an Update case (an
+    /// Update evaluation or syntax test) under `update_profile`, the dated
+    /// SPARQL Update specification of the same family.
+    ///
+    /// # Panics
+    ///
+    /// When the manifest cannot be pinned (see [`cases::pin`]), and when an
+    /// Update case is recorded but `update_profile` is `None`: a harness that
+    /// names no Update specification cannot say what such a case is graded
+    /// under.
+    pub fn emit_cases(
+        &self,
+        slice: &str,
+        source: &Source<'_>,
+        update_profile: Option<&str>,
+        manifest: &Path,
+    ) {
+        let pin = cases::pin(manifest);
+        for outcome in &self.cases {
+            let profile = if outcome.update {
+                update_profile.unwrap_or_else(|| {
+                    panic!(
+                        "{}: an Update case in a slice that names no Update profile",
+                        outcome.iri
+                    )
+                })
+            } else {
+                source.profile
+            };
+            let source = Source { profile, ..*source };
+            CaseRecord::new(slice, &source, &pin, outcome.iri.clone())
+                .kind(outcome.kind.clone())
+                .group(pin.path.clone())
+                .observed(outcome.observed.token())
+                .graded(outcome.grade, outcome.reason.clone())
+                .emit();
+        }
     }
 
     /// True when the manifest passed: no unexpected passes, no unexplained
@@ -252,47 +376,72 @@ pub fn run_manifest(
     let cases = manifest::load(manifest_path)?;
     let mut summary = Summary::default();
     for case in &cases {
-        summary.record_verdict(case, verdict_of(case, control))?;
+        let (verdict, observed) = verdict_of(case, control);
+        summary.record_verdict(case, verdict, observed)?;
     }
     Ok(summary)
 }
 
-/// Run + compare a single case into a [`Verdict`].
+/// Run + compare a single case into a [`Verdict`] and the observed outcome.
 fn verdict_of(
     case: &SparqlTestCase,
     control: &mut purrdf_core::CanonicalizationControl<'_>,
-) -> Verdict {
+) -> (Verdict, Observed) {
     if matches!(case.kind, manifest::TestKind::Unknown) {
-        return Verdict::Unmodeled;
+        return (Verdict::Unmodeled, Observed::Unmodeled);
     }
     // Every case resolves `SERVICE` through an in-memory source mapping each
     // `qt:serviceData` endpoint IRI to its data file and failing every other endpoint
     // as unreachable (offline, deterministic).
     let remote = match service::build(case) {
         Ok(source) => source,
-        Err(msg) => return Verdict::Fail(msg),
+        Err(msg) => return (Verdict::Fail(msg), Observed::RefusedSetup),
     };
     verdict_of_outcome(case, run::run(case, Some(&remote)), control)
 }
 
-/// One comparison path for the original and carrier-specific executions.
+/// One comparison path for the original and carrier-specific executions. The
+/// observed outcome is what the engine did, before any comparison: a request
+/// it parsed or evaluated is [`Observed::Accepted`], a syntax test it rejected
+/// is [`Observed::RefusedSyntax`], a run the engine failed is
+/// [`Observed::RefusedEvaluation`], and a run whose fixtures could not be read
+/// is [`Observed::RefusedSetup`].
 fn verdict_of_outcome(
     case: &SparqlTestCase,
-    outcome: Result<run::RunOutcome, String>,
+    outcome: Result<run::RunOutcome, run::RunFailure>,
     control: &mut purrdf_core::CanonicalizationControl<'_>,
-) -> Verdict {
+) -> (Verdict, Observed) {
     match outcome {
-        Ok(outcome) => match compare::compare(case, &outcome, control) {
-            Ok(()) => Verdict::Pass,
-            Err(msg) => Verdict::Fail(msg.to_string()),
-        },
+        Ok(outcome) => {
+            let observed = match outcome {
+                run::RunOutcome::Syntax { parsed_ok: false } => Observed::RefusedSyntax,
+                _ => Observed::Accepted,
+            };
+            let verdict = match compare::compare(case, &outcome, control) {
+                Ok(()) => Verdict::Pass,
+                Err(msg) => Verdict::Fail(msg.to_string()),
+            };
+            (verdict, observed)
+        }
+        // A fixture that cannot be read is not an engine refusal, so it is never
+        // graded as the refusal a `.err` result expects.
+        Err(run::RunFailure {
+            stage: run::RunStage::Setup,
+            message,
+        }) => (Verdict::Fail(message), Observed::RefusedSetup),
         // A run failure is graded, not assumed: a case whose `mf:result` is a `.err`
         // file EXPECTED to be refused and passes when the diagnostic says what the
         // file says. Every other case gets its diagnostic back unchanged.
-        Err(msg) => match compare::compare_failure(case, &msg) {
-            Ok(()) => Verdict::Pass,
-            Err(reported) => Verdict::Fail(reported),
-        },
+        Err(run::RunFailure {
+            stage: run::RunStage::Evaluation,
+            message,
+        }) => {
+            let verdict = match compare::compare_failure(case, &message) {
+                Ok(()) => Verdict::Pass,
+                Err(reported) => Verdict::Fail(reported),
+            };
+            (verdict, Observed::RefusedEvaluation)
+        }
     }
 }
 

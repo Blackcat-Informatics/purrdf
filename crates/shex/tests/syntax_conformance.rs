@@ -26,8 +26,12 @@
 //! is why the two syntaxes reach identical ASTs from one base rather than needing
 //! the ground truth patched up after the fact.
 
+#[path = "support/cases.rs"]
+mod cases;
 #[path = "support/corpus.rs"]
 mod corpus;
+
+use cases::fixture;
 
 use corpus::shex_files;
 use std::collections::BTreeSet;
@@ -35,7 +39,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use purrdf_shex::{check_structure, parse_shexc, parse_shexj};
-
 /// Exact corpus sizes (the vendored tree is byte-frozen; a change here means
 /// the vectors were touched, which the harness must notice).
 const NEGATIVE_SYNTAX_COUNT: usize = 99;
@@ -94,7 +97,20 @@ fn negative_syntax_all_rejected() {
     let mut wrongly_accepted = Vec::new();
     for path in &files {
         let source = fs::read_to_string(path).expect("read .shex");
-        if parse_shexc(&source, Some(&document_url(path))).is_ok() {
+        let accepted = parse_shexc(&source, Some(&document_url(path))).is_ok();
+        fixture(
+            path,
+            "negative-syntax",
+            if accepted {
+                "accepted"
+            } else {
+                "refused:syntax"
+            },
+            accepted,
+            None,
+            "a negative-syntax document parsed",
+        );
+        if accepted {
             wrongly_accepted.push(stem(path).to_owned());
         }
     }
@@ -118,9 +134,32 @@ fn negative_structure_all_parse_then_fail_structure() {
     for path in &files {
         let source = fs::read_to_string(path).expect("read .shex");
         match parse_shexc(&source, Some(&document_url(path))) {
-            Err(e) => parse_failures.push(format!("{}: {e}", stem(path))),
+            Err(e) => {
+                fixture(
+                    path,
+                    "negative-structure",
+                    "refused:syntax",
+                    true,
+                    None,
+                    &format!("must parse: {e}"),
+                );
+                parse_failures.push(format!("{}: {e}", stem(path)));
+            }
             Ok(schema) => {
-                if check_structure(&schema).is_ok() {
+                let well_formed = check_structure(&schema).is_ok();
+                fixture(
+                    path,
+                    "negative-structure",
+                    if well_formed {
+                        "well-formed"
+                    } else {
+                        "refused:structure"
+                    },
+                    well_formed,
+                    None,
+                    "a negative-structure document passed the check",
+                );
+                if well_formed {
                     wrongly_well_formed.push(stem(path).to_owned());
                 }
             }
@@ -153,6 +192,25 @@ fn schemas_shexc_all_parse() {
         let name = stem(path).to_owned();
         let source = fs::read_to_string(path).expect("read .shex");
         let result = parse_shexc(&source, Some(&document_url(path)));
+        let ledgered = XFAIL_SHEXC
+            .iter()
+            .find(|(entry, _)| *entry == name)
+            .map(|(_, reason)| *reason);
+        fixture(
+            path,
+            "shexc-schema",
+            if result.is_ok() {
+                "accepted"
+            } else {
+                "refused:syntax"
+            },
+            result.is_err(),
+            ledgered,
+            &result
+                .as_ref()
+                .err()
+                .map_or_else(String::new, ToString::to_string),
+        );
         if xfail.contains(name.as_str()) {
             if result.is_ok() {
                 stale_xfails.push(name);
@@ -198,6 +256,25 @@ fn schemas_shexj_all_parse() {
         let name = stem(path).to_owned();
         let source = fs::read_to_string(path).expect("read .json");
         let result = parse_shexj(&source, Some(&document_url(path)));
+        let ledgered = XFAIL_SHEXJ
+            .iter()
+            .find(|(entry, _)| *entry == name)
+            .map(|(_, reason)| *reason);
+        fixture(
+            path,
+            "shexj-ground-truth",
+            if result.is_ok() {
+                "accepted"
+            } else {
+                "refused:syntax"
+            },
+            result.is_err(),
+            ledgered,
+            &result
+                .as_ref()
+                .err()
+                .map_or_else(String::new, ToString::to_string),
+        );
         if xfail.contains(name.as_str()) {
             if result.is_ok() {
                 stale_xfails.push(name);
@@ -249,6 +326,17 @@ fn schemas_shexc_matches_shexj_ground_truth() {
         };
         compared += 1;
         let matches = from_shexc == truth;
+        fixture(
+            &shex_path,
+            "shexc-shexj-equality",
+            if matches { "equal" } else { "different" },
+            !matches,
+            XFAIL_CROSS
+                .iter()
+                .find(|(entry, _)| *entry == name)
+                .map(|(_, reason)| *reason),
+            "the ShExC parse differs from the ShExJ ground truth",
+        );
         if xfail.contains(name.as_str()) {
             if matches {
                 stale_xfails.push(name);
@@ -318,4 +406,26 @@ fn the_corpus_relative_shexj_document_resolves_exactly_as_its_shexc_twin() {
     // And with no base the same document is refused rather than interned verbatim.
     let err = parse_shexj(&json, None).expect_err("no base, so nothing resolves");
     assert!(err.to_string().contains("iri-relative-no-base"), "{err}");
+}
+
+/// A fixture's grade follows its ledger strictly: a failure the ledger does not
+/// declare is a failure, a declared failure that still fails is an expected
+/// failure, and a declared failure that now succeeds is an unexpected pass.
+#[test]
+fn a_fixture_is_graded_against_its_ledger() {
+    use purrdf_testkit::cases::Grade;
+    let grade = |failed, ledger| cases::expectation(failed, ledger, "engine message");
+    assert_eq!(grade(false, None), (Grade::Pass, String::new()));
+    assert_eq!(
+        grade(true, None),
+        (Grade::Fail, "engine message".to_owned())
+    );
+    assert_eq!(
+        grade(true, Some("known gap")),
+        (Grade::Xfail, "known gap".to_owned())
+    );
+    assert_eq!(
+        grade(false, Some("known gap")),
+        (Grade::Xpass, String::new())
+    );
 }

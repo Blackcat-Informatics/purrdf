@@ -31,7 +31,7 @@ def _scratch_root() -> Path:
     root = (Path(target) if target else REPO / "target") / "gate-scratch"
     root.mkdir(parents=True, exist_ok=True)
     return root
-FLAT_BASELINE_SHA256 = "6d30855141344a4bc9308182af7a7b969a92b381e6d2fca4c953e947876ce692"
+FLAT_BASELINE_SHA256 = "e2065dd27184ca38ede8aed2012cc60d443a547de604b8e65a70fe6d7d860a16"
 SCHEMA_MAP_KEYWORDS = (
     "$defs",
     "properties",

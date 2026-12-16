@@ -243,16 +243,14 @@ strip = "none"
 # `make check` runs the whole test surface and `make conformance` runs every W3C
 # suite through it, so both gates are bounded by how well the engines under them
 # were compiled. `cargo test` builds with the `test` profile, which inherits
-# every value in this block — including the `package` table below. The
-# `[profile.test]` section further down sets exactly one thing, `debug = 0`, and
-# must never set `opt-level`, `debug-assertions` or `overflow-checks`: those are
-# stated once, here, and a second place to change them is how the gate would
-# drift from what this block claims. `helper-census --cargo-policy build-profiles` reads the
-# resolved `test` graph, so the inheritance of those three is proven rather
+# every value in this block. There is no `[profile.test]` table: every setting is
+# stated once, here, and a second place to change one is how the gate would
+# drift from what this block claims. `helper-census --cargo-policy build-profiles`
+# reads the resolved `test` and `dev` graphs, so the inheritance is proven rather
 # than assumed.
 #
 # This block replaced four hand-written per-crate `opt-level = 2` tables. They
-# were right about the mechanism and wrong about its reach: the `"*"` glob below
+# were right about the mechanism and wrong about its reach: a `package."*"` glob
 # matches DEPENDENCIES ONLY — Cargo excludes workspace members from it — so
 # every member that was not individually named sat at the dev default of
 # opt-level 0. That was twenty-one crates, among them the SHACL validator, the
@@ -297,45 +295,41 @@ strip = "none"
 #     bugs.
 [profile.dev]
 opt-level = 3
-# Limited debug information rather than full DWARF, retaining backtrace
-# function names and source locations. Cargo debug = 1 is distinct from
-# debug = "line-tables-only".
-debug = 1
+# No debug information, for every unit: workspace members and dependencies, and
+# for `cargo test` as well as `cargo build`, because `[profile.test]` inherits
+# this profile. Cargo applies the selected profile to every target a command
+# names, so `cargo build --tests` or `--all-targets` links each integration test
+# under it, and the workspace has several hundred such binaries. MEASURED on
+# `purrdf-shapes`'s `matched_leaf_prebinding` test binary, one build per setting:
+#
+#   debug = 1                    592.6 MB  (about 520 MiB of DWARF)
+#   debug = "line-tables-only"   449.2 MB
+#   debug = 0                     76.1 MB
+#
+# `.text` is 45.3 MiB in all three, so code generation does not change. The symbol
+# table stays (nothing is stripped), so a backtrace keeps function names; a panic
+# still prints its message with file and line, and only the per-frame line numbers
+# of a backtrace go. Restore them for one run with
+# `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, which outranks every config file.
+#
+# `.cargo/config.toml` repeats this value. A `[profile.dev]` table in a home
+# `config.toml` outranks the manifest, and the repository's config outranks the
+# home one. `helper-census --cargo-policy build-profiles` refuses any resolved debug
+# level other than none.
+debug = 0
 # Orthogonal to opt-level, and load-bearing. First-party code carries
 # `#[cfg(debug_assertions)]` bodies — the SPARQL parser and the BM25 scorer among
 # them — that vanish silently with the flag, and overflow checks are what keep an
 # arithmetic bug in a byte-deterministic codec from becoming a wrong-but-green
 # run. Release-grade codegen AND the safety net, never one in place of the other.
+#
+# Dependencies inherit all of this, and keep the runtime checks too. Turning them
+# off would buy build speed with the internal sanity checks of the crypto,
+# compression and columnar crates, during exactly the runs whose job is finding
+# bugs, in a library whose contract is byte determinism. That is not a trade this
+# workspace makes at any measured price.
 debug-assertions = true
 overflow-checks = true
-
-# DEPENDENCIES ONLY — Cargo excludes workspace members from `"*"`. They inherit
-# opt-level 3 from the base above, so it is stated once and proven for every unit
-# by `helper-census --cargo-policy build-profiles` rather than restated here.
-#
-# They keep the runtime checks too. Turning them off would buy build speed with
-# the internal sanity checks of the crypto, compression and columnar crates,
-# during exactly the runs whose job is finding bugs, in a library whose contract
-# is byte determinism. That is not a trade this workspace makes at any measured
-# price. The debug-info saving is taken here instead, where nearly every unit in
-# the graph is.
-[profile.test]
-# Test binaries carry no debug info. `[profile.dev]`'s limited debug info lets a
-# backtrace from a REPL or an example retain function names; a test target is
-# the one place that buys nothing, because a failing assertion prints its own
-# file and line and a panicking test prints its own message. Meanwhile this is
-# where the artifacts are: every integration-test file is its own linked binary,
-# and the workspace has well over a hundred of them.
-#
-# Only `debug` is set. `opt-level`, `debug-assertions` and `overflow-checks` are
-# inherited from `[profile.dev]`, which is deliberate and gated —
-# `helper-census --cargo-policy build-profiles` asserts those three and pointedly does not
-# assert `debug`, on the grounds that debug-info size is disk hygiene rather than
-# a correctness property.
-debug = 0
-
-[profile.dev.package."*"]
-debug = false
 
 # Build scripts, proc-macros and THEIR dependencies do not inherit the base
 # profile — Cargo governs them with `build-override`, whose default is the

@@ -80,12 +80,14 @@ use purrdf_shapes::{ShaclProfile, apply_rules, engine, shapes, sparql, text_inge
 use shacl_corpora::node_expr_grading::{
     ABSENT_FOCUS, compare_outputs, evaluate_case, grade_evaluation,
 };
-use shacl_corpora::report_grading::{grade, grade_against, no_panic, produce};
+use shacl_corpora::report_grading::{
+    Guarded, grade, grade_against, grade_against_observed, guarded, no_panic, produce,
+};
 use shacl_corpora::shacl12::{
     Body, Case12, InferCase, InferExpected, NodeExprCase, Root12, SPEC_CONTRADICTED,
     SPEC_CONTRADICTED_COUNT, SrlCase, SrlKind, Status12, W3C12_CLAIMED_CLASSES,
     W3C12_SHACL_ROOT_APPROVED, W3C12_SHACL_ROOT_PROPOSED, W3C12_SUITE_COMMIT, W3C12_TOTAL_CASES,
-    default_conformance_class, in_earl_scope, shacl12_cases,
+    default_conformance_class, in_earl_scope, shacl12_cases, shacl12_root,
 };
 use shacl_corpora::{Expected, Multiset, Tuple, W3cCase, file_iri, parse_turtle_file};
 
@@ -241,17 +243,41 @@ fn graded_expectation_in(
     })
 }
 
-/// Grade one `sht:Validate` entry against its graded expectation.
-fn run_validate(id: &str, listed: bool, tc: &W3cCase) -> Result<(), String> {
-    grade_against(tc, &graded_expectation(id, listed, tc)?)
+/// Grade one `sht:Validate` entry against its graded expectation, and name
+/// what the engine did.
+fn run_validate(id: &str, listed: bool, tc: &W3cCase) -> (Result<(), String>, String) {
+    match graded_expectation(id, listed, tc) {
+        Ok(expected) => {
+            let (result, observed) = grade_against_observed(tc, &expected);
+            (result, observed.to_owned())
+        }
+        Err(error) => (Err(error), "not-run".to_owned()),
+    }
 }
 
 // ── sht:EvalNodeExpr ──────────────────────────────────────────────────────────
 
-/// Grade one `sht:EvalNodeExpr` entry through the standalone production evaluator.
-fn run_node_expr(tc: &NodeExprCase) -> Result<(), String> {
-    let produced = no_panic(|| evaluate_case(tc, ShaclProfile::ED_20261126))?;
-    grade_evaluation(produced, &tc.expected, tc.ignore_order)
+/// Grade one `sht:EvalNodeExpr` entry through the standalone production evaluator,
+/// and name what the evaluator did: `evaluated` for a returned list, `refused`
+/// for the engine's evaluation error, `not-run` when the entry's fixture cannot
+/// be set up, and `panicked` for a caught engine panic, which fails whatever the
+/// entry expects.
+fn run_node_expr(tc: &NodeExprCase) -> (Result<(), String>, String) {
+    match guarded(|| evaluate_case(tc, ShaclProfile::ED_20261126)) {
+        Guarded::Returned(Ok(produced)) => {
+            let observed = if produced.is_ok() {
+                "evaluated"
+            } else {
+                "refused"
+            };
+            (
+                grade_evaluation(produced, &tc.expected, tc.ignore_order),
+                observed.to_owned(),
+            )
+        }
+        Guarded::Returned(Err(error)) => (Err(error), "not-run".to_owned()),
+        Guarded::Panicked(message) => (Err(message), "panicked".to_owned()),
+    }
 }
 
 /// A declared evaluation failure cannot be satisfied by empty output, a stopped
@@ -270,6 +296,18 @@ fn node_expression_failures_are_graded_by_their_semantic_class() {
         .expect("an approved evaluation-failure fixture");
     let failure = evaluate_case(tc, ShaclProfile::ED_20261126).expect("fixture setup");
     assert!(failure.is_err(), "the fixture must actually fail");
+    // The record names the engine's refusal, not an evaluation; an entry whose
+    // evaluation returns a list is recorded as evaluated.
+    let (graded, observed) = run_node_expr(tc);
+    assert_eq!((graded, observed.as_str()), (Ok(()), "refused"));
+    let evaluated = cases
+        .iter()
+        .find_map(|case| match &case.body {
+            Body::NodeExpr(tc) if !matches!(tc.expected, NodeExprExpected::Failure) => Some(tc),
+            _ => None,
+        })
+        .expect("an approved evaluation fixture");
+    assert_eq!(run_node_expr(evaluated).1, "evaluated");
     assert!(grade_evaluation(failure, &tc.expected, tc.ignore_order).is_ok());
     assert!(grade_evaluation(Ok(Vec::new()), &tc.expected, false).is_err());
     assert!(
@@ -452,9 +490,28 @@ fn expected_triples(expected: &InferExpected) -> Result<Arc<RdfDataset>, String>
     }
 }
 
-/// Grade one `sht:Infer` entry.
-fn run_infer(tc: &InferCase) -> Result<(), String> {
-    let outcome = no_panic(|| infer(tc));
+/// Grade one `sht:Infer` entry: `inferred` or `refused` as the rules run went,
+/// and `panicked` for a caught engine panic, which fails whatever the entry
+/// expects, an expected `sht:Failure` included.
+fn run_infer(tc: &InferCase) -> (Result<(), String>, String) {
+    match guarded(|| infer(tc)) {
+        Guarded::Returned(outcome) => {
+            let observed = if outcome.is_ok() {
+                "inferred"
+            } else {
+                "refused"
+            };
+            (grade_infer(tc, outcome), observed.to_owned())
+        }
+        Guarded::Panicked(message) => (Err(message), "panicked".to_owned()),
+    }
+}
+
+/// Grade a rules run, or its refusal, against the entry's expectation.
+fn grade_infer(
+    tc: &InferCase,
+    outcome: Result<(Arc<RdfDataset>, Arc<RdfDataset>), String>,
+) -> Result<(), String> {
     if matches!(tc.expected, InferExpected::Failure) {
         return match outcome {
             Err(_) => Ok(()),
@@ -520,30 +577,47 @@ fn run_infer(tc: &InferCase) -> Result<(), String> {
 /// operation over `srlt:data`, and compares the INFERENCE graph — "The result of an
 /// evaluation test is the inference graph" — with `mf:result` under RDF isomorphism
 /// (canonical N-Quads).
-fn run_srl(tc: &SrlCase) -> Result<(), String> {
-    let text = fs::read_to_string(&tc.ruleset)
-        .map_err(|e| format!("cannot read {}: {e}", tc.ruleset.display()))?;
+///
+/// The observed outcome is the result of the operation the grade is taken from: the
+/// check at the level the entry's type selects, or, for an evaluation entry, the infer
+/// operation after its stratified check.
+fn run_srl(tc: &SrlCase) -> (Result<(), String>, String) {
+    let text = match fs::read_to_string(&tc.ruleset) {
+        Ok(text) => text,
+        Err(e) => {
+            return (
+                Err(format!("cannot read {}: {e}", tc.ruleset.display())),
+                "not-run".to_owned(),
+            );
+        }
+    };
     let base = file_iri(&tc.ruleset);
     // SPARQL 1.2 RL exists only in the 1.2 family; `srl::check` and `srl::infer` take no
     // profile because there is no compatibility alternative to select.
     let check = |level| srl::check(&text, Some(&base), &[], level);
-    let positive = |level| check(level).map(drop).map_err(|e| e.to_string());
-    let expect_stage = |stage: &str| -> Result<(), String> {
-        match &check(srl::CheckLevel::Stratified) {
-            Err(error) => {
-                let actual = srl_stage(error);
-                if actual == stage {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "expected a {stage} failure, but the {actual} stage refused: {error}"
-                    ))
-                }
-            }
-            Ok(_) => Err(format!(
+    let refused = |error: &SrlError| format!("refused:{}", srl_stage(error));
+    let positive = |level| match check(level) {
+        Ok(_) => (Ok(()), "accepted".to_owned()),
+        Err(error) => (Err(error.to_string()), refused(&error)),
+    };
+    let expect_stage = |stage: &str| match &check(srl::CheckLevel::Stratified) {
+        Err(error) => {
+            let actual = srl_stage(error);
+            let grade = if actual == stage {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected a {stage} failure, but the {actual} stage refused: {error}"
+                ))
+            };
+            (grade, refused(error))
+        }
+        Ok(_) => (
+            Err(format!(
                 "expected a {stage} failure, but every stage accepted it"
             )),
-        }
+            "accepted".to_owned(),
+        ),
     };
     match tc.kind {
         SrlKind::PositiveSyntax => positive(srl::CheckLevel::Syntax),
@@ -552,48 +626,68 @@ fn run_srl(tc: &SrlCase) -> Result<(), String> {
         SrlKind::NegativeSyntax => expect_stage("syntax"),
         SrlKind::NegativeWellFormedness => expect_stage("well-formedness"),
         SrlKind::NegativeStratification => expect_stage("stratification"),
-        SrlKind::Eval => {
-            let document = check(srl::CheckLevel::Stratified)
-                .map_err(|e| e.to_string())?
-                .into_document();
-            let (Some(data), Some(result)) = (&tc.data, &tc.result) else {
-                return Err("an evaluation entry has srlt:data and mf:result".to_owned());
-            };
-            let data = parse_turtle_file(data)?;
-            let inference = no_panic(|| {
-                srl::infer(&document, &data, &srl::InferOptions::default())
-                    .map_err(|e| e.to_string())
-            })?;
-            let produced =
-                expected_triples(&InferExpected::Triples(inference.inferred().to_vec()))?;
-            let expected = parse_turtle_file(result)?;
-            let produced_owner = try_canonicalize(
-                produced.as_ref(),
-                &mut purrdf_core::CanonicalizationControl::new(
-                    purrdf_core::CANON_CORPUS_POLICY,
-                    None,
-                ),
-            )
-            .unwrap();
-            let produced = produced_owner.nquads();
-            let expected_owner = try_canonicalize(
-                expected.as_ref(),
-                &mut purrdf_core::CanonicalizationControl::new(
-                    purrdf_core::CANON_CORPUS_POLICY,
-                    None,
-                ),
-            )
-            .unwrap();
-            let expected = expected_owner.nquads();
-            if produced == expected {
-                return Ok(());
-            }
-            Err(format!(
-                "inference graph differs from mf:result (RDFC-1.0):\n  produced:\n{produced}\n  \
-                 expected:\n{expected}"
-            ))
-        }
+        SrlKind::Eval => match check(srl::CheckLevel::Stratified) {
+            Err(error) => (Err(error.to_string()), refused(&error)),
+            Ok(checked) => grade_srl_eval(tc, &checked.into_document()),
+        },
     }
+}
+
+/// Run SPARQL 1.2 RL's infer operation for an evaluation entry whose rule set passed
+/// its stratified check, and grade its inference graph against `mf:result`. The
+/// observed outcome is the infer operation's: `inferred`, its refusal stage, or
+/// `not-run` when the entry's own data cannot be read.
+fn grade_srl_eval(tc: &SrlCase, document: &srl::RuleSetDocument) -> (Result<(), String>, String) {
+    let (Some(data), Some(result)) = (&tc.data, &tc.result) else {
+        return (
+            Err("an evaluation entry has srlt:data and mf:result".to_owned()),
+            "not-run".to_owned(),
+        );
+    };
+    let data = match parse_turtle_file(data) {
+        Ok(data) => data,
+        Err(error) => return (Err(error), "not-run".to_owned()),
+    };
+    let mut observed = "panicked".to_owned();
+    let inference = no_panic(|| {
+        srl::infer(document, &data, &srl::InferOptions::default()).map_err(|e| {
+            observed = format!("refused:{}", srl_stage(&e));
+            e.to_string()
+        })
+    });
+    let inference = match inference {
+        Ok(inference) => inference,
+        Err(error) => return (Err(error), observed),
+    };
+    (
+        grade_srl_inference(&inference, result),
+        "inferred".to_owned(),
+    )
+}
+
+/// Compare an inference graph with `mf:result` under RDF isomorphism.
+fn grade_srl_inference(inference: &srl::Inference, result: &std::path::Path) -> Result<(), String> {
+    let produced = expected_triples(&InferExpected::Triples(inference.inferred().to_vec()))?;
+    let expected = parse_turtle_file(result)?;
+    let produced_owner = try_canonicalize(
+        produced.as_ref(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    )
+    .unwrap();
+    let produced = produced_owner.nquads();
+    let expected_owner = try_canonicalize(
+        expected.as_ref(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    )
+    .unwrap();
+    let expected = expected_owner.nquads();
+    if produced == expected {
+        return Ok(());
+    }
+    Err(format!(
+        "inference graph differs from mf:result (RDFC-1.0):\n  produced:\n{produced}\n  \
+         expected:\n{expected}"
+    ))
 }
 
 /// The preparation stage an SRL error comes from.
@@ -609,8 +703,8 @@ fn srl_stage(error: &SrlError) -> &'static str {
 
 // ── The harness ───────────────────────────────────────────────────────────────
 
-/// Grade one entry.
-fn run(case: &Case12) -> Result<(), String> {
+/// Grade one entry, and name what the engine did with it.
+fn run(case: &Case12) -> (Result<(), String>, String) {
     match &case.body {
         Body::Validate(tc) => run_validate(&case.id, case.root.is_listed(), tc),
         Body::NodeExpr(tc) => run_node_expr(tc),
@@ -645,6 +739,8 @@ struct Graded {
     /// SHACL root.
     classes: Vec<String>,
     result: Result<(), String>,
+    /// What the engine did, independent of the grade.
+    observed: String,
 }
 
 /// Every discovered entry, graded exactly once per harness binary.
@@ -658,14 +754,18 @@ fn graded() -> &'static [Graded] {
         std::panic::set_hook(Box::new(|_| {}));
         let graded = cases
             .iter()
-            .map(|case| Graded {
-                id: case.id.clone(),
-                section: case.section.clone(),
-                type_label: case.type_label(),
-                root: case.root,
-                status: case.status,
-                classes: case.conformance_classes(),
-                result: run(case),
+            .map(|case| {
+                let (result, observed) = run(case);
+                Graded {
+                    id: case.id.clone(),
+                    section: case.section.clone(),
+                    type_label: case.type_label(),
+                    root: case.root,
+                    status: case.status,
+                    classes: case.conformance_classes(),
+                    result,
+                    observed,
+                }
             })
             .collect();
         std::panic::set_hook(default_hook);
@@ -796,6 +896,117 @@ fn scoreboard_of(graded: &[Graded]) -> Scoreboard {
     board
 }
 
+/// The file that declares an entry: its own test file where one exists, else
+/// the manifest of its section.
+fn entry_file(id: &str, section: &str) -> std::path::PathBuf {
+    let root = shacl12_root();
+    let own = root.join(format!("{id}.ttl"));
+    if own.is_file() {
+        return own;
+    }
+    let section_manifest = root.join(section).join("manifest.ttl");
+    if section_manifest.is_file() {
+        return section_manifest;
+    }
+    root.join("manifest.ttl")
+}
+
+/// A passing case record for `case` from `origin`, graded under the
+/// editor's-draft law, before its observed outcome and grade are set.
+fn case_record(slice: &str, origin: &str, case: &Case12) -> purrdf_testkit::cases::CaseRecord {
+    let pin = purrdf_testkit::cases::pin(&entry_file(&case.id, &case.section));
+    purrdf_testkit::cases::CaseRecord::new(
+        slice,
+        &purrdf_testkit::cases::Source {
+            origin,
+            root: "vectors/shacl12/tests",
+            revision: W3C12_SUITE_COMMIT,
+            profile: ShaclProfile::ED_20261126.id(),
+        },
+        &pin,
+        case.id.clone(),
+    )
+    .kind(case.type_label())
+    .group(case.section.clone())
+}
+
+/// The matrix row the approved slices reconcile with.
+const ROW: &str = "SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL)";
+
+/// One case record per listed entry, each in the slice of its manifest root:
+/// the approved entries of the SHACL root (the SHACL EARL scope), the SPARQL
+/// 1.2 RL root, and the proposed entries reported beside the row.
+fn emit_case_records(graded: &[Graded]) {
+    use purrdf_testkit::cases::{CaseRecord, RowUnit, SliceRecord, Source};
+    let engine = env!("CARGO_PKG_VERSION");
+    let shacl = "shacl12/shacl-root";
+    let rules = "shacl12/sparql-rl";
+    let proposed = "shacl12/proposed";
+    for (slice, unit) in [
+        (shacl, RowUnit::Case),
+        (rules, RowUnit::Case),
+        (proposed, RowUnit::Apart),
+    ] {
+        SliceRecord::rust(
+            slice,
+            ROW,
+            "manifest entry",
+            "manifest section",
+            unit,
+            engine,
+        )
+        .emit();
+    }
+    let xfail: BTreeMap<&str, &str> = XFAIL.iter().copied().collect();
+    let spec: BTreeMap<&str, &str> = SPEC_CONTRADICTED.iter().copied().collect();
+    for g in graded.iter().filter(|g| g.root.is_listed()) {
+        let (slice, origin, ledgered) = match (g.root, g.status) {
+            (Root12::SparqlRl, _) => (rules, "W3C shacl12-test-suite, SPARQL 1.2 RL root", true),
+            (_, Some(Status12::Proposed)) => (
+                proposed,
+                "W3C shacl12-test-suite, SHACL root (sht:proposed)",
+                false,
+            ),
+            _ => (shacl, "W3C shacl12-test-suite, SHACL root", true),
+        };
+        let (grade, reason) = if ledgered {
+            w3c_earl::record_grade(
+                &g.result,
+                xfail.get(g.id.as_str()).copied(),
+                spec.get(g.id.as_str()).copied(),
+            )
+        } else {
+            w3c_earl::record_grade(&g.result, None, None)
+        };
+        let pin = purrdf_testkit::cases::pin(&entry_file(&g.id, &g.section));
+        // The SPARQL 1.2 RL root is pinned at its own commit and is not graded
+        // under the SHACL editor's draft.
+        let (revision, profile) = match g.root {
+            Root12::SparqlRl => (
+                purrdf_shacl_conformance::shacl12::W3C12_SPARQL_RL_SUITE_COMMIT,
+                "sparql-1.2-rl",
+            ),
+            _ => (W3C12_SUITE_COMMIT, ShaclProfile::ED_20261126.id()),
+        };
+        CaseRecord::new(
+            slice,
+            &Source {
+                origin,
+                root: "vectors/shacl12/tests",
+                revision,
+                profile,
+            },
+            &pin,
+            g.id.clone(),
+        )
+        .kind(g.type_label.clone())
+        .group(g.section.clone())
+        .observed(g.observed.clone())
+        .graded(grade, reason)
+        .emit();
+    }
+}
+
 fn scoreboard() -> Scoreboard {
     scoreboard_of(graded())
 }
@@ -849,6 +1060,7 @@ fn w3c_shacl12_conformance() {
     for line in scope_lines() {
         println!("  {line}");
     }
+    emit_case_records(graded);
     let proposed = board.proposed_passed.len() + board.proposed_failed.len();
     println!(
         "  W3C12 PROPOSED: passed {}, failed {}, total {proposed}",
@@ -919,8 +1131,28 @@ fn w3c_shacl12_unlisted_vendored_files() {
     std::panic::set_hook(Box::new(|_| {}));
     let mut errors: Vec<String> = Vec::new();
     let (mut exact, mut with_delta) = (0usize, 0usize);
+    let slice = "shacl12/unlisted";
+    purrdf_testkit::cases::SliceRecord::rust(
+        slice,
+        "SHACL 1.2 unlisted vendored files",
+        "manifest entry",
+        "manifest section",
+        purrdf_testkit::cases::RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
     for case in &unlisted {
-        match run(case) {
+        let (result, observed) = run(case);
+        let (grade, reason) = w3c_earl::record_grade(&result, None, None);
+        case_record(
+            slice,
+            "W3C shacl12-test-suite (file no manifest includes)",
+            case,
+        )
+        .observed(observed)
+        .graded(grade, reason)
+        .emit();
+        match result {
             Ok(()) if UNLISTED_FILE_DELTAS.iter().any(|(id, ..)| *id == case.id) => {
                 with_delta += 1;
             }
@@ -1402,14 +1634,14 @@ fn every_planned_inventory_id_passes() {
         match by_id.get(id) {
             None => errors.push(format!("NOT DISCOVERED [{id}]: no entry has this id")),
             Some(case) => {
-                if let Err(e) = run(case) {
+                if let (Err(e), _) = run(case) {
                     errors.push(format!("FAIL [{id}]: {e}"));
                 }
             }
         }
     }
     for case in &srl {
-        if let Err(e) = run(case) {
+        if let (Err(e), _) = run(case) {
             errors.push(format!("FAIL [{id}]: {e}", id = case.id));
         }
     }
@@ -2208,7 +2440,7 @@ fn w3c12_earl_keys_equal_wg_page_keys() {
             .all(|a| a.mode == purrdf_iri::vocab::earl::AUTOMATIC),
         "every assertion is earl:automatic"
     );
-    let tests = format!("{}/", file_iri(&shacl_corpora::shacl12::shacl12_root()));
+    let tests = format!("{}/", file_iri(&shacl12_root()));
     let page_keys: std::collections::BTreeSet<String> = graded()
         .iter()
         .filter(|g| in_earl_scope(g.root, g.status))
@@ -2316,6 +2548,7 @@ fn w3c12_proposed_entries_are_excluded_from_earl() {
         status,
         classes: Vec::new(),
         result: Ok(()),
+        observed: String::new(),
     };
     let set = [
         synthetic(
