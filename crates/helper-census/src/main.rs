@@ -59,7 +59,7 @@ Usage: helper-census [--root DIR] [--ledger FILE] <mode>
        helper-census --wasm-package-hosts
        helper-census --cargo-source-policy ROOT CONSUMER [CARGO_HOME ROOT_JSON CONSUMER_JSON]
        helper-census [--root DIR] --cargo-policy [CHECK ... | update-metrics | report
-                     | home-for CRATE ... | shared-helper-evidence]
+                     | home-for CRATE ... | integration-order CRATE ... | shared-helper-evidence]
        helper-census --wasm-imports FILE
        helper-census [--root DIR] --non-rust-ratchet
                      (--base REV | --merge-base-with REF)
@@ -111,7 +111,7 @@ Modes:
                      ledger-complete, layers, ring-fence, test-shards), every
                      check but ledger-complete when none is named, acquiring
                      each Cargo and manifest input once; or one command:
-                     update-metrics, report, home-for CRATE ...,
+                     update-metrics, report, home-for CRATE ..., integration-order CRATE ...,
                      shared-helper-evidence
   --help, -h         print this text
 

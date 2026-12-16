@@ -324,19 +324,28 @@ test test-shard: private export PURRDF_LUBM_CHECK_PROFILE := test
 test: node-prerequisite binaryen-prerequisite ## Run the workspace test suite.
 	cargo test --workspace --locked
 
-test-shard: node-prerequisite ## Run one CI shard of `make test` (SHARD=lib|doc|integration-1..7).
+.PHONY: test-integration
+test-integration: export FIRST := $(FIRST)
+test-integration: ## Run all seven integration shards, prioritizing FIRST="package ...".
+	@set -ef; \
+	order=$$(cargo run --locked -q -p helper-census -- --cargo-policy integration-order $$FIRST); \
+	set -- $$order; \
+	test "$$#" -eq 7 || { echo "Incomplete integration shard order" >&2; exit 1; }; \
+	for shard in "$$@"; do $(MAKE) test-shard SHARD="$$shard"; done
+
+test-shard: node-prerequisite $(if $(filter lib,$(SHARD)),binaryen-prerequisite) ## Run one CI shard of `make test` (SHARD=lib|doc|integration-1..7).
 	@case "$(SHARD)" in \
-		lib) $(MAKE) binaryen-prerequisite || exit $$?; set -x; cargo test --workspace --exclude purrdf-python --locked --lib --bins ;; \
+		lib) set -x; cargo test --workspace --exclude purrdf-python --locked --lib --bins --timings ;; \
 		doc) set -x; cargo test --workspace --locked --doc \
-			&& cargo build --workspace --locked --examples --profile test \
+			&& cargo build --workspace --locked --examples --profile test --timings \
 			&& cargo test --workspace --locked --example graphql_oracle_fixture --example typescript_oracle_fixture --example text_relevance --example museum_attributions --example independent_codec --example derived_config --example model_fidelity --example wire_config --example typed_config ;; \
-		integration-1) set -x; cargo test --workspace --locked --test '[a-d]*' -- --exact --skip c_abi_smoke ;; \
-		integration-2) set -x; cargo test --workspace --locked --test '[e-j]*' ;; \
-		integration-3) set -x; cargo test --workspace --locked --test '[pq]*' ;; \
-		integration-4) set -x; cargo test --workspace --locked --test '[!a-r]*' ;; \
-		integration-5) set -x; cargo test --workspace --locked --test '[k-mo]*' ;; \
-		integration-6) set -x; cargo test --workspace --locked --test 'r*' ;; \
-		integration-7) set -x; cargo test --workspace --locked --test 'n*' ;; \
+		integration-1) set -x; cargo test --workspace --locked --test '[a-d]*' --timings -- --exact --skip c_abi_smoke ;; \
+		integration-2) set -x; cargo test --workspace --locked --test '[e-j]*' --timings ;; \
+		integration-3) set -x; cargo test --workspace --locked --test '[pq]*' --timings ;; \
+		integration-4) set -x; cargo test --workspace --locked --test '[!a-r]*' --timings ;; \
+		integration-5) set -x; cargo test --workspace --locked --test '[k-mo]*' --timings ;; \
+		integration-6) set -x; cargo test --workspace --locked --test 'r*' --timings ;; \
+		integration-7) set -x; cargo test --workspace --locked --test 'n*' --timings ;; \
 		*) echo "FAIL: unknown SHARD '$(SHARD)'; expected lib, doc or integration-1..7" >&2; exit 1 ;; \
 	esac
 

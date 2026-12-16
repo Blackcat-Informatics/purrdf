@@ -22,7 +22,9 @@
 
 use purrdf_core::DistanceMetric;
 use purrdf_core::distance::{Arithmetic, Exact, Reassociated};
-use purrdf_hnsw::determinism::{CORPUS_ROWS, corpus_len, digest, digest_serial};
+#[cfg(not(target_arch = "wasm32"))]
+use purrdf_hnsw::determinism::digest;
+use purrdf_hnsw::determinism::{CORPUS_ROWS, corpus_len, digest_serial};
 use purrdf_hnsw::{HnswIndex, Params, VectorMatrix};
 #[cfg(not(target_arch = "wasm32"))]
 use purrdf_par::Pool;
@@ -46,9 +48,24 @@ const GOLDEN_DIGEST: u64 = 0xa367_d6c5_8963_1389;
 /// order, and the image header carries the arithmetic field.
 const GOLDEN_SERIAL_DIGEST: u64 = 0xf0b2_fd33_0bcc_fcc7;
 
+/// Both native controls use the same default graph. Share only that digest
+/// within this process. Each case still reports and checks its own result.
+#[cfg(not(target_arch = "wasm32"))]
+fn default_digest() -> u64 {
+    static VALUE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(digest)
+}
+
+#[cfg(target_arch = "wasm32")]
+use purrdf_hnsw::determinism::digest as default_digest;
+
 /// The digest equals the pinned golden, on whichever target and build this runs.
 fn the_digest_is_the_pinned_golden() {
-    let value = report_digest("the_digest_is_the_pinned_golden", corpus_len(), digest);
+    let value = report_digest(
+        "the_digest_is_the_pinned_golden",
+        corpus_len(),
+        default_digest,
+    );
     assert_eq!(
         value, GOLDEN_DIGEST,
         "the digest is {value:016x}, golden {GOLDEN_DIGEST:016x}. If another target or \
@@ -154,7 +171,7 @@ fn exact_image_golden_unchanged_by_reassociated_surface() {
         report_digest(
             "exact_image_golden_unchanged_by_reassociated_surface",
             corpus_len(),
-            digest
+            default_digest
         ),
         GOLDEN_DIGEST,
         "the exact index's canonical image moved; the reassociated surface must leave it \
