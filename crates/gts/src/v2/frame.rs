@@ -553,8 +553,8 @@ impl<'a> FrameEnvelope<'a> {
             .err()
             .or(link.identity_error)
             .or_else(|| payload.grammar_error())
-            .or_else(|| self.certification_storage_error(known))
             .or(link.identifier_error)
+            .or_else(|| self.certification_storage_error(known))
             .or(signature_error)
             .or_else(|| self.certification_signatures_error(known));
         let parity_envelope_damaged = known == Some(FrameType::Parity)
@@ -613,7 +613,9 @@ impl<'a> FrameEnvelope<'a> {
         Ok(())
     }
 
-    /// A certification frame stores its payload plainly (element 7).
+    /// A certification frame stores its payload plainly (element 7). The
+    /// check follows the envelope, link and payload checks and precedes the
+    /// signature list check.
     fn certification_storage_error(&self, known: Option<FrameType>) -> Option<WireError> {
         (known == Some(FrameType::Certification) && self.field(FrameField::Storage) != [0x81, 1])
             .then(|| {

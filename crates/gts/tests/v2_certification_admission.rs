@@ -838,22 +838,21 @@ fn the_declared_end_projection_carries_the_misplaced_carrier() {
     assert!(!misplaced(&torn, true));
 }
 
-/// Protects P1 section 3.1's first-violation order: a certification frame's
-/// forbidden storage (element 7) is reported before a malformed signature
-/// record (element 10), while the same malformed record under plain storage
-/// still reports the signature error and the plain frame with the empty list
-/// reports nothing.
+/// Protects the certification frame's check order (P11 section 1.1): the P1
+/// envelope, link and payload checks come first, then the R4 storage check
+/// (element 7), then the empty signature list (element 10). Forbidden storage
+/// is reported before a malformed signature record, while the same record
+/// under plain storage reports its own error and the plain frame with the
+/// empty list reports nothing.
 #[test]
-fn certification_storage_is_judged_before_a_malformed_signature_record() {
+fn certification_storage_is_judged_after_payload_and_before_the_signature_list() {
     let (offset, original) = archival();
     let carrier = Carrier::parse(&original, offset);
     // A one-element signature list holding an integer instead of a record.
     let malformed_signatures = vec![0x81, 0];
-    let mut compressed = vec![0x83, 2, 1];
-    head::write_bytes(&mut compressed, &[0; 16]).unwrap();
 
     let mut forbidden = carrier.clone();
-    forbidden.frame_storage = compressed;
+    forbidden.frame_storage = compressed_storage();
     forbidden.frame_signatures = malformed_signatures.clone();
     assert_eq!(
         judge(&forbidden.assemble(), offset).0,
@@ -866,6 +865,91 @@ fn certification_storage_is_judged_before_a_malformed_signature_record() {
     assert!(matches!(first, Some((4, reason)) if reason != MalformedReason::ForbiddenCombination));
 
     assert_eq!(judge(&carrier.assemble(), offset).0, None);
+}
+
+/// A compressed storage record (element 7), forbidden on a certification frame.
+fn compressed_storage() -> Vec<u8> {
+    let mut storage = vec![0x83, 2, 1];
+    head::write_bytes(&mut storage, &[0; 16]).unwrap();
+    storage
+}
+
+/// Length of the CBOR head of an unsigned value or byte-string length.
+const fn head_length(value: usize) -> usize {
+    match value {
+        0..24 => 1,
+        24..256 => 2,
+        _ => 3,
+    }
+}
+
+/// Replace the payload field (element 8) and, when asked, the identifier
+/// field (element 9) of the certification frame at `offset` with the integer
+/// `0x00`, which is a wrong type for either.
+fn damage_fields(
+    file: &[u8],
+    offset: usize,
+    carrier: &Carrier,
+    payload: bool,
+    link: bool,
+) -> Vec<u8> {
+    let start = offset + HEADER.len();
+    let length = Item::first(&file[start..]).unwrap().unwrap().bytes().len();
+    let end = start + length;
+    let identifier_start = end - carrier.frame_signatures.len() - 34;
+    let body = identifier_start - start - 6 - 34 - carrier.frame_storage.len();
+    let width = (1..=3)
+        .find(|&width| head_length(body - 2 * width) == width)
+        .unwrap();
+    let payload_start = identifier_start - (body - width);
+    let mut out = file[..payload_start].to_vec();
+    if payload {
+        out.push(0);
+    } else {
+        out.extend_from_slice(&file[payload_start..identifier_start]);
+    }
+    if link {
+        out.push(0);
+    } else {
+        out.extend_from_slice(&file[identifier_start..identifier_start + 34]);
+    }
+    out.extend_from_slice(&file[identifier_start + 34..]);
+    out
+}
+
+/// Protects the P1-before-R4 order of P11 section 1.1 for a certification
+/// frame with compressed storage: a malformed payload field and a malformed
+/// identifier each take precedence over the storage rule; every damaged-field case under plain storage
+/// reports its own error, and the carrier with plain storage reports nothing.
+#[test]
+fn certification_storage_follows_the_link_and_payload_checks() {
+    let (offset, original) = archival();
+    let carrier = Carrier::parse(&original, offset);
+    let forbidden = (4, MalformedReason::ForbiddenCombination);
+    let first = |carrier: &Carrier, payload: bool, link: bool| {
+        let file = carrier.assemble();
+        let file = if payload || link {
+            damage_fields(&file, offset, carrier, payload, link)
+        } else {
+            file
+        };
+        judge(&file, offset).0
+    };
+    let mut compressed = carrier.clone();
+    compressed.frame_storage = compressed_storage();
+
+    // The valid neighbours: plain storage with and without the damage.
+    assert_eq!(first(&carrier, false, false), None);
+    // Compressed storage alone is the forbidden combination.
+    assert_eq!(first(&compressed, false, false), Some(forbidden));
+
+    let plain_payload = first(&carrier, true, false);
+    assert_eq!(plain_payload, Some((4, MalformedReason::WrongType)));
+    assert_eq!(first(&compressed, true, false), plain_payload);
+
+    let plain_link = first(&carrier, false, true);
+    assert!(matches!(plain_link, Some((4, reason)) if reason != forbidden.1));
+    assert_eq!(first(&compressed, false, true), plain_link);
 }
 
 /// Protects P1's rule that the reader stops before delimiting an item beyond
