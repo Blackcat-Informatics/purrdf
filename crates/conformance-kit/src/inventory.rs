@@ -9,55 +9,45 @@ use purrdf_lex::json::record::{DecodeError, FromJson, ToJson};
 use purrdf_lex::json::{self, Value};
 
 /// One parsed input artifact and its optional graph/media-type routing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, purrdf_model::Model)]
 pub struct Input {
     /// Path relative to the inventory's declared base directory.
     pub path: String,
     /// Explicit media type when supplied.
+    #[model(rename = "mediaType", default)]
     pub media_type: Option<String>,
     /// Named graph IRI, absent for a default-graph input.
+    #[model(default)]
     pub graph: Option<String>,
 }
-purrdf_lex::json_record!(Input as "inventory input" {
-    "path" => path: required,
-    "mediaType" => media_type: optional,
-    "graph" => graph: optional,
-});
 
 /// One declared remote endpoint and its independently acquired source document.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, purrdf_model::Model)]
 pub struct ServiceInput {
     /// Absolute endpoint IRI; this is a semantic endpoint, not a local HTTP port.
     pub endpoint: String,
     /// Source document parsed independently of local data and other endpoints.
     pub data: Input,
 }
-purrdf_lex::json_record!(ServiceInput as "inventory service input" {
-    "endpoint" => endpoint: required,
-    "data" => data: required,
-});
 
 /// A full report/inference or intended failure expectation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, purrdf_model::Model)]
 pub struct ExpectedSpec {
     /// `report`, `inferences`, `admission-rejection`, or `semantic-failure`.
     pub kind: String,
     /// Distinguished report root or failure identifier.
+    #[model(default)]
     pub node: Option<String>,
     /// Stable semantic/profile reason identity for a negative expectation.
+    #[model(default)]
     pub reason: Option<String>,
     /// Exact conformance flag when the expectation is a report.
+    #[model(default)]
     pub conforms: Option<bool>,
     /// Independently authored inference artifact.
+    #[model(default)]
     pub path: Option<String>,
 }
-purrdf_lex::json_record!(ExpectedSpec as "inventory expected outcome" {
-    "kind" => kind: required,
-    "node" => node: optional,
-    "reason" => reason: optional,
-    "conforms" => conforms: optional,
-    "path" => path: optional,
-});
 
 /// The original query-file schema and the contextual SHACL schema share one reader.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -131,7 +121,7 @@ pub struct Case {
     /// Explicit non-normative extension metadata.
     pub extensions: Option<Value>,
 }
-purrdf_lex::json_record!(Case as "inventory case" {
+purrdf_model::json_record!(Case as "inventory case" {
     "id" => id: required,
     "iri" => iri: optional,
     "kind" => kind: required,
@@ -190,7 +180,7 @@ pub struct Inventory {
     /// Every declared case in source order.
     pub cases: Vec<Case>,
 }
-purrdf_lex::json_record!(Inventory as "conformance inventory" {
+purrdf_model::json_record!(Inventory as "conformance inventory" {
     "contractVersion" => contract_version: optional,
     "copyright" => copyright: required,
     "license" => license: required,
@@ -199,7 +189,7 @@ purrdf_lex::json_record!(Inventory as "conformance inventory" {
 });
 
 /// A catalog's single authoritative inventory reference.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, purrdf_model::Model)]
 pub struct Suite {
     /// The child inventory artifact.
     pub inventory: String,
@@ -208,17 +198,11 @@ pub struct Suite {
     /// Language/validation suite kind.
     pub kind: String,
     /// Exact expected number of independently identified cases.
+    #[model(rename = "caseCount")]
     pub case_count: usize,
     /// RDF manifest roots used for reachability qualification.
     pub manifests: Vec<String>,
 }
-purrdf_lex::json_record!(Suite as "catalog suite" {
-    "inventory" => inventory: required,
-    "directory" => directory: required,
-    "kind" => kind: required,
-    "caseCount" => case_count: required,
-    "manifests" => manifests: required,
-});
 
 /// A catalog references inventories without a competing copy of case metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,7 +228,7 @@ pub struct Catalog {
     /// Root-relative independent review registry, when declared by the corpus.
     pub review_index: Option<String>,
 }
-purrdf_lex::json_record!(Catalog as "conformance catalog" {
+purrdf_model::json_record!(Catalog as "conformance catalog" {
     "contractVersion" => contract_version: required,
     "copyright" => copyright: required,
     "license" => license: required,
@@ -262,9 +246,7 @@ purrdf_lex::json_record!(Catalog as "conformance catalog" {
 /// # Errors
 /// Refuses strict JSON shape errors, unknown revisions and inconsistent totals.
 pub fn decode_catalog(bytes: &[u8]) -> Result<Catalog, DecodeError> {
-    let catalog = Catalog::from_json(
-        &json::read_slice(bytes, json::Limits::DEFAULT).map_err(DecodeError::custom)?,
-    )?;
+    let catalog = Catalog::from_json(&json::read_slice(bytes, json::Limits::DEFAULT)?)?;
     let distinct: BTreeSet<_> = catalog
         .suites
         .iter()
@@ -291,9 +273,7 @@ pub fn decode_catalog(bytes: &[u8]) -> Result<Catalog, DecodeError> {
 /// # Errors
 /// Refuses unknown revisions, duplicate identities and incomplete expectations.
 pub fn decode_inventory(bytes: &[u8]) -> Result<Inventory, DecodeError> {
-    let inventory = Inventory::from_json(
-        &json::read_slice(bytes, json::Limits::DEFAULT).map_err(DecodeError::custom)?,
-    )?;
+    let inventory = Inventory::from_json(&json::read_slice(bytes, json::Limits::DEFAULT)?)?;
     if inventory
         .contract_version
         .is_some_and(|version| version != 1)

@@ -186,7 +186,7 @@ impl DataCiteControlledValues {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for DataCiteControlledValues as "struct DataCiteControlledValues" {
+purrdf_model::json_record!(impl FromJson for DataCiteControlledValues as "struct DataCiteControlledValues" {
     "identifier_type" => identifier_type: required::<String>,
     "resource_type_general" => resource_type_general: required::<String>,
     "creator_name_type" => creator_name_type: required::<String>,
@@ -282,7 +282,7 @@ impl DataCiteConfig {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for DataCiteConfig as "struct DataCiteConfig" {
+purrdf_model::json_record!(impl FromJson for DataCiteConfig as "struct DataCiteConfig" {
     "common" => common: required::<ResearchObjectConfig>,
     "namespace_iri" => namespace_iri: required::<String>,
     "xml_schema_instance_iri" => xml_schema_instance_iri: required::<String>,
@@ -1154,7 +1154,7 @@ fn reject_related_duplicates(related: &RelatedEntities) -> Result<(), Projection
 }
 
 fn research_value(value: String, xsd_string: &str) -> Result<ResearchValue, ProjectionError> {
-    if validate_absolute_iri(&value, "DataCite identifier").is_ok() {
+    if purrdf_iri::absolute_verdict(&value) == Some(true) {
         ResearchValue::iri(value)
     } else {
         Ok(ResearchValue::Text(ResearchText::plain(value, xsd_string)?))

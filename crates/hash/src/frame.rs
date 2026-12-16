@@ -44,7 +44,8 @@ use crate::Digest;
 /// `usize` is at most 64 bits wide on every target Rust supports, so the
 /// widening never truncates.
 #[inline]
-const fn prefix(len: usize) -> [u8; 8] {
+#[must_use]
+pub const fn prefix(len: usize) -> [u8; 8] {
     (len as u64).to_le_bytes()
 }
 

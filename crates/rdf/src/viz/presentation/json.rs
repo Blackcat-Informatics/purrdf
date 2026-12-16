@@ -33,33 +33,33 @@ purrdf_lex::json_string_enum!(VizRegionKind {
     Error => "error", Parallel => "parallel", Lane => "lane",
 });
 
-purrdf_lex::json_record!(VizDisplay as "visualization display" {
+purrdf_model::json_record!(VizDisplay as "visualization display" {
     "binding" => binding: required,
     "label" => label: optional,
     "description" => description: optional,
     "role" => role: optional,
     "navigation" => navigation: optional,
 });
-purrdf_lex::json_record!(VizComponent as "visualization component" {
+purrdf_model::json_record!(VizComponent as "visualization component" {
     "id" => id: required,
     "binding" => binding: required,
     "parent" => parent: optional,
     "members" => members: required,
     "label" => label: required,
 });
-purrdf_lex::json_record!(VizParticipant as "scenario participant" {
+purrdf_model::json_record!(VizParticipant as "scenario participant" {
     "term" => term: required,
     "label" => label: required,
     "role" => role: optional,
 });
-purrdf_lex::json_record!(VizScenarioRegion as "scenario region" {
+purrdf_model::json_record!(VizScenarioRegion as "scenario region" {
     "id" => id: required,
     "parent" => parent: optional,
     "order" => order: required,
     "kind" => kind: required,
     "label" => label: required,
 });
-purrdf_lex::json_record!(VizInteraction as "scenario interaction" {
+purrdf_model::json_record!(VizInteraction as "scenario interaction" {
     "id" => id: required,
     "binding" => binding: required,
     "from" => from: required,
@@ -68,21 +68,21 @@ purrdf_lex::json_record!(VizInteraction as "scenario interaction" {
     "order" => order: required,
     "label" => label: optional,
 });
-purrdf_lex::json_record!(VizScenario as "explicit scenario" {
+purrdf_model::json_record!(VizScenario as "explicit scenario" {
     "participants" => participants: required,
     "regions" => regions: required,
     "interactions" => interactions: required,
 });
-purrdf_lex::json_record!(VizPresentation as "visualization presentation" {
+purrdf_model::json_record!(VizPresentation as "visualization presentation" {
     "displays" => displays: required,
     "components" => components: required,
     "scenario" => scenario: optional,
 });
-purrdf_lex::json_record!(VizPresentedScene as "presented visualization scene" {
+purrdf_model::json_record!(VizPresentedScene as "presented visualization scene" {
     "scene" => scene: required,
     "presentation" => presentation: required,
 });
-purrdf_lex::json_record!(VizPresentedExport as "presented visualization export" {
+purrdf_model::json_record!(VizPresentedExport as "presented visualization export" {
     "schema_version" => schema_version: required,
     "presentation" => presentation: required,
     "presentation_hash" => presentation_hash: required,
@@ -92,7 +92,7 @@ purrdf_lex::json_record!(VizPresentedExport as "presented visualization export" 
     "geometry" => geometry: required,
     "element_index" => element_index: required,
 });
-purrdf_lex::json_record!(VizPresentationFrame as "presentation frame" {
+purrdf_model::json_record!(VizPresentationFrame as "presentation frame" {
     "id" => id: required,
     "bindings" => bindings: required,
     "rect" => rect: required,
@@ -101,14 +101,14 @@ purrdf_lex::json_record!(VizPresentationFrame as "presentation frame" {
     "kind" => kind: optional,
     "parent" => parent: optional,
 });
-purrdf_lex::json_record!(VizBoundaryPort as "boundary port" {
+purrdf_model::json_record!(VizBoundaryPort as "boundary port" {
     "id" => id: required,
     "boundary" => boundary: required,
     "edge" => edge: required,
     "point" => point: required,
     "bindings" => bindings: required,
 });
-purrdf_lex::json_record!(VizParticipantLayout as "participant geometry" {
+purrdf_model::json_record!(VizParticipantLayout as "participant geometry" {
     "id" => id: required,
     "term" => term: required,
     "rect" => rect: required,
@@ -117,14 +117,14 @@ purrdf_lex::json_record!(VizParticipantLayout as "participant geometry" {
     "start" => start: required,
     "end" => end: required,
 });
-purrdf_lex::json_record!(VizInteractionLayout as "interaction geometry" {
+purrdf_model::json_record!(VizInteractionLayout as "interaction geometry" {
     "id" => id: required,
     "binding" => binding: required,
     "points" => points: required,
     "label" => label: required,
     "text" => text: required,
 });
-purrdf_lex::json_record!(VizPresentationLayout as "presentation geometry" {
+purrdf_model::json_record!(VizPresentationLayout as "presentation geometry" {
     "components" => components: required,
     "ports" => ports: required,
     "participants" => participants: required,

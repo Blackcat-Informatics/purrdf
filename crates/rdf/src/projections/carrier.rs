@@ -8,7 +8,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use purrdf_core::{DatasetView, LossLedger, RdfDataset};
-use purrdf_lex::json::{Object, Value};
+use purrdf_lex::json::Value;
 
 use super::{
     CroissantConfig, CsvwConfig, CsvwTermsConfig, DataCiteConfig, DcatConfig, DcatRdfConfig,
@@ -23,7 +23,7 @@ use super::{
     read_croissant, read_csvw_exact, read_datacite, read_dcat, read_frictionless, read_lpg_csv,
     read_lpg_cypher, read_lpg_graphml, read_neo4j_csv, read_ro_crate,
 };
-use purrdf_lex::json::record::{DecodeError, FromJson, Record, ToJson};
+use purrdf_lex::json::record::{DecodeError, FromJson, ToJson};
 
 const OBO_GRAPHS_PATH: &str = "obo-graphs.json";
 const SKOS_PATH: &str = "skos.ttl";
@@ -300,19 +300,16 @@ impl ProjectionConfig {
         purrdf_lex::json::read_slice(bytes, purrdf_lex::json::Limits::DEFAULT)
             .map_err(DecodeError::from)
             .and_then(|value| config_from_json(&value))
-            .map_err(|error| {
-                ProjectionError::syntax(format!("parse projection configuration JSON: {error}"))
-            })
+            .map_err(|error| ProjectionError::json_read("projection configuration JSON", error))
     }
 
     /// Deterministic compact JSON representation.
     ///
     /// # Errors
     ///
-    /// Returns a typed integrity error if the validated configuration cannot be
-    /// serialized.
+    /// Returns a storage error if the configuration bytes cannot be retained.
     pub fn to_json(&self) -> Result<Vec<u8>, ProjectionError> {
-        Ok(purrdf_lex::json::write_compact(&config_to_json(self)).into_bytes())
+        Ok(purrdf_model::json::record_string(self)?.into_bytes())
     }
 
     /// Profile carried by this configuration.
@@ -642,11 +639,14 @@ impl ToJson for LiftProfile {
 /// `{"profile": …, "config": …}`: the profile's spelling and its
 /// configuration, and no other member.
 fn config_from_json(value: &Value) -> Result<ProjectionConfig, DecodeError> {
-    let spellings: Vec<&str> = ProjectionProfile::ALL
-        .iter()
-        .map(|profile| profile.as_str())
-        .collect();
-    let mut fields = Record::new(value, "adjacently tagged enum ProjectionConfig")?;
+    let spellings: [&str; ProjectionProfile::ALL.len()] =
+        std::array::from_fn(|i| ProjectionProfile::ALL[i].as_str());
+    let index = purrdf_model::json::index(
+        value,
+        "adjacently tagged enum ProjectionConfig",
+        &["profile", "config"],
+    )?;
+    let mut fields = index.reader()?;
     let tag = fields.tag("profile", &spellings)?;
     let profile = ProjectionProfile::ALL
         .iter()
@@ -681,32 +681,27 @@ fn config_from_json(value: &Value) -> Result<ProjectionConfig, DecodeError> {
     })
 }
 
-/// The `{"profile": …, "config": …}` value of a configuration.
-fn config_to_json(config: &ProjectionConfig) -> Value {
-    let body = match config {
+purrdf_lex::json_record!(impl ToJson for ProjectionConfig => |config, fields| {
+    let body: &dyn ToJson = match config {
         ProjectionConfig::LpgCsv(config)
         | ProjectionConfig::Neo4jCsv(config)
         | ProjectionConfig::OpenCypher(config)
-        | ProjectionConfig::Graphml(config) => config.to_json(),
-        ProjectionConfig::CsvwExact(config) => config.to_json(),
-        ProjectionConfig::CsvwTerms(config) => config.to_json(),
-        ProjectionConfig::OkfTerms(config) => config.to_json(),
-        ProjectionConfig::OboGraphs(config) => config.to_json(),
-        ProjectionConfig::Skos(config) => config.to_json(),
-        ProjectionConfig::Croissant11(config) => config.to_json(),
-        ProjectionConfig::RoCrate13(config) => config.to_json(),
-        ProjectionConfig::DataCite46(config) => config.to_json(),
-        ProjectionConfig::Dcat3(config) => config.to_json(),
-        ProjectionConfig::DcatRdf(config) => config.to_json(),
-        ProjectionConfig::Void(config) => config.to_json(),
-        ProjectionConfig::FrictionlessDataPackage1(config) => config.to_json(),
+        | ProjectionConfig::Graphml(config) => config,
+        ProjectionConfig::CsvwExact(config) => config,
+        ProjectionConfig::CsvwTerms(config) => config,
+        ProjectionConfig::OkfTerms(config) => config,
+        ProjectionConfig::OboGraphs(config) => config,
+        ProjectionConfig::Skos(config) => config,
+        ProjectionConfig::Croissant11(config) => config,
+        ProjectionConfig::RoCrate13(config) => config,
+        ProjectionConfig::DataCite46(config) => config,
+        ProjectionConfig::Dcat3(config) => config,
+        ProjectionConfig::DcatRdf(config) => config,
+        ProjectionConfig::Void(config) => config,
+        ProjectionConfig::FrictionlessDataPackage1(config) => config,
     };
-    Value::Object(
-        Object::new()
-            .with("profile", config.profile().as_str())
-            .with("config", body),
-    )
-}
+    fields(&[("profile", &config.profile().as_str()), ("config", body)])
+});
 
 #[cfg(test)]
 mod tests {

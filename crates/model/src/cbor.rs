@@ -13,14 +13,15 @@
 //! text string, and any other variant is a one-entry map from the variant name
 //! to the payload.
 
-use std::{borrow::Cow, fmt};
+use std::fmt;
 
 use purrdf_lex::{
-    allocation::{Memory, OrderedTable, Resident, StorageError},
+    allocation::{Memory, Resident, StorageError},
     cbor::{
         self as lex, BorrowedChildren, BorrowedEntries, BorrowedItem, CompoundIndex,
         StructuralItem, head,
     },
+    json::{ErrorKind as NameError, MemberNames},
 };
 
 use crate::codec::push_resident;
@@ -76,6 +77,7 @@ impl Codec for Cbor {
                 depth: 0,
                 frames: Vec::new(),
                 pieces: Vec::new(),
+                arena: Vec::new(),
                 wrote_root: false,
                 account: DocumentAccount::new(Resident),
             }),
@@ -86,10 +88,15 @@ impl Codec for Cbor {
 #[derive(Debug)]
 enum ProjectionKind {
     Tag(u64),
-    BignumPayload,
-    IntegerRange,
-    FloatRange,
-    Simple,
+    BignumPayload(u8),
+    IntegerRange {
+        negative: bool,
+        argument: u128,
+        cause: Option<std::num::TryFromIntError>,
+    },
+    WideInteger(Vec<u8>),
+    FloatRange(u64),
+    Simple(u8),
     DuplicateField,
     OptionArity,
 }
@@ -98,12 +105,14 @@ impl fmt::Display for ProjectionKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Tag(tag) => write!(f, "unsupported CBOR tag {tag}"),
-            Self::BignumPayload => f.write_str("a CBOR bignum requires a byte string"),
-            Self::IntegerRange => f.write_str("CBOR integer exceeds the requested model range"),
-            Self::FloatRange => {
+            Self::BignumPayload(_) => f.write_str("a CBOR bignum requires a byte string"),
+            Self::IntegerRange { .. } | Self::WideInteger(_) => {
+                f.write_str("CBOR integer exceeds the requested model range")
+            }
+            Self::FloatRange(_) => {
                 f.write_str("CBOR float is not exactly representable at the requested width")
             }
-            Self::Simple => f.write_str("CBOR simple value has no model representation"),
+            Self::Simple(_) => f.write_str("CBOR simple value has no model representation"),
             Self::DuplicateField => f.write_str("CBOR record repeats a field name"),
             Self::OptionArity => f.write_str("a CBOR option array has more than one element"),
         }
@@ -113,10 +122,14 @@ impl fmt::Display for ProjectionKind {
 impl purrdf_hash::error::StructuredError for ProjectionKind {
     purrdf_hash::error_visit! {
         Tag(tag) => "model-cbor-unsupported-tag" { "tag" => Unsigned(u128::from(*tag)) },
-        BignumPayload => "model-cbor-bignum-payload" {},
-        IntegerRange => "model-cbor-integer-range" {},
-        FloatRange => "model-cbor-float-range" {},
-        Simple => "model-cbor-simple" {},
+        BignumPayload(major) => "model-cbor-bignum-payload" { "major" => Unsigned(u128::from(*major)) },
+        IntegerRange { negative, argument, cause } => "model-cbor-integer-range" {
+            "negative" => Boolean(*negative), "argument" => Unsigned(*argument),
+            "cause" => Value(cause.as_ref().map_or(crate::error::ErrorValue::Absent, |cause| crate::error::ErrorValue::Cause(cause)))
+        },
+        WideInteger(encoded) => "model-cbor-integer-range" { "encoded" => Bytes(encoded) },
+        FloatRange(bits) => "model-cbor-float-range" { "value" => Value(crate::error::ErrorValue::Float64Bits(*bits)), "bits" => Unsigned(32) },
+        Simple(code) => "model-cbor-simple" { "code" => Unsigned(u128::from(*code)) },
         DuplicateField => "model-cbor-duplicate-field" {},
         OptionArity => "model-cbor-option-arity" {},
     }
@@ -134,7 +147,16 @@ impl fmt::Display for ProjectionError {
     }
 }
 
-impl std::error::Error for ProjectionError {}
+impl std::error::Error for ProjectionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.kind {
+            ProjectionKind::IntegerRange {
+                cause: Some(cause), ..
+            } => Some(cause),
+            _ => None,
+        }
+    }
+}
 
 impl purrdf_hash::error::StructuredError for ProjectionError {
     purrdf_hash::error_visit! {
@@ -147,7 +169,7 @@ impl purrdf_hash::error::StructuredError for ProjectionError {
 
 enum InputFrame<'de> {
     Array(BorrowedChildren<'de>),
-    Record(BorrowedEntries<'de>, OrderedTable<Cow<'de, str>, ()>),
+    Record(BorrowedEntries<'de>, MemberNames<'de, 4>),
     Map(BorrowedEntries<'de>, Option<BorrowedItem<'de>>),
     Wrapper,
 }
@@ -211,6 +233,16 @@ impl<'de> Items<'de> {
         push_resident(path, &mut self.frames, frame)
     }
 
+    #[cold]
+    fn wide_integer(&self, path: &ModelPath<'_>, raw: BorrowedItem<'_>) -> ModelError {
+        let mut encoded = Vec::new();
+        if let Err(cause) = Memory::new(&mut Resident).reserve(&mut encoded, raw.encoded().len()) {
+            return ModelError::storage(path, cause);
+        }
+        encoded.extend_from_slice(raw.encoded());
+        self.refuse(path, raw, ProjectionKind::WideInteger(encoded))
+    }
+
     fn word(
         &self,
         path: &ModelPath<'_>,
@@ -223,37 +255,42 @@ impl<'de> Items<'de> {
             if !matches!(tag, POSITIVE_BIGNUM | NEGATIVE_BIGNUM) {
                 return Err(self.refuse(path, raw, ProjectionKind::Tag(tag)));
             }
-            let chunks = child
-                .byte_chunks()
-                .ok_or_else(|| self.refuse(path, child, ProjectionKind::BignumPayload))?;
+            let chunks = child.byte_chunks().ok_or_else(|| {
+                self.refuse(path, child, ProjectionKind::BignumPayload(child.major()))
+            })?;
             let mut value = 0_u128;
             for byte in chunks.flatten() {
                 value = value
                     .checked_mul(256)
                     .and_then(|value| value.checked_add(u128::from(*byte)))
-                    .ok_or_else(|| self.refuse(path, raw, ProjectionKind::IntegerRange))?;
+                    .ok_or_else(|| self.wide_integer(path, raw))?;
             }
             (tag == NEGATIVE_BIGNUM, value)
         } else {
             let argument = head::read_argument(&mut bytes, major)
-                .ok_or_else(|| self.refuse(path, raw, ProjectionKind::IntegerRange))?;
+                .ok_or_else(|| self.wide_integer(path, raw))?;
             (major == head::NEGATIVE, u128::from(argument))
         };
 
-        let signed = || {
-            i128::try_from(argument)
-                .ok()
-                .map(|value| if negative { !value } else { value })
-                .map(Scalar::Signed)
+        let range = |cause| {
+            self.refuse(
+                path,
+                raw,
+                ProjectionKind::IntegerRange {
+                    negative,
+                    argument,
+                    cause,
+                },
+            )
         };
-        let unsigned = || (!negative).then_some(Scalar::Unsigned(argument));
-        let value = match shape {
-            Some(Shape::Signed(_)) => signed(),
-            Some(Shape::Unsigned(_)) => unsigned(),
-            _ if negative => signed(),
-            _ => unsigned(),
-        };
-        value.ok_or_else(|| self.refuse(path, raw, ProjectionKind::IntegerRange))
+        if matches!(shape, Some(Shape::Unsigned(_))) && negative {
+            return Err(range(None));
+        }
+        if negative || matches!(shape, Some(Shape::Signed(_))) {
+            let value = i128::try_from(argument).map_err(|cause| range(Some(cause)))?;
+            return Ok(Scalar::Signed(if negative { !value } else { value }));
+        }
+        Ok(Scalar::Unsigned(argument))
     }
 
     fn scalar(
@@ -288,10 +325,9 @@ impl<'de> Items<'de> {
                 let value = StructuralItem::from(item);
                 if let Some(bits) = value.float_bits() {
                     if matches!(shape, Some(Shape::Float32)) {
-                        return value
-                            .exact_float32()
-                            .map(Scalar::Float32)
-                            .ok_or_else(|| self.refuse(path, item, ProjectionKind::FloatRange));
+                        return value.exact_float32().map(Scalar::Float32).ok_or_else(|| {
+                            self.refuse(path, item, ProjectionKind::FloatRange(bits))
+                        });
                     }
                     return Ok(Scalar::Float64(f64::from_bits(bits)));
                 }
@@ -299,7 +335,11 @@ impl<'de> Items<'de> {
                     [0xf4] => Ok(Scalar::Bool(false)),
                     [0xf5] => Ok(Scalar::Bool(true)),
                     [0xf6] => Ok(Scalar::Unit),
-                    _ => Err(self.refuse(path, item, ProjectionKind::Simple)),
+                    [byte] => Err(self.refuse(path, item, ProjectionKind::Simple(byte & 31))),
+                    [_, code] => Err(self.refuse(path, item, ProjectionKind::Simple(*code))),
+                    _ => {
+                        unreachable!("an admitted non-float simple item occupies one or two bytes")
+                    }
                 }
             }
             _ => Err(ModelError::mismatch(path, "CBOR scalar")),
@@ -319,28 +359,16 @@ impl<'de> Items<'de> {
         let Some(InputFrame::Record(_, fields)) = self.frames.last_mut() else {
             return Err(ModelError::mismatch(path, "CBOR record frame"));
         };
-        if fields.get(&text).is_some() {
-            return Err(self.refuse(&at, raw, ProjectionKind::DuplicateField));
-        }
-        let bytes = fields
-            .storage_bytes()
-            .map_err(|cause| ModelError::storage(&at, cause))?;
         let mut resident = Resident;
-        let mut memory = Memory::resume(&mut resident, bytes);
+        let mut memory = Memory::resume(&mut resident, fields.table_storage_bytes());
+        let offset = raw.encoded().as_ptr() as usize - self.input.as_ptr() as usize;
         fields
-            .reserve_insert(&mut memory)
-            .map_err(|cause| ModelError::storage(&at, cause))?;
-        let stored = match &text {
-            Cow::Borrowed(value) => Cow::Borrowed(*value),
-            Cow::Owned(value) => Cow::Owned(
-                memory
-                    .string(value)
-                    .map_err(|cause| ModelError::storage(&at, cause))?,
-            ),
-        };
-        fields
-            .insert(stored, (), &mut memory)
-            .map_err(|cause| ModelError::storage(&at, cause))?;
+            .remember(&text, offset, &mut memory)
+            .map_err(|error| match error.kind() {
+                NameError::DuplicateMember => self.refuse(&at, raw, ProjectionKind::DuplicateField),
+                NameError::Storage(cause) => ModelError::storage(&at, cause),
+                _ => ModelError::malformed(&at, "CBOR field name", error),
+            })?;
         Ok(Event::Field(text))
     }
 
@@ -399,7 +427,7 @@ impl<'de> Items<'de> {
                 (InputFrame::Map(entries, None), Compound::Map)
             } else {
                 (
-                    InputFrame::Record(entries, OrderedTable::default()),
+                    InputFrame::Record(entries, MemberNames::default()),
                     Compound::Record,
                 )
             };
@@ -490,7 +518,7 @@ struct OutputFrame {
     parts: Vec<Part>,
 }
 
-/// An encoded item whose leaf buffers are linked in wire order.
+/// An encoded item whose arena ranges are linked in wire order.
 #[derive(Clone, Copy)]
 struct Part {
     first: usize,
@@ -499,7 +527,7 @@ struct Part {
 }
 
 struct Piece {
-    bytes: Vec<u8>,
+    bytes: std::ops::Range<usize>,
     next: Option<usize>,
 }
 
@@ -526,6 +554,7 @@ struct Definite<'out, S: ?Sized> {
     depth: usize,
     frames: Vec<OutputFrame>,
     pieces: Vec<Piece>,
+    arena: Vec<u8>,
     wrote_root: bool,
     account: DocumentAccount<Resident>,
 }
@@ -548,9 +577,11 @@ fn append(path: &ModelPath<'_>, out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), M
         .len()
         .checked_add(bytes.len())
         .ok_or_else(|| ModelError::storage(path, StorageError::SizeOverflow))?;
-    Memory::resume(&mut Resident, out.capacity())
-        .reserve(out, required)
-        .map_err(|cause| ModelError::storage(path, cause))?;
+    if required > out.capacity() {
+        Memory::resume(&mut Resident, out.capacity())
+            .reserve(out, required.max(out.capacity().saturating_mul(2)))
+            .map_err(|cause| ModelError::storage(path, cause))?;
+    }
     out.extend_from_slice(bytes);
     Ok(())
 }
@@ -577,18 +608,21 @@ fn string(
 impl<S: Sink + ?Sized> Definite<'_, S> {
     fn check_depth(&self, path: &ModelPath<'_>) -> Result<(), ModelError> {
         if self.depth == self.maximum_depth {
-            return Err(ModelError::mismatch(
+            return Err(ModelError::detailed(
                 path,
                 "CBOR value within the nesting limit",
+                crate::Detail::Depth {
+                    limit: self.maximum_depth,
+                    attempted: self.depth as u128 + 1,
+                },
             ));
         }
         Ok(())
     }
 
     fn integer(
-        &self,
+        &mut self,
         path: &ModelPath<'_>,
-        out: &mut Vec<u8>,
         negative: bool,
         argument: u128,
     ) -> Result<(), ModelError> {
@@ -598,7 +632,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
             } else {
                 head::UNSIGNED
             };
-            return head_bytes(path, out, major, argument);
+            return head_bytes(path, &mut self.arena, major, argument);
         }
         self.check_depth(path)?;
         let tag = if negative {
@@ -606,10 +640,10 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
         } else {
             POSITIVE_BIGNUM
         };
-        head_bytes(path, out, head::TAG, tag)?;
+        head_bytes(path, &mut self.arena, head::TAG, tag)?;
         let bytes = argument.to_be_bytes();
         let start = (argument.leading_zeros() / 8) as usize;
-        string(path, out, head::BYTES, &bytes[start..])
+        string(path, &mut self.arena, head::BYTES, &bytes[start..])
     }
 
     fn value(&mut self, path: &ModelPath<'_>, part: Part, field: bool) -> Result<(), ModelError> {
@@ -626,7 +660,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
             return Err(ModelError::mismatch(path, "one CBOR root value"));
         }
         let bytes = if part.first == part.last {
-            std::mem::take(&mut self.pieces[part.first].bytes)
+            std::mem::take(&mut self.arena)
         } else {
             let mut bytes = Vec::new();
             Memory::new(&mut Resident)
@@ -637,7 +671,8 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
             }
             bytes
         };
-        self.pieces.clear();
+        self.pieces = Vec::new();
+        self.arena = Vec::new();
         self.sink
             .write_all_bytes(&bytes)
             .map_err(|cause| ModelError::sink(path, cause))?;
@@ -645,8 +680,9 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
         Ok(())
     }
 
-    fn piece(&mut self, path: &ModelPath<'_>, bytes: Vec<u8>) -> Result<Part, ModelError> {
+    fn piece(&mut self, path: &ModelPath<'_>, start: usize) -> Result<Part, ModelError> {
         let id = self.pieces.len();
+        let bytes = start..self.arena.len();
         let len = bytes.len();
         push_resident(path, &mut self.pieces, Piece { bytes, next: None })?;
         Ok(Part {
@@ -662,14 +698,14 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
             let id = next?;
             let piece = &self.pieces[id];
             next = if id == part.last { None } else { piece.next };
-            Some(piece.bytes.as_slice())
+            Some(&self.arena[piece.bytes.clone()])
         })
     }
 
     fn joined(
         &mut self,
         path: &ModelPath<'_>,
-        prefix: Vec<u8>,
+        prefix: usize,
         children: Vec<Part>,
     ) -> Result<Part, ModelError> {
         let mut part = self.piece(path, prefix)?;
@@ -685,30 +721,35 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
     }
 
     fn scalar(&mut self, path: &ModelPath<'_>, value: Scalar<'_>) -> Result<(), ModelError> {
-        let mut bytes = Vec::new();
+        let start = self.arena.len();
         match value {
             Scalar::Bool(value) => {
-                head_bytes(path, &mut bytes, head::SIMPLE, if value { 21 } else { 20 })?;
+                head_bytes(
+                    path,
+                    &mut self.arena,
+                    head::SIMPLE,
+                    if value { 21 } else { 20 },
+                )?;
             }
-            Scalar::Unit => head_bytes(path, &mut bytes, head::SIMPLE, 22)?,
+            Scalar::Unit => head_bytes(path, &mut self.arena, head::SIMPLE, 22)?,
             Scalar::None => {
                 self.check_depth(path)?;
-                head_bytes(path, &mut bytes, head::ARRAY, 0)?;
+                head_bytes(path, &mut self.arena, head::ARRAY, 0)?;
             }
-            Scalar::Unsigned(value) => self.integer(path, &mut bytes, false, value)?,
+            Scalar::Unsigned(value) => self.integer(path, false, value)?,
             Scalar::Signed(value) => {
                 let negative = value < 0;
                 let argument = if negative { !value } else { value };
-                self.integer(path, &mut bytes, negative, argument.unsigned_abs())?;
+                self.integer(path, negative, argument.unsigned_abs())?;
             }
-            Scalar::Text(text) => string(path, &mut bytes, head::TEXT, text.as_bytes())?,
+            Scalar::Text(text) => string(path, &mut self.arena, head::TEXT, text.as_bytes())?,
             Scalar::Char(ch) => string(
                 path,
-                &mut bytes,
+                &mut self.arena,
                 head::TEXT,
                 ch.encode_utf8(&mut [0; 4]).as_bytes(),
             )?,
-            Scalar::Bytes(value) => string(path, &mut bytes, head::BYTES, &value)?,
+            Scalar::Bytes(value) => string(path, &mut self.arena, head::BYTES, &value)?,
             Scalar::Temporal { .. } => {
                 return Err(ModelError::mismatch(
                     path,
@@ -716,13 +757,13 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
                 ));
             }
             Scalar::Float32(value) => {
-                lex::with_encoded_float32(value, |item| append(path, &mut bytes, item))?;
+                lex::with_encoded_float32(value, |item| append(path, &mut self.arena, item))?;
             }
             Scalar::Float64(value) => {
-                lex::with_encoded_float(value, |item| append(path, &mut bytes, item))?;
+                lex::with_encoded_float(value, |item| append(path, &mut self.arena, item))?;
             }
         }
-        let part = self.piece(path, bytes)?;
+        let part = self.piece(path, start)?;
         self.value(path, part, false)
     }
 
@@ -730,7 +771,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
         if frame.kind.uses_wire_depth() {
             self.depth -= 1;
         }
-        let mut bytes = Vec::new();
+        let start = self.arena.len();
         match frame.kind {
             Kind::Array | Kind::Some => {
                 let count = frame.parts.len();
@@ -743,7 +784,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
                         frame.expected
                     },
                 )?;
-                head_bytes(path, &mut bytes, head::ARRAY, count as u64)?;
+                head_bytes(path, &mut self.arena, head::ARRAY, count as u64)?;
             }
             Kind::Map | Kind::Record => {
                 let (pairs, dangling) = frame.parts.as_chunks_mut::<2>();
@@ -766,7 +807,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
                 {
                     return Err(ModelError::mismatch(path, "distinct CBOR map keys"));
                 }
-                head_bytes(path, &mut bytes, head::MAP, pairs.len() as u64)?;
+                head_bytes(path, &mut self.arena, head::MAP, pairs.len() as u64)?;
             }
             Kind::Newtype => {
                 verify_members(path, frame.parts.len(), Some(1))?;
@@ -777,7 +818,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
                 return self.value(path, body, false);
             }
         }
-        let part = self.joined(path, bytes, frame.parts)?;
+        let part = self.joined(path, start, frame.parts)?;
         self.value(path, part, false)
     }
 }
@@ -787,8 +828,17 @@ fn verify_members(
     count: usize,
     expected: Option<usize>,
 ) -> Result<(), ModelError> {
-    if expected.is_some_and(|expected| expected != count) {
-        return Err(ModelError::mismatch(path, "complete CBOR compound"));
+    if let Some(declared) = expected
+        && declared != count
+    {
+        return Err(ModelError::detailed(
+            path,
+            "complete CBOR compound",
+            crate::Detail::Count {
+                declared,
+                actual: count,
+            },
+        ));
     }
     Ok(())
 }
@@ -798,9 +848,9 @@ impl<S: Sink + ?Sized> ValueWriter for Definite<'_, S> {
         match event {
             Event::Scalar(value) => self.scalar(path, value),
             Event::Field(name) => {
-                let mut bytes = Vec::new();
-                string(path, &mut bytes, head::TEXT, name.as_bytes())?;
-                let part = self.piece(path, bytes)?;
+                let start = self.arena.len();
+                string(path, &mut self.arena, head::TEXT, name.as_bytes())?;
+                let part = self.piece(path, start)?;
                 self.value(path, part, true)
             }
             Event::Begin { kind, members } => {

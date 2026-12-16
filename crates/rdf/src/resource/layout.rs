@@ -20,7 +20,7 @@ use purrdf_model::layout::{AccessError, EntrySpec, FieldRef, Kind, Layout, State
 use purrdf_model::{Scalar, Shape};
 use purrdf_xsd::{XsdDatatype, XsdValue, value::ParsedValue};
 
-use super::literal::{parse_scalar, scalar_text};
+use super::literal::{parse_scalar, scalar_text, validate_string};
 use super::{Cardinality, Mapping, ValueError, ValueKind, text};
 
 /// Whether a written literal may differ from its canonical form.
@@ -471,9 +471,14 @@ impl Bound<'_> {
             Form::Binary(_) => Shape::Bytes,
             _ => Shape::Text,
         };
-        let scalar =
-            parse_scalar(lexical_form, expected, shape).map_err(|cause| self.value_error(cause))?;
+        let scalar = if matches!(self.form, Form::Text) {
+            validate_string(lexical_form).map_err(|cause| self.value_error(cause))?;
+            Scalar::Text(Cow::Borrowed(lexical_form.as_str()))
+        } else {
+            parse_scalar(lexical_form, expected, shape).map_err(|cause| self.value_error(cause))?
+        };
         if fidelity == TermFidelity::Exact
+            && !matches!(self.form, Form::Text)
             && scalar_text(&scalar, expected, &mut memory)
                 .map_err(|cause| self.value_error(cause))?
                 != *lexical_form
@@ -488,8 +493,13 @@ impl Bound<'_> {
             (Some(value), _) => value,
             (None, Scalar::Bool(value)) => Value::Boolean(value),
             (None, Scalar::Bytes(bytes)) => {
-                memory.reserve(scratch, bytes.len())?;
-                scratch.extend_from_slice(&bytes);
+                match bytes {
+                    Cow::Owned(decoded) => *scratch = decoded,
+                    Cow::Borrowed(decoded) => {
+                        memory.reserve(scratch, decoded.len())?;
+                        scratch.extend_from_slice(decoded);
+                    }
+                }
                 Value::Bytes(scratch)
             }
             (None, Scalar::Text(text)) => {

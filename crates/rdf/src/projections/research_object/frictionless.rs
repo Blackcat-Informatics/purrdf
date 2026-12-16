@@ -78,7 +78,7 @@ impl FrictionlessConfig {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for FrictionlessConfig as "struct FrictionlessConfig" {
+purrdf_model::json_record!(impl FromJson for FrictionlessConfig as "struct FrictionlessConfig" {
     "common" => common: required::<ResearchObjectConfig>,
     "package_profile" => package_profile: required::<String>,
     "package_name" => package_name: required::<String>,
@@ -470,8 +470,7 @@ fn encode_resource(
         match url {
             ResearchValue::Iri { value } => paths.push(Value::String(value.clone())),
             ResearchValue::Text(value)
-                if validate_absolute_iri(value.value.as_str(), "Frictionless resource URL")
-                    .is_ok() =>
+                if purrdf_iri::absolute_verdict(value.value.as_str()) == Some(true) =>
             {
                 record_text_fidelity(
                     value,
@@ -1061,7 +1060,7 @@ impl FrictionlessDecoder<'_> {
             let Owned::String(value) = into_owned(value) else {
                 return Err(self.shape("Frictionless path item must be a string", &pointer));
             };
-            if validate_absolute_iri(&value, "Frictionless resource URL").is_ok() {
+            if purrdf_iri::absolute_verdict(&value) == Some(true) {
                 urls.push(ResearchValue::iri(value)?);
             } else {
                 validate_data_path(&value, "Frictionless resource path")
@@ -1206,7 +1205,7 @@ impl FrictionlessDecoder<'_> {
         let Some(value) = self.take_string(object, member, parent)? else {
             return Ok(None);
         };
-        if validate_absolute_iri(&value, &format!("Frictionless `{member}`")).is_ok() {
+        if purrdf_iri::absolute_verdict(&value) == Some(true) {
             ResearchValue::iri(value).map(Some)
         } else {
             self.plain_text(value).map(ResearchValue::Text).map(Some)

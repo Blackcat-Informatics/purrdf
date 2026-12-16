@@ -6,11 +6,24 @@ use purrdf_bench::lubm::{Spec, check};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
-fn artifact(bytes: &[u8], name: &str) -> Result<String, String> {
-    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+fn artifact(mut source: impl Read, name: &str) -> Result<String, String> {
+    use purrdf_model::{
+        InputLimits,
+        stream::{Framing, Reader},
+    };
+    let mut stream = Reader::new(
+        Framing::Lines,
+        InputLimits {
+            max_bytes: usize::MAX,
+        },
+    );
     let mut executable = None;
-    for line in text.lines() {
-        let record = purrdf_lex::json::read(line).map_err(|e| e.to_string())?;
+    while let Some(line) = stream
+        .next_bytes(&mut source)
+        .map_err(|error| error.to_string())?
+    {
+        let record = purrdf_lex::json::read_slice(line, purrdf_lex::json::Limits::DEFAULT)
+            .map_err(|e| e.to_string())?;
         let string = |key| record.get(key).and_then(purrdf_lex::json::Value::as_str);
         if string("reason") == Some("compiler-artifact")
             && record
@@ -77,7 +90,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 &spec,
             )?;
             if command == "verify" {
-                check::write_acceptance(Path::new(output), &acceptance)?;
+                check::write_acceptance(Path::new(output), &acceptance)
+                    .map_err(|error| error.to_string())?;
             } else {
                 let retained: check::Acceptance = purrdf_lex::json::record::from_slice(
                     &std::fs::read(output).map_err(|e| e.to_string())?,
@@ -94,7 +108,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .display()
         ),
-        ("artifact", [name]) => println!("{}", artifact(&stdin()?, name)?),
+        ("artifact", [name]) => println!("{}", artifact(std::io::stdin().lock(), name)?),
         ("output", [directory]) => check::admit_output(Path::new(directory))?,
         ("project", [ontology]) => {
             std::io::stdout()

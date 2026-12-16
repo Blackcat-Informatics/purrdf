@@ -34,7 +34,7 @@ pub struct Acceptance {
     /// Q14's explicitly typed undergraduate students.
     pub q14: Vec<String>,
 }
-purrdf_lex::json_record!(Acceptance as "native university graph acceptance" {
+purrdf_model::json_record!(Acceptance as "native university graph acceptance" {
     "profile" => profile: required, "receipt_blake3" => receipt_blake3: required,
     "converted_blake3" => converted_blake3: required, "files" => files: required,
     "statements" => statements: required, "q1" => q1: required, "q14" => q14: required,
@@ -287,17 +287,14 @@ fn inventory(directory: &Path, expected: &BTreeSet<String>) -> Result<(), String
 ///
 /// # Errors
 /// Refuses an existing output and failed writes, flushes or synchronization.
-pub fn write_acceptance(path: &Path, acceptance: &Acceptance) -> Result<(), String> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    file.write_all(&purrdf_lex::json::record::to_vec(acceptance))
+pub fn write_acceptance(path: &Path, acceptance: &Acceptance) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let json = purrdf_model::json::record_string(acceptance)
+        .map_err(|error| purrdf_hash::error::io_error(std::io::ErrorKind::Other, error))?;
+    file.write_all(json.as_bytes())
         .and_then(|()| file.write_all(b"\n"))
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all())
-        .map_err(|e| e.to_string())
 }
 /// Validate actual SPARQL JSON and, for Q1/Q14, compare exact URI answer sets.
 ///

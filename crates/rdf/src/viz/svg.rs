@@ -62,7 +62,7 @@ pub fn build_export(
 ) -> Result<VizExport, VizError> {
     let scene = build_scene(projection, spec)?;
     let layout = layout_scene(&scene, layout_options)?;
-    Ok(assemble_export(projection, spec, scene, layout))
+    assemble_export(projection, spec, scene, layout)
 }
 
 fn assemble_export(
@@ -70,12 +70,12 @@ fn assemble_export(
     spec: &VizSpec,
     scene: VizScene,
     layout: VizLayout,
-) -> VizExport {
-    let spec_json = purrdf_lex::json::write_compact(&spec.to_json());
-    let model_json = purrdf_lex::json::write_compact(&projection.to_json());
-    let scene_json = purrdf_lex::json::write_compact(&scene.to_json());
+) -> Result<VizExport, VizError> {
+    let spec_json = compact_json(spec)?;
+    let model_json = compact_json(projection)?;
+    let scene_json = compact_json(&scene)?;
     let element_index = build_element_index(&scene, &layout);
-    VizExport {
+    Ok(VizExport {
         schema_version: VIZ_EXPORT_SCHEMA_VERSION.to_owned(),
         spec: spec.clone(),
         spec_hash: stable_hash_hex(&spec_json),
@@ -86,7 +86,7 @@ fn assemble_export(
         layout,
         element_index,
         diagnostics: projection.diagnostics.clone(),
-    }
+    })
 }
 
 /// Project a dataset into a complete structured visualization export.
@@ -111,7 +111,7 @@ pub fn project_graph_input_export(
 
 /// Serialize a complete visualization export to deterministic JSON.
 pub fn export_json(export: &VizExport) -> Result<String, VizError> {
-    Ok(purrdf_lex::json::write_compact(&export.to_json()))
+    compact_json(export)
 }
 
 /// Render an existing semantic projection to deterministic SVG.
@@ -177,7 +177,7 @@ fn render_document(
     .expect("writing to String cannot fail");
     if options.embed_metadata {
         let metadata = if let Some(presented) = presented {
-            purrdf_lex::json::write_compact(&presented.to_json())
+            compact_json(presented)?
         } else {
             export_json(export)?
         };

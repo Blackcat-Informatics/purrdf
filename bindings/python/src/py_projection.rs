@@ -21,6 +21,14 @@ use crate::{
     project_lpg_artifacts_to_sink,
 };
 
+fn projection_error(py: Python<'_>, cause: &impl purrdf_lex::error::NativeError) -> PyErr {
+    crate::py_store::presentation::with_native_error(
+        py,
+        PyValueError::new_err(cause.to_string()),
+        Some(cause),
+    )
+}
+
 /// A variant added to a non-exhaustive loss type that this binding does not yet
 /// expose is a refusal, never a silently dropped member.
 fn unsupported(what: &str, value: &dyn std::fmt::Debug) -> PyErr {
@@ -476,24 +484,22 @@ fn project_py(
         .transpose()?;
     let profile = profile
         .parse::<ProjectionProfile>()
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let config = ProjectionConfig::from_json(&config_bytes)
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        .map_err(|error| projection_error(py, &error))?;
+    let config =
+        ProjectionConfig::from_json(&config_bytes).map_err(|error| projection_error(py, &error))?;
+    let dataset = py
+        .detach(move || parse_dataset(&data, format.to_native().media_type(), None))
+        .map_err(|error| projection_error(py, &error))?;
     let outcome = py
         .detach(move || {
-            let dataset = parse_dataset(&data, format.to_native().media_type(), None)
-                .map_err(|error| error.to_string())?;
             if let Some(archive) = assets {
-                let assets = RoCrateAssets::from_ustar(&archive, config.limits())
-                    .map_err(|error| error.to_string())?;
+                let assets = RoCrateAssets::from_ustar(&archive, config.limits())?;
                 project_archive_with_assets(dataset.as_ref(), profile, &config, &assets)
-                    .map_err(|error| error.to_string())
             } else {
                 project_archive(dataset.as_ref(), profile, &config)
-                    .map_err(|error| error.to_string())
             }
         })
-        .map_err(PyValueError::new_err)?;
+        .map_err(|error| projection_error(py, &error))?;
     Ok(PyProjectionPackage {
         profile: outcome.profile.as_str().to_owned(),
         archive: outcome.archive,
@@ -522,15 +528,12 @@ fn project_artifacts_py(
     let config_bytes = read_bytes(config, "config")?;
     let profile = profile
         .parse::<ProjectionProfile>()
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let config = ProjectionConfig::from_json(&config_bytes)
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        .map_err(|error| projection_error(py, &error))?;
+    let config =
+        ProjectionConfig::from_json(&config_bytes).map_err(|error| projection_error(py, &error))?;
     let dataset = py
-        .detach(move || {
-            parse_dataset(&data, format.to_native().media_type(), None)
-                .map_err(|error| error.to_string())
-        })
-        .map_err(PyValueError::new_err)?;
+        .detach(move || parse_dataset(&data, format.to_native().media_type(), None))
+        .map_err(|error| projection_error(py, &error))?;
 
     let mut sink = PythonArtifactSink::new(artifact_callback.clone());
     let mut observer = PythonProgressObserver::new(progress_callback.cloned());
@@ -549,7 +552,7 @@ fn project_artifacts_py(
             if let Some(error) = sink.take_callback_error() {
                 return Err(error);
             }
-            Err(PyValueError::new_err(error.to_string()))
+            Err(projection_error(py, &error))
         }
     }
 }
@@ -676,12 +679,12 @@ fn lift_py(
     let config_bytes = read_bytes(config, "config")?;
     let profile = profile
         .parse::<LiftProfile>()
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let config = ProjectionConfig::from_json(&config_bytes)
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        .map_err(|error| projection_error(py, &error))?;
+    let config =
+        ProjectionConfig::from_json(&config_bytes).map_err(|error| projection_error(py, &error))?;
     let outcome = py
-        .detach(move || lift_archive(&archive, profile, &config).map_err(|error| error.to_string()))
-        .map_err(PyValueError::new_err)?;
+        .detach(move || lift_archive(&archive, profile, &config))
+        .map_err(|error| projection_error(py, &error))?;
     Ok(PyProjectionLift {
         dataset: outcome.dataset,
         losses: losses(&outcome.loss_ledger),

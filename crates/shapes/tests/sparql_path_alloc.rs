@@ -58,7 +58,7 @@
 //! | `sh:sparql` constraint | 2,695 | 41 | 1,277,672 | 3,119 |
 //! | custom `sh:ask` component (2 value nodes) | 350 | 95 | 16,156 | 6,555 |
 //! | custom `sh:select` component | 2,738 | 53 | 1,278,972 | 3,694 |
-//! | SHACL-AF `sh:expression` call (2 tuples) | 236 | 93 | 13,393 | 6,744 |
+//! | SHACL-AF `sh:expression` call (2 tuples) | 236 | 89 | 13,393 | 6,744 |
 //!
 //! The current allocations column is pinned below and moves whenever the
 //! evaluator's per-query setup changes. The byte columns retain their historical
@@ -101,8 +101,9 @@
 //! Disjoint joins now drain their Cartesian product without building a hash
 //! index. Exact native allocation traces identify the omitted index table and
 //! row-index bucket: two allocations per query on these four surfaces. Current
-//! ungoverned costs are 41/95/53/93 and governed costs are 44/97/56/97.
-//! Entry and doubling terms, exact equality and conformance checks are unchanged.
+//! ungoverned costs are 41/95/53/89 and governed costs are 44/97/56/93.
+//! The expression compacts its path values in place. The opaque cases use
+//! distinct class targets and grow two collections per doubling.
 //!
 //! # What a run does not pay for
 //!
@@ -396,24 +397,6 @@ fn focus_nodes(multiple: u64) -> usize {
 /// entry cost of the change path or of the plan rather than at SPARQL.
 const CHANGE_PATH_CONSTANT: u64 = 8;
 
-/// What DOUBLING the governed focus population costs in reallocation, on top of the
-/// per-focus-node term.
-///
-/// THREE, and the same three — for the same reason — that
-/// `tests/change_path_alloc.rs` names for its change expansion: collections that
-/// grow by doubling because none of them can be sized in advance. It is a term in
-/// `log2(N)`, not in `N`, which is why [`GOVERNED_FOCUS_SIZES`] has three entries.
-/// At two sizes this residual is indistinguishable from a one-off at the larger
-/// one, and the first reading of this fixture was exactly that ambiguous: `N` fitted
-/// `entry + slope*N` and `2N` overshot it by 3.
-///
-/// The term is counted from [`FOCUS_NODES`] rather than from zero (see
-/// [`governed_alloc_model`]), so each case's entry figure is the allocation count of
-/// its smallest measured run minus its per-focus-node term — a number that was
-/// measured — instead of an extrapolation back to a population this fixture cannot
-/// run at, which is below the parallel threshold and so is different code.
-const GOVERNED_PER_DOUBLING: u64 = 3;
-
 /// The focus populations the governed closed form is asserted at.
 ///
 /// Every one above [`PARALLEL_MIN_FOCUS_NODES`], so all three measure the same
@@ -437,14 +420,14 @@ fn population_of(population: u64) -> usize {
 
 /// `spec`'s pinned governed cost for `population` conforming focus nodes.
 ///
-/// `governed_entry + governed_per_focus_node * N + GOVERNED_PER_DOUBLING *
+/// `governed_entry + governed_per_focus_node * N + governed_per_doubling *
 /// log2(N / FOCUS_NODES)`. Exact at every size in [`GOVERNED_FOCUS_SIZES`], with no
 /// tolerance.
 fn governed_alloc_model(spec: &SparqlCase, population: u64) -> u64 {
     let doublings = u64::from(population.ilog2()) - u64::from(FOCUS_NODES.ilog2());
     spec.governed_entry
         + spec.governed_per_focus_node * population
-        + GOVERNED_PER_DOUBLING * doublings
+        + spec.governed_per_doubling * doublings
 }
 
 /// How many violating focus nodes the fixture carries.
@@ -501,27 +484,12 @@ struct SparqlCase {
     /// What the governed change path costs this surface BEFORE its first focus
     /// node, at [`FOCUS_NODES`].
     ///
-    /// The three surfaces whose footprint is opaque measure exactly **29**, all
-    /// three, whatever their query text — which is the reading that says this is
-    /// the ENTRY's own cost (the `GovernorState`, the scope guard, the expansion's
-    /// return at the opacity check, and the evidence read back afterwards) and not
-    /// the query's. The one surface whose footprint is boundable measures **37**,
-    /// and it is the one taking the other lane: its expansion really walks the
-    /// change instead of returning at that check. It was 39 until every shapes
-    /// graph's footprint gained the `sh:shape` read (SHACL 1.2 Core, "Explicit
-    /// shape targets": a data-graph `n sh:shape <shape>` makes `n` a focus node),
-    /// whose predicate the walking expansion resolves once — formerly one
-    /// allocation on a delta-backed view to build the owned term. It was 40 until
-    /// the walking expansion also asked whether the change moves a data-graph
-    /// `sh:shapesGraph` link (SHACL 1.2 Core section 6.4, which changes the shapes
-    /// graph itself): the same one owned-term lookup, of that predicate. Borrowed
-    /// delta lookup then removed four fixed spelling copies from this expansion;
-    /// its predicates no longer construct owned terms merely to ask for an IRI.
-    ///
-    /// Per case rather than shared for exactly that reason. A single number would
-    /// have to be wrong for one of the two lanes, and a number loose enough to
-    /// cover both would pin neither.
+    /// The opaque cases use the distinct class target index. The boundable
+    /// expression walks the change and maintains a separate frontier.
     governed_entry: u64,
+    /// Extra reallocations each time the population doubles above the
+    /// smallest measured size. Three sizes distinguish this from a fixed cost.
+    governed_per_doubling: u64,
     /// Whether this surface's change footprint can be BOUNDED.
     ///
     /// `false` for the three surfaces whose constraint reads through SPARQL query
@@ -561,7 +529,8 @@ const CASES: &[SparqlCase] = &[
         ),
         per_focus_node: 41,
         governed_per_focus_node: 44,
-        governed_entry: 29,
+        governed_entry: 19,
+        governed_per_doubling: 2,
         footprint_is_boundable: false,
         results_per_violation: 1,
     },
@@ -585,7 +554,8 @@ const CASES: &[SparqlCase] = &[
         // substituted query allocates once less for it, on each of the two value
         // nodes.
         governed_per_focus_node: 97,
-        governed_entry: 29,
+        governed_entry: 19,
+        governed_per_doubling: 2,
         footprint_is_boundable: false,
         results_per_violation: 1,
     },
@@ -609,7 +579,8 @@ const CASES: &[SparqlCase] = &[
         ),
         per_focus_node: 53,
         governed_per_focus_node: 56,
-        governed_entry: 29,
+        governed_entry: 19,
+        governed_per_doubling: 2,
         footprint_is_boundable: false,
         results_per_violation: 1,
     },
@@ -625,9 +596,10 @@ const CASES: &[SparqlCase] = &[
             "    sh:expression [ <http://www.w3.org/2005/xpath-functions#contains>\n",
             "        ( [ shnex:pathValues ex:name ] \"item\" ) ] .\n",
         ),
-        per_focus_node: 93,
-        governed_per_focus_node: 97,
+        per_focus_node: 89,
+        governed_per_focus_node: 93,
         governed_entry: 37,
+        governed_per_doubling: 3,
         footprint_is_boundable: true,
         results_per_violation: 1,
     },
@@ -1210,7 +1182,7 @@ fn warm_every_worker_governed(case: usize) {
 }
 
 /// **The GOVERNED change path costs
-/// `governed_entry + governed_per_focus_node * N + GOVERNED_PER_DOUBLING *
+/// `governed_entry + governed_per_focus_node * N + governed_per_doubling *
 /// log2(N / FOCUS_NODES)` allocations, exactly, at every size in
 /// [`GOVERNED_FOCUS_SIZES`].**
 ///
@@ -1279,9 +1251,12 @@ fn every_sparql_surface_costs_a_constant_per_governed_change_focus_node() {
                 let _ = writeln!(
                     failures,
                     "  {name} at {population} conforming focus nodes: allocated {}, not the \
-                     pinned {} + {} * {population} + {GOVERNED_PER_DOUBLING} * \
+                     pinned {} + {} * {population} + {} * \
                      log2({population}/{FOCUS_NODES}) = {expected}\n    {measured:?}",
-                    measured.allocations, spec.governed_entry, spec.governed_per_focus_node,
+                    measured.allocations,
+                    spec.governed_entry,
+                    spec.governed_per_focus_node,
+                    spec.governed_per_doubling,
                 );
             }
         }

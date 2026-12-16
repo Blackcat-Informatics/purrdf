@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use crate::projections::util::require_strictly_sorted;
-use purrdf_lex::json::{Object, Value};
 
 use super::super::json_codec::{ToJson, json_string_enum};
 use super::super::util::canonical_json_bounded;
@@ -17,32 +16,22 @@ use super::OboGraphsConfig;
 /// set. Members are written in list order.
 macro_rules! obo_json {
     ($type:ty { $($mode:ident $name:literal => $field:ident),* $(,)? }) => {
-        impl ToJson for $type {
-            fn to_json(&self) -> Value {
-                let mut object = Object::new();
-                $(obo_json!(@$mode object, $name, self.$field);)*
-                Value::Object(object)
-            }
-        }
+        purrdf_lex::json_record!(impl ToJson for $type => |row, fields| {
+            let mut members: [(&'static str, &dyn ToJson); [$($name),*].len()] = [$(($name, &row.$field)),*];
+            let mut used = 0;
+            $(
+                if obo_json!(@$mode row.$field) {
+                    members[used] = ($name, &row.$field);
+                    used += 1;
+                }
+            )*
+            fields(&members[..used])
+        });
     };
-    (@always $object:ident, $name:literal, $value:expr) => {
-        $object.push($name, $value.to_json())
-    };
-    (@some $object:ident, $name:literal, $value:expr) => {
-        if let Some(value) = &$value {
-            $object.push($name, value.to_json());
-        }
-    };
-    (@items $object:ident, $name:literal, $value:expr) => {
-        if !$value.is_empty() {
-            $object.push($name, $value.to_json());
-        }
-    };
-    (@flag $object:ident, $name:literal, $value:expr) => {
-        if $value {
-            $object.push($name, true);
-        }
-    };
+    (@always $value:expr) => { true };
+    (@some $value:expr) => { $value.is_some() };
+    (@items $value:expr) => { !$value.is_empty() };
+    (@flag $value:expr) => { $value };
 }
 
 /// OBO Graphs node kind.

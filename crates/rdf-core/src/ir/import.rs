@@ -213,6 +213,7 @@ pub struct DatasetImporter<'builder, 'view, D: DatasetView> {
     view: &'view D,
     terms: FastMap<D::Id, TermId>,
     datatypes: FastMap<D::Id, String>,
+    datatype_bytes: usize,
     stats: DatasetImportStats,
 }
 
@@ -233,6 +234,7 @@ impl<'builder, 'view, D: DatasetView> DatasetImporter<'builder, 'view, D> {
             view,
             terms: FastMap::default(),
             datatypes: FastMap::default(),
+            datatype_bytes: 0,
             stats: DatasetImportStats::default(),
         }
     }
@@ -345,6 +347,8 @@ impl<'builder, 'view, D: DatasetView> DatasetImporter<'builder, 'view, D> {
                             this.datatypes
                                 .try_reserve(1)
                                 .map_err(|_| StorageError::AllocationFailed)?;
+                            this.datatype_bytes =
+                                this.datatype_bytes.saturating_add(owned.capacity());
                             this.datatypes.insert(datatype, owned);
                         }
                         let Some(iri) = this.datatypes.get(&datatype) else {
@@ -441,6 +445,20 @@ impl<'builder, 'view, D: DatasetView> DatasetImporter<'builder, 'view, D> {
             Ok(())
         })
         .map_err(DatasetImportError::Read)?
+    }
+
+    /// Charge both transient maps at the view's fourfold table allowance
+    /// and include the separate buffers of cached datatype names.
+    pub(super) fn auxiliary_bytes(&self) -> usize {
+        self.terms
+            .len()
+            .saturating_mul(4 * size_of::<(D::Id, TermId)>())
+            .saturating_add(
+                self.datatypes
+                    .len()
+                    .saturating_mul(4 * size_of::<(D::Id, String)>()),
+            )
+            .saturating_add(self.datatype_bytes)
     }
 
     /// Work performed by this import so far.

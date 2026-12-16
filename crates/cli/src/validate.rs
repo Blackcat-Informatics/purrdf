@@ -302,10 +302,8 @@ pub(crate) struct ValidateOptions<'a> {
 enum ShapesSource {
     /// A shapes document parsed on this run (`--shapes`).
     ///
-    /// Boxed because a `Shapes` is two orders of magnitude larger than a
-    /// `PreparedShapes` (which is a handful of `Arc`s), and an enum sized to the larger
-    /// arm would be moved around at that size on both routes.
-    Parsed(Box<Shapes>),
+    /// Share the parsed tree across validation and target binding.
+    Parsed(Arc<Shapes>),
     /// A preparation restored from a prepared product (`--shapes-product`). The
     /// preparation owns its shapes; the product bytes it came from are already released,
     /// because `admit` hands back owned values rather than borrows of the container.
@@ -321,36 +319,17 @@ impl ShapesSource {
     fn with_validation_options(self, options: engine::ValidationOptions) -> Self {
         match self {
             Self::Parsed(mut shapes) => {
-                shapes.set_validation_options(options);
+                Arc::make_mut(&mut shapes).set_validation_options(options);
                 Self::Parsed(shapes)
             }
             Self::Restored(prepared) => Self::Restored(prepared.with_validation_options(options)),
         }
     }
 
-    /// The shapes to validate against.
-    fn shapes(&self) -> &Shapes {
-        match self {
-            Self::Parsed(shapes) => shapes,
-            Self::Restored(prepared) => prepared.shapes(),
-        }
-    }
-
-    /// The shape PREPARATION the incremental lane binds its mutation snapshot against.
-    ///
-    /// The change path needs a `PreparedShapes` rather than a `&Shapes`, because
-    /// `bind_delta_with_shapes_graph` is a method on the preparation: the shape lowering
-    /// and the class analysis are what a preparation holds across bindings, and binding a
-    /// delta is exactly the operation that wants them already derived.
-    ///
-    /// The restored arm hands back the preparation the PRODUCT carried — the memo, with
-    /// its provenance and its carried analysis intact — rather than re-deriving one, so
-    /// `--shapes-product --changes` keeps the point of the product. The parsed arm has no
-    /// preparation to hand back and builds one here, which is the same analysis
-    /// `validate_dataset_with_shapes_graph` performs internally on the full-graph route.
+    /// Reuse the product's lowering and class analysis, or prepare the parsed tree.
     fn prepared(&self) -> engine::PreparedShapes {
         match self {
-            Self::Parsed(shapes) => engine::PreparedShapes::new(Arc::new(shapes.as_ref().clone())),
+            Self::Parsed(shapes) => engine::PreparedShapes::new(Arc::clone(shapes)),
             Self::Restored(prepared) => prepared.clone(),
         }
     }
@@ -573,10 +552,9 @@ pub(crate) fn run(
     // artifact's own identity digest here, which is what makes a report attributable to
     // the file it came from rather than to whichever path the shell happened to expand.
     eprintln!("shacl shapes-provenance {}", source.provenance());
-    let shapes = source.shapes();
 
     let outcome = match (&snapshot, options.xpath_regex) {
-        (None, None) => validate(&data, shapes, options, plan.shapes_graph())?,
+        (None, None) => validate(&data, &source.prepared(), options, plan.shapes_graph())?,
         (Some(snapshot), None) => validate_change(snapshot, &source, options, plan.shapes_graph())?,
         (None, Some(profile)) => validate_native(
             &data,
@@ -617,19 +595,19 @@ pub(crate) fn run(
 /// which is the engine's own default and not a CLI decision.
 fn validate(
     data: &Arc<RdfDataset>,
-    shapes: &Shapes,
+    prepared: &engine::PreparedShapes,
     options: &ValidateOptions<'_>,
     shapes_graph: Option<&str>,
 ) -> Result<Option<ValidationReport>, CliError> {
     if !options.governors.is_engaged() {
-        return engine::validate_dataset_with_shapes_graph(data, shapes, shapes_graph)
+        return prepared
+            .validate_shared_dataset(Arc::clone(data), shapes_graph)
             .map(Some)
             .map_err(CliError::from);
     }
 
-    let governed = engine::validate_dataset_with_governors(
-        data,
-        shapes,
+    let governed = prepared.validate_shared_dataset_with_governors(
+        Arc::clone(data),
         shapes_graph,
         &options.governors.to_governors()?,
     )?;
@@ -651,7 +629,7 @@ fn governed_report(governed: GovernedValidation) -> Option<ValidationReport> {
 /// [`validate`] under the `--xpath-regex` law, returning `None` when a governor stopped it.
 ///
 /// The governed route is
-/// [`XPathPreparedShapes::validate_dataset_with_governors`], which puts rule entailment,
+/// [`XPathPreparedShapes::validate_shared_dataset_with_governors`], which puts rule entailment,
 /// target acquisition and constraint evaluation under ONE budget — the same scope
 /// [`engine::validate_dataset_with_governors`] budgets on the compatibility lane, so
 /// selecting a law changes how patterns are decided and nothing about what a ceiling
@@ -662,19 +640,22 @@ fn governed_report(governed: GovernedValidation) -> Option<ValidationReport> {
 /// pattern decided nothing, so a report that omitted it would claim a verdict the
 /// validation never reached.
 fn validate_native(
-    data: &RdfDataset,
+    data: &Arc<RdfDataset>,
     prepared: &XPathPreparedShapes,
     options: &ValidateOptions<'_>,
 ) -> Result<Option<ValidationReport>, CliError> {
     if !options.governors.is_engaged() {
         return prepared
-            .bind_dataset(data)
+            .bind_shared_dataset(Arc::clone(data))
             .and_then(|validator| validator.validate())
             .map(Some)
             .map_err(|error| native_error(prepared, &error));
     }
     prepared
-        .validate_dataset_with_governors(data, &options.governors.to_governors()?)
+        .validate_shared_dataset_with_governors(
+            Arc::clone(data),
+            &options.governors.to_governors()?,
+        )
         .map(governed_report)
         .map_err(|error| native_error(prepared, &error))
 }
@@ -1300,7 +1281,7 @@ impl<'a> ShapesPlan<'a> {
                 data_iris,
                 canonical,
             )
-            .map(|shapes| ShapesSource::Parsed(Box::new(shapes))),
+            .map(|shapes| ShapesSource::Parsed(Arc::new(shapes))),
             Self::Product {
                 path,
                 expect_identity,

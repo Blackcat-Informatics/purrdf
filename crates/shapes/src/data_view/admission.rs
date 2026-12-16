@@ -41,6 +41,13 @@ impl ViewAdmissionError {
         }))
     }
 
+    pub(crate) fn is_retention_limit(&self) -> bool {
+        match self.0.as_ref() {
+            Failure::Mapping { .. } => true,
+            Failure::Composite(cause) => cause.code == "view-retention-limit",
+        }
+    }
+
     pub(crate) fn composite(cause: RdfDiagnostic) -> Self {
         Self(Box::new(Failure::Composite(cause)))
     }

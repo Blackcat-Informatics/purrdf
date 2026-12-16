@@ -36,12 +36,14 @@ use std::sync::Arc;
 use purrdf_core::RdfDataset;
 use purrdf_core::artifact::identity::render_value;
 use purrdf_hash::hex::Lower;
+use purrdf_lex::allocation::{Shared, StorageError};
 use purrdf_shapes::engine::{self, PreparedShapes};
 use purrdf_shapes::model::BoxRoleVocab;
 use purrdf_shapes::product::{
     AggregateRegistry, HostBindings, ProductDimension, PropertyFunctionRegistry, STAGE_ID,
     ShapesProduct, ShapesProductError, ShapesProfile, UserFunctionRegistry,
 };
+use purrdf_shapes::report::CompleteValidationError;
 use purrdf_shapes::{ShapesError, ShapesImportError, ShapesImports};
 
 use crate::xpath_regex::{Limits, Profile, XPathValidationError};
@@ -53,8 +55,7 @@ use crate::{SarifOptions, ShapesImportList, report_to_sarif_string};
 
 /// Why a prepared-product operation did not produce what was asked of it.
 ///
-/// Two arms, because there are exactly two kinds of failure on these paths and
-/// collapsing them would lie about one of them:
+/// A refusal identifies the stage and retains the original cause.
 ///
 /// * [`Shapes`](Self::Shapes) — the shapes DOCUMENT did not become a shapes graph
 ///   (it did not parse, or its `owl:imports` closure is not in hand — the typed
@@ -63,13 +64,38 @@ use crate::{SarifOptions, ShapesImportList, report_to_sarif_string};
 ///   was admitted; [`dimension`](Self::dimension) is `None` and says so.
 /// * [`Admission`](Self::Admission) — the codec refused, on a named
 ///   [`ProductDimension`] the host can branch on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// * [`Request`](Self::Request) retains the original validation request failure.
+///   Two such failures compare equal when they share the same occurrence.
+#[derive(Debug, Clone)]
 pub enum ShapesProductRefusal {
     /// The shapes document did not become a shapes graph. Carries the SHACL
     /// engine's own error, including typed import and recursive-catalog refusals.
     Shapes(ShapesError),
     /// The prepared-product admission boundary refused, on a named dimension.
     Admission(ShapesProductError),
+    /// The request failed independently of document parsing or product admission.
+    Request(Shared<CompleteValidationError>),
+}
+
+impl PartialEq for ShapesProductRefusal {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Shapes(a), Self::Shapes(b)) => a == b,
+            (Self::Admission(a), Self::Admission(b)) => a == b,
+            (Self::Request(a), Self::Request(b)) => Shared::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ShapesProductRefusal {}
+
+impl purrdf_hash::error::StructuredError for ShapesProductRefusal {
+    purrdf_hash::error_visit! {
+        Shapes(cause) => "shacl-product-shapes" { "cause" => Cause(cause) },
+        Admission(cause) => "shacl-product-admission" { "cause" => Cause(cause) },
+        Request(cause) => "shacl-product-request" { "cause" => Cause(&**cause) },
+    }
 }
 
 impl ShapesProductRefusal {
@@ -81,7 +107,7 @@ impl ShapesProductRefusal {
     #[must_use]
     pub const fn dimension(&self) -> Option<ProductDimension> {
         match self {
-            Self::Shapes(_) => None,
+            Self::Shapes(_) | Self::Request(_) => None,
             Self::Admission(error) => Some(error.dimension()),
         }
     }
@@ -105,7 +131,7 @@ impl ShapesProductRefusal {
     pub const fn import_error(&self) -> Option<&ShapesImportError> {
         match self {
             Self::Shapes(error) => error.as_imports(),
-            Self::Admission(_) => None,
+            Self::Admission(_) | Self::Request(_) => None,
         }
     }
 
@@ -120,6 +146,7 @@ impl ShapesProductRefusal {
             Self::Shapes(ShapesError::Invalid(message)) => message.as_str().into(),
             Self::Shapes(error) => error.to_string().into(),
             Self::Admission(error) => error.message().into(),
+            Self::Request(error) => error.to_string().into(),
         }
     }
 }
@@ -139,11 +166,20 @@ impl std::fmt::Display for ShapesProductRefusal {
         match self {
             Self::Shapes(error) => write!(f, "{error}"),
             Self::Admission(error) => write!(f, "{error}"),
+            Self::Request(error) => std::fmt::Display::fmt(&**error, f),
         }
     }
 }
 
-purrdf_hash::error_sources!(ShapesProductRefusal, Shapes, Admission);
+impl std::error::Error for ShapesProductRefusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(match self {
+            Self::Shapes(cause) => cause,
+            Self::Admission(cause) => cause,
+            Self::Request(cause) => &**cause,
+        })
+    }
+}
 
 /// Why a prepared-product validation under a selected XPath law produced no log.
 ///
@@ -193,6 +229,13 @@ impl std::error::Error for SelectedProductError {
             Self::Product(refusal) => Some(refusal),
             Self::Law(error) => Some(error),
         }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for SelectedProductError {
+    purrdf_hash::error_visit! {
+        Product(cause) => "shacl-selected-product" { "cause" => Cause(cause) },
+        Law(cause) => "shacl-selected-law" { "cause" => Cause(cause) },
     }
 }
 
@@ -282,9 +325,7 @@ pub fn pack_shapes_product_with_options(
     options
         .shacl_profile
         .resolve_xpath(options.xpath_regex)
-        .map_err(|error| {
-            request_refusal(purrdf_shapes::report::CompleteValidationError::XPathProfile(error))
-        })?;
+        .map_err(|error| request_refusal(CompleteValidationError::XPathProfile(error)))?;
     let shapes_graph = shapes_graph
         .map(|raw| engine::resolve_shapes_graph_iri(raw, shapes_base))
         .transpose()
@@ -1075,7 +1116,7 @@ fn validate_prepared_with_xpath_regex(
     };
     let report = prepared
         .with_xpath_regex(profile, Limits::new())
-        .bind_dataset(data.as_ref())?
+        .bind_shared_dataset(data)?
         .validate()?;
     Ok(report_to_sarif_string(&report, options))
 }
@@ -1140,14 +1181,18 @@ fn validate_prepared(
     // The request's options travel with the call, not with the product: a
     // restored preparation answers under the default set until a request names
     // another, and only then is the shapes value copied to carry it.
-    let report = if prepared.shapes().validation_options() == &options.validation {
-        engine::validate_dataset_with_shapes_graph(data.as_ref(), prepared.shapes(), None)
+    let configured;
+    let selected = if prepared.shapes().validation_options() == &options.validation {
+        prepared
     } else {
-        let mut shapes = (**prepared.shapes()).clone();
-        shapes.set_validation_options(options.validation.clone());
-        engine::validate_dataset_with_shapes_graph(data.as_ref(), &shapes, None)
-    }
-    .map_err(ShapesProductRefusal::Shapes)?;
+        configured = prepared
+            .clone()
+            .with_validation_options(options.validation.clone());
+        &configured
+    };
+    let report = selected
+        .validate_shared_dataset(data, None)
+        .map_err(ShapesProductRefusal::Shapes)?;
     Ok(report_to_sarif_string(&report, options))
 }
 
@@ -1160,7 +1205,7 @@ pub fn restore_shapes_product_with_options(
     options: &engine::ValidationOptions,
     expected_identity: Option<&[u8; 32]>,
     rebuild: bool,
-) -> Result<PreparedShapes, purrdf_shapes::report::CompleteValidationError> {
+) -> Result<PreparedShapes, CompleteValidationError> {
     let view = ShapesProduct::open(product)?;
     let host = HostBindings::empty();
     match (rebuild, expected_identity) {
@@ -1175,15 +1220,16 @@ pub fn restore_shapes_product_with_options(
     }
 }
 
-fn request_refusal(error: purrdf_shapes::report::CompleteValidationError) -> ShapesProductRefusal {
+fn request_refusal(error: CompleteValidationError) -> ShapesProductRefusal {
     match error {
-        purrdf_shapes::report::CompleteValidationError::Preparation(error) => {
-            ShapesProductRefusal::Admission(error)
-        }
-        purrdf_shapes::report::CompleteValidationError::Shapes(error) => {
-            ShapesProductRefusal::Shapes(error)
-        }
-        error => ShapesProductRefusal::Shapes(ShapesError::Invalid(error.to_string())),
+        CompleteValidationError::Preparation(error) => ShapesProductRefusal::Admission(error),
+        CompleteValidationError::Shapes(error) => ShapesProductRefusal::Shapes(error),
+        error => match Shared::try_new(error) {
+            Ok(cause) => ShapesProductRefusal::Request(cause),
+            Err(_) => {
+                ShapesProductRefusal::Shapes(ShapesError::Storage(StorageError::AllocationFailed))
+            }
+        },
     }
 }
 
@@ -1213,11 +1259,11 @@ mod tests {
     }
 
     use super::{
-        PreparedShapes, ShapesProductError, ShapesProductRefusal, admit_shapes_product,
-        admit_shapes_product_expecting, admit_shapes_product_with_implementations,
-        certify_shapes_product, explain_shapes_product, pack_shapes_product,
-        pack_shapes_product_from_dataset, parse_identity_digest, prepared_to_product,
-        prepared_to_product_with_implementations, rebuild_shapes_product,
+        PreparedShapes, SelectedProductError, ShapesProductError, ShapesProductRefusal,
+        admit_shapes_product, admit_shapes_product_expecting,
+        admit_shapes_product_with_implementations, certify_shapes_product, explain_shapes_product,
+        pack_shapes_product, pack_shapes_product_from_dataset, parse_identity_digest,
+        prepared_to_product, prepared_to_product_with_implementations, rebuild_shapes_product,
         rebuild_shapes_product_expecting, validate_with_rebuilt_shapes_product,
         validate_with_rebuilt_shapes_product_expecting, validate_with_shapes_product,
         validate_with_shapes_product_expecting,
@@ -1437,6 +1483,14 @@ mod tests {
             .into();
         assert_eq!(admission.dimension_label(), Some("magic"));
         assert!(admission.to_string().starts_with("magic: "));
+        let selected = SelectedProductError::from(admission.clone());
+        let record = purrdf_testkit::error_capture::Capture::read(&selected);
+        let cause = record.child("cause");
+        assert_eq!(cause.code, "shacl-product-admission");
+        assert!(matches!(
+            cause.child("cause").field("dimension"),
+            purrdf_hash::error::ErrorValue::Code("magic")
+        ));
         // The message channel carries the prose WITHOUT the label doubled into it.
         assert!(!admission.message().starts_with("magic: "));
     }

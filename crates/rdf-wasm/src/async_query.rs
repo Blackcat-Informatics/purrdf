@@ -271,7 +271,7 @@ use std::time::Duration;
 use purrdf::{JsonLdSerializeOptions, RdfDataset, parse_dataset};
 use purrdf_core::SparqlResult;
 use purrdf_core::xsd_regex::xpath::Profile;
-use purrdf_lex::json::record::{DecodeError, FromJson, Record};
+use purrdf_lex::json::record::{DecodeError, FromJson};
 use purrdf_lex::json::{self, Value};
 use purrdf_sparql_eval::protocol::FailureCode;
 use purrdf_sparql_eval::{
@@ -4520,7 +4520,18 @@ impl FromJson for ProfileJson {
     /// `headers` is carried as written, member order and repeats included, for the
     /// header check to read.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut record = Record::new(value, "an object")?;
+        let index = purrdf::model::json::index(
+            value,
+            "an object",
+            &[
+                "capabilities",
+                "headers",
+                "credential",
+                "userAgent",
+                "timeoutMs",
+            ],
+        )?;
+        let mut record = index.reader()?;
         let profile = Self {
             capabilities: record.required("capabilities")?,
             headers: record
@@ -4540,7 +4551,7 @@ struct CredentialJson {
     value: String,
 }
 
-purrdf_lex::json_record!(impl FromJson for CredentialJson as "a credential object" {
+purrdf::model::json_record!(impl FromJson for CredentialJson as "a credential object" {
     "header" => header: required,
     "value" => value: required,
 });

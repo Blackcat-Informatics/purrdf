@@ -29,9 +29,8 @@ use std::sync::Arc;
 
 use purrdf::model::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf::model::layout::{
-    AccessError, DictionarySpec, EntrySpec, FieldSpec, InstanceId, Kind, KindSpec, Layout,
-    LayoutSpec, PhysicalSpec, PlacementSpec, RecordSpec, RegionSpec, SchemaSpec, StateImage,
-    TableSpec, Value,
+    AccessError, DictionarySpec, FieldSpec, InstanceId, Kind, KindSpec, Layout, LayoutSpec,
+    PhysicalSpec, PlacementSpec, RecordSpec, RegionSpec, SchemaSpec, StateImage, TableSpec, Value,
 };
 use purrdf::model::{InputLimits, Model, json::Json};
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
@@ -50,13 +49,13 @@ struct WireLayout {
     size: u64,
     fields: Vec<WireField>,
     #[model(default)]
-    dictionaries: Vec<WireDictionary>,
+    dictionaries: Vec<DictionarySpec>,
     #[model(default)]
     tables: Vec<WireTable>,
     #[model(default)]
-    records: Vec<WireRecord>,
+    records: Vec<RecordSpec>,
     #[model(default)]
-    reserved: Vec<WireRegion>,
+    reserved: Vec<RegionSpec>,
 }
 
 #[derive(Model)]
@@ -93,40 +92,10 @@ struct WireField {
 
 #[derive(Model)]
 #[model(crate = ::purrdf::model)]
-struct WireDictionary {
-    id: u32,
-    name: String,
-    entries: Vec<WireEntry>,
-}
-
-#[derive(Model)]
-#[model(crate = ::purrdf::model)]
-struct WireEntry {
-    code: u64,
-    name: String,
-}
-
-#[derive(Model)]
-#[model(crate = ::purrdf::model)]
 struct WireTable {
     id: u32,
     name: String,
     values: Vec<String>,
-}
-
-#[derive(Model)]
-#[model(crate = ::purrdf::model)]
-struct WireRecord {
-    id: u32,
-    name: String,
-    members: Vec<u32>,
-}
-
-#[derive(Model)]
-#[model(crate = ::purrdf::model)]
-struct WireRegion {
-    bit_offset: u64,
-    bits: u64,
 }
 
 /// A refused declaration or host value, with its stable code. A refusal
@@ -139,15 +108,139 @@ pub(crate) struct Refusal {
     pub(crate) native_cause_json: Option<String>,
 }
 
-impl Refusal {
-    fn spec(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            code: SPEC_CODE,
-            native_cause_json: None,
+enum Boundary<'a> {
+    Declaration {
+        field: &'a WireField,
+        missing: Option<&'static str>,
+    },
+    Integer {
+        name: &'a str,
+        signed: bool,
+        value: HostValue,
+    },
+    Identifier(u64),
+    Kind {
+        expected: &'a str,
+        actual: AccessError,
+    },
+}
+
+enum HostValue {
+    Number(u64),
+    BigInt(String),
+    Other(String),
+}
+
+impl HostValue {
+    fn capture(value: &JsValue) -> Self {
+        if value.is_bigint() {
+            Self::BigInt(bigint_digits(value))
+        } else if let Some(number) = value.as_f64() {
+            Self::Number(number.to_bits())
+        } else {
+            Self::Other(
+                value
+                    .js_typeof()
+                    .as_string()
+                    .expect("typeof returns a string"),
+            )
         }
     }
+}
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_name = String)]
+    fn bigint_digits(value: &JsValue) -> String;
+}
+
+impl std::fmt::Display for Boundary<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Declaration {
+                field,
+                missing: Some(parameter),
+            } => write!(
+                f,
+                "field {} of type {} needs {parameter}",
+                field.id, field.kind
+            ),
+            Self::Declaration {
+                field,
+                missing: None,
+            } => write!(f, "unknown field type {:?}", field.kind),
+            Self::Integer {
+                name, signed: true, ..
+            } => write!(
+                f,
+                "{name} must be an integer within signed 64 bits (bigint or safe number)"
+            ),
+            Self::Integer {
+                name,
+                signed: false,
+                ..
+            } => write!(
+                f,
+                "{name} must be a nonnegative integer within 64 bits (bigint or safe number)"
+            ),
+            Self::Identifier(_) => f.write_str("field must be an identifier within 32 bits"),
+            Self::Kind { expected, .. } => write!(f, "the field is not {expected}"),
+        }
+    }
+}
+
+impl StructuredError for Boundary<'_> {
+    fn visit<'a>(&'a self, visitor: &mut dyn ErrorVisitor<'a>) {
+        match self {
+            Self::Declaration { field, missing } => {
+                visitor.variant(SPEC_CODE);
+                visitor.value(Some("field"), ErrorValue::Unsigned(field.id.into()));
+                visitor.value(Some("type"), ErrorValue::Text(&field.kind));
+                visitor.value(
+                    Some("reason"),
+                    ErrorValue::Code(if missing.is_some() {
+                        "missing-parameter"
+                    } else {
+                        "unknown-type"
+                    }),
+                );
+                visitor.value(
+                    Some("parameter"),
+                    missing.map_or(ErrorValue::Absent, ErrorValue::Code),
+                );
+            }
+            Self::Integer {
+                name,
+                signed,
+                value,
+            } => {
+                visitor.variant(HOST_CODE);
+                visitor.value(Some("argument"), ErrorValue::Code(name));
+                visitor.value(Some("signed"), ErrorValue::Boolean(*signed));
+                visitor.value(Some("bits"), ErrorValue::Unsigned(64));
+                let (kind, operand) = match value {
+                    HostValue::Number(bits) => ("number", ErrorValue::Float64Bits(*bits)),
+                    HostValue::BigInt(digits) => ("bigint", ErrorValue::Text(digits)),
+                    HostValue::Other(kind) => (kind.as_str(), ErrorValue::Absent),
+                };
+                visitor.value(Some("type"), ErrorValue::Code(kind));
+                visitor.value(Some("value"), operand);
+            }
+            Self::Identifier(id) => {
+                visitor.variant(HOST_CODE);
+                visitor.value(Some("argument"), ErrorValue::Code("field"));
+                visitor.value(Some("bits"), ErrorValue::Unsigned(32));
+                visitor.value(Some("value"), ErrorValue::Unsigned((*id).into()));
+            }
+            Self::Kind { expected, actual } => {
+                actual.visit(visitor);
+                visitor.value(Some("expected"), ErrorValue::Code(expected));
+            }
+        }
+    }
+}
+
+impl Refusal {
     fn host(message: impl Into<String>, code: &'static str) -> Self {
         Self {
             message: message.into(),
@@ -201,16 +294,17 @@ fn variant_code(error: &dyn StructuredError) -> &'static str {
 }
 
 /// A parameter the field's type requires.
-fn need<T>(field: &WireField, value: Option<T>, parameter: &str) -> Result<T, Refusal> {
+fn need<T>(field: &WireField, value: Option<T>, parameter: &'static str) -> Result<T, Refusal> {
     value.ok_or_else(|| {
-        Refusal::spec(format!(
-            "field {} of type {} needs {parameter}",
-            field.id, field.kind
-        ))
+        Refusal::native(&Boundary::Declaration {
+            field,
+            missing: Some(parameter),
+        })
     })
 }
 
-fn kind(field: &WireField) -> Result<KindSpec, Refusal> {
+fn kind(field: &mut WireField) -> Result<KindSpec, Refusal> {
+    let unit = field.unit.take();
     Ok(match field.kind.as_str() {
         "unsigned" => KindSpec::Unsigned {
             bits: need(field, field.bits, "bits")?,
@@ -222,7 +316,7 @@ fn kind(field: &WireField) -> Result<KindSpec, Refusal> {
             bits: need(field, field.bits, "bits")?,
             signed: need(field, field.signed, "signed")?,
             exponent: need(field, field.exponent, "exponent")?,
-            unit: need(field, field.unit.clone(), "unit")?,
+            unit: need(field, unit, "unit")?,
         },
         "boolean" => KindSpec::Boolean,
         "enum" => KindSpec::Enum {
@@ -239,7 +333,12 @@ fn kind(field: &WireField) -> Result<KindSpec, Refusal> {
         "presence" => KindSpec::Presence {
             of: need(field, field.of, "of")?,
         },
-        other => return Err(Refusal::spec(format!("unknown field type {other:?}"))),
+        _ => {
+            return Err(Refusal::native(&Boundary::Declaration {
+                field,
+                missing: None,
+            }));
+        }
     })
 }
 
@@ -253,10 +352,18 @@ pub(crate) fn compile(declaration: &str) -> Result<StateImage, Refusal> {
         },
     )
     .map_err(|error| Refusal::native(&error))?;
-    let mut fields = Vec::with_capacity(wire.fields.len());
-    let mut placements = Vec::with_capacity(wire.fields.len());
-    for field in wire.fields {
-        let kind = kind(&field)?;
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    let mut fields = Vec::new();
+    let mut placements = Vec::new();
+    memory
+        .reserve(&mut fields, wire.fields.len())
+        .map_err(|cause| Refusal::native(&cause))?;
+    memory
+        .reserve(&mut placements, wire.fields.len())
+        .map_err(|cause| Refusal::native(&cause))?;
+    for mut field in wire.fields {
+        let kind = kind(&mut field)?;
         placements.push(PlacementSpec {
             field: field.id,
             bit_offset: field.bit_offset,
@@ -273,52 +380,24 @@ pub(crate) fn compile(declaration: &str) -> Result<StateImage, Refusal> {
     let spec = LayoutSpec {
         schema: SchemaSpec {
             fields,
-            records: wire
-                .records
-                .into_iter()
-                .map(|record| RecordSpec {
-                    id: record.id,
-                    name: record.name,
-                    members: record.members,
+            records: wire.records,
+            dictionaries: wire.dictionaries,
+            tables: memory
+                .try_map(wire.tables, |table, memory| {
+                    Ok::<_, StorageError>(TableSpec {
+                        id: table.id,
+                        name: table.name,
+                        values: memory.try_map(table.values, |value, _| {
+                            Ok::<_, StorageError>(value.into_bytes())
+                        })?,
+                    })
                 })
-                .collect(),
-            dictionaries: wire
-                .dictionaries
-                .into_iter()
-                .map(|dictionary| DictionarySpec {
-                    id: dictionary.id,
-                    name: dictionary.name,
-                    entries: dictionary
-                        .entries
-                        .into_iter()
-                        .map(|entry| EntrySpec {
-                            code: entry.code,
-                            name: entry.name,
-                        })
-                        .collect(),
-                })
-                .collect(),
-            tables: wire
-                .tables
-                .into_iter()
-                .map(|table| TableSpec {
-                    id: table.id,
-                    name: table.name,
-                    values: table.values.into_iter().map(String::into_bytes).collect(),
-                })
-                .collect(),
+                .map_err(|cause| Refusal::native(&cause))?,
         },
         physical: PhysicalSpec {
             size: wire.size,
             placements,
-            reserved: wire
-                .reserved
-                .into_iter()
-                .map(|region| RegionSpec {
-                    bit_offset: region.bit_offset,
-                    bits: region.bits,
-                })
-                .collect(),
+            reserved: wire.reserved,
         },
     };
     let layout = Arc::new(Layout::compile(spec).map_err(|error| Refusal::native(&error))?);
@@ -334,10 +413,11 @@ pub(crate) fn compile(declaration: &str) -> Result<StateImage, Refusal> {
 )]
 fn host_unsigned(name: &str, value: &JsValue) -> Result<u64, Refusal> {
     let refused = || {
-        Refusal::host(
-            format!("{name} must be a nonnegative integer within 64 bits (bigint or safe number)"),
-            HOST_CODE,
-        )
+        Refusal::native(&Boundary::Integer {
+            name,
+            signed: false,
+            value: HostValue::capture(value),
+        })
     };
     if value.is_bigint() {
         return u64::try_from(value.clone()).map_err(|_| refused());
@@ -359,10 +439,11 @@ fn host_unsigned(name: &str, value: &JsValue) -> Result<u64, Refusal> {
 )]
 fn host_signed(name: &str, value: &JsValue) -> Result<i64, Refusal> {
     let refused = || {
-        Refusal::host(
-            format!("{name} must be an integer within signed 64 bits (bigint or safe number)"),
-            HOST_CODE,
-        )
+        Refusal::native(&Boundary::Integer {
+            name,
+            signed: true,
+            value: HostValue::capture(value),
+        })
     };
     if value.is_bigint() {
         return i64::try_from(value.clone()).map_err(|_| refused());
@@ -376,8 +457,7 @@ fn host_signed(name: &str, value: &JsValue) -> Result<i64, Refusal> {
 
 fn host_field(value: &JsValue) -> Result<u32, Refusal> {
     let id = host_unsigned("field", value)?;
-    u32::try_from(id)
-        .map_err(|_| Refusal::host("field must be an identifier within 32 bits", HOST_CODE))
+    u32::try_from(id).map_err(|_| Refusal::native(&Boundary::Identifier(id)))
 }
 
 /// Copy image bytes into storage admitted by `memory`. The copy is reserved
@@ -429,10 +509,13 @@ impl FixedState {
         if admitted(info.kind) {
             Ok(())
         } else {
-            Err(Refusal::host(
-                format!("the field is not {name}"),
-                "layout-kind-mismatch",
-            ))
+            Err(Refusal::native(&Boundary::Kind {
+                expected: name,
+                actual: AccessError::KindMismatch {
+                    field: info.id,
+                    kind: info.kind.name(),
+                },
+            }))
         }
     }
 
@@ -581,11 +664,14 @@ mod tests {
             .native_cause_json
             .expect("a native refusal keeps its structured fields");
         assert!(fields.contains("\"bit\""), "{fields}");
-        assert!(
-            compile(missing)
-                .expect_err("no width")
-                .native_cause_json
-                .is_none()
-        );
+        let fields = compile(missing)
+            .expect_err("no width")
+            .native_cause_json
+            .unwrap();
+        for name in ["field", "unsigned", "missing-parameter", "bits"] {
+            assert!(fields.contains(name), "{fields}");
+        }
+        let unknown = compile(&valid.replace("unsigned", "other")).expect_err("unknown type");
+        assert!(unknown.native_cause_json.unwrap().contains("unknown-type"));
     }
 }

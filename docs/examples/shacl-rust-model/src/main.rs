@@ -4,16 +4,17 @@
 use std::sync::Arc;
 
 use purrdf::{
-    NativeRdfFormat, RdfDataset, SerializeGraph, TermValue,
+    GraphMatchValue, MutableDataset, NativeRdfFormat, RdfDataset, SerializeGraph, TermValue,
     dataset_view::GraphSelector,
     iri::vocab::sh,
     parse_dataset,
     resource::{
-        Cardinality, Fault, Field, Mapping, ResourceRef, ValueKind, read_resource, write_resource,
+        Cardinality, Fault, Field, Mapping, NativeTerm, ResourceRef, ValueKind, open_resource_edit,
+        read_resource, write_resource,
     },
     serialize_dataset,
     shapes::{
-        engine::parse_shapes,
+        engine::{PreparedShapes, parse_shapes},
         rust_model::{ResourceShapeBinding, emit_resource_shapes, validate_resource_graph},
         shapes::{Constraint, NodeKindValue, Path, from_dataset},
         term::{NamedNode, Term},
@@ -38,12 +39,26 @@ const OTHER: &str = "https://example.org/other";
 const RANK_SHAPE: &str = "https://example.org/RankShape";
 const TRIG: NativeRdfFormat = NativeRdfFormat::TriG;
 
+#[derive(purrdf::model::Model)]
+#[model(crate = ::purrdf::model, resource = ::purrdf::resource)]
+struct Book {
+    field_rank: i128,
+    field_limit: i128,
+    field_offset: Option<i128>,
+    field_author: ResourceRef<generated::ModelPerson>,
+    field_context: Vec<NativeTerm>,
+    field_muted: Vec<NativeTerm>,
+    field_note_label: Option<NativeTerm>,
+    field_note_label_2: Vec<NativeTerm>,
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input = parse_dataset(include_bytes!("../data.trig"), TRIG.media_type(), None)?;
     let selected = GraphSelector::Named(TermValue::iri(SELECTED));
     let other = GraphSelector::Named(TermValue::iri(OTHER));
     let wrong_class = GraphSelector::Named(TermValue::iri("https://example.org/wrongAuthorClass"));
-    let original = parse_shapes(include_str!("../shapes.ttl"), None)?;
+    let original =
+        PreparedShapes::new(Arc::new(parse_shapes(include_str!("../shapes.ttl"), None)?));
     let fields = [
         Field::literal::<i128>("rank", RANK, Cardinality::Scalar, XsdDatatype::Integer),
         Field::literal::<i128>("limit", LIMIT, Cardinality::Scalar, XsdDatatype::Integer),
@@ -154,7 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }],
     )?;
     let shapes = RdfDataset::union(&[&book_shape, &person_shape])?;
-    let from_rust = from_dataset(&Arc::new(shapes))?;
+    let from_rust = PreparedShapes::new(Arc::new(from_dataset(&Arc::new(shapes))?));
     for shapes in [&original, &from_rust] {
         assert!(validate_resource_graph(&input, &selected, shapes)?.conforms);
         let class_report = validate_resource_graph(&input, &wrong_class, shapes)?;
@@ -207,6 +222,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("Ada")
     );
     let no_list = |_: &Field<'_>, _| Err(Fault::Mapping("this model declares no list"));
+    let second = ResourceRef::<generated::ModelBook>::new(
+        TermValue::iri("https://example.org/second"),
+        selected.clone(),
+    )?
+    .follow(input.as_ref(), &book_map)?
+    .ok_or("missing second book")?;
+    assert_eq!(
+        second.value.field_author.subject(),
+        book.value.field_author.subject()
+    );
+    let mut encoded = Vec::new();
+    let json = purrdf::model::json::Json::default();
+    purrdf::model::encode(&json, &book.value, &mut encoded)?;
+    let decoded: Book = purrdf::model::decode(
+        &json,
+        &encoded,
+        purrdf::model::InputLimits { max_bytes: 4096 },
+    )?;
+    assert_eq!(decoded.field_author.graph(), &selected);
+    assert_eq!(decoded.field_context, book.value.field_context);
+    let mut edit =
+        open_resource_edit(input.as_ref(), &book_map, &reference)?.ok_or("missing book")?;
+    edit.value.field_rank.0 = 3;
+    let plan = edit.plan(no_list)?;
+    let mut dataset = MutableDataset::new(Arc::clone(&input));
+    let mut expected = dataset.records_for_pattern(None, None, None, GraphMatchValue::Any)?;
+    assert!(expected.iter().any(
+        |row| row.quad.s == TermValue::iri("https://example.org/prior")
+            && matches!(row.quad.o, TermValue::Triple { .. })
+    ));
+    expected.retain(|row| {
+        !(row.quad.s == TermValue::iri(BOOK_ID)
+            && row.quad.p == TermValue::iri(RANK)
+            && row.quad.g == Some(TermValue::iri(SELECTED)))
+    });
+    expected.extend_from_slice(plan.ordinary_additions());
+    expected.sort_unstable();
+    plan.apply(&mut dataset, &[])?;
+    let mut records = dataset.records_for_pattern(None, None, None, GraphMatchValue::Any)?;
+    records.sort_unstable();
+    assert_eq!(records, expected);
+    let updated = dataset.snapshot_view()?;
+    let application = ResourceRef::<Book>::new(TermValue::iri(BOOK_ID), selected.clone())?
+        .follow(&updated, &book_map)?
+        .ok_or("missing edited book")?;
+    assert_eq!(application.value.field_rank, 3);
     let written_book = write_resource(
         &book_map,
         &reference,

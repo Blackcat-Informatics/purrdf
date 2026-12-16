@@ -35,7 +35,7 @@ use purrdf_sparql_eval::{
 };
 
 use crate::report::{Severity, ValidationResult};
-use crate::term::{Literal, NamedNode, Term, term_value_to_native};
+use crate::term::{Literal, NamedNode, Term, term_value_into_native};
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
@@ -104,7 +104,7 @@ pub(crate) fn eval_target_with_invocation_view<
         let mut nodes: Vec<Term> = Vec::with_capacity(solutions.len());
         for row in solutions.rows() {
             match this_index.and_then(|i| solutions.cell(row, i)) {
-                Some(value) => nodes.push(term_value_to_native(&value)),
+                Some(value) => nodes.push(term_value_into_native(value)),
                 // Unprefixed: the `SPARQLTarget ` prefix is added by the one
                 // `map_err` below, so both the engine's errors and this one are
                 // spelled the same way for a reader.
@@ -222,24 +222,24 @@ impl SparqlReportContext<'_> {
     pub(crate) fn row_message(
         self,
         focus: &Term,
-        failure: Option<&TermValue>,
-        message: Option<&TermValue>,
+        failure: Option<TermValue>,
+        message: Option<TermValue>,
     ) -> Result<Option<Literal>, String> {
         if !self.dated() {
             return Ok(None);
         }
-        if let Some(failure) = failure
-            && let Term::Literal(literal) = term_value_to_native(failure)
-            && literal.datatype_str() == crate::model::xsd::BOOLEAN
-            && matches!(
-                purrdf_iri::terminals::trim_ws(literal.value()),
-                "true" | "1"
-            )
+        if let Some(TermValue::Literal {
+            datatype,
+            lexical_form,
+            ..
+        }) = failure
+            && datatype == crate::model::xsd::BOOLEAN
+            && matches!(purrdf_iri::terminals::trim_ws(&lexical_form), "true" | "1")
         {
             return Err(self.capture.semantic_failure(focus, self.source_constraint));
         }
         Ok(
-            message.and_then(|message| match term_value_to_native(message) {
+            message.and_then(|message| match term_value_into_native(message) {
                 Term::Literal(message) => Some(message),
                 _ => None,
             }),
@@ -315,20 +315,18 @@ pub(crate) fn eval_sparql_constraint_view<
             let failure = failure_index.and_then(|i| solutions.cell(row, i));
             let message = message_index.and_then(|i| solutions.cell(row, i));
             let row_message = report
-                .map(|report| report.row_message(focus, failure.as_ref(), message.as_ref()))
+                .map(|report| report.row_message(focus, failure, message))
                 .transpose()?
                 .flatten();
             let selected_messages = row_message.as_ref().map_or(messages, std::slice::from_ref);
             let result_path = path_index
                 .and_then(|i| solutions.cell(row, i))
-                .as_ref()
-                .map(term_value_to_native);
+                .map(term_value_into_native);
             // SHACL-SPARQL result mapping (§5.3.1): sh:value is the solution's
             // ?value binding when present, otherwise the FOCUS NODE ($this).
             let value = value_index
                 .and_then(|i| solutions.cell(row, i))
-                .as_ref()
-                .map(term_value_to_native)
+                .map(term_value_into_native)
                 .or_else(|| Some(focus.clone()));
             // §5.3.3: render the message against THIS solution. The row's own
             // bindings come first so a projected `?this` wins; `$this` is added only
@@ -348,7 +346,7 @@ pub(crate) fn eval_sparql_constraint_view<
                 for (index, var) in solutions.variables().iter().enumerate() {
                     if let Some(value) = solutions.cell(row, index) {
                         template_bindings
-                            .push((var.as_str().to_owned(), term_value_to_native(&value)));
+                            .push((var.as_str().to_owned(), term_value_into_native(value)));
                     }
                 }
                 if !template_bindings.iter().any(|(n, _)| n == "this") {
@@ -366,8 +364,7 @@ pub(crate) fn eval_sparql_constraint_view<
                     .iter()
                     .find(|(variable, _)| *variable == name)
                     .and_then(|(_, column)| column.and_then(|i| solutions.cell(row, i)))
-                    .as_ref()
-                    .map(term_value_to_native)
+                    .map(term_value_into_native)
                     .or_else(|| (name == "this").then(|| focus.clone()))
             });
             out.push(ValidationResult {
@@ -565,8 +562,7 @@ fn project_scalar<D: DatasetView<ReadError = std::convert::Infallible> + Sync>(
     Ok(solutions
         .column("result")
         .and_then(|i| solutions.cell(row, i))
-        .as_ref()
-        .map(term_value_to_native))
+        .map(term_value_into_native))
 }
 
 /// [`eval_scalar_query_view`] on this worker's cached prepared handle.
@@ -652,12 +648,7 @@ pub(crate) fn eval_select_nodes_view<
         Ok(solutions
             .rows()
             .iter()
-            .filter_map(|row| {
-                solutions
-                    .cell(row, index)
-                    .as_ref()
-                    .map(term_value_to_native)
-            })
+            .filter_map(|row| solutions.cell(row, index).map(term_value_into_native))
             .collect())
     })
 }
@@ -721,7 +712,7 @@ pub(crate) fn eval_aggregate_view<
     let operands: Vec<TermValue> = values.iter().map(Term::to_term_value).collect();
     let folded =
         fold_values(aggregate, &operands).map_err(|error| OperationError::aggregate(agg, error))?;
-    Ok(folded.as_ref().map(term_value_to_native))
+    Ok(folded.map(term_value_into_native))
 }
 
 /// Order an explicit list of operand `values` by SPARQL `ORDER BY` *value*
@@ -764,8 +755,8 @@ pub(crate) fn eval_order_view<
 ) -> Result<Vec<Term>, crate::error::ShapesError> {
     let operands: Vec<TermValue> = values.iter().map(Term::to_term_value).collect();
     Ok(order_values(operands, descending)
-        .iter()
-        .map(term_value_to_native)
+        .into_iter()
+        .map(term_value_into_native)
         .collect())
 }
 

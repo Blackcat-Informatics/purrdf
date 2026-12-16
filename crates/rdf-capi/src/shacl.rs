@@ -2041,11 +2041,11 @@ pub unsafe extern "C" fn purrdf_shacl_lint_shapes(
 /// Map a boundary refusal onto the C error that preserves its dimension — or, for a
 /// shapes graph whose `owl:imports` closure is not in hand, onto the SAME
 /// `PURRDF_STATUS_SHAPES_IMPORT_ERROR` every other shapes-graph entry point returns.
-fn product_error(refusal: &ShapesProductRefusal) -> PurrdfError {
+fn product_error(refusal: ShapesProductRefusal) -> PurrdfError {
     if let Some(error) = refusal.import_error() {
         return PurrdfError::shapes_import(error);
     }
-    if let ShapesProductRefusal::Shapes(error @ ShapesError::Recursion(_)) = refusal {
+    if let ShapesProductRefusal::Shapes(error @ ShapesError::Recursion(_)) = &refusal {
         let diagnostic =
             purrdf_validate::native_error::diagnostic("shapes-refused", error.clone(), None);
         return PurrdfError::from_owned_diagnostic_with_message(
@@ -2054,7 +2054,7 @@ fn product_error(refusal: &ShapesProductRefusal) -> PurrdfError {
             &refusal.to_string(),
         );
     }
-    PurrdfError::product(refusal.dimension_label(), refusal.to_string()).retaining_cause(refusal)
+    PurrdfError::product(refusal)
 }
 
 /// Borrow `len` bytes at `product`, refusing a null pointer by name.
@@ -2261,7 +2261,7 @@ unsafe fn product_encode_entry(
                 } else {
                     encode_product_bytes(shapes, base, graph, &imports, control)
                 }
-                .map_err(|refusal| product_error(&refusal))?;
+                .map_err(product_error)?;
                 *out_buffer = into_handle(PurrdfBuffer::from(bytes));
                 Ok(PurrdfStatus::Ok)
             }
@@ -2310,7 +2310,7 @@ pub unsafe extern "C" fn purrdf_shapes_product_open(
                 ));
             }
             let bytes = product_bytes(product, product_len, "purrdf_shapes_product_open")?;
-            let described = open_product_bytes(bytes).map_err(|refusal| product_error(&refusal))?;
+            let described = open_product_bytes(bytes).map_err(product_error)?;
             *out_buffer = into_handle(PurrdfBuffer::from(described));
             Ok(PurrdfStatus::Ok)
         })
@@ -2521,7 +2521,7 @@ unsafe fn product_entry(
                     rebuild_product_bytes_expecting(bytes, data, expected)
                 }
             }
-            .map_err(|refusal| product_error(&refusal))?,
+            .map_err(product_error)?,
             (regex, recursion) => {
                 let mut options = SarifOptions::default();
                 if let Some(recursion) = recursion {
@@ -2561,9 +2561,9 @@ unsafe fn product_entry(
 /// everything only the law raises through [`validation_error`].
 fn selected_product_error(error: SelectedProductError) -> PurrdfError {
     match error {
-        SelectedProductError::Product(refusal) => product_error(&refusal),
+        SelectedProductError::Product(refusal) => product_error(refusal),
         SelectedProductError::Law(error) => validation_error(error, |error| {
-            product_error(&ShapesProductRefusal::Shapes(error))
+            product_error(ShapesProductRefusal::Shapes(error))
         }),
     }
 }
@@ -2917,7 +2917,7 @@ pub unsafe extern "C" fn purrdf_shapes_product_certify(
             {
                 let bytes = product_bytes(product, product_len, "purrdf_shapes_product_certify")?;
                 purrdf_validate::certify_shapes_product(bytes, control)
-                    .map_err(|error| product_error(&ShapesProductRefusal::from(error)))?;
+                    .map_err(|error| product_error(ShapesProductRefusal::from(error)))?;
                 Ok(PurrdfStatus::Ok)
             }
         )
@@ -3724,7 +3724,7 @@ ex:StatusShape a sh:NodeShape ;
         wrong_magic[0] = b'X';
 
         let refusal = admit_product_bytes(&wrong_magic, DATA).expect_err("a foreign magic refuses");
-        let error = into_handle(product_error(&refusal));
+        let error = into_handle(product_error(refusal));
         unsafe {
             assert_eq!(
                 purrdf_error_code(error),
@@ -3736,6 +3736,11 @@ ex:StatusShape a sh:NodeShape ;
                 std::ffi::CStr::from_ptr(dimension).to_str().expect("utf8"),
                 "magic"
             );
+            let native = crate::error::purrdf_error_native_cause_json(error);
+            assert!(!native.is_null());
+            let record = std::ffi::CStr::from_ptr(native).to_str().unwrap();
+            assert!(record.contains("shacl-product-admission"), "{record}");
+            assert!(record.contains("magic"), "{record}");
             purrdf_error_free(error);
         }
 
@@ -3805,7 +3810,7 @@ ex:StatusShape a sh:NodeShape ;
         let expected = purrdf_validate::parse_identity_digest(&wanted).expect("selector parses");
         let refusal = admit_product_bytes_expecting(&held, DATA, &expected)
             .expect_err("the product held is not the product required");
-        let error = into_handle(product_error(&refusal));
+        let error = into_handle(product_error(refusal));
         unsafe {
             let dimension = purrdf_shapes_product_error_dimension(error);
             assert!(!dimension.is_null());
@@ -3941,7 +3946,7 @@ ex:StatusShape a sh:NodeShape ;
         let expected = purrdf_validate::parse_identity_digest(&wanted).expect("selector parses");
         let refusal = rebuild_product_bytes_expecting(&held, DATA, &expected)
             .expect_err("the product held is not the product required");
-        let error = into_handle(product_error(&refusal));
+        let error = into_handle(product_error(refusal));
         unsafe {
             let dimension = purrdf_shapes_product_error_dimension(error);
             assert!(!dimension.is_null());

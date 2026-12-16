@@ -30,6 +30,7 @@ path = "examples/glossary_hook_probe.rs"
 test = false
 
 [dependencies]
+purrdf-model.workspace = true
 purrdf-toml.workspace = true
 # Fingerprints are BLAKE3 digests of normalised token streams, so a body's id is
 # the same on every host and every build.

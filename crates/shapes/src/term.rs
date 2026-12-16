@@ -245,7 +245,8 @@ impl Triple {
 pub enum Term {
     /// An IRI.
     NamedNode(NamedNode),
-    /// A blank node (label only; the IR scope-qualifies the label at conversion).
+    /// A blank node with a scope-qualified label. Use
+    /// [`BlankScope::qualify_label`] for a raw label in any scope.
     BlankNode(String),
     /// A literal.
     Literal(Literal),
@@ -1211,11 +1212,8 @@ impl Term {
     /// dataset, and a key-returning helper cannot enforce that pairing while an
     /// accessor on the binding cannot avoid it.
     ///
-    /// Deprecated rather than removed because removal is a breaking change and
-    /// this release is not one; it is additive today and the attribute is how an
-    /// out-of-tree caller finds out before the next major. There is no
-    /// functionality here that the supported route does not cover, so nothing is
-    /// waiting on a replacement.
+    /// The binding resolves only the qualified identity. Qualify a raw
+    /// default-scope label with [`BlankScope::qualify_label`] before lookup.
     ///
     /// [`PreparedValidator::term_id`]: crate::engine::PreparedValidator::term_id
     // No `since`: the version this deprecation first ships in is not knowable from
@@ -1490,6 +1488,29 @@ pub fn term_id_to_native(dataset: &impl ShaclRead, id: TermId) -> Term {
     term_ref_to_native(dataset, dataset.resolve_term(id))
 }
 
+/// Consume an egress cell, moving the lexical buffers of atomic terms.
+pub(crate) fn term_value_into_native(value: TermValue) -> Term {
+    match value {
+        TermValue::Iri(iri) => Term::NamedNode(NamedNode::new_unchecked(iri)),
+        TermValue::Blank { label, scope } => Term::BlankNode(match scope.qualify_label(&label) {
+            std::borrow::Cow::Borrowed(_) => label,
+            std::borrow::Cow::Owned(qualified) => qualified,
+        }),
+        TermValue::Literal {
+            lexical_form,
+            datatype,
+            language,
+            direction,
+        } => Term::Literal(Literal {
+            lexical: lexical_form,
+            datatype,
+            language,
+            direction,
+        }),
+        TermValue::Triple { .. } => term_value_to_native(&value),
+    }
+}
+
 /// Convert a dataset-independent [`TermValue`] (e.g. a SPARQL egress binding) into a
 /// native [`Term`].
 ///
@@ -1497,22 +1518,7 @@ pub fn term_id_to_native(dataset: &impl ShaclRead, id: TermId) -> Term {
 /// subject, predicate and object, each fully before the next.
 pub fn term_value_to_native(value: &TermValue) -> Term {
     value.fold(
-        |leaf| match leaf {
-            TermValue::Iri(iri) => Term::NamedNode(NamedNode::new_unchecked(iri.clone())),
-            TermValue::Blank { label, .. } => Term::BlankNode(label.clone()),
-            TermValue::Literal {
-                lexical_form,
-                datatype,
-                language,
-                direction,
-            } => Term::Literal(Literal {
-                lexical: lexical_form.clone(),
-                datatype: datatype.clone(),
-                language: language.clone(),
-                direction: *direction,
-            }),
-            TermValue::Triple { .. } => unreachable!("a triple term is folded from its parts"),
-        },
+        |leaf| term_value_into_native(leaf.clone()),
         |subject, predicate, object| {
             let predicate = match predicate {
                 Term::NamedNode(n) => n,
@@ -1923,6 +1929,32 @@ pub(crate) mod term_walk_tests {
     use super::{
         Literal, NamedNode, Term, Triple, term_ref_to_native, term_value_to_native, write_literal,
     };
+
+    /// A SPARQL binding keeps its blank identity across scopes and an escaped label.
+    #[test]
+    fn binding_blank_scope_round_trips() {
+        let mut builder = RdfDatasetBuilder::new();
+        let raw = super::BlankScope(7).qualify_label("x").into_owned();
+        let id = builder
+            .intern_blank(&raw, super::BlankScope::DEFAULT)
+            .unwrap();
+        let p = builder.intern_iri("https://example.org/p").unwrap();
+        builder.push_quad(id, p, id, None).unwrap();
+        let data = builder.freeze().unwrap();
+        for (label, scope) in [("x", 0), ("x", 7), (raw.as_str(), 0)] {
+            let value = TermValue::Blank {
+                label: label.to_owned(),
+                scope: super::BlankScope(scope),
+            };
+            let term = super::term_value_into_native(value.clone());
+            assert_eq!(term.to_term_value(), value);
+            assert_eq!(term_value_to_native(&value), term);
+            assert_eq!(
+                crate::data::resolve_id(&*data, &term).is_some(),
+                label == raw
+            );
+        }
+    }
 
     /// A test-only native twin of a generated term value whose predicates are IRIs.
     pub(crate) fn native(value: &TermValue) -> Term {

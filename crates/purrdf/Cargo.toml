@@ -126,6 +126,10 @@ name = "museum_attributions"
 test = true
 
 [[bench]]
+name = "document_counts"
+harness = false
+
+[[bench]]
 name = "multimodal_on_demand_read"
 harness = false
 

@@ -26,6 +26,10 @@ Tuning guidance for the lossless TOML 1.1.0 codec. The contract is in the
 - **Deterministic identity.** The document IRI is derived from source and
   profile; nothing reads the clock or randomness.
 
+- **Typed keys.** The writer borrows declared record names that match
+  the emitted key. Dynamic keys occupy admitted storage until the tree
+  is released. Both forms count toward the reader's model budget.
+
 ## Opt-in
 
 | Need | Call |
@@ -70,6 +74,8 @@ Bounds are part of profile identity.
   suffices.
 - **No streaming interface.** The whole source is one slice, and the model
   holds every node.
+- **Key lookup.** The parser checks uniqueness and inserts a new table
+  member in one tree lookup. The index retains one admitted key copy.
 - **Typed encoding.** A flat value arena holds the model before keys are
   sorted and table headers are placed. The emitter writes into the caller's
   sink without keeping a second copy of the full TOML document.
@@ -86,3 +92,11 @@ Bounds are part of profile identity.
 
 The repository holds no recorded TOML timings; there is no bench target in this
 crate.
+
+## Typed source edits
+
+`Document::edit` resolves changes against the original TOML occurrences.
+An empty batch lends the original text. A changed batch checks for overlap
+before streaming replacements and untouched runs into one bounded buffer. The revised source is
+analyzed under the same profile and decoded into the requested type before
+it is returned. Use fresh encoding when presentation does not matter.

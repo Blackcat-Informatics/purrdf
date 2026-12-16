@@ -206,17 +206,17 @@ enum Kind {
     Variant(&'static str),
 }
 
-enum Token {
+enum Token<'de> {
     Begin { kind: Kind, after: usize },
     End,
     Field(&'static str),
-    Text(String, usize),
+    Text(Cow<'de, str>, usize),
 }
 
 /// The model event reader opened by [`Xml`].
 pub struct Reader<'de> {
     source: Source<'de>,
-    events: std::iter::Peekable<std::vec::IntoIter<Token>>,
+    events: std::iter::Peekable<std::vec::IntoIter<Token<'de>>>,
     at: usize,
     wrapped_until: Vec<usize>,
     account: Account,
@@ -296,7 +296,7 @@ impl<'de> Reader<'de> {
         &self,
         path: &ModelPath<'_>,
         hint: ReadHint,
-        text: String,
+        text: Cow<'de, str>,
         offset: usize,
     ) -> Result<Scalar<'de>, ModelError> {
         let refusal = |reason| self.source.refusal(path, offset, reason);
@@ -352,7 +352,7 @@ impl<'de> Reader<'de> {
             }
             ReadHint::Value(Shape::Unit) if text.is_empty() => Ok(Scalar::Unit),
             ReadHint::Value(Shape::Unit) => Err(refusal("expected empty element text")),
-            _ => Ok(Scalar::Text(Cow::Owned(text))),
+            _ => Ok(Scalar::Text(text)),
         }
     }
 }
@@ -418,18 +418,19 @@ impl<'de> ValueReader<'de> for Reader<'de> {
     }
 }
 
-enum Task<'doc, 'de> {
-    Element(Node<'doc, 'de>, &'static Element),
+enum Task<'source, 'doc, 'de> {
+    Element(Node<'doc, 'source>, &'static Element),
     Attribute(&'doc str, usize),
-    Token(Token),
+    Token(Token<'de>),
     Enter(Segment),
     Leave,
 }
 
 struct Projector<'source, 'doc, 'de> {
     source: &'source Source<'de>,
-    tokens: Vec<Token>,
-    tasks: Vec<Task<'doc, 'de>>,
+    tokens: Vec<Token<'de>>,
+    last_layout: Option<&'static Element>,
+    tasks: Vec<Task<'source, 'doc, 'de>>,
     open: Vec<usize>,
     at: Vec<Segment>,
     account: Account,
@@ -446,6 +447,7 @@ impl<'source, 'doc, 'de> Projector<'source, 'doc, 'de> {
         Self {
             source,
             tokens: Vec::new(),
+            last_layout: None,
             tasks: Vec::new(),
             open: Vec::new(),
             at: Vec::new(),
@@ -454,12 +456,16 @@ impl<'source, 'doc, 'de> Projector<'source, 'doc, 'de> {
         }
     }
 
-    fn task(&mut self, task: Task<'doc, 'de>) -> Result<(), ModelError> {
+    fn task(&mut self, task: Task<'source, 'doc, 'de>) -> Result<(), ModelError> {
         self.account
             .admit(&self.path, |mem| mem.push(&mut self.tasks, task))
     }
 
-    fn walk(&mut self, root: Node<'doc, 'de>, layout: &'static Element) -> Result<(), ModelError> {
+    fn walk(
+        &mut self,
+        root: Node<'doc, 'source>,
+        layout: &'static Element,
+    ) -> Result<(), ModelError> {
         let result = self.drain(root, layout);
         result.map_err(|error| locate(error, &self.at))
     }
@@ -469,15 +475,18 @@ impl<'source, 'doc, 'de> Projector<'source, 'doc, 'de> {
             .admit(&self.path, |mem| mem.push(&mut self.at, segment))
     }
 
-    fn drain(&mut self, root: Node<'doc, 'de>, layout: &'static Element) -> Result<(), ModelError> {
+    fn drain(
+        &mut self,
+        root: Node<'doc, 'source>,
+        layout: &'static Element,
+    ) -> Result<(), ModelError> {
         self.task(Task::Element(root, layout))?;
         while let Some(task) = self.tasks.pop() {
             match task {
                 Task::Element(node, layout) => self.element(node, layout)?,
                 Task::Attribute(text, offset) => {
-                    let mut owned = String::new();
-                    self.append(&mut owned, text)?;
-                    self.token(Token::Text(owned, offset))?;
+                    let value = self.attribute_text(text)?;
+                    self.token(Token::Text(value, offset))?;
                 }
                 Task::Token(token) => self.token(token)?,
                 Task::Enter(segment) => self.enter(segment)?,
@@ -489,7 +498,24 @@ impl<'source, 'doc, 'de> Projector<'source, 'doc, 'de> {
         Ok(())
     }
 
-    fn token(&mut self, token: Token) -> Result<(), ModelError> {
+    fn attribute_text(&mut self, text: &str) -> Result<Cow<'de, str>, ModelError> {
+        // Only the original UTF-8 input outlives the parsed tree. Recover
+        // its slice for verbatim attributes. Normalized or transcoded text
+        // must be retained before the tree goes away.
+        if let Cow::Borrowed(input) = self.source.text
+            && let Some(start) = text.as_ptr().addr().checked_sub(input.as_ptr().addr())
+            && let Some(end) = start.checked_add(text.len())
+            && let Some(raw) = input.get(start..end)
+            && raw == text
+        {
+            return Ok(Cow::Borrowed(raw));
+        }
+        let mut owned = String::new();
+        self.append(&mut owned, text)?;
+        Ok(Cow::Owned(owned))
+    }
+
+    fn token(&mut self, token: Token<'de>) -> Result<(), ModelError> {
         match token {
             Token::Begin { .. } => {
                 self.account.admit(&self.path, |mem| {
@@ -539,11 +565,17 @@ impl<'source, 'doc, 'de> Projector<'source, 'doc, 'de> {
 
     fn element(
         &mut self,
-        node: Node<'doc, 'de>,
+        node: Node<'doc, 'source>,
         layout: &'static Element,
     ) -> Result<(), ModelError> {
-        if !layout.valid() {
-            return Err(self.refuse(node.offset(), "ambiguous or invalid XML layout"));
+        if self
+            .last_layout
+            .is_none_or(|prior| !std::ptr::eq(prior, layout))
+        {
+            if !layout.valid() {
+                return Err(self.refuse(node.offset(), "ambiguous or invalid XML layout"));
+            }
+            self.last_layout = Some(layout);
         }
         if !has_name(node, layout.name()) {
             return Err(self.refuse(node.offset(), "unexpected expanded element name"));
@@ -582,7 +614,7 @@ impl<'source, 'doc, 'de> Projector<'source, 'doc, 'de> {
         Ok(())
     }
 
-    fn content(&mut self, node: Node<'doc, 'de>, content: Content) -> Result<(), ModelError> {
+    fn content(&mut self, node: Node<'doc, 'source>, content: Content) -> Result<(), ModelError> {
         match content {
             Content::Text { field } => {
                 self.field(field)?;
@@ -605,7 +637,7 @@ impl<'source, 'doc, 'de> Projector<'source, 'doc, 'de> {
         }
     }
 
-    fn scalar_text(&mut self, node: Node<'doc, 'de>) -> Result<(), ModelError> {
+    fn scalar_text(&mut self, node: Node<'doc, 'source>) -> Result<(), ModelError> {
         let mut value = String::new();
         let mut offset = None;
         for child in node.children() {
@@ -623,14 +655,14 @@ impl<'source, 'doc, 'de> Projector<'source, 'doc, 'de> {
             }
         }
         self.task(Task::Token(Token::Text(
-            value,
+            Cow::Owned(value),
             offset.unwrap_or_else(|| node.offset()),
         )))
     }
 
     fn groups(
         &mut self,
-        node: Node<'doc, 'de>,
+        node: Node<'doc, 'source>,
         groups: &'static [Child],
     ) -> Result<(), ModelError> {
         for child in node.children().filter(Node::is_text) {
@@ -677,7 +709,11 @@ impl<'source, 'doc, 'de> Projector<'source, 'doc, 'de> {
         Ok(())
     }
 
-    fn ordered(&mut self, node: Node<'doc, 'de>, items: &'static [Item]) -> Result<(), ModelError> {
+    fn ordered(
+        &mut self,
+        node: Node<'doc, 'source>,
+        items: &'static [Item],
+    ) -> Result<(), ModelError> {
         let text_variant = items
             .iter()
             .find(|item| item.child().is_none())
@@ -735,7 +771,7 @@ impl<'source, 'doc, 'de> Projector<'source, 'doc, 'de> {
         };
         self.task(Task::Enter(Segment::Index(*index)))?;
         self.begin(Kind::Variant(variant))?;
-        self.task(Task::Token(Token::Text(value, offset)))?;
+        self.task(Task::Token(Token::Text(Cow::Owned(value), offset)))?;
         self.end()?;
         self.task(Task::Leave)?;
         *index += 1;

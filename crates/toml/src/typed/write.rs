@@ -6,6 +6,7 @@ use purrdf_model::{
     Compound, DocumentStorage, Event, ExternalEnumWriter, ModelError, ModelPath,
     Scalar as EventScalar, Sink, ValueWriter,
 };
+use std::borrow::Cow;
 
 use super::{Account, temporal};
 use crate::{Bounds, Float, Scalar, cost};
@@ -66,7 +67,7 @@ enum Body {
 #[derive(Debug)]
 struct Node {
     parent: Option<usize>,
-    key: Option<String>,
+    key: Option<Cow<'static, str>>,
     body: Body,
     children: Vec<usize>,
     /// Length of the escaped JSON pointer the parser retains for this node.
@@ -78,7 +79,7 @@ enum Frame {
     Table {
         node: usize,
         map: bool,
-        key: Option<String>,
+        key: Option<Cow<'static, str>>,
         members: Option<usize>,
         seen: usize,
     },
@@ -124,7 +125,7 @@ impl<'out, S: Sink + ?Sized> Tree<'out, S> {
     fn slot(
         &mut self,
         path: &ModelPath<'_>,
-    ) -> Result<(Option<usize>, Option<String>), ModelError> {
+    ) -> Result<(Option<usize>, Option<Cow<'static, str>>), ModelError> {
         for frame in self.frames.iter_mut().rev() {
             match frame {
                 Frame::Wrapped { has_child } => {
@@ -278,7 +279,10 @@ impl<'out, S: Sink + ?Sized> Tree<'out, S> {
         let next = seen
             .checked_add(1)
             .ok_or_else(|| ModelError::mismatch(path, "representable TOML table member count"))?;
-        *key = Some(self.account.admit(path, |memory| memory.string(name))?);
+        *key = Some(
+            self.account
+                .admit(path, |memory| path.retain_name(name, memory))?,
+        );
         *seen = next;
         Ok(())
     }
@@ -335,8 +339,10 @@ impl<'out, S: Sink + ?Sized> Tree<'out, S> {
             let key = key.take().ok_or_else(|| {
                 ModelError::mismatch(path, "named field for an absent TOML value")
             })?;
-            self.account
-                .admit(path, |memory| memory.release_string(key))?;
+            if let Cow::Owned(key) = key {
+                self.account
+                    .admit(path, |memory| memory.release_string(key))?;
+            }
             return Ok(());
         }
         let integer_range = || ModelError::mismatch(path, "signed 64-bit TOML integer");

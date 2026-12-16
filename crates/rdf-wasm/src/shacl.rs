@@ -1201,12 +1201,14 @@ impl From<ShapesProductRefusal> for ShaclProductRefusal {
             }
             // Carry the canonical cause before the wrapper attaches its receipts.
             // These properties are getter-only on this refusal class.
-            _ => canonical.map(|cause| {
-                Box::new(
-                    JobError::message(SHACL_CODE, message.clone())
-                        .with_canonicalization("[]".to_owned(), Some(cause)),
-                )
-            }),
+            other => Some(Box::new(if let Some(cause) = canonical {
+                JobError::message(SHACL_CODE, message.clone())
+                    .with_canonicalization("[]".to_owned(), Some(cause))
+            } else {
+                JobError::diagnostic_message(purrdf_validate::native_error::diagnostic(
+                    SHACL_CODE, other, None,
+                ))
+            })),
         };
         Self {
             dimension,
@@ -3298,6 +3300,9 @@ pub(crate) mod tests {
             product_validate_impl(&wrong_magic, DATA).expect_err("a foreign magic is refused"),
         );
         assert_eq!(refusal.dimension().as_deref(), Some("magic"));
+        let fields = refusal.native_cause_json().unwrap().unwrap();
+        assert!(fields.contains("shacl-product-admission"));
+        assert!(fields.contains("shapes-product-refused"));
         assert!(refusal.to_js_string().starts_with("magic: "));
         // The prose is carried WITHOUT the label doubled into it.
         assert!(!refusal.message().starts_with("magic: "));

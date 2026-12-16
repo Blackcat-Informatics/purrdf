@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use purrdf_core::DatasetView;
 
-use super::super::json_codec::ToJson;
+use super::super::util::canonical_json_bounded;
 use super::super::{
     ProjectionArtifactSink, ProjectionError, ProjectionPackage, ProjectionPackageSink,
     escape_cypher_identifier, escape_cypher_string,
@@ -138,7 +138,11 @@ where
         render_cypher_into(output, graph, config)
     })?;
     session.write_artifact(LPG_PATH, |output| {
-        output.write_bytes(purrdf_lex::json::write_compact(&graph.to_json()).as_bytes())
+        output.write_bytes(&canonical_json_bounded(
+            graph,
+            config.limits(),
+            "canonical LPG JSON",
+        )?)
     })?;
     let manifest = write_manifest(PROFILE, graph, config)?;
     session.write_artifact(MANIFEST_PATH, |output| output.write_bytes(&manifest))?;

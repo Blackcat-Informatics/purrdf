@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_lex::json::{
     Object, Value,
-    record::{DecodeError, FromJson, JsonKey, ToJson},
+    record::{DecodeError, FromJson, IntoJsonNative as _, JsonKey, ToJson},
 };
 use purrdf_model::{
     Compound, Decode, Describe, Description, Encode, Event, ModelError, ModelPath, ReadHint,
@@ -19,29 +19,33 @@ use super::{Observation, OutcomeKind, Record};
 
 mod input;
 
-impl FromJson for Observation {
-    fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        input::decode(value)
-    }
+macro_rules! model_record {
+    ($($type:ty),+ $(,)?) => {$(
+        impl FromJson for $type {
+            fn from_json(value: &Value) -> Result<Self, DecodeError> {
+                input::decode(value)
+            }
+        }
+
+        impl ToJson for $type {
+            fn to_json(&self) -> Value {
+                conformance_value(self)
+            }
+        }
+    )+};
 }
 
-impl ToJson for Observation {
-    fn to_json(&self) -> Value {
-        conformance_value(self)
-    }
-}
-
-impl FromJson for Record {
-    fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        input::decode(value)
-    }
-}
-
-impl ToJson for Record {
-    fn to_json(&self) -> Value {
-        conformance_value(self)
-    }
-}
+model_record!(
+    Observation,
+    Record,
+    crate::inventory::Input,
+    crate::inventory::ServiceInput,
+    crate::inventory::ExpectedSpec,
+    crate::inventory::Suite,
+    crate::reviews::Artifact,
+    crate::reviews::Case,
+    crate::reviews::Index,
+);
 
 impl Describe for OutcomeKind {
     fn describe() -> Description {
@@ -73,7 +77,7 @@ impl Encode for OutcomeKind {
 enum Frame {
     Record {
         object: Object,
-        next_field: Option<String>,
+        next_field: Option<Cow<'static, str>>,
     },
     Sequence(Vec<Value>),
     Present(Option<Value>),
@@ -101,7 +105,9 @@ impl ValueTree<'_> {
                 *object = std::mem::take(object)
                     .with_memory(&key, value, &mut self.memory)
                     .map_err(storage)?;
-                self.memory.release_string(key).map_err(storage)?;
+                if let Cow::Owned(key) = key {
+                    self.memory.release_string(key).map_err(storage)?;
+                }
             }
             None => {
                 if self.root.replace(value).is_some() {
@@ -125,22 +131,35 @@ impl ValueWriter for ValueTree<'_> {
                 };
                 self.put(path, Value::String(value))
             }
+            Event::Scalar(Scalar::Unsigned(value)) => {
+                let number = value.into_json_native(&mut self.memory).map_err(storage)?;
+                self.put(path, number)
+            }
             Event::Scalar(Scalar::Bool(value)) => self.put(path, Value::Bool(value)),
             Event::Scalar(Scalar::None) => self.put(path, Value::Null),
             Event::Field(name) => match self.frames.last_mut() {
                 Some(Frame::Record { next_field, .. }) if next_field.is_none() => {
-                    *next_field = Some(self.memory.string(&name).map_err(storage)?);
+                    *next_field = Some(match path.field_name(&name) {
+                        Some(key) => Cow::Borrowed(key),
+                        None => Cow::Owned(self.memory.string(&name).map_err(storage)?),
+                    });
                     Ok(())
                 }
                 _ => Err(mismatch()),
             },
-            Event::Begin { kind, .. } => {
+            Event::Begin { kind, members } => {
                 let frame = match kind {
                     Compound::Record => Frame::Record {
                         object: Object::new(),
                         next_field: None,
                     },
-                    Compound::Sequence => Frame::Sequence(Vec::new()),
+                    Compound::Sequence => {
+                        let mut items = Vec::new();
+                        self.memory
+                            .reserve(&mut items, members.unwrap_or(0))
+                            .map_err(storage)?;
+                        Frame::Sequence(items)
+                    }
                     Compound::Some => Frame::Present(None),
                     _ => return Err(mismatch()),
                 };
@@ -183,7 +202,7 @@ fn conformance_value(value: &impl Encode) -> Value {
     };
     let path = ModelPath::root();
     // ToJson has no failure channel. The conformance mappings emit only complete
-    // records, arrays, text, Booleans and optional text. The legacy conversion
+    // records, arrays, optional values, unsigned integers, text and Booleans. The legacy conversion
     // likewise cannot return a resident allocation refusal.
     value
         .encode(&path, &mut tree)

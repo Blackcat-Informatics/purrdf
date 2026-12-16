@@ -66,3 +66,10 @@ More shards add processes and consumers to coordinate. `files` mode costs storag
 keeps nothing and cannot be re-read; a capture needs its digest recorded during the
 run. The corpus classes are deliberately adversarial, so a result on it is a capacity
 claim, not a typical-workload speed claim. All lanes are report-only and none is a gate.
+
+## University corpus receipts
+
+The artifact selector reads Cargo JSON lines through a reusable model
+frame buffer. It retains the selected executable and the buffer capacity
+needed by the largest line. Receipt and acceptance writers borrow record
+members and emit compact JSON directly into the output string.

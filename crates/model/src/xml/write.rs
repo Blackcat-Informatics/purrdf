@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 use super::{Account, Xml};
 use crate::{Compound, Event, ModelError, ModelPath, Scalar, Sink, ValueWriter, VariantShape};
@@ -11,7 +11,7 @@ mod emit;
 type Id = usize;
 
 enum Value {
-    Text(String),
+    Text(Cow<'static, str>),
     Absent,
     Record(Vec<Field>),
     Sequence(Vec<Id>),
@@ -20,14 +20,14 @@ enum Value {
 }
 
 struct Field {
-    name: String,
+    name: Cow<'static, str>,
     value: Id,
 }
 
 enum FrameKind {
     Record {
         fields: Vec<Field>,
-        pending: Option<String>,
+        pending: Option<Cow<'static, str>>,
     },
     Sequence(Vec<Id>),
     Variant {
@@ -122,21 +122,32 @@ impl<'out, S: Sink + ?Sized> Writer<'out, S> {
                 "one value for each distinct XML model field",
             ));
         }
-        *pending = Some(self.account.admit(path, |mem| mem.string(name))?);
+        *pending = Some(
+            self.account
+                .admit(path, |mem| path.retain_name(name, mem))?,
+        );
         Ok(())
     }
 
     fn scalar(&mut self, path: &ModelPath<'_>, scalar: Scalar<'_>) -> Result<(), ModelError> {
         let text = match scalar {
             Scalar::None => return self.accept(path, Value::Absent),
-            Scalar::Unit => String::new(),
-            Scalar::Text(text) => self.account.admit(path, |mem| mem.string(&text))?,
-            Scalar::Char(value) => self.account.admit(path, |mem| mem.format(&value))?,
-            Scalar::Bool(value) => self.account.admit(path, |mem| mem.format(&value))?,
-            Scalar::Signed(value) => self.account.admit(path, |mem| mem.format(&value))?,
-            Scalar::Unsigned(value) => self.account.admit(path, |mem| mem.format(&value))?,
-            Scalar::Float32(value) => self.account.admit(path, |mem| mem.format(&value))?,
-            Scalar::Float64(value) => self.account.admit(path, |mem| mem.format(&value))?,
+            Scalar::Unit => Cow::Borrowed(""),
+            Scalar::Text(text) => Cow::Owned(self.account.admit(path, |mem| mem.string(&text))?),
+            Scalar::Char(value) => Cow::Owned(self.account.admit(path, |mem| mem.format(&value))?),
+            Scalar::Bool(value) => Cow::Borrowed(if value { "true" } else { "false" }),
+            Scalar::Signed(value) => {
+                Cow::Owned(self.account.admit(path, |mem| mem.format(&value))?)
+            }
+            Scalar::Unsigned(value) => {
+                Cow::Owned(self.account.admit(path, |mem| mem.format(&value))?)
+            }
+            Scalar::Float32(value) => {
+                Cow::Owned(self.account.admit(path, |mem| mem.format(&value))?)
+            }
+            Scalar::Float64(value) => {
+                Cow::Owned(self.account.admit(path, |mem| mem.format(&value))?)
+            }
             _ => return Err(ModelError::mismatch(path, "an XML lexical scalar")),
         };
         self.accept(path, Value::Text(text))

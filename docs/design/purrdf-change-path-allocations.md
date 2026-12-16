@@ -51,7 +51,7 @@ closed form is `CHANGE_PATH_CONSTANT + per_focus_node * N`, and the file that
 measures it asserts that form rather than the zero-growth one:
 
 ```
-cargo test -p purrdf-shapes --test sparql_path_alloc -- --nocapture
+cargo test -p purrdf-shapes --test sparql_path_alloc -- --test-threads=1 --nocapture
 ```
 
 | surface | allocations per focus node |
@@ -59,7 +59,7 @@ cargo test -p purrdf-shapes --test sparql_path_alloc -- --nocapture
 | `sh:sparql` constraint | 41 |
 | custom `sh:ask` component | 95 |
 | custom `sh:select` component | 53 |
-| `sh:expression` function call | 93 |
+| `sh:expression` function call | 89 |
 
 That table is the UNGOVERNED lane. The same file now also pins the GOVERNED one —
 the lane an incremental host with a budget runs, reached through
@@ -73,7 +73,7 @@ delta-backed view whose pattern probe is type-erased:
 | `sh:sparql` constraint, governed | 44 |
 | custom `sh:ask` component, governed | 97 |
 | custom `sh:select` component, governed | 56 |
-| `sh:expression` function call, governed | 97 |
+| `sh:expression` function call, governed | 93 |
 
 Native ownership retains an unchanged immutable schema through a union or
 projection instead of copying its columns and publishing another outer control.
@@ -114,13 +114,14 @@ costs to 46/101/58/101.
 Disjoint joins now drain their Cartesian product without building a hash index.
 Exact native allocation traces identify the two omitted allocations: the index
 table and its row-index bucket. The four surfaces omit one index per query,
-giving current ungoverned costs of 41/95/53/93 and governed costs of 44/97/56/97.
+giving current ungoverned costs of 41/95/53/89 and governed costs of 44/97/56/93.
 The repeated-name fallback inserts four single-variable seeds per run: three
 joins are disjoint and one shares the repeated current-shape column. Across two
 ASK runs this omits six indexes and twelve allocations, giving a current cost
-of 208. The current governed expression form is
-`37 + 97 N + 3 log2(N / 1280)`, with unchanged entry, doubling and exact-equality
-assertions.
+of 208. In-place path compaction saves four allocations per focus node for
+the expression. Its governed cost is `37 + 93 N + 3 log2(N / 1280)`.
+The other governed cases use distinct class targets and cost
+`19 + slope N + 2 log2(N / 1280)`, with the slopes in the table above.
 
 Historically, short BIND loops moved to the sequential evaluator path rather than constructing
 a worker context and converting its output. On the expression fixture this

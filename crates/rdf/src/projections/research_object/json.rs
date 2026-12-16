@@ -116,7 +116,7 @@ impl OfflineJsonLdContext {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for OfflineJsonLdContext as "struct OfflineJsonLdContext" {
+purrdf_model::json_record!(impl FromJson for OfflineJsonLdContext as "struct OfflineJsonLdContext" {
     "value" => context: required::<Value>,
     "definitions" => definitions: required,
 } => OfflineJsonLdContext::new);

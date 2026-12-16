@@ -21,6 +21,39 @@ fn scalar<'de, T: Describe>(
     }
 }
 
+#[derive(Debug)]
+enum IntegerRange<C> {
+    Signed { value: i128, cause: C },
+    Unsigned { value: u128, cause: C },
+}
+
+impl<C> IntegerRange<C> {
+    const fn cause(&self) -> &C {
+        match self {
+            Self::Signed { cause, .. } | Self::Unsigned { cause, .. } => cause,
+        }
+    }
+}
+
+impl<C: std::fmt::Display> std::fmt::Display for IntegerRange<C> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.cause().fmt(out)
+    }
+}
+
+impl<C: std::error::Error + 'static> std::error::Error for IntegerRange<C> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.cause())
+    }
+}
+
+impl<C: crate::error::StructuredError> crate::error::StructuredError for IntegerRange<C> {
+    purrdf_hash::error_visit! {
+        Signed { value, cause } => "model-integer-signed" { "value" => Signed(*value), "cause" => Cause(cause) },
+        Unsigned { value, cause } => "model-integer-unsigned" { "value" => Unsigned(*value), "cause" => Cause(cause) },
+    }
+}
+
 fn integer<T>(
     path: &ModelPath<'_>,
     value: &Scalar<'_>,
@@ -32,12 +65,26 @@ where
     <T as TryFrom<u128>>::Error: purrdf_hash::error::NativeError + 'static,
 {
     match value {
-        Scalar::Signed(value) => {
-            T::try_from(*value).map_err(|cause| ModelError::malformed(path, expected, cause))
-        }
-        Scalar::Unsigned(value) => {
-            T::try_from(*value).map_err(|cause| ModelError::malformed(path, expected, cause))
-        }
+        Scalar::Signed(value) => T::try_from(*value).map_err(|cause| {
+            ModelError::malformed(
+                path,
+                expected,
+                IntegerRange::Signed {
+                    value: *value,
+                    cause,
+                },
+            )
+        }),
+        Scalar::Unsigned(value) => T::try_from(*value).map_err(|cause| {
+            ModelError::malformed(
+                path,
+                expected,
+                IntegerRange::Unsigned {
+                    value: *value,
+                    cause,
+                },
+            )
+        }),
         _ => Err(ModelError::mismatch(path, expected)),
     }
 }
@@ -204,6 +251,39 @@ macro_rules! borrowed_mapping {
 
 borrowed_mapping!(str, Text, "text", "borrowed text");
 borrowed_mapping!([u8], Bytes, "bytes", "borrowed bytes");
+
+/// An owned binary scalar, distinct from a sequence of integer octets.
+/// Decoding takes ownership of transformed bytes and copies borrowed bytes once.
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Bytes(pub Vec<u8>);
+
+impl Describe for Bytes {
+    fn describe() -> Description {
+        <&[u8]>::describe()
+    }
+}
+
+impl Encode for Bytes {
+    fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
+        self.0.as_slice().encode(path, writer)
+    }
+}
+
+impl<'de> Decode<'de> for Bytes {
+    fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
+        match Cow::<[u8]>::decode(path, reader)? {
+            Cow::Owned(bytes) => Ok(Self(bytes)),
+            Cow::Borrowed(source) => {
+                let mut bytes = Vec::new();
+                Memory::new(&mut Resident)
+                    .reserve(&mut bytes, source.len())
+                    .map_err(|cause| ModelError::storage(path, cause))?;
+                bytes.extend_from_slice(source);
+                Ok(Self(bytes))
+            }
+        }
+    }
+}
 
 impl Describe for String {
     fn describe() -> Description {
