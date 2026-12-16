@@ -219,7 +219,7 @@ impl<'a> DirectPayloads<'a> {
     pub(super) const fn before(&self, current: u64) -> Before<'_, 'a> {
         Before {
             base: None,
-            base_end: 0,
+            settled: None,
             store: self,
             current,
         }
@@ -325,28 +325,61 @@ impl<'a> DirectPayloads<'a> {
     pub(super) const fn layered<'s>(&'s self, base: &'s Self, current: u64) -> Before<'s, 'a> {
         Before {
             base: Some(base),
-            base_end: u64::MAX,
+            settled: None,
             store: self,
             current,
         }
     }
 
     /// The view of a frame at ordinary position `current` in a repair run
-    /// (P5 §7.2): this run's own verified targets, and the untouched
-    /// targets of `base` before `base_end`, where no earlier run can move
-    /// a coordinate.
+    /// (P5 §7.2): this run's own verified targets, and the targets of `base`
+    /// that `settled` leaves unchanged.
     pub(super) const fn repair_view<'s>(
         &'s self,
         base: &'s Self,
-        base_end: u64,
+        settled: &'s SettledTargets,
         current: u64,
     ) -> Before<'s, 'a> {
         Before {
             base: Some(base),
-            base_end,
+            settled: Some(settled),
             store: self,
             current,
         }
+    }
+}
+
+/// The original ordinary positions that earlier repair runs leave in place:
+/// outside every run, and before the first run whose repaired bytes hold a
+/// different number of ordinary frames than the original items they replace,
+/// which moves every later coordinate.
+#[derive(Default)]
+pub(super) struct SettledTargets {
+    shifted_from: Option<u64>,
+    runs: Vec<core::ops::Range<u64>>,
+}
+
+impl SettledTargets {
+    /// Record a run over original ordinary positions `span`; `preserved`
+    /// states that its repaired bytes hold exactly as many ordinary frames.
+    /// Runs arrive in position order.
+    pub(super) fn record(
+        &mut self,
+        span: core::ops::Range<u64>,
+        preserved: bool,
+    ) -> Result<(), std::collections::TryReserveError> {
+        if !preserved && self.shifted_from.is_none() {
+            self.shifted_from = Some(span.start);
+        }
+        purrdf_lex::walk::try_push(&mut self.runs, span)
+    }
+
+    pub(super) fn holds(&self, position: u64) -> bool {
+        if self.shifted_from.is_some_and(|from| position >= from) {
+            return false;
+        }
+        let after = self.runs.partition_point(|run| run.end <= position);
+        self.runs.get(after).is_none_or(|run| run.start > position)
     }
 }
 
@@ -354,7 +387,8 @@ impl<'a> DirectPayloads<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Before<'s, 'a> {
     base: Option<&'s DirectPayloads<'a>>,
-    base_end: u64,
+    /// The base positions that resolve; every one when absent.
+    settled: Option<&'s SettledTargets>,
     store: &'s DirectPayloads<'a>,
     current: u64,
 }
@@ -366,7 +400,7 @@ impl ReferenceTargets for Before<'_, '_> {
         }
         let entry = if position >= self.store.start {
             self.store.entry(position)
-        } else if position < self.base_end {
+        } else if self.settled.is_none_or(|settled| settled.holds(position)) {
             self.base.and_then(|base| base.entry(position))
         } else {
             None

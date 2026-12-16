@@ -5,7 +5,7 @@ use core::{num::NonZeroU64, ops::Range};
 use purrdf_lex::cbor::DecodeErrorKind;
 
 use super::Digest;
-use crate::v2::stored_reference::{DirectPayloads, Observed, ObservedPayload};
+use crate::v2::stored_reference::{DirectPayloads, Observed, ObservedPayload, SettledTargets};
 use crate::v2::{
     Item, PayloadBudget, ReadFailure, SegmentCheckError,
     fields::{copy_bytes, push},
@@ -70,7 +70,9 @@ struct Run {
 enum RunResult {
     Failed,
     PreservedHead,
-    Advanced(Digest),
+    /// The run's last ordinary identifier and how many ordinary frames the
+    /// repaired bytes hold.
+    Advanced(Digest, u64),
 }
 
 impl SegmentInput<'_> {
@@ -110,34 +112,48 @@ impl SegmentInput<'_> {
         let mut head = self.opener;
         let mut head_run: Option<usize> = None;
         let mut failed_since_head = false;
-        // Original targets stay usable only before the first run, where no
-        // run can move their coordinates.
-        let mut first_run = None;
+        // The ordinary frames of the original items before `input_item`.
+        let mut ordinary_before = 0_u64;
+        // Original targets stay usable outside every earlier run and before
+        // the first run that changed the ordinary count, which moves every
+        // later coordinate.
+        let mut settled = SettledTargets::default();
         while let Some(&(patch, _, _)) = touched.get(next) {
             while self.items[input_item].bytes.end <= patch {
                 if let Some(ordinary) = self.items[input_item].ordinary {
                     head = ordinary;
                     head_run = None;
                     failed_since_head = false;
+                    ordinary_before += 1;
                 }
                 input_item += 1;
             }
             let index = runs.len();
             let begin = self.items[input_item].bytes.start;
-            let run_position = self.ordinary_before(input_item);
-            let base_end = *first_run.get_or_insert(run_position);
+            let run_position = ordinary_before;
             let (checked_end, checked) = self.walk(
                 &working,
                 budget,
                 (begin, input_item, run_position),
                 head,
-                base_end,
+                &settled,
             )?;
             while self.items[input_item].bytes.end < checked_end {
+                ordinary_before += u64::from(self.items[input_item].ordinary.is_some());
                 input_item += 1;
             }
             let limit = self.items[input_item].bytes.end;
+            ordinary_before += u64::from(self.items[input_item].ordinary.is_some());
             input_item += 1;
+            let repaired = match checked {
+                RunResult::Advanced(_, count) => Some(count),
+                RunResult::PreservedHead => Some(0),
+                RunResult::Failed => None,
+            };
+            settled.record(
+                run_position..ordinary_before,
+                repaired == Some(ordinary_before - run_position),
+            )?;
             let mut run = Run::default();
             for &(patch_start, patch_end, span) in &touched[next..] {
                 if patch_start >= limit {
@@ -160,7 +176,7 @@ impl SegmentInput<'_> {
                 next += 1;
             }
             match checked {
-                RunResult::Advanced(ordinary) => {
+                RunResult::Advanced(ordinary, _) => {
                     head = ordinary;
                     head_run = Some(index);
                     failed_since_head = false;
@@ -191,27 +207,19 @@ impl SegmentInput<'_> {
         Ok(())
     }
 
-    /// The ordinary position of the item at `index`: the ordinary frames
-    /// before it, the opener excluded.
-    fn ordinary_before(&self, index: usize) -> u64 {
-        self.items[..index]
-            .iter()
-            .filter(|item| item.ordinary.is_some())
-            .count() as u64
-    }
-
     fn walk(
         &self,
         working: &[u8],
         budget: &mut PayloadBudget,
         (begin, mut input_item, mut position): (usize, usize, u64),
         mut head: Digest,
-        base_end: u64,
+        settled: &SettledTargets,
     ) -> Result<(usize, RunResult), ReadFailure> {
         let start = self.items[0].bytes.start;
         let mut run_targets = DirectPayloads::new(self.registry, position);
         let mut at = begin;
         let mut ordinary = None;
+        let mut repaired = 0_u64;
         if input_item == 0 {
             let opener = &self.items[0].bytes;
             if working[..opener.len()] != self.original[opener.clone()] {
@@ -245,7 +253,7 @@ impl SegmentInput<'_> {
             let Some(frame) = item.frame().map_err(ReadFailure::Framing)? else {
                 return Ok((at, RunResult::Failed));
             };
-            let targets = run_targets.repair_view(self.direct, base_end, position);
+            let targets = run_targets.repair_view(self.direct, settled, position);
             let Some((link, payload)) = frame
                 .check_repair(&head, self.registry, budget, &targets)
                 .map_err(|error| ReadFailure::Segment(SegmentCheckError::Payload(error)))?
@@ -267,6 +275,7 @@ impl SegmentInput<'_> {
                 position += 1;
                 head = identifier;
                 ordinary = Some(identifier);
+                repaired += 1;
             }
             while self.items[input_item].bytes.end < at {
                 input_item += 1;
@@ -274,7 +283,9 @@ impl SegmentInput<'_> {
             if self.items[input_item].bytes.end == at {
                 return Ok((
                     at,
-                    ordinary.map_or(RunResult::PreservedHead, RunResult::Advanced),
+                    ordinary.map_or(RunResult::PreservedHead, |identifier| {
+                        RunResult::Advanced(identifier, repaired)
+                    }),
                 ));
             }
         }
@@ -286,7 +297,7 @@ mod tests {
     use core::num::NonZeroU64;
 
     use super::{Candidate, OriginalItem, ParityRepairFailure, RunResult, SegmentInput, Write};
-    use crate::v2::stored_reference::{NO_PAYLOADS, NoTargets};
+    use crate::v2::stored_reference::{NO_PAYLOADS, NoTargets, SettledTargets};
     use crate::v2::{Header, Item, PayloadBudget, ReadCapacity, ReadFailure};
 
     #[test]
@@ -352,6 +363,28 @@ mod tests {
         }
     }
 
+    /// Protects P5 section 7.2: after count-preserving runs an untouched
+    /// original target between them still resolves, while a position inside a
+    /// run, or at or after the first run that changed the ordinary count,
+    /// does not.
+    #[test]
+    fn untouched_targets_between_count_preserving_runs_stay_reachable() {
+        let mut settled = SettledTargets::default();
+        settled.record(2..4, true).unwrap();
+        settled.record(7..9, true).unwrap();
+        for held in [0, 1, 4, 5, 6, 9, 10] {
+            assert!(settled.holds(held), "{held} is outside every run");
+        }
+        for moved in [2, 3, 7, 8] {
+            assert!(!settled.holds(moved), "{moved} lies inside a run");
+        }
+        settled.record(12..14, false).unwrap();
+        assert!(settled.holds(11));
+        for moved in [12, 13, 14, 20] {
+            assert!(!settled.holds(moved), "{moved} may have shifted");
+        }
+    }
+
     #[test]
     fn repaired_item_framing_observes_the_body_nesting_limit() {
         let depth = 8;
@@ -378,7 +411,7 @@ mod tests {
             direct: &NO_PAYLOADS,
         };
         assert!(matches!(
-            input.walk(&working, &mut budget, (1, 1, 0), [0; 32], 0),
+            input.walk(&working, &mut budget, (1, 1, 0), [0; 32], &SettledTargets::default()),
             Ok((end, RunResult::Failed)) if end == working.len()
         ));
 
@@ -386,7 +419,13 @@ mod tests {
             nesting_depth: Some(depth - 1),
             ..input
         };
-        let Err(error) = input.walk(&working, &mut budget, (1, 1, 0), [0; 32], 0) else {
+        let Err(error) = input.walk(
+            &working,
+            &mut budget,
+            (1, 1, 0),
+            [0; 32],
+            &SettledTargets::default(),
+        ) else {
             panic!("the adjacent repaired item must exceed its nesting limit");
         };
         assert!(matches!(
