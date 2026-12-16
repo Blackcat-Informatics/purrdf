@@ -13,6 +13,7 @@ use purrdf_lex::{
 use crate::FastMap;
 use crate::v2::fields::{Fields, push};
 use crate::v2::frame::check_content_shape;
+use crate::v2::read::blob::Pack;
 use crate::v2::stored_reference::{self, OneTarget};
 use crate::v2::{
     ContentError, DIGEST_LENGTH, FoldError, FrameField, FrameType, Header, Item, ItemKind,
@@ -587,7 +588,15 @@ where
             .and_then(|target| placed.covered.get(target).copied())
             .filter(|target| target.kind == covered.kind)
             .ok_or(Stop::Unknown(RangeReason::Payload))?;
-        self.fetch_as(placed, target, true)
+        let fetched = self.fetch_as(placed, target, true)?;
+        if target.kind == FrameType::Pack {
+            // The target is read as a direct pack: its content record must
+            // agree with its members.
+            let frame = fetched.frame(&placed.verified);
+            Pack::from_frame(frame.content(), frame.payload(), placed.registry)
+                .map_err(Stop::content)?;
+        }
+        Ok(fetched)
     }
 
     fn units(
