@@ -70,7 +70,7 @@ pub(in crate::v2) fn check_carrier(
     (offset, length): (usize, usize),
     first: bool,
     payload: &[u8],
-    (registry, declared_end): (NonZeroU64, bool),
+    (registry, declared_end, items_left): (NonZeroU64, bool, u64),
 ) -> Result<(), ContentError> {
     let header = &crate::v2::snapshot::transport::HEADER;
     let header_offset = offset.checked_sub(header.len()).filter(|&start| {
@@ -82,7 +82,7 @@ pub(in crate::v2) fn check_carrier(
     check_payload(payload, header_offset as u64, registry)?;
     let end = offset.saturating_add(length);
     let tail = bytes.get(end..).unwrap_or_default();
-    if closes_segment(tail, registry, declared_end) == Some(false) {
+    if closes_segment(tail, registry, declared_end, items_left) == Some(false) {
         return Err(ContentError::Malformed(PLACEMENT));
     }
     Ok(())
@@ -90,10 +90,17 @@ pub(in crate::v2) fn check_carrier(
 
 /// Whether the items after a certification frame are its commit and then
 /// the end of the segment. `None` when a torn item or input that ends
-/// without `declared_end` prevents the judgement.
-fn closes_segment(tail: &[u8], registry: NonZeroU64, declared_end: bool) -> Option<bool> {
+/// without `declared_end` prevents the judgement, as does an item beyond the
+/// `items_left` the read still admits: the reader stops before delimiting it.
+fn closes_segment(
+    tail: &[u8],
+    registry: NonZeroU64,
+    declared_end: bool,
+    items_left: u64,
+) -> Option<bool> {
     use crate::v2::Item;
     let commit = match Item::first(tail) {
+        Ok(Some(_)) if items_left == 0 => return None,
         Ok(Some(item)) => item,
         Ok(None) => return declared_end.then_some(false),
         Err(_) => return None,
@@ -107,6 +114,7 @@ fn closes_segment(tail: &[u8], registry: NonZeroU64, declared_end: bool) -> Opti
         return Some(false);
     }
     match Item::first(&tail[commit.bytes().len()..]) {
+        Ok(Some(_)) if items_left < 2 => None,
         Ok(Some(next)) => Some(matches!(
             next.classify(registry),
             Ok(ItemKind::Header | ItemKind::Resync)

@@ -117,6 +117,9 @@ mod tests {
     use crate::v2::{FrameType, Header, Item, PayloadOutcome, ReadCapacity};
 
     use super::*;
+    use core::num::NonZeroU64;
+
+    const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
 
     #[test]
     fn forward_only_reports_failed_observed_prefix_claims() {
@@ -222,7 +225,7 @@ mod tests {
                 break frame;
             }
             predecessor = frame
-                .check_link(&predecessor, None)
+                .check_link(&predecessor, None, REGISTRY)
                 .effective_identifier
                 .unwrap();
             offset += item.bytes().len();
@@ -246,7 +249,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let identifier = frame
-            .check_link(&predecessor, None)
+            .check_link(&predecessor, None, REGISTRY)
             .computed_identifier
             .unwrap();
         let identifier_end = index.start(FrameField::Signatures);

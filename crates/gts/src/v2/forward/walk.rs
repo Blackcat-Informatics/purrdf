@@ -1026,7 +1026,7 @@ impl<R: Read + Seek> Walker<'_, R> {
         };
         envelope.check_range_head(registry).map_err(frame_error)?;
         envelope.check_signatures(registry).map_err(frame_error)?;
-        let link = envelope.check_link(&open.head, None);
+        let link = envelope.check_link(&open.head, None, registry);
         if let Some(cause) = link.identifier_error.or(link.identity_error) {
             return Err(frame_error(cause));
         }

@@ -4111,7 +4111,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     (offset, frame.bytes().len()),
                     position == 0,
                     &payload,
-                    (segment.registry, self.source_failure.is_none()),
+                    (
+                        segment.registry,
+                        self.source_failure.is_none(),
+                        self.item_limit.saturating_sub(self.items),
+                    ),
                 ) {
                     Ok(()) => {}
                     Err(ContentError::Malformed(error)) => {

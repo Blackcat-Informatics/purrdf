@@ -77,14 +77,22 @@ impl LinkCheck {
 }
 
 impl FrameEnvelope<'_> {
-    /// Verify the identifier against the supplied predecessor under P1 §5.
+    /// Verify the identifier against the supplied predecessor under P1 §5,
+    /// judging the content under the grammar `registry` assigns its type: a
+    /// structural index of registry three or later carries its own grammar,
+    /// and an ill-typed frame has no computed identifier.
     ///
     /// Supply a witness only when the immediately following item is a frame
     /// whose framing is final. An opaque item, discarded frame, or damaged
     /// region between items prevents healing.
     #[must_use]
-    pub fn check_link(&self, predecessor: &Digest, witness: Option<&Self>) -> LinkCheck {
-        let identity_shape = self.check_identity_shape();
+    pub fn check_link(
+        &self,
+        predecessor: &Digest,
+        witness: Option<&Self>,
+        registry: NonZeroU64,
+    ) -> LinkCheck {
+        let identity_shape = self.check_identity_shape(registry);
         let computed = identity_shape
             .is_ok()
             .then(|| self.compute_identifier(predecessor))
@@ -104,7 +112,7 @@ impl FrameEnvelope<'_> {
             && witness
                 .zip(computed.as_ref())
                 .is_some_and(|(next, computed)| {
-                    next.check_identity_shape().is_ok()
+                    next.check_identity_shape(registry).is_ok()
                         && next
                             .compute_identifier(computed)
                             .is_some_and(|identifier| next.stored_identifier() == Some(identifier))

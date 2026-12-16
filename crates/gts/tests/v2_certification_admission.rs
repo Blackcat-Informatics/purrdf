@@ -21,6 +21,8 @@ use purrdf_lex::{
     json,
 };
 
+const REGISTRY: core::num::NonZeroU64 = core::num::NonZeroU64::MIN.saturating_add(1);
+
 const HEADER: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
 
 /// The editable parts of a carrier; `assemble` repairs digests, identifiers
@@ -35,6 +37,8 @@ struct Carrier {
     /// Payload length after zero padding, when larger than the record.
     payload_length: usize,
     frame_signatures: Vec<u8>,
+    /// The certification frame's storage record.
+    frame_storage: Vec<u8>,
     commit_count: u8,
     index_after_commit: bool,
 }
@@ -67,6 +71,7 @@ impl Carrier {
             statement_suffix: Vec::new(),
             payload_length: 0,
             frame_signatures: vec![0x80],
+            frame_storage: vec![0x81, 1],
             commit_count: 1,
             index_after_commit: false,
         }
@@ -92,6 +97,7 @@ impl Carrier {
             &[0x80],
             &payload,
             &self.frame_signatures,
+            &self.frame_storage,
             &opener,
         );
         out.extend_from_slice(&certification.0);
@@ -99,11 +105,28 @@ impl Carrier {
         range.append(&certification.1).unwrap();
         let mut content = vec![0x82, self.commit_count];
         head::write_bytes(&mut content, &range.root()).unwrap();
-        let commit = linked_frame(FrameType::Commit, &content, &[], &[0x80], &certification.1);
+        let commit = linked_frame(
+            FrameType::Commit,
+            &content,
+            &[],
+            &[0x80],
+            &[0x81, 1],
+            &certification.1,
+        );
         out.extend_from_slice(&commit.0);
         if self.index_after_commit {
             // The index's own claims are not judged here; its placement is.
-            out.extend(linked_frame(FrameType::Index, &content, &[0x80], &[0x80], &commit.1).0);
+            out.extend(
+                linked_frame(
+                    FrameType::Index,
+                    &content,
+                    &[0x80],
+                    &[0x80],
+                    &[0x81, 1],
+                    &commit.1,
+                )
+                .0,
+            );
         }
         out
     }
@@ -115,6 +138,7 @@ fn linked_frame(
     content: &[u8],
     payload: &[u8],
     signatures: &[u8],
+    storage: &[u8],
     predecessor: &[u8; 32],
 ) -> (Vec<u8>, [u8; 32]) {
     let mut bytes = vec![0x8b, 2, kind as u8];
@@ -129,7 +153,7 @@ fn linked_frame(
         &purrdf_hash::blake3::derive_key("gts2 payload", payload),
     )
     .unwrap();
-    bytes.extend([0x81, 1]);
+    bytes.extend_from_slice(storage);
     head::write_bytes(&mut bytes, payload).unwrap();
     head::write_bytes(&mut bytes, &[0; 32]).unwrap();
     bytes.extend_from_slice(signatures);
@@ -139,7 +163,7 @@ fn linked_frame(
         .frame()
         .unwrap()
         .unwrap()
-        .check_link(predecessor, None)
+        .check_link(predecessor, None, REGISTRY)
         .computed_identifier
         .unwrap();
     let end = bytes.len() - signatures.len();
@@ -812,4 +836,76 @@ fn the_declared_end_projection_carries_the_misplaced_carrier() {
     let mut torn = original[..frame_end].to_vec();
     torn.push(0x85);
     assert!(!misplaced(&torn, true));
+}
+
+/// Protects P1 section 3.1's first-violation order: a certification frame's
+/// forbidden storage (element 7) is reported before a malformed signature
+/// record (element 10), while the same malformed record under plain storage
+/// still reports the signature error and the plain frame with the empty list
+/// reports nothing.
+#[test]
+fn certification_storage_is_judged_before_a_malformed_signature_record() {
+    let (offset, original) = archival();
+    let carrier = Carrier::parse(&original, offset);
+    // A one-element signature list holding an integer instead of a record.
+    let malformed_signatures = vec![0x81, 0];
+    let mut compressed = vec![0x83, 2, 1];
+    head::write_bytes(&mut compressed, &[0; 16]).unwrap();
+
+    let mut forbidden = carrier.clone();
+    forbidden.frame_storage = compressed;
+    forbidden.frame_signatures = malformed_signatures.clone();
+    assert_eq!(
+        judge(&forbidden.assemble(), offset).0,
+        Some((4, MalformedReason::ForbiddenCombination))
+    );
+
+    let mut signature = carrier.clone();
+    signature.frame_signatures = malformed_signatures;
+    let (first, _) = judge(&signature.assemble(), offset);
+    assert!(matches!(first, Some((4, reason)) if reason != MalformedReason::ForbiddenCombination));
+
+    assert_eq!(judge(&carrier.assemble(), offset).0, None);
+}
+
+/// Protects P1's rule that the reader stops before delimiting an item beyond
+/// its item budget: a certification frame is judged misplaced only by items
+/// the walker admitted. A budget that ends at the certification gives it no
+/// placement finding, and the same contrary item gives it one once the
+/// budget admits that item.
+#[test]
+fn carrier_placement_is_judged_only_from_admitted_items() {
+    let (offset, original) = archival();
+    let mut carrier = Carrier::parse(&original, offset);
+    carrier.index_after_commit = true;
+    let file = carrier.assemble();
+    let placement = |items: u64| {
+        let capacity = ReadCapacity {
+            items,
+            ..ReadCapacity::default()
+        };
+        let ReadGraph::Second(graph) = read(&file, capacity).unwrap() else {
+            panic!("a v2 file")
+        };
+        graph
+            .frame_wire
+            .iter()
+            .find(|wire| wire.offset == offset + HEADER.len())
+            .map(|wire| {
+                graph
+                    .frame_content_findings(wire.segment, wire.position)
+                    .unwrap()
+                    .any(|finding| {
+                        finding
+                            == FrameRecordFinding::Malformed(MalformedReason::ForbiddenCombination)
+                    })
+            })
+    };
+    // The carrier follows the items of the earlier segment and its opener.
+    let admitting_certification = (1..64)
+        .find(|&items| placement(items).is_some())
+        .expect("a budget admits the certification");
+    assert_eq!(placement(admitting_certification), Some(false));
+    assert_eq!(placement(admitting_certification + 1), Some(false));
+    assert_eq!(placement(u64::MAX), Some(true));
 }

@@ -430,14 +430,8 @@ where
         let previous = self.local_predecessor(&layout, &mut items, layout.index, &opener)?;
         head.check_full(&mut self.input, &mut index, registry)?;
         let assembled = Assembled::read(&mut self.input, &mut index)?;
-        let frame = verify(
-            &mut self.input,
-            assembled,
-            (&head, &previous),
-            self.capacity.payload,
-            registry,
-            None,
-        )?;
+        assembled.admit(&mut self.input, &previous, registry)?;
+        let frame = verify(assembled, &head, self.capacity.payload, registry, None)?;
         let (count, _) = frame.content().count_and_digest()?;
         let claims = Claims::read(
             frame.payload(),
@@ -545,6 +539,7 @@ where
             (head, previous, Assembled::read(&mut self.input, item)?)
         };
         let (head, previous, assembled) = previous;
+        assembled.admit(&mut self.input, &previous, registry)?;
         let referenced = if stored_reference::registry_allows(registry) {
             assembled.reference_position(registry)?
         } else {
@@ -560,14 +555,7 @@ where
             frame_type: covered.kind as u64,
             bytes: fetched.frame(&placed.verified).payload(),
         });
-        let frame = verify(
-            &mut self.input,
-            assembled,
-            (&head, &previous),
-            capacity,
-            registry,
-            one.as_ref(),
-        )?;
+        let frame = verify(assembled, &head, capacity, registry, one.as_ref())?;
         if stored_reference::registry_allows(registry)
             && stored_reference::eligible_type(covered.kind as u64)
         {

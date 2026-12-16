@@ -2069,7 +2069,8 @@ impl<'keys> Stream<'keys> {
                         )?;
                     }
                 } else if let (Some(scope), Some(envelope)) = (&mut scope, envelope) {
-                    let link = envelope.check_link(scope.chain.head(), witness.as_ref());
+                    let link =
+                        envelope.check_link(scope.chain.head(), witness.as_ref(), scope.registry);
                     point.left_out += scope.retain(
                         envelope,
                         link,
@@ -2230,7 +2231,7 @@ impl<'keys> Stream<'keys> {
     ) -> Result<u64, ReadFailure> {
         if let Some(frame) = frame {
             if let Some(scope) = scope {
-                let link = frame.check_link(scope.chain.head(), witness);
+                let link = frame.check_link(scope.chain.head(), witness, scope.registry);
                 return scope.retain(
                     frame,
                     link,
@@ -2333,7 +2334,7 @@ impl<'keys> Stream<'keys> {
             extent.record(&mut spans, true)?;
             Some(EndChain {
                 seals: Seals::new(header.canonical().map(|_| (extent.offset, extent.length))),
-                chain: Chain::new(opener),
+                chain: Chain::new(opener, header.registry_version()),
                 lineage_ordinal: header.lineage().map(|lineage| lineage.ordinal.get()),
                 registry: header.registry_version(),
                 ordinal,
@@ -3460,7 +3461,7 @@ impl<'keys> Stream<'keys> {
                 .unwrap_or_else(|| segment.chain.head());
             let link = links
                 .current
-                .unwrap_or_else(|| envelope.check_link(predecessor, None));
+                .unwrap_or_else(|| envelope.check_link(predecessor, None, segment.registry));
             let wire = envelope.check_wire_with_link(link, segment.registry);
             if wire.malformed.is_some()
                 || wire.parity_envelope_damaged
@@ -3672,7 +3673,7 @@ impl<'keys> Stream<'keys> {
         frame.map_or((predecessor, None), |frame| {
             let link = links
                 .current
-                .unwrap_or_else(|| frame.check_link(&predecessor, None));
+                .unwrap_or_else(|| frame.check_link(&predecessor, None, segment.registry));
             let alternate = if Chain::can_hold(link) {
                 link.computed_identifier
             } else {
@@ -4353,7 +4354,7 @@ impl<'keys> Stream<'keys> {
             lineage_ordinal: opener.lineage().map(|lineage| lineage.ordinal.get()),
             registry,
             next_position: 1,
-            chain: Chain::new(identifier),
+            chain: Chain::new(identifier, registry),
             content: Content::new(ordinal, registry),
             parity: ParityHistory::new(identifier),
             spans,

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use core::num::NonZeroU64;
+
 use crate::v2::link::FrameClass;
 use crate::v2::{
     CommitCheck, CommitClaim, DIGEST_LENGTH, FrameEnvelope, LinkCheck, LinkState, Range, RangeFull,
@@ -22,6 +24,7 @@ pub(super) struct AdjacentLinks {
 #[derive(Clone, Debug)]
 pub(super) struct Chain {
     head: Digest,
+    registry: NonZeroU64,
     range: Range,
     pending: Option<LinkCheck>,
     committed: u64,
@@ -32,9 +35,10 @@ pub(super) struct Chain {
 }
 
 impl Chain {
-    pub(super) fn new(opener: Digest) -> Self {
+    pub(super) fn new(opener: Digest, registry: NonZeroU64) -> Self {
         Self {
             head: opener,
+            registry,
             range: Range::new(&opener),
             pending: None,
             committed: 0,
@@ -90,7 +94,7 @@ impl Chain {
     }
 
     pub(super) fn inspect(&self, frame: &FrameEnvelope<'_>) -> LinkCheck {
-        frame.check_link(&self.head, None)
+        frame.check_link(&self.head, None, self.registry)
     }
 
     /// Keep the provisional link until an immediate witness can arrive.
@@ -134,7 +138,7 @@ impl Chain {
         let current = witness
             .zip(pending.computed_identifier)
             .and_then(|(witness, computed)| {
-                let link = witness.check_link(&computed, None);
+                let link = witness.check_link(&computed, None, self.registry);
                 (link.state == LinkState::Linked).then_some(link)
             });
         if current.is_some() {
@@ -204,7 +208,10 @@ mod tests {
         let pending = pending.frame().unwrap().unwrap();
         let witness = witness.frame().unwrap().unwrap();
 
-        let mut chain = Chain::new(opener_id);
+        let mut chain = Chain::new(
+            opener_id,
+            Header::decode(opener).unwrap().registry_version(),
+        );
         let provisional = chain.inspect(&pending);
         assert_eq!(provisional.state, LinkState::Broken);
         assert!(chain.hold(provisional));

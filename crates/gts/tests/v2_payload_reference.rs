@@ -15,11 +15,13 @@ use purrdf_gts::v2::{
     FrameField, FrameRecordFinding, FrameType, Header, Item, Line, LinkState, MalformedReason,
     ParityFindingKind, PayloadBudget, PayloadCapacity, PayloadDamage, PayloadDamageReason,
     PayloadOutcome, PayloadRefusal, PayloadReuse, PayloadState, PayloadUnchecked, RangeContent,
-    RangeQuery, RangeTarget, RdfFold, RdfGraph, ReadCapacity, ReadGraph, ReuseCounters,
-    SegmentWriteError, SegmentWriter, Term, read, read_range,
+    RangeQuery, RangeReason, RangeTarget, RdfFold, RdfGraph, ReadCapacity, ReadGraph,
+    ReuseCounters, SegmentWriteError, SegmentWriter, Term, read, read_range,
 };
 use purrdf_hash::hex;
 use purrdf_lex::json;
+
+const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/v2/P1");
 
@@ -123,7 +125,7 @@ fn identifiers(bytes: &[u8]) -> Vec<String> {
         let Some(frame) = item.frame().unwrap() else {
             break;
         };
-        let link = frame.check_link(&predecessor, None);
+        let link = frame.check_link(&predecessor, None, REGISTRY);
         if frame.field(FrameField::Transparent) == [0xf5] {
             continue;
         }
@@ -348,7 +350,7 @@ fn check(bytes: &[u8], registry: u64) -> (Option<MalformedReason>, PayloadState<
             .frame()
             .unwrap()
             .unwrap()
-            .check_link(&predecessor, None)
+            .check_link(&predecessor, None, REGISTRY)
             .effective_identifier
             .unwrap();
         rest = &rest[item.bytes().len()..];
@@ -994,4 +996,61 @@ fn a_failed_cadence_commit_refuses_later_appends() {
     let (_, cadence, after) = run(total - 1);
     assert!(!cadence);
     assert!(!after);
+}
+
+/// Protects P7 section 3.9's reading order for a referring frame: its decoded
+/// length is charged before its reference target is resolved, so a read with
+/// too little credit refuses on capacity even when the target is unusable,
+/// and one with enough credit reports the unusable target. The unmodified
+/// segment answers at exactly the credit that the capacity refusal lacks.
+#[test]
+fn a_referring_frame_is_charged_before_its_target_is_resolved() {
+    let mut writer = SegmentWriter::new_structural_indexed(Vec::new())
+        .unwrap()
+        .reusing_payloads(PayloadReuse::new(16, 1 << 16))
+        .unwrap();
+    let repeated = noise(128, 3);
+    let digest = writer.add_blob(&repeated, None).unwrap();
+    writer.add_blob(&repeated, None).unwrap();
+    writer.add_commit().unwrap();
+    writer
+        .close_indexed(
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        )
+        .unwrap();
+    assert_eq!(writer.reuse_counters().unwrap().reused, 1);
+    let valid = writer.into_inner();
+    // The storage field is outside the frame identity: naming a target no
+    // earlier frame holds leaves the link and the index claims intact.
+    let reference = valid
+        .windows(3)
+        .position(|window| window[0] == 0x82 && window[1] == 3)
+        .expect("one stored reference");
+    let mut unusable = valid.clone();
+    unusable[reference + 2] = 0x17;
+    let answer = |bytes: &[u8], credit: u64| {
+        let mut capacity = ReadCapacity::default();
+        capacity.payload.decoded_bytes_per_read = credit;
+        let query = RangeQuery {
+            segment_end: bytes.len() as u64,
+            target: RangeTarget::Unit(&digest),
+            suppression: false,
+        };
+        read_range(bytes.len() as u64, query, capacity, |at, into| {
+            let at = usize::try_from(at).unwrap();
+            into.copy_from_slice(&bytes[at..at + into.len()]);
+            Ok(())
+        })
+        .unwrap()
+        .outcome
+        .map(|_| ())
+    };
+    let enough = (0..=1024)
+        .find(|&credit| answer(&valid, credit).is_ok())
+        .expect("a credit answers the unmodified segment");
+    assert!(enough > 0);
+    assert_eq!(answer(&valid, enough - 1), Err(RangeReason::Capacity));
+    assert_eq!(answer(&unusable, enough - 1), Err(RangeReason::Capacity));
+    assert_eq!(answer(&unusable, enough), Err(RangeReason::Payload));
 }

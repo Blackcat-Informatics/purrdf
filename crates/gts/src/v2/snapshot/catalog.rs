@@ -463,7 +463,7 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         {
             return Err(SnapshotError::Structure);
         }
-        let link = root.check_link(&opener(), None);
+        let link = root.check_link(&opener(), None, REGISTRY);
         if link.state != LinkState::Linked {
             return Err(SnapshotError::Identity);
         }

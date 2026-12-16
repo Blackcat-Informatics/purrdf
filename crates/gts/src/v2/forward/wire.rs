@@ -199,6 +199,9 @@ pub(super) struct FrameCapture {
     identities: Option<IdentityHashes>,
     storage_shape: Option<Result<ContentShape, WireError>>,
     content_shape: Option<Result<ContentShape, WireError>>,
+    /// The structural-index grammar over a code 21 content, beside the
+    /// registry-free shape, until the segment's registry picks one.
+    structural_shape: Option<Result<ContentShape, WireError>>,
     signature_shape: Option<SignatureShape>,
     stored: Option<StoredBytes>,
 }
@@ -219,6 +222,7 @@ impl FrameCapture {
             identities: None,
             storage_shape: None,
             content_shape: None,
+            structural_shape: None,
             signature_shape: None,
             stored: None,
         })
@@ -247,6 +251,17 @@ impl FrameCapture {
                 shape.feed(&self.bytes[start..])?;
                 Ok(shape)
             }));
+            self.structural_shape = self
+                .frame_type()
+                .is_ok_and(|code| code == FrameType::StructuralIndex as u64)
+                .then(|| {
+                    let mut shape = ContentShape::of_kind(
+                        FrameType::StructuralIndex,
+                        self.elision.start(field),
+                    );
+                    shape.feed(&self.bytes[start..])?;
+                    Ok(shape)
+                });
             let (primary, alternate) = predecessors();
             let retained = &self.bytes[self.ends[0]..];
             self.identities = Some(
@@ -264,6 +279,12 @@ impl FrameCapture {
             && let Err(cause) = shape.feed(bytes)
         {
             self.content_shape = Some(Err(cause));
+        }
+        if field == FrameField::Content
+            && let Some(Ok(shape)) = &mut self.structural_shape
+            && let Err(cause) = shape.feed(bytes)
+        {
+            self.structural_shape = Some(Err(cause));
         }
         if field == FrameField::Storage && retain < bytes.len() {
             let shape = self.storage_shape.take().unwrap_or_else(|| {
@@ -326,6 +347,10 @@ impl FrameCapture {
             && let Some(shape) = self.content_shape.take()
         {
             let shape = shape.and_then(ContentShape::finish);
+            let structural = self
+                .structural_shape
+                .take()
+                .map_or(Ok(()), |shape| shape.and_then(ContentShape::finish));
             let start = self.elision.start(FrameField::Content);
             // A typed parity claim is at most 96 bytes. It and the valid
             // frame prefix before it both fit within the kept item prefix.
@@ -341,6 +366,7 @@ impl FrameCapture {
             };
             self.elision.content = Some(ElidedContent {
                 shape,
+                structural,
                 empty_record: self.elision.lengths[content] == 1
                     && item_prefix.get(start) == Some(&0x80),
                 parity,
@@ -690,11 +716,14 @@ impl InputItem {
 mod tests {
     use super::super::session::{Event, Stream};
     use crate::v2::{
-        FrameField, Header, Item, LinkState, PayloadBudget, PayloadRefusal, PayloadState,
-        ReadCapacity, SegmentWriter, StoredState,
+        FrameField, FrameType, Header, Item, LinkState, MalformedReason, PayloadBudget,
+        PayloadRefusal, PayloadState, ReadCapacity, SegmentWriter, StoredState,
     };
 
     use super::{FIELDS, InputItem, InputStep, ItemFramer, Part};
+    use core::num::NonZeroU64;
+
+    const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
 
     #[test]
     fn forward_frame_fields_agree_with_complete_envelopes() {
@@ -791,14 +820,14 @@ mod tests {
             let retained = input.frame().unwrap();
             assert_eq!(retained.length(FrameField::Payload), 130);
             let identifier = frame
-                .check_link(&predecessor, None)
+                .check_link(&predecessor, None, REGISTRY)
                 .computed_identifier
                 .unwrap();
             assert_eq!(
                 retained
                     .envelope()
                     .unwrap()
-                    .check_link(&predecessor, None)
+                    .check_link(&predecessor, None, REGISTRY)
                     .computed_identifier,
                 Some(identifier),
             );
@@ -907,7 +936,7 @@ mod tests {
         let mut damaged_first = first.bytes().to_vec();
         let first_frame = first.frame().unwrap().unwrap();
         let computed = first_frame
-            .check_link(&predecessor, None)
+            .check_link(&predecessor, None, REGISTRY)
             .computed_identifier
             .unwrap();
         let identifier = first_frame.start(FrameField::Identifier);
@@ -919,7 +948,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let stored = first
-            .check_link(&predecessor, None)
+            .check_link(&predecessor, None, REGISTRY)
             .stored_identifier
             .unwrap();
         let original = Item::first(&source[next_at..])
@@ -953,14 +982,16 @@ mod tests {
                 .frame()
                 .unwrap()
                 .unwrap();
-            let expected_link = expected.check_link(&computed, None);
+            let expected_link = expected.check_link(&computed, None, REGISTRY);
             let parent_link = if mutation.is_none() {
                 LinkState::Healed
             } else {
                 LinkState::Broken
             };
             assert_eq!(
-                first.check_link(&predecessor, Some(&expected)).state,
+                first
+                    .check_link(&predecessor, Some(&expected), REGISTRY)
+                    .state,
                 parent_link
             );
             assert_eq!(expected_link.identity_error.is_some(), mutation.is_some());
@@ -973,9 +1004,11 @@ mod tests {
                 let capture = input.frame().unwrap();
                 let elided = capture.envelope().unwrap();
                 assert!(elided.content_elision().is_some());
-                assert_eq!(elided.check_link(&computed, None), expected_link);
+                assert_eq!(elided.check_link(&computed, None, REGISTRY), expected_link);
                 assert_eq!(
-                    first.check_link(&predecessor, Some(&elided)).state,
+                    first
+                        .check_link(&predecessor, Some(&elided), REGISTRY)
+                        .state,
                     parent_link
                 );
             }
@@ -1174,5 +1207,67 @@ mod tests {
             links,
             [LinkState::Broken, LinkState::Healed, LinkState::Linked]
         );
+    }
+
+    /// A registry-three `structural_index` frame with the given content
+    /// record, an empty payload and an identifier of the wrong length.
+    fn structural_frame(content: &[u8]) -> Vec<u8> {
+        use purrdf_lex::cbor::head;
+
+        let mut bytes = vec![0x8b, 2, FrameType::StructuralIndex as u8, 0xf4, 0xf4];
+        bytes.extend_from_slice(content);
+        head::write_head(&mut bytes, head::UNSIGNED, 0).unwrap();
+        head::write_bytes(&mut bytes, &crate::v2::payload::payload_digest(&[])).unwrap();
+        bytes.extend([0x81, 1]);
+        head::write_bytes(&mut bytes, &[]).unwrap();
+        head::write_bytes(&mut bytes, &[0; 31]).unwrap();
+        bytes.push(0x80);
+        bytes
+    }
+
+    /// Protects P1 section 3.1 and 5: a registry-three structural index whose
+    /// content is not its record has the typed wire error and, with no usable
+    /// stored identifier, no computed identifier, whether the reader keeps the
+    /// content or elides it under a one-byte retention limit. The same bytes
+    /// under registry two read code 21 as a closed value and keep their
+    /// identifier, and a well-formed index keeps its identifier under both.
+    #[test]
+    fn a_structural_index_is_judged_by_its_own_grammar_when_content_is_elided() {
+        let registry_three = NonZeroU64::MIN.saturating_add(2);
+        let mut well_formed = vec![0x82, 2];
+        purrdf_lex::cbor::head::write_bytes(&mut well_formed, &[0; 32]).unwrap();
+        for (content, registry, typed, identified) in [
+            (
+                &[0x81, 0][..],
+                registry_three,
+                Some(MalformedReason::WrongLength),
+                false,
+            ),
+            (&[0x81, 0][..], REGISTRY, None, true),
+            (&well_formed[..], registry_three, None, true),
+        ] {
+            let bytes = structural_frame(content);
+            let whole = Item::first(&bytes)
+                .unwrap()
+                .unwrap()
+                .frame()
+                .unwrap()
+                .unwrap();
+            let mut input = InputItem::new(0, 1);
+            input.receive(&bytes, ([0; 32], None)).unwrap();
+            let elided = input.frame().unwrap().envelope().unwrap();
+            assert!(elided.content_elision().is_some());
+            assert!(whole.content_elision().is_none());
+            for envelope in [&whole, &elided] {
+                let link = envelope.check_link(&[0; 32], None, registry);
+                assert_eq!(
+                    link.identity_error.map(|error| error.reason),
+                    typed,
+                    "{content:?} under registry {registry}"
+                );
+                assert_eq!(link.computed_identifier.is_some(), identified);
+                assert_eq!(link.effective_identifier.is_some(), identified);
+            }
+        }
     }
 }

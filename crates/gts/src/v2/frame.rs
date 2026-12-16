@@ -252,6 +252,9 @@ impl ElidedFields {
 #[derive(Debug)]
 pub(super) struct ElidedContent {
     pub(super) shape: Result<(), WireError>,
+    /// The structural-index grammar, which a segment of registry three or
+    /// later applies to code 21 in place of `shape`.
+    pub(super) structural: Result<(), WireError>,
     pub(super) empty_record: bool,
     pub(super) parity: Option<ParityClaim>,
     pub(super) identities: [Option<([u8; DIGEST_LENGTH], [u8; DIGEST_LENGTH])>; 2],
@@ -497,7 +500,7 @@ impl<'a> FrameEnvelope<'a> {
         budget: &mut PayloadBudget,
         targets: &dyn ReferenceTargets,
     ) -> Result<Option<(LinkCheck, PayloadState<'a>)>, PayloadResourceError> {
-        let link = self.check_link(predecessor, None);
+        let link = self.check_link(predecessor, None, registry);
         if link.state != LinkState::Linked {
             return Ok(None);
         }
@@ -519,7 +522,7 @@ impl<'a> FrameEnvelope<'a> {
         witness: Option<&Self>,
         registry: NonZeroU64,
     ) -> FrameWire<'a> {
-        self.check_wire_with_link(self.check_link(predecessor, witness), registry)
+        self.check_wire_with_link(self.check_link(predecessor, witness, registry), registry)
     }
 
     pub(super) fn check_wire_with_link(
@@ -550,9 +553,10 @@ impl<'a> FrameEnvelope<'a> {
             .err()
             .or(link.identity_error)
             .or_else(|| payload.grammar_error())
+            .or_else(|| self.certification_storage_error(known))
             .or(link.identifier_error)
             .or(signature_error)
-            .or_else(|| self.certification_envelope_error(known));
+            .or_else(|| self.certification_signatures_error(known));
         let parity_envelope_damaged = known == Some(FrameType::Parity)
             && (malformed.is_some()
                 || self.field(FrameField::Storage) != [0x81, 1]
@@ -606,34 +610,30 @@ impl<'a> FrameEnvelope<'a> {
                 self.start(FrameField::FrameType),
             ));
         }
-        // The registry-free identity shape reads code 21 as a closed value;
-        // the registry that resolves a structural index adds its grammar.
-        if known == Some(FrameType::StructuralIndex) && self.content_elision().is_none() {
-            let mut shape =
-                ContentShape::of_kind(FrameType::StructuralIndex, self.start(FrameField::Content));
-            shape.feed(self.field(FrameField::Content))?;
-            shape.finish()?;
-        }
         Ok(())
     }
 
-    /// A certification frame stores its payload plainly and carries no
-    /// signature of its own; its evidence lives inside the payload.
-    fn certification_envelope_error(&self, known: Option<FrameType>) -> Option<WireError> {
-        if known != Some(FrameType::Certification) {
-            return None;
-        }
-        let field = if self.field(FrameField::Storage) != [0x81, 1] {
-            FrameField::Storage
-        } else if self.field_length(FrameField::Signatures) != 1 {
-            FrameField::Signatures
-        } else {
-            return None;
-        };
-        Some(WireError::new(
-            MalformedReason::ForbiddenCombination,
-            self.start(field),
-        ))
+    /// A certification frame stores its payload plainly (element 7).
+    fn certification_storage_error(&self, known: Option<FrameType>) -> Option<WireError> {
+        (known == Some(FrameType::Certification) && self.field(FrameField::Storage) != [0x81, 1])
+            .then(|| {
+                WireError::new(
+                    MalformedReason::ForbiddenCombination,
+                    self.start(FrameField::Storage),
+                )
+            })
+    }
+
+    /// A certification frame carries no signature of its own (element 10);
+    /// its evidence lives inside the payload.
+    fn certification_signatures_error(&self, known: Option<FrameType>) -> Option<WireError> {
+        (known == Some(FrameType::Certification) && self.field_length(FrameField::Signatures) != 1)
+            .then(|| {
+                WireError::new(
+                    MalformedReason::ForbiddenCombination,
+                    self.start(FrameField::Signatures),
+                )
+            })
     }
 
     fn check_type_length(&self, known: Option<FrameType>) -> Option<WireError> {
@@ -657,19 +657,38 @@ impl<'a> FrameEnvelope<'a> {
         )
     }
 
-    pub(super) fn check_identity_shape(&self) -> Result<(), WireError> {
+    pub(super) fn check_identity_shape(&self, registry: NonZeroU64) -> Result<(), WireError> {
         let frame_type = self.read_field(FrameField::FrameType).uint()?;
         self.read_field(FrameField::Critical).boolean()?;
         self.read_field(FrameField::Transparent).boolean()?;
-        if let Some(content) = self.content_elision() {
-            content.shape?;
-        } else {
-            check_content_shape(frame_type, self.read_field(FrameField::Content))?;
-        }
+        self.check_content(frame_type, registry)?;
         self.read_field(FrameField::DecodedLength).uint()?;
         self.read_field(FrameField::PayloadDigest)
             .fixed_bytes::<DIGEST_LENGTH>()?;
         Ok(())
+    }
+
+    /// The content grammar of `frame_type` under `registry`: code 21 takes the
+    /// structural-index grammar only where the registry defines it, and is a
+    /// closed value elsewhere.
+    fn check_content(&self, frame_type: u64, registry: NonZeroU64) -> Result<(), WireError> {
+        let structural =
+            FrameType::from_registry(frame_type, registry) == Some(FrameType::StructuralIndex);
+        if let Some(content) = self.content_elision() {
+            return if structural {
+                content.structural
+            } else {
+                content.shape
+            };
+        }
+        let fields = self.read_field(FrameField::Content);
+        if structural {
+            let mut shape = ContentShape::of_kind(FrameType::StructuralIndex, fields.offset());
+            shape.feed(fields.remaining())?;
+            shape.finish()
+        } else {
+            check_content_shape(frame_type, fields)
+        }
     }
 
     pub(super) fn check_range_head(&self, registry: NonZeroU64) -> Result<(), WireError> {
@@ -684,7 +703,7 @@ impl<'a> FrameEnvelope<'a> {
             self.read_field(FrameField::Transparent).boolean(),
             registry,
         )?;
-        self.check_identity_shape()?;
+        self.check_identity_shape(registry)?;
         self.check_range_storage(registry)?;
         self.check_type_length(known).map_or(Ok(()), Err)
     }

@@ -408,27 +408,44 @@ impl Assembled {
     }
 }
 
+impl Assembled {
+    /// Judge the envelope of an acquired frame (wire grammar and link) and
+    /// charge its decoded length against the read, before any reference
+    /// target is read for it.
+    pub(super) fn admit(
+        &self,
+        input: &mut Input<impl FnMut(u64, &mut [u8]) -> io::Result<()>>,
+        previous: &[u8; DIGEST_LENGTH],
+        registry: NonZeroU64,
+    ) -> Result<(), Stop> {
+        let frame = self.frame()?;
+        let wire = frame.check_wire(previous, None, registry);
+        if wire.malformed.is_some() {
+            return Err(Stop::Unknown(RangeReason::Payload));
+        }
+        if wire.link.state != LinkState::Linked {
+            return Err(Stop::Unknown(RangeReason::Identifier));
+        }
+        if let Some(length) = frame.payload_wire(registry).charged_decoded_length() {
+            input.charge(length)?;
+        }
+        Ok(())
+    }
+}
+
+/// Verify the payload of an admitted frame, against its reference target
+/// when it has one. The decoded length is already charged by
+/// [`Assembled::admit`].
 pub(super) fn verify(
-    input: &mut Input<impl FnMut(u64, &mut [u8]) -> io::Result<()>>,
     assembled: Assembled,
-    (head, previous): (&FrameHead, &[u8; DIGEST_LENGTH]),
+    head: &FrameHead,
     capacity: PayloadCapacity,
     registry: NonZeroU64,
     target: Option<&OneTarget<'_>>,
 ) -> Result<LocalFrame, Stop> {
     let invalid = RangeReason::Payload;
     let frame = assembled.frame()?;
-    let wire = frame.check_wire(previous, None, registry);
-    if wire.malformed.is_some() {
-        return Err(Stop::Unknown(invalid));
-    }
-    if wire.link.state != LinkState::Linked {
-        return Err(Stop::Unknown(RangeReason::Identifier));
-    }
     let payload = frame.payload_wire(registry);
-    if let Some(length) = payload.charged_decoded_length() {
-        input.charge(length)?;
-    }
     let mut budget = PayloadBudget::new(PayloadCapacity {
         decoded_bytes_per_read: u64::MAX,
         ..capacity

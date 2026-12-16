@@ -310,7 +310,7 @@ mod tests {
             }
             let original = Item::first(&damaged[at..end]).unwrap().unwrap();
             let frame = original.frame().unwrap().unwrap();
-            let ordinary = frame.check_link(&head, None).effective_identifier;
+            let ordinary = frame.check_link(&head, None, registry).effective_identifier;
             if let Some(identifier) = ordinary {
                 head = identifier;
             }
@@ -407,7 +407,10 @@ mod tests {
         while at < 353 {
             let item = Item::first(&bytes[at..]).unwrap().unwrap();
             let frame = item.frame().unwrap().unwrap();
-            head = frame.check_link(&head, None).effective_identifier.unwrap();
+            head = frame
+                .check_link(&head, None, registry)
+                .effective_identifier
+                .unwrap();
             at += item.bytes().len();
         }
         assert_eq!(at, 353);

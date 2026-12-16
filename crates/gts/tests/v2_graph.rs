@@ -27,6 +27,8 @@ mod log_records;
 mod registry;
 use log_records::log_records;
 
+const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
+
 fn second(bytes: &[u8]) -> RdfGraph<'_> {
     second_at_capacity(bytes, ReadCapacity::default())
 }
@@ -42,7 +44,7 @@ fn relink_frame(bytes: &mut [u8], predecessor: &[u8; 32]) -> [u8; 32] {
     let item = Item::first(bytes).unwrap().unwrap();
     let frame = item.frame().unwrap().unwrap();
     let identifier = frame
-        .check_link(predecessor, None)
+        .check_link(predecessor, None, REGISTRY)
         .computed_identifier
         .unwrap();
     let end = item.bytes().len() - frame.field(FrameField::Signatures).len();
@@ -5597,7 +5599,7 @@ fn a_later_commit_exempts_rows_from_the_broken_link_rule() {
         .unwrap()
         .unwrap();
     let identifier = changed
-        .check_link(predecessor, None)
+        .check_link(predecessor, None, REGISTRY)
         .computed_identifier
         .unwrap();
     let identifier_end = wrong_payload.len() - 1;
