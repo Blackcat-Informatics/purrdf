@@ -18,7 +18,10 @@
 //! quoting. Floating keys share one Core domain and widen single precision
 //! exactly before formatting. Options use null for absence and a transparent present value.
 //! A present option whose value encodes as null is refused, as are collection
-//! keys, byte strings and enum compounds with no selected YAML representation.
+//! keys and byte strings. Enums use the external representation of
+//! [`ExternalEnumWriter`]: a unit variant is its name as a string, and any
+//! other variant is a one-entry mapping from the variant name to the payload.
+//! Internal, adjacent and untagged enum representations are refused.
 //! A read returns no partial document vector. A write retains the confirmed
 //! sink prefix and reports its progress on failure.
 
@@ -29,7 +32,10 @@ use purrdf_lex::{
     yaml as lex,
 };
 
-use crate::{Decode, Encode, ModelError, ModelPath, ReadHint, Sink, ValueReader, ValueWriter};
+use crate::{
+    Decode, Encode, ExternalEnumReader, ExternalEnumWriter, ModelError, ModelPath, ReadHint, Sink,
+    ValueReader, ValueWriter,
+};
 
 mod key;
 mod reader;
@@ -400,12 +406,12 @@ impl Yaml {
                     },
                 ));
             }
-            let mut writer = writer::Writer::new(self.write);
+            let mut writer = ExternalEnumWriter::new(writer::Writer::new(self.write));
             value
                 .encode(&path, &mut writer)
                 .and_then(|()| writer.finish(&path))
                 .map_err(|error| Error::write(document, sink.progress, ErrorKind::Model(error)))?;
-            sink.write_all_bytes(writer.output.as_bytes())
+            sink.write_all_bytes(writer.get_ref().output.as_bytes())
                 .map_err(|error| {
                     Error::write(
                         document,
@@ -426,20 +432,21 @@ fn decode_document<'arena, 'input, T: Decode<'input>>(
     document: usize,
 ) -> Result<T, Error> {
     let path = ModelPath::root();
-    let mut reader = reader::Reader::new(syntax, core, root);
+    let mut reader = ExternalEnumReader::new(reader::Reader::new(syntax, core, root));
     let value = T::decode(&path, &mut reader).and_then(|value| {
         if reader.read(&path, ReadHint::Any)?.is_some() {
             return Err(ModelError::trailing_input(&path));
         }
-        reader.release(&path)?;
+        reader.get_mut().release(&path)?;
         Ok(value)
     });
+    let reached = reader.get_ref().at;
     value.map_err(|error| {
         // Native refusals can point at a property's tag rather than its node.
         let at = error
             .source()
             .and_then(|source| source.downcast_ref::<lex::Error>())
-            .map_or(reader.at, lex::Error::offset);
+            .map_or(reached, lex::Error::offset);
         Error::read(syntax.source(), Some(document), at, ErrorKind::Model(error))
     })
 }

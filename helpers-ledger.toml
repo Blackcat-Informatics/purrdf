@@ -4670,3 +4670,13 @@ kind = "shim"
 criterion = "layering"
 anchor = "purrdf_validate::profile::size"
 reason = "Each narrows a wide counter to usize with saturation at the crate boundary; the SPARQL evaluator does not depend on the validation boundary crate, and the two quantities (plan memory total and budget value) have different widths."
+
+[[distinct]]
+members = [
+    "purrdf_datalog::seminaive::maintained::storage::Storage::with_memory",
+    "purrdf_model::external::DocumentAccount::document_memory",
+]
+kind = "body"
+criterion = "b"
+anchor = "purrdf_model::external::DocumentAccount"
+reason = "The Datalog storage owns an original supplemental admission and must refund it, failing hard otherwise, when it is destroyed after its payloads. A document account refunds and checks nothing on drop, so a codec can drop a refused document's storage in any order."
