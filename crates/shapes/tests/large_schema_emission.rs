@@ -17,10 +17,10 @@ use purrdf_shapes::json_schema::{
 };
 use purrdf_shapes::shapes::from_dataset;
 use purrdf_shapes::{
-    GraphqlConfig, LinkmlConfig, PydanticConfig, SchemaDatatypeMap, SchemaImportConfig,
-    TypeScriptConfig, compile_schema, emit_graphql, emit_linkml, emit_pydantic, emit_typescript,
-    import_compiled_schema, import_graphql_package, import_linkml_package, import_pydantic_package,
-    import_typescript_package, parse_linkml,
+    CompiledSchemaCatalog, GraphqlConfig, LinkmlConfig, PydanticConfig, SchemaDatatypeMap,
+    SchemaImportConfig, TypeScriptConfig, compile_schema, emit_graphql, emit_linkml, emit_pydantic,
+    emit_typescript, import_compiled_schema, import_graphql_package, import_linkml_package,
+    import_pydantic_package, import_typescript_package, parse_linkml,
 };
 
 const PREFIXES: &str = r"
@@ -98,9 +98,10 @@ fn a_schema_past_sixteen_mebibytes_emits_in_every_language_deterministically() {
     let import = import_config();
     import_compiled_schema(&compiled, &import).expect("the JSON Schema reads back");
 
+    let catalog = CompiledSchemaCatalog::parse(&compiled).expect("validated catalog");
     let graphql = GraphqlConfig::new("Large", "x", "y", "RdfValue").expect("config");
     let first = emit_graphql(&compiled, &graphql).expect("GraphQL emits");
-    let second = emit_graphql(&compiled, &graphql).expect("GraphQL emits again");
+    let second = catalog.emit_graphql(&graphql).expect("GraphQL emits again");
     assert_eq!(
         first.artifacts, second.artifacts,
         "GraphQL is deterministic"
@@ -109,7 +110,9 @@ fn a_schema_past_sixteen_mebibytes_emits_in_every_language_deterministically() {
 
     let typescript = TypeScriptConfig::new("large-types", "x", "y").expect("config");
     let first = emit_typescript(&compiled, &typescript).expect("TypeScript emits");
-    let second = emit_typescript(&compiled, &typescript).expect("TypeScript emits again");
+    let second = catalog
+        .emit_typescript(&typescript)
+        .expect("TypeScript emits again");
     assert_eq!(
         first.artifacts, second.artifacts,
         "TypeScript is deterministic"
@@ -118,7 +121,9 @@ fn a_schema_past_sixteen_mebibytes_emits_in_every_language_deterministically() {
 
     let pydantic = PydanticConfig::new("large_models", "x", "y").expect("config");
     let first = emit_pydantic(&compiled, &pydantic).expect("Pydantic emits");
-    let second = emit_pydantic(&compiled, &pydantic).expect("Pydantic emits again");
+    let second = catalog
+        .emit_pydantic(&pydantic)
+        .expect("Pydantic emits again");
     assert_eq!(
         first.artifacts, second.artifacts,
         "Pydantic is deterministic"
@@ -137,7 +142,7 @@ fn a_schema_past_sixteen_mebibytes_emits_in_every_language_deterministically() {
     )
     .expect("config");
     let first = emit_linkml(&compiled, &linkml).expect("LinkML emits");
-    let second = emit_linkml(&compiled, &linkml).expect("LinkML emits again");
+    let second = catalog.emit_linkml(&linkml).expect("LinkML emits again");
     assert_eq!(first.yaml, second.yaml, "LinkML is deterministic");
     parse_linkml(&first.yaml).expect("the large LinkML YAML parses");
     import_linkml_package(&first, &import).expect("LinkML reads back");

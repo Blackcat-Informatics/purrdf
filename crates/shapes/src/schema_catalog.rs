@@ -3,10 +3,9 @@
 
 //! Validated, deterministic access to a compiled JSON Schema definition catalog.
 //!
-//! Schema-language projections share this crate-private boundary so parsing,
-//! direct-reference closure, and JSON Pointer locations cannot drift between
-//! emitters. It deliberately is not a second public schema algebra: the public
-//! carrier remains [`CompiledSchema`].
+//! Each emitter applies its own language checks to the same closed definitions.
+
+use std::sync::Arc;
 
 use purrdf_iri::json_pointer::JsonPointer;
 
@@ -15,13 +14,20 @@ use crate::json_model::{Object, Value, ValueKind};
 use crate::json_schema::CompiledSchema;
 
 purrdf_lex::message_error! {
+    /// A compiled JSON Schema violates the catalog input or reference constraints.
     #[derive(Debug, Clone, PartialEq, Eq)]
-    pub(crate) struct SchemaCatalogError;
+    pub struct SchemaCatalogError;
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CompiledSchemaCatalog {
-    document: Value,
+/// An immutable snapshot of the validated definitions and their exact JSON source.
+///
+/// Parse once to emit several languages. Each emission still checks its own
+/// language constraints. Editing the original schema does not change this snapshot.
+/// Drop the catalog to release any storage no longer shared with a package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledSchemaCatalog {
+    definitions: Arc<Object>,
+    pub(crate) source: Arc<str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +54,13 @@ impl SchemaCatalogLimits {
 }
 
 impl CompiledSchemaCatalog {
-    pub(crate) fn parse(compiled: &CompiledSchema) -> Result<Self, SchemaCatalogError> {
+    /// Validate the compiled JSON Schema and retain its exact source.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SchemaCatalogError`] for malformed or excessively nested
+    /// JSON, duplicate members, missing definitions or invalid references.
+    pub fn parse(compiled: &CompiledSchema) -> Result<Self, SchemaCatalogError> {
         Self::parse_with_limits(
             compiled,
             SchemaCatalogLimits::for_source(compiled.schema_json.len()),
@@ -59,29 +71,41 @@ impl CompiledSchemaCatalog {
         compiled: &CompiledSchema,
         limits: SchemaCatalogLimits,
     ) -> Result<Self, SchemaCatalogError> {
-        Self::parse_inner(compiled, limits)
+        let definitions = Self::parse_definitions(&compiled.schema_json, limits)?;
+        Ok(Self {
+            definitions: Arc::new(definitions),
+            source: Arc::from(compiled.schema_json.as_str()),
+        })
     }
 
-    fn parse_inner(
-        compiled: &CompiledSchema,
+    /// Revalidate the retained bytes independently for verified import.
+    pub(crate) fn reparse(source: &Arc<str>) -> Result<Self, SchemaCatalogError> {
+        let definitions =
+            Self::parse_definitions(source, SchemaCatalogLimits::for_source(source.len()))?;
+        Ok(Self {
+            definitions: Arc::new(definitions),
+            source: Arc::clone(source),
+        })
+    }
+
+    pub(crate) fn parse_definitions(
+        source: &str,
         limits: SchemaCatalogLimits,
-    ) -> Result<Self, SchemaCatalogError> {
-        if compiled.schema_json.len() > limits.input_bytes {
+    ) -> Result<Object, SchemaCatalogError> {
+        if source.len() > limits.input_bytes {
             return Err(SchemaCatalogError::new(format!(
                 "CompiledSchema.schema_json uses {} bytes; limit is {}",
-                compiled.schema_json.len(),
+                source.len(),
                 limits.input_bytes
             )));
         }
-        // Bounds remain exact decimals. Both catalog entry points use the same
-        // typed-scalar parser, including duplicate rejection and the safety depth cap.
-        let document = parse_bounded_document(&compiled.schema_json, limits)?;
-        let root = document.as_object().ok_or_else(|| {
+        let document = parse_bounded_document(source, limits)?;
+        let mut root = crate::json_model::into_object(document).map_err(|_| {
             SchemaCatalogError::new("CompiledSchema.schema_json root must be a JSON object")
         })?;
         let definitions = root
-            .get("$defs")
-            .and_then(Value::as_object)
+            .remove("$defs")
+            .and_then(|value| crate::json_model::into_object(value).ok())
             .ok_or_else(|| {
                 SchemaCatalogError::new(
                     "CompiledSchema.schema_json must contain an object-valued `$defs`",
@@ -90,19 +114,19 @@ impl CompiledSchemaCatalog {
 
         validate_definition_limit(definitions.len(), limits)?;
 
-        for (key, definition) in definitions {
-            validate_schema(definition, definitions, &definition_path(key))?;
+        for (key, definition) in &definitions {
+            validate_schema(definition, &definitions, &definition_path(key))?;
         }
 
-        Ok(Self { document })
+        Ok(definitions)
     }
 
     pub(crate) fn definitions(&self) -> &Object {
-        self.document
-            .as_object()
-            .and_then(|root| root.get("$defs"))
-            .and_then(Value::as_object)
-            .expect("a compiled schema catalog always has validated object-valued `$defs`")
+        &self.definitions
+    }
+
+    pub(crate) fn definition(&self, key: &str) -> Option<&Value> {
+        purrdf_lex::assoc::get_sorted(self.definitions.members(), key)
     }
 }
 

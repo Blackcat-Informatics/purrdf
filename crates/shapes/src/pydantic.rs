@@ -41,14 +41,14 @@ use std::fmt::Write as _;
 
 use crate::json_model::{Map, Object, Value, ValueKind};
 // A JSON string literal is a valid Python `str` literal with the same value.
-use crate::json_model::json_string as python_string;
+use crate::json_model::{json_string as python_string, push_json_string as push_python_string};
 use ::purrdf_rdf::loss::{LossEntry, LossLedger};
 use purrdf_hash::fnv::fnv1a64;
 
 use crate::json_schema::CompiledSchema;
 use crate::schema_catalog::{
-    CompiledSchemaCatalog, SchemaCatalogLimits, SchemaPath, definition_path, finish_text,
-    reference_key, schema_array_keywords, schema_map_keywords, schema_single_keywords,
+    CompiledSchemaCatalog, SchemaPath, definition_path, finish_text, reference_key,
+    schema_array_keywords, schema_map_keywords, schema_single_keywords,
 };
 use crate::schema_import::{ImportedShapes, SchemaImportConfig, import_json_schema_from};
 
@@ -409,7 +409,7 @@ pub struct PydanticPackage {
     /// JSON Schema assertions preserved on `model_json_schema()` but not exactly
     /// enforced by Pydantic runtime annotations.
     pub losses: LossLedger,
-    source_schema_json: String,
+    source_schema_json: std::sync::Arc<str>,
     source_schema_fingerprint: u64,
     config: PydanticConfig,
 }
@@ -535,178 +535,213 @@ pub fn emit_pydantic(
     compiled: &CompiledSchema,
     config: &PydanticConfig,
 ) -> Result<PydanticPackage, PydanticError> {
-    let catalog = CompiledSchemaCatalog::parse_with_limits(
-        compiled,
-        SchemaCatalogLimits::for_source(compiled.schema_json.len()),
-    )
-    .map_err(|error| PydanticError::new(error.to_string()))?;
-    let defs = catalog.definitions();
+    CompiledSchemaCatalog::parse(compiled)
+        .map_err(|error| PydanticError::new(error.to_string()))?
+        .emit_pydantic(config)
+}
 
-    let routed = config.topology().is_some();
-    let names = definition_names(defs, routed)?;
+impl CompiledSchemaCatalog {
+    /// Emit a Pydantic package from the validated snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PydanticError`] for the same language and resource
+    /// constraints as [`crate::emit_pydantic`].
+    pub fn emit_pydantic(&self, config: &PydanticConfig) -> Result<PydanticPackage, PydanticError> {
+        let defs = self.definitions();
 
-    let mut renderer = Renderer::new(&names, defs, routed);
-    for (key, definition) in defs {
-        renderer.audit_schema(definition, &definition_path(key))?;
-    }
+        let routed = config.topology().is_some();
+        let names = definition_names(defs, routed)?;
 
-    let rewritten_defs = defs
-        .iter()
-        .map(|(key, definition)| {
-            let class_name = names
-                .get(key)
-                .expect("definition_names covers every $defs key")
-                .clone();
-            rewrite_references(definition, &names).map(|value| (class_name, value))
-        })
-        .collect::<Result<Map<_, _>, _>>()?;
-    let defs_literal = python_value(&crate::json_model::object(rewritten_defs));
-
-    let package_path = config.package_name.replace('.', "/");
-    let mut artifacts = ArtifactAccumulator::new(compiled.schema_json.len());
-    let model_paths = if let Some(topology) = config.topology() {
-        let mut plan = RoutedPackagePlan::compile(
-            defs,
-            &names,
-            topology,
-            config.package_name(),
-            config.version_stamp().is_some(),
-        )?;
+        let mut renderer = Renderer::new(&names, defs, routed);
         for (key, definition) in defs {
-            let class_name = names
+            renderer.audit_schema(definition, &definition_path(key))?;
+        }
+
+        // The module catalog and the class body carry the same literal.
+        // Rewrite each definition once, keeping class-name order in the module.
+        let mut literals = BTreeMap::new();
+        for (key, definition) in defs {
+            let rewritten = rewrite_references(definition, &names)?;
+            let name = names
                 .get(key)
                 .expect("definition_names covers every $defs key");
-            let class_config = topology
-                .classes()
-                .get(key)
-                .expect("the linker validated exact topology coverage");
-            let helper_start = renderer.helpers.len();
-            let source =
-                renderer.render_definition(key, class_name, definition, Some(class_config))?;
-            let helpers = renderer.helpers[helper_start..]
-                .iter()
-                .map(|(name, source)| LinkedHelper {
-                    name: name.clone(),
-                    source: source.clone(),
-                })
-                .collect();
-            let mut private_symbols = BTreeSet::new();
-            let is_record = definition.as_object().is_some_and(is_record_definition);
-            if !is_record
-                && definition
-                    .get("enum")
-                    .and_then(Value::as_array)
-                    .is_some_and(|values| values.iter().all(Value::is_string))
-            {
-                private_symbols.insert(format!("_{class_name}Value"));
-            }
-            if !is_record {
-                private_symbols.insert(format!("_{class_name}Root"));
-            }
-            plan.attach_definition(key, source, helpers, private_symbols)?;
+            literals.insert(name.as_str(), python_value(&rewritten));
         }
-        plan.validate_complete()?;
+        let mut defs_literal = String::from("{");
+        for (index, (name, literal)) in literals.iter().enumerate() {
+            if index != 0 {
+                defs_literal.push_str(", ");
+            }
+            push_python_string(&mut defs_literal, name);
+            defs_literal.push_str(": ");
+            defs_literal.push_str(literal);
+        }
+        defs_literal.push('}');
 
-        artifacts.insert(
-            format!("{package_path}/{BASE_MODULE}.py"),
-            render_routed_base(config.models_docstring()).into_bytes(),
-        )?;
-        artifacts.insert(
-            format!("{package_path}/_schema.py"),
-            render_schema_module(config.models_docstring(), &defs_literal).into_bytes(),
-        )?;
-        for path in &plan.intermediate_packages {
-            artifacts.insert(format!("{package_path}/{path}"), Vec::new())?;
-        }
-        for module in plan.modules.values() {
-            artifacts.insert(
-                format!("{package_path}/{}", module.artifact_path),
-                render_routed_module(module).into_bytes(),
-            )?;
-        }
-        artifacts.insert(
-            format!("{package_path}/__init__.py"),
-            render_routed_init(
-                config.package_docstring(),
-                &plan,
+        let package_path = config.package_name.replace('.', "/");
+        let mut artifacts = ArtifactAccumulator::new(self.source.len());
+        let model_paths = if let Some(topology) = config.topology() {
+            let mut plan = RoutedPackagePlan::compile(
+                defs,
+                &names,
+                topology,
+                config.package_name(),
                 config.version_stamp().is_some(),
-            )
-            .into_bytes(),
-        )?;
-        if let Some(version) = config.version_stamp() {
-            artifacts.insert(
-                format!("{package_path}/__about__.py"),
-                render_about(version).into_bytes(),
             )?;
-        }
-        artifacts.insert(format!("{package_path}/py.typed"), Vec::new())?;
+            for (key, definition) in defs {
+                let class_name = names
+                    .get(key)
+                    .expect("definition_names covers every $defs key");
+                let class_config = topology
+                    .classes()
+                    .get(key)
+                    .expect("the linker validated exact topology coverage");
+                let helper_start = renderer.helpers.len();
+                let source = renderer.render_definition(
+                    key,
+                    class_name,
+                    definition,
+                    &literals
+                        .remove(class_name.as_str())
+                        .expect("one literal per unique class"),
+                    Some(class_config),
+                )?;
+                let helpers = renderer.helpers[helper_start..]
+                    .iter()
+                    .map(|(name, source)| LinkedHelper {
+                        name: name.clone(),
+                        source: source.clone(),
+                    })
+                    .collect();
+                let mut private_symbols = BTreeSet::new();
+                let is_record = definition.as_object().is_some_and(is_record_definition);
+                if !is_record
+                    && definition
+                        .get("enum")
+                        .and_then(Value::as_array)
+                        .is_some_and(|values| values.iter().all(Value::is_string))
+                {
+                    private_symbols.insert(format!("_{class_name}Value"));
+                }
+                if !is_record {
+                    private_symbols.insert(format!("_{class_name}Root"));
+                }
+                plan.attach_definition(key, source, helpers, private_symbols)?;
+            }
+            plan.validate_complete()?;
 
-        let emitted_paths = artifacts.relative_paths(&package_path)?;
-        if emitted_paths != plan.artifact_paths {
-            return Err(PydanticError::new(format!(
-                "Pydantic routed artifact plan drifted: planned={:?}, emitted={emitted_paths:?}",
-                plan.artifact_paths
-            )));
-        }
-        plan.model_paths
-    } else {
-        let mut definitions = Vec::with_capacity(defs.len());
-        let mut exports = Vec::with_capacity(defs.len());
-        let mut model_paths = BTreeMap::new();
-        for (key, definition) in defs {
-            let class_name = names
-                .get(key)
-                .expect("definition_names covers every $defs key");
-            definitions.push(renderer.render_definition(key, class_name, definition, None)?);
-            exports.push(class_name.clone());
-            model_paths.insert(
-                key.clone(),
-                format!("{}.{}.{}", config.package_name, MODELS_MODULE, class_name),
-            );
-        }
-        artifacts.insert(
-            format!("{package_path}/{BASE_MODULE}.py"),
-            render_base(config.models_docstring()).into_bytes(),
-        )?;
-        artifacts.insert(
-            format!("{package_path}/{MODELS_MODULE}.py"),
-            renderer
-                .finish_models(
-                    config.models_docstring(),
-                    &defs_literal,
-                    &definitions,
-                    &exports,
+            artifacts.insert(
+                format!("{package_path}/{BASE_MODULE}.py"),
+                render_routed_base(config.models_docstring()).into_bytes(),
+            )?;
+            artifacts.insert(
+                format!("{package_path}/_schema.py"),
+                render_schema_module(config.models_docstring(), &defs_literal).into_bytes(),
+            )?;
+            for path in &plan.intermediate_packages {
+                artifacts.insert(format!("{package_path}/{path}"), Vec::new())?;
+            }
+            for module in plan.modules.values() {
+                artifacts.insert(
+                    format!("{package_path}/{}", module.artifact_path),
+                    render_routed_module(module).into_bytes(),
+                )?;
+            }
+            artifacts.insert(
+                format!("{package_path}/__init__.py"),
+                render_routed_init(
+                    config.package_docstring(),
+                    &plan,
+                    config.version_stamp().is_some(),
                 )
                 .into_bytes(),
-        )?;
-        artifacts.insert(
-            format!("{package_path}/__init__.py"),
-            if config.version_stamp().is_some() {
-                render_versioned_init(config.package_docstring(), &exports).into_bytes()
-            } else {
-                render_init(config.package_docstring(), &exports).into_bytes()
-            },
-        )?;
-        if let Some(version) = config.version_stamp() {
-            artifacts.insert(
-                format!("{package_path}/__about__.py"),
-                render_about(version).into_bytes(),
             )?;
-        }
-        artifacts.insert(format!("{package_path}/py.typed"), Vec::new())?;
-        model_paths
-    };
+            if let Some(version) = config.version_stamp() {
+                artifacts.insert(
+                    format!("{package_path}/__about__.py"),
+                    render_about(version).into_bytes(),
+                )?;
+            }
+            artifacts.insert(format!("{package_path}/py.typed"), Vec::new())?;
 
-    renderer.finish_losses();
-    Ok(PydanticPackage {
-        dialect: PYDANTIC_DIALECT.to_owned(),
-        artifacts: artifacts.finish(),
-        model_paths,
-        losses: renderer.ledger,
-        source_schema_json: compiled.schema_json.clone(),
-        source_schema_fingerprint: fnv1a64(compiled.schema_json.as_bytes()),
-        config: config.clone(),
-    })
+            let emitted_paths = artifacts.relative_paths(&package_path)?;
+            if emitted_paths != plan.artifact_paths {
+                return Err(PydanticError::new(format!(
+                    "Pydantic routed artifact plan drifted: planned={:?}, emitted={emitted_paths:?}",
+                    plan.artifact_paths
+                )));
+            }
+            plan.model_paths
+        } else {
+            let mut definitions = Vec::with_capacity(defs.len());
+            let mut exports = Vec::with_capacity(defs.len());
+            let mut model_paths = BTreeMap::new();
+            for (key, definition) in defs {
+                let class_name = names
+                    .get(key)
+                    .expect("definition_names covers every $defs key");
+                definitions.push(
+                    renderer.render_definition(
+                        key,
+                        class_name,
+                        definition,
+                        &literals
+                            .remove(class_name.as_str())
+                            .expect("one literal per unique class"),
+                        None,
+                    )?,
+                );
+                exports.push(class_name.clone());
+                model_paths.insert(
+                    key.clone(),
+                    format!("{}.{}.{}", config.package_name, MODELS_MODULE, class_name),
+                );
+            }
+            artifacts.insert(
+                format!("{package_path}/{BASE_MODULE}.py"),
+                render_base(config.models_docstring()).into_bytes(),
+            )?;
+            artifacts.insert(
+                format!("{package_path}/{MODELS_MODULE}.py"),
+                renderer
+                    .finish_models(
+                        config.models_docstring(),
+                        &defs_literal,
+                        &definitions,
+                        &exports,
+                    )
+                    .into_bytes(),
+            )?;
+            artifacts.insert(
+                format!("{package_path}/__init__.py"),
+                if config.version_stamp().is_some() {
+                    render_versioned_init(config.package_docstring(), &exports).into_bytes()
+                } else {
+                    render_init(config.package_docstring(), &exports).into_bytes()
+                },
+            )?;
+            if let Some(version) = config.version_stamp() {
+                artifacts.insert(
+                    format!("{package_path}/__about__.py"),
+                    render_about(version).into_bytes(),
+                )?;
+            }
+            artifacts.insert(format!("{package_path}/py.typed"), Vec::new())?;
+            model_paths
+        };
+
+        renderer.finish_losses();
+        Ok(PydanticPackage {
+            dialect: PYDANTIC_DIALECT.to_owned(),
+            artifacts: artifacts.finish(),
+            model_paths,
+            losses: renderer.ledger,
+            source_schema_json: std::sync::Arc::clone(&self.source),
+            source_schema_fingerprint: fnv1a64(self.source.as_bytes()),
+            config: config.clone(),
+        })
+    }
 }
 
 /// Import a deterministic PurRDF-emitted Pydantic v2 package as SHACL shapes.
@@ -738,12 +773,9 @@ pub fn import_pydantic_package(
         ));
     }
     {
-        let retained = CompiledSchema {
-            schema_json: package.source_schema_json.clone(),
-            openapi_json: "{}\n".to_owned(),
-            losses: LossLedger::new(),
-        };
-        let expected = emit_pydantic(&retained, &package.config)?;
+        let expected = CompiledSchemaCatalog::reparse(&package.source_schema_json)
+            .map_err(|error| PydanticError::new(error.to_string()))?
+            .emit_pydantic(&package.config)?;
         if package.artifacts != expected.artifacts {
             return Err(PydanticError::new(
                 "Pydantic package artifacts differ from deterministic re-emission",
@@ -859,19 +891,18 @@ impl<'a> Renderer<'a> {
         key: &str,
         class_name: &str,
         definition: &Value,
+        schema_literal: &str,
         class_config: Option<&PydanticClassConfig>,
     ) -> Result<String, PydanticError> {
         let path = definition_path(key);
-        let rewritten = rewrite_references(definition, self.names)?;
-        let schema_literal = python_value(&rewritten);
 
         if let Some(object) = definition.as_object()
             && is_record_definition(object)
         {
-            return self.render_record(class_name, object, &path, &schema_literal, class_config);
+            return self.render_record(class_name, object, &path, schema_literal, class_config);
         }
 
-        self.render_root(class_name, definition, &path, &schema_literal, class_config)
+        self.render_root(class_name, definition, &path, schema_literal, class_config)
     }
 
     fn render_record(
@@ -2326,12 +2357,20 @@ fn rewrite_references(
     value: &Value,
     names: &BTreeMap<String, String>,
 ) -> Result<Value, PydanticError> {
+    let mut rewritten = value.clone();
+    rewrite_in_place(&mut rewritten, names)?;
+    Ok(rewritten)
+}
+
+fn rewrite_in_place(
+    value: &mut Value,
+    names: &BTreeMap<String, String>,
+) -> Result<(), PydanticError> {
     let Value::Object(object) = value else {
-        return Ok(value.clone());
+        return Ok(());
     };
-    let mut rewritten = object.clone();
-    if let Some(reference) = object.get("$ref") {
-        let reference = reference
+    if let Some(slot) = object.get_mut("$ref") {
+        let reference = slot
             .as_str()
             .ok_or_else(|| PydanticError::new("JSON Schema $ref must be a string"))?;
         let def_key = reference_key(reference).ok_or_else(|| {
@@ -2342,75 +2381,65 @@ fn rewrite_references(
         let class_name = names
             .get(&def_key)
             .ok_or_else(|| PydanticError::new(format!("dangling $defs reference {def_key:?}")))?;
-        crate::json_model::insert_sorted(
-            &mut rewritten,
-            "$ref".to_owned(),
-            Value::String(format!("#/$defs/{class_name}")),
-        );
+        *slot = Value::String(format!("#/$defs/{class_name}"));
     }
     for keyword in schema_map_keywords() {
-        if let Some(children) = object.get(keyword).and_then(Value::as_object) {
-            let mapped = children
-                .iter()
-                .map(|(key, child)| {
-                    rewrite_references(child, names).map(|value| (key.clone(), value))
-                })
-                .collect::<Result<Map<_, _>, _>>()?;
-            crate::json_model::insert_sorted(
-                &mut rewritten,
-                (*keyword).to_owned(),
-                crate::json_model::object(mapped),
-            );
+        if let Some(children) = object.get_mut(keyword).and_then(Value::as_object_mut) {
+            for child in children.values_mut() {
+                rewrite_in_place(child, names)?;
+            }
         }
     }
     for keyword in schema_array_keywords() {
-        if let Some(children) = object.get(keyword).and_then(Value::as_array) {
-            let mapped = children
-                .iter()
-                .map(|child| rewrite_references(child, names))
-                .collect::<Result<Vec<_>, _>>()?;
-            crate::json_model::insert_sorted(
-                &mut rewritten,
-                (*keyword).to_owned(),
-                Value::Array(mapped),
-            );
+        if let Some(children) = object.get_mut(keyword).and_then(Value::as_array_mut) {
+            for child in children {
+                rewrite_in_place(child, names)?;
+            }
         }
     }
     for keyword in schema_single_keywords() {
-        if let Some(child) = object.get(keyword) {
-            crate::json_model::insert_sorted(
-                &mut rewritten,
-                (*keyword).to_owned(),
-                rewrite_references(child, names)?,
-            );
+        if let Some(child) = object.get_mut(keyword) {
+            rewrite_in_place(child, names)?;
         }
     }
-    Ok(Value::Object(rewritten))
+    Ok(())
 }
 
 fn python_value(value: &Value) -> String {
+    let mut out = String::new();
+    push_python_value(&mut out, value);
+    out
+}
+
+fn push_python_value(out: &mut String, value: &Value) {
     match value {
-        Value::Null => "None".to_owned(),
-        Value::Bool(true) => "True".to_owned(),
-        Value::Bool(false) => "False".to_owned(),
-        Value::Number(number) => number.to_string(),
-        Value::String(text) => python_string(text),
-        Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(python_value)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Value::Object(object) => format!(
-            "{{{}}}",
-            object
-                .iter()
-                .map(|(key, value)| format!("{}: {}", python_string(key), python_value(value)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        Value::Null => out.push_str("None"),
+        Value::Bool(true) => out.push_str("True"),
+        Value::Bool(false) => out.push_str("False"),
+        Value::Number(number) => write!(out, "{number}").expect("writing to a string cannot fail"),
+        Value::String(text) => push_python_string(out, text),
+        Value::Array(values) => {
+            out.push('[');
+            for (index, item) in values.iter().enumerate() {
+                if index != 0 {
+                    out.push_str(", ");
+                }
+                push_python_value(out, item);
+            }
+            out.push(']');
+        }
+        Value::Object(object) => {
+            out.push('{');
+            for (index, (key, item)) in object.iter().enumerate() {
+                if index != 0 {
+                    out.push_str(", ");
+                }
+                push_python_string(out, key);
+                out.push_str(": ");
+                push_python_value(out, item);
+            }
+            out.push('}');
+        }
     }
 }
 
@@ -3148,7 +3177,7 @@ mod tests {
             emit_pydantic(&compiled(&lossless_schema()), &routed_config(true)).expect("emit");
 
         let mut bad_source = package.clone();
-        bad_source.source_schema_json.push('\n');
+        bad_source.source_schema_json = format!("{}\n", bad_source.source_schema_json).into();
         let error = import_pydantic_package(&bad_source, &import_config())
             .expect_err("retained source mutation");
         assert!(error.to_string().contains("emission fingerprint"));

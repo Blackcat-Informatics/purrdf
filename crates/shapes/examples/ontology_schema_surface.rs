@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
 use purrdf_shapes::{
-    GraphqlConfig, LinkmlConfig, Namespaces, PydanticConfig, SchemaCompileRequest,
-    SchemaSurfaceMode, TYPESCRIPT_DECLARATION_PATH, TypeScriptConfig, compile_schema, emit_graphql,
-    emit_linkml, emit_pydantic, emit_typescript,
+    CompiledSchemaCatalog, GraphqlConfig, LinkmlConfig, Namespaces, PydanticConfig,
+    SchemaCompileRequest, SchemaSurfaceMode, TYPESCRIPT_DECLARATION_PATH, TypeScriptConfig,
+    compile_schema,
 };
 
 const EX: &str = "https://example.org/schema/";
@@ -95,44 +95,33 @@ ex:resentMessageId a owl:DatatypeProperty ;
         return Err("surface-mode comparison did not expose the ontology-only class".into());
     }
 
-    let linkml = emit_linkml(
-        &complete.compiled,
-        &LinkmlConfig::new(
-            "https://example.org/schema/generated",
-            "ExampleSchema",
-            "Ontology-complete schema owned by the example.org caller.",
-            "ex",
-            BTreeMap::from([
-                ("ex".to_owned(), EX.to_owned()),
-                ("linkml".to_owned(), LINKML.to_owned()),
-            ]),
-        )?,
-    )?;
-    let typescript = emit_typescript(
-        &complete.compiled,
-        &TypeScriptConfig::new(
-            "example-ontology-types",
-            "Types owned by the example.org caller.",
-            "Ontology-complete TypeScript declarations.",
-        )?,
-    )?;
-    let graphql = emit_graphql(
-        &complete.compiled,
-        &GraphqlConfig::new(
-            "ExampleOntology",
-            "GraphQL package owned by the example.org caller.",
-            "Ontology-complete GraphQL types.",
-            "RdfValue",
-        )?,
-    )?;
-    let pydantic = emit_pydantic(
-        &complete.compiled,
-        &PydanticConfig::new(
-            "example_ontology",
-            "Models owned by the example.org caller.",
-            "Ontology-complete Pydantic models.",
-        )?,
-    )?;
+    let catalog = CompiledSchemaCatalog::parse(&complete.compiled)?;
+    let linkml = catalog.emit_linkml(&LinkmlConfig::new(
+        "https://example.org/schema/generated",
+        "ExampleSchema",
+        "Ontology-complete schema owned by the example.org caller.",
+        "ex",
+        BTreeMap::from([
+            ("ex".to_owned(), EX.to_owned()),
+            ("linkml".to_owned(), LINKML.to_owned()),
+        ]),
+    )?)?;
+    let typescript = catalog.emit_typescript(&TypeScriptConfig::new(
+        "example-ontology-types",
+        "Types owned by the example.org caller.",
+        "Ontology-complete TypeScript declarations.",
+    )?)?;
+    let graphql = catalog.emit_graphql(&GraphqlConfig::new(
+        "ExampleOntology",
+        "GraphQL package owned by the example.org caller.",
+        "Ontology-complete GraphQL types.",
+        "RdfValue",
+    )?)?;
+    let pydantic = catalog.emit_pydantic(&PydanticConfig::new(
+        "example_ontology",
+        "Models owned by the example.org caller.",
+        "Ontology-complete Pydantic models.",
+    )?)?;
 
     let declarations = std::str::from_utf8(
         typescript

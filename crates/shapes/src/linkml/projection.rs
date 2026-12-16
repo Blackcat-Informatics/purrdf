@@ -48,11 +48,36 @@ pub(super) fn emit(
     compiled: &CompiledSchema,
     config: &LinkmlConfig,
 ) -> Result<LinkmlPackage, LinkmlError> {
-    // Release the source catalog and planning indexes before YAML readback.
+    let source = &compiled.schema_json;
+    let definitions = CompiledSchemaCatalog::parse_definitions(
+        source,
+        crate::schema_catalog::SchemaCatalogLimits::for_source(source.len()),
+    )
+    .map_err(|error| LinkmlError::new(error.to_string()))?;
+    project(Cow::Owned(definitions), source.len(), config)
+}
+
+impl CompiledSchemaCatalog {
+    /// Emit a LinkML package from the validated snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LinkmlError`] for the same language and resource
+    /// constraints as [`crate::emit_linkml`].
+    pub fn emit_linkml(&self, config: &LinkmlConfig) -> Result<LinkmlPackage, LinkmlError> {
+        project(Cow::Borrowed(self.definitions()), self.source.len(), config)
+    }
+}
+
+fn project(
+    input: Cow<'_, Object>,
+    source_len: usize,
+    config: &LinkmlConfig,
+) -> Result<LinkmlPackage, LinkmlError> {
+    // Release owned definitions and planning indexes before YAML readback.
     let (document, element_names, ledger, slot_renames, slot_diagnostics, generated_fields) = {
-        let catalog = CompiledSchemaCatalog::parse(compiled)
-            .map_err(|error| LinkmlError::new(error.to_string()))?;
-        let definitions = catalog.definitions();
+        let catalog = input;
+        let definitions = catalog.as_ref();
         let generated_fields = crate::schema_import::generated_field_keys(definitions);
         let elements = element_infos(definitions)?;
         let element_names: BTreeMap<String, String> = elements
@@ -60,8 +85,7 @@ pub(super) fn emit(
             .map(|(key, info)| (key.clone(), info.name.clone()))
             .collect();
 
-        let mut renderer =
-            Renderer::new(config, &elements, definitions, compiled.schema_json.len());
+        let mut renderer = Renderer::new(config, &elements, definitions, source_len);
         for (key, definition) in definitions {
             renderer.audit_schema(definition, &definition_path(key))?;
         }
