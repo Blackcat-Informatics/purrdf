@@ -18,8 +18,9 @@ use super::{
 };
 use crate::json_schema::CompiledSchema;
 use crate::schema_catalog::{
-    CompiledSchemaCatalog, SchemaPath, definition_path, is_annotation_keyword, pointer_escape,
-    reference_key, schema_array_keywords, schema_map_keywords, schema_single_keywords,
+    CompiledSchemaCatalog, EmissionInput, SchemaPath, definition_path, is_annotation_keyword,
+    pointer_escape, reference_key, schema_array_keywords, schema_map_keywords,
+    schema_single_keywords,
 };
 
 const LOSS_FROM: &str = "json-schema";
@@ -48,13 +49,9 @@ pub(super) fn emit(
     compiled: &CompiledSchema,
     config: &LinkmlConfig,
 ) -> Result<LinkmlPackage, LinkmlError> {
-    let source = &compiled.schema_json;
-    let definitions = CompiledSchemaCatalog::parse_definitions(
-        source,
-        crate::schema_catalog::SchemaCatalogLimits::for_source(source.len()),
-    )
-    .map_err(|error| LinkmlError::new(error.to_string()))?;
-    project(Cow::Owned(definitions), source.len(), config)
+    let input =
+        EmissionInput::standalone(compiled).map_err(|error| LinkmlError::new(error.to_string()))?;
+    project(input, config)
 }
 
 impl CompiledSchemaCatalog {
@@ -65,19 +62,15 @@ impl CompiledSchemaCatalog {
     /// Returns [`LinkmlError`] for the same language and resource
     /// constraints as [`crate::emit_linkml`].
     pub fn emit_linkml(&self, config: &LinkmlConfig) -> Result<LinkmlPackage, LinkmlError> {
-        project(Cow::Borrowed(self.definitions()), self.source.len(), config)
+        project(EmissionInput::Shared(self), config)
     }
 }
 
-fn project(
-    input: Cow<'_, Object>,
-    source_len: usize,
-    config: &LinkmlConfig,
-) -> Result<LinkmlPackage, LinkmlError> {
+fn project(input: EmissionInput<'_>, config: &LinkmlConfig) -> Result<LinkmlPackage, LinkmlError> {
     // Release owned definitions and planning indexes before YAML readback.
     let (document, element_names, ledger, slot_renames, slot_diagnostics, generated_fields) = {
         let catalog = input;
-        let definitions = catalog.as_ref();
+        let definitions = catalog.definitions();
         let generated_fields = crate::schema_import::generated_field_keys(definitions);
         let elements = element_infos(definitions)?;
         let element_names: BTreeMap<String, String> = elements
@@ -85,7 +78,7 @@ fn project(
             .map(|(key, info)| (key.clone(), info.name.clone()))
             .collect();
 
-        let mut renderer = Renderer::new(config, &elements, definitions, source_len);
+        let mut renderer = Renderer::new(config, &elements, definitions, catalog.source().len());
         for (key, definition) in definitions {
             renderer.audit_schema(definition, &definition_path(key))?;
         }

@@ -53,13 +53,76 @@ impl SchemaCatalogLimits {
     }
 }
 
+/// Standalone emission owns the parsed definitions but borrows the source
+/// until a package needs to retain it. Repeated emission borrows both.
+pub(crate) enum EmissionInput<'a> {
+    Standalone {
+        definitions: Object,
+        source: &'a str,
+    },
+    Shared(&'a CompiledSchemaCatalog),
+}
+
+impl<'a> EmissionInput<'a> {
+    pub(crate) fn standalone(compiled: &'a CompiledSchema) -> Result<Self, SchemaCatalogError> {
+        let source = compiled.schema_json.as_str();
+        let definitions = CompiledSchemaCatalog::parse_definitions(
+            source,
+            SchemaCatalogLimits::for_source(source.len()),
+        )?;
+        Ok(Self::Standalone {
+            definitions,
+            source,
+        })
+    }
+
+    pub(crate) fn definitions(&self) -> &Object {
+        match self {
+            Self::Standalone { definitions, .. } => definitions,
+            Self::Shared(catalog) => catalog.definitions(),
+        }
+    }
+
+    pub(crate) fn source(&self) -> &str {
+        match self {
+            Self::Standalone { source, .. } => source,
+            Self::Shared(catalog) => &catalog.source,
+        }
+    }
+
+    pub(crate) fn retained_source(&self) -> Arc<str> {
+        match self {
+            Self::Standalone { source, .. } => Arc::from(*source),
+            Self::Shared(catalog) => Arc::clone(&catalog.source),
+        }
+    }
+
+    pub(crate) fn into_catalog(self) -> CompiledSchemaCatalog {
+        match self {
+            Self::Standalone {
+                definitions,
+                source,
+            } => CompiledSchemaCatalog {
+                definitions: Arc::new(definitions),
+                source: Arc::from(source),
+            },
+            Self::Shared(catalog) => catalog.clone(),
+        }
+    }
+}
+
 impl CompiledSchemaCatalog {
-    /// Validate the compiled JSON Schema and retain its exact source.
+    /// Parse the JSON under resource limits and retain its exact source.
+    ///
+    /// Schema and reference checks apply only inside `$defs`. Each emitter
+    /// checks its own constraints. Reverse import can still reject the
+    /// document, for example when a root reference has no target.
     ///
     /// # Errors
     ///
     /// Returns [`SchemaCatalogError`] for malformed or excessively nested
-    /// JSON, duplicate members, missing definitions or invalid references.
+    /// JSON, duplicate members, a missing or invalid `$defs` object, or
+    /// invalid schemas or references within its definitions.
     pub fn parse(compiled: &CompiledSchema) -> Result<Self, SchemaCatalogError> {
         Self::parse_with_limits(
             compiled,
@@ -88,7 +151,7 @@ impl CompiledSchemaCatalog {
         })
     }
 
-    pub(crate) fn parse_definitions(
+    fn parse_definitions(
         source: &str,
         limits: SchemaCatalogLimits,
     ) -> Result<Object, SchemaCatalogError> {

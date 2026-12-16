@@ -47,7 +47,7 @@ use purrdf_hash::fnv::fnv1a64;
 
 use crate::json_schema::CompiledSchema;
 use crate::schema_catalog::{
-    CompiledSchemaCatalog, SchemaPath, definition_path, finish_text, reference_key,
+    CompiledSchemaCatalog, EmissionInput, SchemaPath, definition_path, finish_text, reference_key,
     schema_array_keywords, schema_map_keywords, schema_single_keywords,
 };
 use crate::schema_import::{ImportedShapes, SchemaImportConfig, import_json_schema_from};
@@ -535,7 +535,7 @@ pub fn emit_pydantic(
     compiled: &CompiledSchema,
     config: &PydanticConfig,
 ) -> Result<PydanticPackage, PydanticError> {
-    CompiledSchemaCatalog::parse(compiled)
+    EmissionInput::standalone(compiled)
         .map_err(|error| PydanticError::new(error.to_string()))?
         .emit_pydantic(config)
 }
@@ -548,6 +548,12 @@ impl CompiledSchemaCatalog {
     /// Returns [`PydanticError`] for the same language and resource
     /// constraints as [`crate::emit_pydantic`].
     pub fn emit_pydantic(&self, config: &PydanticConfig) -> Result<PydanticPackage, PydanticError> {
+        EmissionInput::Shared(self).emit_pydantic(config)
+    }
+}
+
+impl EmissionInput<'_> {
+    fn emit_pydantic(self, config: &PydanticConfig) -> Result<PydanticPackage, PydanticError> {
         let defs = self.definitions();
 
         let routed = config.topology().is_some();
@@ -580,7 +586,7 @@ impl CompiledSchemaCatalog {
         defs_literal.push('}');
 
         let package_path = config.package_name.replace('.', "/");
-        let mut artifacts = ArtifactAccumulator::new(self.source.len());
+        let mut artifacts = ArtifactAccumulator::new(self.source().len());
         let model_paths = if let Some(topology) = config.topology() {
             let mut plan = RoutedPackagePlan::compile(
                 defs,
@@ -737,8 +743,8 @@ impl CompiledSchemaCatalog {
             artifacts: artifacts.finish(),
             model_paths,
             losses: renderer.ledger,
-            source_schema_json: std::sync::Arc::clone(&self.source),
-            source_schema_fingerprint: fnv1a64(self.source.as_bytes()),
+            source_schema_json: self.retained_source(),
+            source_schema_fingerprint: fnv1a64(self.source().as_bytes()),
             config: config.clone(),
         })
     }

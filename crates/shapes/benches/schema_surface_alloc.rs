@@ -74,6 +74,17 @@ fn language_packages() {
     report("three_packages", window.close());
     assert_eq!(single.artifacts, packages.0.artifacts);
     black_box(&packages);
+
+    // Pad with whitespace to isolate source ownership on a language refusal.
+    let mut invalid = schema;
+    invalid.schema_json = format!(
+        r#"{{"$defs":{{"Bad":{{"enum":42}}}}}}{}"#,
+        " ".repeat(1 << 20)
+    );
+    let window = WholeProcessWindow::open();
+    let error = emit_graphql(&invalid, &graphql).expect_err("malformed enum");
+    report("graphql/refused", window.close());
+    assert!(error.to_string().contains("enum must be an array"));
 }
 
 fn vocabulary_and_rules() {

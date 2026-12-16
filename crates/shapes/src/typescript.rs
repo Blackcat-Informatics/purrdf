@@ -34,9 +34,9 @@ use ::purrdf_rdf::loss::{LossEntry, LossLedger};
 
 use crate::json_schema::CompiledSchema;
 use crate::schema_catalog::{
-    CompiledSchemaCatalog, SchemaPath, definition_path, finish_text, is_annotation_keyword,
-    known_schema_keyword, pointer_escape, reference_key, schema_array_keywords,
-    schema_map_keywords, schema_single_keywords,
+    CompiledSchemaCatalog, EmissionInput, SchemaPath, definition_path, finish_text,
+    is_annotation_keyword, known_schema_keyword, pointer_escape, reference_key,
+    schema_array_keywords, schema_map_keywords, schema_single_keywords,
 };
 use crate::schema_import::{ImportedShapes, SchemaImportConfig, import_json_schema_from};
 
@@ -232,7 +232,7 @@ pub fn emit_typescript(
     compiled: &CompiledSchema,
     config: &TypeScriptConfig,
 ) -> Result<TypeScriptPackage, TypeScriptError> {
-    CompiledSchemaCatalog::parse(compiled)
+    EmissionInput::standalone(compiled)
         .map_err(|error| TypeScriptError::new(error.to_string()))?
         .emit_typescript(config)
 }
@@ -248,6 +248,15 @@ impl CompiledSchemaCatalog {
         &self,
         config: &TypeScriptConfig,
     ) -> Result<TypeScriptPackage, TypeScriptError> {
+        EmissionInput::Shared(self).emit_typescript(config)
+    }
+}
+
+impl EmissionInput<'_> {
+    fn emit_typescript(
+        self,
+        config: &TypeScriptConfig,
+    ) -> Result<TypeScriptPackage, TypeScriptError> {
         let definitions = self.definitions();
 
         let type_names = definition_names(definitions)?;
@@ -261,7 +270,7 @@ impl CompiledSchemaCatalog {
             (declaration, renderer.ledger)
         };
         limits::ensure_emitted(
-            self.source.len(),
+            self.source().len(),
             declaration.len(),
             "TypeScript declaration",
         )
@@ -278,7 +287,7 @@ impl CompiledSchemaCatalog {
             artifacts,
             type_names,
             losses,
-            source_schema_json: std::sync::Arc::clone(&self.source),
+            source_schema_json: self.retained_source(),
             config: config.clone(),
         })
     }

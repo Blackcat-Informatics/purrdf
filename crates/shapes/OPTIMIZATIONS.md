@@ -55,7 +55,9 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   definition at a time and uses the same Python literal in the module and
   model body. GraphQL, TypeScript and Pydantic packages share the source
   bytes. Verified import parses those bytes again and checks the package
-  against a fresh emission.
+  against a fresh emission. Standalone emitters borrow the source during
+  validation and rendering. Only a successful package that needs the
+  source pays for a copy.
 - **Schema coverage memory.** `SchemaCompileRequest::with_coverage_memory_limit(bytes)`
   bounds the class/property coverage relation. The builder counts the cells and the
   provenance they hold from the facts alone, before it allocates any cell or row, and
@@ -196,28 +198,30 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   The table gives whole-process allocation counts for one run on Linux
   x86_64 with a Ryzen AI Max+ 395 and Rust nightly `5df8c02af` in the bench
   profile. The package rows use a separate fixed fixture at one sixty-fourth
-  scale. The three packages share one catalog built inside the measurement
+  scale. The refusal row isolates the cost of rejecting a malformed
+  `enum` with one MiB of trailing whitespace. The three packages share one catalog built inside the measurement
   window. The vocabulary row loads the three SHACL vocabulary graphs from
   an already parsed dataset. The triple rule uses the focus as subject and
   object for 512 nodes and produces a dataset with 1,024 quads.
 
   | Operation | Allocations | Requested bytes | Retained bytes | Peak bytes |
   |---|---:|---:|---:|---:|
-  | GraphQL alone | 445,600 | 18,403,867 | 2,255,868 | 4,198,933 |
+  | GraphQL alone | 445,600 | 18,403,867 | 2,255,868 | 4,060,423 |
+  | GraphQL refusal | 27 | 1,244 | 44 | 854 |
   | GraphQL, TypeScript and Pydantic | 1,090,030 | 57,959,619 | 4,450,352 | 6,800,615 |
   | Vocabulary loading | 12,845 | 1,773,506 | 227,186 | 348,382 |
   | Triple rule | 65,446 | 8,821,971 | 51,639 | 2,163,801 |
-  | `coverage_report` | 293,799 | 26,855,257 | 9,077,850 | 13,473,502 |
-  | `sparse_coverage_report` | 156,755 | 16,985,012 | 536,229 | 4,689,352 |
-  | `class_expression_report` | 149,993 | 16,265,132 | 293,854 | 4,392,804 |
-  | `compile_schema` | 1,960,540 | 212,558,359 | 42,632,346 | 81,574,002 |
-  | `compile_schema_relation` | 1,816,736 | 201,969,674 | 33,554,496 | 72,496,152 |
+  | `coverage_report` | 293,798 | 26,854,537 | 9,077,850 | 13,472,782 |
+  | `sparse_coverage_report` | 156,753 | 16,983,572 | 536,229 | 4,687,912 |
+  | `class_expression_report` | 149,992 | 16,264,316 | 293,854 | 4,391,988 |
+  | `compile_schema` | 1,960,538 | 212,556,823 | 42,632,346 | 81,574,002 |
+  | `compile_schema_relation` | 1,816,735 | 201,968,954 | 33,554,496 | 72,496,152 |
 
   The dense relation requires 30,680,930 bytes and the emission estimate
   adds 70,596,294 bytes. At the combined limit of 101,277,224 bytes,
   compilation succeeds at the same peak as an unlimited request. A one MiB
-  limit refuses compilation before cell allocation, with a peak of 3,007,126
-  bytes. The relation limit alone refuses emission at a peak of 24,285,934
+  limit refuses compilation before cell allocation, with a peak of 3,008,566
+  bytes. The relation limit alone refuses emission at a peak of 24,283,054
   bytes.
 
   The relation count against the bytes the built relation retains, by form (the retained

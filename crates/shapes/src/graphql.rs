@@ -31,9 +31,9 @@ use ::purrdf_rdf::loss::{LossEntry, LossLedger};
 
 use crate::json_schema::CompiledSchema;
 use crate::schema_catalog::{
-    CompiledSchemaCatalog, SchemaPath, definition_path, finish_text, is_annotation_keyword,
-    known_schema_keyword, pointer_escape, reference_key, schema_array_keywords,
-    schema_map_keywords, schema_single_keywords,
+    CompiledSchemaCatalog, EmissionInput, SchemaPath, definition_path, finish_text,
+    is_annotation_keyword, known_schema_keyword, pointer_escape, reference_key,
+    schema_array_keywords, schema_map_keywords, schema_single_keywords,
 };
 use crate::schema_import::{ImportedShapes, SchemaImportConfig, import_json_schema_from};
 
@@ -376,7 +376,7 @@ pub fn emit_graphql(
     compiled: &CompiledSchema,
     config: &GraphqlConfig,
 ) -> Result<GraphqlPackage, GraphqlError> {
-    CompiledSchemaCatalog::parse(compiled)
+    EmissionInput::standalone(compiled)
         .map_err(|error| GraphqlError::new(error.to_string()))?
         .emit_graphql(config)
 }
@@ -389,6 +389,12 @@ impl CompiledSchemaCatalog {
     /// Returns [`GraphqlError`] for the same language and resource
     /// constraints as [`crate::emit_graphql`].
     pub fn emit_graphql(&self, config: &GraphqlConfig) -> Result<GraphqlPackage, GraphqlError> {
+        EmissionInput::Shared(self).emit_graphql(config)
+    }
+}
+
+impl EmissionInput<'_> {
+    fn emit_graphql(self, config: &GraphqlConfig) -> Result<GraphqlPackage, GraphqlError> {
         let definitions = self.definitions();
         for (key, definition) in definitions {
             validate_schema_keywords(definition, &definition_path(key), 0)?;
@@ -401,7 +407,7 @@ impl CompiledSchemaCatalog {
         planner.relax_invalid_input_cycles()?;
         let definition_maps = planner.definition_maps()?;
         let sdl = planner.render_sdl()?;
-        limits::ensure_emitted(self.source.len(), sdl.len(), "GraphQL SDL")
+        limits::ensure_emitted(self.source().len(), sdl.len(), "GraphQL SDL")
             .map_err(GraphqlError::new)?;
         let names = GraphqlNameMap {
             dialect: GRAPHQL_DIALECT.to_owned(),
@@ -421,7 +427,7 @@ impl CompiledSchemaCatalog {
         };
         let mut name_map_json = crate::json_model::write_pretty(&names.to_json());
         name_map_json.push('\n');
-        limits::ensure_emitted(self.source.len(), name_map_json.len(), "GraphQL name map")
+        limits::ensure_emitted(self.source().len(), name_map_json.len(), "GraphQL name map")
             .map_err(GraphqlError::new)?;
 
         let mut artifacts = BTreeMap::new();
@@ -432,11 +438,11 @@ impl CompiledSchemaCatalog {
             artifacts,
             names,
             losses: planner.ledger,
-            catalog: self.clone(),
             config: config.clone(),
             representations: planner.representations,
             reference_targets: planner.reference_targets,
             unions: planner.unions,
+            catalog: self.into_catalog(),
         })
     }
 }
