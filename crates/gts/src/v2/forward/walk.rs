@@ -23,7 +23,7 @@ use crate::v2::{
 };
 
 /// Structural nesting admitted inside one item.
-const NESTING: usize = 256;
+const NESTING: usize = crate::v2::NESTING_LIMIT;
 /// The longest prefix that names an item's kind, in bytes: an array head and
 /// a kind.
 const PREFIX_LEN: usize = 18;

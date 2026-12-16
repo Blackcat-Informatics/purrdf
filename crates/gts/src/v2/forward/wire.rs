@@ -199,9 +199,9 @@ pub(super) struct FrameCapture {
     identities: Option<IdentityHashes>,
     storage_shape: Option<Result<ContentShape, WireError>>,
     content_shape: Option<Result<ContentShape, WireError>>,
-    /// The structural-index grammar over a code 21 content, beside the
+    /// The grammar of a registry three type over a code 21 to 26 content, beside the
     /// registry-free shape, until the segment's registry picks one.
-    structural_shape: Option<Result<ContentShape, WireError>>,
+    registered_shape: Option<[Result<ContentShape, WireError>; 2]>,
     signature_shape: Option<SignatureShape>,
     stored: Option<StoredBytes>,
 }
@@ -222,7 +222,7 @@ impl FrameCapture {
             identities: None,
             storage_shape: None,
             content_shape: None,
-            structural_shape: None,
+            registered_shape: None,
             signature_shape: None,
             stored: None,
         })
@@ -251,16 +251,21 @@ impl FrameCapture {
                 shape.feed(&self.bytes[start..])?;
                 Ok(shape)
             }));
-            self.structural_shape = self
+            self.registered_shape = self
                 .frame_type()
-                .is_ok_and(|code| code == FrameType::StructuralIndex as u64)
-                .then(|| {
-                    let mut shape = ContentShape::of_kind(
-                        FrameType::StructuralIndex,
-                        self.elision.start(field),
-                    );
-                    shape.feed(&self.bytes[start..])?;
-                    Ok(shape)
+                .ok()
+                .and_then(|code| {
+                    FrameType::registered_content(code, crate::v2::snapshot::transport::REGISTRY)
+                })
+                .map(|kind| {
+                    [false, true].map(|later| {
+                        let mut shape = ContentShape::of_kind(kind, self.elision.start(field));
+                        if later {
+                            shape = shape.lenient();
+                        }
+                        shape.feed(&self.bytes[start..])?;
+                        Ok(shape)
+                    })
                 });
             let (primary, alternate) = predecessors();
             let retained = &self.bytes[self.ends[0]..];
@@ -281,10 +286,15 @@ impl FrameCapture {
             self.content_shape = Some(Err(cause));
         }
         if field == FrameField::Content
-            && let Some(Ok(shape)) = &mut self.structural_shape
-            && let Err(cause) = shape.feed(bytes)
+            && let Some(shapes) = &mut self.registered_shape
         {
-            self.structural_shape = Some(Err(cause));
+            for shape in shapes {
+                if let Ok(open) = shape
+                    && let Err(cause) = open.feed(bytes)
+                {
+                    *shape = Err(cause);
+                }
+            }
         }
         if field == FrameField::Storage && retain < bytes.len() {
             let shape = self.storage_shape.take().unwrap_or_else(|| {
@@ -347,10 +357,12 @@ impl FrameCapture {
             && let Some(shape) = self.content_shape.take()
         {
             let shape = shape.and_then(ContentShape::finish);
-            let structural = self
-                .structural_shape
+            let registered = self
+                .registered_shape
                 .take()
-                .map_or(Ok(()), |shape| shape.and_then(ContentShape::finish));
+                .map_or([Ok(()), Ok(())], |shapes| {
+                    shapes.map(|shape| shape.and_then(ContentShape::finish))
+                });
             let start = self.elision.start(FrameField::Content);
             // A typed parity claim is at most 96 bytes. It and the valid
             // frame prefix before it both fit within the kept item prefix.
@@ -366,7 +378,7 @@ impl FrameCapture {
             };
             self.elision.content = Some(ElidedContent {
                 shape,
-                structural,
+                registered,
                 empty_record: self.elision.lengths[content] == 1
                     && item_prefix.get(start) == Some(&0x80),
                 parity,

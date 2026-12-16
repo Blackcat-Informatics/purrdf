@@ -35,6 +35,7 @@ pub mod snapshot;
 mod sparse;
 mod stored_reference;
 mod terms;
+mod working;
 mod writer;
 pub use writer::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
 pub(crate) use writer::{CANONICAL_LEVEL, ConstructedCanonical};
@@ -151,7 +152,10 @@ const HEADER_KIND: u64 = 1;
 const FRAME_KIND: u64 = 2;
 const FRAME_FIELDS: usize = 11;
 const RESYNC_KIND: u64 = 5;
-const REGISTRY_VERSION: u64 = 2;
+const REGISTRY_VERSION: u64 = 3;
+/// The deepest item a reader of registry three or later decodes: an item at
+/// depth `NESTING_LIMIT + 1` in any root is refused for its depth (P1 §6.3a).
+const NESTING_LIMIT: usize = 1024;
 const BLAKE3_256: u64 = 1;
 const DIGEST_LENGTH: usize = 32;
 const RESYNC_MAX_BYTES: usize = 4096;

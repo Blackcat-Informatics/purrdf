@@ -115,15 +115,11 @@ enum Header {
 /// with the shared work budget wrote. Four differences are stated and checked
 /// rather than compared:
 ///
-/// * the frozen registry version is 3, this reader's is 2;
 /// * the frozen profile capability list is empty, while this reader lists
 ///   the profiles whose checks it performs;
 /// * the fold state of a structural index frame: P7 "FOLD" makes it
 ///   `not_content`, as this reader writes, while the frozen record states
-///   `folded`;
-/// * a read result's segment findings: this reader, of registry two, finds
-///   the registry three opener newer than it supports and reports one
-///   unsupported-registry finding, which the frozen reader does not.
+///   `folded`.
 ///
 /// The reader claim, the encoded capacity record and every other byte after
 /// it are equal.
@@ -146,7 +142,7 @@ fn assert_capacity_record_matches(record: &[u8], frozen: &[u8], header: Header, 
     }
     assert_eq!(
         (record[ours], frozen[theirs]),
-        (2, 3),
+        (3, 3),
         "{label}: registry versions"
     );
     ours += 1;
@@ -166,18 +162,6 @@ fn assert_capacity_record_matches(record: &[u8], frozen: &[u8], header: Header, 
     let frozen_rest = &frozen[theirs + capacity.len()..];
     let mut rest = rest.to_vec();
     if matches!(header, Header::Read { .. }) {
-        // A one-element finding list holding the unsupported-registry
-        // finding (code 4, no other field) in place of an empty list.
-        let mut finding = vec![0x81, 0x87, 4];
-        finding.extend([0x81, 1].repeat(6));
-        let at: Vec<usize> = rest
-            .windows(finding.len())
-            .enumerate()
-            .filter(|(_, window)| *window == finding)
-            .map(|(at, _)| at)
-            .collect();
-        assert_eq!(at.len(), 1, "{label}: unsupported-registry finding");
-        rest.splice(at[0]..at[0] + finding.len(), [0x80]);
         // A verified, linked, unsigned structural index frame and its fold.
         let frame = [0x82, 2, 21, 1, 0x81, 1, 0x81, 1, 0x80, 0x81];
         let folds: Vec<usize> = rest
@@ -210,7 +194,12 @@ fn forward_record(bytes: &[u8]) -> Vec<u8> {
     use purrdf_gts::v2::forward::{
         ForwardSegmentReport, FrameFoldChange, PointChange, ResultCursor, SegmentProgressChange,
     };
-    let mut stream = Stream::new(ReadCapacity::default());
+    let mut stream = Stream::with_work(
+        ReadCapacity::default(),
+        frozen_limits().work,
+        purrdf_gts::v2::SignatureInputs::default(),
+        None,
+    );
     let mut opener = None;
     let mut frames = Vec::new();
     stream

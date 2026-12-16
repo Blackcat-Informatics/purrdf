@@ -350,7 +350,12 @@ impl Content<'_> {
             | FrameType::StructuralIndex
             | FrameType::Parity
             | FrameType::Snapshot
-            | FrameType::Certification => {}
+            | FrameType::Certification
+            | FrameType::Summary
+            | FrameType::StatePage
+            | FrameType::Executable
+            | FrameType::StringIndex
+            | FrameType::SourceIndex => {}
             _ => return Err(ReadFailure::Frame(kind)),
         }
         Ok(checks)

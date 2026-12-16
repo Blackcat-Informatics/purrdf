@@ -118,7 +118,12 @@ impl Kind {
             | FrameType::Sealed
             | FrameType::Snapshot
             | FrameType::Certification
-            | FrameType::StructuralIndex => Self::Other,
+            | FrameType::StructuralIndex
+            | FrameType::Summary
+            | FrameType::StatePage
+            | FrameType::Executable
+            | FrameType::StringIndex
+            | FrameType::SourceIndex => Self::Other,
         }
     }
 

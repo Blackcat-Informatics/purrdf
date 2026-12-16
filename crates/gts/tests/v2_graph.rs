@@ -306,7 +306,7 @@ fn assert_stream_profile_wire(wire: &[u8], access: u64, overlong: bool) {
         panic!("expected one segment");
     };
     let segment = segment.as_array().unwrap();
-    assert_eq!(record[1], Value::from(2_u64));
+    assert_eq!(record[1], Value::from(3_u64));
     assert_eq!(segment[5], Value::Array(vec![2_u64.into(), 1_u64.into()]));
     assert_eq!(segment[7], Value::Array(vec![2_u64.into(), 3_u64.into()]));
     assert_eq!(record[3].as_array().unwrap()[10], Value::from(access));
@@ -2214,8 +2214,10 @@ fn a_future_critical_type_stops_the_fold_without_counting_as_unopened() {
     let start = opener.bytes().len();
     let following = start + Item::first(&bytes[start..]).unwrap().unwrap().bytes().len();
     assert_eq!(&bytes[start..start + 3], &[0x8b, 2, FrameType::Blob as u8]);
-    bytes[start + 2] = 23;
-    bytes[start + 3] = 0xf5;
+    // Type 27 is the first code no registry assigns; it needs a two-byte head.
+    bytes.splice(start + 2..start + 3, [0x18, 27]);
+    bytes[start + 4] = 0xf5;
+    let following = following + 1;
     let previous = relink_frame(&mut bytes[start..], &header);
     relink_frame(&mut bytes[following..], &previous);
 
@@ -2234,7 +2236,7 @@ fn a_future_critical_type_stops_the_fold_without_counting_as_unopened() {
             .any(|error| error.offset == start
                 && matches!(
                     error.failure,
-                    ReadFailure::UnknownFrame(UnknownFrameType::Critical(23))
+                    ReadFailure::UnknownFrame(UnknownFrameType::Critical(27))
                 ))
     );
     assert_eq!(graph.stopped_frames, [following]);
@@ -2929,7 +2931,7 @@ fn whole_file_result_body_matches_the_minimal_committed_segment() {
         })
         .unwrap();
     let prefix = concat!(
-        "8702028682010582020882030282040582050b8206118b1a040000001a040000001b0000010000000000",
+        "8702038682010582020882030282040582050b8206118b1a040000001a040000001b0000010000000000",
         "1b00000100000000001a040000001b0000001000000000",
         "1a040000001b00000020000000001b00000020000000001b0000002000000000018101828080"
     );
@@ -4942,7 +4944,7 @@ fn unopened_read_result_records_the_used_capabilities_and_inputs() {
     let mut bytes = Vec::new();
     result.write_read_result(&mut bytes).unwrap();
     let expected = concat!(
-        "8702028682010582020882030282040582050b8206118b0102031903e8040506070809",
+        "8702038682010582020882030282040582050b8206118b0102031903e8040506070809",
         "01810182815820",
         "1010101010101010101010101010101010101010101010101010101010101010",
         "81835820",

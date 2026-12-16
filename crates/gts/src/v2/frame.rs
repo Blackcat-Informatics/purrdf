@@ -66,6 +66,16 @@ pub enum FrameType {
     Certification = 20,
     /// A closing index that claims structure and no fold, from registry three.
     StructuralIndex = 21,
+    /// A segment summary over an interval of ordinary frames, from registry three.
+    Summary = 22,
+    /// A fixed working-state slot, from registry three.
+    StatePage = 23,
+    /// An inert operation descriptor, from registry three.
+    Executable = 24,
+    /// A unit substring filter, from registry three.
+    StringIndex = 25,
+    /// Source postings over one family, from registry three.
+    SourceIndex = 26,
 }
 
 impl FrameType {
@@ -117,10 +127,32 @@ impl FrameType {
                 19 => return Some(Self::Snapshot),
                 20 => return Some(Self::Certification),
                 21 => return Some(Self::StructuralIndex),
+                22 => return Some(Self::Summary),
+                23 => return Some(Self::StatePage),
+                24 => return Some(Self::Executable),
+                25 => return Some(Self::StringIndex),
+                26 => return Some(Self::SourceIndex),
                 _ => {}
             }
         }
         Self::from_code(code)
+    }
+
+    /// The type whose own content grammar `registry` applies to `code`: the
+    /// types registry three assigns after the snapshot and certification.
+    #[must_use]
+    pub(super) const fn registered_content(code: u64, registry: NonZeroU64) -> Option<Self> {
+        match Self::from_registry(code, registry) {
+            Some(
+                kind @ (Self::StructuralIndex
+                | Self::Summary
+                | Self::StatePage
+                | Self::Executable
+                | Self::StringIndex
+                | Self::SourceIndex),
+            ) => Some(kind),
+            _ => None,
+        }
     }
 
     /// Whether this is a closing index: the full `index` or a
@@ -151,13 +183,18 @@ impl FrameType {
                 | Self::Keys
                 | Self::Snapshot
                 | Self::Certification
+                | Self::Summary
+                | Self::StatePage
+                | Self::Executable
+                | Self::StringIndex
+                | Self::SourceIndex
         )
     }
 
     /// The registry's transparent flag.
     #[must_use]
     pub const fn transparent(self) -> bool {
-        matches!(self, Self::Parity)
+        matches!(self, Self::Parity | Self::StatePage)
     }
 }
 
@@ -252,9 +289,12 @@ impl ElidedFields {
 #[derive(Debug)]
 pub(super) struct ElidedContent {
     pub(super) shape: Result<(), WireError>,
-    /// The structural-index grammar, which a segment of registry three or
-    /// later applies to code 21 in place of `shape`.
-    pub(super) structural: Result<(), WireError>,
+    /// The grammar of a type that registry three assigns (codes 21 to 26),
+    /// which a segment of registry three or later applies in place of
+    /// `shape`: the first result judges enumeration values strictly, as a
+    /// segment of registry three needs, and the second leaves values above
+    /// the registry's assignments to a later reader.
+    pub(super) registered: [Result<(), WireError>; 2],
     pub(super) empty_record: bool,
     pub(super) parity: Option<ParityClaim>,
     pub(super) identities: [Option<([u8; DIGEST_LENGTH], [u8; DIGEST_LENGTH])>; 2],
@@ -454,6 +494,31 @@ impl<'a> FrameEnvelope<'a> {
         }
     }
 
+    /// The R11 check of a `state_page` or `executable` frame (P12-4) over its
+    /// content record and, for a descriptor, its verified decoded payload.
+    /// Other types have nothing to check.
+    pub(super) fn working_state_error(
+        &self,
+        kind: FrameType,
+        payload: &[u8],
+        registry: NonZeroU64,
+    ) -> Option<WireError> {
+        match kind {
+            FrameType::StatePage => {
+                let length = self.read_field(FrameField::DecodedLength).uint().ok()?;
+                super::working::check_page(self.read_field(FrameField::Content), length, registry)
+                    .err()
+            }
+            FrameType::Executable => super::working::check_descriptor(
+                self.read_field(FrameField::Content),
+                Fields::new(payload),
+                registry,
+            )
+            .err(),
+            _ => None,
+        }
+    }
+
     pub(super) fn commit_claim(
         &self,
         wire: &FrameWire<'_>,
@@ -560,8 +625,8 @@ impl<'a> FrameEnvelope<'a> {
             .or_else(|| payload.grammar_error())
             .or(link.identifier_error)
             .or(signature_error)
-            .or_else(|| self.certification_storage_error(known))
-            .or_else(|| self.certification_signatures_error(known));
+            .or_else(|| self.plain_storage_error(known))
+            .or_else(|| self.empty_signatures_error(known));
         let parity_envelope_damaged = known == Some(FrameType::Parity)
             && (malformed.is_some()
                 || self.field(FrameField::Storage) != [0x81, 1]
@@ -618,23 +683,34 @@ impl<'a> FrameEnvelope<'a> {
         Ok(())
     }
 
-    /// A certification frame stores its payload plainly (element 7). The
-    /// check follows the signature record check and precedes the empty
-    /// signature list check.
-    fn certification_storage_error(&self, known: Option<FrameType>) -> Option<WireError> {
-        (known == Some(FrameType::Certification) && self.field(FrameField::Storage) != [0x81, 1])
-            .then(|| {
-                WireError::new(
-                    MalformedReason::ForbiddenCombination,
-                    self.start(FrameField::Storage),
-                )
-            })
+    /// A certification, working-state, unit-filter or source-index frame
+    /// stores its payload plainly (element 7). The check follows the
+    /// signature record check and precedes the empty signature list check.
+    fn plain_storage_error(&self, known: Option<FrameType>) -> Option<WireError> {
+        (matches!(
+            known,
+            Some(
+                FrameType::Certification
+                    | FrameType::StatePage
+                    | FrameType::Executable
+                    | FrameType::StringIndex
+                    | FrameType::SourceIndex
+            )
+        ) && self.field(FrameField::Storage) != [0x81, 1])
+        .then(|| {
+            WireError::new(
+                MalformedReason::ForbiddenCombination,
+                self.start(FrameField::Storage),
+            )
+        })
     }
 
     /// A certification frame carries no signature of its own (element 10);
-    /// its evidence lives inside the payload.
-    fn certification_signatures_error(&self, known: Option<FrameType>) -> Option<WireError> {
-        (known == Some(FrameType::Certification) && self.field_length(FrameField::Signatures) != 1)
+    /// its evidence lives inside the payload. A working-state page carries
+    /// none either.
+    fn empty_signatures_error(&self, known: Option<FrameType>) -> Option<WireError> {
+        (matches!(known, Some(FrameType::Certification | FrameType::StatePage))
+            && self.field_length(FrameField::Signatures) != 1)
             .then(|| {
                 WireError::new(
                     MalformedReason::ForbiddenCombination,
@@ -675,22 +751,25 @@ impl<'a> FrameEnvelope<'a> {
         Ok(())
     }
 
-    /// The content grammar of `frame_type` under `registry`: code 21 takes the
-    /// structural-index grammar only where the registry defines it, and is a
-    /// closed value elsewhere.
+    /// The content grammar of `frame_type` under `registry`: codes 21 to 26
+    /// take their own grammar only where the registry defines them, and are
+    /// closed values elsewhere.
     fn check_content(&self, frame_type: u64, registry: NonZeroU64) -> Result<(), WireError> {
-        let structural =
-            FrameType::from_registry(frame_type, registry) == Some(FrameType::StructuralIndex);
+        let registered = FrameType::registered_content(frame_type, registry);
+        let later = registry.get() > REGISTRY_VERSION;
         if let Some(content) = self.content_elision() {
-            return if structural {
-                content.structural
+            return if registered.is_some() {
+                content.registered[usize::from(later)]
             } else {
                 content.shape
             };
         }
         let fields = self.read_field(FrameField::Content);
-        if structural {
-            let mut shape = ContentShape::of_kind(FrameType::StructuralIndex, fields.offset());
+        if let Some(kind) = registered {
+            let mut shape = ContentShape::of_kind(kind, fields.offset());
+            if later {
+                shape = shape.lenient();
+            }
             shape.feed(fields.remaining())?;
             shape.finish()
         } else {

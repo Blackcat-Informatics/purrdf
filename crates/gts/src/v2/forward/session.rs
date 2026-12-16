@@ -1257,6 +1257,18 @@ impl EndChain<'_> {
         if suppression && fold == FrameFold::Folded {
             self.authentication.count_folded_suppression(authenticates);
         }
+        if fold == FrameFold::NotContent
+            && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind
+            && malformed.is_none()
+            && link.state != LinkState::Broken
+            && (kind == FrameType::StatePage || decoded.is_some())
+            && let Some(error) =
+                envelope.working_state_error(kind, decoded.unwrap_or_default(), self.registry)
+        {
+            let finding = ContentFinding::Malformed(error);
+            findings.content = Some(finding);
+            fold = FrameFold::Opaque(finding.reason());
+        }
         let mut armed = false;
         if fold == FrameFold::NotContent
             && kind == Some(FrameType::Certification)

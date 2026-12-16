@@ -644,7 +644,7 @@ mod tests {
         Commit,
     }
 
-    /// Read a registry 3 file that holds a frame whose fold stops content,
+    /// Read a registry 4 file that holds a frame whose fold stops content,
     /// healed by the next frame, with every credit: the forward read stops at
     /// the stage the whole read stops at, spends as the whole read does, and
     /// delivers no event of the held frame when it stops. The held frame's
@@ -701,7 +701,7 @@ mod tests {
             )
         };
         let mut writer = RecipientWriter {
-            writer: SegmentWriter::open_registry(Vec::new(), 3, None, None, None, None).unwrap(),
+            writer: SegmentWriter::open_registry(Vec::new(), 4, None, None, None, None).unwrap(),
             keys: FastMap::default(),
             next: 0,
         };

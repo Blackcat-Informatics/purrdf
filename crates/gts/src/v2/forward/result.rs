@@ -741,6 +741,11 @@ impl FrameFold {
                     | FrameType::StructuralIndex
                     | FrameType::Snapshot
                     | FrameType::Certification
+                    | FrameType::Summary
+                    | FrameType::StatePage
+                    | FrameType::Executable
+                    | FrameType::StringIndex
+                    | FrameType::SourceIndex
             )
         ) {
             Self::NotContent

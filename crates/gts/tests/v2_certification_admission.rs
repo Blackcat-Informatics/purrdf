@@ -577,13 +577,12 @@ fn a_storage_item_after_the_carrier_commit_is_contrary_to_its_placement() {
     assert_eq!(forward_findings(&followed), []);
 }
 
-/// Protects P11's use of P2-62: under the carrier's registry three, newer than
-/// this reader's two, a revision above one and a row tag above two make the
-/// frame one of unknown type in both readers. The frozen revision zero and
-/// a tag of zero keep their malformed reasons.
+/// Protects P11 and P2-57: a carrier is a registry three segment, which this
+/// reader declares, so a revision above one and a row tag above two are
+/// values no registry version assigns. Both readers judge them malformed
+/// rather than of unknown type, and the unedited carrier reads clean.
 #[test]
-fn a_newer_registry_carrier_reports_unknown_revisions_and_tags() {
-    use purrdf_gts::v2::UnknownFrameType;
+fn a_registry_three_carrier_refuses_unassigned_revisions_and_tags() {
     use purrdf_gts::v2::forward::{Event, Stream};
     let (offset, original) = archival();
     let carrier = Carrier::parse(&original, offset);
@@ -599,35 +598,28 @@ fn a_newer_registry_carrier_reports_unknown_revisions_and_tags() {
         signers[0] = Value::Array(row);
         with(9, Value::Array(signers))
     };
-    let unknown = [FrameRecordFinding::UnknownType(
-        UnknownFrameType::Noncritical(FrameType::Certification as u64),
-    )];
-    for file in [with(1, Value::from(2_u64)), signer_tag(3)] {
-        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
-            panic!("a v2 file")
-        };
-        assert_eq!(carrier_findings(&graph, offset), unknown);
+    assert_eq!(judge(&carrier.assemble(), offset).0, None);
+    for (file, reason) in [
+        (with(1, Value::from(2_u64)), MalformedReason::OutOfRange),
+        (with(1, Value::from(0_u64)), MalformedReason::OutOfRange),
+        (signer_tag(3), MalformedReason::UnregisteredValue),
+        (signer_tag(0), MalformedReason::UnregisteredValue),
+    ] {
+        assert_eq!(judge(&file, offset).0, Some((11, reason)));
         let mut stream = Stream::new(ReadCapacity::default());
         let mut seen = Vec::new();
         stream
-            .feed(&file, |event| match event {
-                Event::UnknownContent { position: 1, .. } => seen.push(None),
-                Event::MalformedContent {
+            .feed(&file, |event| {
+                if let Event::MalformedContent {
                     position: 1, cause, ..
-                } => seen.push(Some(cause.reason)),
-                _ => {}
+                } = event
+                {
+                    seen.push(cause.reason);
+                }
             })
             .unwrap();
-        assert_eq!(seen, [None]);
+        assert_eq!(seen, [reason]);
     }
-    assert_eq!(
-        judge(&with(1, Value::from(0_u64)), offset).0,
-        Some((11, MalformedReason::OutOfRange))
-    );
-    assert_eq!(
-        judge(&signer_tag(0), offset).0,
-        Some((11, MalformedReason::UnregisteredValue))
-    );
 }
 
 /// The fold records a forward read delivers for the carrier at position one,

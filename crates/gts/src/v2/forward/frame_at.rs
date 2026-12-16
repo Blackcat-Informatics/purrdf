@@ -25,7 +25,7 @@ use crate::v2::{
 };
 
 /// Structural nesting admitted inside one frame.
-const NESTING: usize = 256;
+const NESTING: usize = crate::v2::NESTING_LIMIT;
 
 /// The term and row state that dictionary-dependent frames are read against.
 ///

@@ -198,7 +198,7 @@ impl Default for ReadLimits {
             detection: DetectionCapacity::default(),
             first_generation: crate::reader::GtsReadLimits::DEFAULT,
             second_generation: ReadCapacity::default(),
-            second_generation_nesting_depth: 256,
+            second_generation_nesting_depth: super::NESTING_LIMIT,
             labelling: None,
             work: ReadWork::default(),
         }
@@ -793,10 +793,16 @@ pub fn read_with_signature_inputs<'a>(
             });
         }
         Err(error) => {
-            let mut result = GraphReader::new(bytes, capacity, None, None, signatures)
-                .with_cryptographic_credit(credit)
-                .recover_initial(error, None, &mut evidence)
-                .map(ReadGraph::Second)?;
+            let mut result = GraphReader::new(
+                bytes,
+                capacity,
+                None,
+                Some(super::NESTING_LIMIT),
+                signatures,
+            )
+            .with_cryptographic_credit(credit)
+            .recover_initial(error, None, &mut evidence)
+            .map(ReadGraph::Second)?;
             if let ReadGraph::Second(graph) = &mut result {
                 graph.whole_read_charge.cryptographic_units += evidence.key_input_spent;
             }
@@ -811,12 +817,16 @@ pub fn read_with_signature_inputs<'a>(
     })?;
     let result = match generation {
         Generation::First => Ok(ReadGraph::First(crate::reader::read(bytes, true, None))),
-        Generation::Second | Generation::Unrecognized => {
-            GraphReader::new(bytes, capacity, None, None, signatures)
-                .with_cryptographic_credit(credit)
-                .read_first(opener, generation, &mut evidence)
-                .map(ReadGraph::Second)
-        }
+        Generation::Second | Generation::Unrecognized => GraphReader::new(
+            bytes,
+            capacity,
+            None,
+            Some(super::NESTING_LIMIT),
+            signatures,
+        )
+        .with_cryptographic_credit(credit)
+        .read_first(opener, generation, &mut evidence)
+        .map(ReadGraph::Second),
         generation => Err(ReadError {
             offset: 0,
             failure: ReadFailure::Generation(generation),
@@ -1379,7 +1389,11 @@ fn read_whole_graph<'a>(
                 bytes,
                 capacity,
                 Some((limits.detection, detection_work)),
-                Some(limits.second_generation_nesting_depth),
+                Some(
+                    limits
+                        .second_generation_nesting_depth
+                        .min(super::NESTING_LIMIT),
+                ),
                 signatures,
             )
             .with_cryptographic_credit(limits.work.cryptographic_units)
@@ -1421,7 +1435,11 @@ fn read_whole_graph<'a>(
                 bytes,
                 capacity,
                 Some((limits.detection, detection_work)),
-                Some(limits.second_generation_nesting_depth),
+                Some(
+                    limits
+                        .second_generation_nesting_depth
+                        .min(super::NESTING_LIMIT),
+                ),
                 signatures,
             )
             .with_cryptographic_credit(limits.work.cryptographic_units)
@@ -4104,7 +4122,19 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     result => result?,
                 }
             }
-            FrameType::Snapshot => {}
+            FrameType::Snapshot
+            | FrameType::Summary
+            | FrameType::StringIndex
+            | FrameType::SourceIndex => {}
+            FrameType::StatePage | FrameType::Executable => {
+                let payload = verified_payload(checked.frame.payload.state)?;
+                if let Some(error) = frame.working_state_error(kind, &payload, segment.registry) {
+                    segment.index_content.opaque_frame(Some(kind));
+                    self.graph.left_out += 1;
+                    self.graph
+                        .retain_content_failure(offset, ReadFailure::Wire(error))?;
+                }
+            }
             FrameType::Certification => {
                 let payload = verified_payload(checked.frame.payload.state)?;
                 match super::certification::admission::check_carrier(

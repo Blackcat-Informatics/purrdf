@@ -905,6 +905,19 @@ impl Segment {
             findings.mark_sealing_wire(crate::v2::sealing::FORBIDDEN_INDEX);
             fold = FrameFold::Opaque(OpaqueReason::Malformed);
         }
+        if fold == FrameFold::NotContent
+            && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind
+            && (kind == FrameType::StatePage || inner.is_some())
+            && link.state != LinkState::Broken
+            && checked.malformed.is_none()
+            && let Some(error) =
+                envelope.working_state_error(kind, inner.unwrap_or_default(), self.registry)
+        {
+            let finding =
+                self.reject_content(&envelope, position, ReadFailure::Wire(error), emit)?;
+            findings.content = Some(finding);
+            fold = FrameFold::Opaque(finding.reason());
+        }
         let mut armed = false;
         if fold == FrameFold::NotContent
             && kind == Some(FrameType::Certification)

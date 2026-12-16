@@ -1,0 +1,600 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The registry three frame types the reader recognises (P1 section 3.1,
+//! P2 section 9b, P7 `R11` and P12-4): `summary`, `state_page`,
+//! `executable`, `string_index` and `source_index`.
+//!
+//! A reader that declares registry three reads a valid file of that
+//! registry without an unsupported-registry finding or a damaged frame, and
+//! refuses the values the registry does not assign. Each refusal is paired
+//! with the neighbouring valid value that must still read. The cases are
+//! general semantics and run natively.
+
+use core::num::NonZeroU64;
+
+use purrdf_gts::v2::forward::{Event, FrameFold, Stream};
+use purrdf_gts::v2::{
+    FrameRecordFinding, Header, Item, MalformedReason, RdfGraph, ReadCapacity, ReadGraph, read,
+};
+use purrdf_lex::cbor::{self, Value, head};
+
+const HEADER: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
+const CHECK_REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(3);
+
+const SUMMARY: u64 = 22;
+const STATE_PAGE: u64 = 23;
+const EXECUTABLE: u64 = 24;
+const STRING_INDEX: u64 = 25;
+const SOURCE_INDEX: u64 = 26;
+
+/// One frame after an opener of registry `registry`.
+struct Frame {
+    code: u64,
+    transparent: bool,
+    content: Value,
+    payload: Vec<u8>,
+    storage: Vec<u8>,
+    signatures: Vec<u8>,
+}
+
+impl Frame {
+    fn new(code: u64, content: Value, payload: Vec<u8>) -> Self {
+        Self {
+            code,
+            transparent: code == STATE_PAGE,
+            content,
+            payload,
+            storage: vec![0x81, 1],
+            signatures: vec![0x80],
+        }
+    }
+
+    /// The file: the opener and this frame, linked to it.
+    fn file(&self, registry: u8) -> Vec<u8> {
+        let mut opener = HEADER.to_vec();
+        opener[3] = registry;
+        let identifier = Header::decode(Item::first(&opener).unwrap().unwrap())
+            .unwrap()
+            .identifier()
+            .unwrap();
+        let mut bytes = vec![0x8b, 2];
+        head::write_head(&mut bytes, head::UNSIGNED, self.code).unwrap();
+        bytes.extend([0xf4, 0xf4 + u8::from(self.transparent)]);
+        bytes.extend(cbor::encode(&self.content));
+        head::write_head(&mut bytes, head::UNSIGNED, self.payload.len() as u64).unwrap();
+        head::write_bytes(
+            &mut bytes,
+            &purrdf_hash::blake3::derive_key("gts2 payload", &self.payload),
+        )
+        .unwrap();
+        bytes.extend_from_slice(&self.storage);
+        head::write_bytes(&mut bytes, &self.payload).unwrap();
+        head::write_bytes(&mut bytes, &[0; 32]).unwrap();
+        bytes.extend_from_slice(&self.signatures);
+        let computed = Item::first(&bytes)
+            .unwrap()
+            .unwrap()
+            .frame()
+            .unwrap()
+            .unwrap()
+            .check_link(&identifier, None, CHECK_REGISTRY)
+            .computed_identifier
+            .unwrap();
+        let end = bytes.len() - self.signatures.len();
+        bytes[end - 32..end].copy_from_slice(&computed);
+        opener.extend(bytes);
+        opener
+    }
+}
+
+/// What a whole read says about the one frame of a file.
+#[derive(Debug, PartialEq, Eq)]
+struct Verdict {
+    envelope: Option<MalformedReason>,
+    content: Option<MalformedReason>,
+    clean_segment: bool,
+}
+
+const CLEAN: Verdict = Verdict {
+    envelope: None,
+    content: None,
+    clean_segment: true,
+};
+
+fn judge(file: &[u8]) -> Verdict {
+    let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file")
+    };
+    let wire = graph
+        .frame_wire
+        .iter()
+        .find(|wire| wire.offset == HEADER.len())
+        .unwrap();
+    let (segment, position) = (wire.segment, wire.position);
+    let malformed = |findings: Vec<FrameRecordFinding>| {
+        findings.into_iter().find_map(|finding| match finding {
+            FrameRecordFinding::Malformed(reason) => Some(reason),
+            _ => None,
+        })
+    };
+    Verdict {
+        envelope: malformed(
+            graph
+                .frame_envelope_findings(segment, position)
+                .unwrap()
+                .collect(),
+        ),
+        content: malformed(
+            graph
+                .frame_content_findings(segment, position)
+                .unwrap()
+                .collect(),
+        ),
+        clean_segment: clean(&graph),
+    }
+}
+
+fn clean(graph: &RdfGraph<'_>) -> bool {
+    graph.unsupported_registries.is_empty()
+        && graph.frame_failures.is_empty()
+        && graph.opaque_items.is_empty()
+}
+
+/// The fold state a forward read gives the one frame of a file.
+fn forward_fold(file: &[u8]) -> FrameFold {
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut folds = Vec::new();
+    stream
+        .feed(file, |event| {
+            if let Event::Fold(frame) = event {
+                folds.push(frame.state);
+            }
+        })
+        .unwrap();
+    assert_eq!(folds.len(), 1, "one frame folds");
+    folds[0]
+}
+
+fn uint(value: u64) -> Value {
+    Value::from(value)
+}
+
+fn text(value: &str) -> Value {
+    Value::from(value)
+}
+
+fn array(values: Vec<Value>) -> Value {
+    Value::Array(values)
+}
+
+fn digest() -> Value {
+    Value::Bytes(vec![7; 32])
+}
+
+/// A P4 pin: a blake3 qualified name and a byte length.
+fn pin() -> Value {
+    array(vec![array(vec![uint(1), digest()]), uint(5)])
+}
+
+fn page(revision: u64, bank: u64, coordinate: u64, slot: u64, payload: usize) -> Frame {
+    Frame::new(
+        STATE_PAGE,
+        array(vec![
+            uint(revision),
+            digest(),
+            pin(),
+            uint(bank),
+            uint(coordinate),
+            uint(slot),
+        ]),
+        vec![0; payload],
+    )
+}
+
+fn valid_page() -> Frame {
+    page(2, 0, 0, 9, 9)
+}
+
+fn string_index(scheme: u64, law: u64) -> Frame {
+    Frame::new(
+        STRING_INDEX,
+        array(vec![
+            uint(0),
+            array(vec![uint(1)]),
+            array(vec![uint(1), digest()]),
+            uint(4),
+            uint(scheme),
+            uint(law),
+        ]),
+        vec![0x80],
+    )
+}
+
+fn source_index(family: u64, revision: u64, law: u64) -> Frame {
+    Frame::new(
+        SOURCE_INDEX,
+        array(vec![
+            uint(family),
+            uint(revision),
+            uint(law),
+            uint(0),
+            uint(1),
+        ]),
+        vec![0x80],
+    )
+}
+
+fn summary() -> Frame {
+    Frame::new(SUMMARY, array(vec![uint(0), uint(1)]), vec![0x80])
+}
+
+fn parameter(label: &str, kind: &str, width: u64) -> Value {
+    array(vec![text(label), text(kind), text("one"), uint(width)])
+}
+
+fn grant(id: u64, first: u64, count: u64) -> Value {
+    array(vec![uint(id), uint(first), uint(count)])
+}
+
+struct Descriptor {
+    abi: u64,
+    inputs: Vec<Value>,
+    imports: Vec<&'static str>,
+    reads: Vec<Value>,
+}
+
+impl Descriptor {
+    fn valid() -> Self {
+        Self {
+            abi: 1,
+            inputs: vec![parameter("a", "uint", 4), parameter("b", "bytes", 16)],
+            imports: vec!["input", "output"],
+            reads: vec![grant(1, 0, 4), grant(1, 4, 4), grant(2, 0, 1)],
+        }
+    }
+
+    fn frame(&self, revision: u64) -> Frame {
+        let record = array(vec![
+            text("https://example.org/operation"),
+            array(vec![text("https://example.org/code"), pin()]),
+            text("entry"),
+            text("wasm-core-1"),
+            uint(self.abi),
+            array(vec![text("https://example.org/definition"), pin()]),
+            pin(),
+            pin(),
+            array(self.inputs.clone()),
+            array(vec![parameter("out", "object", 32)]),
+            array(self.imports.iter().map(|label| text(label)).collect()),
+            array(self.reads.clone()),
+            array(vec![]),
+            array(vec![text("effect")]),
+            array(vec![uint(1), uint(2), uint(3), uint(4), uint(5)]),
+        ]);
+        Frame::new(
+            EXECUTABLE,
+            array(vec![uint(revision)]),
+            cbor::encode(&record),
+        )
+    }
+}
+
+/// Protects P1 section 3.1 and P2 section 9b: a registry three file holding
+/// each frame type the registry assigns after the closing indexes reads
+/// with no unsupported-registry finding and no damaged frame, and every one
+/// is `not_content`.
+#[test]
+fn a_registry_three_file_reads_each_assigned_frame_type_clean() {
+    for (name, frame) in [
+        ("summary", summary()),
+        ("state_page", valid_page()),
+        ("executable", Descriptor::valid().frame(1)),
+        ("string_index", string_index(1, 2)),
+        ("source_index", source_index(6, 1, 1)),
+    ] {
+        let file = frame.file(3);
+        assert_eq!(judge(&file), CLEAN, "{name}");
+        assert_eq!(forward_fold(&file), FrameFold::NotContent, "{name}");
+    }
+}
+
+/// Protects P2 section 7: a registry three reader refuses an enumeration
+/// value the registry does not assign, and a segment of a later registry
+/// leaves that value to a reader that knows it.
+#[test]
+fn enumeration_values_above_the_registry_are_refused_only_at_registry_three() {
+    for (name, valid, invalid) in [
+        (
+            "source family",
+            source_index(6, 1, 2),
+            source_index(7, 1, 2),
+        ),
+        (
+            "source revision",
+            source_index(1, 1, 1),
+            source_index(1, 2, 1),
+        ),
+        ("source law", source_index(1, 1, 2), source_index(1, 1, 3)),
+        ("string scheme", string_index(1, 1), string_index(2, 1)),
+        ("string law", string_index(1, 2), string_index(1, 3)),
+    ] {
+        assert_eq!(judge(&valid.file(3)), CLEAN, "{name}: neighbour");
+        let refused = judge(&invalid.file(3));
+        assert_eq!(
+            refused.envelope,
+            Some(MalformedReason::UnregisteredValue),
+            "{name}"
+        );
+        assert_eq!(
+            judge(&invalid.file(4)).envelope,
+            None,
+            "{name}: a later registry"
+        );
+    }
+}
+
+/// Protects P1 section 3.1: a registry three frame type is unregistered
+/// below registry three and a code the registry does not assign is
+/// unregistered at registry three.
+#[test]
+fn frame_type_codes_follow_the_declared_registry() {
+    let mut frame = summary();
+    assert_eq!(judge(&frame.file(3)), CLEAN);
+    assert_eq!(
+        judge(&frame.file(2)).envelope,
+        Some(MalformedReason::UnregisteredValue)
+    );
+    frame.code = 27;
+    assert_eq!(
+        judge(&frame.file(3)).envelope,
+        Some(MalformedReason::UnregisteredValue)
+    );
+}
+
+/// Protects P1 section 3.1: the flags of the registry three types. A
+/// working-state page is transparent and the rest are not; a flag that
+/// differs from the registry column is a forbidden combination.
+#[test]
+fn registry_three_frame_flags_equal_the_registry_columns() {
+    let mut page = valid_page();
+    page.transparent = false;
+    assert_eq!(
+        judge(&page.file(3)).envelope,
+        Some(MalformedReason::ForbiddenCombination)
+    );
+    let mut index = source_index(1, 1, 1);
+    index.transparent = true;
+    assert_eq!(
+        judge(&index.file(3)).envelope,
+        Some(MalformedReason::ForbiddenCombination)
+    );
+}
+
+/// Protects P1 section 3.1: types 23 to 26 store their payload plainly and a
+/// page carries no signature; a summary may store compressed.
+#[test]
+fn plain_storage_and_the_empty_signature_list_are_required_where_stated() {
+    let mut compressed = vec![0x83, 2, 1];
+    head::write_bytes(&mut compressed, &[0; 16]).unwrap();
+    for (name, mut frame) in [
+        ("state_page", valid_page()),
+        ("string_index", string_index(1, 1)),
+        ("source_index", source_index(1, 1, 1)),
+        ("executable", Descriptor::valid().frame(1)),
+    ] {
+        frame.storage.clone_from(&compressed);
+        assert_eq!(
+            judge(&frame.file(3)).envelope,
+            Some(MalformedReason::ForbiddenCombination),
+            "{name}"
+        );
+    }
+    let mut signed = valid_page();
+    let mut list = vec![0x81, 0x83, 2];
+    head::write_bytes(&mut list, &[7; 32]).unwrap();
+    head::write_bytes(&mut list, &[9; 64]).unwrap();
+    signed.signatures = list.clone();
+    assert_eq!(
+        judge(&signed.file(3)).envelope,
+        Some(MalformedReason::ForbiddenCombination)
+    );
+    let mut index = string_index(1, 1);
+    index.signatures = list;
+    assert_eq!(
+        judge(&index.file(3)).envelope,
+        None,
+        "an index can be signed"
+    );
+}
+
+/// Protects P12-4: the content record of a `state_page` at `R11`, its bounds
+/// and the equality of the slot length with the decoded length.
+#[test]
+fn a_state_page_content_is_judged_by_its_bounds_and_decoded_length() {
+    let content = |frame: Frame| judge(&frame.file(3)).content;
+    assert_eq!(
+        content(page(1, 1, 4096, 65872, 65872)),
+        None,
+        "the largest slot"
+    );
+    assert_eq!(content(page(2, 0, 0, 9, 9)), None, "the smallest slot");
+    for (name, frame, reason) in [
+        (
+            "revision 0",
+            page(0, 0, 0, 9, 9),
+            MalformedReason::OutOfRange,
+        ),
+        (
+            "revision 3",
+            page(3, 0, 0, 9, 9),
+            MalformedReason::OutOfRange,
+        ),
+        ("bank 2", page(2, 2, 0, 9, 9), MalformedReason::OutOfRange),
+        (
+            "coordinate 4097",
+            page(2, 0, 4097, 9, 9),
+            MalformedReason::OutOfRange,
+        ),
+        ("slot 8", page(2, 0, 0, 8, 8), MalformedReason::OutOfRange),
+        (
+            "slot 65873",
+            page(2, 0, 0, 65873, 65873),
+            MalformedReason::OutOfRange,
+        ),
+        (
+            "unequal",
+            page(2, 0, 0, 10, 9),
+            MalformedReason::InconsistentCounts,
+        ),
+    ] {
+        assert_eq!(content(frame), Some(reason), "{name}");
+    }
+    assert_eq!(
+        judge(&page(3, 0, 0, 9, 9).file(4)).content,
+        None,
+        "a later registry's revision is left to its reader"
+    );
+}
+
+/// Protects P12-4 and P12-9: a malformed page is opaque in a forward read
+/// and a valid one is not.
+#[test]
+fn a_forward_read_makes_a_malformed_working_state_frame_opaque() {
+    use purrdf_gts::v2::forward::OpaqueReason;
+    assert_eq!(
+        forward_fold(&page(2, 2, 0, 9, 9).file(3)),
+        FrameFold::Opaque(OpaqueReason::Malformed)
+    );
+    assert_eq!(
+        forward_fold(&page(2, 1, 0, 9, 9).file(3)),
+        FrameFold::NotContent
+    );
+    let mut descriptor = Descriptor::valid();
+    descriptor.abi = 0;
+    assert_eq!(
+        forward_fold(&descriptor.frame(1).file(3)),
+        FrameFold::Opaque(OpaqueReason::Malformed)
+    );
+}
+
+/// Protects P12-4 and P12-9: the local checks of an `executable` descriptor.
+/// Each refusal is paired with its valid neighbour.
+#[test]
+fn an_executable_descriptor_is_judged_by_its_local_rules() {
+    let content =
+        |descriptor: &Descriptor, revision| judge(&descriptor.frame(revision).file(3)).content;
+    assert_eq!(content(&Descriptor::valid(), 1), None);
+    assert_eq!(
+        content(&Descriptor::valid(), 2),
+        Some(MalformedReason::OutOfRange),
+        "revision 2"
+    );
+    assert_eq!(
+        content(&Descriptor::valid(), 0),
+        Some(MalformedReason::OutOfRange)
+    );
+
+    let mut abi = Descriptor::valid();
+    abi.abi = 0;
+    assert_eq!(content(&abi, 1), Some(MalformedReason::OutOfRange), "ABI 0");
+
+    let mut repeated = Descriptor::valid();
+    repeated.inputs = vec![parameter("a", "uint", 4), parameter("a", "uint", 8)];
+    assert_eq!(
+        content(&repeated, 1),
+        Some(MalformedReason::UnorderedOrRepeated),
+        "repeated parameter label"
+    );
+
+    for (kind, width, reason) in [
+        ("enum", 4, Some(MalformedReason::ForbiddenCombination)),
+        ("uint", 3, Some(MalformedReason::OutOfRange)),
+        ("object", 31, Some(MalformedReason::OutOfRange)),
+        ("bytes", 0, Some(MalformedReason::OutOfRange)),
+        ("bytes", 65536, None),
+        ("object", 32, None),
+        ("int", 8, None),
+    ] {
+        let mut typed = Descriptor::valid();
+        typed.inputs = vec![parameter("a", kind, width)];
+        assert_eq!(content(&typed, 1), reason, "{kind} of {width} bytes");
+    }
+
+    let mut unordered = Descriptor::valid();
+    unordered.imports = vec!["output", "input"];
+    assert_eq!(
+        content(&unordered, 1),
+        Some(MalformedReason::UnorderedOrRepeated),
+        "imports out of order"
+    );
+
+    let mut overlapping = Descriptor::valid();
+    overlapping.reads = vec![grant(1, 0, 4), grant(1, 3, 2)];
+    assert_eq!(
+        content(&overlapping, 1),
+        Some(MalformedReason::UnorderedOrRepeated),
+        "overlapping grants"
+    );
+    let mut empty = Descriptor::valid();
+    empty.reads = vec![grant(1, 0, 0)];
+    assert_eq!(
+        content(&empty, 1),
+        Some(MalformedReason::OutOfRange),
+        "empty grant"
+    );
+    let mut adjacent = Descriptor::valid();
+    adjacent.reads = vec![grant(1, 0, 4), grant(1, 4, 1), grant(3, 0, 1)];
+    assert_eq!(content(&adjacent, 1), None, "adjacent grants are disjoint");
+}
+
+/// An opener and one top-level item that is not a frame: `depth - 1` open
+/// arrays around an empty array, which stands at `depth`.
+fn nested_item_file(depth: usize) -> Vec<u8> {
+    let mut bytes = HEADER.to_vec();
+    bytes.extend(std::iter::repeat_n(0x81, depth - 1));
+    bytes.push(0x80);
+    bytes
+}
+
+/// Protects P1 section 6.3a: a registry three reader decodes an item at depth
+/// 1024 and refuses the first item at depth 1025 at its first byte, whatever
+/// the caller's capacity. The refusal names the depth that failed and the
+/// bound.
+#[test]
+fn the_nesting_bound_is_one_thousand_and_twenty_four() {
+    use purrdf_gts::v2::{ReadFailure, ReadLimits, read_with_limits};
+
+    let within = nested_item_file(1024);
+    let ReadGraph::Second(graph) = read(&within, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file");
+    };
+    assert_eq!(
+        graph.opaque_items.len(),
+        1,
+        "the item at depth 1024 is judged"
+    );
+
+    let deep = nested_item_file(1025);
+    let error = read(&deep, ReadCapacity::default()).unwrap_err();
+    assert!(
+        matches!(
+            error.failure,
+            ReadFailure::ItemDepth {
+                required: 1025,
+                limit: 1024,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.offset, HEADER.len() + 1024);
+
+    let mut limits = ReadLimits::default();
+    limits.second_generation_nesting_depth = usize::MAX;
+    let error = read_with_limits(&deep, limits).unwrap_err();
+    assert!(
+        matches!(error.failure, ReadFailure::ItemDepth { required: 1025, .. }),
+        "an unlimited capacity does not lift the format bound: {error:?}"
+    );
+}

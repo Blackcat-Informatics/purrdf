@@ -18,11 +18,30 @@ enum Field {
     Media,
     MediaTag,
     Text,
+    /// A registered enumeration value from one through the greatest value
+    /// the registry assigns.
+    Enum(u64),
+    /// The array head of an `option(uint)`.
+    OptionUint,
+    /// The tag of an `option(uint)`.
+    OptionUintTag,
 }
 
-use Field::{Digest, ExternalAlgorithm, ExternalDigest, Media, MediaTag, Record, Runs, Text, Uint};
+use Field::{
+    Digest, Enum, ExternalAlgorithm, ExternalDigest, Media, MediaTag, OptionUint, OptionUintTag,
+    Record, Runs, Text, Uint,
+};
 
 const RUN: &[Field] = &[Record(2), Uint, Uint];
+
+/// The greatest `string_index_scheme` registry version three assigns.
+const STRING_INDEX_SCHEMES: u64 = 1;
+/// The greatest `summary_law` registry version three assigns.
+const SUMMARY_LAWS: u64 = 2;
+/// The greatest `source_index_family` registry version three assigns.
+const SOURCE_INDEX_FAMILIES: u64 = 6;
+/// The greatest `source_index_revision` registry version three assigns.
+const SOURCE_INDEX_REVISIONS: u64 = 1;
 
 /// Registry content grammar, independent of how the caller supplies the bytes.
 #[derive(Debug)]
@@ -32,7 +51,8 @@ pub(in crate::v2) struct ContentShape {
     run_fields: &'static [Field],
     closed: u128,
     option: (usize, u64),
-    media_text: bool,
+    pending: Option<Field>,
+    strict: bool,
     external_algorithm: u64,
     offset: usize,
     token_offset: usize,
@@ -55,6 +75,14 @@ impl ContentShape {
         Self::fields(Some(kind), offset)
     }
 
+    /// The grammar of a registered type for a segment of a later registry:
+    /// an enumeration value above the registry's assignments is a value the
+    /// reader does not know, not a malformed one.
+    pub(in crate::v2) const fn lenient(mut self) -> Self {
+        self.strict = false;
+        self
+    }
+
     pub(in crate::v2) const fn closed(offset: usize) -> Self {
         Self::fields(None, offset)
     }
@@ -63,6 +91,41 @@ impl ContentShape {
         let fields: &[Field] = match frame_type {
             None => &[],
             Some(FrameType::Snapshot | FrameType::Certification) => &[Record(0)],
+            Some(FrameType::Summary) => &[Record(2), Uint, Uint],
+            Some(FrameType::StatePage) => &[
+                Record(6),
+                Uint,
+                Digest,
+                Record(2),
+                Record(2),
+                ExternalAlgorithm,
+                ExternalDigest,
+                Uint,
+                Uint,
+                Uint,
+                Uint,
+            ],
+            Some(FrameType::Executable) => &[Record(1), Uint],
+            Some(FrameType::StringIndex) => &[
+                Record(6),
+                Uint,
+                OptionUint,
+                OptionUintTag,
+                Record(2),
+                ExternalAlgorithm,
+                ExternalDigest,
+                Uint,
+                Enum(STRING_INDEX_SCHEMES),
+                Enum(SUMMARY_LAWS),
+            ],
+            Some(FrameType::SourceIndex) => &[
+                Record(5),
+                Enum(SOURCE_INDEX_FAMILIES),
+                Enum(SOURCE_INDEX_REVISIONS),
+                Enum(SUMMARY_LAWS),
+                Uint,
+                Uint,
+            ],
             Some(FrameType::Terms) => &[Record(4), Uint, Runs, Uint, Uint],
             Some(
                 FrameType::Quads
@@ -99,7 +162,8 @@ impl ContentShape {
             run_fields: &[],
             closed: if frame_type.is_none() { 1 } else { 0 },
             option: (0, 0),
-            media_text: false,
+            pending: None,
+            strict: true,
             external_algorithm: 0,
             offset,
             token_offset: offset,
@@ -130,7 +194,7 @@ impl ContentShape {
     }
 
     fn fields_done(&self) -> bool {
-        self.closed == 0 && self.runs == 0 && !self.media_text && self.fields.is_empty()
+        self.closed == 0 && self.runs == 0 && self.pending.is_none() && self.fields.is_empty()
     }
 
     fn feed_bytes<'a>(&mut self, mut bytes: &'a [u8], prefix: bool) -> Result<&'a [u8], WireError> {
@@ -194,8 +258,8 @@ impl ContentShape {
             }
             return Some(field);
         }
-        if core::mem::take(&mut self.media_text) {
-            return Some(Text);
+        if let Some(field) = self.pending.take() {
+            return Some(field);
         }
         let (&field, rest) = self.fields.split_first()?;
         self.fields = rest;
@@ -239,17 +303,24 @@ impl ContentShape {
                 self.runs = argument;
                 self.run_fields = RUN;
             }
-            Some(Media) if major == array => {
+            Some(Media | OptionUint) if major == array => {
                 if argument == 0 {
                     return Err(wrong_length);
                 }
                 self.option = (offset, argument);
             }
-            Some(MediaTag) if major == uint => {
+            Some(Enum(greatest)) if major == uint => {
+                if argument == 0 || (self.strict && argument > greatest) {
+                    return Err(WireError::new(MalformedReason::UnregisteredValue, offset));
+                }
+            }
+            Some(tag @ (MediaTag | OptionUintTag)) if major == uint => {
                 let (start, count) = self.option;
                 match OptionShape::from_tag(count, start, argument, offset)? {
                     OptionShape::Absent => {}
-                    OptionShape::Present => self.media_text = true,
+                    OptionShape::Present => {
+                        self.pending = Some(if matches!(tag, MediaTag) { Text } else { Uint });
+                    }
                     OptionShape::Unknown { .. } => self.closed = u128::from(count - 1),
                 }
             }
