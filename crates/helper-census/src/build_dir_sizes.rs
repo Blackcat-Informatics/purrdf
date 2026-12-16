@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! `--build-dir-sizes DIR`: report the size of Cargo build-script output.
+//! `--build-dir-sizes DIR`: report the size of Cargo's compilation units.
 //!
 //! `DIR` is a Cargo build directory. Under it, `debug/build/<package>/<hash>/`
-//! is one unit directory: the fingerprint and output of one build-script unit
-//! of one package. The report lists, for each package, the number of unit
+//! is one unit directory: the fingerprint and artifacts of one compilation
+//! unit of one package, such as a library, a test binary or a build script.
+//! The report lists, for each package, the number of unit
 //! directories, their total size in bytes and the largest unit, so a profile
 //! change that inflates this output shows as a number.
 //!
