@@ -30,6 +30,9 @@
 //! The fixtures are the vendored corpus's own `.ttl` files — frozen and
 //! digest-pinned by `scripts/check-corpus-frozen.py` — rather than copies, so
 //! these tests and the corpus cannot drift apart.
+//!
+//! A fixture that cannot be read and one that does not parse fail the run in
+//! different stages, and the last test pins which.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -300,4 +303,89 @@ fn an_ordinary_case_declares_no_constructed_data() {
             .quad_count(),
         1
     );
+}
+
+/// The stage `run::run` reports for a fixture the case declares: a file that
+/// cannot be read is `Setup`, because the engine was never handed the case, and
+/// a file that is there but does not parse is `Evaluation`. Checked at every
+/// loader that reads a fixture: `qt:data`, the `qt:constructDataFile` query, the
+/// `.rif` document a RIF case's data names, and an import that document names.
+/// Each unchanged case runs, so neither failure comes from elsewhere.
+#[test]
+fn an_unreadable_fixture_is_setup_and_an_unparsable_one_is_evaluation() {
+    use run::RunStage::{Evaluation, Setup};
+    let stage = |case: &SparqlTestCase| match run::run(case, None) {
+        Ok(_) => None,
+        Err(failure) => Some(failure.stage),
+    };
+    let missing = bnodes("no-such-fixture.ttl");
+
+    let ordinary = bnodes_case("bnodes-turtle-01");
+    assert_eq!(stage(&ordinary), None);
+    let mut data = ordinary.clone();
+    data.data[0].clone_from(&missing);
+    assert_eq!(stage(&data), Some(Setup), "a missing qt:data file");
+    data.data[0].clone_from(&ordinary.query);
+    assert_eq!(
+        stage(&data),
+        Some(Evaluation),
+        "a qt:data file that is not Turtle"
+    );
+
+    let exported = bnodes_case("bnodes-export-turtle-01");
+    assert_eq!(stage(&exported), None);
+    let with_query = |query: PathBuf| {
+        let mut case = exported.clone();
+        case.construct_data
+            .as_mut()
+            .expect("a constructDataFile case")
+            .query = query;
+        case
+    };
+    assert_eq!(
+        stage(&with_query(missing)),
+        Some(Setup),
+        "a missing constructDataFile query"
+    );
+    assert_eq!(
+        stage(&with_query(bnodes("manifest.ttl"))),
+        Some(Evaluation),
+        "a constructDataFile that is not a query"
+    );
+
+    let entailment = purrdf_testkit::paths::workspace_root!()
+        .join("crates/sparql-conformance/suite/w3c-sparql11/entailment");
+    let rif = manifest::load(&entailment.join("manifest.ttl"))
+        .expect("the entailment manifest must load")
+        .into_iter()
+        .find(|case| case.iri.ends_with("#rif01"))
+        .expect("the entailment manifest declares rif01");
+    assert_eq!(stage(&rif), None);
+    // The `.rif` document is resolved beside the case's data, so a copy of the
+    // data in a directory of its own controls what the run finds there.
+    let dir = std::env::temp_dir().join(format!("purrdf-fixture-stage-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("make the fixture directory");
+    let data = dir.join("rif01.ttl");
+    let document = dir.join("rif01.rif");
+    std::fs::copy(&rif.data[0], &data).expect("copy the RIF case's data");
+    let mut moved = rif;
+    moved.data[0].clone_from(&data);
+    assert_eq!(stage(&moved), Some(Setup), "a missing .rif document");
+    std::fs::write(&document, "<Document").expect("write an unparsable .rif document");
+    assert_eq!(
+        stage(&moved),
+        Some(Evaluation),
+        "a .rif document that does not parse"
+    );
+    // A document whose import is not vendored beside it.
+    std::fs::copy(
+        entailment.join("RDF_Combination_Blank_Node-premise.rif"),
+        &document,
+    )
+    .expect("copy a RIF document with an import");
+    assert_eq!(stage(&moved), Some(Setup), "a missing RIF import");
+    for file in [&document, &data] {
+        std::fs::remove_file(file).expect("remove a fixture copy");
+    }
+    std::fs::remove_dir(&dir).expect("remove the fixture directory");
 }

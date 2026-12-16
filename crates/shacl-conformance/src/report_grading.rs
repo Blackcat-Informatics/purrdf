@@ -406,26 +406,90 @@ fn produced_multiset(report: &ValidationReport) -> Multiset {
 /// No known case panics; the guard stays so a regression reads as a FAIL with a
 /// message instead of a harness abort that hides every later verdict.
 pub fn no_panic<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|payload| {
-        let msg = payload
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied())
-            .unwrap_or("<non-string panic payload>");
-        Err(format!("engine panicked: {msg}"))
-    })
+    match guarded(f) {
+        Guarded::Returned(result) => result,
+        Guarded::Panicked(message) => Err(message),
+    }
+}
+
+/// What a guarded engine call did: it returned, or it panicked.
+#[derive(Debug)]
+pub enum Guarded<T> {
+    /// The call returned this result.
+    Returned(Result<T, String>),
+    /// The call panicked; the message is `engine panicked: <payload>`.
+    Panicked(String),
+}
+
+/// Run `f` as [`no_panic`] does, keeping a panic apart from a returned error,
+/// so a caller can record that the engine panicked rather than refused, and so
+/// a panic never satisfies an expected `sht:Failure`.
+pub fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Guarded<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_or_else(
+        |payload| {
+            let msg = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("<non-string panic payload>");
+            Guarded::Panicked(format!("engine panicked: {msg}"))
+        },
+        Guarded::Returned,
+    )
 }
 
 /// Grade one `sht:Validate` case to a pass (`Ok`) / fail-with-reason (`Err`).
 pub fn run_validate_case(tc: &W3cCase) -> Result<(), String> {
-    grade_against(tc, &tc.expected)
+    run_validate_case_observed(tc).0
+}
+
+/// Grade one case as [`run_validate_case`] does, and name what the engine did
+/// independently of the grade: `report:conforms` or `report:nonconforming`
+/// for a produced report, `refused` for a load or validation error (an
+/// expected `sht:Failure` passes on it), and `panicked` for an engine panic,
+/// which fails whatever the case expects.
+pub fn run_validate_case_observed(tc: &W3cCase) -> (Result<(), String>, &'static str) {
+    grade_against_observed(tc, &tc.expected)
 }
 
 /// Grade one `sht:Validate` case against `expected` — the approved expectation,
 /// or an amended one — with the [`grade`] comparison and the report details the
 /// case itself asks for.
 pub fn grade_against(tc: &W3cCase, expected: &Expected) -> Result<(), String> {
-    let report = no_panic(|| validate_case(tc));
+    grade_against_observed(tc, expected).0
+}
+
+/// Grade as [`grade_against`] does, and name what the engine did as
+/// [`run_validate_case_observed`] names it.
+pub fn grade_against_observed(
+    tc: &W3cCase,
+    expected: &Expected,
+) -> (Result<(), String>, &'static str) {
+    match guarded(|| validate_case(tc)) {
+        Guarded::Panicked(message) => (Err(message), "panicked"),
+        Guarded::Returned(report) => {
+            let observed = observed_of(&report);
+            (grade_report(tc, expected, report), observed)
+        }
+    }
+}
+
+/// What the engine did with a case: a conforming or a non-conforming report,
+/// or a refusal.
+const fn observed_of(report: &Result<ValidationReport, String>) -> &'static str {
+    match report {
+        Ok(report) if report.conforms => "report:conforms",
+        Ok(_) => "report:nonconforming",
+        Err(_) => "refused",
+    }
+}
+
+/// Grade a produced report, or the refusal in its place, against `expected`.
+fn grade_report(
+    tc: &W3cCase,
+    expected: &Expected,
+    report: Result<ValidationReport, String>,
+) -> Result<(), String> {
     grade(
         expected,
         report
@@ -485,4 +549,24 @@ fn multiset_diff(expected: &Multiset, produced: &Multiset) -> String {
         }
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Expected, Guarded, grade, guarded};
+
+    /// A panic is kept apart from a returned error, so it can never stand in
+    /// for the refusal an `sht:Failure` entry expects; a returned error still
+    /// can.
+    #[test]
+    fn a_panic_is_not_a_refusal() {
+        let panicked = guarded::<()>(|| panic!("boom"));
+        assert!(
+            matches!(&panicked, Guarded::Panicked(message) if message == "engine panicked: boom"),
+            "{panicked:?}"
+        );
+        let refused = guarded::<()>(|| Err("refused".to_owned()));
+        assert!(matches!(refused, Guarded::Returned(Err(_))), "{refused:?}");
+        assert_eq!(grade(&Expected::Failure, Err("refused".to_owned())), Ok(()));
+    }
 }

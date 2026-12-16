@@ -119,6 +119,28 @@ impl fmt::Display for VectorError {
 
 impl std::error::Error for VectorError {}
 
+impl purrdf_hash::error::StructuredError for VectorError {
+    purrdf_hash::error_visit! {
+        MissingHeader(key) => "vector-missing-header" { "key" => Code(key) },
+        DuplicateHeader(key) => "vector-duplicate-header" { "key" => Text(key) },
+        MalformedCount(value) => "vector-malformed-count" { "value" => Text(value) },
+        CountMismatch { declared, actual } => "vector-count-mismatch" {
+            "declared" => Unsigned(*declared as u128),
+            "actual" => Unsigned(*actual as u128),
+        },
+        DigestMismatch { declared, actual } => "vector-digest-mismatch" {
+            "declared" => Text(declared),
+            "actual" => Text(actual),
+        },
+        MalformedField { field, reason } => "vector-malformed-field" {
+            "field" => Text(field),
+            "reason" => Message(reason),
+        },
+        EmptyRecord => "vector-empty-record" {},
+        MalformedHeader(text) => "vector-malformed-header" { "text" => Text(text) },
+    }
+}
+
 /// One body record: its 1-based line number and its encoded fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record<'a> {

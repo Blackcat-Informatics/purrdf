@@ -8,6 +8,17 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use purrdf_testkit::cases::{self, CaseRecord, Grade, RowUnit, SliceRecord, Source};
+
+/// The data-r2 root: its origin, its pinned upstream revision and the
+/// specification its cases were written for.
+const SPARQL10: Source<'static> = Source {
+    origin: "W3C rdf-tests sparql10",
+    root: "crates/sparql-conformance/suite/w3c-sparql10",
+    revision: "426c7df4b5d5d292e3ba09dc22e622ea301f230a",
+    profile: "REC-rdf-sparql-query-20080115",
+};
+
 /// Observe the production guard, without adding assertions to its Python bridge.
 fn loaded_receipt(script: &Path, root: &str) -> Output {
     Command::new("python3")
@@ -458,6 +469,67 @@ fn every_vendored_data_r2_file_is_listed_or_an_exact_unlisted_remainder() {
         purrdf_sparql_conformance::compare::compare(&simplified, &outcome, &mut control).is_err(),
         "the reading SPARQL 1.1 settled against does not hold"
     );
+    let slice = "sparql/w3c-sparql10-unlisted";
+    SliceRecord::rust(
+        slice,
+        "SPARQL 1.0 unlisted vendored files",
+        "vendored file",
+        "file role",
+        RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    for (files, role, observed, grade, reason) in [
+        (
+            UNLISTED_ENTRY,
+            "unlisted-entry",
+            "accepted",
+            Grade::Pass,
+            "",
+        ),
+        (
+            &ORPHAN[..1],
+            "orphan-manifest",
+            "refused:manifest",
+            Grade::Inapplicable,
+            "an orphan manifest whose anonymous untyped entries declare no test",
+        ),
+        (
+            &ORPHAN[1..],
+            "orphan-manifest-file",
+            "not-run",
+            Grade::Inapplicable,
+            "named only by the orphan manifest, which declares no test",
+        ),
+        (
+            UNREFERENCED,
+            "unreferenced-payload",
+            "not-run",
+            Grade::Inapplicable,
+            "no manifest names this payload, so no case pairs it with a query and result",
+        ),
+    ] {
+        // The unlisted entry is graded under the FILTER scope SPARQL 1.2 defines
+        // (asserted above); every other file is graded against the SPARQL 1.0
+        // manifests that do or do not name it. The origin and revision stay
+        // the upstream ones either way.
+        let source = if role == "unlisted-entry" {
+            Source {
+                profile: "WD-sparql12-query-20261119",
+                ..SPARQL10
+            }
+        } else {
+            SPARQL10
+        };
+        for file in files {
+            CaseRecord::new(slice, &source, &cases::pin(&root.join(file)), *file)
+                .kind("vendored file")
+                .group(role)
+                .observed(observed)
+                .graded(grade, reason)
+                .emit();
+        }
+    }
     eprintln!(
         "W3C10 UNLISTED: files {}, orphan-manifest-files {}, unreferenced-payloads {}, \
          unlisted-entry-results {}",
@@ -551,6 +623,29 @@ fn the_extended_sort_case_is_graded_against_the_sparql12_order() {
         compare::compare(case, &outcome, &mut control).is_err(),
         "the frozen SPARQL 1.0 order cannot hold under RDF 1.2"
     );
+    let slice = "sparql/w3c-sparql10-superseded";
+    SliceRecord::rust(
+        slice,
+        "SPARQL 1.0 sort order under RDF 1.2",
+        "manifest entry",
+        "manifest",
+        RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    let pin = cases::pin(&root.join("extended-manifest-evaluation.ttl"));
+    CaseRecord::new(
+        slice,
+        &Source {
+            profile: "WD-sparql12-query-20261119",
+            ..SPARQL10
+        },
+        &pin,
+        case.iri.clone(),
+    )
+    .kind(run::case_form(case))
+    .group(pin.path.clone())
+    .emit();
     eprintln!(
         "W3C10 SUPERSEDED: graded {}, sparql12-order {}",
         cases.len(),

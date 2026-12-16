@@ -17,8 +17,12 @@
 //! loss, and the whole corpus is round-tripped (not just a sample); the
 //! XFAIL ledger is empty and any entry must actually fail.
 
+#[path = "support/cases.rs"]
+mod cases;
 #[path = "support/corpus.rs"]
 mod corpus;
+
+use cases::fixture;
 
 use corpus::shex_files;
 use std::collections::BTreeSet;
@@ -104,6 +108,21 @@ fn schemas_shexc_round_trip() {
         // No base for the re-parse: the serialized form must be self-contained.
         let reparsed = parse_shexc(&to_shexc(&original), None);
         let matches = reparsed.as_ref() == Ok(&original);
+        fixture(
+            path,
+            "shexc-round-trip",
+            if matches {
+                "round-trips"
+            } else {
+                "round-trip-mismatch"
+            },
+            !matches,
+            XFAIL_ROUND_TRIP
+                .iter()
+                .find(|(entry, _)| *entry == name)
+                .map(|(_, reason)| *reason),
+            "the schema changed across the ShExC round-trip",
+        );
         if xfail.contains(name.as_str()) {
             if matches {
                 stale_xfails.push(name);

@@ -129,6 +129,31 @@ pub enum TestKind {
     Unknown,
 }
 
+impl TestKind {
+    /// The manifest test type this kind models, as a case record names it.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::QueryEval => "mf:QueryEvaluationTest",
+            Self::UpdateEval => "mf:UpdateEvaluationTest",
+            Self::PositiveSyntax => "mf:PositiveSyntaxTest",
+            Self::NegativeSyntax => "mf:NegativeSyntaxTest",
+            Self::PositiveUpdateSyntax => "mf:PositiveUpdateSyntaxTest",
+            Self::NegativeUpdateSyntax => "mf:NegativeUpdateSyntaxTest",
+            Self::Unknown => "unmodeled",
+        }
+    }
+
+    /// Whether the case's request is a SPARQL Update rather than a query.
+    #[must_use]
+    pub const fn is_update(self) -> bool {
+        matches!(
+            self,
+            Self::UpdateEval | Self::PositiveUpdateSyntax | Self::NegativeUpdateSyntax
+        )
+    }
+}
+
 /// What a [`TestKind::QueryEval`] case expects.
 #[derive(Debug, Clone)]
 pub enum ExpectedResult {

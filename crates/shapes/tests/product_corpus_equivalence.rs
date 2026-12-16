@@ -114,6 +114,8 @@ use purrdf_shapes::product::{
 };
 use purrdf_shapes::shapes::Shapes;
 
+use purrdf_shapes::ShaclProfile;
+use purrdf_testkit::cases::{self, CaseRecord, Grade, Pin, RowUnit, SliceRecord, Source};
 use shacl_corpora::shacl12::{Body, Case12, shacl12_cases};
 use shacl_corpora::{
     Expected, FIRST_PARTY_TOTAL_CASES, W3C_TOTAL_CASES, file_iri, first_party_box_role_vocab,
@@ -264,7 +266,7 @@ struct Loaded {
     data: Arc<RdfDataset>,
     /// The law the case is loaded, restored and validated under: the case's own `profile`
     /// for the W3C entries, the compatibility law for the first-party corpus.
-    profile: purrdf_shapes::ShaclProfile,
+    profile: ShaclProfile,
 }
 
 /// One discovered case, corpus-qualified, with its inputs already loaded (or the
@@ -281,6 +283,10 @@ struct Case {
     /// case that stops loading is a regression, never a bucket-1 entry.
     refusal_is_declared: bool,
     loaded: Result<Loaded, String>,
+    /// The suite the case comes from, for its case record.
+    source: Source<'static>,
+    /// The case's shapes file, pinned for its case record.
+    pin: Pin,
 }
 
 /// What one lane produced: the report's N-Triples plus its result count, or the
@@ -391,7 +397,7 @@ fn load_first_party(case: &shacl_corpora::FirstPartyCase) -> Result<Loaded, Stri
     Ok(Loaded {
         shapes: Arc::new(shapes),
         data,
-        profile: purrdf_shapes::ShaclProfile::LEGACY,
+        profile: ShaclProfile::LEGACY,
     })
 }
 
@@ -445,7 +451,7 @@ fn classify(loaded: &Loaded) -> Bucket {
     let open = |lane: &str| match ShapesProduct::open(&bytes) {
         Ok(view) => Ok(view),
         Err(e) => Err(Bucket::Disagreed(format!(
-            "the product this build just wrote does not open for the {lane} lane: {e}"
+            "the freshly written product does not open for the {lane} lane ({e})"
         ))),
     };
     let admitted = match open("ADMIT")
@@ -454,7 +460,7 @@ fn classify(loaded: &Loaded) -> Bucket {
         Ok(Ok(prepared)) => prepared,
         Ok(Err(e)) => {
             return Bucket::Disagreed(format!(
-                "the product this build just wrote is not admitted by this build: {e}"
+                "the freshly written product is not admitted by this build ({e})"
             ));
         }
         Err(bucket) => return bucket,
@@ -536,6 +542,10 @@ fn line_diff(left: &str, right: &str) -> String {
     lines.join("\n")
 }
 
+/// The matrix row and slice of the product-equivalence lane.
+const ROW: &str = "SHACL prepared-product equivalence";
+const SLICE: &str = "shacl/product-equivalence";
+
 // ── The harness ───────────────────────────────────────────────────────────────
 
 #[test]
@@ -560,6 +570,13 @@ fn product_corpus_equivalence() {
             id: format!("w3c/{}", case.id),
             refusal_is_declared: matches!(case.expected, Expected::Failure),
             loaded: load_w3c(&case),
+            source: Source {
+                origin: "W3C data-shapes",
+                root: "vectors/shacl",
+                revision: shacl_corpora::W3C_SUITE_COMMIT,
+                profile: ShaclProfile::LEGACY.id(),
+            },
+            pin: cases::pin(&case.shapes_path),
         });
     }
     for case in first_party_cases() {
@@ -567,6 +584,13 @@ fn product_corpus_equivalence() {
             id: format!("corpus/{}", case.name),
             refusal_is_declared: false,
             loaded: load_first_party(&case),
+            source: Source {
+                origin: "first-party",
+                root: "crates/shapes/corpus",
+                revision: "first-party",
+                profile: ShaclProfile::LEGACY.id(),
+            },
+            pin: cases::pin(&case.shapes_path),
         });
     }
     for case in shacl12_cases()
@@ -581,6 +605,13 @@ fn product_corpus_equivalence() {
             refusal_is_declared: matches!(case.expected, Expected::Failure),
             loaded: load_w3c(&case),
             id,
+            source: Source {
+                origin: "W3C shacl12-test-suite, SHACL root",
+                root: "vectors/shacl12/tests",
+                revision: shacl_corpora::shacl12::W3C12_SUITE_COMMIT,
+                profile: ShaclProfile::ED_20261126.id(),
+            },
+            pin: cases::pin(&case.shapes_path),
         });
     }
     assert_eq!(
@@ -619,8 +650,20 @@ fn product_corpus_equivalence() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
 
+    SliceRecord::rust(
+        SLICE,
+        ROW,
+        "shapes graph",
+        "corpus",
+        RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
     for case in &cases {
         let id = case.id.as_str();
+        let record = CaseRecord::new(SLICE, &case.source, &case.pin, id)
+            .kind("shapes graph")
+            .group(id.split('/').next().unwrap_or(id));
         let bucket = match &case.loaded {
             Err(reason) => Bucket::Unloadable(reason.clone()),
             Ok(loaded) => classify(loaded),
@@ -628,6 +671,21 @@ fn product_corpus_equivalence() {
 
         match bucket {
             Bucket::Unloadable(reason) => {
+                let (grade, why) = if case.refusal_is_declared {
+                    (
+                        Grade::Inapplicable,
+                        "the corpus declares the shapes graph a validation failure, so no product lane can compare it".to_owned(),
+                    )
+                } else {
+                    (
+                        Grade::Fail,
+                        format!(
+                            "the shapes graph does not load and the corpus declares no failure: {}",
+                            reason.lines().next().unwrap_or_default()
+                        ),
+                    )
+                };
+                record.observed("refused:load").graded(grade, why).emit();
                 unloadable += 1;
                 unloadable_cases.push((id, reason.clone()));
                 if !case.refusal_is_declared {
@@ -642,6 +700,29 @@ fn product_corpus_equivalence() {
                 }
             }
             Bucket::Refused(error) => {
+                // A refusal is an expected failure only when the ledger declares it
+                // on this very dimension; anything else is a regression.
+                let declared = refusal_ledger
+                    .get(id)
+                    .filter(|(expected, _)| *expected == error.dimension());
+                let record = record.observed(format!("refused:{}", error.dimension().label()));
+                match declared {
+                    Some((_, reason)) => record
+                        .graded(
+                            Grade::Xfail,
+                            format!("product writer refusal on {}: {reason}", error.dimension()),
+                        )
+                        .emit(),
+                    None => record
+                        .graded(
+                            Grade::Fail,
+                            format!(
+                                "product writer refusal on {} is not declared in REFUSAL_LEDGER",
+                                error.dimension()
+                            ),
+                        )
+                        .emit(),
+                }
                 refused += 1;
                 *dimensions.entry(error.dimension().label()).or_insert(0) += 1;
                 match refusal_ledger.get(id) {
@@ -666,13 +747,20 @@ fn product_corpus_equivalence() {
                 }
             }
             Bucket::Agreed(outcome) => {
+                let record = record.observed(if outcome.answer.is_ok() {
+                    "agreed:report"
+                } else {
+                    "agreed:error"
+                });
                 agreed += 1;
+                let ledgered = refusal_ledger.get(id);
+                let undeclared_error = outcome.answer.is_err() && !case.refusal_is_declared;
                 if let Ok((_, results)) = &outcome.answer {
                     agreed_on_report += 1;
                     if *results > 0 {
                         agreed_with_results += 1;
                     }
-                } else if !case.refusal_is_declared {
+                } else if undeclared_error {
                     errors.push(format!(
                         "ERRORED [{id}]: the three lanes agree on a validation error, and the \
                          corpus does not DECLARE `mf:result sht:Failure` for this case; only a \
@@ -680,15 +768,25 @@ fn product_corpus_equivalence() {
                         outcome.summary()
                     ));
                 }
-                if let Some((dimension, reason)) = refusal_ledger.get(id) {
+                if let Some((dimension, reason)) = ledgered {
                     errors.push(format!(
                         "XPACK [{id}]: REFUSAL_LEDGER says the writer refuses this shapes graph \
                          on `{dimension}`, but it packs now and all three lanes agree. Remove the \
                          entry — a stale ledger hides the next real refusal. (reason was: {reason})"
                     ));
                 }
+                let (grade, reason) = agreed_grade(
+                    ledgered.is_some(),
+                    undeclared_error,
+                    outcome.summary().lines().next().unwrap_or_default(),
+                );
+                record.graded(grade, reason).emit();
             }
             Bucket::Disagreed(detail) => {
+                record
+                    .observed("disagreed")
+                    .graded(Grade::Fail, detail.lines().next().unwrap_or_default())
+                    .emit();
                 disagreed += 1;
                 errors.push(format!("DISAGREE [{id}]: {detail}"));
             }
@@ -776,5 +874,40 @@ fn product_corpus_equivalence() {
         agreed_with_results, AGREED_WITH_RESULTS_CASES,
         "the number of agreed reports carrying at least one validation result moved; an \
          empty report is agreed on by any two lanes that both lost the shapes graph"
+    );
+}
+
+/// The grade of a case on which the three lanes agree. A `REFUSAL_LEDGER` entry for a graph
+/// that now packs is an unexpected pass, and an agreed error the corpus does not declare is a
+/// failure; every other agreement is a pass.
+fn agreed_grade(
+    stale_ledger_entry: bool,
+    undeclared_error: bool,
+    summary: &str,
+) -> (Grade, String) {
+    if stale_ledger_entry {
+        (Grade::Xpass, String::new())
+    } else if undeclared_error {
+        (Grade::Fail, summary.to_owned())
+    } else {
+        (Grade::Pass, String::new())
+    }
+}
+
+/// Agreement is graded against the ledger and the corpus declaration: the stale entry and the
+/// undeclared error are not passes, and the neighbouring plain agreement is.
+#[test]
+fn an_agreed_case_is_graded_against_the_ledger_and_the_declaration() {
+    assert_eq!(
+        agreed_grade(false, false, "s"),
+        (Grade::Pass, String::new())
+    );
+    assert_eq!(
+        agreed_grade(true, false, "s"),
+        (Grade::Xpass, String::new())
+    );
+    assert_eq!(
+        agreed_grade(false, true, "s"),
+        (Grade::Fail, "s".to_owned())
     );
 }

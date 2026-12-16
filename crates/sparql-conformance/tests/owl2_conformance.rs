@@ -71,6 +71,112 @@ const EXPECTED_EXCLUDED: usize = 220;
 /// entering the excluded set.
 const EXPECTED_EXCLUDED_NON_TERMINATING: usize = 0;
 
+/// The date and provenance of the measurement `census.tsv`'s `dl_probe`
+/// column records for every consistency-shaped case this corpus does not vendor.
+const DL_PROBE: &str = "2026-08-10 release-build probe, one process per case, 40 s ceiling; \
+     crates/sparql-conformance/entailment-suite/w3c-owl2-rl/PROVENANCE.md, census.tsv dl_probe";
+
+/// The case type a census row's `otest:` types make it for the DL lane.
+fn consistency_kind(otest_types: &str) -> String {
+    let types: Vec<&str> = otest_types.split(';').collect();
+    if types.contains(&"InconsistencyTest") {
+        "otest:InconsistencyTest".to_owned()
+    } else if types.contains(&"ConsistencyTest") {
+        "otest:ConsistencyTest".to_owned()
+    } else {
+        format!("otest:{}", types.first().copied().unwrap_or("none"))
+    }
+}
+
+/// One case record per upstream census entry: the graded cases with this run's
+/// answer, the consistency-shaped cases this corpus does not vendor as
+/// unattempted with their dated probe, and the other entries as inapplicable.
+fn emit_case_records(summary: &owl2::Owl2Summary) {
+    use purrdf_testkit::cases::{self, CaseRecord, Grade, RowUnit, SliceRecord, Source};
+    let slice = "owl2/dl-consistency";
+    SliceRecord::rust(
+        slice,
+        "Entailment (OWL 2 DL consistency)",
+        "W3C OWL 2 census entry",
+        "DL corpus disposition",
+        RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    let census_root = owl2_rl::suite_root();
+    let census = owl2_rl::read_census(&census_root).expect("read the OWL 2 census");
+    let census_pin = cases::pin(&census_root.join("census.tsv"));
+    let census_source = Source {
+        origin: "W3C OWL 2 test suite",
+        root: "crates/sparql-conformance/entailment-suite/w3c-owl2-rl",
+        revision: "w3c-2009-11-archive",
+        profile: "REC-owl2-direct-semantics-20121211",
+    };
+    let vendored_source = Source {
+        root: "crates/sparql-conformance/entailment-suite/w3c-owl2",
+        ..census_source
+    };
+    for row in &census {
+        let record = match row.dl_corpus.as_str() {
+            "graded" => {
+                let graded = summary
+                    .cases
+                    .iter()
+                    .find(|case| case.name == row.case)
+                    .unwrap_or_else(|| panic!("census case {} is graded but not run", row.case));
+                let pin = cases::pin(&owl2::suite_root().join(&row.case).join("profile.json"));
+                let (observed, agrees, reason) = match &graded.grade {
+                    owl2::Grade::Agree => (
+                        format!("decided:{}", graded.published.label()),
+                        true,
+                        String::new(),
+                    ),
+                    owl2::Grade::Disagree { got, .. } => (
+                        format!("decided:{}", got.label()),
+                        false,
+                        format!("published {}", graded.published.label()),
+                    ),
+                    owl2::Grade::Withhold(why) => (
+                        "withheld".to_owned(),
+                        false,
+                        why.lines().next().unwrap_or_default().to_owned(),
+                    ),
+                };
+                let (grade, reason) = match (agrees, graded.ledgered) {
+                    (true, None) => (Grade::Pass, reason),
+                    (true, Some(gap)) => (Grade::Xpass, gap.label().to_owned()),
+                    (false, Some(gap)) => (Grade::Xfail, gap.label().to_owned()),
+                    (false, None) => (Grade::Fail, reason),
+                };
+                let kind = match graded.published {
+                    Verdict::Consistent => "otest:ConsistencyTest",
+                    Verdict::Inconsistent => "otest:InconsistencyTest",
+                };
+                CaseRecord::new(slice, &vendored_source, &pin, row.case.clone())
+                    .kind(kind)
+                    .observed(observed)
+                    .graded(grade, reason)
+            }
+            "not-vendored" => CaseRecord::new(slice, &census_source, &census_pin, row.case.clone())
+                .kind(consistency_kind(&row.otest_types))
+                .observed(format!("probe:{}", row.dl_probe))
+                .graded(
+                    Grade::Unattempted,
+                    "a consistency-shaped case the DL corpus does not vendor",
+                )
+                .probe(DL_PROBE),
+            other => CaseRecord::new(slice, &census_source, &census_pin, row.case.clone())
+                .kind(consistency_kind(&row.otest_types))
+                .observed("not-run")
+                .graded(
+                    Grade::Inapplicable,
+                    format!("census disposition {other}: not a consistency-shaped case"),
+                ),
+        };
+        record.group(row.dl_corpus.clone()).emit();
+    }
+}
+
 /// Grade the whole vendored corpus and emit the matrix scoreboard line.
 #[test]
 fn owl2_dl_consistency_conformance() {
@@ -112,6 +218,7 @@ fn owl2_dl_consistency_conformance() {
         eprintln!("[w3c-owl2]   non-terminating: {case}");
     }
     eprintln!("{}", excluded.scoreboard_line());
+    emit_case_records(&summary);
     assert_eq!(
         (excluded.total, excluded.non_terminating),
         (EXPECTED_EXCLUDED, EXPECTED_EXCLUDED_NON_TERMINATING),

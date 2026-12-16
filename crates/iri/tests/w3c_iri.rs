@@ -16,7 +16,18 @@
 //! string is a valid IRI but not a valid (ASCII-only) URI, it appears in
 //! [`valid_iri_only`].
 
+#[path = "support/vectors.rs"]
+mod vectors;
+
 use purrdf_iri::{parse, parse_uri};
+
+const FILE: &str = "w3c_iri.rs";
+
+/// Grade one vector by the engine's answer and return whether it matched.
+fn graded(table: &str, input: &str, observed: &str, ok: bool) -> bool {
+    vectors::vector(FILE, table, input, observed, ok);
+    ok
+}
 
 /// Absolute references that are valid in BOTH URI and IRI mode (pure ASCII).
 #[test]
@@ -40,10 +51,18 @@ fn valid_uris_and_iris() {
         "http://example.com:8080/over/there",
         "https://example.com/a//b///c", // empty segments are legal
     ];
+    let mut wrong = Vec::new();
     for s in valid {
-        assert!(parse(s).is_ok(), "IRI parse should accept {s:?}");
-        assert!(parse_uri(s).is_ok(), "URI parse should accept {s:?}");
+        let (iri, uri) = (parse(s).is_ok(), parse_uri(s).is_ok());
+        let observed = if iri && uri { "accepted" } else { "refused" };
+        if !graded("valid_uris_and_iris", s, observed, iri && uri) {
+            wrong.push(s);
+        }
     }
+    assert!(
+        wrong.is_empty(),
+        "IRI and URI parse should accept {wrong:?}"
+    );
 }
 
 /// Valid as an IRI (RFC-3987 ucschar) but NOT as an ASCII-only URI.
@@ -55,13 +74,22 @@ fn valid_iri_only() {
         "http://example.org/Дюрst", // Cyrillic in path
         "http://r\u{00e4}ksm\u{00f6}rg\u{00e5}s.example", // Latin-1 supplement host
     ];
+    let mut wrong = Vec::new();
     for s in iri_only {
-        assert!(parse(s).is_ok(), "IRI parse should accept {s:?}");
-        assert!(
-            parse_uri(s).is_err(),
-            "URI parse must reject non-ASCII {s:?}"
-        );
+        let (iri, uri) = (parse(s).is_ok(), parse_uri(s).is_ok());
+        let observed = match (iri, uri) {
+            (true, false) => "iri-only",
+            (true, true) => "iri-and-uri",
+            (false, _) => "refused",
+        };
+        if !graded("valid_iri_only", s, observed, iri && !uri) {
+            wrong.push(s);
+        }
     }
+    assert!(
+        wrong.is_empty(),
+        "IRI parse should accept and URI parse must reject {wrong:?}"
+    );
 }
 
 /// Strings the IRI grammar must REJECT (negative corpus). Each is invalid in IRI
@@ -88,7 +116,13 @@ fn invalid_iris_are_rejected() {
         "http://h:12x/",                 // non-digit port
         "3com:foo",                      // path-noscheme ':' in first segment
     ];
+    let mut wrong = Vec::new();
     for s in invalid {
-        assert!(parse(s).is_err(), "IRI parse must reject {s:?}");
+        let refused = parse(s).is_err();
+        let observed = if refused { "refused" } else { "accepted" };
+        if !graded("invalid_iris_are_rejected", s, observed, refused) {
+            wrong.push(s);
+        }
     }
+    assert!(wrong.is_empty(), "IRI parse must reject {wrong:?}");
 }

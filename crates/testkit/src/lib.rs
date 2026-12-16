@@ -17,6 +17,10 @@
 //! * [`vectors`] — frozen differential vectors: a line format whose header
 //!   carries a SHA-256 of its own body, a recorder that writes it, and a replay
 //!   that names the first record an implementation disagrees with.
+//! * [`cases`] — conformance case records: the line a harness prints for
+//!   every slice and graded case, the committed inventory they are collected
+//!   into, the drift check between two inventories, and the replay of a
+//!   pinned slice by a peer engine.
 //! * [`harness`] — a libtest-compatible runner for `harness = false` targets:
 //!   the same console lines, the same tally line, the same flags, parallel
 //!   execution and per-case panic isolation, with [`harness_main!`] for a
@@ -70,6 +74,7 @@
 #![cfg_attr(target_arch = "wasm32", deny(unsafe_code))]
 
 pub mod bench;
+pub mod cases;
 pub mod error_capture;
 pub mod exact;
 pub mod golden;
