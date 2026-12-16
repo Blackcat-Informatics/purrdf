@@ -31,11 +31,10 @@ struct Row {
     width: usize,
 }
 
-/// A list's encoded count, its offset and its first two rows.
+/// A list's offset and its first two rows.
 #[derive(Clone, Copy)]
 struct Rows {
     offset: usize,
-    count: u64,
     first: [Option<Row>; 2],
 }
 
@@ -270,30 +269,23 @@ pub(in crate::v2) fn check_payload(
         header_offset,
         newer,
     )?;
+    let archival = statement.policy == 2;
+    let rows = 1 + u64::from(archival);
+    // List counts are judged at the list head, before any element.
     let signatures_offset = fields.offset();
-    let signatures = fields.array()?;
-    for _ in 0..signatures {
+    if fields.array()? != rows {
+        return Err(WireError::new(MalformedReason::InconsistentCounts, signatures_offset).into());
+    }
+    for _ in 0..rows {
         fields.bytes()?;
     }
     let timestamp_offset = fields.offset();
     let timestamp = fields.option(Fields::bytes)?.is_some();
-    let crls_offset = fields.offset();
-    let crls = fields.array()?;
-    for _ in 0..crls {
-        fields.bytes()?;
-    }
-    fields.finish()?;
-
-    let archival = statement.policy == 2;
-    let rows = 1 + u64::from(archival);
-    check_rows(statement.hashes, rows, newer)?;
-    check_rows(statement.signers, rows, newer)?;
-    if signatures != rows {
-        return Err(WireError::new(MalformedReason::InconsistentCounts, signatures_offset).into());
-    }
     if timestamp != archival {
         return Err(WireError::new(MalformedReason::ForbiddenCombination, timestamp_offset).into());
     }
+    let crls_offset = fields.offset();
+    let crls = fields.array()?;
     if crls > MAX_CRLS {
         return Err(WireError::new(MalformedReason::OutOfRange, crls_offset).into());
     }
@@ -309,7 +301,12 @@ pub(in crate::v2) fn check_payload(
             return Err(WireError::new(MalformedReason::InconsistentCounts, crls_offset).into());
         }
     }
-    Ok(())
+    for _ in 0..crls {
+        fields.bytes()?;
+    }
+    fields.finish()?;
+    check_rows(statement.hashes, newer)?;
+    check_rows(statement.signers, newer)
 }
 
 fn check_statement(
@@ -369,8 +366,9 @@ fn check_statement(
     if fields.uint()? != header_offset {
         return Err(WireError::new(InconsistentCounts, at).into());
     }
-    let hashes = read_rows(&mut fields)?;
-    let signers = read_rows(&mut fields)?;
+    let rows = 1 + u64::from(policy == 2);
+    let hashes = read_rows(&mut fields, rows)?;
+    let signers = read_rows(&mut fields, rows)?;
     fields.finish()?;
     Ok(Statement {
         policy,
@@ -381,10 +379,14 @@ fn check_statement(
     })
 }
 
-/// Read a list of `[tag, bytes]` rows for shape, retaining the first two.
-fn read_rows(fields: &mut Fields<'_>) -> Result<Rows, WireError> {
+/// Read a list of `[tag, bytes]` rows for shape, retaining the first two. A
+/// count other than `expected` is reported at the list head, before any row.
+fn read_rows(fields: &mut Fields<'_>, expected: u64) -> Result<Rows, WireError> {
     let offset = fields.offset();
     let count = fields.array()?;
+    if count != expected {
+        return Err(WireError::new(MalformedReason::InconsistentCounts, offset));
+    }
     let mut first = [None; 2];
     for index in 0..count {
         let at = fields.offset();
@@ -401,24 +403,16 @@ fn read_rows(fields: &mut Fields<'_>) -> Result<Rows, WireError> {
             });
         }
     }
-    Ok(Rows {
-        offset,
-        count,
-        first,
-    })
+    Ok(Rows { offset, first })
 }
 
-/// Compare one row list with the policy: count, then widths and tags, then
-/// order, then the exact list. Under a `newer` registry a nonzero tag other
+/// Compare one row list, whose count the policy already fixed, with the
+/// policy: widths and tags, then order, then the exact list. Under a `newer` registry a nonzero tag other
 /// than one or two is an unknown value.
-fn check_rows(rows: Rows, expected: u64, newer: bool) -> Result<(), ContentError> {
+fn check_rows(rows: Rows, newer: bool) -> Result<(), ContentError> {
     use MalformedReason::{
-        ForbiddenCombination, InconsistentCounts, UnorderedOrRepeated, UnregisteredValue,
-        WrongLength,
+        ForbiddenCombination, UnorderedOrRepeated, UnregisteredValue, WrongLength,
     };
-    if rows.count != expected {
-        return Err(WireError::new(InconsistentCounts, rows.offset).into());
-    }
     let present = rows.first.iter().flatten();
     for row in present.clone() {
         if row.width != DIGEST_WIDTH {

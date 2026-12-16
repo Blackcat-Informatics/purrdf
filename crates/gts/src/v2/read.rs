@@ -1602,6 +1602,9 @@ enum Unit<'a> {
 
 struct GraphFrame<'a> {
     offset: usize,
+    /// The items the read had counted through this frame, not those it had
+    /// already counted ahead of it.
+    items_through: u64,
     envelope: FrameEnvelope<'a>,
     checked: FrameCheck<'a>,
 }
@@ -3414,6 +3417,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     })?;
                 let frame = GraphFrame {
                     offset,
+                    items_through: self.items
+                        - items.complete.len() as u64
+                        - u64::from(items.region_counted),
                     envelope,
                     checked,
                 };
@@ -3523,6 +3529,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     ) -> Result<(), ReadError> {
         let GraphFrame {
             offset,
+            items_through,
             envelope,
             checked,
         } = frame;
@@ -3654,7 +3661,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         let covered = effective.is_some();
         let left_out = self.graph.left_out;
         let mut valid_commit = false;
-        match self.observe_frame(envelope, checked, offset, segment) {
+        match self.observe_frame(envelope, checked, (offset, items_through), segment) {
             Ok(true) => {
                 valid_commit = true;
                 self.graph.frame_wire[wire].profile.valid_commit = true;
@@ -3751,7 +3758,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         &mut self,
         frame: FrameEnvelope<'a>,
         checked: FrameCheck<'a>,
-        offset: usize,
+        (offset, items_through): (usize, u64),
         segment: &mut Segment<'a>,
     ) -> Result<bool, ReadFailure> {
         let mut checked = checked;
@@ -4114,7 +4121,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     (
                         segment.registry,
                         self.source_failure.is_none(),
-                        self.item_limit.saturating_sub(self.items),
+                        self.item_limit.saturating_sub(items_through),
                     ),
                 ) {
                     Ok(()) => {}

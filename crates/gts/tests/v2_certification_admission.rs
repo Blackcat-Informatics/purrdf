@@ -1010,3 +1010,88 @@ fn carrier_placement_is_judged_only_from_admitted_items() {
     assert_eq!(placement(admitting_certification + 1), Some(false));
     assert_eq!(placement(u64::MAX), Some(true));
 }
+
+/// Protects P11 §1.1 step 3, "check list counts before elements": a list of
+/// the wrong size is `inconsistent_counts` at its head even when an element is
+/// malformed, while a list of the right size reports its malformed element.
+#[test]
+fn list_counts_are_checked_before_list_elements() {
+    let (offset, original) = archival();
+    let carrier = Carrier::parse(&original, offset);
+    let integer = Value::from(0_u64);
+    let judged = |edit: &dyn Fn(&mut Carrier)| {
+        let mut edited = carrier.clone();
+        edit(&mut edited);
+        judge(&edited.assemble(), offset).0
+    };
+
+    // One entry instead of two, and it is an integer.
+    assert_eq!(
+        judged(&|c| c.certification[1] = Value::Array(vec![integer.clone()])),
+        Some((11, MalformedReason::InconsistentCounts))
+    );
+    // Two entries, the second an integer: the element is reported.
+    let mut signatures = array(&carrier.certification[1]);
+    signatures[1] = integer.clone();
+    assert_eq!(
+        judged(&|c| c.certification[1] = Value::Array(signatures.clone())),
+        Some((11, MalformedReason::WrongType))
+    );
+    // Hash and signer lists with one malformed row.
+    for slot in [8, 9] {
+        assert_eq!(
+            judged(&|c| c.statement[slot] = Value::Array(vec![integer.clone()])),
+            Some((11, MalformedReason::InconsistentCounts)),
+            "statement list {slot}"
+        );
+    }
+}
+
+/// Protects the placement judgement of a healed carrier: the item budget is
+/// measured from the carrier, so the healing witness is not charged again and
+/// a contrary item the budget admits gives the same finding as for a linked
+/// carrier.
+#[test]
+fn a_healed_carrier_is_placed_by_the_same_budget_as_a_linked_one() {
+    let (offset, original) = archival();
+    let mut carrier = Carrier::parse(&original, offset);
+    carrier.index_after_commit = true;
+    let linked = carrier.assemble();
+    let at = offset + HEADER.len();
+    let length = Item::first(&linked[at..]).unwrap().unwrap().bytes().len();
+    // The stored identifier ends before the one-byte empty signature list.
+    let mut healed = linked.clone();
+    healed[at + length - 2] ^= 1;
+    let placement = |file: &[u8], items: u64| {
+        let capacity = ReadCapacity {
+            items,
+            ..ReadCapacity::default()
+        };
+        let ReadGraph::Second(graph) = read(file, capacity).unwrap() else {
+            panic!("a v2 file")
+        };
+        graph
+            .frame_wire
+            .iter()
+            .find(|wire| wire.offset == at)
+            .map(|wire| {
+                graph
+                    .frame_content_findings(wire.segment, wire.position)
+                    .unwrap()
+                    .any(|finding| {
+                        finding
+                            == FrameRecordFinding::Malformed(MalformedReason::ForbiddenCombination)
+                    })
+            })
+    };
+    let admitting = |file: &[u8]| {
+        (1..64)
+            .find(|&items| placement(file, items).is_some())
+            .expect("a budget admits the certification")
+    };
+    for file in [&linked, &healed] {
+        let first = admitting(file);
+        assert_eq!(placement(file, first + 1), Some(false));
+        assert_eq!(placement(file, first + 2), Some(true));
+    }
+}
