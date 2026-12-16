@@ -50,42 +50,98 @@ const VECTOR_COUNT: usize = 39;
 /// scoped projection keeps those entries distinct from all authored labels.
 const KNOWN_DIVERGENCES: [&str; 1] = ["15b-anon-bnode-union"];
 
-fn assert_blank_spelling_only(mut produced: Value, declared: &Value, frozen: &str) {
-    fn dataset(quads: &Value) -> std::sync::Arc<purrdf_rdf::ir::RdfDataset> {
-        let lines = quads.as_array().expect("oracle N-Quads array");
+/// Whether `produced` differs from the frozen oracle only by the spelling of
+/// its blank nodes: the same number of N-Quads lines, isomorphic datasets, and
+/// every other oracle byte equal. `Err` names the first check that fails, in
+/// the words of the assertion it stands for.
+fn blank_spelling_only(mut produced: Value, declared: &Value, frozen: &str) -> Result<(), String> {
+    fn dataset(
+        quads: &Value,
+        side: &str,
+    ) -> Result<std::sync::Arc<purrdf_rdf::ir::RdfDataset>, String> {
+        let lines = quads
+            .as_array()
+            .ok_or_else(|| format!("{side}: oracle N-Quads array"))?;
         let mut document = String::new();
         for line in lines {
-            document.push_str(line.as_str().expect("one N-Quads line"));
+            document.push_str(
+                line.as_str()
+                    .ok_or_else(|| format!("{side}: one N-Quads line"))?,
+            );
             document.push('\n');
         }
         parse_dataset(document.as_bytes(), "application/n-quads", None)
-            .expect("valid oracle N-Quads")
+            .map_err(|error| format!("{side}: valid oracle N-Quads: {error}"))
     }
 
-    let actual = dataset(&produced["nquads"]);
-    let expected = dataset(&declared["nquads"]);
+    let actual = dataset(&produced["nquads"], "produced")?;
+    let expected = dataset(&declared["nquads"], "frozen")?;
+    let lines = |value: &Value| value["nquads"].as_array().map(Vec::len);
+    if lines(&produced) != lines(declared) {
+        return Err(format!(
+            "the projection retains the number of lines: produced {:?}, frozen {:?}",
+            lines(&produced),
+            lines(declared)
+        ));
+    }
+    let isomorphic = datasets_isomorphic(
+        &actual,
+        &expected,
+        &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
+    )
+    .map_err(|error| format!("compare frozen and projected anonymous-node datasets: {error}"))?;
+    if !isomorphic {
+        return Err("the anonymous blank-node divergence is only a change of spelling".to_owned());
+    }
+    *produced
+        .get_mut("nquads")
+        .ok_or_else(|| "produced N-Quads field".to_owned())? = declared["nquads"].clone();
+    let rendered = render_expected_json(&produced);
+    if rendered != frozen {
+        return Err(format!(
+            "all other frozen oracle bytes agree:\nproduced: {rendered}\nfrozen: {frozen}"
+        ));
+    }
+    Ok(())
+}
+
+/// A ledgered divergence is excused only when it is a change of blank-node
+/// spelling. A pure respelling is `Ok`; a different graph, the same graph on a
+/// different number of lines, and a respelling whose other oracle bytes differ
+/// are each an `Err` from their own check.
+#[test]
+fn a_ledgered_divergence_beyond_blank_spelling_is_an_error() {
+    let fold = |lines: &[&str]| {
+        let quoted: Vec<String> = lines.iter().map(|line| format!("{line:?}")).collect();
+        purrdf_lex::json::read(&format!("{{\"nquads\":[{}]}}", quoted.join(",")))
+            .expect("a well-formed fold")
+    };
+    let frozen_lines = ["_:a <http://example.org/p> _:b ."];
+    let frozen = render_expected_json(&fold(&frozen_lines));
+    let declared = fold(&frozen_lines);
+    let respelled = ["_:x <http://example.org/p> _:y ."];
     assert_eq!(
-        produced["nquads"]
-            .as_array()
-            .expect("produced N-Quads")
-            .len(),
-        declared["nquads"].as_array().expect("frozen N-Quads").len(),
-        "the projection retains the number of lines",
+        blank_spelling_only(fold(&respelled), &declared, &frozen),
+        Ok(())
+    );
+    let graph = blank_spelling_only(
+        fold(&["_:x <http://example.org/q> _:y ."]),
+        &declared,
+        &frozen,
     );
     assert!(
-        datasets_isomorphic(
-            &actual,
-            &expected,
-            &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
-        )
-        .expect("compare frozen and projected anonymous-node datasets"),
-        "the anonymous blank-node divergence is only a change of spelling",
+        graph.is_err_and(|e| e.contains("only a change of spelling")),
+        "a different graph is not a respelling"
     );
-    *produced.get_mut("nquads").expect("produced N-Quads field") = declared["nquads"].clone();
-    assert_eq!(
-        render_expected_json(&produced),
-        frozen,
-        "all other frozen oracle bytes agree",
+    let lines = blank_spelling_only(fold(&[respelled[0], respelled[0]]), &declared, &frozen);
+    assert!(
+        lines.is_err_and(|e| e.contains("retains the number of lines")),
+        "the same graph on another line count is not a respelling"
+    );
+    let bytes = blank_spelling_only(fold(&respelled), &declared, "not the frozen bytes");
+    assert!(
+        bytes.is_err_and(|e| e.contains("all other frozen oracle bytes agree")),
+        "a respelling with other bytes altered is not a respelling"
     );
 }
 
@@ -111,7 +167,7 @@ fn every_frozen_vector_matches_its_committed_expected_fold() {
     );
 
     let mut diverging: BTreeSet<String> = BTreeSet::new();
-    let mut spelling_only = None;
+    let mut spelling_failure: Option<String> = None;
     let mut mismatch: Option<(String, String, String)> = None;
     // The scoreboard counts in the case grades: `agreed` is the unledgered
     // vectors that agree and `diverging` the ledgered ones that diverge, so
@@ -153,11 +209,6 @@ fn every_frozen_vector_matches_its_committed_expected_fold() {
         .kind(format!("fold:{mode}"))
         .group("vectors");
         let ledgered = KNOWN_DIVERGENCES.contains(&stem.as_str());
-        match (produced == expected, ledgered) {
-            (true, false) => agreed += 1,
-            (false, true) => ledgered_diverging += 1,
-            _ => {}
-        }
         if produced == expected && ledgered {
             record
                 .observed("fold-agrees")
@@ -167,15 +218,26 @@ fn every_frozen_vector_matches_its_committed_expected_fold() {
                 )
                 .emit();
         } else if produced == expected {
+            agreed += 1;
             record.observed("fold-agrees").emit();
         } else if ledgered {
-            record
-                .observed("fold-diverges")
-                .graded(
-                    Grade::Xfail,
-                    "the oracle spells anonymous entries as authored labels; the projection keeps them distinct",
-                )
-                .emit();
+            // The ledger admits exactly one divergence: a change of blank-node
+            // spelling. Any other difference in a ledgered vector is a failure.
+            let spelling = blank_spelling_only(document, &declared, &expected);
+            match &spelling {
+                Ok(()) => {
+                    ledgered_diverging += 1;
+                    record.observed("fold-diverges").graded(
+                        Grade::Xfail,
+                        "the oracle spells anonymous entries as authored labels; the projection keeps them distinct",
+                    )
+                }
+                Err(message) => record
+                    .observed("fold-diverges")
+                    .graded(Grade::Fail, message.clone()),
+            }
+            .emit();
+            spelling_failure = spelling_failure.or_else(|| spelling.err());
         } else {
             record
                 .observed("fold-diverges")
@@ -186,9 +248,7 @@ fn every_frozen_vector_matches_its_committed_expected_fold() {
             diverging.insert(stem.clone());
             // Keep the FIRST unexpected pair whole, so the failure below can
             // show the two documents rather than only their names.
-            if KNOWN_DIVERGENCES.contains(&stem.as_str()) {
-                spelling_only = Some((document, declared, expected));
-            } else if mismatch.is_none() {
+            if !ledgered && mismatch.is_none() {
                 mismatch = Some((stem.clone(), produced, expected));
             }
         }
@@ -201,8 +261,8 @@ fn every_frozen_vector_matches_its_committed_expected_fold() {
         stems.len(),
     );
 
-    if let Some((produced, declared, frozen)) = spelling_only {
-        assert_blank_spelling_only(produced, &declared, &frozen);
+    if let Some(message) = spelling_failure {
+        panic!("{message}");
     }
 
     if let Some((stem, produced, expected)) = mismatch {

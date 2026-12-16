@@ -81,7 +81,7 @@ use shacl_corpora::node_expr_grading::{
     ABSENT_FOCUS, compare_outputs, evaluate_case, grade_evaluation,
 };
 use shacl_corpora::report_grading::{
-    grade, grade_against, grade_against_observed, no_panic, produce,
+    Guarded, grade, grade_against, grade_against_observed, guarded, no_panic, produce,
 };
 use shacl_corpora::shacl12::{
     Body, Case12, InferCase, InferExpected, NodeExprCase, Root12, SPEC_CONTRADICTED,
@@ -258,14 +258,25 @@ fn run_validate(id: &str, listed: bool, tc: &W3cCase) -> (Result<(), String>, St
 // ── sht:EvalNodeExpr ──────────────────────────────────────────────────────────
 
 /// Grade one `sht:EvalNodeExpr` entry through the standalone production evaluator,
-/// and name what the evaluator did.
+/// and name what the evaluator did: `evaluated` for a returned list, `refused`
+/// for the engine's evaluation error, `not-run` when the entry's fixture cannot
+/// be set up, and `panicked` for a caught engine panic, which fails whatever the
+/// entry expects.
 fn run_node_expr(tc: &NodeExprCase) -> (Result<(), String>, String) {
-    match no_panic(|| evaluate_case(tc, ShaclProfile::ED_20261126)) {
-        Ok(produced) => (
-            grade_evaluation(produced, &tc.expected, tc.ignore_order),
-            "evaluated".to_owned(),
-        ),
-        Err(error) => (Err(error), "refused".to_owned()),
+    match guarded(|| evaluate_case(tc, ShaclProfile::ED_20261126)) {
+        Guarded::Returned(Ok(produced)) => {
+            let observed = if produced.is_ok() {
+                "evaluated"
+            } else {
+                "refused"
+            };
+            (
+                grade_evaluation(produced, &tc.expected, tc.ignore_order),
+                observed.to_owned(),
+            )
+        }
+        Guarded::Returned(Err(error)) => (Err(error), "not-run".to_owned()),
+        Guarded::Panicked(message) => (Err(message), "panicked".to_owned()),
     }
 }
 
@@ -285,6 +296,18 @@ fn node_expression_failures_are_graded_by_their_semantic_class() {
         .expect("an approved evaluation-failure fixture");
     let failure = evaluate_case(tc, ShaclProfile::ED_20261126).expect("fixture setup");
     assert!(failure.is_err(), "the fixture must actually fail");
+    // The record names the engine's refusal, not an evaluation; an entry whose
+    // evaluation returns a list is recorded as evaluated.
+    let (graded, observed) = run_node_expr(tc);
+    assert_eq!((graded, observed.as_str()), (Ok(()), "refused"));
+    let evaluated = cases
+        .iter()
+        .find_map(|case| match &case.body {
+            Body::NodeExpr(tc) if !matches!(tc.expected, NodeExprExpected::Failure) => Some(tc),
+            _ => None,
+        })
+        .expect("an approved evaluation fixture");
+    assert_eq!(run_node_expr(evaluated).1, "evaluated");
     assert!(grade_evaluation(failure, &tc.expected, tc.ignore_order).is_ok());
     assert!(grade_evaluation(Ok(Vec::new()), &tc.expected, false).is_err());
     assert!(
@@ -467,15 +490,21 @@ fn expected_triples(expected: &InferExpected) -> Result<Arc<RdfDataset>, String>
     }
 }
 
-/// Grade one `sht:Infer` entry.
+/// Grade one `sht:Infer` entry: `inferred` or `refused` as the rules run went,
+/// and `panicked` for a caught engine panic, which fails whatever the entry
+/// expects, an expected `sht:Failure` included.
 fn run_infer(tc: &InferCase) -> (Result<(), String>, String) {
-    let outcome = no_panic(|| infer(tc));
-    let observed = if outcome.is_ok() {
-        "inferred"
-    } else {
-        "refused"
-    };
-    (grade_infer(tc, outcome), observed.to_owned())
+    match guarded(|| infer(tc)) {
+        Guarded::Returned(outcome) => {
+            let observed = if outcome.is_ok() {
+                "inferred"
+            } else {
+                "refused"
+            };
+            (grade_infer(tc, outcome), observed.to_owned())
+        }
+        Guarded::Panicked(message) => (Err(message), "panicked".to_owned()),
+    }
 }
 
 /// Grade a rules run, or its refusal, against the entry's expectation.

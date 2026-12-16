@@ -24,8 +24,9 @@
 //!
 //! `--write` rewrites the committed inventory and the release table from the
 //! run; `--export SLICE` prints one slice as the pinned replay export, after
-//! its row reconciles, or marked `coverage: unreconciled` when the slice is
-//! reported apart from its row's counts.
+//! its row reconciles, or carrying the body record `coverage` `unreconciled`
+//! when the slice is a group slice or is reported apart, because no count of
+//! its row establishes its case set.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -143,8 +144,12 @@ pub(crate) fn run(root: &Path, results: &Path, action: &Action) -> Result<ExitCo
         if !findings.is_empty() {
             return report(&findings);
         }
-        write(&inventory_path, &live.render())?;
-        write(&document_path, &replace_block(&document, &table)?)?;
+        // Both outputs are prepared, and the document's markers checked,
+        // before either file is written, so a refusal leaves both as they were.
+        let inventory = live.render();
+        let updated = replace_block(&document, &table)?;
+        write(&inventory_path, &inventory)?;
+        write(&document_path, &updated)?;
         println!(
             "wrote {} slices and {} cases to {INVENTORY} and the release table to {DOCUMENT}",
             live.slices().len(),
@@ -186,8 +191,9 @@ pub(crate) fn run(root: &Path, results: &Path, action: &Action) -> Result<ExitCo
 /// A peer replays exactly the exported cases, so the export of a slice that
 /// counts in its row must hold every case the row reported: the row reconciles
 /// first, and a lost case is a finding. A slice reported apart has no count to
-/// reconcile with; its export declares `coverage: unreconciled` instead
-/// ([`Inventory::export`]). A finding from gathering the logs refuses either.
+/// reconcile with, and a group slice has only a count of groups, which a group
+/// that lost cases still satisfies; each export carries the `coverage`
+/// `unreconciled` record instead ([`Inventory::export`]). A finding from gathering the logs refuses either.
 fn export(
     rows: &[Row],
     live: &Inventory,
@@ -329,10 +335,11 @@ fn read_rows(results: &Path) -> Result<Vec<Row>, String> {
 
 /// The inventory of every row's log. A record counts for the row its slice
 /// names, so a row whose log repeats another row's tests does not count them
-/// twice.
+/// twice. A case whose slice no row's log announces for its own row is counted
+/// nowhere, so it is a finding rather than a silent drop.
 fn gather(rows: &[Row], root: &Path, findings: &mut Vec<String>) -> Inventory {
     let names: BTreeSet<&str> = rows.iter().map(|row| row.name.as_str()).collect();
-    let mut lines: Vec<Line> = Vec::new();
+    let mut parsed: Vec<(&Row, Vec<Line>, BTreeSet<String>)> = Vec::with_capacity(rows.len());
     for row in rows {
         let mut own: Vec<Line> = Vec::new();
         for text in row.log.lines() {
@@ -349,14 +356,31 @@ fn gather(rows: &[Row], root: &Path, findings: &mut Vec<String>) -> Inventory {
                 _ => None,
             })
             .collect();
-        for line in &own {
-            if let Line::Slice(slice) = line
-                && !names.contains(slice.row.as_str())
-            {
-                findings.push(format!(
-                    "slice {} names the unknown row `{}`",
-                    slice.id, slice.row
-                ));
+        parsed.push((row, own, kept));
+    }
+    let announced: BTreeSet<&str> = parsed
+        .iter()
+        .flat_map(|(_, _, kept)| kept.iter().map(String::as_str))
+        .collect();
+    let mut unannounced: BTreeSet<String> = BTreeSet::new();
+    let mut lines: Vec<Line> = Vec::new();
+    for (row, own, kept) in &parsed {
+        for line in own {
+            match line {
+                Line::Slice(slice) if !names.contains(slice.row.as_str()) => {
+                    findings.push(format!(
+                        "slice {} names the unknown row `{}`",
+                        slice.id, slice.row
+                    ));
+                }
+                Line::Case(case) if !announced.contains(case.slice.as_str()) => {
+                    unannounced.insert(format!(
+                        "row `{}`: case {} names slice {}, which no row's log announces \
+                         for its own row, so the case is counted nowhere",
+                        row.name, case.id, case.slice
+                    ));
+                }
+                _ => {}
             }
         }
         let counting = own.iter().any(|line| {
@@ -372,11 +396,16 @@ fn gather(rows: &[Row], root: &Path, findings: &mut Vec<String>) -> Inventory {
                 },
             );
         }
-        lines.extend(own.into_iter().filter(|line| match line {
-            Line::Slice(slice) => kept.contains(&slice.id),
-            Line::Case(case) => kept.contains(&case.slice),
-        }));
+        lines.extend(
+            own.iter()
+                .filter(|line| match line {
+                    Line::Slice(slice) => kept.contains(&slice.id),
+                    Line::Case(case) => kept.contains(&case.slice),
+                })
+                .cloned(),
+        );
     }
+    findings.extend(unannounced);
     let (inventory, collected) = Inventory::collect(lines);
     findings.extend(collected.iter().map(ToString::to_string));
     inventory
@@ -970,7 +999,8 @@ mod tests {
     /// while the row still reports the case, rather than a silently shorter
     /// export. The same logs with every reported case export unmarked, and a
     /// slice reported apart from its row, which no count can reconcile,
-    /// exports marked `coverage: unreconciled` rather than being refused.
+    /// exports carrying the `coverage` `unreconciled` record rather than being
+    /// refused.
     #[test]
     fn export_refuses_logs_that_do_not_account_for_the_row_and_exports_whole_ones() {
         let dir = results_dir("export");
@@ -1021,6 +1051,100 @@ mod tests {
             "a malformed record is refused"
         );
 
+        remove(&dir);
+    }
+
+    /// A case record in a row's log whose slice no row announces for its own
+    /// row is counted nowhere, so it is a finding naming the case. A case whose
+    /// slice another row announces is that row's to count and stays silent.
+    #[test]
+    fn a_case_whose_slice_no_row_announces_is_a_finding() {
+        let dir = results_dir("unannounced");
+        let slice = SliceRecord::rust("t/slice", "Row", "case", "group", RowUnit::Case, "e1");
+        let other = SliceRecord::rust("t/other", "Other", "case", "group", RowUnit::Case, "e1");
+        let source = Source {
+            origin: "o",
+            root: "r",
+            revision: "first-party",
+            profile: "p",
+        };
+        let record = |slice: &str, id: &str| {
+            CaseRecord::new(slice, &source, &Pin::inline("r/m"), id)
+                .kind("k")
+                .group("g")
+                .line()
+        };
+        let findings_for = |stray: &str| {
+            shards(
+                &dir,
+                &format!("{}{}{stray}", slice.line(), record("t/slice", "a")),
+                1,
+            );
+            let second = SHARDS[1];
+            let other_log = format!("{}{}", other.line(), record("t/other", "b"));
+            shard_file(&dir, second, second, &row(1, "Other", 1, &other_log));
+            let rows = super::read_rows(&dir).expect("a whole run reads");
+            let mut findings = Vec::new();
+            super::gather(&rows, Path::new("."), &mut findings);
+            findings
+        };
+
+        let silent = findings_for(&record("t/other", "b"));
+        assert_eq!(silent, Vec::<String>::new());
+
+        let dropped = findings_for(&record("t/nowhere", "c"));
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert!(
+            dropped[0].contains("case c") && dropped[0].contains("t/nowhere"),
+            "{dropped:?}"
+        );
+
+        remove(&dir);
+    }
+
+    /// `--write` checks the document's generated-block markers before it
+    /// writes anything: a document without them is refused and the inventory
+    /// is not written beside it; with them, both files are written.
+    #[test]
+    fn write_refuses_a_document_without_markers_before_writing_the_inventory() {
+        let dir = results_dir("write");
+        let root = results_dir("write-root");
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).expect("make the document directory");
+        let slice = SliceRecord::rust("t/slice", "Row", "case", "group", RowUnit::Case, "e1");
+        shards(&dir, &slice.line(), 0);
+        let inventory = root.join(super::INVENTORY);
+        let document = root.join(super::DOCUMENT);
+
+        std::fs::write(&document, "no generated block\n").expect("write the document");
+        let error = run(&root, &dir, &Action::Write).expect_err("a document without markers");
+        assert!(error.contains("marker"), "{error}");
+        assert!(!inventory.exists(), "the inventory is not written");
+
+        std::fs::write(&document, format!("{}\n{}\n", super::BEGIN, super::END))
+            .expect("write the document");
+        assert!(succeeded(
+            run(&root, &dir, &Action::Write).expect("a document with markers")
+        ));
+        assert!(inventory.exists(), "the inventory is written");
+        assert!(
+            std::fs::read_to_string(&document)
+                .expect("read the document")
+                .contains("Counts by slice"),
+            "the release table is written"
+        );
+
+        for file in [
+            inventory,
+            document,
+            root.join(super::OUTPUT).join("cases.tsv"),
+            root.join(super::OUTPUT).join("release.md"),
+        ] {
+            std::fs::remove_file(file).expect("remove a written file");
+        }
+        for directory in [root.join(super::OUTPUT), root.join("target"), docs, root] {
+            std::fs::remove_dir(directory).expect("remove a directory");
+        }
         remove(&dir);
     }
 

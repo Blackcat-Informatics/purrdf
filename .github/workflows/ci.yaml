@@ -1734,15 +1734,23 @@ jobs:
 
       # The inventory is collected after a red matrix step too, so the failing
       # cases are published; the reconciliation step's own status still gates.
-      - name: Download the exact case inventory checker
+      # A hygiene job that stopped before publishing the checker leaves no artifact
+      # name; that is a named failure here, never a silently skipped inventory.
+      - name: Require the case inventory checker from this run
         if: ${{ !cancelled() }}
+        env:
+          HELPER_ARTIFACT: ${{ needs.workspace-hygiene.outputs.helper-artifact }}
+        run: '[[ "$HELPER_ARTIFACT" =~ ^assembly-report-helper-$GITHUB_RUN_ID-[1-9][0-9]*$ ]]'
+
+      - name: Download the exact case inventory checker
+        if: ${{ !cancelled() && needs.workspace-hygiene.outputs.helper-artifact != '' }}
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
         with:
           name: ${{ needs.workspace-hygiene.outputs.helper-artifact }}
           path: ${{ runner.temp }}/case-inventory-helper
 
       - name: Reconcile every row with unique case identifiers and check for drift
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.workspace-hygiene.outputs.helper-artifact != '' }}
         shell: bash
         env:
           CASE_HELPER: ${{ runner.temp }}/case-inventory-helper/helper-census
@@ -1767,7 +1775,7 @@ jobs:
           exit "$status"
 
       - name: Upload the case inventory
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.workspace-hygiene.outputs.helper-artifact != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: conformance-cases

@@ -57,7 +57,7 @@ change with `python3 scripts/conformance-matrix.py --write-doc`:
 | --- | --- | ---: | ---: | ---: | ---: | :---: |
 | IRI (RFC 3987 / RFC 3986 resolution) | W3C IRI + RFC vectors | 29 | 0 | 0 | 0 | GREEN |
 | RDFC-1.0 canonicalization | W3C rdf-canon | 6 | 0 | 0 | 0 | GREEN |
-| RDF 1.2 canonicalization profile | purrdf-rdfc12 v3 (first-party) | 12 | 0 | 0 | 0 | GREEN |
+| RDF 1.2 canonicalization profile | purrdf-rdfc12 v3 (first-party) | 14 | 0 | 0 | 0 | GREEN |
 | Syntax codecs (Turtle/TriG/NT/NQ/RDF-XML) | W3C rdf-tests | 264 | 0 | 0 | 0 | GREEN |
 | SPARQL 1.0/1.1/1.2 evaluation (full corpus) | W3C `sparql10` + `sparql11` + `sparql12` + first-party | 1393 | 0 | 0 | 0 | GREEN |
 | SPARQL 1.0 unlisted vendored files | W3C data-r2 files no upstream manifest lists | 1 | 0 | 0 | 0 | GREEN |
@@ -190,10 +190,14 @@ reason.
 
 Replay by a peer engine verifies each exported manifest against its pinned
 digest before the case runs. A case with no digest to verify, such as an inline
-fixture, is not replayed. The comparison of two results lists every case they
-do not agree on: one that only one side holds, one whose records pin different
-inputs, one the peer did not execute (with its reason, even when this engine
-did not execute it either), and one both executed and graded differently.
+fixture, is not replayed. A manifest path is relative to the workspace and has
+no `..` component, and replay reads no manifest that resolves outside the
+workspace through a symbolic link. The comparison of two results lists every
+case they do not agree on: one that only one side holds; one whose records pin
+different inputs or grade it as another case type or under another profile;
+one the peer did not execute (with its reason, even when this engine did not
+execute it either); one the peer executed and this engine did not; and one both
+executed and graded differently.
 
 After a legitimate change, regenerate the inventory and the release table from
 one fresh, complete run:
@@ -229,7 +233,7 @@ Counts by slice. A case is discovered when the harness reports it, applicable un
 | `jsonschema/draft7` | JSON Schema draft-07 (official suite) | suite test | case | 1841 | 1841 | 1841 | 1841 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 65 |
 | `matrix/hnsw-approximate-knn-first-party` | HNSW approximate kNN (first-party) | test function | case | 93 | 93 | 93 | 93 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 9 |
 | `matrix/iri-rfc-3987-rfc-3986-resolution` | IRI (RFC 3987 / RFC 3986 resolution) | test function | case | 29 | 29 | 29 | 29 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
-| `matrix/rdf-1-2-canonicalization-profile` | RDF 1.2 canonicalization profile | test function | case | 12 | 12 | 12 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `matrix/rdf-1-2-canonicalization-profile` | RDF 1.2 canonicalization profile | test function | case | 14 | 14 | 14 | 14 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | `matrix/shex-syntax-shexc-shexj-round-trip` | ShEx syntax + ShExC/ShExJ round-trip | test function | case | 11 | 11 | 11 | 11 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | `matrix/sparql-embedding-knn-first-party` | SPARQL embedding kNN (first-party) | test function | case | 15 | 15 | 15 | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | `owl2/dl-consistency` | Entailment (OWL 2 DL consistency) | W3C OWL 2 census entry | case | 489 | 482 | 262 | 262 | 0 | 0 | 0 | 0 | 220 | 7 | 0 | 3 |
@@ -246,7 +250,7 @@ Counts by slice. A case is discovered when the harness reports it, applicable un
 | `shacl10/proposed` | SHACL Core + SHACL-SPARQL | sht:Validate entry | apart | 1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | `shacl10/w3c` | SHACL Core + SHACL-SPARQL | sht:Validate entry | case | 120 | 120 | 120 | 120 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 11 |
 | `shacl12/proposed` | SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | manifest entry | apart | 13 | 13 | 13 | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 2 |
-| `shacl12/shacl-root` | SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | manifest entry | case | 592 | 592 | 592 | 592 | 0 | 0 | 0 | 0 | 0 | 0 | 18 | 74 |
+| `shacl12/shacl-root` | SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | manifest entry | case | 592 | 592 | 592 | 592 | 0 | 0 | 0 | 0 | 0 | 0 | 41 | 74 |
 | `shacl12/sparql-rl` | SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | manifest entry | case | 209 | 209 | 209 | 209 | 0 | 0 | 0 | 0 | 0 | 0 | 41 | 6 |
 | `shacl12/unlisted` | SHACL 1.2 unlisted vendored files | manifest entry | case | 1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | `shex/syntax-corpus` | ShEx syntax + ShExC/ShExJ round-trip | fixture | apart | 2223 | 2223 | 2223 | 2222 | 0 | 1 | 0 | 0 | 0 | 0 | 113 | 3 |
@@ -365,16 +369,19 @@ Dated probes: measurements this run did not take, with their own date and proven
 
 `helper-census --conformance-cases RESULTS_DIR --export SLICE` prints one slice
 as a digest-verified export: every case with its identifier, manifest, pinned
-digest and expected grade. A slice that counts in its row exports only after
-the row reconciles, so the export holds every case the row reported. A slice
-marked `apart` has no row count to establish that; it exports with the header
-`coverage: unreconciled`, which states that no count stands behind its case set.
+digest and expected grade. A slice whose row counts its cases exports only
+after the row reconciles, so the export holds every case the row reported. A
+slice whose row counts groups reconciles only its groups, and a slice marked
+`apart` has no row count at all; neither count establishes that every case is
+present, so such a slice exports with a `coverage` record of `unreconciled`,
+which states that no count stands behind its case set. The record is part of
+the file's body, so its digest covers it.
 A peer engine replays an export through the
 `purrdf_testkit::cases::PeerAdapter` interface; `replay` hands the adapter
 absolute manifest paths, refuses a case whose manifest bytes differ from the pin
 and grades it `unattempted`, and `compare` lists every case the two results do
 not agree on, as described above. Both carry the export's coverage: the replayed
-result keeps the header, and a comparison in which either side is unreconciled
+result keeps the record, and a comparison in which either side is unreconciled
 is marked unreconciled, so an empty list of disagreements is agreement on the
 cases compared and not on every case of the slice. No peer engine is wired to the interface, so
 the inventory holds no peer result.

@@ -306,11 +306,16 @@ fn read_sem_acts(url: &str) -> Result<Vec<SemAct>, String> {
 /// Validate one entry with the shexTest-shaped options: the Test extension is
 /// registered, any `sht:semActs` fire as start actions, and any
 /// `sht:shapeExterns` schema resolves the entry's `EXTERNAL` shapes.
+///
+/// When the exact and the plain AST paths return different verdicts the entry
+/// was loaded and validated, so `observed` records the disagreement rather
+/// than a load refusal.
 fn validate_entry(
     entry: &Entry,
     schema: &ExactSchema,
     data: &RdfDataset,
     associations: &[(TermValue, ShapeSelector)],
+    observed: &mut Observed,
 ) -> Result<ResultShapeMap, String> {
     let extern_acts = match &entry.sem_acts_url {
         Some(url) => read_sem_acts(url)?,
@@ -337,6 +342,7 @@ fn validate_entry(
     let plain =
         validate_with(schema.schema(), data, associations, &options).expect("validation finishes");
     if exact != plain {
+        *observed = Observed::PathsDisagree;
         return Err(format!(
             "the exact and the plain AST paths disagree: {exact:?} vs {plain:?}"
         ));
@@ -396,7 +402,7 @@ fn run_shape_map_entry(
             ShapeSelector::Label(shape.to_owned()),
         ));
     }
-    let outcome = validate_entry(entry, &schema, &data, &associations)?;
+    let outcome = validate_entry(entry, &schema, &data, &associations, observed)?;
     *observed = verdict_of(
         outcome
             .entries
@@ -458,6 +464,9 @@ enum Observed {
     Mixed,
     /// The entry validated no association.
     Empty,
+    /// The exact and the plain AST validation paths returned different
+    /// verdicts, so the entry has no single verdict.
+    PathsDisagree,
 }
 
 impl Observed {
@@ -470,6 +479,7 @@ impl Observed {
             Self::Nonconformant => "nonconformant",
             Self::Mixed => "mixed",
             Self::Empty => "empty",
+            Self::PathsDisagree => "paths-disagree",
         }
     }
 }
@@ -505,7 +515,7 @@ fn run_focus_entry(
         .shape
         .clone()
         .map_or(ShapeSelector::Start, ShapeSelector::Label);
-    let outcome = validate_entry(entry, &schema, &data, &[(focus, selector)])?;
+    let outcome = validate_entry(entry, &schema, &data, &[(focus, selector)], observed)?;
     let conformant = outcome.all_conformant();
     *observed = if conformant {
         Observed::Conformant
@@ -635,7 +645,9 @@ fn validation_conformance() {
         board,
         "  entries {ENTRY_COUNT} | attempted {attempted} | pass {passed} | xfail {} | fail {} | skipped {skipped_total}",
         xfailed.len(),
-        unexpected.len(),
+        // A stale XFAIL entry (one that now passes) is graded XPASS, which
+        // the inventory reconciles as a failure; the printed count agrees.
+        unexpected.len() + stale_xfails.len(),
     );
     for (trait_name, count) in &skipped {
         let _ = writeln!(board, "  skip[{trait_name}] = {count}");
