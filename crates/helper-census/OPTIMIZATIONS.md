@@ -33,7 +33,7 @@ the modes, and the crate documentation is `src/main.rs`.
 
 - **Run one mode, not all.** The modes are separate and each is cheaper than a full
   gate: `--check`, `--index`, `--census JOB`, `--count JOB`, `--no-features`,
-  `--non-rust-ratchet`, `--wasm-imports FILE`, `--job-homes`, `--dump-ledger` and
+  `--non-rust-ratchet`, `--wasm-imports FILE`, `--build-dir-sizes DIR`, `--job-homes`, `--dump-ledger` and
   others listed by `--help`.
 - **Narrow the root.** `--root DIR` and `--ledger FILE` select the tree and ledger.
 - **Group or select Cargo checks.** `--cargo-policy` with no check name runs every
