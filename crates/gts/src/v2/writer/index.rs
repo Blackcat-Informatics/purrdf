@@ -365,7 +365,7 @@ mod tests {
             };
             let mut writer = SegmentWriter::open_registry(
                 Vec::new(),
-                if structural { 3 } else { 2 },
+                3,
                 None,
                 Some(Box::default()),
                 None,
