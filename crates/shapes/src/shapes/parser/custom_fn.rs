@@ -185,11 +185,18 @@ impl Parser<'_> {
                 }
                 continue;
             }
-            let mut ids: Vec<Term> = self
-                .quads_with(None, Some(rdf::TYPE), Some(class.iri()))
-                .into_iter()
-                .map(|(subject, _, _)| subject)
-                .collect();
+            let Some(rdf_type) = self.data.term_id_by_iri(rdf::TYPE) else {
+                continue;
+            };
+            let mut ids = quads_for_pattern_ids(
+                self.data,
+                None,
+                Some(rdf_type),
+                Some(class_id),
+                GraphFilter::AnyGraph,
+            )
+            .map(|quad| self.try_source_term(quad.s))
+            .collect::<Result<Vec<_>, _>>()?;
             crate::term::sort_terms_canonical(&mut ids);
             ids.dedup();
             for id in ids {

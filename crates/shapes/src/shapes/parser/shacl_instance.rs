@@ -129,7 +129,10 @@ impl<'s> ShaclInstances<'s> {
     }
 
     /// Whether `ty` is `class` or a SHACL subclass of it.
-    fn reaches(&mut self, ty: TermId, class: TermId) -> bool {
+    pub(super) fn reaches(&mut self, ty: TermId, class: TermId) -> bool {
+        if ty == class || self.sub_class_of.is_none() {
+            return ty == class;
+        }
         if let Some(&known) = self.reaches.get(&(ty, class)) {
             return known;
         }

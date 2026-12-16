@@ -87,6 +87,24 @@ const COMPONENT_DECLARATION_TERMS: [&str; 4] = [
 const SPARQL_TARGET_TERMS: [&str; 3] = [sh::SELECT, sh::ASK, sh::PREFIXES];
 
 impl Parser<'_> {
+    /// Read declaration values across all graphs without materializing the
+    /// parent term and predicate for each occurrence.
+    fn objects_for_predicate(&self, iri: &str) -> impl Iterator<Item = Term> + '_ {
+        self.data
+            .term_id_by_iri(iri)
+            .into_iter()
+            .flat_map(|predicate| {
+                quads_for_pattern_ids(
+                    self.data,
+                    None,
+                    Some(predicate),
+                    None,
+                    GraphFilter::AnyGraph,
+                )
+                .map(|quad| term_id_to_native(self.data, quad.o))
+            })
+    }
+
     /// Check every shape of the shapes graph against the census. See the
     /// [module docs](self).
     ///
@@ -99,11 +117,8 @@ impl Parser<'_> {
     /// The first violation in a deterministic order (shapes in canonical term
     /// order, predicates in IRI order), naming the term and the node.
     pub(crate) fn check_well_formed(&self) -> Result<(), String> {
-        let parameter_declarations: FastSet<Term> = self
-            .quads_with(None, Some(sh::PARAMETER_PROPERTY), None)
-            .into_iter()
-            .map(|(_, _, object)| object)
-            .collect();
+        let parameter_declarations: FastSet<Term> =
+            self.objects_for_predicate(sh::PARAMETER_PROPERTY).collect();
         let mut instances = ShaclInstances::new(self.data, self.profile);
         let shapes = self.spec_shapes();
         for shape in &shapes {
@@ -130,15 +145,15 @@ impl Parser<'_> {
     /// [`Self::check_shape_node`] has already checked.
     fn check_sparql_executables(&self, shapes: &FastSet<Term>) -> Result<(), String> {
         let mut executables: Vec<(Term, &'static str, &'static [&'static str])> = Vec::new();
-        for (_, _, node) in self.quads_with(None, Some(sh::SPARQL), None) {
+        for node in self.objects_for_predicate(sh::SPARQL) {
             executables.push((node, "SPARQL-based constraint", &SPARQL_EXECUTABLE_TERMS));
         }
         for attachment in [sh::VALIDATOR, sh::NODE_VALIDATOR, sh::PROPERTY_VALIDATOR] {
-            for (_, _, node) in self.quads_with(None, Some(attachment), None) {
+            for node in self.objects_for_predicate(attachment) {
                 executables.push((node, "SPARQL validator", &SPARQL_VALIDATOR_TERMS));
             }
         }
-        for (_, _, node) in self.quads_with(None, Some(sh::TARGET), None) {
+        for node in self.objects_for_predicate(sh::TARGET) {
             if self.has_type(&node, sh::SPARQL_TARGET) {
                 executables.push((node, "SPARQL-based target", &SPARQL_TARGET_TERMS));
             }
@@ -222,11 +237,7 @@ impl Parser<'_> {
                 .1
                 .push(value);
         }
-        let sparql_constraints: FastSet<Term> = self
-            .quads_with(None, Some(sh::SPARQL), None)
-            .into_iter()
-            .map(|(_, _, node)| node)
-            .collect();
+        let sparql_constraints: FastSet<Term> = self.objects_for_predicate(sh::SPARQL).collect();
         let mut violations = Vec::new();
         for (rendered, (subject, mut values)) in by_subject {
             if values.len() < 2 {
@@ -304,21 +315,16 @@ impl Parser<'_> {
     /// parameter; it is never validated, so nothing it mentions is a shape anything
     /// could be targeted at.
     pub(crate) fn targetable_shapes(&self) -> Vec<Term> {
-        let mut declarations: FastSet<Term> = self
-            .quads_with(None, Some(sh::PARAMETER_PROPERTY), None)
-            .into_iter()
-            .map(|(_, _, object)| object)
-            .collect();
+        let mut declarations: FastSet<Term> =
+            self.objects_for_predicate(sh::PARAMETER_PROPERTY).collect();
         let mut instances = ShaclInstances::new(self.data, self.profile);
         let parameter_class = self.data.term_id_by_iri(sh::PARAMETER);
         if let Some(rdf_type) = self.data.term_id_by_iri(rdf::TYPE) {
-            let typed: Vec<::purrdf_rdf::TermId> =
+            for quad in
                 quads_for_pattern_ids(self.data, None, Some(rdf_type), None, GraphFilter::AnyGraph)
-                    .map(|quad| quad.s)
-                    .collect();
-            for node in typed {
-                if instances.is_instance(node, parameter_class) {
-                    declarations.insert(term_id_to_native(self.data, node));
+            {
+                if parameter_class.is_some_and(|class| instances.reaches(quad.o, class)) {
+                    declarations.insert(term_id_to_native(self.data, quad.s));
                 }
             }
         }
@@ -354,26 +360,36 @@ impl Parser<'_> {
         // subclass of `sh:PropertyShape`: the objects of `sh:parameter` are
         // property shapes whether or not they carry the type.
         if declarations.is_none() {
-            for (_, _, object) in self.quads_with(None, Some(sh::PARAMETER_PROPERTY), None) {
+            for object in self.objects_for_predicate(sh::PARAMETER_PROPERTY) {
                 if matches!(object, Term::NamedNode(_) | Term::BlankNode(_)) {
                     shapes.insert(object);
                 }
             }
         }
-        let mut subject_predicates: Vec<&str> = crate::spec::target_predicates().collect();
-        for component in crate::spec::implemented().components() {
-            for p in component.params() {
-                subject_predicates.push(p.path);
-            }
-        }
-        for predicate in subject_predicates.into_iter().filter(|predicate| {
+        let subject_predicates = crate::spec::target_predicates().chain(
+            crate::spec::implemented()
+                .components()
+                .iter()
+                .flat_map(|component| component.params().iter().map(|p| p.path)),
+        );
+        for predicate in subject_predicates.filter(|predicate| {
             self.profile.recognizes_native_role(predicate)
                 || self
                     .component_registry
                     .by_parameter_path
                     .contains_key(*predicate)
         }) {
-            for (subject, _, _) in self.quads_with(None, Some(predicate), None) {
+            let Some(predicate) = self.data.term_id_by_iri(predicate) else {
+                continue;
+            };
+            for quad in quads_for_pattern_ids(
+                self.data,
+                None,
+                Some(predicate),
+                None,
+                GraphFilter::AnyGraph,
+            ) {
+                let subject = term_id_to_native(self.data, quad.s);
                 if !skip(&subject) {
                     shapes.insert(subject);
                 }

@@ -466,6 +466,13 @@ rust-cache v2.9.3. Its cleanup recognizes Cargo's current package
 directories, including names that contain hyphens.
 [Pinned cleanup source](https://github.com/Swatinem/rust-cache/blob/d1527c8f67ef9af357290475d4af4b0fab8f12e0/src/cleanup.ts) · [Upstream release](https://github.com/Swatinem/rust-cache/releases/tag/v2.9.3)
 
+The cache policy uses the pinned action's
+[key selection](https://github.com/Swatinem/rust-cache/blob/d1527c8f67ef9af357290475d4af4b0fab8f12e0/src/config.ts)
+and [save conditions](https://github.com/Swatinem/rust-cache/blob/d1527c8f67ef9af357290475d4af4b0fab8f12e0/src/save.ts).
+Native shard diagnostics use Cargo's
+[build analysis](https://doc.rust-lang.org/cargo/reference/unstable.html#build-analysis)
+and [timings](https://doc.rust-lang.org/cargo/reference/timings.html).
+
 ## Datalog physical primitives
 
 A later snapshot than the original extraction above: `../gmeow-ontology` at

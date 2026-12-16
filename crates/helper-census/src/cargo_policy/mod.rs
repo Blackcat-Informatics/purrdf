@@ -17,7 +17,7 @@
 //!   ring-fence;
 //! * `test-shards`: the CI test partition.
 //!
-//! The commands `update-metrics`, `report`, `home-for CRATE…` and
+//! The commands `update-metrics`, `report`, `home-for CRATE…`, `integration-order CRATE…` and
 //! `shared-helper-evidence` run alone.
 
 mod bans;
@@ -216,11 +216,12 @@ enum Selection {
     UpdateMetrics,
     Report,
     HomeFor(Vec<String>),
+    IntegrationOrder(Vec<String>),
     SharedHelperEvidence,
 }
 
 const USAGE: &str = "usage: helper-census [--root DIR] --cargo-policy \
-[CHECK ... | update-metrics | report | home-for CRATE ... | shared-helper-evidence]
+[CHECK ... | update-metrics | report | home-for CRATE ... | integration-order CRATE ... | shared-helper-evidence]
 checks: toolchain build-profiles banned-deps ledger-complete layers ring-fence test-shards
 (no CHECK runs every check except ledger-complete, which banned-deps contains)";
 
@@ -243,6 +244,12 @@ fn parse(arguments: &[String]) -> Result<(Option<PathBuf>, Selection), String> {
         None => Selection::Checks(Check::GROUPED.to_vec()),
         Some("home-for") if words.len() > 1 => Selection::HomeFor(words[1..].to_vec()),
         Some("home-for") => return Err("home-for needs at least one crate".to_owned()),
+        Some("integration-order") if words.len() > 1 => {
+            Selection::IntegrationOrder(words[1..].to_vec())
+        }
+        Some("integration-order") => {
+            return Err("integration-order needs at least one crate".to_owned());
+        }
         Some(command @ ("update-metrics" | "report" | "shared-helper-evidence")) => {
             if words.len() != 1 {
                 return Err(format!("{command} runs alone"));
@@ -335,6 +342,19 @@ pub(crate) fn run(arguments: &[String]) -> ExitCode {
             }
             Err(error) => {
                 eprintln!("cargo-policy home-for: {error}");
+                false
+            }
+        },
+        Selection::IntegrationOrder(changed) => match evidence
+            .metadata("Cargo.toml", false, None)
+            .and_then(|metadata| shards::integration_order(&metadata, &changed))
+        {
+            Ok(order) => {
+                println!("{}", order.join(" "));
+                true
+            }
+            Err(error) => {
+                eprintln!("cargo-policy integration-order: {error}");
                 false
             }
         },
