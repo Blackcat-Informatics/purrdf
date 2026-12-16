@@ -294,6 +294,12 @@ more than one statement row per sixteen ordinary rows merge the sorted
 streams against the ordinary rows. Sparse and selective probes use indexed
 membership. The native cardinality estimate is an upper bound,
 so overlapping graphs can increase the estimate without increasing results.
+Subject-bound estimates use the native statement order. Other selective
+estimates bound the overlay by its row count to avoid building secondary
+indexes. An exhausted scan
+over all subjects can prove that the selected graph has no reifiers or
+annotations. The view remembers that fact and skips those tables on
+later probes. A predicate or object mismatch alone cannot prove absence.
 Composite and delta unions retain general duplicate detection.
 
 Run `cargo bench -p purrdf-shapes --bench resource_counts -- --counts`
@@ -301,6 +307,8 @@ on Linux for allocation reports and retired user instructions. Validation
 reuses the parsed shapes and immutable source. The `validate` row
 includes shape preparation and the `reuse` row starts with prepared
 shapes. Both include selection, binding and validation and retain the
-report until the window closes. Set `PURRDF_RESOURCE_ROWS` to vary the number of subjects and
+report until the window closes. The `bind` and `evaluate` rows isolate
+binding a warm native selection and validating a bound view.
+Set `PURRDF_RESOURCE_ROWS` to vary the number of subjects and
 `PURRDF_RESOURCE_SAMPLES` to vary the number of fresh child processes.
 The union estimate is a bound. Use the union scan to obtain an exact count.

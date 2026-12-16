@@ -42,6 +42,30 @@ fn measure(row: &str, size: usize, window: &CountWindow<'_>) -> (u64, String) {
             assert!(result.unwrap().conforms);
             measured
         }
+        "bind" | "evaluate" => {
+            let view = Arc::new(ShaclDatasetView::named_graph(
+                Arc::clone(&source),
+                source.term_id_by_iri(SELECTED_GRAPH).unwrap(),
+            ));
+            let bind = || prepared.bind_view(Arc::clone(&view)).unwrap();
+            let bound = bind();
+            assert!(bound.validate().unwrap().conforms);
+            let mut validator = None;
+            let mut report = None;
+            let measured = window(Box::new(|| {
+                if row == "bind" {
+                    validator = Some(black_box(bind()));
+                    1
+                } else {
+                    u64::from(report.insert(bound.validate().unwrap()).conforms)
+                }
+            }));
+            if let Some(bound) = validator {
+                assert!(bound.validate().unwrap().conforms);
+            }
+            assert_eq!(measured.0, 1);
+            measured
+        }
         "union_scan" => {
             let measured = window(Box::new(|| union.quads().count() as u64));
             assert_eq!(measured.0, size as u64 * 3 + 1);
@@ -61,7 +85,14 @@ fn measure(row: &str, size: usize, window: &CountWindow<'_>) -> (u64, String) {
 fn main() {
     let spec = CountRows {
         bench: "resource_counts",
-        rows: &["validate", "reuse", "union_scan", "union_estimate"],
+        rows: &[
+            "validate",
+            "reuse",
+            "bind",
+            "evaluate",
+            "union_scan",
+            "union_estimate",
+        ],
         size: ("PURRDF_RESOURCE_ROWS", 10_000),
         samples: "PURRDF_RESOURCE_SAMPLES",
     };

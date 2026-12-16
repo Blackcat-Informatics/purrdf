@@ -169,10 +169,18 @@ impl<'arena, 'input, 'values> Reader<'arena, 'input, 'values> {
         path: &ModelPath<'_>,
         scalar: &lex::SyntaxScalar,
     ) -> Result<Cow<'input, str>, ModelError> {
-        if let Some(raw) = self.syntax.raw(scalar.raw)
-            && raw == scalar.text
-        {
-            return Ok(Cow::Borrowed(raw));
+        if let Some(raw) = self.syntax.raw(scalar.raw) {
+            if raw == scalar.text {
+                return Ok(Cow::Borrowed(raw));
+            }
+            // Borrow an unescaped quoted payload only when it equals the
+            // parser's normalized scalar byte for byte.
+            if let [quote @ (b'"' | b'\''), .., end] = raw.as_bytes()
+                && quote == end
+                && raw[1..raw.len() - 1] == scalar.text
+            {
+                return Ok(Cow::Borrowed(&raw[1..raw.len() - 1]));
+            }
         }
         self.core
             .copy_text(&scalar.text, self.at)
@@ -190,13 +198,15 @@ impl<'arena, 'input, 'values> Reader<'arena, 'input, 'values> {
         let occurrence = syntax
             .node(item.id)
             .ok_or_else(|| ModelError::mismatch(path, "admitted YAML occurrence"))?;
-        let resolved = syntax
-            .resolve_alias(item.id)
-            .and_then(|id| syntax.node(id))
-            .ok_or_else(|| ModelError::mismatch(path, "admitted YAML alias target"))?;
-        if matches!(occurrence.kind, lex::NodeKind::Alias { .. }) {
+        let resolved = if matches!(occurrence.kind, lex::NodeKind::Alias { .. }) {
             item.alias_at = item.alias_at.or(Some(occurrence.span.start));
-        }
+            syntax
+                .resolve_alias(item.id)
+                .and_then(|id| syntax.node(id))
+                .ok_or_else(|| ModelError::mismatch(path, "admitted YAML alias target"))?
+        } else {
+            occurrence
+        };
         self.at = item.alias_at.unwrap_or(occurrence.span.start);
         let shape = match hint {
             ReadHint::Value(shape) => Some(shape),

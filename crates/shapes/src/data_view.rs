@@ -8,7 +8,7 @@ pub use admission::ViewAdmissionError;
 
 use purrdf_core::TermBox;
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use ::purrdf_rdf::ir::{
@@ -333,6 +333,8 @@ pub struct ShaclDatasetView {
     /// therefore whether a probe has to dedup at all. Decided once, here, from
     /// facts about the carrier; see [`Self::source_can_duplicate`].
     source_can_duplicate: bool,
+    // Only a complete scan of both statement tables can prove this.
+    selected_statements_empty: AtomicBool,
     materialized: OnceLock<Result<Arc<RdfDataset>, crate::error::ShapesError>>,
     materializations: AtomicUsize,
     /// The mutation snapshot this view reads THROUGH a composite that added terms to
@@ -476,6 +478,7 @@ impl ShaclDatasetView {
             selected_graph: Selection::Any,
             statements_projected: projected,
             source_can_duplicate,
+            selected_statements_empty: AtomicBool::new(false),
             materialized: OnceLock::new(),
             materializations: AtomicUsize::new(0),
             wrapped_delta: None,
@@ -668,7 +671,9 @@ impl ShaclDatasetView {
         let source_graph = self.source_graph(g);
         let allowed = self.graph_allowed(g);
         if let Source::Native(source) = &self.source
-            && (!self.statements_projected || source.statement_layer_is_empty())
+            && (!self.statements_projected
+                || source.statement_layer_is_empty()
+                || self.selected_statements_empty.load(Ordering::Relaxed))
         {
             // Keep the native index cursor independent of the overlay iterator
             // and its duplicate table, even when reading a union.
@@ -839,7 +844,21 @@ impl ShaclDatasetView {
         g: GraphMatch,
     ) -> impl Iterator<Item = QuadIds> + '_ {
         match &self.source {
-            Source::Native(source) => Either::Left(overlay_probe(source.as_ref(), s, p, o, g)),
+            Source::Native(source) => {
+                let full_selection = s.is_none()
+                    && matches!(
+                        self.selected_graph,
+                        Selection::Named(_) | Selection::Default
+                    );
+                Either::Left(overlay_probe(
+                    source.as_ref(),
+                    s,
+                    p,
+                    o,
+                    g,
+                    full_selection.then_some(&self.selected_statements_empty),
+                ))
+            }
             Source::Composite(dense) => Either::Right(dense_overlay_probe(dense, s, p, o, g)),
             Source::Delta(dense) => Either::Right(dense_overlay_probe(dense, s, p, o, g)),
         }
@@ -960,13 +979,14 @@ impl ProjectionDedup {
     }
 }
 
-fn overlay_probe<D: DatasetView>(
-    source: &D,
+fn overlay_probe<'a, D: DatasetView>(
+    source: &'a D,
     s: Option<D::Id>,
     p: Option<D::Id>,
     o: Option<D::Id>,
     g: GraphMatch<D::Id>,
-) -> impl Iterator<Item = QuadIds<D::Id>> + '_ {
+    empty: Option<&'a AtomicBool>,
+) -> impl Iterator<Item = QuadIds<D::Id>> + 'a {
     let reifiers = s
         .into_iter()
         .flat_map(|subject| source.reifier_quads_of(subject))
@@ -992,8 +1012,22 @@ fn overlay_probe<D: DatasetView>(
                 .annotation_quads()
                 .take(if s.is_none() { usize::MAX } else { 0 }),
         );
-    reifiers.chain(annotations).filter(move |q| {
-        p.is_none_or(|id| q.p == id) && o.is_none_or(|id| q.o == id) && g.matches(q.g)
+    let mut rows = reifiers.chain(annotations).filter(move |q| g.matches(q.g));
+    let mut empty = empty;
+    std::iter::from_fn(move || {
+        for q in rows.by_ref() {
+            // A predicate or object miss still witnesses a visible statement.
+            empty = None;
+            if p.is_none_or(|id| q.p == id) && o.is_none_or(|id| q.o == id) {
+                return Some(q);
+            }
+        }
+        // The source is immutable. A concurrent reader missing this hint
+        // merely scans the same rows again.
+        if let Some(flag) = empty.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        None
     })
 }
 
@@ -1026,6 +1060,7 @@ where
             p.map(|id| dense.source_id(id)),
             o.map(|id| dense.source_id(id)),
             dense.graph(g),
+            None,
         )
         .map(|q| dense.quad(q)),
     )
@@ -1300,16 +1335,38 @@ impl DatasetView for ShaclDatasetView {
                 dense.graph(source_graph),
             ),
         };
-        // A native index run is already a sound upper bound. Add just the selected
-        // statement-layer matches, without counting or deduplicating the base run.
-        let native = matches!(self.source, Source::Native(_));
-        let overlays = if self.statements_projected && (!native || !self.statement_layer_is_empty())
-        {
-            u64::try_from(self.raw_overlay_probe(s, p, o, source_graph).count())
-                .expect("resident overlay count fits u64")
-        } else {
-            0
-        };
+        if !self.statements_projected {
+            return asserted;
+        }
+        if let Source::Native(source) = &self.source {
+            if source.statement_layer_is_empty() {
+                return asserted;
+            }
+            // Subject ranges use the existing statement order. Other
+            // selective estimates must not build cold secondary indexes.
+            if s.is_some() {
+                let pattern = purrdf_core::ProbePattern {
+                    s,
+                    p,
+                    o,
+                    g: source_graph,
+                };
+                let overlays = source
+                    .statement_cardinality_estimate(pattern, [None; 3])
+                    .unwrap_or(u64::MAX);
+                return asserted.saturating_add(overlays);
+            }
+            if p.is_some() || o.is_some() {
+                return asserted
+                    .saturating_add((source.rdf_row_count() - source.quad_count()) as u64);
+            }
+            // Preserve an exact zero for declaration-only graphs.
+            if self.selected_statements_empty.load(Ordering::Relaxed) {
+                return asserted;
+            }
+        }
+        let overlays = u64::try_from(self.raw_overlay_probe(s, p, o, source_graph).count())
+            .expect("resident overlay count fits u64");
         asserted.saturating_add(overlays)
     }
     fn stats_fingerprint(&self) -> u64 {

@@ -20,6 +20,12 @@ struct LabeledCount(Label, #[model(default)] u16);
 #[test]
 fn native_yaml_round_trips_derived_positional_models() {
     let yaml = Yaml::default();
+    let names: [Cow<'_, str>; 3] = yaml.decode(r#"["a", 'b', "c\n"]"#).unwrap();
+    assert!(matches!(
+        names,
+        [Cow::Borrowed("a"), Cow::Borrowed("b"), Cow::Owned(_)]
+    ));
+    assert_eq!(names[2], "c\n");
     let expected = LabeledCount(Label("example".to_owned()), 17);
     assert_eq!(
         yaml.decode::<LabeledCount>("[example, 17]\n").unwrap(),

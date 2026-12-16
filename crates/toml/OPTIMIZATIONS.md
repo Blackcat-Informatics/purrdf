@@ -74,6 +74,8 @@ Bounds are part of profile identity.
   suffices.
 - **No streaming interface.** The whole source is one slice, and the model
   holds every node.
+- **Key lookup.** The parser checks uniqueness and inserts a new table
+  member in one tree lookup. The index retains one admitted key copy.
 - **Typed encoding.** A flat value arena holds the model before keys are
   sorted and table headers are placed. The emitter writes into the caller's
   sink without keeping a second copy of the full TOML document.

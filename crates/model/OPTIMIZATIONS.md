@@ -69,7 +69,10 @@ to borrow an exact declared spelling and admit a copy of any other key.
 ### Typed XML
 
 - The XML reader projects Lex's depth-bounded document into a flat model
-  event sequence. The writer stages model values so attributes can precede
+  event sequence. Consecutive elements using the same static declaration
+  share its layout checks. Verbatim attributes borrow the UTF-8 input.
+  Normalized or transcoded values retain their decoded text.
+  The writer stages model values so attributes can precede
   content in XML even when an application emits fields in another order.
   The model storage ceiling covers these buffers, and the writer sends
   escaped value fragments directly to the caller's sink. Static field names,
@@ -83,7 +86,8 @@ to borrow an exact declared spelling and admit a copy of any other key.
   node allowances cover the complete stream.
 - The read account covers the Lex arena, Core scalar cache, adapter frame
   stack and key indexes. Input-backed text can borrow where its original
-  bytes equal the decoded value.
+  bytes equal the decoded value, including the payload of single and
+  double quoted strings. Only alias occurrences need a target lookup.
 - The writer buffers one complete document. Its allocation ceiling includes
   output, scalar spelling, keys, transparent frames and the adapter frame
   stack. Numbers use a 40-byte stack buffer. Text that needs no escapes

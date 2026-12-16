@@ -475,7 +475,18 @@ fn union_probes_collapse_repeated_graph_rows_without_retaining_a_wide_set() {
             .push_annotation_in_graph(id, pred, graph, Some(graph))
             .unwrap();
     }
-    let view = ShaclDatasetView::project(builder.freeze().unwrap());
+    let source = builder.freeze().unwrap();
+    // The only annotations are outside the default graph. Estimating a
+    // selective predicate must not build a full secondary statement index.
+    let selected = ShaclDatasetView::default_graph(Arc::clone(&source));
+    // Warm the ordinary quad index alone, leaving both statement tables cold.
+    let asserted = source.cardinality_estimate(None, Some(pred), None, GraphMatch::Default);
+    let window = CurrentThreadWindow::open();
+    let estimate = selected.cardinality_estimate(None, Some(pred), None, GraphMatch::Default);
+    assert_eq!(window.close().allocations, 0);
+    assert!(estimate >= asserted);
+    assert_eq!(selected.quads().count(), 128);
+    let view = ShaclDatasetView::project(source);
     for p in [None, Some(pred)] {
         let probe = || {
             view.quads_for_pattern(None, p, None, GraphMatch::Any)
