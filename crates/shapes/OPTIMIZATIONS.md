@@ -273,8 +273,10 @@ graph behaves as an empty graph.
 
 For native graph unions, wildcard graph index runs keep identical triples
 adjacent. Remembering the previous triple suffices for ordinary rows.
-Statement overlays check membership in the native index and track only
-overlay duplicates. The native cardinality estimate is an upper bound,
+Statement overlays track only overlay duplicates. Full union scans with
+more than one statement row per sixteen ordinary rows merge the sorted
+streams against the ordinary rows. Sparse and selective probes use indexed
+membership. The native cardinality estimate is an upper bound,
 so overlapping graphs can increase the estimate without increasing results.
 Composite and delta unions retain general duplicate detection.
 

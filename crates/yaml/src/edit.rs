@@ -4,7 +4,7 @@
 use crate::{Document, Profile, SourceDocument, analyze};
 use purrdf_model::{
     Decode, ModelError, ModelPath, PathStep,
-    edit::{self, Edit, conflict, member, token},
+    edit::{self, Edit, Location, conflict},
 };
 use std::borrow::Cow;
 
@@ -45,8 +45,12 @@ fn lookup(
 ) -> Result<Option<NodeId>, ModelError> {
     let mut found = None;
     for entry in entries {
-        let key = unshared(arena, entry.key)?;
+        let key = arena
+            .resolve_alias(entry.key)
+            .and_then(|id| arena.node(id))
+            .ok_or_else(|| conflict(0, 0, "YAML key"))?;
         if matches!(&key.kind, NodeKind::Scalar(scalar) if scalar.text == name) {
+            let key = unshared(arena, entry.key)?;
             if let Some((at, _)) = found {
                 return Err(conflict(at, key.span.start, "unique YAML occurrence"));
             }
@@ -101,16 +105,16 @@ impl<'a> Document<'a> {
             let node = unshared(arena, id)?;
             let span = node.span;
             match (change, &node.kind) {
-                (Edit::Set(_, value), NodeKind::Scalar(scalar))
+                (Edit::Set(_, _), NodeKind::Scalar(scalar))
                     if scalar.block.is_none() && node.tag.is_none() =>
                 {
                     let raw = scalar.raw;
                     if raw.start == raw.end {
                         return Err(conflict(raw.start, raw.end, "explicit YAML scalar"));
                     }
-                    Ok((raw.start..raw.end, token(value)?))
+                    Ok(Location::Token(raw.start..raw.end))
                 }
-                (Edit::Insert(name, value), NodeKind::Mapping { entries, style }) => {
+                (Edit::Insert(name, _), NodeKind::Mapping { entries, style }) => {
                     if let Some(existing) = lookup(arena, entries, name)? {
                         let found = unshared(arena, existing)?.span;
                         return Err(conflict(found.start, found.end, "absent YAML key"));
@@ -118,7 +122,13 @@ impl<'a> Document<'a> {
                     if *style == CollectionStyle::Flow {
                         let at = span.start + 1;
                         let suffix = if entries.is_empty() { "" } else { ", " };
-                        Ok((at..at, member(name, value, "", ": ", suffix)?))
+                        Ok(Location::Member {
+                            at,
+                            prefix: "",
+                            separator: ": ",
+                            suffix,
+                            indent: "",
+                        })
                     } else {
                         let at = span.start;
                         let indent = source[..at]
@@ -129,14 +139,13 @@ impl<'a> Document<'a> {
                         if !indent.trim().is_empty() {
                             return Err(conflict(at, at, "block mapping on its own line"));
                         }
-                        let mut text = member(name, value, "", ": ", edit::newline(source))?;
-                        purrdf_lex::allocation::Memory::resume(
-                            &mut purrdf_lex::allocation::Resident,
-                            text.capacity(),
-                        )
-                        .push_str(&mut text, indent)
-                        .map_err(|cause| ModelError::storage(&path, cause))?;
-                        Ok((at..at, text))
+                        Ok(Location::Member {
+                            at,
+                            prefix: "",
+                            separator: ": ",
+                            suffix: edit::newline(source),
+                            indent,
+                        })
                     }
                 }
                 _ => Err(conflict(

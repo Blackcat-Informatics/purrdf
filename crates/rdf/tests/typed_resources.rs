@@ -124,6 +124,57 @@ fn scoped_blank(ordinal: u32) -> TermValue {
     }
 }
 
+#[test]
+fn native_document_terms_validate_nested_identity_in_both_directions() {
+    use purrdf_core::TermBox;
+    use purrdf_model::{InputLimits, check_encoding, decode, encode, json::Json};
+    use purrdf_rdf::resource::NativeTerm;
+    let codec = Json::default();
+    let triple = |s, p, o| {
+        NativeTerm(TermValue::Triple {
+            s: TermBox::new(s),
+            p: TermBox::new(p),
+            o: TermBox::new(o),
+        })
+    };
+    for invalid in [
+        triple(iri(A), iri(SCORE), iri("relative")),
+        triple(iri(A), scoped_blank(7), iri(B)),
+        triple(TermValue::blank(""), iri(SCORE), iri(B)),
+        triple(TermValue::simple_literal("s"), iri(SCORE), iri(B)),
+        triple(
+            iri(A),
+            iri(SCORE),
+            TermValue::Literal {
+                lexical_form: "text".into(),
+                datatype: rdf::DIR_LANG_STRING.into(),
+                language: Some("en".into()),
+                direction: None,
+            },
+        ),
+    ] {
+        assert!(check_encoding(&codec, &invalid).is_err());
+    }
+    let valid = triple(
+        scoped_blank(7),
+        iri(SCORE),
+        triple(iri(A), iri(SCORE), iri(B)).0,
+    );
+    let mut bytes = Vec::new();
+    encode(&codec, &valid, &mut bytes).unwrap();
+    assert_eq!(
+        decode::<NativeTerm>(
+            &codec,
+            &bytes,
+            InputLimits {
+                max_bytes: bytes.len()
+            }
+        )
+        .unwrap(),
+        valid
+    );
+}
+
 const RICH_SOURCE: &str = r#"
 ex:a a ex:Resource ; ex:score 17 ; ex:members () .
 ex:g {

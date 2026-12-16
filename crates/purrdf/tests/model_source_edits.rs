@@ -54,6 +54,11 @@ fn source_edits_reparse_and_retain_unrelated_spelling_and_line_endings() {
             let (unchanged, _) = document.edit::<Config>(&profile, &[]).unwrap();
             assert!(matches!(unchanged, Cow::Borrowed(_)));
             assert_eq!(unchanged, source);
+            let bad_step = [Edit::Set(
+                &[Field("ports"), Field("0")],
+                Scalar::Unsigned(443),
+            )];
+            assert!(document.edit::<Config>(&profile, &bad_step).is_err());
             let (text, config) = document.edit::<Config>(&profile, &changes).unwrap();
             assert_eq!(text, $edited);
             assert_eq!(config, expected);
@@ -144,4 +149,66 @@ fn duplicate_and_aliased_targets_report_both_positions_and_allow_a_neighbor() {
         .unwrap();
     assert_eq!(text, "name: &n a\nkeep: *n\nports: [443]\n");
     assert_eq!(value.name, value.keep);
+
+    let neighbor = yaml::analyze(
+        yaml::SourceDocument {
+            id: ID,
+            bytes: b"keep: &n name\n*n : old\nports: [80]\n",
+        },
+        &profile,
+    )
+    .unwrap();
+    let (_, config) = neighbor
+        .edit::<Config>(
+            &profile,
+            &[Edit::Set(
+                &[Field("ports"), Index(0)],
+                Scalar::Unsigned(443),
+            )],
+        )
+        .unwrap();
+    assert_eq!(config.name, "old");
+    assert_eq!(config.ports, [443]);
+}
+
+#[test]
+fn conflicts_precede_replacement_and_escaped_bytes_count_against_the_limit() {
+    use std::error::Error;
+    let source = br#""12345678""#;
+    let profile = json::Profile::new(
+        "limited",
+        1,
+        json::Vocabulary::standard().unwrap(),
+        json::Bounds {
+            max_source_bytes: source.len() as u64,
+            ..json::Bounds::standard()
+        },
+    )
+    .unwrap();
+    let doc = json::analyze(
+        json::SourceDocument {
+            id: ID,
+            bytes: source,
+        },
+        &profile,
+    )
+    .unwrap();
+    let replace = |text| Edit::Set(&[], Scalar::Text(Cow::Borrowed(text)));
+    let error = doc
+        .edit::<String>(&profile, &[replace(""), replace("")])
+        .unwrap_err();
+    assert!(
+        error
+            .source()
+            .unwrap()
+            .is::<purrdf::model::edit::Conflict>()
+    );
+    assert!(
+        doc.edit::<String>(&profile, &[replace("\n\n\n\n1")])
+            .is_err()
+    );
+    let (_, text) = doc
+        .edit::<String>(&profile, &[replace("\n\n\n\n")])
+        .unwrap();
+    assert_eq!(text, "\n\n\n\n");
 }

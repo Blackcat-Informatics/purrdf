@@ -4,7 +4,7 @@
 //! Source-bound scalar changes shared by the document carriers.
 //! Paths refer to decoded source keys and zero-based sequence indices.
 
-use crate::{ModelError, ModelPath, PathStep, Scalar};
+use crate::{ModelError, ModelPath, PathStep, Scalar, Sink};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use std::{borrow::Cow, ops::Range};
 
@@ -60,45 +60,75 @@ pub fn conflict(at: usize, other: usize, expected: &'static str) -> ModelError {
     )
 }
 
-/// Render a scalar in the common syntax accepted by the three carriers.
-/// # Errors
-/// Returns a model refusal for other shapes or an output storage failure.
-pub fn token(value: &Scalar<'_>) -> Result<String, ModelError> {
-    let mut bytes = Vec::new();
-    let json = crate::json::Json::default();
-    match value {
-        Scalar::Text(text) => crate::encode(&json, &text.as_ref(), &mut bytes)?,
-        Scalar::Char(ch) => crate::encode(&json, ch, &mut bytes)?,
-        Scalar::Bool(v) => crate::encode(&json, v, &mut bytes)?,
-        Scalar::Signed(v) => crate::encode(&json, v, &mut bytes)?,
-        Scalar::Unsigned(v) => crate::encode(&json, v, &mut bytes)?,
-        Scalar::Float32(v) => crate::encode(&json, v, &mut bytes)?,
-        Scalar::Float64(v) => crate::encode(&json, v, &mut bytes)?,
-        _ => {
-            return Err(ModelError::mismatch(
-                &ModelPath::root(),
-                "text, Boolean or number",
-            ));
-        }
-    }
-    String::from_utf8(bytes).map_err(|_| ModelError::mismatch(&ModelPath::root(), "UTF-8 scalar"))
+/// A scalar token or a position for a new mapping entry in the source.
+#[derive(Debug)]
+pub enum Location<'a> {
+    /// Complete byte range, including any string delimiters.
+    Token(Range<usize>),
+    /// An insertion and its carrier-specific punctuation.
+    Member {
+        /// Byte position of the new entry.
+        at: usize,
+        /// Punctuation before the key.
+        prefix: &'static str,
+        /// Punctuation between key and scalar.
+        separator: &'static str,
+        /// Punctuation after the scalar.
+        suffix: &'static str,
+        /// Indentation of the following source line.
+        indent: &'a str,
+    },
 }
 
-/// Render an insertion including its key and surrounding separators.
-/// # Errors
-/// Returns a scalar encoding or storage refusal.
-pub fn member(
-    name: &str,
-    value: &Scalar<'_>,
-    prefix: &str,
-    separator: &str,
-    suffix: &str,
-) -> Result<String, ModelError> {
-    let key = token(&Scalar::Text(Cow::Borrowed(name)))?;
-    let value = token(value)?;
-    Memory::new(&mut Resident)
-        .format(&format_args!("{prefix}{key}{separator}{value}{suffix}"))
-        .map_err(storage)
+struct Output {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Output {
+    fn append(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        let size = self
+            .bytes
+            .len()
+            .checked_add(bytes.len())
+            .ok_or(std::io::ErrorKind::FileTooLarge)?;
+        if size > self.limit {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        let cap = self.bytes.capacity();
+        if cap < size {
+            let target = cap.saturating_mul(2).max(size).min(self.limit);
+            Memory::resume(&mut Resident, cap)
+                .reserve(&mut self.bytes, target)
+                .map_err(std::io::Error::other)?;
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn scalar(&mut self, value: &Scalar<'_>) -> Result<(), ModelError> {
+        let json = crate::json::Json::default();
+        match value {
+            Scalar::Text(text) => crate::encode(&json, &text.as_ref(), self),
+            Scalar::Char(ch) => crate::encode(&json, ch, self),
+            Scalar::Bool(v) => crate::encode(&json, v, self),
+            Scalar::Signed(v) => crate::encode(&json, v, self),
+            Scalar::Unsigned(v) => crate::encode(&json, v, self),
+            Scalar::Float32(v) => crate::encode(&json, v, self),
+            Scalar::Float64(v) => crate::encode(&json, v, self),
+            _ => Err(ModelError::mismatch(
+                &ModelPath::root(),
+                "text, Boolean or number",
+            )),
+        }
+    }
+}
+
+impl Sink for Output {
+    fn write_some(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.append(bytes)?;
+        Ok(bytes.len())
+    }
 }
 
 fn storage(cause: StorageError) -> ModelError {
@@ -147,23 +177,39 @@ pub fn apply<'a>(
     source: &'a str,
     edits: &[Edit<'_>],
     maximum: u64,
-    mut locate: impl FnMut(&Edit<'_>) -> Result<(Range<usize>, String), ModelError>,
+    mut locate: impl FnMut(&Edit<'_>) -> Result<Location<'a>, ModelError>,
 ) -> Result<Cow<'a, str>, ModelError> {
     if edits.is_empty() {
         return Ok(Cow::Borrowed(source));
     }
     let mut changes = Vec::new();
-    let mut size = source.len();
+    let mut insertion = None;
     for edit in edits {
-        let (span, replacement) = locate(edit)?;
+        let (span, value) = match (locate(edit)?, edit) {
+            (Location::Token(range), Edit::Set(_, value)) => (range, value),
+            (
+                Location::Member {
+                    at,
+                    prefix,
+                    separator,
+                    suffix,
+                    indent,
+                },
+                Edit::Insert(name, value),
+            ) => {
+                if let Some((first, ..)) =
+                    insertion.replace((at, prefix, *name, separator, suffix, indent))
+                {
+                    return Err(conflict(first, at, "one new root field"));
+                }
+                (at..at, value)
+            }
+            _ => return Err(conflict(0, 0, "matching source location")),
+        };
         if source.get(span.clone()).is_none() {
             return Err(conflict(span.start, span.end, "source token"));
         }
-        size = size
-            .checked_sub(span.len())
-            .and_then(|n| n.checked_add(replacement.len()))
-            .ok_or_else(|| storage(StorageError::SizeOverflow))?;
-        Resident::push(&mut changes, (span, replacement)).map_err(storage)?;
+        Resident::push(&mut changes, (span, value)).map_err(storage)?;
     }
     changes.sort_unstable_by_key(|(span, _)| span.start);
     for pair in changes.windows(2) {
@@ -172,22 +218,34 @@ pub fn apply<'a>(
             return Err(conflict(left.start, right.start, "disjoint edits"));
         }
     }
-    if size as u64 > maximum {
-        return Err(ModelError::mismatch(
-            &ModelPath::root(),
-            "bounded source bytes",
-        ));
-    }
-    let mut output = String::new();
-    Memory::new(&mut Resident)
-        .reserve_string(&mut output, size)
-        .map_err(storage)?;
+    let mut output = Output {
+        bytes: Vec::new(),
+        limit: usize::try_from(maximum).unwrap_or(usize::MAX),
+    };
+    let sink = |cause| ModelError::sink(&ModelPath::root(), cause);
     let mut previous = 0;
-    for (span, replacement) in changes {
-        output.push_str(&source[previous..span.start]);
-        output.push_str(&replacement);
+    for (span, value) in changes {
+        output
+            .append(&source.as_bytes()[previous..span.start])
+            .map_err(sink)?;
+        if let Some((at, prefix, name, separator, suffix, indent)) = insertion
+            && span.start == at
+        {
+            output.append(prefix.as_bytes()).map_err(sink)?;
+            output.scalar(&Scalar::Text(Cow::Borrowed(name)))?;
+            output.append(separator.as_bytes()).map_err(sink)?;
+            output.scalar(value)?;
+            output.append(suffix.as_bytes()).map_err(sink)?;
+            output.append(indent.as_bytes()).map_err(sink)?;
+        } else {
+            output.scalar(value)?;
+        }
         previous = span.end;
     }
-    output.push_str(&source[previous..]);
-    Ok(Cow::Owned(output))
+    output
+        .append(&source.as_bytes()[previous..])
+        .map_err(sink)?;
+    String::from_utf8(output.bytes)
+        .map(Cow::Owned)
+        .map_err(|_| ModelError::mismatch(&ModelPath::root(), "UTF-8 document"))
 }

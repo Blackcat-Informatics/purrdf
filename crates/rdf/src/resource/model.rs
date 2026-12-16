@@ -147,11 +147,42 @@ enum Part<S> {
     Triple,
 }
 
+fn validate_node(term: &TermValue, path: &ModelPath<'_>) -> Result<(), ModelError> {
+    match term {
+        TermValue::Iri(iri) => {
+            validate_iri(iri).map_err(|cause| ModelError::malformed(path, "absolute IRI", cause))
+        }
+        TermValue::Blank { label, .. } => crate::projections::validate_blank_label(label)
+            .map_err(|cause| ModelError::malformed(path, "blank label", cause)),
+        TermValue::Literal {
+            datatype,
+            language,
+            direction,
+            ..
+        } => {
+            crate::projections::validate_literal_identity(datatype, language.as_deref(), *direction)
+                .map_err(|cause| ModelError::malformed(path, "RDF literal", cause))
+        }
+        TermValue::Triple { s, p, .. }
+            if matches!(&**s, TermValue::Literal { .. }) || !matches!(&**p, TermValue::Iri(_)) =>
+        {
+            Err(ModelError::mismatch(
+                path,
+                "RDF triple subject and IRI predicate",
+            ))
+        }
+        TermValue::Triple { .. } => Ok(()),
+    }
+}
+
 fn parts<'a>(value: &'a TermValue, path: &ModelPath<'_>) -> Result<Vec<Part<&'a str>>, ModelError> {
     let mut parts = Vec::new();
-    let _ = value
+    let outcome = value
         .visit_terms_with_memory(
             |term, memory| {
+                if let Err(error) = validate_node(term, path) {
+                    return Ok(ControlFlow::Break(error));
+                }
                 let part: Part<&str> = match term {
                     TermValue::Iri(iri) => Part::Iri(iri.as_str()),
                     TermValue::Blank { label, scope } => Part::Blank {
@@ -172,35 +203,30 @@ fn parts<'a>(value: &'a TermValue, path: &ModelPath<'_>) -> Result<Vec<Part<&'a 
                     TermValue::Triple { .. } => Part::Triple,
                 };
                 memory.push(&mut parts, part)?;
-                Ok(ControlFlow::<()>::Continue(()))
+                Ok(ControlFlow::Continue(()))
             },
             &mut Memory::new(&mut Resident),
         )
         .map_err(|cause| ModelError::storage(path, cause))?;
-    Ok(parts)
+    match outcome {
+        ControlFlow::Break(error) => Err(error),
+        ControlFlow::Continue(()) => Ok(parts),
+    }
 }
 
 fn assemble(parts: Vec<Part<String>>, path: &ModelPath<'_>) -> Result<TermValue, ModelError> {
-    let mut stack = Vec::new();
+    let mut stack = Vec::<TermValue>::new();
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
     let malformed = || ModelError::mismatch(path, "one complete RDF term");
     let storage = |cause| ModelError::storage(path, cause);
     for part in parts.into_iter().rev() {
         let term = match part {
-            Part::Iri(iri) => {
-                validate_iri(&iri)
-                    .map_err(|cause| ModelError::malformed(path, "absolute IRI", cause))?;
-                TermValue::Iri(iri)
-            }
-            Part::Blank { label, scope } => {
-                crate::projections::validate_blank_label(&label)
-                    .map_err(|cause| ModelError::malformed(path, "blank label", cause))?;
-                TermValue::Blank {
-                    label,
-                    scope: BlankScope(scope),
-                }
-            }
+            Part::Iri(iri) => TermValue::Iri(iri),
+            Part::Blank { label, scope } => TermValue::Blank {
+                label,
+                scope: BlankScope(scope),
+            },
             Part::Literal {
                 lexical,
                 datatype,
@@ -214,12 +240,6 @@ fn assemble(parts: Vec<Part<String>>, path: &ModelPath<'_>) -> Result<TermValue,
                             .ok_or_else(|| ModelError::mismatch(path, "ltr or rtl"))
                     })
                     .transpose()?;
-                crate::projections::validate_literal_identity(
-                    &datatype,
-                    language.as_deref(),
-                    direction,
-                )
-                .map_err(|cause| ModelError::malformed(path, "RDF literal", cause))?;
                 TermValue::Literal {
                     lexical_form: lexical,
                     datatype,
@@ -231,12 +251,6 @@ fn assemble(parts: Vec<Part<String>>, path: &ModelPath<'_>) -> Result<TermValue,
                 let s = stack.pop().ok_or_else(malformed)?;
                 let p = stack.pop().ok_or_else(malformed)?;
                 let o = stack.pop().ok_or_else(malformed)?;
-                if matches!(s, TermValue::Literal { .. }) || !matches!(p, TermValue::Iri(_)) {
-                    return Err(ModelError::mismatch(
-                        path,
-                        "RDF triple subject and IRI predicate",
-                    ));
-                }
                 TermValue::Triple {
                     s: memory.boxed(s).map_err(storage)?.into(),
                     p: memory.boxed(p).map_err(storage)?.into(),
@@ -244,6 +258,7 @@ fn assemble(parts: Vec<Part<String>>, path: &ModelPath<'_>) -> Result<TermValue,
                 }
             }
         };
+        validate_node(&term, path)?;
         memory.push(&mut stack, term).map_err(storage)?;
     }
     if stack.len() != 1 {

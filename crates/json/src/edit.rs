@@ -4,7 +4,7 @@
 use crate::{Document, Profile, SourceDocument, analyze};
 use purrdf_model::{
     Decode, ModelError, ModelPath, PathStep,
-    edit::{self, Edit, conflict, member, token},
+    edit::{self, Edit, Location, conflict},
 };
 use std::borrow::Cow;
 
@@ -27,7 +27,7 @@ impl<'a> Document<'a> {
         let source = self.text();
         let max = profile.bounds().max_source_bytes;
         let output = edit::apply(source, edits, max, |change| match change {
-            Edit::Set(steps, value) => {
+            Edit::Set(steps, _) => {
                 let address = edit::pointer(steps)?;
                 let mut found = self.values().iter().filter(|item| item.path() == address);
                 let item = found
@@ -41,15 +41,35 @@ impl<'a> Document<'a> {
                         "unique JSON occurrence",
                     ));
                 }
+                let mut ancestor = item;
+                for step in steps.iter().rev() {
+                    let Some(parent) = ancestor.parent else {
+                        return Err(conflict(
+                            ancestor.span.start,
+                            ancestor.span.end,
+                            "parent container",
+                        ));
+                    };
+                    ancestor = &self.values()[parent];
+                    if matches!(step, PathStep::Index(_))
+                        != matches!(ancestor.kind, crate::Kind::Array)
+                    {
+                        return Err(conflict(
+                            ancestor.span.start,
+                            ancestor.span.end,
+                            "index for array or field for mapping",
+                        ));
+                    }
+                }
                 if !item.kind().is_scalar() {
                     return Err(conflict(span.start, span.end, "JSON scalar"));
                 }
                 if item.kind() == crate::Kind::String {
                     span = span.start - 1..span.end + 1;
                 }
-                Ok((span, token(value)?))
+                Ok(Location::Token(span))
             }
-            Edit::Insert(name, value) => {
+            Edit::Insert(name, _) => {
                 let root = &self.values()[0];
                 if root.kind() != crate::Kind::Object {
                     return Err(conflict(0, 0, "JSON object"));
@@ -64,7 +84,13 @@ impl<'a> Document<'a> {
                 }
                 let at = root.span().end - 1;
                 let prefix = if root.size() == Some(0) { "" } else { "," };
-                Ok((at..at, member(name, value, prefix, ":", "")?))
+                Ok(Location::Member {
+                    at,
+                    prefix,
+                    separator: ":",
+                    suffix: "",
+                    indent: "",
+                })
             }
         })?;
         if matches!(output, Cow::Owned(_)) {

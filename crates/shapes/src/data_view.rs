@@ -671,6 +671,22 @@ impl ShaclDatasetView {
                     }),
             );
         }
+        // Each native statement table is sorted by SPO with graph last.
+        // A dense overlay warrants a linear merge against the ordinary rows.
+        // Sparse overlays and selective probes retain indexed membership.
+        let mut merge = match &self.source {
+            Source::Native(source)
+                if self.projected
+                    && allowed
+                    && s.is_none()
+                    && p.is_none()
+                    && o.is_none()
+                    && source.rdf_row_count() - source.quad_count() > source.quad_count() / 16 =>
+            {
+                Some((source, source.quads().peekable(), None))
+            }
+            _ => None,
+        };
         let native = matches!(self.source, Source::Native(_));
         let overlays = (allowed && self.statements_projected)
             .then(|| self.raw_overlay_probe(s, p, o, source_graph))
@@ -703,8 +719,17 @@ impl ShaclDatasetView {
                         }
                         return Some(q);
                     }
-                    if native
-                        && overlay
+                    if let Some((source, rows, last)) = &mut merge {
+                        let key = (q.s, q.p, q.o);
+                        // The reifier and annotation streams can overlap.
+                        if last.replace(key).is_some_and(|prior| prior > key) {
+                            *rows = source.quads().peekable();
+                        }
+                        while rows.next_if(|row| (row.s, row.p, row.o) < key).is_some() {}
+                        if rows.peek().is_some_and(|row| (row.s, row.p, row.o) == key) {
+                            return None;
+                        }
+                    } else if native
                         && self
                             .raw_probe(
                                 RdfDataset::probe_plan(true, true, true, source_graph),

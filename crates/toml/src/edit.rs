@@ -4,7 +4,7 @@
 use crate::{Document, Profile, SourceDocument, analyze};
 use purrdf_model::{
     Decode, ModelError, ModelPath, PathStep,
-    edit::{self, Edit, conflict, member, token},
+    edit::{self, Edit, Location, conflict},
 };
 use std::borrow::Cow;
 
@@ -27,28 +27,54 @@ impl<'a> Document<'a> {
         let source = self.text();
         let max = profile.bounds().max_source_bytes;
         let output = edit::apply(source, edits, max, |change| match change {
-            Edit::Set(steps, value) => {
+            Edit::Set(steps, _) => {
                 let address = edit::pointer(steps)?;
                 let node = self
                     .nodes()
                     .iter()
                     .find(|node| node.path == address)
                     .ok_or_else(|| conflict(0, 0, "existing TOML field"))?;
+                let mut ancestor = node;
+                for step in steps.iter().rev() {
+                    let Some(parent) = ancestor.parent else {
+                        return Err(conflict(
+                            ancestor.span.start,
+                            ancestor.span.end,
+                            "parent container",
+                        ));
+                    };
+                    ancestor = &self.nodes()[parent];
+                    if matches!(step, PathStep::Index(_))
+                        != matches!(
+                            ancestor.kind,
+                            crate::Kind::Array | crate::Kind::ArrayOfTables
+                        )
+                    {
+                        return Err(conflict(
+                            ancestor.span.start,
+                            ancestor.span.end,
+                            "index for array or field for mapping",
+                        ));
+                    }
+                }
                 if !matches!(node.kind, crate::Kind::Scalar(_)) {
                     return Err(conflict(node.span.start, node.span.end, "TOML scalar"));
                 }
-                Ok((node.span.clone(), token(value)?))
+                Ok(Location::Token(node.span.clone()))
             }
-            Edit::Insert(name, value) => {
+            Edit::Insert(name, _) => {
                 let address = edit::pointer(&[PathStep::Key(name)])?;
                 if let Some(node) = self.nodes().iter().find(|node| node.path == address) {
                     return Err(conflict(node.span.start, node.span.end, "absent TOML key"));
                 }
                 let at = source.len() - source.trim_start_matches('\u{feff}').len();
-                Ok((
-                    at..at,
-                    member(name, value, "", " = ", edit::newline(source))?,
-                ))
+                Ok(Location::Member {
+                    at,
+                    prefix: "",
+                    separator: " = ",
+                    suffix: edit::newline(source),
+                    indent: "",
+                })
             }
         })?;
         if matches!(output, Cow::Owned(_)) {

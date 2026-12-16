@@ -35,7 +35,8 @@
   allocations. Integer output uses a stack buffer.
 - CBOR validates strings in place and retains a sparse array and map extent
   index instead of traversing each nested subtree again. Definite text and
-  bytes still borrow the input. The writer links encoded pieces at compound
+  bytes still borrow the input. Record decoding shares the four inline name
+  slots and overflow index with JSON. The writer links encoded pieces at compound
   close and compares map keys across those pieces in byte order. An output
   item is assembled once when ready to send to the sink. Scratch includes
   one growing byte arena, range links and the final contiguous sink buffer.

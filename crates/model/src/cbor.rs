@@ -13,14 +13,15 @@
 //! text string, and any other variant is a one-entry map from the variant name
 //! to the payload.
 
-use std::{borrow::Cow, fmt};
+use std::fmt;
 
 use purrdf_lex::{
-    allocation::{Memory, OrderedTable, Resident, StorageError},
+    allocation::{Memory, Resident, StorageError},
     cbor::{
         self as lex, BorrowedChildren, BorrowedEntries, BorrowedItem, CompoundIndex,
         StructuralItem, head,
     },
+    json::{ErrorKind as NameError, MemberNames},
 };
 
 use crate::codec::push_resident;
@@ -148,7 +149,7 @@ impl purrdf_hash::error::StructuredError for ProjectionError {
 
 enum InputFrame<'de> {
     Array(BorrowedChildren<'de>),
-    Record(BorrowedEntries<'de>, OrderedTable<Cow<'de, str>, ()>),
+    Record(BorrowedEntries<'de>, MemberNames<'de, 4>),
     Map(BorrowedEntries<'de>, Option<BorrowedItem<'de>>),
     Wrapper,
 }
@@ -320,28 +321,16 @@ impl<'de> Items<'de> {
         let Some(InputFrame::Record(_, fields)) = self.frames.last_mut() else {
             return Err(ModelError::mismatch(path, "CBOR record frame"));
         };
-        if fields.get(&text).is_some() {
-            return Err(self.refuse(&at, raw, ProjectionKind::DuplicateField));
-        }
-        let bytes = fields
-            .storage_bytes()
-            .map_err(|cause| ModelError::storage(&at, cause))?;
         let mut resident = Resident;
-        let mut memory = Memory::resume(&mut resident, bytes);
+        let mut memory = Memory::resume(&mut resident, fields.table_storage_bytes());
+        let offset = raw.encoded().as_ptr() as usize - self.input.as_ptr() as usize;
         fields
-            .reserve_insert(&mut memory)
-            .map_err(|cause| ModelError::storage(&at, cause))?;
-        let stored = match &text {
-            Cow::Borrowed(value) => Cow::Borrowed(*value),
-            Cow::Owned(value) => Cow::Owned(
-                memory
-                    .string(value)
-                    .map_err(|cause| ModelError::storage(&at, cause))?,
-            ),
-        };
-        fields
-            .insert(stored, (), &mut memory)
-            .map_err(|cause| ModelError::storage(&at, cause))?;
+            .remember(&text, offset, &mut memory)
+            .map_err(|error| match error.kind() {
+                NameError::DuplicateMember => self.refuse(&at, raw, ProjectionKind::DuplicateField),
+                NameError::Storage(cause) => ModelError::storage(&at, cause),
+                _ => ModelError::malformed(&at, "CBOR field name", error),
+            })?;
         Ok(Event::Field(text))
     }
 
@@ -400,7 +389,7 @@ impl<'de> Items<'de> {
                 (InputFrame::Map(entries, None), Compound::Map)
             } else {
                 (
-                    InputFrame::Record(entries, OrderedTable::default()),
+                    InputFrame::Record(entries, MemberNames::default()),
                     Compound::Record,
                 )
             };

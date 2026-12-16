@@ -471,6 +471,9 @@ fn union_probes_collapse_repeated_graph_rows_without_retaining_a_wide_set() {
             .unwrap();
         builder.push_quad(id, pred, graph, None).unwrap();
         builder.push_quad(id, pred, graph, Some(graph)).unwrap();
+        builder
+            .push_annotation_in_graph(id, pred, graph, Some(graph))
+            .unwrap();
     }
     let view = ShaclDatasetView::project(builder.freeze().unwrap());
     for p in [None, Some(pred)] {
