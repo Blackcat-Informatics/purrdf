@@ -4106,16 +4106,21 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             FrameType::Snapshot => {}
             FrameType::Certification => {
                 let payload = verified_payload(checked.frame.payload.state)?;
-                if let Err(error) = super::certification::admission::check_carrier(
+                match super::certification::admission::check_carrier(
                     self.bytes,
                     (offset, frame.bytes().len()),
                     position == 0,
                     &payload,
+                    (segment.registry, self.source_failure.is_none()),
                 ) {
-                    segment.index_content.opaque_frame(Some(kind));
-                    self.graph.left_out += 1;
-                    self.graph
-                        .retain_content_failure(offset, ReadFailure::Wire(error))?;
+                    Ok(()) => {}
+                    Err(ContentError::Malformed(error)) => {
+                        segment.index_content.opaque_frame(Some(kind));
+                        self.graph.left_out += 1;
+                        self.graph
+                            .retain_content_failure(offset, ReadFailure::Wire(error))?;
+                    }
+                    Err(error) => return Err(ReadFailure::Content(error)),
                 }
             }
             FrameType::Commit if checked.commit.is_some() => {

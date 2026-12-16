@@ -666,9 +666,11 @@ impl<W: Write> SegmentWriter<W> {
     /// [`Self::compressed`] applies to the direct frames.
     ///
     /// # Errors
-    /// Returns an error if allocation or the header write fails.
+    /// Returns an error if allocation or the header write fails. The reuse
+    /// index is allocated before the opener, so its refusal writes nothing.
     pub fn new_reusing(sink: W, reuse: PayloadReuse) -> Result<Self, SegmentWriteError> {
-        Self::open_registry(sink, 3, None, None, None, None)?.reusing_payloads(reuse)
+        let index = reuse::ReuseIndex::boxed(reuse)?;
+        Ok(Self::open_registry(sink, 3, None, None, None, None)?.with_reuse(index))
     }
 
     /// Start a segment with the parity of [`Self::new_with_parity`] and the
@@ -678,23 +680,27 @@ impl<W: Write> SegmentWriter<W> {
     /// ordinary position; each span's parity covers the stored bytes.
     ///
     /// # Errors
-    /// Returns an error if allocation or the header write fails.
+    /// Returns an error if allocation or the header write fails. Every
+    /// allocation precedes the opener, so its refusal writes nothing.
     pub fn new_with_parity_reusing(
         sink: W,
         reuse: PayloadReuse,
     ) -> Result<Self, SegmentWriteError> {
+        let index = reuse::ReuseIndex::boxed(reuse)?;
         let parity = try_boxed(Recorder::new()?).map_err(io::Error::other)?;
-        Self::open_registry(sink, 3, Some(parity), None, None, None)?.reusing_payloads(reuse)
+        Ok(Self::open_registry(sink, 3, Some(parity), None, None, None)?.with_reuse(index))
     }
 
     /// Start a live stream, as [`Self::new_live`], with the payload
     /// references of [`Self::new_reusing`].
     ///
     /// # Errors
-    /// Returns an error if allocation or the header write fails.
+    /// Returns an error if allocation or the header write fails. Every
+    /// allocation precedes the opener, so its refusal writes nothing.
     pub fn new_live_reusing(sink: W, reuse: PayloadReuse) -> Result<Self, SegmentWriteError> {
+        let index = reuse::ReuseIndex::boxed(reuse)?;
         let parity = try_boxed(Recorder::new()?).map_err(io::Error::other)?;
-        Self::open_live_registry(sink, 3, parity, None)?.reusing_payloads(reuse)
+        Ok(Self::open_live_registry(sink, 3, parity, None)?.with_reuse(index))
     }
 
     /// Elect payload reuse, as [`Self::new_reusing`], for a writer whose
@@ -708,9 +714,15 @@ impl<W: Write> SegmentWriter<W> {
         if !self.references || self.range.count().get() != 1 || self.head != Some(self.opener) {
             return Err(SegmentWriteError::ReuseElection);
         }
-        let index = reuse::ReuseIndex::new(reuse).map_err(io::Error::other)?;
-        self.reuse = Some(try_boxed(index).map_err(io::Error::other)?);
+        self.reuse = Some(reuse::ReuseIndex::boxed(reuse)?);
         Ok(self)
+    }
+
+    /// Install a reuse index prepared before this fresh registry three
+    /// opener was written.
+    fn with_reuse(mut self, index: Box<reuse::ReuseIndex>) -> Self {
+        self.reuse = Some(index);
+        self
     }
 
     /// The work of the payload reuse index, when reuse is elected.
@@ -915,6 +927,7 @@ impl<W: Write> SegmentWriter<W> {
         if self.compression.is_some() || self.reuse.is_some() {
             let mut gathered = Vec::new();
             for part in parts {
+                gathered.try_reserve(part.len()).map_err(io::Error::other)?;
                 gathered.extend_from_slice(part);
             }
             return self.add_blob(&gathered, media_type);
@@ -1021,7 +1034,7 @@ impl<W: Write> SegmentWriter<W> {
         let prepared = match self.reuse.as_deref_mut() {
             Some(index) => {
                 if let Some(target) = index.find(frame_type, &digest, payload) {
-                    return self.append_stored(
+                    let result = self.append_stored(
                         frame_type,
                         core::iter::empty(),
                         payload.len() as u64,
@@ -1029,6 +1042,12 @@ impl<W: Write> SegmentWriter<W> {
                         StoredForm::Reference(target),
                         content,
                     );
+                    if result.is_ok()
+                        && let Some(index) = self.reuse.as_deref_mut()
+                    {
+                        index.count_reused(payload.len());
+                    }
+                    return result;
                 }
                 index
                     .prepare(frame_type, &digest, payload)
@@ -1190,8 +1209,13 @@ impl<W: Write> SegmentWriter<W> {
                 *interval = 0;
             } else {
                 *interval += 1;
-                if *interval == super::profile::COMMIT_CADENCE {
-                    self.add_commit()?;
+                if *interval == super::profile::COMMIT_CADENCE
+                    && let Err(error) = self.add_commit()
+                {
+                    // The frame is written but its cadence commit is not:
+                    // refuse further appends rather than skip the commit.
+                    self.head = None;
+                    return Err(error);
                 }
             }
         }

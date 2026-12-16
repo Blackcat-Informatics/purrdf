@@ -606,6 +606,14 @@ impl<'a> FrameEnvelope<'a> {
                 self.start(FrameField::FrameType),
             ));
         }
+        // The registry-free identity shape reads code 21 as a closed value;
+        // the registry that resolves a structural index adds its grammar.
+        if known == Some(FrameType::StructuralIndex) && self.content_elision().is_none() {
+            let mut shape =
+                ContentShape::of_kind(FrameType::StructuralIndex, self.start(FrameField::Content));
+            shape.feed(self.field(FrameField::Content))?;
+            shape.finish()?;
+        }
         Ok(())
     }
 

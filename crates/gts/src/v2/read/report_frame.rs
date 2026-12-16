@@ -870,14 +870,28 @@ impl FrameWireResult {
     ///
     /// This encodes the supplied results without rechecking or refolding the
     /// frame. The caller supplies the findings in the order of P7 section 1.4.
+    /// An inherited payload refusal has no finding of its own: its target's
+    /// finding reports it.
     ///
     /// # Errors
-    /// Returns a sink error if the record cannot be written.
+    /// Returns `InvalidInput`, before writing, when a finding is an inherited
+    /// payload refusal, or a sink error if the record cannot be written.
     pub fn write_read_result<W: Write + ?Sized>(
         self,
         parts: FrameRecordParts<'_>,
         sink: &mut W,
     ) -> io::Result<()> {
+        if parts.findings.iter().any(|finding| {
+            matches!(
+                finding,
+                FrameRecordFinding::PayloadUnchecked(PayloadRefusal::Inherited { .. })
+            )
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an inherited payload refusal has no finding of its own",
+            ));
+        }
         FrameReport::from(self).write(
             sink,
             parts.signatures,
@@ -1430,8 +1444,10 @@ const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
             (20, Some(86), None, true, Some(count))
         }
         // Proof: `payload_finding` maps an inherited refusal to no finding,
-        // and the sealed and parity paths cannot inherit one, because a
-        // `stored_reference` is ill-formed on those frame types (P1-40b).
+        // the sealed and parity paths cannot inherit one, because a
+        // `stored_reference` is ill-formed on those frame types (P1-40b),
+        // and `FrameWireResult::write_read_result` refuses a caller's
+        // inherited refusal before it writes.
         PayloadUnchecked(PayloadRefusal::Inherited { .. }) => {
             panic!("an inherited refusal has no finding of its own")
         }

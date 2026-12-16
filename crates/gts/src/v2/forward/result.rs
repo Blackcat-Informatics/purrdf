@@ -26,7 +26,7 @@ pub enum FrameFold {
 }
 
 /// Fold, verification, and findings of one observed frame.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FrameFoldResult {
     pub(in crate::v2) class: crate::v2::link::FrameClass,
@@ -224,7 +224,7 @@ impl ContentFinding {
         })
     }
 
-    pub(super) const fn reason(self) -> OpaqueReason {
+    pub(in crate::v2) const fn reason(self) -> OpaqueReason {
         match self {
             Self::Malformed(_) => OpaqueReason::Malformed,
             Self::Unknown {
@@ -292,7 +292,7 @@ impl FrameFoldResult {
             skipped_rebuilds,
         })
     }
-    const fn key(&self) -> (u64, u64) {
+    pub(in crate::v2) const fn key(&self) -> (u64, u64) {
         (self.segment, self.position)
     }
 }

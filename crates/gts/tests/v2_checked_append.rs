@@ -1198,6 +1198,138 @@ fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
     ));
 }
 
+/// A dedicated segment is delimited before it is written: the minimal
+/// header followed by an incomplete or a malformed item is refused without a
+/// write, while the complete carrier lands byte for byte.
+#[test]
+fn a_dedicated_segment_that_does_not_end_at_an_item_boundary_is_not_written() {
+    use purrdf_gts::v2::{CheckedAppendError, DedicatedAppend, append_dedicated_checked};
+    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
+    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
+    let offset = archive
+        .windows(MINIMAL.len())
+        .rposition(|window| window == MINIMAL)
+        .unwrap();
+    let (prefix, carrier) = archive.split_at(offset);
+    let keys = SignatureInputs::default();
+    let limits = ReadLimits::default();
+    let mut torn = MINIMAL.to_vec();
+    torn.push(0x81);
+    let mut malformed = carrier.to_vec();
+    malformed.push(0xff);
+    for segment in [torn, carrier[..carrier.len() - 1].to_vec(), malformed] {
+        assert!(matches!(
+            append_dedicated_checked(
+                prefix.to_vec(),
+                prefix.to_vec(),
+                None,
+                limits,
+                &keys,
+                None,
+                &segment,
+                |_: &mut Vec<u8>, _: &[u8]| -> std::io::Result<u64> {
+                    unreachable!("a segment that is not delimited is not written")
+                },
+            ),
+            Err(CheckedAppendError::DedicatedIncomplete)
+        ));
+    }
+    let DedicatedAppend::Appended { sink, .. } = append_dedicated_checked(
+        prefix.to_vec(),
+        prefix.to_vec(),
+        None,
+        limits,
+        &keys,
+        None,
+        carrier,
+        |file: &mut Vec<u8>, bytes: &[u8]| {
+            file.write_all(bytes)?;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap() else {
+        panic!("a complete carrier is appended");
+    };
+    assert_eq!(sink, archive);
+}
+
+/// Earlier damage that stops the no-recovery walk does not refuse a
+/// dedicated segment once the whole read recovers past it to a clean end,
+/// whether the file already resumes after the damage or `append_checked`
+/// has just appended its recovery opener. An undelimitable tail the whole
+/// read cannot recover past is still refused without a write.
+#[test]
+fn a_dedicated_segment_follows_a_verified_recovery_but_not_an_unresolved_tail() {
+    use purrdf_gts::v2::{DedicatedAppend, append_dedicated_checked};
+    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
+    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
+    let offset = archive
+        .windows(MINIMAL.len())
+        .rposition(|window| window == MINIMAL)
+        .unwrap();
+    let carrier = &archive[offset..];
+    let recovered = include_bytes!("fixtures/v2/P1/append-check-recovery-resumed.bin");
+    let keys = SignatureInputs::default();
+    let limits = ReadLimits::default();
+    let write = |file: &mut Vec<u8>, bytes: &[u8]| {
+        file.write_all(bytes)?;
+        Ok(file.len() as u64)
+    };
+    let CheckedAppend::Opened { writer, .. } = append_checked(
+        recovered.to_vec(),
+        recovered.to_vec(),
+        None,
+        limits,
+        &keys,
+        None,
+        NonZeroUsize::MIN,
+        write,
+    )
+    .unwrap() else {
+        panic!("the recovery append is made");
+    };
+    let reopened = writer.into_inner();
+    for prefix in [recovered.to_vec(), reopened] {
+        let DedicatedAppend::Appended { outcome, end, sink } = append_dedicated_checked(
+            prefix.clone(),
+            prefix.clone(),
+            None,
+            limits,
+            &keys,
+            None,
+            carrier,
+            write,
+        )
+        .unwrap() else {
+            panic!("a recovered prefix admits a dedicated segment");
+        };
+        assert_eq!(outcome, AppendOutcome::AppendedResync);
+        assert_eq!(end, (prefix.len() + carrier.len()) as u64);
+        assert_eq!(&sink[..prefix.len()], prefix.as_slice());
+        assert_eq!(&sink[prefix.len()..], carrier);
+    }
+
+    let mut unresolved = archive[..offset].to_vec();
+    unresolved.push(0xff);
+    let DedicatedAppend::Refused { outcome, sink } = append_dedicated_checked(
+        unresolved.clone(),
+        unresolved.clone(),
+        None,
+        limits,
+        &keys,
+        None,
+        carrier,
+        |_: &mut Vec<u8>, _: &[u8]| -> std::io::Result<u64> {
+            unreachable!("an unresolved tail is not appended to")
+        },
+    )
+    .unwrap() else {
+        panic!("an undelimitable tail needs a separate recovery");
+    };
+    assert_eq!(outcome, AppendOutcome::AppendedResync);
+    assert_eq!(sink, unresolved);
+}
+
 /// The frozen `ordinary-append` and `embedded-authority` lineage rows of P1
 /// §2.1a: a checked append after a readable segment without lineage writes
 /// lineage `present` with ordinal 1, and each later append names the

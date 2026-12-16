@@ -191,6 +191,9 @@ pub enum CheckedAppendError {
     InitialFrames(SegmentWriteError),
     /// A dedicated segment does not begin with the exact minimal header.
     DedicatedOpener,
+    /// A dedicated segment does not end at an item boundary: an item after
+    /// its header is incomplete or malformed.
+    DedicatedIncomplete,
 }
 
 impl std::fmt::Display for CheckedAppendError {
@@ -207,6 +210,9 @@ impl std::fmt::Display for CheckedAppendError {
             Self::InitialFrames(cause) => cause.fmt(f),
             Self::DedicatedOpener => {
                 f.write_str("a dedicated GTS segment must begin with the minimal header")
+            }
+            Self::DedicatedIncomplete => {
+                f.write_str("a dedicated GTS segment must end at an item boundary")
             }
         }
     }
@@ -230,6 +236,7 @@ impl purrdf_hash::error::StructuredError for CheckedAppendError {
         Write(cause) => "gts-v2-append-write" { "cause" => Cause(cause) },
         InitialFrames(cause) => "gts-v2-append-initial-frames" { "cause" => Cause(cause) },
         DedicatedOpener => "gts-v2-append-dedicated-opener" {},
+        DedicatedIncomplete => "gts-v2-append-dedicated-incomplete" {},
     }
 }
 
@@ -239,7 +246,9 @@ impl purrdf_hash::error::StructuredError for CheckedAppendError {
 pub enum DedicatedAppend<W> {
     /// The segment landed exactly at the observed end of the file.
     Appended {
-        /// The no-recovery check outcome.
+        /// The no-recovery check outcome: `Appended`, or `AppendedResync`
+        /// when earlier damage stops that walk and the whole read recovers
+        /// past it to a clean end.
         outcome: AppendOutcome,
         /// The position after the segment.
         end: u64,
@@ -262,14 +271,25 @@ pub enum DedicatedAppend<W> {
 /// lineage, so a signed opener is never rewritten. The dedicated segments are
 /// a closing publication, an independently distributed assertion segment, a
 /// certification carrier and a working segment after its release. The prefix passes the same
-/// structural check and whole read as [`append_checked`]. A prefix that needs
-/// filler or a resync opener is refused with `AppendedResync`; append the
-/// recovery with [`append_checked`] first. The callback appends the segment as
-/// one write and returns the position after it.
+/// structural check and whole read as [`append_checked`]. A prefix whose whole
+/// read does not end cleanly, because its tail needs filler, ends torn or
+/// stays undelimitable, is refused with `AppendedResync`; append the recovery
+/// with [`append_checked`] first. Earlier damage that the whole read recovers
+/// past, to an end at an item boundary, does not refuse the segment. The
+/// callback appends the segment as one write and returns the position after
+/// it.
+///
+/// The check observes `bytes` and the write lands wherever the callback
+/// appends. The caller serializes the observation and the write against other
+/// appenders, or appends conditionally on the observed length. After a
+/// displacement the segment is already in the file at the reported end, and
+/// repeating the call writes it again: reconcile the actual tail first.
 ///
 /// # Errors
 /// [`CheckedAppendError::DedicatedOpener`] when `segment` does not begin with
-/// the minimal header followed by at least one item. A read or allocation error
+/// the minimal header followed by at least one item, and
+/// [`CheckedAppendError::DedicatedIncomplete`] when an item after that header
+/// is incomplete or malformed; neither writes. A read or allocation error
 /// leaves the sink untouched. A write that does not end at the observed end
 /// plus the segment length returns a write error carrying a
 /// [`super::DisplacedAppend`] with the reported end.
@@ -295,6 +315,11 @@ pub fn append_dedicated_checked<W: Write>(
     if segment.len() <= header.len() || !segment.starts_with(header) {
         return Err(CheckedAppendError::DedicatedOpener);
     }
+    if check(segment, false, None).map_err(CheckedAppendError::Structural)?
+        != AppendOutcome::Appended
+    {
+        return Err(CheckedAppendError::DedicatedIncomplete);
+    }
     let read_end = bytes.len() as u64;
     if source_failure.is_some_and(|failure| {
         failure.offset != read_end || failure.offset.checked_add(failure.length).is_none()
@@ -303,7 +328,10 @@ pub fn append_dedicated_checked<W: Write>(
     }
     let outcome =
         check(&bytes, source_failure.is_some(), None).map_err(CheckedAppendError::Structural)?;
-    if outcome != AppendOutcome::Appended {
+    if !matches!(
+        outcome,
+        AppendOutcome::Appended | AppendOutcome::AppendedResync
+    ) {
         return Ok(DedicatedAppend::Refused { outcome, sink });
     }
     if !bytes.is_empty() {
@@ -314,7 +342,10 @@ pub fn append_dedicated_checked<W: Write>(
     }
     let tail = read_tail(&bytes, read_end as usize, None, limits, signatures, sealing)?;
     drop(bytes);
-    if tail.filler != 0 || tail.torn_start.is_some() {
+    // A walk stopped by earlier damage defers to the whole read, which must
+    // recover past it and end at an item boundary.
+    let recovered = outcome == AppendOutcome::Appended || tail.clean_end;
+    if tail.filler != 0 || tail.torn_start.is_some() || !recovered {
         return Ok(DedicatedAppend::Refused {
             outcome: AppendOutcome::AppendedResync,
             sink,
@@ -527,6 +558,9 @@ struct Tail {
     last_segment: Option<(Digest, Option<u64>)>,
     filler: usize,
     torn_start: Option<u64>,
+    /// The whole read opened generation 2 and ends at an item boundary with
+    /// no unrecovered framing damage.
+    clean_end: bool,
     changed_healing_witness: bool,
     observed: FramingObservations,
 }
@@ -595,6 +629,7 @@ fn read_tail(
                     last_segment: graph.append_tail.last_segment,
                     filler,
                     torn_start,
+                    clean_end: filled.is_none() && graph.framing_tail.is_none(),
                     changed_healing_witness: graph.append_tail.changed_healing_witness,
                     observed,
                 }

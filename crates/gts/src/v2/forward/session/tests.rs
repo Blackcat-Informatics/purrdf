@@ -3828,6 +3828,7 @@ fn stream_projection_delivers_terms_then_rows_then_suppression_entries() {
                         panic!("intact input has an opaque item at {segment}/{position}, byte {offset}: {reason:?}");
                     }
                     Event::ItemFinding(_) | Event::UnknownItem { .. } | Event::SnapshotPublication { .. } => panic!("this fixture has neither an unknown item nor a snapshot publication"),
+                    Event::FoldReplaced(_) => panic!("the fixture has no misplaced carrier"),
                     Event::Signatures { .. } => panic!("the fixture has no signatures"),
                     Event::Profile(finding) => panic!("the fixture has no profile: {finding:?}"),
                     Event::Storage { segment, finding } => {

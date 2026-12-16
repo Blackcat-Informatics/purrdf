@@ -7,10 +7,13 @@
 //! placement. It decodes no DER, hashes no prefix and evaluates no evidence;
 //! those claims belong to the explicit certification operations.
 
+use core::num::NonZeroU64;
+
 use purrdf_hash::Domain;
 
 use crate::v2::fields::Fields;
-use crate::v2::{MalformedReason, WireError};
+use crate::v2::forward::{ContentFinding, FrameFold, FrameFoldResult};
+use crate::v2::{ContentError, ItemKind, MalformedReason, REGISTRY_VERSION, WireError};
 
 /// The largest decoded certification payload, checked before parsing.
 const MAX_PAYLOAD: usize = 1 << 20;
@@ -23,6 +26,7 @@ const ARCHIVE_WIDTH: usize = 32;
 #[derive(Clone, Copy)]
 struct Row {
     offset: usize,
+    tag_offset: usize,
     tag: u64,
     width: usize,
 }
@@ -48,42 +52,50 @@ struct Statement {
 /// input, at `offset` with `length` bytes.
 ///
 /// `first` states that the frame is the first ordinary frame of its
-/// segment. Requires the minimal header at a nonzero offset immediately
-/// before the frame, the payload checks of [`check_payload`], and a plain
-/// unsigned commit of count one with an empty payload that ends the segment.
-/// The commit is judged when it or a contrary item is complete; a torn
-/// following item keeps only its own finding.
+/// segment, and `registry` is the version its segment declares. Requires the
+/// minimal header at a nonzero offset immediately before the frame, the
+/// payload checks of [`check_payload`], and a plain unsigned commit of count
+/// one with an empty payload that ends the segment.
+/// The commit is judged when it or a contrary item is complete. The end of
+/// the input judges it only when `declared_end` states that the input ends
+/// there, not where a source read failed; a torn following item keeps only
+/// its own finding. The segment ends at the next item the reader classifies
+/// as an opener, whose own header fields are judged in its segment.
 ///
 /// # Errors
-/// Returns the first violation, with its offset in the payload.
+/// Returns the first violation, with its offset in the payload, or the
+/// unknown value a newer registry allows.
 pub(in crate::v2) fn check_carrier(
     bytes: &[u8],
     (offset, length): (usize, usize),
     first: bool,
     payload: &[u8],
-) -> Result<(), WireError> {
+    (registry, declared_end): (NonZeroU64, bool),
+) -> Result<(), ContentError> {
     let header = &crate::v2::snapshot::transport::HEADER;
     let header_offset = offset.checked_sub(header.len()).filter(|&start| {
         first && start != 0 && bytes.get(start..offset) == Some(header.as_slice())
     });
     let Some(header_offset) = header_offset else {
-        return Err(WireError::new(MalformedReason::ForbiddenCombination, 0));
+        return Err(ContentError::Malformed(PLACEMENT));
     };
-    check_payload(payload, header_offset as u64)?;
+    check_payload(payload, header_offset as u64, registry)?;
     let end = offset.saturating_add(length);
-    if closes_segment(bytes.get(end..).unwrap_or_default()) == Some(false) {
-        return Err(WireError::new(MalformedReason::ForbiddenCombination, 0));
+    let tail = bytes.get(end..).unwrap_or_default();
+    if closes_segment(tail, registry, declared_end) == Some(false) {
+        return Err(ContentError::Malformed(PLACEMENT));
     }
     Ok(())
 }
 
 /// Whether the items after a certification frame are its commit and then
-/// the end of the segment. `None` when a torn item prevents the judgement.
-fn closes_segment(tail: &[u8]) -> Option<bool> {
+/// the end of the segment. `None` when a torn item or input that ends
+/// without `declared_end` prevents the judgement.
+fn closes_segment(tail: &[u8], registry: NonZeroU64, declared_end: bool) -> Option<bool> {
     use crate::v2::Item;
     let commit = match Item::first(tail) {
         Ok(Some(item)) => item,
-        Ok(None) => return Some(false),
+        Ok(None) => return declared_end.then_some(false),
         Err(_) => return None,
     };
     if !commit
@@ -95,14 +107,18 @@ fn closes_segment(tail: &[u8]) -> Option<bool> {
         return Some(false);
     }
     match Item::first(&tail[commit.bytes().len()..]) {
-        Ok(Some(next)) => Some(super::valid_opener(next)),
-        Ok(None) => Some(true),
+        Ok(Some(next)) => Some(matches!(
+            next.classify(registry),
+            Ok(ItemKind::Header | ItemKind::Resync)
+        )),
+        Ok(None) => declared_end.then_some(true),
         Err(_) => None,
     }
 }
 
 /// Whether a frame is the plain unsigned commit of count one with an empty
-/// payload that a certification carrier requires.
+/// payload and the empty signature list that a certification carrier
+/// requires.
 pub(in crate::v2) fn closing_commit(frame: &crate::v2::FrameEnvelope<'_>) -> bool {
     use crate::v2::{FrameField, FrameType};
     let count = Fields::new(frame.field(FrameField::Content))
@@ -111,7 +127,7 @@ pub(in crate::v2) fn closing_commit(frame: &crate::v2::FrameEnvelope<'_>) -> boo
     frame.field(FrameField::FrameType) == [FrameType::Commit as u8]
         && frame.field(FrameField::Storage) == [0x81, 1]
         && frame.field(FrameField::Payload) == [0x40]
-        && frame.field_length(FrameField::Signatures) == 1
+        && frame.field(FrameField::Signatures) == [0x80]
         && count == Ok(1)
 }
 
@@ -154,29 +170,97 @@ impl Placement {
     }
 }
 
+/// A certification's placement judgement with the fold record it was
+/// delivered under, so a contrary item can replace that record.
+#[derive(Clone, Debug, Default)]
+pub(in crate::v2) struct Carrier {
+    placement: Placement,
+    record: Option<FrameFoldResult>,
+}
+
+impl Carrier {
+    /// Await the commit of the certification delivered as `record`.
+    pub(in crate::v2) fn arm(&mut self, record: FrameFoldResult) {
+        self.placement = Placement::Commit(record.position);
+        self.record = Some(record);
+    }
+
+    /// Observe the next complete item of the segment. Returns the
+    /// certification's replacement record when the item contradicts its
+    /// placement.
+    pub(in crate::v2) fn item(&mut self, closing_commit: bool) -> Option<FrameFoldResult> {
+        let found = self.placement.item(closing_commit);
+        self.settle(found)
+    }
+
+    /// The segment ended at an opener. Returns the replacement record when
+    /// the commit never arrived.
+    pub(in crate::v2) fn segment_end(&mut self) -> Option<FrameFoldResult> {
+        let found = self.placement.segment_end();
+        self.settle(found)
+    }
+
+    /// The replacement record a declared end of the input gives a
+    /// certification still awaiting its commit. The live state is unchanged,
+    /// so a later commit can still settle the placement.
+    pub(in crate::v2) fn at_declared_end(&self) -> Option<FrameFoldResult> {
+        match (self.placement, &self.record) {
+            (Placement::Commit(_), Some(record)) => Some(misplaced(record)),
+            _ => None,
+        }
+    }
+
+    fn settle(&mut self, found: Option<u64>) -> Option<FrameFoldResult> {
+        if self.placement != Placement::Settled {
+            return None;
+        }
+        let record = self.record.take()?;
+        found.map(|_| misplaced(&record))
+    }
+}
+
+/// A certification's record once its placement is contrary: opaque, with the
+/// placement as its content finding.
+fn misplaced(record: &FrameFoldResult) -> FrameFoldResult {
+    let finding = ContentFinding::Malformed(PLACEMENT);
+    let mut record = record.clone();
+    record.state = FrameFold::Opaque(finding.reason());
+    record.findings.content = Some(finding);
+    record
+}
+
 /// The finding a contrary placement reports at the certification.
 pub(in crate::v2) const PLACEMENT: WireError =
     WireError::new(MalformedReason::ForbiddenCombination, 0);
 
 /// Check a verified certification payload whose minimal header starts at
-/// `header_offset`.
+/// `header_offset`, in a segment declaring `registry`.
 ///
 /// Applies the 1 MiB limit, the deterministic grammar of the record and its
 /// embedded statement in wire order, and then the policy's hash rows, signer
 /// rows, signature count, timestamp presence and revocation-list bound.
+/// Under a registry newer than this reader's, a nonzero revision other than
+/// one and a row tag other than one or two are unknown values (P2-62).
 ///
 /// # Errors
-/// Returns the first violation, with its offset in the payload.
-pub(in crate::v2) fn check_payload(payload: &[u8], header_offset: u64) -> Result<(), WireError> {
+/// Returns the first violation, with its offset in the payload, or the
+/// first unknown value.
+pub(in crate::v2) fn check_payload(
+    payload: &[u8],
+    header_offset: u64,
+    registry: NonZeroU64,
+) -> Result<(), ContentError> {
     if payload.len() > MAX_PAYLOAD {
-        return Err(WireError::new(MalformedReason::OutOfRange, 0));
+        return Err(WireError::new(MalformedReason::OutOfRange, 0).into());
     }
+    let newer = registry.get() > REGISTRY_VERSION;
     let mut fields = Fields::new(payload);
     fields.record(4)?;
     let statement = fields.bytes()?;
     let statement = check_statement(
         Fields::at(statement, fields.offset() - statement.len()),
         header_offset,
+        newer,
     )?;
     let signatures_offset = fields.offset();
     let signatures = fields.array()?;
@@ -194,59 +278,62 @@ pub(in crate::v2) fn check_payload(payload: &[u8], header_offset: u64) -> Result
 
     let archival = statement.policy == 2;
     let rows = 1 + u64::from(archival);
-    check_rows(statement.hashes, rows)?;
-    check_rows(statement.signers, rows)?;
+    check_rows(statement.hashes, rows, newer)?;
+    check_rows(statement.signers, rows, newer)?;
     if signatures != rows {
-        return Err(WireError::new(
-            MalformedReason::InconsistentCounts,
-            signatures_offset,
-        ));
+        return Err(WireError::new(MalformedReason::InconsistentCounts, signatures_offset).into());
     }
     if timestamp != archival {
-        return Err(WireError::new(
-            MalformedReason::ForbiddenCombination,
-            timestamp_offset,
-        ));
+        return Err(WireError::new(MalformedReason::ForbiddenCombination, timestamp_offset).into());
     }
     if crls > MAX_CRLS {
-        return Err(WireError::new(MalformedReason::OutOfRange, crls_offset));
+        return Err(WireError::new(MalformedReason::OutOfRange, crls_offset).into());
     }
     if !archival {
         if statement.sequence != 1 {
             return Err(WireError::new(
                 MalformedReason::ForbiddenCombination,
                 statement.sequence_offset,
-            ));
+            )
+            .into());
         }
         if crls != 0 {
-            return Err(WireError::new(
-                MalformedReason::InconsistentCounts,
-                crls_offset,
-            ));
+            return Err(WireError::new(MalformedReason::InconsistentCounts, crls_offset).into());
         }
     }
     Ok(())
 }
 
-fn check_statement(mut fields: Fields<'_>, header_offset: u64) -> Result<Statement, WireError> {
+fn check_statement(
+    mut fields: Fields<'_>,
+    header_offset: u64,
+    newer: bool,
+) -> Result<Statement, ContentError> {
     use MalformedReason::{
         ForbiddenCombination, InconsistentCounts, OutOfRange, UnregisteredValue, WrongLength,
     };
     fields.record(10)?;
     let at = fields.offset();
     if fields.text()? != DOMAIN.as_str() {
-        return Err(WireError::new(ForbiddenCombination, at));
+        return Err(WireError::new(ForbiddenCombination, at).into());
     }
-    fields.fixed_uint(1, OutOfRange)?;
+    let at = fields.offset();
+    match fields.uint()? {
+        1 => {}
+        code @ 2.. if newer => {
+            return Err(ContentError::UnknownEnumeration { code, offset: at });
+        }
+        _ => return Err(WireError::new(OutOfRange, at).into()),
+    }
     let at = fields.offset();
     let policy = fields.uint()?;
     if !matches!(policy, 1 | 2) {
-        return Err(WireError::new(UnregisteredValue, at));
+        return Err(WireError::new(UnregisteredValue, at).into());
     }
     fields.bytes_with_length(ARCHIVE_WIDTH as u64, WrongLength)?;
     let at = fields.offset();
     if !(1..=255).contains(&fields.text()?.len()) {
-        return Err(WireError::new(OutOfRange, at));
+        return Err(WireError::new(OutOfRange, at).into());
     }
     let sequence_offset = fields.offset();
     let sequence = fields.positive(OutOfRange)?.get();
@@ -261,18 +348,18 @@ fn check_statement(mut fields: Fields<'_>, header_offset: u64) -> Result<Stateme
         Ok((offset, length, at))
     })?;
     if previous.is_some() != (sequence > 1) {
-        return Err(WireError::new(ForbiddenCombination, at));
+        return Err(WireError::new(ForbiddenCombination, at).into());
     }
     if let Some((offset, length, at)) = previous
         && offset
             .checked_add(length)
             .is_none_or(|end| end > header_offset)
     {
-        return Err(WireError::new(OutOfRange, at));
+        return Err(WireError::new(OutOfRange, at).into());
     }
     let at = fields.offset();
     if fields.uint()? != header_offset {
-        return Err(WireError::new(InconsistentCounts, at));
+        return Err(WireError::new(InconsistentCounts, at).into());
     }
     let hashes = read_rows(&mut fields)?;
     let signers = read_rows(&mut fields)?;
@@ -294,11 +381,13 @@ fn read_rows(fields: &mut Fields<'_>) -> Result<Rows, WireError> {
     for index in 0..count {
         let at = fields.offset();
         fields.record(2)?;
+        let tag_offset = fields.offset();
         let tag = fields.uint()?;
         let width = fields.bytes()?.len();
         if let Some(slot) = usize::try_from(index).ok().and_then(|i| first.get_mut(i)) {
             *slot = Some(Row {
                 offset: at,
+                tag_offset,
                 tag,
                 width,
             });
@@ -312,31 +401,39 @@ fn read_rows(fields: &mut Fields<'_>) -> Result<Rows, WireError> {
 }
 
 /// Compare one row list with the policy: count, then widths and tags, then
-/// order, then the exact list.
-fn check_rows(rows: Rows, expected: u64) -> Result<(), WireError> {
+/// order, then the exact list. Under a `newer` registry a nonzero tag other
+/// than one or two is an unknown value.
+fn check_rows(rows: Rows, expected: u64, newer: bool) -> Result<(), ContentError> {
     use MalformedReason::{
         ForbiddenCombination, InconsistentCounts, UnorderedOrRepeated, UnregisteredValue,
         WrongLength,
     };
     if rows.count != expected {
-        return Err(WireError::new(InconsistentCounts, rows.offset));
+        return Err(WireError::new(InconsistentCounts, rows.offset).into());
     }
     let present = rows.first.iter().flatten();
     for row in present.clone() {
         if row.width != DIGEST_WIDTH {
-            return Err(WireError::new(WrongLength, row.offset));
+            return Err(WireError::new(WrongLength, row.offset).into());
         }
-        if !matches!(row.tag, 1 | 2) {
-            return Err(WireError::new(UnregisteredValue, row.offset));
+        match row.tag {
+            1 | 2 => {}
+            code @ 3.. if newer => {
+                return Err(ContentError::UnknownEnumeration {
+                    code,
+                    offset: row.tag_offset,
+                });
+            }
+            _ => return Err(WireError::new(UnregisteredValue, row.offset).into()),
         }
     }
     if let [Some(first), Some(second)] = rows.first
         && first.tag >= second.tag
     {
-        return Err(WireError::new(UnorderedOrRepeated, second.offset));
+        return Err(WireError::new(UnorderedOrRepeated, second.offset).into());
     }
     if present.zip(1..).any(|(row, required)| row.tag != required) {
-        return Err(WireError::new(ForbiddenCombination, rows.offset));
+        return Err(WireError::new(ForbiddenCombination, rows.offset).into());
     }
     Ok(())
 }

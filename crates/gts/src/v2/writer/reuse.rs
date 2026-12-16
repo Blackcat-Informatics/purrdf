@@ -35,10 +35,14 @@ impl PayloadReuse {
     /// byte budget allows: one probe in a hundred for an absent payload.
     pub const FILTER_FALSE_POSITIVE_TARGET: f64 = 0.01;
 
-    /// Index at most `entries` distinct payloads within `bytes` retained
-    /// bytes in all, the summary filter included. Bounds of zero elect
-    /// references and reuse nothing, which writes the direct form under the
-    /// same opener.
+    /// Index at most `entries` distinct payloads whose copies hold at most
+    /// `bytes` bytes in all. Bounds of zero elect references and reuse
+    /// nothing, which writes the direct form under the same opener.
+    ///
+    /// The index's table also reserves one slot per entry, reported with the
+    /// copies by [`super::SegmentWriter::reuse_retained`], and an elected
+    /// filter holds its own bytes beside them: neither is charged against
+    /// `bytes`, so neither changes which payloads are indexed.
     #[must_use]
     pub const fn new(entries: usize, bytes: u64) -> Self {
         Self {
@@ -56,9 +60,11 @@ impl PayloadReuse {
     /// smallest power of two whose layout meets
     /// [`Self::FILTER_FALSE_POSITIVE_TARGET`] at the `entries` bound, and at
     /// most the largest that fits both `budget` and the index's byte bound;
-    /// the hash count is the best for that layout. The filter's bytes count
-    /// against the index's byte bound. The filter changes no output byte. A
-    /// budget below 64 bytes, the default of zero, keeps no filter.
+    /// the hash count is the best for that layout. The filter's bytes are
+    /// held beside the index's payload copies, not charged against their
+    /// byte bound, so the filter changes neither which payloads are indexed
+    /// nor any output byte. A budget below 64 bytes, the default of zero,
+    /// keeps no filter.
     #[must_use]
     pub const fn with_filter(mut self, budget: u64) -> Self {
         self.filter_budget = budget;
@@ -312,8 +318,7 @@ fn reusable(frame_type: FrameType, payload: &[u8]) -> bool {
 }
 
 impl ReuseIndex {
-    /// An empty index under `limits`; the filter's bytes are held from the
-    /// start against the byte bound.
+    /// An empty index under `limits`, with its filter allocated.
     ///
     /// # Errors
     /// Returns the allocator's refusal of the filter.
@@ -321,11 +326,20 @@ impl ReuseIndex {
         let filter = Filter::new(limits.filter_layout())?;
         Ok(Self {
             limits,
-            held_bytes: filter.bytes(),
+            held_bytes: 0,
             map: FastMap::default(),
             filter,
             counters: ReuseCounters::default(),
         })
+    }
+
+    /// [`Self::new`], boxed for a writer.
+    ///
+    /// # Errors
+    /// Returns the allocator's refusal of the filter or the box.
+    pub(super) fn boxed(limits: PayloadReuse) -> Result<Box<Self>, std::io::Error> {
+        let index = Self::new(limits).map_err(std::io::Error::other)?;
+        purrdf_lex::allocation::try_boxed(index).map_err(std::io::Error::other)
     }
 
     pub(super) const fn counters(&self) -> ReuseCounters {
@@ -334,10 +348,9 @@ impl ReuseIndex {
 
     pub(super) fn retained(&self) -> ReuseRetained {
         let slot = size_of::<((u8, u64), Candidate)>() as u64;
-        let copies = self.held_bytes - self.filter.bytes();
         ReuseRetained {
             filter_bytes: self.filter.bytes(),
-            index_bytes: copies + self.map.capacity() as u64 * slot,
+            index_bytes: self.held_bytes + self.map.capacity() as u64 * slot,
         }
     }
 
@@ -362,8 +375,6 @@ impl ReuseIndex {
             return None;
         };
         if *candidate.bytes == *payload {
-            self.counters.reused += 1;
-            self.counters.reused_bytes += payload.len() as u64;
             Some(candidate.position)
         } else {
             self.counters.collisions += 1;
@@ -408,9 +419,30 @@ impl ReuseIndex {
         }))
     }
 
-    /// Index a written direct frame at its ordinary `position`.
+    /// Count a payload whose reference frame was written.
+    pub(super) const fn count_reused(&mut self, length: usize) {
+        self.counters.reused += 1;
+        self.counters.reused_bytes += length as u64;
+    }
+
+    /// Index a written direct frame at its ordinary `position`. Frames
+    /// written between [`Self::prepare`] and this call, such as a commit
+    /// that the frame's write triggered, can take the room the preparation
+    /// saw, so the bounds are judged again and a payload past them is not
+    /// indexed.
     pub(super) fn insert(&mut self, prepared: Prepared, position: u64) {
-        self.held_bytes += prepared.bytes.len() as u64;
+        let length = prepared.bytes.len() as u64;
+        if self.map.contains_key(&prepared.key) {
+            return;
+        }
+        if self.map.len() >= self.limits.entries
+            || self.held_bytes.saturating_add(length) > self.limits.bytes
+            || self.map.try_reserve(1).is_err()
+        {
+            self.counters.not_indexed += 1;
+            return;
+        }
+        self.held_bytes += length;
         self.filter.insert(&prepared.digest);
         self.map.insert(
             prepared.key,
@@ -451,8 +483,7 @@ mod tests {
         index.insert(first, 0);
         assert_eq!(index.find(FrameType::Chunk, &digest, &payload(2)), None);
         assert_eq!(index.find(FrameType::Chunk, &digest, &payload(1)), Some(0));
-        let counters = index.counters();
-        assert_eq!((counters.collisions, counters.reused), (1, 1));
+        assert_eq!(index.counters().collisions, 1);
         assert_eq!(
             key(FrameType::Quads, &digest).1,
             key(FrameType::Chunk, &digest).1
@@ -491,6 +522,45 @@ mod tests {
         );
         assert_eq!(index.counters().not_indexed, 1);
         assert_eq!(index.find(FrameType::Chunk, &[1; 32], &payload(1)), Some(0));
+    }
+
+    /// A payload prepared within the bounds is not indexed when frames
+    /// written before its insertion filled them, so neither bound is
+    /// exceeded; one inserted while room remains is indexed.
+    #[test]
+    fn an_insertion_judges_the_bounds_again() {
+        let mut entries = ReuseIndex::new(PayloadReuse::new(1, 1 << 10)).unwrap();
+        let first = entries
+            .prepare(FrameType::Chunk, &[1; 32], &payload(1))
+            .unwrap()
+            .unwrap();
+        let second = entries
+            .prepare(FrameType::Chunk, &[2; 32], &payload(2))
+            .unwrap()
+            .unwrap();
+        entries.insert(second, 1);
+        entries.insert(first, 0);
+        assert_eq!(entries.counters().not_indexed, 1);
+        assert_eq!(entries.find(FrameType::Chunk, &[1; 32], &payload(1)), None);
+        assert_eq!(
+            entries.find(FrameType::Chunk, &[2; 32], &payload(2)),
+            Some(1)
+        );
+
+        let mut bytes = ReuseIndex::new(PayloadReuse::new(8, 128)).unwrap();
+        let small = bytes
+            .prepare(FrameType::Chunk, &[3; 32], &payload(3))
+            .unwrap()
+            .unwrap();
+        let large = bytes
+            .prepare(FrameType::Chunk, &[4; 32], &[4; 128])
+            .unwrap()
+            .unwrap();
+        bytes.insert(large, 0);
+        bytes.insert(small, 1);
+        assert_eq!(bytes.counters().not_indexed, 1);
+        assert_eq!(bytes.held_bytes, 128);
+        assert_eq!(bytes.find(FrameType::Chunk, &[4; 32], &[4; 128]), Some(0));
     }
 
     /// A payload below the compression threshold is neither indexed nor
@@ -576,7 +646,8 @@ mod tests {
         let tight = PayloadReuse::new(1000, 1 << 20).with_filter(200);
         assert_eq!(tight.filter_layout().unwrap().bytes, 128);
         assert!(tight.filter_layout().unwrap().expected_false_positive_rate > target);
-        // The index's byte bound caps the filter, which holds its bytes.
+        // The index's byte bound caps the filter, which holds its bytes
+        // beside the copies: a copy that fits the bound is still indexed.
         let capped = PayloadReuse::new(1000, 300).with_filter(1 << 16);
         assert_eq!(capped.filter_layout().unwrap().bytes, 256);
         let mut index = ReuseIndex::new(capped).unwrap();
@@ -585,8 +656,8 @@ mod tests {
             index
                 .prepare(FrameType::Chunk, &[6; 32], &payload(6))
                 .unwrap()
-                .is_none(),
-            "256 filter bytes and a 64-byte copy exceed the 300-byte bound"
+                .is_some(),
+            "the 256 filter bytes are not charged against the 300-byte bound"
         );
         assert_eq!(
             PayloadReuse::new(1000, 1 << 20)

@@ -633,6 +633,116 @@ fn a_forced_filter_false_positive_still_writes_the_payload_in_full() {
     assert_eq!(read_back(&filtered), read_back(&plain));
     assert_eq!((retained.filter_bytes, without.filter_bytes), (64, 0));
     assert!(retained.index_bytes > 0);
+
+    // A byte bound that the payload copy fills exactly: the filter's bytes
+    // are held beside it, so the repeat is a reference with or without it.
+    let tight = |reuse| {
+        let mut writer = SegmentWriter::new_reusing(Vec::new(), reuse).unwrap();
+        let payload = noise(128, 0x99);
+        writer.add_blob(&payload, None).unwrap();
+        writer.add_blob(&payload, None).unwrap();
+        let reused = writer.reuse_counters().unwrap().reused;
+        (writer.into_inner(), reused)
+    };
+    let bound = PayloadReuse::new(1, 128);
+    assert_eq!(tight(bound.with_filter(64)), tight(bound));
+    assert_eq!(tight(bound).1, 1);
+}
+
+/// The public frame record encoder refuses a caller's inherited payload
+/// refusal before it writes, since only the target carries that finding,
+/// and still encodes a direct refusal.
+#[test]
+fn a_frame_record_refuses_an_inherited_refusal_and_encodes_a_direct_one() {
+    use purrdf_gts::v2::FrameRecordParts;
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_commit().unwrap();
+    let bytes = writer.into_inner();
+    let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+        panic!("generation two");
+    };
+    let [frame] = graph.frame_wire.as_slice() else {
+        panic!("one frame");
+    };
+    let record = |finding| {
+        let mut record = Vec::new();
+        let result = frame.write_read_result(
+            FrameRecordParts {
+                signatures: &[],
+                rebuilds: &[],
+                findings: &[FrameRecordFinding::PayloadUnchecked(finding)],
+            },
+            &mut record,
+        );
+        (result.map_err(|error| error.kind()), record)
+    };
+    let (refused, written) = record(PayloadRefusal::Inherited {
+        position: 0,
+        unknown_codec: false,
+    });
+    assert_eq!(refused, Err(std::io::ErrorKind::InvalidInput));
+    assert_eq!(written, [0_u8; 0]);
+    let (encoded, written) = record(PayloadRefusal::UnknownStorage(9));
+    assert_eq!(encoded, Ok(()));
+    assert_ne!(written, [0_u8; 0]);
+}
+
+/// A sink that refuses every write once `refuse` is set.
+struct Gate {
+    bytes: Vec<u8>,
+    refuse: std::rc::Rc<core::cell::Cell<bool>>,
+}
+
+impl std::io::Write for Gate {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.refuse.get() {
+            return Err(std::io::Error::other("refused"));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A repeat counts as reused only once its reference frame is written: a
+/// sink that refuses the reference leaves the reuse counters as they were,
+/// and the same repeat written to an accepting sink counts once.
+#[test]
+fn a_refused_reference_write_is_not_counted_as_reused() {
+    for refuse_reference in [true, false] {
+        let refuse = std::rc::Rc::new(core::cell::Cell::new(false));
+        let sink = Gate {
+            bytes: Vec::new(),
+            refuse: std::rc::Rc::clone(&refuse),
+        };
+        let mut writer = SegmentWriter::new_reusing(sink, PayloadReuse::new(16, 1 << 16)).unwrap();
+        let payload = noise(128, 0x42);
+        writer.add_blob(&payload, None).unwrap();
+        refuse.set(refuse_reference);
+        let written = writer.add_blob(&payload, None);
+        assert_eq!(written.is_err(), refuse_reference);
+        let counters = writer.reuse_counters().unwrap();
+        let expected = if refuse_reference { (0, 0) } else { (1, 128) };
+        assert_eq!((counters.reused, counters.reused_bytes), expected);
+    }
+}
+
+/// The reuse index is allocated before the registry three opener: a filter
+/// the allocator refuses fails each reusing constructor with nothing
+/// written, and an allocatable election writes the opener.
+#[test]
+fn a_refused_reuse_allocation_writes_no_opener() {
+    let refused = PayloadReuse::new(usize::MAX, u64::MAX).with_filter(u64::MAX);
+    let mut sink = Vec::new();
+    assert!(SegmentWriter::new_reusing(&mut sink, refused).is_err());
+    assert!(SegmentWriter::new_with_parity_reusing(&mut sink, refused).is_err());
+    assert!(SegmentWriter::new_live_reusing(&mut sink, refused).is_err());
+    assert_eq!(sink, [0_u8; 0]);
+    SegmentWriter::new_reusing(&mut sink, PayloadReuse::new(16, 1 << 16)).unwrap();
+    assert_ne!(sink, [0_u8; 0]);
 }
 
 /// A full index writes later payloads directly and never fails: the
@@ -729,6 +839,67 @@ fn a_sparse_read_resolves_references_like_the_direct_form() {
     assert!(direct_rows.len() > 64, "the answer carries rows");
 }
 
+/// A sparse unit query admits the header of a stored reference among the
+/// frames it scans: the repeated blob answers with both occurrences, the
+/// reference resolved through its target, and a query for another digest
+/// passes the reference's header to answer its own unit.
+#[test]
+fn a_sparse_unit_query_reads_past_and_through_a_stored_reference() {
+    let mut writer = SegmentWriter::new_structural_indexed(Vec::new())
+        .unwrap()
+        .reusing_payloads(PayloadReuse::new(16, 1 << 16))
+        .unwrap();
+    let repeated = noise(128, 3);
+    let other = noise(96, 5);
+    let digest = writer.add_blob(&repeated, None).unwrap();
+    writer.add_blob(&repeated, None).unwrap();
+    let other_digest = writer.add_blob(&other, None).unwrap();
+    writer.add_commit().unwrap();
+    writer
+        .close_indexed(
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        )
+        .unwrap();
+    assert_eq!(writer.reuse_counters().unwrap().reused, 1);
+    let bytes = writer.into_inner();
+    let units = |digest: &[u8]| {
+        let query = RangeQuery {
+            segment_end: bytes.len() as u64,
+            target: RangeTarget::Unit(digest),
+            suppression: false,
+        };
+        let answer = read_range(
+            bytes.len() as u64,
+            query,
+            ReadCapacity::default(),
+            |at, into| {
+                let at = usize::try_from(at).unwrap();
+                into.copy_from_slice(&bytes[at..at + into.len()]);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let Ok(RangeContent::Units(units)) = answer.outcome else {
+            panic!("a unit answer: {:?}", answer.outcome.err());
+        };
+        units
+            .into_iter()
+            .map(|unit| (unit.position, unit.bytes))
+            .collect::<Vec<_>>()
+    };
+    let found = units(&digest);
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|(_, unit)| *unit == repeated));
+    assert_eq!(
+        units(&other_digest)
+            .into_iter()
+            .map(|(_, unit)| unit)
+            .collect::<Vec<_>>(),
+        [other]
+    );
+}
+
 /// A reader of one frame at a recorded position has no earlier frame of
 /// its segment, so a reference there is refused by a typed error naming
 /// the reference target, while the direct first occurrence reads.
@@ -771,4 +942,56 @@ fn a_single_frame_read_refuses_a_reference_and_reads_its_target() {
         }
     }
     assert!(refused > 0 && read > 0);
+}
+
+/// A sink that refuses only its `limit`th write call, counting every call.
+struct Budget {
+    calls: std::rc::Rc<core::cell::Cell<usize>>,
+    limit: usize,
+}
+
+impl std::io::Write for Budget {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let call = self.calls.get();
+        self.calls.set(call + 1);
+        if call == self.limit {
+            return Err(std::io::Error::other("refused"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A live writer whose cadence commit fails refuses every later append
+/// rather than continue without the commit. The same run whose sink accepts
+/// the commit appends again.
+#[test]
+fn a_failed_cadence_commit_refuses_later_appends() {
+    let run = |limit: usize| {
+        let calls = std::rc::Rc::new(core::cell::Cell::new(0));
+        let sink = Budget {
+            calls: std::rc::Rc::clone(&calls),
+            limit,
+        };
+        let mut writer =
+            SegmentWriter::new_live_reusing(sink, PayloadReuse::new(16, 1 << 16)).unwrap();
+        // The commit cadence is 200 frames: the last of them writes the
+        // commit after its own frame.
+        for seed in 0..199 {
+            writer.add_blob(&noise(8, seed), None).unwrap();
+        }
+        let cadence = writer.add_blob(&noise(8, 199), None);
+        let through_commit = calls.get();
+        let after = writer.add_blob(&noise(8, 200), None);
+        (through_commit, cadence.is_ok(), after.is_ok())
+    };
+    let (total, cadence, after) = run(usize::MAX);
+    assert!(cadence && after);
+    // Refusing the last call of the cadence commit leaves its frame written.
+    let (_, cadence, after) = run(total - 1);
+    assert!(!cadence);
+    assert!(!after);
 }

@@ -448,7 +448,7 @@ impl<S: Read + Write + Seek, W: Write> Archive<'_, S, W> {
                 return Err(BlobArchiveError::Segment);
             }
             Event::Storage { finding, .. } => check_storage(finding)?,
-            Event::Fold(frame) => check_frame(&frame)?,
+            Event::Fold(frame) | Event::FoldReplaced(frame) => check_frame(&frame)?,
             Event::Opaque { .. } | Event::UnknownItem { .. } | Event::RecoveryCapacity { .. } => {
                 return Err(BlobArchiveError::Omitted);
             }

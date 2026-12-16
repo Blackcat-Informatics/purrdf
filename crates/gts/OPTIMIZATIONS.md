@@ -296,9 +296,14 @@ compares the full bytes before it writes a reference in place of the payload,
 and writes the frame in full on any key collision.
 
 The index is bounded by `PayloadReuse::new(entries, bytes)`: at most `entries`
-distinct payloads and `bytes` retained bytes, the filter's bytes included.
-Past either bound a frame is written directly and counted as not indexed,
-never refused. `reuse_retained` reports the index and filter bytes held.
+distinct payloads whose copies hold at most `bytes` bytes. Past either bound a
+frame is written directly and counted as not indexed, never refused; a frame
+written between a payload's preparation and its insertion, such as a cadence
+commit, can fill the bound, and the payload is then not indexed. The table
+also reserves one slot per entry, and the filter holds its own bytes. Neither
+is charged against `bytes`, so neither changes which payloads are indexed.
+`reuse_retained` reports the copies with the table slots as `index_bytes`
+and the filter as `filter_bytes`; the whole retained cost is their sum.
 
 `with_filter(budget)` adds a cache-blocked Bloom filter consulted before each
 index probe. Each payload sets its bits inside one 64-byte block, so a test
@@ -307,8 +312,10 @@ whose best hash count meets `FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry
 bound, capped by the budget and the byte bound; `filter_layout` reports the
 chosen bytes, hash count and expected false-positive rate. A positive answer
 for an absent payload costs one index probe and is counted as
-`filter_false_positives`; it never changes an output byte. The filter is off
-by default because it only pays when most payloads are unique.
+`filter_false_positives`. Because the filter's bytes are held beside the
+copies rather than charged against their bound, enabling it never changes
+which payloads are indexed or any output byte. The filter is off by default
+because it only pays when most payloads are unique.
 
 The report-only bench `v2_payload_reuse` writes a log of 20,000 records
 (2,400,467 payload bytes; three in four repeat one of 231 status lines) on a
@@ -332,10 +339,24 @@ write on this mostly repeated input.
 Reading costs more allocation: the reader keeps direct payload
 bytes until the end of their segment so a reference can resolve (borrowed for a
 plain payload in the whole read, copied for a compressed payload and in the
-forward reader). In the bench the read of the reused segment makes 121,763
-allocations against 106,988 for the direct one. The sparse reader caches the
-verified eligible frames of a registry 3 segment so no frame is decoded or
-charged twice.
+forward reader). The forward reader keeps these copies for every registry 3
+segment, whether or not it holds a reference, and the writer's reuse bounds do
+not limit them. Their size is at most the segment's charged decoded bytes, so
+`PayloadCapacity::decoded_bytes_per_read`, 64 GiB by default, is their only
+ceiling; a host with less memory lowers that limit. An allocation the
+allocator refuses is returned as a typed payload resource error. In the bench
+the read of the reused segment makes 121,763 allocations against 106,988 for
+the direct one. The sparse reader caches the verified eligible frames of a
+registry 3 segment, held by value in fallibly reserved query storage, so no
+frame is decoded or charged twice.
+
+Electing reuse or the structural closing index is a format commitment for the
+artifact's lifetime. A reader of an earlier registry cannot answer graph or
+member queries from a structurally indexed segment and cannot verify a
+referring payload even when its target is present; these are separate
+capabilities. Writing the earlier format again changes only future output.
+Where rollback must keep these operations on bytes already written, keep a
+reader that supports registry 3 or an earlier-format copy.
 
 ## Trade-offs
 

@@ -18,7 +18,6 @@ use crate::v2::{
     ContentError, DIGEST_LENGTH, FoldError, FrameField, FrameType, Header, Item, ItemKind,
     PayloadResourceError, ReadCapacity, ReadFailure, WireError,
 };
-use std::rc::Rc;
 
 mod claims;
 mod frame;
@@ -29,7 +28,7 @@ mod report;
 mod unit;
 
 use claims::Claims;
-use frame::{FrameHead, LocalFrame, Strings, predecessor, reference_position, verify};
+use frame::{Assembled, FrameHead, LocalFrame, Strings, predecessor, verify};
 pub use graph::{RangeGraph, RangeRow, RangeTerm};
 use input::{Input, ItemInput};
 use opening::{IndexArea, Layout, index_area, locate};
@@ -312,7 +311,31 @@ struct PlacedIndex {
     /// Locally verified frames a reference can resolve against, by item,
     /// with whether each is itself a reference; kept so that no payload is
     /// decoded or charged twice.
-    verified: FastMap<usize, (Rc<LocalFrame>, bool)>,
+    verified: FastMap<usize, (LocalFrame, bool)>,
+}
+
+/// A verified covered frame: owned by the caller, or held for later
+/// references under its item.
+enum Fetched {
+    Owned(LocalFrame),
+    Kept(usize),
+}
+
+impl Fetched {
+    fn frame<'a>(&'a self, verified: &'a FastMap<usize, (LocalFrame, bool)>) -> &'a LocalFrame {
+        match self {
+            Self::Owned(frame) => frame,
+            // Proof: `fetch_as` returns `Kept` only for an item it found in,
+            // or inserted into, this map, and no entry is ever removed.
+            Self::Kept(item) => &verified.get(item).expect("a kept frame stays verified").0,
+        }
+    }
+}
+
+impl PlacedIndex {
+    fn frame<'a>(&'a self, fetched: &'a Fetched) -> &'a LocalFrame {
+        fetched.frame(&self.verified)
+    }
 }
 
 impl<R> QueryRead<'_, R>
@@ -406,9 +429,10 @@ where
         let mut items = FastMap::default();
         let previous = self.local_predecessor(&layout, &mut items, layout.index, &opener)?;
         head.check_full(&mut self.input, &mut index, registry)?;
+        let assembled = Assembled::read(&mut self.input, &mut index)?;
         let frame = verify(
             &mut self.input,
-            &mut index,
+            assembled,
             (&head, &previous),
             self.capacity.payload,
             registry,
@@ -476,11 +500,7 @@ where
             .or_insert_with(|| ItemInput::new(layout.items[item].clone())))
     }
 
-    fn fetch(
-        &mut self,
-        placed: &mut PlacedIndex,
-        covered: Covered,
-    ) -> Result<Rc<LocalFrame>, Stop> {
+    fn fetch(&mut self, placed: &mut PlacedIndex, covered: Covered) -> Result<Fetched, Stop> {
         self.fetch_as(placed, covered, false)
     }
 
@@ -492,12 +512,12 @@ where
         placed: &mut PlacedIndex,
         covered: Covered,
         dependency: bool,
-    ) -> Result<Rc<LocalFrame>, Stop> {
-        if let Some((frame, reference)) = placed.verified.get(&covered.item) {
+    ) -> Result<Fetched, Stop> {
+        if let Some((_, reference)) = placed.verified.get(&covered.item) {
             if dependency && *reference {
                 return Err(Stop::Unknown(RangeReason::Payload));
             }
-            return Ok(Rc::clone(frame));
+            return Ok(Fetched::Kept(covered.item));
         }
         let registry = placed.registry;
         let capacity = self.capacity.payload;
@@ -522,11 +542,11 @@ where
             head.check_full(&mut self.input, item, registry)?;
             head.admit_payload(&mut self.input, item, capacity, RangeReason::Payload)?;
             head.acquire(&mut self.input, item, capacity)?;
-            (head, previous)
+            (head, previous, Assembled::read(&mut self.input, item)?)
         };
+        let (head, previous, assembled) = previous;
         let referenced = if stored_reference::registry_allows(registry) {
-            let item = Self::item(&placed.layout, &mut placed.items, covered.item)?;
-            reference_position(&mut self.input, item, registry)?
+            assembled.reference_position(registry)?
         } else {
             None
         };
@@ -535,29 +555,29 @@ where
             Some(position) => Some((position, self.reference_target(placed, covered, position)?)),
             None => None,
         };
-        let one = target.as_ref().map(|(position, frame)| OneTarget {
+        let one = target.as_ref().map(|(position, fetched)| OneTarget {
             position: *position,
             frame_type: covered.kind as u64,
-            bytes: frame.payload(),
+            bytes: fetched.frame(&placed.verified).payload(),
         });
-        let item = Self::item(&placed.layout, &mut placed.items, covered.item)?;
-        let frame = Rc::new(verify(
+        let frame = verify(
             &mut self.input,
-            item,
-            (&previous.0, &previous.1),
+            assembled,
+            (&head, &previous),
             capacity,
             registry,
             one.as_ref(),
-        )?);
+        )?;
         if stored_reference::registry_allows(registry)
             && stored_reference::eligible_type(covered.kind as u64)
         {
             placed.verified.try_reserve(1)?;
             placed
                 .verified
-                .insert(covered.item, (Rc::clone(&frame), referenced.is_some()));
+                .insert(covered.item, (frame, referenced.is_some()));
+            return Ok(Fetched::Kept(covered.item));
         }
-        Ok(frame)
+        Ok(Fetched::Owned(frame))
     }
 
     /// P7 §3.9 REFERENCE LOOKUP: the target must be an earlier covered
@@ -568,7 +588,7 @@ where
         placed: &mut PlacedIndex,
         covered: Covered,
         position: u64,
-    ) -> Result<Rc<LocalFrame>, Stop> {
+    ) -> Result<Fetched, Stop> {
         let ordinal = placed
             .covered
             .binary_search_by_key(&covered.item, |entry| entry.item)
@@ -608,7 +628,11 @@ where
             }
             let matching = match covered.kind {
                 FrameType::Chunk | FrameType::Blob => {
-                    self.unit_head_digest(&placed.layout, &mut placed.items, covered)? == *digest
+                    self.unit_head_digest(
+                        (&placed.layout, &mut placed.items),
+                        placed.registry,
+                        covered,
+                    )? == *digest
                 }
                 FrameType::Pack => first_member != next_member,
                 _ => false,
@@ -619,12 +643,13 @@ where
         }
         let mut units = Vec::new();
         for (covered, members) in chosen {
-            let frame = self.fetch(placed, covered)?;
+            let fetched = self.fetch(placed, covered)?;
+            let frame = placed.frame(&fetched);
             match covered.kind {
                 FrameType::Chunk | FrameType::Blob => {
                     push(
                         &mut units,
-                        loose_unit(&frame, covered.kind, digest, covered.item)?,
+                        loose_unit(frame, covered.kind, digest, covered.item)?,
                     )?;
                 }
                 FrameType::Pack => {
@@ -632,7 +657,7 @@ where
                         .iter()
                         .map(|member| member.member);
                     pack_units(
-                        &frame,
+                        frame,
                         placed.registry,
                         digest,
                         covered.item,
@@ -648,8 +673,8 @@ where
 
     fn unit_head_digest(
         &mut self,
-        layout: &Layout,
-        items: &mut FastMap<usize, ItemInput>,
+        (layout, items): (&Layout, &mut FastMap<usize, ItemInput>),
+        registry: NonZeroU64,
         covered: Covered,
     ) -> Result<[u8; DIGEST_LENGTH], Stop> {
         let item = Self::item(layout, items, covered.item)?;
@@ -660,7 +685,7 @@ where
             Strings::Content,
             RangeReason::Placement,
         )?;
-        head.check_unit_head(&mut self.input, item, covered.kind)?;
+        head.check_unit_head(&mut self.input, item, covered.kind, registry)?;
         let content = head
             .field(FrameField::Content)
             .expect("a frame head locates its content field");

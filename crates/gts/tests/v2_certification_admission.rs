@@ -428,3 +428,388 @@ fn a_carrier_is_placed_after_a_nonzero_boundary_and_ends_at_its_commit() {
     );
     assert_eq!(forward_findings(&at_start), forbidden);
 }
+
+/// The archival carrier's offset in its frozen file, and the file.
+fn archival() -> (usize, Vec<u8>) {
+    let manifest = json::read(include_str!("fixtures/v2/P11/manifest.json")).unwrap();
+    let archival = manifest["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["wire"].as_str() == Some("archival-1.gts"))
+        .unwrap();
+    let offset = archival["head"][0].as_u64().unwrap() as usize;
+    (offset, load("archival-1.gts"))
+}
+
+/// Every content finding the whole read reports at the certification.
+fn carrier_findings(graph: &RdfGraph<'_>, offset: usize) -> Vec<FrameRecordFinding> {
+    let wire = graph
+        .frame_wire
+        .iter()
+        .find(|wire| wire.offset == offset + HEADER.len())
+        .unwrap();
+    graph
+        .frame_content_findings(wire.segment, wire.position)
+        .unwrap()
+        .collect()
+}
+
+/// Protects P11 §1.1 step 4's commit: only the deterministic empty signature
+/// list closes the carrier. A one-byte integer in its place is contrary to
+/// the placement, beside the frozen valid commit.
+#[test]
+fn a_carrier_commit_needs_the_empty_signature_list() {
+    let (offset, original) = archival();
+    assert_eq!(original.last(), Some(&0x80));
+    let mut integer = original.clone();
+    *integer.last_mut().unwrap() = 0;
+    let forbidden = Some((11, MalformedReason::ForbiddenCombination));
+    assert_eq!(judge(&integer, offset).0, forbidden);
+    assert_eq!(judge(&original, offset).0, None);
+}
+
+/// Protects P11 §1.1 step 4's declared end: input that ends after the
+/// certification judges the missing commit, while a source read that fails
+/// there leaves the placement open and adds no finding.
+#[test]
+fn a_failed_source_read_after_a_carrier_is_not_its_declared_end() {
+    use purrdf_gts::v2::{
+        ReadLimits, SignatureInputs, SourceReadFailure, WholeFileRead, read_v2_with_failed_source,
+    };
+    let (offset, original) = archival();
+    let frame_end = offset
+        + HEADER.len()
+        + Item::first(&original[offset + HEADER.len()..])
+            .unwrap()
+            .unwrap()
+            .bytes()
+            .len();
+    let prefix = &original[..frame_end];
+    let ReadGraph::Second(ended) = read(prefix, ReadCapacity::default()).unwrap() else {
+        panic!("a v2 file")
+    };
+    assert_eq!(
+        carrier_findings(&ended, offset),
+        [FrameRecordFinding::Malformed(
+            MalformedReason::ForbiddenCombination
+        )]
+    );
+    let signatures = SignatureInputs::default();
+    let failure = SourceReadFailure {
+        offset: frame_end as u64,
+        length: 1,
+    };
+    let WholeFileRead::Opened(file) =
+        read_v2_with_failed_source(prefix, failure, ReadLimits::default(), &signatures, None)
+            .unwrap()
+    else {
+        panic!("an opened read");
+    };
+    let ReadGraph::Second(failed) = file.graph else {
+        panic!("a v2 file")
+    };
+    assert_eq!(carrier_findings(&failed, offset), []);
+}
+
+/// Protects P1's opener classification at the end of a carrier's segment:
+/// a header whose fields do not decode still begins the next segment, so the
+/// carrier keeps no placement finding, while a frame in that place is
+/// contrary to it.
+#[test]
+fn an_undecodable_header_after_the_commit_still_ends_the_carrier_segment() {
+    let (offset, original) = archival();
+    let mut header = HEADER;
+    header[4] = 0;
+    assert!(Header::decode(Item::first(&header).unwrap().unwrap()).is_err());
+    let mut followed = original.clone();
+    followed.extend_from_slice(&header);
+    assert_eq!(judge(&followed, offset).0, None);
+    assert_eq!(forward_findings(&followed), []);
+    let mut indexed = Carrier::parse(&original, offset);
+    indexed.index_after_commit = true;
+    assert_eq!(
+        judge(&indexed.assemble(), offset).0,
+        Some((11, MalformedReason::ForbiddenCombination))
+    );
+}
+
+/// Protects the forward placement check at storage items: an offsets item
+/// after the carrier's commit is contrary to it, as a frame there is, while
+/// the next opener alone ends the segment cleanly.
+#[test]
+fn a_storage_item_after_the_carrier_commit_is_contrary_to_its_placement() {
+    let (offset, original) = archival();
+    let mut stored = original.clone();
+    // An offsets item: kind four and an empty list.
+    stored.extend_from_slice(&[0x82, 4, 0x80]);
+    stored.extend_from_slice(&original[..offset]);
+    assert_eq!(
+        forward_findings(&stored),
+        [MalformedReason::ForbiddenCombination]
+    );
+    let mut followed = original.clone();
+    followed.extend_from_slice(&original[..offset]);
+    assert_eq!(forward_findings(&followed), []);
+}
+
+/// Protects P11's use of P2-62: under the carrier's registry three, newer than
+/// this reader's two, a revision above one and a row tag above two make the
+/// frame one of unknown type in both readers. The frozen revision zero and
+/// a tag of zero keep their malformed reasons.
+#[test]
+fn a_newer_registry_carrier_reports_unknown_revisions_and_tags() {
+    use purrdf_gts::v2::UnknownFrameType;
+    use purrdf_gts::v2::forward::{Event, Stream};
+    let (offset, original) = archival();
+    let carrier = Carrier::parse(&original, offset);
+    let with = |field: usize, value: Value| {
+        let mut edited = carrier.clone();
+        edited.statement[field] = value;
+        edited.assemble()
+    };
+    let signer_tag = |tag: u64| {
+        let mut signers = array(&carrier.statement[9]);
+        let mut row = array(&signers[0]);
+        row[0] = Value::from(tag);
+        signers[0] = Value::Array(row);
+        with(9, Value::Array(signers))
+    };
+    let unknown = [FrameRecordFinding::UnknownType(
+        UnknownFrameType::Noncritical(FrameType::Certification as u64),
+    )];
+    for file in [with(1, Value::from(2_u64)), signer_tag(3)] {
+        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+            panic!("a v2 file")
+        };
+        assert_eq!(carrier_findings(&graph, offset), unknown);
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut seen = Vec::new();
+        stream
+            .feed(&file, |event| match event {
+                Event::UnknownContent { position: 1, .. } => seen.push(None),
+                Event::MalformedContent {
+                    position: 1, cause, ..
+                } => seen.push(Some(cause.reason)),
+                _ => {}
+            })
+            .unwrap();
+        assert_eq!(seen, [None]);
+    }
+    assert_eq!(
+        judge(&with(1, Value::from(0_u64)), offset).0,
+        Some((11, MalformedReason::OutOfRange))
+    );
+    assert_eq!(
+        judge(&signer_tag(0), offset).0,
+        Some((11, MalformedReason::UnregisteredValue))
+    );
+}
+
+/// The fold records a forward read delivers for the carrier at position one,
+/// in arrival order, after feeding `file` whole.
+fn carrier_folds(file: &[u8], offset: usize) -> Vec<purrdf_gts::v2::forward::FrameFoldResult> {
+    let mut stream = purrdf_gts::v2::forward::Stream::new(ReadCapacity::default());
+    let mut folds = Vec::new();
+    stream
+        .feed(file, |event| {
+            if let purrdf_gts::v2::forward::Event::Fold(record) = event
+                && record.position == 1
+                && record.offset == (offset + HEADER.len()) as u64
+            {
+                folds.push(record);
+            }
+        })
+        .unwrap();
+    folds
+}
+
+/// The replacement records a forward read delivers for the carrier.
+fn carrier_replacements(
+    file: &[u8],
+    offset: usize,
+) -> Vec<purrdf_gts::v2::forward::FrameFoldResult> {
+    let mut stream = purrdf_gts::v2::forward::Stream::new(ReadCapacity::default());
+    let mut replaced = Vec::new();
+    stream
+        .feed(file, |event| {
+            if let purrdf_gts::v2::forward::Event::FoldReplaced(record) = event
+                && record.offset == (offset + HEADER.len()) as u64
+            {
+                replaced.push(record);
+            }
+        })
+        .unwrap();
+    replaced
+}
+
+fn carries_placement_finding(record: &purrdf_gts::v2::forward::FrameFoldResult) -> bool {
+    use purrdf_gts::v2::forward::{ContentFinding, FrameFold};
+    matches!(record.state, FrameFold::Opaque(_))
+        && matches!(record.findings.content, Some(ContentFinding::Malformed(_)))
+}
+
+/// Protects the forward cursor's replacement of the carrier's verdict: a
+/// frame after the commit changes the record already delivered, and the
+/// replacement arrives as `Event::FoldReplaced` for the same position; no
+/// second `Event::Fold` is sent. The unchanged original and one followed by
+/// another opener deliver the first record and no replacement.
+#[test]
+fn a_late_contrary_frame_replaces_the_carrier_fold_record() {
+    let (offset, original) = archival();
+    let first = carrier_folds(&original, offset);
+    assert_eq!(first.len(), 1);
+    assert!(!carries_placement_finding(&first[0]));
+    let mut followed = original.clone();
+    followed.extend_from_slice(&original[..offset]);
+    assert_eq!(carrier_folds(&followed, offset).len(), 1);
+
+    let mut indexed = Carrier::parse(&original, offset);
+    indexed.index_after_commit = true;
+    let indexed = indexed.assemble();
+    let folds = carrier_folds(&indexed, offset);
+    assert_eq!(folds.len(), 1);
+    assert!(!carries_placement_finding(&folds[0]));
+    let replaced = carrier_replacements(&indexed, offset);
+    assert_eq!(replaced.len(), 1);
+    assert!(carries_placement_finding(&replaced[0]));
+    assert_eq!(folds[0].offset, replaced[0].offset);
+    assert_eq!(carrier_replacements(&original, offset), []);
+}
+
+/// Protects the one-record-per-position contract of [`Event::Fold`]: one
+/// consumer that keeps folds by segment and position, applying each
+/// replacement by its key, holds every position once and ends with the
+/// carrier's placement finding.
+#[test]
+fn a_consumer_folding_events_by_position_holds_each_position_once() {
+    use purrdf_gts::v2::forward::{Event, Stream};
+    let (offset, original) = archival();
+    let mut indexed = Carrier::parse(&original, offset);
+    indexed.index_after_commit = true;
+    let file = indexed.assemble();
+    let mut held = std::collections::BTreeMap::new();
+    let mut folds = 0_usize;
+    Stream::new(ReadCapacity::default())
+        .feed(&file, |event| match event {
+            Event::Fold(record) => {
+                folds += 1;
+                assert!(
+                    held.insert((record.segment, record.position), record)
+                        .is_none()
+                );
+            }
+            Event::FoldReplaced(record) => {
+                assert!(
+                    held.insert((record.segment, record.position), record)
+                        .is_some()
+                );
+            }
+            _ => {}
+        })
+        .unwrap();
+    assert_eq!(held.len(), folds);
+    let carrier = held
+        .values()
+        .find(|record| record.offset == (offset + HEADER.len()) as u64)
+        .unwrap();
+    assert!(carries_placement_finding(carrier));
+}
+
+/// Protects secure forward acceptance against double counting: a carrier
+/// followed by a contrary frame is one counted frame whose replacement only
+/// adds damage, so the forward judgement equals the whole read's, and the
+/// same holds at a declared end without the commit.
+#[test]
+fn secure_forward_judges_a_misplaced_carrier_as_the_whole_read_does() {
+    use purrdf_gts::v2::{
+        ReadLimits, SignatureInputs,
+        secure::{Policy, SecureStream, observe_whole},
+    };
+    let (offset, original) = archival();
+    let policy = Policy::strict(&[[0x11; 32]], &[2]);
+    let frame_end = offset
+        + HEADER.len()
+        + Item::first(&original[offset + HEADER.len()..])
+            .unwrap()
+            .unwrap()
+            .bytes()
+            .len();
+    let mut indexed = Carrier::parse(&original, offset);
+    indexed.index_after_commit = true;
+    let indexed = indexed.assemble();
+    let mut judged = Vec::new();
+    for file in [&original[..], &indexed[..], &original[..frame_end]] {
+        let checkpoint = policy.issue_checkpoint(file).unwrap();
+        let signatures = SignatureInputs::default();
+        let whole = observe_whole(file, ReadLimits::default(), &signatures, None, policy).unwrap();
+        let mut stream = SecureStream::new(
+            ReadCapacity::default(),
+            SignatureInputs::default(),
+            None,
+            policy,
+        );
+        for chunk in file.chunks(5) {
+            stream.feed(chunk).unwrap();
+        }
+        let forward = stream.observe(true).unwrap();
+        let mut whole_report = Vec::new();
+        whole
+            .observation()
+            .judge(Some(file), &checkpoint)
+            .unwrap()
+            .write(&mut whole_report)
+            .unwrap();
+        let mut forward_report = Vec::new();
+        forward
+            .observation()
+            .judge(Some(file), &checkpoint)
+            .unwrap()
+            .write(&mut forward_report)
+            .unwrap();
+        assert_eq!(forward_report, whole_report);
+        judged.push(whole_report);
+    }
+    // The misplaced files differ from the valid one in both readers.
+    assert_ne!(judged[0], judged[1]);
+    assert_ne!(judged[0], judged[2]);
+}
+
+/// Protects the declared-end projection: input ending at the certification
+/// reports the placement finding through the result delta only when the
+/// caller declares the end, and the complete file reports none.
+#[test]
+fn the_declared_end_projection_carries_the_misplaced_carrier() {
+    use purrdf_gts::v2::forward::{FrameFoldChange, ResultCursor};
+    let (offset, original) = archival();
+    let frame_end = offset
+        + HEADER.len()
+        + Item::first(&original[offset + HEADER.len()..])
+            .unwrap()
+            .unwrap()
+            .bytes()
+            .len();
+    let misplaced = |file: &[u8], end: bool| {
+        let mut stream = purrdf_gts::v2::forward::Stream::new(ReadCapacity::default());
+        stream.feed(file, |_| {}).unwrap();
+        let mut found = false;
+        stream
+            .result_delta(end, &mut ResultCursor::default(), |change| {
+                if let FrameFoldChange::Set(record) = change
+                    && record.position == 1
+                    && carries_placement_finding(record)
+                {
+                    found = true;
+                }
+            })
+            .unwrap();
+        found
+    };
+    assert!(misplaced(&original[..frame_end], true));
+    assert!(!misplaced(&original[..frame_end], false));
+    assert!(!misplaced(&original, true));
+    // A torn item after the certification is not a declared end.
+    let mut torn = original[..frame_end].to_vec();
+    torn.push(0x85);
+    assert!(!misplaced(&torn, true));
+}

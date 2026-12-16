@@ -8,6 +8,7 @@
     reason = "this impl block shares every name the session module imports; the lint fires only outside test builds"
 )]
 use super::*;
+use crate::v2::ContentError;
 use crate::v2::certification::admission;
 
 impl Segment {
@@ -38,8 +39,8 @@ impl Segment {
         span_start: Option<u64>,
         classification: Result<u64, MalformedReason>,
         emit: &mut impl FnMut(Event<'_>),
-    ) -> Result<(), ReadFailure> {
-        self.judge_placement(false, emit);
+    ) -> Result<u64, ReadFailure> {
+        let omitted = self.judge_placement(false, emit);
         let segment = self.ordinal;
         let position = self.next_position;
         let offset = prefix.start();
@@ -83,38 +84,60 @@ impl Segment {
                 reason,
             }),
         }
-        Ok(())
+        Ok(omitted)
     }
 
-    /// Judge a pending certification's placement at the next complete item.
-    fn judge_placement(&mut self, closing_commit: bool, emit: &mut impl FnMut(Event<'_>)) {
-        if let Some(position) = self.placement.item(closing_commit) {
-            emit(Event::MalformedContent {
-                segment: self.ordinal,
-                position,
-                cause: admission::PLACEMENT,
-            });
-        }
+    /// Judge a pending certification's placement at the next complete item:
+    /// a frame, an opaque item or a storage item. A contrary item publishes
+    /// the carrier's replacement record. Returns the omissions that adds.
+    pub(super) fn judge_placement(
+        &mut self,
+        closing_commit: bool,
+        emit: &mut impl FnMut(Event<'_>),
+    ) -> u64 {
+        let record = self.carrier.item(closing_commit);
+        self.publish_misplaced(record, emit)
+    }
+
+    /// The segment ended at an opener: judge a certification that never
+    /// received its commit. Returns the omissions that adds.
+    pub(super) fn judge_segment_end(&mut self, emit: &mut impl FnMut(Event<'_>)) -> u64 {
+        let record = self.carrier.segment_end();
+        self.publish_misplaced(record, emit)
+    }
+
+    fn publish_misplaced(
+        &self,
+        record: Option<FrameFoldResult>,
+        emit: &mut impl FnMut(Event<'_>),
+    ) -> u64 {
+        let Some(record) = record else {
+            return 0;
+        };
+        emit(Event::MalformedContent {
+            segment: self.ordinal,
+            position: record.position,
+            cause: admission::PLACEMENT,
+        });
+        emit(Event::FoldReplaced(record));
+        1
     }
 
     /// Apply the generic carrier checks a certification can settle on
     /// arrival: the minimal header immediately before it at a nonzero
     /// offset, and its payload. Its commit and segment end are judged later.
-    fn admit_certification(
-        &mut self,
-        offset: u64,
-        position: u64,
+    pub(super) fn admit_arrival(
+        (opener, registry): (&Digest, NonZeroU64),
+        (offset, position): (u64, u64),
         payload: &[u8],
-    ) -> Result<(), WireError> {
+    ) -> Result<(), ContentError> {
         let header = &crate::v2::snapshot::transport::HEADER;
         let minimal = || purrdf_hash::blake3::derive_key(crate::v2::header::HEADER_CONTEXT, header);
         let header_offset = offset
             .checked_sub(header.len() as u64)
-            .filter(|&start| start != 0 && position == 1 && self.opener == minimal())
-            .ok_or(admission::PLACEMENT)?;
-        admission::check_payload(payload, header_offset)?;
-        self.placement = admission::Placement::Commit(position);
-        Ok(())
+            .filter(|&start| start != 0 && position == 1 && *opener == minimal())
+            .ok_or(ContentError::Malformed(admission::PLACEMENT))?;
+        admission::check_payload(payload, header_offset, registry)
     }
 
     pub(super) fn end_chain(&self) -> Result<EndChain<'_>, ReadFailure> {
@@ -138,6 +161,7 @@ impl Segment {
             profile_parity: self.profile_parity,
             base_direct: &self.direct,
             direct: self.direct.continuation(),
+            carrier: self.carrier.clone(),
         })
     }
 
@@ -155,7 +179,7 @@ impl Segment {
             prefix,
             span_start,
         } = location;
-        self.judge_placement(admission::closing_commit(&envelope), emit);
+        let judged = self.judge_placement(admission::closing_commit(&envelope), emit);
         let wire = envelope.check_wire_with_link(link, self.registry);
         let payload = match evidence {
             FramePayload::Checked(prepared) => prepared.restore(&envelope)?,
@@ -468,15 +492,28 @@ impl Segment {
             findings.mark_sealing_wire(crate::v2::sealing::FORBIDDEN_INDEX);
             fold = FrameFold::Opaque(OpaqueReason::Malformed);
         }
+        let mut armed = false;
         if fold == FrameFold::NotContent
             && kind == Some(FrameType::Certification)
             && let Some(payload) = inner
-            && let Err(cause) = self.admit_certification(prefix.start(), position, payload)
         {
-            let finding =
-                self.reject_content(&envelope, position, ReadFailure::Wire(cause), emit)?;
-            findings.content = Some(finding);
-            fold = FrameFold::Opaque(finding.reason());
+            match Self::admit_arrival(
+                (&self.opener, self.registry),
+                (prefix.start(), position),
+                payload,
+            ) {
+                Ok(()) => armed = true,
+                Err(cause) => {
+                    let finding = self.reject_content(
+                        &envelope,
+                        position,
+                        ReadFailure::Content(cause),
+                        emit,
+                    )?;
+                    findings.content = Some(finding);
+                    fold = FrameFold::Opaque(finding.reason());
+                }
+            }
         }
         let mut pending_key = None;
         let mut verdict = PayloadVerdict::read(&checked.payload.state);
@@ -582,6 +619,9 @@ impl Segment {
             signatures: signature_checks,
             skipped_rebuilds,
         };
+        if armed {
+            self.carrier.arm(result.clone());
+        }
         if let Some(key) = pending_key {
             self.seals.wait(key, result, link.effective_identifier);
         } else {
@@ -590,7 +630,7 @@ impl Segment {
         self.seals
             .emit_findings(self.ordinal, |notice| emit(Event::Sealing(notice)));
         self.seals.index_fold(kind, fold);
-        Ok(newly_omitted + fold.left_out())
+        Ok(judged + newly_omitted + fold.left_out())
     }
 
     fn reject_content(

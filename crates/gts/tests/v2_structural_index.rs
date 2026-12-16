@@ -7,7 +7,7 @@
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::forward::{ArrivalStatus, Event, Stream};
 use purrdf_gts::v2::{
-    FrameType, RangeQuery, RangeTarget, ReadCapacity, ReadGraph, ReadLimits, ReadWork,
+    FrameType, Item, RangeQuery, RangeTarget, ReadCapacity, ReadGraph, ReadLimits, ReadWork,
     SegmentWriter, read, read_range_with_limits,
 };
 
@@ -92,29 +92,12 @@ fn sparse_lookups_answer_as_frozen_for_both_closing_indexes() {
     assert_eq!(read_cases, 11);
 }
 
-/// The end of the unsigned integer or array of them that starts at `at`.
-fn item_end(record: &[u8], at: usize) -> usize {
-    let (major, argument) = (record[at] >> 5, record[at] & 0x1f);
-    let (value, mut end) = match argument {
-        24..=27 => {
-            let width = 1 << (argument - 24);
-            let value = record[at + 1..=at + width]
-                .iter()
-                .fold(0, |value, byte| value << 8 | usize::from(*byte));
-            (value, at + 1 + width)
-        }
-        small => (usize::from(small), at + 1),
-    };
-    match major {
-        0 => end,
-        4 => {
-            for _ in 0..value {
-                end = item_end(record, end);
-            }
-            end
-        }
-        other => panic!("major type {other} in a record header"),
-    }
+/// The encoded CBOR item that starts at `at`.
+fn item_at(record: &[u8], at: usize) -> &[u8] {
+    Item::first(&record[at..])
+        .expect("a well-formed record item")
+        .expect("an item at the offset")
+        .bytes()
 }
 
 /// The elements that precede a record's capacity record.
@@ -126,33 +109,6 @@ enum Header {
     /// and profile capability list. The frozen reads claim the second
     /// generation only (1); the field is this reader's claim.
     Read { claim: u8 },
-}
-
-/// The unsigned fields of the capacity record at `at` and the bytes after it.
-fn capacity_record(record: &[u8], at: usize) -> (Vec<u64>, &[u8]) {
-    let count = usize::from(record[at] - 0x80);
-    let mut fields = Vec::new();
-    let mut at = at + 1;
-    for _ in 0..count {
-        let width = match record[at] & 0x1f {
-            24 => 1,
-            25 => 2,
-            26 => 4,
-            27 => 8,
-            small => {
-                fields.push(u64::from(small));
-                at += 1;
-                continue;
-            }
-        };
-        let mut value = 0;
-        for byte in &record[at + 1..at + 1 + width] {
-            value = value << 8 | u64::from(*byte);
-        }
-        fields.push(value);
-        at += 1 + width;
-    }
-    (fields, &record[at..])
 }
 
 /// Compare a read record with its frozen form, which a registry three reader
@@ -169,8 +125,8 @@ fn capacity_record(record: &[u8], at: usize) -> (Vec<u64>, &[u8]) {
 ///   the registry three opener newer than it supports and reports one
 ///   unsupported-registry finding, which the frozen reader does not.
 ///
-/// The reader claim, all eleven capacity fields and every other byte after
-/// the capacity record are equal.
+/// The reader claim, the encoded capacity record and every other byte after
+/// it are equal.
 fn assert_capacity_record_matches(record: &[u8], frozen: &[u8], header: Header, label: &str) {
     assert_eq!(
         (record[0], frozen[0]),
@@ -197,12 +153,17 @@ fn assert_capacity_record_matches(record: &[u8], frozen: &[u8], header: Header, 
     theirs += 1;
     if matches!(header, Header::Read { .. }) {
         assert_eq!(frozen[theirs], 0x80, "{label}: frozen capability list");
-        ours = item_end(record, ours);
+        ours += item_at(record, ours).len();
         theirs += 1;
     }
-    let (fields, rest) = capacity_record(record, ours);
-    let (expected, frozen_rest) = capacity_record(frozen, theirs);
-    assert_eq!(fields, expected, "{label}: capacity fields");
+    let capacity = item_at(record, ours);
+    assert_eq!(
+        capacity,
+        item_at(frozen, theirs),
+        "{label}: capacity record"
+    );
+    let rest = &record[ours + capacity.len()..];
+    let frozen_rest = &frozen[theirs + capacity.len()..];
     let mut rest = rest.to_vec();
     if matches!(header, Header::Read { .. }) {
         // A one-element finding list holding the unsupported-registry
@@ -454,6 +415,30 @@ fn the_writer_closes_with_either_index_and_both_read_clean() {
         let prefix = index.prefix.as_ref().unwrap();
         assert!(prefix.head_matches && prefix.root_matches && prefix.type_runs_match);
         assert_eq!(graph.frame_failures.len(), 0);
+        let mut stream = Stream::new(ReadCapacity::default());
+        stream.feed(&bytes, |_| {}).unwrap();
+        assert_eq!(stream.sealed_end(), Some(bytes.len() as u64));
+
+        // A segment closed with no frame still closes at a commit before
+        // its index, so the forward reader seals it at its locator.
+        let mut empty = if structural {
+            SegmentWriter::new_structural_indexed(Vec::new())
+        } else {
+            SegmentWriter::new_indexed(Vec::new())
+        }
+        .unwrap();
+        empty
+            .close_indexed(
+                Limit::new(0),
+                &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+            )
+            .unwrap();
+        let bytes = empty.into_inner();
+        let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+            panic!("the writer emits generation two");
+        };
+        let types: Vec<_> = graph.frame_wire.iter().map(|f| f.frame_type).collect();
+        assert_eq!(types, [Some(FrameType::Commit as u64), Some(code)]);
         let mut stream = Stream::new(ReadCapacity::default());
         stream.feed(&bytes, |_| {}).unwrap();
         assert_eq!(stream.sealed_end(), Some(bytes.len() as u64));

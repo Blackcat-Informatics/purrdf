@@ -49,6 +49,12 @@ impl ContentShape {
         Self::fields(FrameType::from_code(frame_type), offset)
     }
 
+    /// The grammar of a type the segment's registry resolved, such as a
+    /// registry three `structural_index`, which [`Self::new`] cannot name.
+    pub(in crate::v2) const fn of_kind(kind: FrameType, offset: usize) -> Self {
+        Self::fields(Some(kind), offset)
+    }
+
     pub(in crate::v2) const fn closed(offset: usize) -> Self {
         Self::fields(None, offset)
     }

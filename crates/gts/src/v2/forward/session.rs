@@ -113,8 +113,17 @@ pub enum Event<'a> {
         /// Independent verification or admission results.
         checks: ContentChecks,
     },
-    /// Final fold verdict and frame findings.
+    /// Final fold verdict and frame findings. Exactly one `Fold` is delivered
+    /// per segment and position.
     Fold(FrameFoldResult),
+    /// A later item or the end of the segment changed the verdict of the
+    /// frame already delivered by [`Event::Fold`] at the same segment and
+    /// position: a certification carrier is judged by what follows its
+    /// commit. It is not a further frame. Replace the held record by its
+    /// segment and position; never count it, and treat a finding it adds as
+    /// damage to the segment. It always follows the matching
+    /// [`Event::MalformedContent`].
+    FoldReplaced(FrameFoldResult),
     /// Decoded content or its record violates the grammar.
     MalformedContent {
         /// File-relative segment ordinal.
@@ -666,6 +675,9 @@ pub(super) enum EndEvent {
     Opener(SegmentOpener),
     SegmentProgress(SegmentProgress),
     Frame(FrameFoldResult),
+    /// A later item or the declared end of the input changed the verdict of a
+    /// frame already delivered under the same position.
+    Replaced(FrameFoldResult),
     Storage(StorageFinding),
     UncommittedTail(u64, UncommittedFrameTail),
     ItemFinding(ItemFinding),
@@ -677,6 +689,9 @@ pub(super) struct EndOutput<'a> {
     deliver: &'a mut dyn FnMut(EndEvent),
     project_storage: bool,
     end: bool,
+    /// The input ends here by declaration: no source failed and no item is
+    /// torn or incomplete.
+    declared: bool,
 }
 
 impl<'a> EndOutput<'a> {
@@ -689,6 +704,7 @@ impl<'a> EndOutput<'a> {
             deliver,
             project_storage: true,
             end,
+            declared: false,
         }
     }
 
@@ -697,6 +713,7 @@ impl<'a> EndOutput<'a> {
             deliver: self.deliver,
             project_storage: self.project_storage && project_storage,
             end: self.end,
+            declared: self.declared,
         }
     }
 
@@ -753,6 +770,7 @@ struct EndChain<'a> {
     profile_parity: Option<ParityCadence>,
     base_direct: &'a DirectPayloads<'static>,
     direct: DirectPayloads<'static>,
+    carrier: crate::v2::certification::admission::Carrier,
 }
 
 #[derive(Clone, Copy)]
@@ -880,6 +898,15 @@ impl EndChain<'_> {
             self.next_position,
             &mut |record, _| (budget.output.deliver)(EndEvent::Frame(record)),
         )?;
+        let judged = self
+            .carrier
+            .item(crate::v2::certification::admission::closing_commit(
+                &envelope,
+            ))
+            .map_or(0, |record| {
+                (budget.output.deliver)(EndEvent::Replaced(record));
+                1
+            });
         let wire = envelope.check_wire_with_link(link, self.registry);
         budget
             .visibility
@@ -1181,6 +1208,26 @@ impl EndChain<'_> {
         if suppression && fold == FrameFold::Folded {
             self.authentication.count_folded_suppression(authenticates);
         }
+        let mut armed = false;
+        if fold == FrameFold::NotContent
+            && kind == Some(FrameType::Certification)
+            && malformed.is_none()
+            && link.state != LinkState::Broken
+            && let Some(payload) = decoded
+        {
+            match Segment::admit_arrival(
+                (&self.opener, self.registry),
+                (extent.offset, self.next_position),
+                payload,
+            ) {
+                Ok(()) => armed = true,
+                Err(error) => {
+                    let finding = ContentFinding::read(ReadFailure::Content(error), true)?;
+                    findings.content = Some(finding);
+                    fold = FrameFold::Opaque(finding.reason());
+                }
+            }
+        }
         let result = FrameFoldResult {
             class,
             closing_index: kind.is_some_and(FrameType::is_closing_index),
@@ -1202,6 +1249,9 @@ impl EndChain<'_> {
             signatures: signature_checks,
             skipped_rebuilds,
         };
+        if armed {
+            self.carrier.arm(result.clone());
+        }
         if let Some(key) = pending_key {
             self.seals.wait(key, result, link.effective_identifier);
         } else {
@@ -1212,7 +1262,23 @@ impl EndChain<'_> {
             (budget.output.deliver)(EndEvent::Sealing(n));
         });
         self.seals.index_fold(kind, fold);
-        Ok(prior_omitted + newly_omitted + fold.left_out())
+        Ok(prior_omitted + judged + newly_omitted + fold.left_out())
+    }
+
+    /// At a declared end of the input, a certification still awaiting its
+    /// commit is misplaced. Delivers its replacement record and returns the
+    /// omissions that adds; the live placement is unchanged.
+    fn project_declared_end(
+        carrier: &crate::v2::certification::admission::Carrier,
+        output: &mut EndOutput<'_>,
+    ) -> u64 {
+        if !output.declared {
+            return 0;
+        }
+        carrier.at_declared_end().map_or(0, |record| {
+            (output.deliver)(EndEvent::Replaced(record));
+            1
+        })
     }
 }
 
@@ -1272,7 +1338,7 @@ struct Segment {
     seal: Seal,
     cadence: Option<Cadence>,
     profile_parity: Option<ParityCadence>,
-    placement: crate::v2::certification::admission::Placement,
+    carrier: crate::v2::certification::admission::Carrier,
     direct: DirectPayloads<'static>,
 }
 
@@ -1706,6 +1772,19 @@ impl<'keys> Stream<'keys> {
                     }
 
                     EndEvent::Frame(frame) => crate::v2::fields::push(&mut folds, frame),
+                    EndEvent::Replaced(frame) => {
+                        match folds
+                            .iter_mut()
+                            .rev()
+                            .find(|held| held.key() == frame.key())
+                        {
+                            Some(last) => {
+                                *last = frame;
+                                Ok(())
+                            }
+                            None => crate::v2::fields::push(&mut folds, frame),
+                        }
+                    }
                     EndEvent::Storage(finding) => crate::v2::fields::push(&mut storage, finding),
                     EndEvent::ItemFinding(item) => crate::v2::fields::push(&mut items, item),
                     EndEvent::SegmentRecoveryRefusal(refusal) => {
@@ -1767,6 +1846,9 @@ impl<'keys> Stream<'keys> {
 
     fn observe_point_with(&self, output: &mut EndOutput<'_>) -> Result<Observation, ReadFailure> {
         output.end &= !matches!(self.stop, Some(Tail::ReadFailed { .. }));
+        output.declared = output.end
+            && self.stop.is_none()
+            && self.input.prefix.start() == self.input.prefix.end();
         let mut budget = self.context.payload.clone();
         let recovery = self.project_recovery(&mut budget, output)?;
         let mut observation = match recovery.and_then(|recovery| recovery.projection) {
@@ -1882,6 +1964,7 @@ impl<'keys> Stream<'keys> {
         if !pending {
             if let Some(segment) = &self.segment {
                 (output.deliver)(EndEvent::SegmentProgress(segment.progress(None)));
+                point.left_out += EndChain::project_declared_end(&segment.carrier, output);
             }
             if let Some(record) = self
                 .segment
@@ -1935,6 +2018,8 @@ impl<'keys> Stream<'keys> {
                     point.left_out += 1;
                     (budget.output.deliver)(EndEvent::Frame(record));
                 }
+                point.left_out +=
+                    EndChain::project_declared_end(&scope.carrier, &mut budget.output);
                 point.committed_frames = scope.chain.committed();
                 point.uncommitted_tail = scope.chain.tail().map(|tail| (scope.ordinal, tail));
                 point.authentication = Some(scope.authentication.summary(scope.ordinal));
@@ -2266,6 +2351,7 @@ impl<'keys> Stream<'keys> {
                 profile_parity: stream.then(ParityCadence::default),
                 base_direct: &NO_PAYLOADS,
                 direct: DirectPayloads::new(header.registry_version(), 0),
+                carrier: crate::v2::certification::admission::Carrier::default(),
             })
         } else {
             None
@@ -2418,6 +2504,7 @@ impl<'keys> Stream<'keys> {
                     }
 
                     Event::Fold(frame) => (output.deliver)(EndEvent::Frame(frame)),
+                    Event::FoldReplaced(frame) => (output.deliver)(EndEvent::Replaced(frame)),
                     Event::Storage { finding, .. } => output.storage(finding),
                     Event::UncommittedTail { segment, tail } => {
                         (output.deliver)(EndEvent::UncommittedTail(segment, tail));
@@ -4020,6 +4107,7 @@ impl<'keys> Stream<'keys> {
         if let Some(claim) = storage_claim
             && let Some(segment) = &mut self.segment
         {
+            self.left_out += segment.judge_placement(false, emit);
             segment
                 .storage
                 .hint(start, prefix.end() - start, claim, |finding| {
@@ -4065,7 +4153,7 @@ impl<'keys> Stream<'keys> {
                     _ => return Err(ReadFailure::MissingContent),
                 };
                 let segment = self.segment.as_mut().ok_or(ReadFailure::MissingContent)?;
-                segment.opaque_item(&prefix, span_start, opaque, emit)?;
+                self.left_out += segment.opaque_item(&prefix, span_start, opaque, emit)?;
             }
             self.left_out += 1;
             self.previous = Some(KeptItem {
@@ -4102,7 +4190,7 @@ impl<'keys> Stream<'keys> {
                     .segment
                     .as_mut()
                     .ok_or(ReadFailure::Classification(reason))?;
-                segment.opaque_item(&prefix, span_start, Err(reason), emit)?;
+                self.left_out += segment.opaque_item(&prefix, span_start, Err(reason), emit)?;
                 self.left_out += 1;
                 self.previous = Some(KeptItem {
                     prefix,
@@ -4118,9 +4206,11 @@ impl<'keys> Stream<'keys> {
             _ => {
                 if let Some(segment) = self.segment.as_mut() {
                     if let ItemKind::Unknown(code) = kind {
-                        segment.opaque_item(&prefix, span_start, Ok(code), emit)?;
+                        self.left_out +=
+                            segment.opaque_item(&prefix, span_start, Ok(code), emit)?;
                         self.left_out += 1;
                     } else {
+                        self.left_out += segment.judge_placement(false, emit);
                         segment.storage.item(start, item, kind, |finding| {
                             emit(Event::Storage {
                                 segment: segment.ordinal,
@@ -4275,7 +4365,7 @@ impl<'keys> Stream<'keys> {
             seal: Seal::Open,
             cadence: stream.then(Cadence::default),
             profile_parity: stream.then(ParityCadence::default),
-            placement: crate::v2::certification::admission::Placement::Settled,
+            carrier: crate::v2::certification::admission::Carrier::default(),
             direct: DirectPayloads::new(registry, 0),
         };
         self.segment = Some(try_boxed(segment)?);
@@ -4334,13 +4424,7 @@ impl<'keys> Stream<'keys> {
             self.earlier = Earlier::Unsealed;
         }
         if let Some(mut previous) = self.segment.take() {
-            if let Some(position) = previous.placement.segment_end() {
-                emit(Event::MalformedContent {
-                    segment: previous.ordinal,
-                    position,
-                    cause: crate::v2::certification::admission::PLACEMENT,
-                });
-            }
+            self.left_out += previous.judge_segment_end(emit);
             if previous.seal.end().is_none() {
                 self.earlier = Earlier::Unsealed;
             }

@@ -218,8 +218,10 @@ impl<W: Write> SegmentWriter<W> {
             return Err(SegmentWriteError::IncompleteFrame);
         }
         self.flush_pending_terms()?;
+        // A segment closes at a commit: written here unless the last frame
+        // is one, including when no frame was written.
         let last = self.index.as_ref().and_then(|index| index.runs.last_code());
-        if last.is_some_and(|code| code != u64::from(FrameType::Commit as u8)) {
+        if last != Some(u64::from(FrameType::Commit as u8)) {
             self.add_commit()?;
         }
         if self.index.as_ref().is_some_and(|index| index.structural) {
@@ -445,8 +447,8 @@ mod tests {
     /// does not check. The valid neighbour of each refusal is read clean.
     #[test]
     fn a_structural_index_needs_registry_three_and_its_own_grammar() {
-        use crate::v2::ReadLimits;
         use crate::v2::secure::{Code, Policy, SecureStream, observe_whole};
+        use crate::v2::{ContentError, FrameField, ReadFailure, ReadLimits};
         let build = |registry: u64, payload: Option<&[u8]>| {
             let mut writer = SegmentWriter::open_registry(
                 Vec::new(),
@@ -501,7 +503,7 @@ mod tests {
                 panic!("generation two");
             };
             let unregistered = graph.frame_failures.iter().any(|failure| {
-                matches!(failure.failure, crate::v2::ReadFailure::Wire(error)
+                matches!(failure.failure, ReadFailure::Wire(error)
                     if error.reason == MalformedReason::UnregisteredValue)
             });
             assert_eq!(unregistered, tail.is_some(), "registry {registry}");
@@ -551,10 +553,75 @@ mod tests {
                 "secure counts, registry {registry}"
             );
         }
-        // Six elements state a fold claim; two elements are cut short.
-        for payload in [&[0x86_u8, 0x80][..], &[0x84, 0x80][..]] {
+        // A complete full index payload, with its statistics and content
+        // digest, states a fold claim; a payload cut short does not parse.
+        // Each is one closing index whose check fails its grammar.
+        let full = {
+            let mut writer =
+                SegmentWriter::open_registry(Vec::new(), 3, None, Some(Box::default()), None, None)
+                    .unwrap();
+            writer.add_commit().unwrap();
+            writer.append_index([0; 3], None).unwrap();
+            let bytes = writer.into_inner();
+            let mut rest = bytes.as_slice();
+            let mut last = None;
+            while let Some(item) = Item::first(rest).unwrap() {
+                rest = &rest[item.bytes().len()..];
+                last = Some(item);
+            }
+            let frame = last.unwrap().frame().unwrap().unwrap();
+            assert_eq!(
+                frame.read_field(FrameField::FrameType).uint().unwrap(),
+                FrameType::Index as u64
+            );
+            frame
+                .read_field(FrameField::Payload)
+                .bytes()
+                .unwrap()
+                .to_vec()
+        };
+        assert_eq!(full[0], 0x86);
+        // A one-element content record breaks the structural index grammar
+        // that registry three resolves for code 21, beside the valid
+        // count-and-digest record.
+        let one_element = {
+            let mut writer =
+                SegmentWriter::open_registry(Vec::new(), 3, None, Some(Box::default()), None, None)
+                    .unwrap();
+            writer.add_commit().unwrap();
+            writer
+                .append(FrameType::StructuralIndex, &[0x80], |output| {
+                    head::write_head(output, head::ARRAY, 1)?;
+                    head::write_head(output, head::UNSIGNED, 0)
+                })
+                .unwrap();
+            writer.into_inner()
+        };
+        for (bytes, malformed) in [(one_element, true), (build(3, None), false)] {
+            let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+                panic!("generation two");
+            };
+            let last = graph.frame_wire.last().unwrap();
+            assert_eq!(last.frame_type, Some(21));
+            let envelope = graph
+                .frame_envelope_findings(last.segment, last.position)
+                .unwrap()
+                .any(|finding| matches!(finding, crate::v2::FrameRecordFinding::Malformed(_)));
+            assert_eq!(envelope, malformed);
+        }
+        for payload in [full.as_slice(), &[0x86, 0x80][..], &[0x84, 0x80][..]] {
             let (checks, _) = read_checks(&build(3, Some(payload)));
-            assert!(checks.iter().all(|check| check.prefix.is_err()));
+            let [check] = checks.as_slice() else {
+                panic!("one closing index");
+            };
+            assert!(
+                matches!(
+                    check.prefix,
+                    Err(ReadFailure::Content(ContentError::Malformed(_)))
+                ),
+                "{:?}",
+                check.prefix
+            );
         }
     }
 
