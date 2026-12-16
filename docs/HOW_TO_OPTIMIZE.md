@@ -173,7 +173,7 @@ Cost on each frontier:
 | `purrdf-entail` | [crates/entail/OPTIMIZATIONS.md](../crates/entail/OPTIMIZATIONS.md) | `materialize_with` limits, `Reasoner` preparation budget, `prepare_explanations`, resumable RDFS session, `PositiveWorld` |
 | `purrdf-slice` | [crates/slice/OPTIMIZATIONS.md](../crates/slice/OPTIMIZATIONS.md) | Incremental cache keys, link units, ownership-analysis parser options |
 | `purrdf-geo` | [crates/geo/OPTIMIZATIONS.md](../crates/geo/OPTIMIZATIONS.md) | No opt-ins of its own; use the kernel's batch and prepared entry points |
-| `purrdf-geo-kernel` | [crates/geo-kernel/OPTIMIZATIONS.md](../crates/geo-kernel/OPTIMIZATIONS.md) | `assign_batch`, `PreparedGeodesic`, `MetricContext`, `PreparedGeometry`, spatial indexes, `ExecutionLimits` |
+| `purrdf-geo-kernel` | [crates/geo-kernel/OPTIMIZATIONS.md](../crates/geo-kernel/OPTIMIZATIONS.md) | Shared standard query identity, `assign_batch`, `PreparedGeodesic`, `MetricContext`, `PreparedGeometry`, spatial indexes, `ExecutionLimits` |
 | `purrdf-text` | [crates/text/OPTIMIZATIONS.md](../crates/text/OPTIMIZATIONS.md) | Omit the surface index, graph-free corpus, ranking profile, ceilings, delta updates |
 | `purrdf-retrieval` | [crates/retrieval/OPTIMIZATIONS.md](../crates/retrieval/OPTIMIZATIONS.md) | Bounded request, caller-supplied `Statistics`, stage-wise stop, reusable `Plan` |
 | `purrdf-hnsw` | [crates/hnsw/OPTIMIZATIONS.md](../crates/hnsw/OPTIMIZATIONS.md) | `Reassociated` arithmetic build, batch search, admitted search, persisted images |

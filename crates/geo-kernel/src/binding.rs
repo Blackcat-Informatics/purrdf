@@ -203,7 +203,7 @@ pub static STANDARD_PROFILE: GeoProfile = GeoProfile::STANDARD;
 static STANDARD_VOCABULARY: GeoVocab = GeoVocab::STANDARD;
 static CRS84_REFERENCE: LazyLock<GeographicReference> = LazyLock::new(GeographicReference::wgs84);
 
-/// Borrow the immutable standard WGS84 longitude/latitude reference.
+/// Borrow the immutable standard WGS 84 longitude/latitude reference.
 #[must_use]
 pub fn standard_reference() -> &'static GeographicReference {
     &CRS84_REFERENCE
@@ -356,7 +356,7 @@ impl ReferenceBinding {
 
 /// Geographic carrier registrations and independently admitted execution limits.
 ///
-/// CRS84 is always WGS84 longitude/latitude. Every other reference must be
+/// `CRS84` is always WGS 84 longitude/latitude. Every other reference must be
 /// registered explicitly, including EPSG:4326. No datum operation is inferred.
 #[derive(Clone)]
 pub struct GeoProfile {
@@ -421,7 +421,7 @@ impl GeoProfile {
         binding: OnceLock::new(),
     };
 
-    /// Standard WGS84 longitude/latitude carriers and frozen geometry limits.
+    /// Standard WGS 84 longitude/latitude carriers and frozen geometry limits.
     #[must_use]
     pub const fn standard() -> Self {
         Self::STANDARD
@@ -429,9 +429,9 @@ impl GeoProfile {
 
     /// Register a reference under its exact carrier IRI.
     ///
-    /// Repeating the identical declaration coalesces. CRS84 can only repeat
-    /// WGS84 longitude/latitude. EPSG:4326 requires WGS84 latitude/longitude;
-    /// no axis order is inferred from a name, a numeric range or a dataset.
+    /// Repeating the identical declaration coalesces. `CRS84` can only repeat
+    /// WGS 84 longitude/latitude. EPSG:4326 requires WGS 84 latitude/longitude.
+    /// No axis order is inferred from a name, a numeric range or a dataset.
     ///
     /// # Errors
     ///
@@ -1133,7 +1133,7 @@ impl GeoProfile {
         })
     }
 
-    /// Resolve a registered reference or the immutable standard CRS84 binding.
+    /// Resolve a registered reference or the immutable standard `CRS84` binding.
     ///
     /// # Errors
     ///
@@ -1591,6 +1591,16 @@ impl GeoProfile {
     /// The shared query identity tuple for every evaluator and host lane.
     #[must_use]
     pub fn query_identity(&self) -> GeoQueryIdentity {
+        // Prepared queries recheck the profile for every execution, including
+        // every SHACL focus node. Only this static has immutable bindings and
+        // limits for the lifetime of the process. Budgeted calls still admit
+        // the full configuration through query_identity_observed.
+        static STANDARD: LazyLock<GeoQueryIdentity> = LazyLock::new(|| {
+            STANDARD_PROFILE.query_identity_with_binding(STANDARD_PROFILE.binding_id())
+        });
+        if core::ptr::eq(self, &raw const STANDARD_PROFILE) {
+            return *STANDARD;
+        }
         self.query_identity_with_binding(self.binding_id())
     }
 
@@ -2627,6 +2637,9 @@ mod tests {
         assert_eq!(changed.binding_id(), id);
         let standard = GeoProfile::STANDARD;
         assert_ne!(changed.policy().id(), standard.policy().id());
+        let expected = standard.query_identity();
+        assert_eq!(STANDARD_PROFILE.query_identity(), expected);
+        assert_ne!(changed.query_identity(), expected);
     }
 
     #[test]

@@ -9,6 +9,11 @@ state and batching, never loosening the law.
 
 ## Automatic
 
+- **Prepared SPARQL queries.** The shared `STANDARD_PROFILE` retains one query
+  identity for all executions. This avoids hashing the same geographic laws
+  for every SHACL focus node. Custom profiles still supply their own bindings
+  and policy. Budgeted identity requests still charge for the full configuration.
+
 - **Exact arithmetic.** Decimal coordinates parse to exact rationals; planar orientation,
   intersection, winding and DE-9IM decisions use integer and rational arithmetic. There is no
   fast-but-approximate mode to select.
