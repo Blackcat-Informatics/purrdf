@@ -44,6 +44,7 @@ mod retained;
 mod reuse;
 mod sealing;
 mod signature;
+mod summary;
 
 pub use append::{
     AppendOutcome, CheckedAppend, CheckedAppendError, DedicatedAppend, append_checked,
@@ -75,6 +76,7 @@ pub use reuse::{FilterLayout, PayloadReuse, ReuseCounters, ReuseRetained};
 pub use sealing::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
 pub(super) use signature::prepare_snapshot_authority;
 pub use signature::{CompositeSigning, SignatureWriteError};
+pub use summary::{Membership, SegmentSummary, SummaryBound, SummaryLaw, ValueRange};
 
 type Digest = [u8; DIGEST_LENGTH];
 
@@ -161,6 +163,12 @@ pub enum SegmentWriteError {
     /// Payload reuse is elected only before the first frame of a segment
     /// whose opener declares registry version three or later.
     ReuseElection,
+    /// A summary is written only to a segment whose opener declares registry
+    /// version three or later.
+    SummaryRegistry,
+    /// The summary violates a rule that a reader judges at admission: the
+    /// interval, the payload bound or a field of an entry.
+    Summary(super::WireError),
 }
 
 impl fmt::Display for SegmentWriteError {
@@ -217,6 +225,10 @@ impl fmt::Display for SegmentWriteError {
             Self::ReuseElection => f.write_str(
                 "GTS v2 payload reuse needs a registry version 3 opener and no earlier frame",
             ),
+            Self::SummaryRegistry => f.write_str(
+                "a GTS v2 summary needs a segment whose opener declares registry version 3",
+            ),
+            Self::Summary(error) => write!(f, "the GTS v2 summary is refused ({error})"),
             Self::DistributionSize {
                 frame_type,
                 field,
@@ -236,6 +248,7 @@ impl std::error::Error for SegmentWriteError {
             Self::RangeFull(error) => Some(error),
             Self::Signature(error) => Some(error),
             Self::TermTime(error) => Some(error),
+            Self::Summary(error) => Some(error),
             Self::Files(error) => Some(error),
             Self::Bundle(error) => Some(error),
             Self::ReferenceTerm(error) => Some(error),
@@ -253,6 +266,7 @@ impl std::error::Error for SegmentWriteError {
             | Self::ClosingIndexAbsent
             | Self::UncoveredContent { .. }
             | Self::ReuseElection
+            | Self::SummaryRegistry
             | Self::IncompleteFold
             | Self::EmptyValue
             | Self::EmptyPack
@@ -298,6 +312,8 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
             "frame_type" => Unsigned(*frame_type as u128)
         },
         ReuseElection => "gts-v2-payload-reuse-election" {},
+        SummaryRegistry => "gts-v2-summary-registry" {},
+        Summary(cause) => "gts-v2-summary-refused" { "cause" => Cause(cause) },
         DistributionSize { frame_type, field, length } => "gts-v2-distribution-size" {
             "frame_type" => Unsigned(*frame_type as u128),
             "field" => Unsigned(*field as u128),
@@ -335,6 +351,8 @@ pub struct SegmentWriter<W> {
     /// Whether the opener declares a registry that holds references.
     references: bool,
     reuse: Option<Box<reuse::ReuseIndex>>,
+    /// The intervals the summaries written so far cover.
+    summaries: super::summary::Intervals,
 }
 
 /// The decoded length below which a payload is stored plain and never
@@ -646,6 +664,7 @@ impl<W: Write> SegmentWriter<W> {
             positions: positions::Positions::new(length),
             references: registry >= super::snapshot::transport::REGISTRY.get(),
             reuse: None,
+            summaries: super::summary::Intervals::default(),
         })
     }
 
@@ -777,6 +796,7 @@ impl<W: Write> SegmentWriter<W> {
             positions: positions::Positions::new(at),
             references: false,
             reuse: None,
+            summaries: super::summary::Intervals::default(),
         }
     }
 
@@ -797,6 +817,7 @@ impl<W: Write> SegmentWriter<W> {
             positions,
             references,
             reuse,
+            summaries,
         } = self;
         (
             previous,
@@ -816,6 +837,7 @@ impl<W: Write> SegmentWriter<W> {
                 positions,
                 references,
                 reuse,
+                summaries,
             },
         )
     }

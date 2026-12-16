@@ -162,6 +162,7 @@ impl Segment {
             base_direct: &self.direct,
             direct: self.direct.continuation(),
             carrier: self.carrier.clone(),
+            summaries: self.summaries,
         })
     }
 

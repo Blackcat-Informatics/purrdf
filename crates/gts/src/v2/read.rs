@@ -1628,6 +1628,7 @@ struct Segment<'a> {
     index_storage: StorageIndex,
     snapshot: super::snapshot::ObservedClose,
     index_content: IndexContent,
+    summaries: super::summary::Intervals,
     pending_rows: Vec<PendingRows>,
     references: PendingReferences,
     labelling: LabellingSize,
@@ -4168,10 +4169,24 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     result => result?,
                 }
             }
-            FrameType::Snapshot
-            | FrameType::Summary
-            | FrameType::StringIndex
-            | FrameType::SourceIndex => {}
+            FrameType::Snapshot | FrameType::StringIndex | FrameType::SourceIndex => {}
+            FrameType::Summary => {
+                let payload = verified_payload(checked.frame.payload.state)?;
+                match frame.summary_error(
+                    &payload,
+                    position,
+                    segment.registry,
+                    &mut segment.summaries,
+                ) {
+                    None => {}
+                    Some(failure @ ReadFailure::Content(_)) => return Err(failure),
+                    Some(failure) => {
+                        segment.index_content.opaque_frame(Some(kind));
+                        self.graph.left_out += 1;
+                        self.graph.retain_content_failure(offset, failure)?;
+                    }
+                }
+            }
             FrameType::StatePage | FrameType::Executable => {
                 let payload = verified_payload(checked.frame.payload.state)?;
                 match frame.working_state_error(kind, &payload, segment.registry) {
@@ -4614,6 +4629,7 @@ fn segment_from_header(
         index_storage: StorageIndex::default(),
         snapshot: super::snapshot::ObservedClose::default(),
         index_content: IndexContent::default(),
+        summaries: super::summary::Intervals::default(),
         pending_rows: Vec::new(),
         references: PendingReferences::default(),
         labelling: LabellingSize::default(),

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! The registry three frame types the reader recognises (P1 section 3.1,
-//! P2 section 9b, P7 `R11` and P12-4): `summary`, `state_page`,
+//! P2 section 9b, P7 `R11` and P12-4): `state_page`,
 //! `executable`, `string_index` and `source_index`.
 //!
 //! A reader that declares registry three reads a valid file of that
@@ -23,7 +23,6 @@ use purrdf_lex::cbor::{self, Value, head};
 const HEADER: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
 const CHECK_REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(3);
 
-const SUMMARY: u64 = 22;
 const STATE_PAGE: u64 = 23;
 const EXECUTABLE: u64 = 24;
 const STRING_INDEX: u64 = 25;
@@ -270,10 +269,6 @@ fn source_index(family: u64, revision: u64, law: u64) -> Frame {
     )
 }
 
-fn summary() -> Frame {
-    Frame::new(SUMMARY, array(vec![uint(0), uint(1)]), vec![0x80])
-}
-
 fn parameter(label: &str, kind: &str, width: u64) -> Value {
     array(vec![text(label), text(kind), text("one"), uint(width)])
 }
@@ -332,7 +327,6 @@ impl Descriptor {
 #[test]
 fn a_registry_three_file_reads_each_assigned_frame_type_clean() {
     for (name, frame) in [
-        ("summary", summary()),
         ("state_page", valid_page()),
         ("executable", Descriptor::valid().frame(1)),
         ("string_index", string_index(1, 2)),
@@ -416,7 +410,7 @@ fn enumeration_values_above_the_registry_are_refused_only_at_registry_three() {
 /// unregistered at registry three.
 #[test]
 fn frame_type_codes_follow_the_declared_registry() {
-    let mut frame = summary();
+    let mut frame = string_index(1, 2);
     assert_eq!(judge(&frame.file(3)), CLEAN);
     assert_eq!(
         judge(&frame.file(2)).envelope,
@@ -745,12 +739,12 @@ fn a_forward_read_makes_a_later_registry_value_a_frame_of_unknown_type() {
 /// `not_deterministic`, as its definite neighbour is linked and has none.
 #[test]
 fn an_indefinite_identifier_leaves_the_frame_linked() {
-    let definite = summary().file(3);
+    let definite = string_index(1, 2).file(3);
     assert_eq!(standing(&definite).link, LinkState::Linked);
     assert_eq!(judge(&definite), CLEAN);
 
     let mut indefinite = definite;
-    let end = indefinite.len() - summary().signatures.len();
+    let end = indefinite.len() - string_index(1, 2).signatures.len();
     let identifier: Vec<u8> = indefinite[end - 32..end].to_vec();
     assert_eq!(indefinite[end - 34..end - 32], [0x58, 0x20]);
     let mut replaced = vec![0x5f, 0x58, 0x20];

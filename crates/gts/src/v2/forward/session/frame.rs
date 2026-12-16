@@ -906,6 +906,18 @@ impl Segment {
             fold = FrameFold::Opaque(OpaqueReason::Malformed);
         }
         if fold == FrameFold::NotContent
+            && kind == Some(FrameType::Summary)
+            && link.state != LinkState::Broken
+            && checked.malformed.is_none()
+            && let Some(payload) = inner
+            && let Some(failure) =
+                envelope.summary_error(payload, ordinary, self.registry, &mut self.summaries)
+        {
+            let finding = self.reject_content(&envelope, position, failure, emit)?;
+            findings.content = Some(finding);
+            fold = FrameFold::Opaque(finding.reason());
+        }
+        if fold == FrameFold::NotContent
             && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind
             && (kind == FrameType::StatePage || inner.is_some())
             && link.state != LinkState::Broken

@@ -807,6 +807,7 @@ struct EndChain<'a> {
     base_direct: &'a DirectPayloads<'static>,
     direct: DirectPayloads<'static>,
     carrier: crate::v2::certification::admission::Carrier,
+    summaries: crate::v2::summary::Intervals,
 }
 
 #[derive(Clone, Copy)]
@@ -1285,6 +1286,18 @@ impl EndChain<'_> {
             self.authentication.count_folded_suppression(authenticates);
         }
         if fold == FrameFold::NotContent
+            && kind == Some(FrameType::Summary)
+            && malformed.is_none()
+            && link.state != LinkState::Broken
+            && let Some(payload) = decoded
+            && let Some(failure) =
+                envelope.summary_error(payload, ordinary, self.registry, &mut self.summaries)
+        {
+            let finding = ContentFinding::read(failure, false)?;
+            findings.content = Some(finding);
+            fold = FrameFold::Opaque(finding.reason());
+        }
+        if fold == FrameFold::NotContent
             && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind
             && malformed.is_none()
             && link.state != LinkState::Broken
@@ -1428,6 +1441,7 @@ struct Segment {
     cadence: Option<Cadence>,
     profile_parity: Option<ParityCadence>,
     carrier: crate::v2::certification::admission::Carrier,
+    summaries: crate::v2::summary::Intervals,
     direct: DirectPayloads<'static>,
 }
 
@@ -2503,6 +2517,7 @@ impl<'keys> Stream<'keys> {
                 base_direct: &NO_PAYLOADS,
                 direct: DirectPayloads::new(header.registry_version(), 0),
                 carrier: crate::v2::certification::admission::Carrier::default(),
+                summaries: crate::v2::summary::Intervals::default(),
             })
         } else {
             None
@@ -4638,6 +4653,7 @@ impl<'keys> Stream<'keys> {
             cadence: stream.then(Cadence::default),
             profile_parity: stream.then(ParityCadence::default),
             carrier: crate::v2::certification::admission::Carrier::default(),
+            summaries: crate::v2::summary::Intervals::default(),
             direct: DirectPayloads::new(registry, 0),
         };
         self.segment = Some(try_boxed(segment)?);
