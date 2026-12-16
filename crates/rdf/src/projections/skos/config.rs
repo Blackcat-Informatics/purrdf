@@ -3,10 +3,10 @@
 
 use super::super::util::{iri_role_group, validate_distinct_roles};
 
-use purrdf_lex::json::{Object, Value};
+use purrdf_lex::json::Value;
 
 use super::super::{ProjectionError, ProjectionLimits, validate_absolute_iri};
-use purrdf_lex::json::record::{DecodeError, FromJson, Record, ToJson};
+use purrdf_lex::json::record::{DecodeError, FromJson};
 
 iri_role_group! {
     /// Caller-owned RDF type and SKOS class roles.
@@ -141,7 +141,7 @@ macro_rules! role_set {
         }
 
         // The four role groups, read without cross-checking: [`SkosConfig`] does that.
-        purrdf_lex::json_record!($name as $expecting {
+        purrdf_model::json_record!($name as $expecting {
             "classes" => classes: required,
             "labels" => labels: required,
             "documentation" => documentation: required,
@@ -286,7 +286,20 @@ impl SkosConfig {
 
 impl FromJson for SkosConfig {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "struct SkosConfig")?;
+        let index = purrdf_model::json::index(
+            value,
+            "struct SkosConfig",
+            &[
+                "source",
+                "target",
+                "scheme_iri",
+                "graph_selection",
+                "limits",
+                "max_records",
+                "document_base_iri",
+            ],
+        )?;
+        let mut fields = index.reader()?;
         let source = fields.required("source")?;
         let target = fields.required("target")?;
         let scheme_iri: String = fields.required("scheme_iri")?;
@@ -322,8 +335,13 @@ const GRAPH_SELECTION_MODES: &[&str] = &["default-graph", "named-graph", "union"
 
 impl FromJson for SkosGraphSelection {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "internally tagged enum SkosGraphSelection")?;
-        let selection = match fields.tag("mode", GRAPH_SELECTION_MODES)? {
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum SkosGraphSelection",
+            "mode",
+            GRAPH_SELECTION_MODES,
+        )?;
+        let selection = match tag {
             "default-graph" => Self::DefaultGraph,
             "named-graph" => Self::NamedGraph {
                 graph_iri: fields.required("graph_iri")?,
@@ -335,18 +353,13 @@ impl FromJson for SkosGraphSelection {
     }
 }
 
-impl ToJson for SkosGraphSelection {
-    fn to_json(&self) -> Value {
-        let object = match self {
-            Self::DefaultGraph => Object::new().with("mode", "default-graph"),
-            Self::NamedGraph { graph_iri } => Object::new()
-                .with("mode", "named-graph")
-                .with("graph_iri", graph_iri.as_str()),
-            Self::Union => Object::new().with("mode", "union"),
-        };
-        Value::Object(object)
+purrdf_lex::json_record!(impl ToJson for SkosGraphSelection => |item, fields| {
+    match item {
+        Self::DefaultGraph => fields(&[("mode", &"default-graph")]),
+        Self::NamedGraph { graph_iri } => fields(&[("mode", &"named-graph"), ("graph_iri", graph_iri)]),
+        Self::Union => fields(&[("mode", &"union")]),
     }
-}
+});
 
 #[cfg(test)]
 mod tests {

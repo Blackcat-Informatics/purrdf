@@ -47,3 +47,16 @@ transport; this crate only compares observations and renders reports.
 A tight canonicalization control keeps worst-case time and memory bounded and turns a
 hard case into a refusal that the caller must record as an outcome, not as a pass.
 No benchmark in this crate states a throughput figure.
+
+## Outcome records
+
+The JSON tree writer retains static model field names until the value arrives
+and copies each into the output object once. Sequence frames reserve their
+declared member count.
+
+## Inventory and review documents
+
+Fixed JSON records use the model field index and write borrowed members
+directly in declaration order. Outcome records share the model mapping for
+ordinary fields. The outcome reader retains its native path and constructor
+checks for domain-specific fields.

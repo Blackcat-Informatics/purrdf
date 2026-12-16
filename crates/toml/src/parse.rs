@@ -421,10 +421,13 @@ impl Reader<'_> {
         let index = self.nodes.len();
         if let Some(parent) = parent {
             if let Some(key) = &key {
-                if self.names.contains_key(&(parent, key.decoded.clone())) {
+                let name = Memory::new(&mut Resident).string(&key.decoded)?;
+                let std::collections::btree_map::Entry::Vacant(entry) =
+                    self.names.entry((parent, name))
+                else {
                     return self.fail("a key or table may only be defined once");
-                }
-                self.names.insert((parent, key.decoded.clone()), index);
+                };
+                entry.insert(index);
             }
             self.nodes[parent].children.push(index);
         }

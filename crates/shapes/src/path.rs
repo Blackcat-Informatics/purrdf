@@ -247,15 +247,26 @@ pub(crate) fn eval_planned_ids_with_paths(
     paths: &[LoweredPath],
 ) -> Result<IdVec, crate::error::ShapesError> {
     let mut memo = purrdf_core::FastMap::default();
-    let ids = eval_planned_inner_ids(ds, focus_id, path, binding, paths, &mut memo)?;
+    let mut ids = eval_planned_inner_ids(ds, focus_id, path, binding, paths, &mut memo)?;
+    deduplicate_ids(&mut ids);
+    Ok(ids)
+}
+
+// Keep first-seen order and reuse a spilled frontier's allocation.
+fn deduplicate_ids(ids: &mut IdVec) {
+    if ids.len() < 2 {
+        return;
+    }
     let mut seen = FrontierDedup::default();
-    let mut out: IdVec = IdVec::with_capacity(ids.len());
-    for id in ids {
-        if seen.insert(&out, id) {
-            out.push(id);
+    let mut end = 0;
+    for position in 0..ids.len() {
+        let id = ids[position];
+        if seen.insert(&ids[..end], id) {
+            ids[end] = id;
+            end += 1;
         }
     }
-    Ok(out)
+    ids.truncate(end);
 }
 
 /// [`eval`] driven by a lowered path, for a focus node that may not be interned.
@@ -343,16 +354,7 @@ fn eval_planned_inner_ids(
             if shared {
                 // Cache a set, not an alternative's repeated intermediate rows.
                 // Sharing must bound both repeated computation and result storage.
-                let mut seen = FrontierDedup::default();
-                let mut end = 0;
-                for position in 0..ids.len() {
-                    let id = ids[position];
-                    if seen.insert(&ids[..end], id) {
-                        ids[end] = id;
-                        end += 1;
-                    }
-                }
-                ids.truncate(end);
+                deduplicate_ids(&mut ids);
                 memo.insert((*index, focus), ids.clone());
             }
             ids
@@ -1263,7 +1265,7 @@ mod tests {
         }
     }
 
-    // A deterministic SplitMix64 step: the tests' only source of variety.
+    // The tests draw all variation from a deterministic `SplitMix64` step.
     use purrdf_testkit::rng::splitmix64_next as mix;
 
     /// Every frontier size of the linear stage, 0 through 16, and a few past it:

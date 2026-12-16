@@ -204,10 +204,12 @@ pub enum CapacitySpace {
     DatalogSymbols,
     /// Resident graph-free asserted triples.
     Triples,
+    /// Open records and sequences in the borrowed JSON writer.
+    JsonRecordDepth,
 }
 
 impl CapacitySpace {
-    const NAMES: [(Self, &'static str); 23] = [
+    const NAMES: [(Self, &'static str); 24] = [
         (Self::LocalTerms, "rdf-local-terms"),
         (Self::LocalTermBytes, "rdf-local-text"),
         (Self::GlobalTerms, "rdf-global-terms"),
@@ -231,6 +233,7 @@ impl CapacitySpace {
         (Self::DatalogMetas, "datalog-metavariables"),
         (Self::DatalogSymbols, "datalog-symbols"),
         (Self::Triples, "rdf-triples"),
+        (Self::JsonRecordDepth, "json-record-depth"),
     ];
 
     /// Stable allocation-free identity for error publication.

@@ -124,6 +124,98 @@ fn scoped_blank(ordinal: u32) -> TermValue {
     }
 }
 
+/// Canonical scalar mappings enforce the XML character domain and preserve
+/// the selected XSD binary spelling across both directions.
+#[test]
+fn canonical_text_and_binary_keep_their_lexical_domains() {
+    use purrdf_model::Bytes;
+    let graph = GraphSelector::Default;
+    let string =
+        Field::literal::<String>("name", SCORE, Cardinality::Scalar, XsdDatatype::String).value;
+    let character =
+        Field::literal::<char>("name", SCORE, Cardinality::Scalar, XsdDatatype::String).value;
+    for (ch, valid) in [
+        ('\0', false),
+        ('\u{1}', true),
+        ('\u{fffd}', true),
+        ('\u{fffe}', false),
+    ] {
+        let text = ch.to_string();
+        let term = TermValue::simple_literal(&text);
+        assert_eq!(
+            String::from_term(term.clone(), string, &graph).is_ok(),
+            valid
+        );
+        assert_eq!(char::from_term(term, character, &graph).is_ok(), valid);
+        assert_eq!(text.to_term(string, &graph).is_ok(), valid);
+        assert_eq!(ch.to_term(character, &graph).is_ok(), valid);
+    }
+    for (datatype, canonical, other) in [
+        (XsdDatatype::HexBinary, "00FF", "00ff"),
+        (XsdDatatype::Base64Binary, "AP8=", "AP8"),
+    ] {
+        let kind = Field::literal::<Bytes>("tag", SCORE, Cardinality::Scalar, datatype).value;
+        let bytes = Bytes(vec![0, 255]);
+        let term = TermValue::typed_literal(canonical, datatype.iri());
+        assert_eq!(bytes.to_term(kind, &graph).unwrap().as_ref(), &term);
+        assert_eq!(Bytes::from_term(term, kind, &graph).unwrap(), bytes);
+        let invalid = TermValue::typed_literal(other, datatype.iri());
+        assert!(Bytes::from_term(invalid, kind, &graph).is_err());
+    }
+}
+
+#[test]
+fn native_document_terms_validate_nested_identity_in_both_directions() {
+    use purrdf_core::TermBox;
+    use purrdf_model::{InputLimits, check_encoding, decode, encode, json::Json};
+    use purrdf_rdf::resource::NativeTerm;
+    let codec = Json::default();
+    let triple = |s, p, o| {
+        NativeTerm(TermValue::Triple {
+            s: TermBox::new(s),
+            p: TermBox::new(p),
+            o: TermBox::new(o),
+        })
+    };
+    for invalid in [
+        triple(triple(iri(A), iri(SCORE), iri(B)).0, iri(SCORE), iri(B)),
+        triple(iri(A), iri(SCORE), iri("relative")),
+        triple(iri(A), scoped_blank(7), iri(B)),
+        triple(TermValue::blank(""), iri(SCORE), iri(B)),
+        triple(TermValue::simple_literal("s"), iri(SCORE), iri(B)),
+        triple(
+            iri(A),
+            iri(SCORE),
+            TermValue::Literal {
+                lexical_form: "text".into(),
+                datatype: rdf::DIR_LANG_STRING.into(),
+                language: Some("en".into()),
+                direction: None,
+            },
+        ),
+    ] {
+        assert!(check_encoding(&codec, &invalid).is_err());
+    }
+    let valid = triple(
+        scoped_blank(7),
+        iri(SCORE),
+        triple(iri(A), iri(SCORE), iri(B)).0,
+    );
+    let mut bytes = Vec::new();
+    encode(&codec, &valid, &mut bytes).unwrap();
+    assert_eq!(
+        decode::<NativeTerm>(
+            &codec,
+            &bytes,
+            InputLimits {
+                max_bytes: bytes.len()
+            }
+        )
+        .unwrap(),
+        valid
+    );
+}
+
 const RICH_SOURCE: &str = r#"
 ex:a a ex:Resource ; ex:score 17 ; ex:members () .
 ex:g {

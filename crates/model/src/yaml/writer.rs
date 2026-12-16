@@ -4,7 +4,7 @@
 use std::{borrow::Cow, fmt, io};
 
 use purrdf_lex::{
-    allocation::{Ceiling, Memory},
+    allocation::{Ceiling, Memory, growth_capacity},
     yaml as lex,
 };
 
@@ -118,7 +118,10 @@ impl Writer {
             return Err(ModelError::malformed(
                 path,
                 "bounded YAML output",
-                Refusal::Output { limit },
+                Refusal::Output {
+                    attempted: self.output.len() as u128 + text.len() as u128,
+                    limit,
+                },
             ));
         }
         self.scratch
@@ -215,6 +218,28 @@ impl Writer {
             .limits
             .max_document_bytes
             .saturating_sub(self.output.len());
+        // Copy a verbatim body directly into the admitted document buffer.
+        // Delegate oversized spellings to Lex for the original located refusal.
+        if value.len().saturating_add(2) <= limit && lex::unescaped_double_quoted_body(value) {
+            // Admit both quotes with the body so the closing quote cannot
+            // trigger a second growth of the document buffer.
+            let required = self.output.len() + value.len() + 2;
+            let capacity = self.output.capacity();
+            if required > capacity {
+                self.scratch
+                    .document_memory(|memory| {
+                        memory.reserve_string(
+                            &mut self.output,
+                            growth_capacity::<u8>(capacity, required)?,
+                        )
+                    })
+                    .map_err(|cause| ModelError::storage(path, cause))?;
+            }
+            self.output.push('"');
+            self.output.push_str(value);
+            self.output.push('"');
+            return Ok(());
+        }
         let lexeme = lex::emit_scalar(
             value,
             lex::EmitStyle::DoubleQuoted,
@@ -250,11 +275,11 @@ impl Writer {
         path: &ModelPath<'_>,
         value: &impl fmt::Display,
     ) -> Result<(), ModelError> {
-        let text = self
-            .scratch
-            .document_memory(|memory| memory.format(value))
-            .map_err(|cause| ModelError::storage(path, cause))?;
-        self.emit_owned(path, text)
+        let mut digits = [0; 40];
+        let bytes = crate::codec::number_bytes(path, &mut digits, value)?;
+        let text = std::str::from_utf8(bytes)
+            .map_err(|cause| ModelError::malformed(path, "numeric text", cause))?;
+        self.emit(path, text)
     }
 
     fn scalar_body(&mut self, path: &ModelPath<'_>, scalar: &Scalar<'_>) -> Result<(), ModelError> {
@@ -272,10 +297,15 @@ impl Writer {
             Scalar::Float64(value) if value.is_finite() => {
                 self.display(path, &format_args!("{value:e}"))
             }
-            Scalar::Float32(_) | Scalar::Float64(_) => Err(ModelError::malformed(
+            Scalar::Float32(value) => Err(ModelError::malformed(
                 path,
                 "finite YAML float",
-                Refusal::Number,
+                crate::json::NumberFailure::Float32(value.to_bits()),
+            )),
+            Scalar::Float64(value) => Err(ModelError::malformed(
+                path,
+                "finite YAML float",
+                crate::json::NumberFailure::Float64(value.to_bits()),
             )),
             Scalar::Bytes(_) => Err(ModelError::mismatch(path, "YAML value other than bytes")),
             Scalar::Temporal { .. } => {

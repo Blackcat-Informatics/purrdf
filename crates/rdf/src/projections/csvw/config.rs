@@ -102,7 +102,7 @@ impl CsvwVocabulary {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for CsvwVocabulary as "struct CsvwVocabulary" {
+purrdf_model::json_record!(impl FromJson for CsvwVocabulary as "struct CsvwVocabulary" {
     "csvw_namespace" => csvw: required::<String>,
     "rdf_namespace" => rdf: required::<String>,
     "rdfs_namespace" => rdfs: required::<String>,
@@ -193,7 +193,7 @@ impl CsvwContext {
             validate_absolute_iri(&expanded, "expanded CSVW IRI")?;
             return Ok(expanded);
         }
-        if validate_absolute_iri(value, "CSVW IRI").is_ok() {
+        if purrdf_iri::absolute_verdict(value) == Some(true) {
             return Ok(value.to_owned());
         }
         let (prefix, _) = value.split_once(':').ok_or_else(|| {
@@ -207,7 +207,7 @@ impl CsvwContext {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for CsvwContext as "struct CsvwContext" {
+purrdf_model::json_record!(impl FromJson for CsvwContext as "struct CsvwContext" {
     "iri" => iri: required::<String>,
     "prefixes" => prefixes: required,
 } => CsvwContext::new);
@@ -321,7 +321,7 @@ impl CsvwConfig {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for CsvwConfig as "struct CsvwConfig" {
+purrdf_model::json_record!(impl FromJson for CsvwConfig as "struct CsvwConfig" {
     "metadata_base_iri" => metadata_base_iri: required::<String>,
     "context" => context: required,
     "table_group_iri" => table_group_iri: required::<String>,

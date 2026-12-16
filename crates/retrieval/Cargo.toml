@@ -34,6 +34,7 @@ name = "purrdf_retrieval"
 purrdf-core.workspace = true
 # The plan's JSON form: `purrdf_lex::json` reads and writes it.
 purrdf-lex.workspace = true
+purrdf-model.workspace = true
 # The property-function seam: `RegistryId` is the instance identity a plan
 # records, and the producer-capability declarations are consumed from here.
 purrdf-sparql-eval.workspace = true

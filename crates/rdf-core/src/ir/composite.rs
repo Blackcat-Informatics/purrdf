@@ -49,12 +49,13 @@ fn physical_plan([s, p, o, graph_bound]: [bool; 4]) -> QuadProbePlan {
 enum SourceGraph {
     Preserve,
     Replace(Option<CompositeViewId>),
+    Selected(Option<GraphMatch<LocalId>>),
 }
 
 impl SourceGraph {
     fn named(self) -> Option<CompositeViewId> {
         match self {
-            Self::Preserve => None,
+            Self::Preserve | Self::Selected(_) => None,
             Self::Replace(graph) => graph,
         }
     }
@@ -70,6 +71,10 @@ pub enum GraphPlacement {
     Default,
     /// Project every record into one caller-supplied IRI or blank graph name.
     Named(TermValue),
+    /// Present one physical graph as the logical default graph. `None`
+    /// selects the source default. A missing name exposes no rows.
+    /// The dictionary and blank scopes remain those of the retained source.
+    Selected(Option<TermValue>),
 }
 
 /// How one source's blank node scopes bind to the composite's blank identity space.
@@ -127,6 +132,63 @@ impl CompositeSource {
             literals: Arc::default(),
         }
     }
+    /// Copy one graph into a default-graph source with its own dictionary.
+    /// A missing name gives an empty source. Blank scopes, triple terms and
+    /// the physical reifier and annotation tables survive the transfer.
+    /// Use this when retaining the original dataset would exceed the view
+    /// limits. Composition still charges all sources and view bookkeeping.
+    ///
+    /// # Errors
+    /// Refuses a non-resource name, a projected source above the supplied
+    /// retention limits, or a native import or freeze failure.
+    pub fn from_compact_graph(
+        data: &RdfDataset,
+        name: Option<&TermValue>,
+        limits: ViewLimits,
+    ) -> Result<Self, RdfDiagnostic> {
+        use super::import::{DatasetImporter, record_ids};
+        let graph = match name {
+            None => Some(GraphMatch::Default),
+            Some(name @ (TermValue::Iri(_) | TermValue::Blank { .. })) => {
+                data.term_id_by_value(name).map(GraphMatch::Named)
+            }
+            Some(_) => {
+                return Err(RdfDiagnostic::error(
+                    "view-graph-name",
+                    "graph selection requires an IRI or blank node",
+                ));
+            }
+        };
+        let mut builder = RdfDatasetBuilder::new();
+        let mut stats = ViewStats {
+            retained_sources: 1,
+            ..ViewStats::default()
+        };
+        limits.check(&stats)?;
+        if let Some(graph) = graph {
+            let mut importer = DatasetImporter::sparse(&mut builder, data);
+            for (kind, row) in record_ids(data).filter(|(_, row)| graph.matches(row.g)) {
+                let ids = QuadIds {
+                    s: importer.term(row.s)?,
+                    p: importer.term(row.p)?,
+                    o: importer.term(row.o)?,
+                    g: None,
+                };
+                importer.builder.push_record_ids(kind, ids)?;
+                // These tables deduplicate on insertion. The projected source
+                // has no graph declarations, so this is its exact frozen charge.
+                (
+                    stats.retained_terms,
+                    stats.retained_rows,
+                    stats.retained_payload_bytes,
+                ) = importer.builder.pending_extent(0);
+                stats.auxiliary_bytes = importer.auxiliary_bytes();
+                limits.check(&stats)?;
+            }
+        }
+        Ok(Self::new(builder.freeze()?))
+    }
+
     /// Retain a delta snapshot without compacting its base.
     #[must_use]
     pub fn from_delta(view: Arc<DeltaDatasetView>) -> Self {
@@ -1135,8 +1197,15 @@ impl CompositeDatasetView {
                 GraphPlacement::Default => {
                     hash.update(&[1]);
                 }
-                GraphPlacement::Named(name) => {
-                    hash.update(&[2]);
+                GraphPlacement::Selected(None) => {
+                    hash.update(&[3]);
+                }
+                GraphPlacement::Named(name) | GraphPlacement::Selected(Some(name)) => {
+                    hash.update(&[if matches!(source.placement, GraphPlacement::Named(_)) {
+                        2
+                    } else {
+                        4
+                    }]);
                     name.visit_canonical_bytes_with_memory(
                         |bytes| {
                             hash.update(bytes);
@@ -1207,6 +1276,13 @@ impl CompositeDatasetView {
         sources: Vec<CompositeSource>,
         limits: ViewLimits,
     ) -> Result<Self, RdfDiagnostic> {
+        // Refuse oversized owners before walking their dictionaries to
+        // collect blank scopes. Prefix admission adds the mapping charges.
+        let mut retained = ViewStats::default();
+        for source in &sources {
+            source.retain(&mut retained);
+            limits.check(&retained)?;
+        }
         let blanks: Vec<BTreeSet<BlankScope>> =
             sources.iter().map(CompositeSource::blank_scopes).collect();
         let mut prefix = Prefix::default();
@@ -1387,8 +1463,10 @@ impl CompositeDatasetView {
     }
     fn map_row(&self, index: usize, q: QuadIds<LocalId>) -> QuadIds<CompositeViewId> {
         let mut q = q.map_ids(|id| self.map_id(index, id));
-        if let SourceGraph::Replace(graph) = self.placement[index] {
-            q.g = graph;
+        match self.placement[index] {
+            SourceGraph::Preserve => {}
+            SourceGraph::Replace(graph) => q.g = graph,
+            SourceGraph::Selected(_) => q.g = None,
         }
         q
     }
@@ -1411,6 +1489,12 @@ impl CompositeDatasetView {
                 } else {
                     return None;
                 }
+            }
+            SourceGraph::Selected(selected) => {
+                if !g.matches(None) {
+                    return None;
+                }
+                selected?
             }
             SourceGraph::Preserve => match g {
                 GraphMatch::Any => GraphMatch::Any,
@@ -1468,7 +1552,9 @@ impl CompositeDatasetView {
                 // Placement removes the logical graph constraint from the physical
                 // pattern. A graph-bound prefix would be invalid for that source;
                 // retain the caller's plan everywhere the bound axes stay intact.
-                let source_plan = if matches!(self.placement[index], SourceGraph::Replace(_))
+                let source_plan = if matches!(self.placement[index], SourceGraph::Selected(_)) {
+                    physical_plan([s.is_some(), p.is_some(), o.is_some(), true])
+                } else if matches!(self.placement[index], SourceGraph::Replace(_))
                     && !matches!(g, GraphMatch::Any)
                 {
                     physical_plan([s.is_some(), p.is_some(), o.is_some(), false])
@@ -1483,7 +1569,7 @@ impl CompositeDatasetView {
                         .map(|pattern| source.probe(table, source_plan, pattern)),
                 )
                 .filter(move |q| {
-                    matches!(self.placement[index], SourceGraph::Preserve)
+                    !matches!(self.placement[index], SourceGraph::Replace(_))
                         || source
                             .probe(
                                 table,
@@ -1604,6 +1690,7 @@ impl Prefix {
         let index = self.sources.len();
         source.retain(&mut self.stats);
         let graph_bytes = match &source.placement {
+            GraphPlacement::Selected(Some(name)) => graph_name_bytes(name),
             GraphPlacement::Named(TermValue::Iri(iri)) => iri.len(),
             GraphPlacement::Named(TermValue::Blank { label, .. }) => label.len(),
             _ => 0,
@@ -1783,6 +1870,19 @@ impl Prefix {
             placement.push(match &source.placement {
                 GraphPlacement::Preserve => SourceGraph::Preserve,
                 GraphPlacement::Default => SourceGraph::Replace(None),
+                GraphPlacement::Selected(name) => SourceGraph::Selected(match name {
+                    None => Some(GraphMatch::Default),
+                    Some(TermValue::Iri(iri)) => source.lookup_iri(iri).map(GraphMatch::Named),
+                    Some(TermValue::Blank { label, scope }) => {
+                        source.lookup_blank(label, *scope).map(GraphMatch::Named)
+                    }
+                    Some(_) => {
+                        return Err(RdfDiagnostic::error(
+                            "view-graph-name",
+                            "graph selection requires an IRI or blank node",
+                        ));
+                    }
+                }),
                 GraphPlacement::Named(_) => SourceGraph::Replace(Some(view.map_id(
                     user_sources,
                     LocalId::Base(graph_ids[index].expect("named placement has a graph ID")),
@@ -1932,6 +2032,14 @@ impl DatasetView for CompositeDatasetView {
             )
         })
     }
+    fn find_iri<E: From<purrdf_lex::allocation::StorageError>>(
+        &self,
+        iri: &str,
+        _read_error: impl FnOnce(Self::ReadError) -> E,
+    ) -> Result<Option<Self::Id>, E> {
+        Ok(self.lookup_iri(iri))
+    }
+
     fn term_id_by_value(&self, value: &TermValue) -> Result<Option<Self::Id>, Self::ReadError> {
         if let TermValue::Iri(iri) = value {
             return Ok(self.lookup_iri(iri));
@@ -2081,6 +2189,7 @@ impl DatasetView for CompositeDatasetView {
                     .filter_map(move |id| match self.placement[index] {
                         SourceGraph::Preserve => Some(self.map_id(index, id)),
                         SourceGraph::Replace(graph) => graph,
+                        SourceGraph::Selected(_) => None,
                     })
                     .chain(self.placement[index].named())
             })
@@ -2099,6 +2208,7 @@ impl DatasetView for CompositeDatasetView {
                     .local_id(index, graph)
                     .is_some_and(|local| source.has_graph(local)),
                 SourceGraph::Replace(placed) => placed == Some(graph),
+                SourceGraph::Selected(_) => false,
             })
     }
 }

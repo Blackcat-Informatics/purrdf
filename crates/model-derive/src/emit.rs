@@ -69,9 +69,18 @@ enum Mode {
     Decode,
     Describe,
     Names,
+    Resource,
+}
+
+struct FieldBounds<'a> {
+    field: &'a Field,
+    uses_generic: bool,
+    recursive: bool,
 }
 
 struct Emitter<'a> {
+    fields: Vec<FieldBounds<'a>>,
+    borrowed: BTreeSet<&'a str>,
     item: &'a Item,
     de: String,
     target: String,
@@ -92,7 +101,52 @@ impl<'a> Emitter<'a> {
         while item.identifiers.iter().any(|name| name.starts_with(&local)) {
             local.push('_');
         }
+        // The same declaration contributes bounds to every generated impl.
+        // Concrete declarations without parameters need no type tokenization.
+        let generics = &item.generics;
+        let mut borrowed = BTreeSet::new();
+        let mut analyze = |field: &'a Field| {
+            let (uses_generic, recursive) =
+                if field.attributes.skip.is_none() && !generics.arguments.is_empty() {
+                    let words = token_words(&field.ty);
+                    let uses_generic = generics
+                        .arguments
+                        .iter()
+                        .filter(|name| !name.starts_with('\''))
+                        .any(|name| words.contains(name.trim_start_matches("r#")));
+                    if !uses_generic || field.attributes.with.is_some() {
+                        borrowed.extend(
+                            generics
+                                .lifetime_names
+                                .iter()
+                                .filter(|name| words.contains(name.trim_start_matches('\'')))
+                                .map(String::as_str),
+                        );
+                    }
+                    (
+                        uses_generic,
+                        uses_generic && refers_to_model(&field.ty, &item.name),
+                    )
+                } else {
+                    (false, false)
+                };
+            FieldBounds {
+                field,
+                uses_generic,
+                recursive,
+            }
+        };
+        let fields = match &item.body {
+            Body::Struct(fields) => field_list(fields).iter().map(&mut analyze).collect(),
+            Body::Enum(variants) => variants
+                .iter()
+                .flat_map(|variant| field_list(&variant.fields))
+                .map(&mut analyze)
+                .collect(),
+        };
         Self {
+            fields,
+            borrowed,
             item,
             de,
             target,
@@ -123,21 +177,16 @@ impl<'a> Emitter<'a> {
         );
         out.push_str(&self.implementation("Describe", Mode::Describe, &describe));
         match &self.item.body {
-            Body::Struct(Fields::Record(fields)) => out.push_str(&self.record(fields)),
+            Body::Struct(Fields::Record(fields)) => {
+                out.push_str(&self.record(fields));
+                if let Some(resource) = &self.item.attributes.resource {
+                    out.push_str(&self.resource(fields, resource));
+                }
+            }
             Body::Struct(fields) => out.push_str(&self.positional_struct(fields)),
             Body::Enum(variants) => out.push_str(&self.enumeration(variants)),
         }
         out
-    }
-
-    fn all_fields(&self) -> Vec<&Field> {
-        match &self.item.body {
-            Body::Struct(fields) => field_list(fields).iter().collect(),
-            Body::Enum(variants) => variants
-                .iter()
-                .flat_map(|variant| field_list(&variant.fields))
-                .collect(),
-        }
     }
 
     fn signature(&self, mode: Mode) -> (String, String) {
@@ -147,29 +196,41 @@ impl<'a> Emitter<'a> {
         let mut bounds = BTreeSet::new();
         if matches!(mode, Mode::Decode) {
             params.insert(0, self.de.clone());
+            for lifetime in &self.borrowed {
+                bounds.insert(format!("{}: {lifetime}", self.de));
+            }
         }
-        for field in self.all_fields() {
-            if matches!(mode, Mode::Decode) && takes_default(&field.attributes) {
+        for &FieldBounds {
+            field,
+            uses_generic,
+            recursive,
+        } in &self.fields
+        {
+            if (matches!(mode, Mode::Decode)
+                || (matches!(mode, Mode::Resource) && field.attributes.skip.is_some()))
+                && takes_default(&field.attributes)
+            {
                 bounds.insert(format!("{}: ::core::default::Default", field.ty));
             }
             if field.attributes.skip.is_some() {
                 continue;
             }
-            let words = token_words(&field.ty);
-            let uses_generic = generics
-                .arguments
-                .iter()
-                .filter(|name| !name.starts_with('\''))
-                .any(|name| words.contains(name.trim_start_matches("r#")));
-            if matches!(mode, Mode::Decode) && (!uses_generic || field.attributes.with.is_some()) {
-                // Concrete borrowed mappings resolve through their native
-                // impls. Adding explicit Decode predicates for two borrows
-                // of the same type at different lifetimes is ambiguous.
-                for lifetime in &generics.lifetime_names {
-                    if words.contains(lifetime.trim_start_matches('\'')) {
-                        bounds.insert(format!("{}: {lifetime}", self.de));
-                    }
+            if matches!(mode, Mode::Resource) {
+                let resource = self
+                    .item
+                    .attributes
+                    .resource
+                    .as_deref()
+                    .expect("resource derive");
+                let contract = if field.attributes.flatten.is_some() {
+                    "ResourceModel"
+                } else {
+                    "ResourceField"
+                };
+                if uses_generic && !recursive {
+                    bounds.insert(format!("{}: {resource}::{contract}", field.ty));
                 }
+                continue;
             }
             if field.attributes.with.is_some() {
                 continue;
@@ -180,17 +241,17 @@ impl<'a> Emitter<'a> {
                     Mode::Decode => format!("{base}::DecodeRecord<{}> + {base}::Describe", self.de),
                     Mode::Describe => format!("{base}::Describe"),
                     Mode::Names => format!("{base}::RecordNames"),
+                    Mode::Resource => unreachable!(),
                 };
                 bounds.insert(format!("{}: {trait_}", field.ty));
                 continue;
             }
-            let recursive = uses_generic && refers_to_model(&field.ty, &self.item.name);
             if uses_generic && !recursive {
                 let trait_ = match mode {
                     Mode::Encode => format!("{base}::Encode"),
                     Mode::Decode => format!("{base}::Decode<{}> + {base}::Describe", self.de),
                     Mode::Describe => format!("{base}::Describe"),
-                    Mode::Names => continue,
+                    Mode::Names | Mode::Resource => continue,
                 };
                 bounds.insert(format!("{}: {trait_}", field.ty));
             }
@@ -291,6 +352,54 @@ impl<'a> Emitter<'a> {
             Fields::Record(_) => unreachable!("record generation uses field dispatch"),
         };
         self.encode_impl(&encode) + &self.decode_impl(&decode)
+    }
+
+    fn resource(&self, fields: &[Field], rdf: &str) -> String {
+        let local = &self.local;
+        let dataset = unused_name("PurrdfDataset", &self.item.identifiers);
+        let mut read = String::new();
+        let mut write = String::new();
+        for field in fields {
+            let member = field.name.as_deref().expect("named resource field");
+            let key = field_name(field);
+            if field.attributes.skip.is_some() {
+                let default = default_fn(&field.attributes)
+                    .unwrap_or_else(|| "::core::default::Default::default".to_owned());
+                append(&mut read, format_args!("{member}: {default}(),"));
+            } else if field.attributes.flatten.is_some() {
+                append(
+                    &mut read,
+                    format_args!("{member}: {rdf}::ResourceModel::read({local}reader)?,"),
+                );
+                append(
+                    &mut write,
+                    format_args!("{rdf}::ResourceModel::write(&self.{member}, {local}writer)?;"),
+                );
+            } else {
+                append(
+                    &mut read,
+                    format_args!(
+                        "{member}: {rdf}::ResourceField::read_field({local}reader, {key:?})?,"
+                    ),
+                );
+                append(
+                    &mut write,
+                    format_args!(
+                        "{rdf}::ResourceField::write_field(&self.{member}, {local}writer, {key:?})?;"
+                    ),
+                );
+            }
+        }
+        self.trait_impl(&format!("{rdf}::ResourceModel"), Mode::Resource, &format!(
+            "fn read<{dataset}: {rdf}::DatasetView>({local}reader: &mut {rdf}::ResourceReader<'_, {dataset}>)
+             -> ::core::result::Result<Self, {rdf}::ReadError<{dataset}::ReadError>> {{
+                {OK}(Self {{ {read} }})
+             }}
+             fn write(&self, {local}writer: &mut {rdf}::ResourceWriter<'_>)
+             -> ::core::result::Result<(), {rdf}::Fault> {{
+                {write} {OK}(())
+             }}"
+        ))
     }
 
     fn record(&self, fields: &[Field]) -> String {

@@ -59,9 +59,9 @@ for data_nt in graphs {
   `Arc<RdfDataset>`; `bind_dataset(&data)` takes a borrowed dataset and builds
   an owned projection), set request options once with
   `PreparedShapes::with_validation_options`, and render with
-  `report_to_sarif_string(&report, &options)`. This crate's own product path
-  instead calls `engine::validate_dataset_with_shapes_graph` with
-  `prepared.shapes()` on every call.
+  `report_to_sarif_string(&report, &options)`. The product path calls
+  `validate_shared_dataset` on the selected `PreparedShapes` and reuses its
+  analysis.
 - **Validate edits with the change path** when the data changes by a small
   delta; a bounded scope validates only the affected focus nodes.
 - **Data graphs are N-Triples text.** Producing N-Triples once and passing the
@@ -99,3 +99,16 @@ for data_nt in graphs {
 `tests/evaluation_limits.rs` and the DL budget tests exercise the limits; the
 repository holds no recorded throughput figures for this crate, and it has no
 bench target.
+
+## Prepared SHACL products
+
+Validation retains the parsed dataset and binds the prepared shapes to a
+shared view. Matching validation options reuse the preparation. A request
+with different options creates its own configured preparation.
+
+## Validation refusals and reasoning limits
+
+Product validation retains the original request refusal in shared storage.
+Structured inspection borrows it before any host formatting. Positive
+reasoning limits use a six-field model index and retain the exact decimal
+string and parse error when conversion fails.

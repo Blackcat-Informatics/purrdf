@@ -507,7 +507,7 @@ impl RoCrateConfig {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for RoCrateConfig as "struct RoCrateConfig" {
+purrdf_model::json_record!(impl FromJson for RoCrateConfig as "struct RoCrateConfig" {
     "common" => common: required::<ResearchObjectConfig>,
     "context" => context: required::<OfflineJsonLdContext>,
     "vocabulary" => vocabulary: required::<RoCrateVocabulary>,
@@ -678,7 +678,7 @@ fn validate_attached_assets(
     let mut local_resources = BTreeMap::<String, &ResearchResource>::new();
     for resource in &model.resources {
         let native_id = config.native_id(&resource.id);
-        if validate_absolute_iri(&native_id, "RO-Crate external resource identity").is_ok() {
+        if purrdf_iri::absolute_verdict(&native_id) == Some(true) {
             if !resource.paths.is_empty() {
                 return Err(ProjectionError::integrity(format!(
                     "attached RO-Crate external resource `{}` declares a local package path",
@@ -815,7 +815,7 @@ fn preview_text(value: Option<&Value>) -> Option<&str> {
 }
 
 fn validate_native_id(value: &str, allow_dot_root: bool) -> Result<(), ProjectionError> {
-    if validate_absolute_iri(value, "RO-Crate native identity").is_ok() {
+    if purrdf_iri::absolute_verdict(value) == Some(true) {
         return Ok(());
     }
     if allow_dot_root && value == "./" {
@@ -1294,9 +1294,8 @@ impl RoDecoder<'_> {
                 )
                 .at_path(RO_CRATE_ARTIFACT));
             };
-            validate_native_id(&native_id, native_id == self.config.root_dataset_id()).map_err(
-                |error| ProjectionError::integrity(error.message()).at_path(RO_CRATE_ARTIFACT),
-            )?;
+            validate_native_id(&native_id, native_id == self.config.root_dataset_id())
+                .map_err(|error| error.into_integrity().at_path(RO_CRATE_ARTIFACT))?;
             if nodes
                 .insert(
                     native_id.clone(),
@@ -1691,12 +1690,11 @@ impl RoDecoder<'_> {
         if native == self.config.root_dataset_id() {
             return Ok(self.config.common().identity().dataset_iri().to_owned());
         }
-        if validate_absolute_iri(native, "RO-Crate entity identity").is_ok() {
+        if purrdf_iri::absolute_verdict(native) == Some(true) {
             return Ok(native.to_owned());
         }
-        validate_native_id(native, false).map_err(|error| {
-            ProjectionError::integrity(error.message()).at_path(RO_CRATE_ARTIFACT)
-        })?;
+        validate_native_id(native, false)
+            .map_err(|error| error.into_integrity().at_path(RO_CRATE_ARTIFACT))?;
         let resolved = self.config.common().identity().resolve_relative(native)?;
         self.loss(LOSS_RESEARCH_LOCAL_ID_RESOLVED, pointer);
         Ok(resolved)

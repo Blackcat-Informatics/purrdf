@@ -7,12 +7,12 @@ use std::collections::BTreeSet;
 
 use purrdf_core::{BlankScope, DatasetView, RdfLiteral, RdfTextDirection, TermRef, TermValue};
 use purrdf_iri::langtag;
-use purrdf_lex::json::{Object, Value};
+use purrdf_lex::json::Value;
 
 use super::util::canonical_json_bounded;
 use super::{ProjectionError, ProjectionLimits, validate_absolute_iri};
 use crate::direction_json::{direction_from_json, direction_to_json};
-use purrdf_lex::json::record::{DecodeError, FromJson, Record, ToJson};
+use purrdf_lex::json::record::{DecodeError, FromJson};
 
 use purrdf_iri::vocab::rdf::LANG_STRING as RDF_LANG_STRING;
 
@@ -393,7 +393,7 @@ impl ProjectionTerm {
             )));
         }
         let term: Self = purrdf_lex::json::record::from_slice(bytes)
-            .map_err(|error| ProjectionError::syntax(format!("parse term JSON: {error}")))?;
+            .map_err(|error| ProjectionError::json_read("term JSON", error))?;
         term.validate(limits)?;
         let canonical = term.to_canonical_json(limits)?;
         if canonical != bytes {
@@ -430,8 +430,9 @@ impl ProjectionTerm {
         depth: usize,
     ) -> Result<(), ProjectionError> {
         match self {
-            Self::Iri { value } => validate_absolute_iri(value, "term IRI")
-                .map_err(|error| ProjectionError::term(error.message())),
+            Self::Iri { value } => {
+                validate_absolute_iri(value, "term IRI").map_err(ProjectionError::into_term)
+            }
             Self::Blank { label, .. } => validate_blank_label(label),
             Self::Literal {
                 datatype,
@@ -457,14 +458,14 @@ impl ProjectionTerm {
                     ));
                 };
                 validate_absolute_iri(value, "triple-term predicate")
-                    .map_err(|error| ProjectionError::term(error.message()))?;
+                    .map_err(ProjectionError::into_term)?;
                 object.validate_inner(limits, depth + 1)
             }
         }
     }
 }
 
-pub(super) fn validate_blank_label(label: &str) -> Result<(), ProjectionError> {
+pub(crate) fn validate_blank_label(label: &str) -> Result<(), ProjectionError> {
     if label.is_empty() || label.chars().any(char::is_control) {
         Err(ProjectionError::term(
             "blank-node label must be non-empty and control-free",
@@ -474,13 +475,12 @@ pub(super) fn validate_blank_label(label: &str) -> Result<(), ProjectionError> {
     }
 }
 
-pub(super) fn validate_literal_identity(
+pub(crate) fn validate_literal_identity(
     datatype: &str,
     language: Option<&str>,
     direction: Option<RdfTextDirection>,
 ) -> Result<(), ProjectionError> {
-    validate_absolute_iri(datatype, "literal datatype")
-        .map_err(|error| ProjectionError::term(error.message()))?;
+    validate_absolute_iri(datatype, "literal datatype").map_err(ProjectionError::into_term)?;
     if direction.is_some() && language.is_none() {
         return Err(ProjectionError::term(
             "an RDF 1.2 literal direction requires a language tag",
@@ -517,8 +517,13 @@ impl FromJson for ProjectionTerm {
     /// declare are ignored here; [`ProjectionTerm::from_canonical_json`]
     /// refuses them by re-encoding.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "internally tagged enum ProjectionTerm")?;
-        Ok(match fields.tag("kind", TERM_KINDS)? {
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum ProjectionTerm",
+            "kind",
+            TERM_KINDS,
+        )?;
+        Ok(match tag {
             "iri" => Self::Iri {
                 value: fields.required("value")?,
             },
@@ -541,42 +546,19 @@ impl FromJson for ProjectionTerm {
     }
 }
 
-impl ToJson for ProjectionTerm {
-    /// `kind` first, then the variant's members in declaration order; an absent
-    /// language or direction is `null`.
-    fn to_json(&self) -> Value {
-        let object = match self {
-            Self::Iri { value } => Object::new()
-                .with("kind", "iri")
-                .with("value", value.as_str()),
-            Self::Blank { label, scope } => Object::new()
-                .with("kind", "blank")
-                .with("label", label.as_str())
-                .with("scope", *scope),
-            Self::Literal {
-                lexical,
-                datatype,
-                language,
-                direction,
-            } => Object::new()
-                .with("kind", "literal")
-                .with("lexical", lexical.as_str())
-                .with("datatype", datatype.as_str())
-                .with("language", language.to_json())
-                .with("direction", direction_to_json(*direction)),
-            Self::Triple {
-                subject,
-                predicate,
-                object,
-            } => Object::new()
-                .with("kind", "triple")
-                .with("subject", subject.to_json())
-                .with("predicate", predicate.to_json())
-                .with("object", object.to_json()),
-        };
-        Value::Object(object)
+purrdf_lex::json_record!(impl ToJson for ProjectionTerm => |value, fields| {
+    match value {
+        Self::Iri { value } => fields(&[("kind", &"iri"), ("value", value)]),
+        Self::Blank { label, scope } => fields(&[("kind", &"blank"), ("label", label), ("scope", scope)]),
+        Self::Literal { lexical, datatype, language, direction } => fields(&[
+            ("kind", &"literal"), ("lexical", lexical), ("datatype", datatype),
+            ("language", language), ("direction", &direction_to_json(*direction)),
+        ]),
+        Self::Triple { subject, predicate, object } => fields(&[
+            ("kind", &"triple"), ("subject", subject), ("predicate", predicate), ("object", object),
+        ]),
     }
-}
+});
 
 /// The language-tag half of a projected literal's identity, decided by
 /// [`purrdf_iri::langtag`].
@@ -606,7 +588,7 @@ impl ToJson for ProjectionTerm {
 pub(crate) fn validate_language_tag(tag: &str) -> Result<(), ProjectionError> {
     langtag::parse_with(tag, langtag::Profile::ConcreteSyntaxLangtagBounded)
         .map(|_| ())
-        .map_err(|error| ProjectionError::term(format!("invalid language tag {tag:?}: {error}")))
+        .map_err(|error| ProjectionError::invalid_language(tag, error))
 }
 
 #[cfg(test)]
@@ -743,6 +725,8 @@ mod tests {
             let error = literal(refused)
                 .validate(limits())
                 .expect_err("must be refused");
+            let input = std::error::Error::source(&error).unwrap();
+            assert!(input.source().unwrap().is::<langtag::LanguageTagError>());
             assert!(
                 error.message().contains("invalid language tag"),
                 "{refused:?}: {}",
@@ -844,7 +828,14 @@ mod tests {
         let iri = ProjectionTerm::Iri {
             value: "http://example.org/long".to_owned(),
         };
-        assert!(iri.to_canonical_json(tiny).is_err());
+        let error = iri.to_canonical_json(tiny).unwrap_err();
+        let fields = purrdf_testkit::error_capture::Capture::read(&error).child("cause");
+        assert_eq!(fields.code, "json-output-bytes");
+        assert!(matches!(
+            fields.field("limit"),
+            purrdf_hash::error::ErrorValue::ByteCount(16)
+        ));
+        assert!(iri.to_canonical_json(limits()).is_ok());
         let oversized = vec![b'x'; 17];
         let error = ProjectionTerm::from_canonical_json(&oversized, tiny)
             .expect_err("size limit precedes parsing");

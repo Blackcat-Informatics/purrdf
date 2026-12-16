@@ -744,6 +744,14 @@ impl DatasetView for DeltaDatasetView {
         })
     }
 
+    fn find_iri<E: From<purrdf_lex::allocation::StorageError>>(
+        &self,
+        iri: &str,
+        _read_error: impl FnOnce(Self::ReadError) -> E,
+    ) -> Result<Option<Self::Id>, E> {
+        Ok(self.lookup_iri(iri))
+    }
+
     fn term_id_by_value(&self, value: &TermValue) -> Result<Option<Self::Id>, Self::ReadError> {
         Ok({
             self.base

@@ -47,6 +47,8 @@ pub enum ValueError {
     LexicalIdentity,
     /// The native XSD parser refused this literal.
     Xsd(Option<purrdf_xsd::ErrorCode>),
+    /// A signed literal outside the exact scalar range.
+    Integer(purrdf_xsd::exact::ExactError),
     /// The neutral model mapping refused the literal payload.
     Model(ModelError),
     /// Original native storage admission or allocator refusal.
@@ -60,7 +62,7 @@ purrdf_lex::variant_from!(ValueError { Storage(StorageError), Allocation(TryRese
 impl fmt::Display for ValueError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Representation => {
+            Self::Representation | Self::Integer(_) => {
                 f.write_str("value does not match the declared RDF representation")
             }
             Self::ReferenceIdentity => {
@@ -78,7 +80,7 @@ impl fmt::Display for ValueError {
     }
 }
 
-purrdf_hash::error_sources!(ValueError, Model, Storage, Allocation);
+purrdf_hash::error_sources!(ValueError, Integer, Model, Storage, Allocation);
 
 impl StructuredError for ValueError {
     purrdf_hash::error_visit! {
@@ -90,6 +92,7 @@ impl StructuredError for ValueError {
                 ErrorValue::Code(code.qname())
             })),
         },
+        Integer(cause) => "rdf-resource-integer" { "cause" => Cause(cause) },
         Model(cause) => "rdf-resource-model" { "cause" => Cause(cause) },
         Storage(cause) => "rdf-resource-value-storage" { "cause" => Cause(cause) },
         Allocation(cause) => "rdf-resource-value-allocation" { "cause" => Cause(cause) },

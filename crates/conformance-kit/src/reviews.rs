@@ -16,20 +16,16 @@ use crate::{
 };
 
 /// Digest of one normative input or independently written derivation document.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, purrdf_model::Model)]
 pub struct Artifact {
     /// Ordinary root-relative corpus path.
     pub path: String,
     /// Canonical lowercase BLAKE3-256 of the actual bytes.
     pub blake3: String,
 }
-purrdf_lex::json_record!(Artifact as "reviewed artifact" {
-    "path" => path: required,
-    "blake3" => blake3: required,
-});
 
 /// One independently approved case, with no observed engine answer as input.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, purrdf_model::Model)]
 pub struct Case {
     /// Exact inventory case identity.
     pub id: String,
@@ -42,18 +38,12 @@ pub struct Case {
     /// Exact normative input and derivation artifact set for this case.
     pub payloads: Vec<Artifact>,
 }
-purrdf_lex::json_record!(Case as "independent case review" {
-    "id" => id: required,
-    "status" => status: required,
-    "reviewer" => reviewer: required,
-    "derivation" => derivation: required,
-    "payloads" => payloads: required,
-});
 
 /// The single review registry referenced by a corpus catalog.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, purrdf_model::Model)]
 pub struct Index {
     /// Exact portable schema identity.
+    #[model(rename = "contractVersion")]
     pub contract_version: u32,
     /// Ownership notice for the registry.
     pub copyright: String,
@@ -62,12 +52,6 @@ pub struct Index {
     /// Exactly one accepted record for every catalogued case.
     pub cases: Vec<Case>,
 }
-purrdf_lex::json_record!(Index as "independent review registry" {
-    "contractVersion" => contract_version: required,
-    "copyright" => copyright: required,
-    "license" => license: required,
-    "cases" => cases: required,
-});
 
 /// Actual independently acquired bytes, before parsing or engine execution.
 #[derive(Debug, Clone, Copy)]
@@ -83,9 +67,7 @@ pub struct Payload<'a> {
 /// # Errors
 /// Refuses unknown record fields, revisions or malformed JSON.
 pub fn decode(bytes: &[u8]) -> Result<Index, DecodeError> {
-    let index = Index::from_json(
-        &json::read_slice(bytes, json::Limits::DEFAULT).map_err(DecodeError::custom)?,
-    )?;
+    let index = Index::from_json(&json::read_slice(bytes, json::Limits::DEFAULT)?)?;
     if index.contract_version != 1
         || index.cases.is_empty()
         || index.copyright.trim().is_empty()

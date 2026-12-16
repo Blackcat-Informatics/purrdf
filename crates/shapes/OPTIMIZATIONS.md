@@ -263,3 +263,58 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   form's work at each use. An enumeration that a definition references expands the same way,
   unbounded by the limit.
 - The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
+
+## Target and path evaluation
+
+A single class target can consume the distinct asserted and derived
+instances directly. Mixed target sets still combine overlapping IDs
+before canonical sorting. Path evaluation compacts repeated IDs in
+first-seen order in the existing buffer. This keeps the buffer's
+capacity until the result is dropped. SPARQL result conversion moves
+owned lexical buffers and preserves the scope of blank nodes.
+
+The Rust generator writes field declarations directly into the admitted
+source buffer. Use the `document_counts` bench in `purrdf` to measure
+generation with a prepared schema request.
+
+## Resource validation
+
+Reuse `PreparedShapes` and call `bind_resource_graph` with a shared dataset
+and an exact selector. The view probes the selected graph in the original
+indexes. A shapes graph in SPARQL shares the same selection. A missing
+graph keeps its name and the source dictionary and exposes zero rows.
+If the composite cannot retain the whole source, SPARQL uses one compact
+copy of the selected graph. Core keeps the original view. Set the composite
+budget with `bind_resource_graph_with_limits`. Both the copy and the
+composite with the shapes graph must fit. Check `view_stats` for this copy.
+`RustModels::validate` prepares a copy of the borrowed shapes on its
+first call. Repeated calls share the analysis. Source generation alone
+does not trigger preparation.
+
+For native graph unions, wildcard graph index runs keep identical triples
+adjacent. Remembering the previous triple suffices for ordinary rows.
+Statement overlays track only overlay duplicates. Full union scans with
+more than one statement row per sixteen ordinary rows merge the sorted
+streams against the ordinary rows. Sparse and selective probes use indexed
+membership. The native cardinality estimate is an upper bound,
+so overlapping graphs can increase the estimate without increasing results.
+Subject-bound estimates use the native statement order. Other selective
+estimates bound the overlay by its row count to avoid building secondary
+indexes. An exhausted scan
+over all subjects can prove that the selected graph has no reifiers or
+annotations. The view remembers that fact and skips those tables on
+later probes. A predicate or object mismatch alone cannot prove absence.
+Composite and delta unions retain general duplicate detection. Their boxed
+iterators filter the requested predicates and objects without carrying the
+native graph's empty-statement hint.
+
+Run `cargo bench -p purrdf-shapes --bench resource_counts -- --counts`
+on Linux for allocation reports and retired user instructions. Validation
+reuses the parsed shapes and immutable source. The `validate` row
+includes shape preparation and the `reuse` row starts with prepared
+shapes. Both include selection, binding and validation and retain the
+report until the window closes. The `bind` and `evaluate` rows isolate
+binding a warm native selection and validating a bound view.
+Set `PURRDF_RESOURCE_ROWS` to vary the number of subjects and
+`PURRDF_RESOURCE_SAMPLES` to vary the number of fresh child processes.
+The union estimate is a bound. Use the union scan to obtain an exact count.

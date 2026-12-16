@@ -49,12 +49,11 @@ fn shared_reading_dag_preparation_and_expansion_have_no_unfolding_growth() {
         purrdf_alloc_probe::Measurement,
         purrdf_alloc_probe::Measurement,
     )> = None;
-    // Borrowed predicate lookup removes fixed spelling copies. Multiplying the
-    // newly smaller depth-one requested-byte total no longer bounds later
-    // geometric buffer capacities. Pin each actual expansion instead: neither
-    // extra allocations nor extra requested bytes can hide in a ratio envelope.
+    // The reversed paths compact repeated IDs in their original buffer.
+    // Pin each expansion so a second frontier allocation or a larger boxed
+    // overlay iterator fails even when total growth remains linear.
     for (depth, expansion_allocations, expansion_bytes) in
-        [(1, 10, 3_458), (8, 48, 27_502), (32, 172, 111_982)]
+        [(1, 10, 3_458), (8, 47, 27_462), (32, 171, 111_846)]
     {
         let mut source = String::from(
             "@prefix sh: <http://www.w3.org/ns/shacl#> .

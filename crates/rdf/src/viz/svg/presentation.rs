@@ -7,6 +7,7 @@ use super::{
     VizSvgOptions, assemble_export, escape_xml_text, index_entry, path_data, render_document,
     render_label_box, render_rect, render_rect_attributes, render_text, xml_attribute,
 };
+use crate::viz::compact_json;
 use crate::viz::layout::layout_presented;
 use crate::viz::presentation::presentation_error;
 use crate::viz::{
@@ -15,7 +16,6 @@ use crate::viz::{
     VizPresentationLayout, VizPresentedExport, VizProjection, VizRegionKind, VizSceneLabel,
     VizSemanticRef, VizSpec, build_presented_scene, stable_hash_hex,
 };
-use purrdf_lex::json::record::ToJson;
 use std::fmt::Write as _;
 
 /// Build a complete enriched export with authoritative geometry, hashes and index.
@@ -30,9 +30,9 @@ pub fn build_presented_export(
 ) -> Result<VizPresentedExport, VizError> {
     let scene = build_presented_scene(projection, spec, presentation)?;
     let (layout, geometry) = layout_presented(projection, &scene, layout_options)?;
-    let presentation_json = purrdf_lex::json::write_compact(&scene.presentation.to_json());
-    let scene_json = purrdf_lex::json::write_compact(&scene.to_json());
-    let export = assemble_export(projection, spec, scene.scene, layout);
+    let presentation_json = compact_json(&scene.presentation)?;
+    let scene_json = compact_json(&scene)?;
+    let export = assemble_export(projection, spec, scene.scene, layout)?;
     let element_index = extend_index(&export, &scene.presentation, &geometry)?;
     Ok(VizPresentedExport {
         schema_version: VIZ_PRESENTED_SCHEMA_VERSION.to_owned(),
@@ -49,7 +49,7 @@ pub fn build_presented_export(
 /// Serialize a provider-built enriched export through the native JSON record codec.
 pub fn presented_export_json(export: &VizPresentedExport) -> Result<String, VizError> {
     validate_export(export)?;
-    Ok(purrdf_lex::json::write_compact(&export.to_json()))
+    compact_json(export)
 }
 
 /// Render the exact geometry and semantic bindings in a verified enriched export.

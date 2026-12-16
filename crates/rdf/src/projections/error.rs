@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use purrdf_lex::allocation::{StandardCause, retain_standard_cause};
+use purrdf_lex::allocation::{
+    Memory, Resident, Shared, StandardCause, StorageError, retain_standard_cause,
+};
+use purrdf_lex::json::{WriteError, record::DecodeError};
 use std::fmt;
 use std::sync::OnceLock;
 
@@ -75,14 +78,78 @@ impl PartialEq for ProjectionError {
 }
 impl Eq for ProjectionError {}
 
+#[derive(Debug, PartialEq, Eq)]
+enum InvalidInput {
+    Iri {
+        field: String,
+        value: String,
+        cause: purrdf_iri::IriError,
+    },
+    Language {
+        tag: String,
+        cause: purrdf_iri::langtag::LanguageTagError,
+    },
+}
+
+impl fmt::Display for InvalidInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Iri {
+                field,
+                value,
+                cause,
+            } => {
+                let code = cause.diagnostic_code();
+                write!(f, "{field} must be an absolute IRI: {code}: ")?;
+                if matches!(cause, purrdf_iri::IriError::NonAbsoluteBase(_)) {
+                    write!(
+                        f,
+                        "`{value}` is a relative IRI reference. A \
+                        projection configuration is not an RDF document and has no base of its own, so \
+                        there is nothing to resolve it against: write the value in absolute form, with a \
+                        scheme"
+                    )
+                } else {
+                    cause.fmt(f)
+                }
+            }
+            Self::Language { tag, cause } => write!(f, "invalid language tag {tag:?}: {cause}"),
+        }
+    }
+}
+
+impl std::error::Error for InvalidInput {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Iri { cause, .. } => Some(cause),
+            Self::Language { cause, .. } => Some(cause),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for InvalidInput {
+    purrdf_hash::error_visit! {
+        Iri { field, value, cause } => "projection-invalid-iri" {
+            "field" => Text(field), "value" => Text(value), "cause" => Cause(cause)
+        },
+        Language { tag, cause } => "projection-invalid-language" {
+            "tag" => Text(tag), "cause" => Cause(cause)
+        },
+    }
+}
+
 /// The original native refusal, kept independently of its human-readable context.
 #[derive(Debug, Clone)]
 enum ProjectionCause {
-    Storage(purrdf_lex::allocation::StorageError),
+    Storage(StorageError),
     Xsd(Box<purrdf_xsd::XsdError>),
     Ustar(crate::ustar::UstarError),
     Loss(Box<purrdf_core::LossSoundnessError>),
     Source(StandardCause),
+    JsonRead(Shared<(String, DecodeError)>),
+    JsonWrite(Shared<(String, WriteError)>),
+    Diagnostic(Shared<purrdf_core::RdfDiagnostic>),
+    Input(Shared<InvalidInput>),
 }
 
 impl PartialEq for ProjectionCause {
@@ -93,6 +160,10 @@ impl PartialEq for ProjectionCause {
             (Self::Ustar(a), Self::Ustar(b)) => a == b,
             (Self::Loss(a), Self::Loss(b)) => a == b,
             (Self::Source(a), Self::Source(b)) => a.shares_owner(b),
+            (Self::JsonRead(a), Self::JsonRead(b)) => **a == **b,
+            (Self::JsonWrite(a), Self::JsonWrite(b)) => **a == **b,
+            (Self::Diagnostic(a), Self::Diagnostic(b)) => **a == **b,
+            (Self::Input(a), Self::Input(b)) => **a == **b,
             _ => false,
         }
     }
@@ -118,6 +189,102 @@ impl ProjectionError {
             path: None,
             cause: None,
         }
+    }
+
+    fn retained(kind: ProjectionErrorKind, cause: ProjectionCause) -> Self {
+        Self {
+            kind,
+            message: OnceLock::new(),
+            path: None,
+            cause: Some(cause),
+        }
+    }
+
+    pub(crate) fn json_read(description: &str, error: DecodeError) -> Self {
+        Self::json_cause(
+            description,
+            error,
+            ProjectionErrorKind::Syntax,
+            ProjectionCause::JsonRead,
+        )
+    }
+
+    pub(crate) fn json_write(description: &str, error: WriteError) -> Self {
+        match error {
+            WriteError::Storage(cause) => cause.into(),
+            WriteError::Bytes { .. } => Self::json_cause(
+                description,
+                error,
+                ProjectionErrorKind::ResourceLimit,
+                ProjectionCause::JsonWrite,
+            ),
+        }
+    }
+
+    fn json_cause<E>(
+        description: &str,
+        error: E,
+        kind: ProjectionErrorKind,
+        wrap: fn(Shared<(String, E)>) -> ProjectionCause,
+    ) -> Self {
+        let label = match Memory::new(&mut Resident).string(description) {
+            Ok(label) => label,
+            Err(cause) => return cause.into(),
+        };
+        match Shared::try_new((label, error)) {
+            Ok(cause) => Self::retained(kind, wrap(cause)),
+            Err(_) => StorageError::AllocationFailed.into(),
+        }
+    }
+
+    fn invalid_input(kind: ProjectionErrorKind, input: Result<InvalidInput, StorageError>) -> Self {
+        match input
+            .and_then(|input| Shared::try_new(input).map_err(|_| StorageError::AllocationFailed))
+        {
+            Ok(cause) => Self::retained(kind, ProjectionCause::Input(cause)),
+            Err(error) => error.into(),
+        }
+    }
+
+    pub(crate) fn invalid_iri(field: &str, value: &str, cause: purrdf_iri::IriError) -> Self {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        Self::invalid_input(
+            ProjectionErrorKind::Configuration,
+            memory.string(field).and_then(|field| {
+                Ok(InvalidInput::Iri {
+                    field,
+                    value: memory.string(value)?,
+                    cause,
+                })
+            }),
+        )
+    }
+
+    pub(crate) fn invalid_language(
+        tag: &str,
+        cause: purrdf_iri::langtag::LanguageTagError,
+    ) -> Self {
+        Self::invalid_input(
+            ProjectionErrorKind::Term,
+            Memory::new(&mut Resident)
+                .string(tag)
+                .map(|tag| InvalidInput::Language { tag, cause }),
+        )
+    }
+
+    pub(crate) fn into_term(mut self) -> Self {
+        if self.kind == ProjectionErrorKind::Configuration {
+            self.kind = ProjectionErrorKind::Term;
+        }
+        self
+    }
+
+    pub(crate) fn into_integrity(mut self) -> Self {
+        if self.kind != ProjectionErrorKind::Storage {
+            self.kind = ProjectionErrorKind::Integrity;
+        }
+        self
     }
 
     pub(crate) fn configuration(message: impl Into<String>) -> Self {
@@ -158,6 +325,10 @@ impl ProjectionError {
             Some(ProjectionCause::Xsd(error)) => Some(error.as_ref()),
             Some(ProjectionCause::Ustar(error)) => Some(error),
             Some(ProjectionCause::Loss(error)) => Some(error.as_ref()),
+            Some(ProjectionCause::JsonRead(error)) => Some(&error.1),
+            Some(ProjectionCause::JsonWrite(error)) => Some(&error.1),
+            Some(ProjectionCause::Diagnostic(error)) => Some(&**error),
+            Some(ProjectionCause::Input(error)) => Some(&**error),
             Some(ProjectionCause::Source(_)) => None,
             None => None,
         }
@@ -186,30 +357,36 @@ impl ProjectionError {
         if let Some(source) = self.standard_source() {
             return source.presentation();
         }
-        if self.message.get().is_none()
-            && let Some(ProjectionCause::Storage(cause)) = &self.cause
-        {
-            return self.message.get_or_init(|| cause.to_string());
-        }
-        // Ordinary constructors initialize text immediately; the only lazy
-        // cases are the original standard and storage causes handled above.
-        self.message
-            .get()
-            .expect("ordinary projection error text is initialized")
+        self.message.get_or_init(|| match &self.cause {
+            Some(ProjectionCause::Storage(cause)) => cause.to_string(),
+            Some(ProjectionCause::JsonRead(error)) => format!("parse {}: {}", error.0, error.1),
+            Some(ProjectionCause::JsonWrite(error)) => match error.1 {
+                WriteError::Bytes { limit } => {
+                    format!("{} exceeds the {limit}-byte artifact limit", error.0)
+                }
+                WriteError::Storage(cause) => cause.to_string(),
+            },
+            Some(ProjectionCause::Diagnostic(error)) => error.to_string(),
+            Some(ProjectionCause::Input(error)) => error.to_string(),
+            _ => unreachable!("ordinary projection constructors initialize their text"),
+        })
     }
 
-    /// Inspection reports context without rendering an opaque standard source.
     fn inspection_message(&self) -> &str {
-        if self.standard_source().is_some() {
-            "dataset source read failed"
-        } else if matches!(self.cause, Some(ProjectionCause::Storage(_))) {
-            "native projection storage refused"
-        } else {
-            // Source and storage laziness were handled above; every ordinary
-            // constructor publishes initialized text before this inspection.
-            self.message
+        match &self.cause {
+            Some(ProjectionCause::Source(_)) => "dataset source read failed",
+            Some(ProjectionCause::Storage(_)) => "native projection storage refused",
+            Some(ProjectionCause::JsonRead(error)) => &error.0,
+            Some(ProjectionCause::JsonWrite(error)) => &error.0,
+            Some(ProjectionCause::Diagnostic(_)) => "RDF diagnostic",
+            Some(ProjectionCause::Input(input)) => match &**input {
+                InvalidInput::Iri { field, .. } => field,
+                InvalidInput::Language { .. } => "language",
+            },
+            _ => self
+                .message
                 .get()
-                .expect("ordinary projection error text is initialized")
+                .expect("ordinary projection constructors initialize their text"),
         }
     }
 
@@ -219,13 +396,17 @@ impl ProjectionError {
     }
 
     /// The original logical capacity or physical storage failure, if present.
-    pub const fn storage_error(&self) -> Option<purrdf_lex::allocation::StorageError> {
+    pub fn storage_error(&self) -> Option<StorageError> {
         match &self.cause {
             Some(ProjectionCause::Storage(error)) => Some(*error),
+            Some(ProjectionCause::JsonRead(error)) => error.1.storage_error(),
+            Some(ProjectionCause::Diagnostic(error)) => error.storage_error(),
             Some(
                 ProjectionCause::Xsd(_)
                 | ProjectionCause::Ustar(_)
                 | ProjectionCause::Loss(_)
+                | ProjectionCause::Input(_)
+                | ProjectionCause::JsonWrite(_)
                 | ProjectionCause::Source(_),
             )
             | None => None,
@@ -255,8 +436,8 @@ impl fmt::Display for ProjectionError {
     }
 }
 
-impl From<purrdf_lex::allocation::StorageError> for ProjectionError {
-    fn from(error: purrdf_lex::allocation::StorageError) -> Self {
+impl From<StorageError> for ProjectionError {
+    fn from(error: StorageError) -> Self {
         // Capturing an original allocation refusal must not allocate a fallback
         // message. The existing infallible accessor formats it on first request.
         let mut result = Self::new(ProjectionErrorKind::Storage, String::new());
@@ -284,9 +465,16 @@ impl From<purrdf_core::LossSoundnessError<&str>> for ProjectionError {
 
 impl From<purrdf_core::RdfDiagnostic> for ProjectionError {
     fn from(error: purrdf_core::RdfDiagnostic) -> Self {
-        error
-            .storage_error()
-            .map_or_else(|| Self::integrity(error.to_string()), Self::from)
+        if let Some(storage) = error.storage_error() {
+            return storage.into();
+        }
+        match Shared::try_new(error) {
+            Ok(error) => Self::retained(
+                ProjectionErrorKind::Integrity,
+                ProjectionCause::Diagnostic(error),
+            ),
+            Err(_) => StorageError::AllocationFailed.into(),
+        }
     }
 }
 

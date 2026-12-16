@@ -69,3 +69,9 @@ the tool offers.
 A whole-workspace census is the mandatory check for shared helpers and is not a
 per-edit ritual. A narrower mode is quicker and does not establish the facts of the
 others.
+
+## Assembly reports
+
+The model reader indexes request, identity and report fields once per
+object. Configuration and site names remain dynamic. The merger checks
+those keys against the request before publishing the combined report.

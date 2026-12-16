@@ -25,6 +25,7 @@ purrdf-hash.workspace = true
 # The one JSON string-escape decoder and RFC 6901 token escape every PurRDF JSON
 # reader shares.
 purrdf-lex.workspace = true
+purrdf-model.workspace = true
 
 [dev-dependencies]
 # The workspace's shared counting allocator, for the `ordered_json_alloc` bench

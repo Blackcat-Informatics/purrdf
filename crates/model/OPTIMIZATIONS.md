@@ -28,17 +28,18 @@
 
 ### Typed JSON and CBOR
 
-- JSON writes to the sink as events arrive. Reads and writes use an admitted
-  ordered index for decoded names in each open object. Reads borrow unescaped
-  names and text, and check decoded length before allocating escaped text.
-  Writes admit one copy per member name because its event borrow ends before
-  the next member.
+- JSON streams events to the sink. Each open object reserves four borrowed
+  names inline and an ordered index for overflow and owned names. Static
+  record fields use their model path when the emitted name matches exactly.
+  Dynamic names retain a copy. Small records trade a larger frame for fewer
+  allocations. Integer output uses a stack buffer.
 - CBOR validates strings in place and retains a sparse array and map extent
   index instead of traversing each nested subtree again. Definite text and
-  bytes still borrow the input. The writer links encoded pieces at compound
+  bytes still borrow the input. Record decoding shares the four inline name
+  slots and overflow index with JSON. The writer links encoded pieces at compound
   close and compares map keys across those pieces in byte order. An output
   item is assembled once when ready to send to the sink. Scratch includes
-  the encoded pieces, their links and the contiguous sink buffer.
+  one growing byte arena, range links and the final contiguous sink buffer.
 
 ### External enums and maps
 
@@ -58,13 +59,24 @@
   known seed allows chosen collisions with probing work quadratic in the entry count, and a
   random seed breaks byte determinism.
 
+### Field and sequence storage
+
+A fixed array admits space for the declared length once. A conflicting
+wire count fails before allocation. An uncounted sequence must end after
+the last array member. Record writers can use `ModelPath::retain_name`
+to borrow an exact declared spelling and admit a copy of any other key.
+
 ### Typed XML
 
 - The XML reader projects Lex's depth-bounded document into a flat model
-  event sequence. The writer stages model values so attributes can precede
+  event sequence. Consecutive elements using the same static declaration
+  share its layout checks. Verbatim attributes borrow the UTF-8 input.
+  Normalized or transcoded values retain their decoded text.
+  The writer stages model values so attributes can precede
   content in XML even when an application emits fields in another order.
   The model storage ceiling covers these buffers, and the writer sends
-  escaped value fragments directly to the caller's sink.
+  escaped value fragments directly to the caller's sink. Static field names,
+  Boolean spellings and the empty unit value borrow their storage.
 
 ### Typed YAML
 
@@ -74,11 +86,14 @@
   node allowances cover the complete stream.
 - The read account covers the Lex arena, Core scalar cache, adapter frame
   stack and key indexes. Input-backed text can borrow where its original
-  bytes equal the decoded value.
+  bytes equal the decoded value, including the payload of single and
+  double quoted strings. Only alias occurrences need a target lookup.
 - The writer buffers one complete document. Its allocation ceiling includes
   output, scalar spelling, keys, transparent frames and the adapter frame
-  stack. Model failures leave
-  that document unsent, and sink failures report only the confirmed prefix.
+  stack. Numbers use a 40-byte stack buffer. Text that needs no escapes
+  goes directly into the admitted document buffer. Escaped text uses the
+  Lex spelling rules under the remaining ceiling. Model failures leave the
+  document unsent and sink failures report only the confirmed prefix.
 
 ### Fixed state layouts
 
@@ -127,9 +142,47 @@ uses the same JSON records, borrowed fields and fresh output buffers for the
 derived, handwritten and external baseline mappings. It measures reads and
 writes separately and keeps the counting allocator out of the timing binary.
 
-The recorded results show the derived and handwritten mappings requesting the
-same allocations as each other and retaining the same bytes as the external
-baseline. They
-also show the external baseline requesting far fewer transient allocations and
-decoding about eight times faster on 256 records. Treat that gap as the
-measured cost of this workload. The comparison does not isolate its cause.
+The derived and handwritten mappings have identical allocation counts.
+At 256 records each uses ten allocations to decode and fourteen to encode.
+The external baseline uses seven and twelve respectively. The derived
+decoder takes about four times as long as the external baseline on this
+input.
+
+`cargo bench -p purrdf-model --bench codec_allocs` checks round trips and
+reports allocation counts, requested bytes, retained bytes and peak working
+bytes separately for JSON and CBOR. The fixture defaults to 256 records.
+Set `PURRDF_MODEL_ROWS` to vary the count. Append `-- --counts` on Linux
+to collect retired user instructions through perf. The input, fixture and
+round-trip comparison are outside each measurement window.
+
+## Record transport and validation
+
+The framed reader grows one reusable buffer up to the payload ceiling plus
+framing. It scans only new bytes for LF through the Lex byte scanner and
+compacts unread bytes when another read is needed. The writer retains one
+frame so a short write or a cancelled asynchronous drain can resume at the
+first unsent byte. Both can retain their largest buffer until dropped.
+The codec's own storage bounds apply separately.
+
+A strict JSON record indexes a borrowed object in a stack array with one
+slot per declared name. Members in declaration order need one name check
+each. A reordered member can require a linear search. Duplicate checks
+remain in field order and the first unknown key stays in document order.
+The compact writer borrows record fields and sequence elements. A custom
+mapping can still supply a JSON value for a subtree. Borrowed compounds
+have the same nesting ceiling as the default JSON reader. The writer checks
+depth before descending and leaves sibling count independent of depth.
+
+Run `cargo bench -p purrdf-model --bench bulk_counts -- --counts` to
+measure contiguous column access. Byte-aligned columns of 8, 16, 32 and
+64 bits dispatch once on width and byte order. The compiler can vectorize
+the resulting slice operations. A bitwise reduction checks narrow integer
+writes before the first store. On overflow a second pass finds the original
+offending value. Strided and bit-packed columns keep the masked access path.
+
+On a Ryzen AI Max+ 395 with the optimized benchmark profile, a contiguous
+column of 4096 unsigned 16-bit values takes 1991 retired user instructions
+to load and 2931 to validate and store. The scalar bulk loop takes 315937
+and 557603 respectively in the same three-operation harness. Signed stores
+use 3946 instructions compared with 565789 for the scalar loop.
+Neither measurement includes fixture construction or any allocation calls.

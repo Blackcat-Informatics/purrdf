@@ -11,7 +11,7 @@ use purrdf_core::{CanonicalizationControl, RdfDataset, StopSignal};
 pub use purrdf_entail::reasoner::{PositiveUpdateWork, PositiveWorldLimits};
 use purrdf_entail::reasoner::{PositiveWorld, SchemaPreparationBudget};
 use purrdf_entail::{Question, Service, ServiceProof};
-use purrdf_lex::json::record::{DecodeError, Record};
+use purrdf_lex::json::record::DecodeError;
 use purrdf_lex::json::{self, Value};
 
 use super::{ReasoningAnswer, ReasoningError, RequestError};
@@ -81,7 +81,19 @@ fn decimal<T: FromStr<Err = core::num::ParseIntError>>(value: &Value) -> Result<
 pub fn positive_limits_from_json(text: &str) -> Result<PositiveWorldLimits, ReasoningError> {
     let read = || {
         let value = json::read_slice(text.as_bytes(), json::Limits::DEFAULT)?;
-        let mut record = Record::new(&value, "positive reasoning limits")?;
+        let index = purrdf_model::json::index(
+            &value,
+            "positive reasoning limits",
+            &[
+                "historySteps",
+                "sourceTerms",
+                "sourceRows",
+                "questionBytes",
+                "metadataBytes",
+                "metadataWork",
+            ],
+        )?;
+        let mut record = index.reader()?;
         let limits = PositiveWorldLimits {
             history_steps: record.required_with("historySteps", decimal)?,
             source_terms: record.required_with("sourceTerms", decimal)?,

@@ -82,15 +82,15 @@ impl std::io::Write for SinkWriter<'_> {
 
 use purrdf::viz::{
     VizGraphPolicy, VizLayoutOptions, VizRenderOptions, VizRole, VizRoleRule, VizSpec,
-    VizSvgOptions, VizTableField, VizVocabularyMapping, export_json, project_dataset,
-    project_dataset_export, render_dataset_svg,
+    VizSvgOptions, VizTableField, VizVocabularyMapping, export_json, project_dataset_export,
+    project_dataset_json, render_dataset_svg,
 };
 
 use crate::codec::{resolve_format, resolve_media_type};
 use crate::convert::{quad_to_quad_values, quad_values_to_quad};
 use crate::jsonld::{CompiledJsonLdContext, context_options, decode_options};
 use crate::term::{Quad, Term, TermInner};
-use purrdf_lex::json::record::{DecodeError, FromJson, Record, ToJson};
+use purrdf_lex::json::record::{DecodeError, FromJson};
 
 /// Lower an optional pattern [`Term`] to an optional [`TermValue`] (None = wildcard).
 ///
@@ -134,7 +134,12 @@ struct VisualVocabularyMapping {
 impl FromJson for VisualVocabularyMapping {
     /// An open record: members other than `prefix` and `namespace` are not read.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut record = Record::new(value, "a vocabulary mapping object")?;
+        let index = purrdf::model::json::index(
+            value,
+            "a vocabulary mapping object",
+            &["prefix", "namespace"],
+        )?;
+        let mut record = index.reader()?;
         Ok(Self {
             prefix: record.required("prefix")?,
             namespace: record.required("namespace")?,
@@ -143,8 +148,14 @@ impl FromJson for VisualVocabularyMapping {
 }
 
 /// The visualization value a JSON-options string names, in the engine's JSON form.
-fn viz_name<T: FromJson>(name: &str) -> Result<T, JsError> {
-    T::from_json(&name.into()).map_err(|error| JsError::new(&error.to_string()))
+fn viz_name<T: FromJson>(name: &str) -> Result<T, JsValue> {
+    T::from_json(&name.into()).map_err(visual_error)
+}
+
+fn visual_error(cause: impl purrdf_lex::error::NativeError + 'static) -> JsValue {
+    crate::operation::native_diagnostic_to_js_with_message(
+        purrdf_validate::native_error::diagnostic("rdf-visualization", cause, None),
+    )
 }
 
 #[derive(Debug)]
@@ -153,7 +164,7 @@ struct VisualRoleRule {
     role: String,
 }
 
-purrdf_lex::json_record!(impl FromJson for VisualRoleRule as "a role rule object" {
+purrdf::model::json_record!(impl FromJson for VisualRoleRule as "a role rule object" {
     "predicateIri" => predicate_iri: required,
     "role" => role: required,
 });
@@ -169,7 +180,7 @@ struct VisualLayoutOptions {
     max_node_width: Option<i32>,
 }
 
-purrdf_lex::json_record!(impl FromJson for VisualLayoutOptions as "a layout options object" {
+purrdf::model::json_record!(impl FromJson for VisualLayoutOptions as "a layout options object" {
     "margin" => margin: optional,
     "rankSpacing" => rank_spacing: optional,
     "nodeSpacing" => node_spacing: optional,
@@ -186,13 +197,13 @@ struct VisualSvgOptions {
     title: Option<String>,
 }
 
-purrdf_lex::json_record!(impl FromJson for VisualSvgOptions as "an SVG options object" {
+purrdf::model::json_record!(impl FromJson for VisualSvgOptions as "an SVG options object" {
     "embedMetadata" => embed_metadata: optional,
     "includeStyles" => include_styles: optional,
     "title" => title: optional,
 });
 
-purrdf_lex::json_record!(impl FromJson for VisualOptions as "an object" {
+purrdf::model::json_record!(impl FromJson for VisualOptions as "an object" {
     "mode" => mode: optional,
     "focus" => focus: optional,
     "roleRules" => role_rules: defaulted,
@@ -208,27 +219,26 @@ purrdf_lex::json_record!(impl FromJson for VisualOptions as "an object" {
 });
 
 impl VisualOptions {
-    fn parse(json: Option<String>) -> Result<Self, JsError> {
-        json.filter(|value| !value.trim().is_empty()).map_or_else(
-            || Ok(Self::default()),
-            |value| {
-                let document = json::read(&value)
-                    .map_err(|error| JsError::new(&format!("visualization options: {error}")))?;
-                Self::from_json(&document).map_err(|error| JsError::new(&error))
-            },
-        )
+    fn parse(json: Option<String>) -> Result<Self, JsValue> {
+        let Some(text) = json.filter(|value| !value.trim().is_empty()) else {
+            return Ok(Self::default());
+        };
+        json::record::from_slice(text.as_bytes()).map_err(|error| {
+            let message = format!("visualization options: {error}");
+            let mut diagnostic =
+                purrdf_validate::native_error::diagnostic("rdf-visualization-options", error, None);
+            if diagnostic.storage_error().is_none() {
+                diagnostic.message = message;
+            }
+            crate::operation::native_diagnostic_to_js_with_message(diagnostic)
+        })
     }
 
-    /// The options record, a refusal named `visualization options: …`.
-    fn from_json(value: &Value) -> Result<Self, String> {
-        <Self as FromJson>::from_json(value)
-            .map_err(|error| format!("visualization options: {error}"))
-    }
-
-    fn into_engine_options(self) -> Result<(VizSpec, VizRenderOptions), JsError> {
+    fn into_engine_options(self) -> Result<(VizSpec, VizRenderOptions), JsValue> {
         if self.graph.is_some() && !self.graphs.is_empty() {
-            return Err(JsError::new(
+            return Err(crate::operation::coded_error(
                 "visualization options cannot set both graph and graphs",
+                "rdf-visualization-conflicting-graphs",
             ));
         }
         let mut spec = VizSpec::default();
@@ -1282,9 +1292,7 @@ impl Dataset {
     pub fn visual_model_json(&self, options_json: Option<String>) -> Result<String, JsValue> {
         let (spec, _) = VisualOptions::parse(options_json)?.into_engine_options()?;
         let frozen = self.inner.freeze().map_err(|error| diag_to_err(&error))?;
-        let model =
-            project_dataset(&frozen, &spec).map_err(|error| JsError::new(&error.to_string()))?;
-        Ok(model.to_json().to_string())
+        project_dataset_json(&frozen, &spec).map_err(visual_error)
     }
 
     /// `visualExportJson(optionsJson?)` -> model, scene, geometry, and index as JSON.
@@ -1293,9 +1301,9 @@ impl Dataset {
     pub fn visual_export_json(&self, options_json: Option<String>) -> Result<String, JsValue> {
         let (spec, options) = VisualOptions::parse(options_json)?.into_engine_options()?;
         let frozen = self.inner.freeze().map_err(|error| diag_to_err(&error))?;
-        let export = project_dataset_export(&frozen, &spec, &options.layout)
-            .map_err(|error| JsError::new(&error.to_string()))?;
-        export_json(&export).map_err(|error| JsError::new(&error.to_string()).into())
+        let export =
+            project_dataset_export(&frozen, &spec, &options.layout).map_err(visual_error)?;
+        export_json(&export).map_err(visual_error)
     }
 
     /// `visualSvgJson(optionsJson?)` -> deterministic SVG and its complete export.
@@ -1304,9 +1312,8 @@ impl Dataset {
     pub fn visual_svg_json(&self, options_json: Option<String>) -> Result<String, JsValue> {
         let (spec, options) = VisualOptions::parse(options_json)?.into_engine_options()?;
         let frozen = self.inner.freeze().map_err(|error| diag_to_err(&error))?;
-        let document = render_dataset_svg(&frozen, &spec, &options)
-            .map_err(|error| JsError::new(&error.to_string()))?;
-        Ok(document.to_json().to_string())
+        let document = render_dataset_svg(&frozen, &spec, &options).map_err(visual_error)?;
+        purrdf::model::json::record_string(&document).map_err(visual_error)
     }
 
     /// `match(subject?, predicate?, object?, graph?)` → a new dataset of the matching
@@ -1893,7 +1900,7 @@ mod tests {
             let Err(error) = VisualOptions::from_json(&json::read(text).expect("JSON")) else {
                 panic!("{text} was accepted");
             };
-            assert!(error.contains(needle), "{text}: {error}");
+            assert!(error.to_string().contains(needle), "{text}: {error}");
         };
         let accepted = |text: &str| {
             VisualOptions::from_json(&json::read(text).expect("JSON"))

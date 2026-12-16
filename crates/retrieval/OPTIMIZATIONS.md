@@ -81,3 +81,10 @@ let answer = purrdf_retrieval::block_on(
 - Statistics lower depth only; an inaccurate selectivity cannot raise it.
 - Fidelity declarations (`fidelities`, `exactness`, `certain_prefix`) report degraded strata
   rather than hiding them, and the answer is not cheaper for being approximate.
+
+## Plan documents
+
+Request, plan and statistics readers index fixed fields once per object.
+Each selected variant uses its own field list. The index borrows values
+through validation. IRI-keyed maps still parse dynamic keys and the reader
+still ignores unrecognized members of open records.

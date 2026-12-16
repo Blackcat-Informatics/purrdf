@@ -11,11 +11,143 @@ use purrdf_model::{
     ValueReader, ValueWriter, cbor::Cbor, decode, encode, json::Json,
 };
 
+#[global_allocator]
+static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+
 fn read<'de, T: purrdf_model::Decode<'de>>(
     codec: &impl Codec,
     input: &'de [u8],
 ) -> Result<T, purrdf_model::ModelError> {
     decode(codec, input, InputLimits { max_bytes: 128 })
+}
+
+/// A recursive record can hit its nesting limit well before its byte ceiling.
+#[test]
+fn recursive_record_depth_is_checked_before_descending() {
+    use purrdf_lex::allocation::{CapacitySpace, StorageError};
+    use purrdf_model::json::record_string;
+    struct Node {
+        children: Vec<Self>,
+    }
+    purrdf_lex::json_record!(impl ToJson for Node { "children" => children });
+    let mut root = Node {
+        children: Vec::new(),
+    };
+    let limit = purrdf_lex::json::Limits::DEFAULT.max_depth;
+    for _ in 1..limit / 2 {
+        root = Node {
+            children: vec![root],
+        };
+    }
+    assert!(record_string(&root).is_ok());
+    let too_deep = vec![root];
+    let StorageError::Capacity(error) = record_string(&too_deep).unwrap_err() else {
+        panic!("expected the record depth boundary");
+    };
+    assert_eq!(error.space, CapacitySpace::JsonRecordDepth);
+    assert_eq!(error.limit(), limit as u128);
+    assert_eq!(error.attempted(), limit as u128 + 1);
+}
+
+/// Declared JSON members keep the strict record's refusal priority, pointers,
+/// and exact bytes even when nested free-form numbers exceed machine widths.
+#[test]
+fn indexed_record_matches_strict_json() {
+    use purrdf_lex::json::{
+        Value, WriteError,
+        record::{FromJson, to_vec},
+    };
+    use purrdf_model::json::write_record;
+
+    #[derive(Debug)]
+    struct Row {
+        count: u64,
+        label: Option<String>,
+        values: Vec<Value>,
+    }
+    purrdf_model::json_record!(Row as "row" {
+        "count" => count: required, "a/b" => label: optional, "values" => values: defaulted,
+    });
+    let from = |source| Row::from_json(&purrdf_lex::json::read(source).unwrap());
+    let row = from(r#"{"values":[[{"key":"𝄞\t","value":1.2300e+999}]],"a/b":null,"count":18446744073709551615}"#).unwrap();
+    let expected = to_vec(&row);
+    assert_eq!(
+        write_record(&row, expected.len()).unwrap().as_bytes(),
+        expected
+    );
+    assert!(
+        matches!(write_record(&row, expected.len() - 1), Err(WriteError::Bytes { limit }) if limit == expected.len() as u64 - 1)
+    );
+    assert_eq!(from(r#"{"count":0}"#).unwrap().values, Vec::<Value>::new());
+    let absent = from(r#"{"extra":1,"a/b":1,"a\/b":2}"#).unwrap_err();
+    assert_eq!(absent.message(), "missing field `count`");
+    let repeated = from(r#"{"extra":1,"a/b":1,"a\/b":2,"count":0}"#).unwrap_err();
+    assert_eq!(repeated.pointer(), "/a~1b");
+    assert_eq!(repeated.message(), "duplicate field `a/b`");
+    let unknown = from(r#"{"extra":1,"count":0,"other":2}"#).unwrap_err();
+    assert!(unknown.message().starts_with("unknown field `extra`"));
+}
+
+/// A derived field retains the complete integer and its conversion cause
+/// through a sequence, without allocating during borrowed inspection.
+#[test]
+fn numeric_refusals_keep_operands_paths_and_native_causes() {
+    use purrdf_model::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+    #[derive(Debug, purrdf_model::Model)]
+    struct Narrow {
+        value: u8,
+    }
+
+    let json = Json::default();
+    let error = read::<Vec<Narrow>>(
+        &json,
+        br#"[{"value":340282366920938463463374607431768211455}]"#,
+    )
+    .unwrap_err();
+    let buffer = Vec::with_capacity(16);
+    let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+    let capture = Capture::read_with_buffer(&error, buffer);
+    assert_eq!(window.close().allocations, 0);
+    assert_eq!(capture.code, Capture::read(error.kind()).code);
+    let path = capture.records("path");
+    assert!(matches!(path[0].field("index"), ErrorValue::Unsigned(0)));
+    assert!(matches!(path[1].field("name"), ErrorValue::Text("value")));
+    let range = capture.child("cause");
+    assert!(matches!(
+        range.field("value"),
+        ErrorValue::Unsigned(u128::MAX)
+    ));
+    assert_eq!(range.child("cause").code, "integer-conversion-range");
+    assert!(
+        error
+            .source()
+            .unwrap()
+            .source()
+            .unwrap()
+            .is::<std::num::TryFromIntError>()
+    );
+    let negative = read::<i8>(&json, b"-170141183460469231731687303715884105728").unwrap_err();
+    assert!(matches!(
+        Capture::read(&negative).child("cause").field("value"),
+        ErrorValue::Signed(i128::MIN)
+    ));
+    let exponent = read::<f32>(&json, b"1e500").unwrap_err();
+    let cause = Capture::read(&exponent).child("cause");
+    assert!(matches!(cause.field("lexeme"), ErrorValue::Text("1e500")));
+    assert!(matches!(cause.field("bits"), ErrorValue::Unsigned(32)));
+    assert!(
+        exponent
+            .source()
+            .unwrap()
+            .source()
+            .unwrap()
+            .is::<purrdf_lex::json::Error>()
+    );
+    assert_eq!(
+        read::<Vec<Narrow>>(&json, br#"[{"value":255}]"#).unwrap()[0].value,
+        255
+    );
 }
 
 #[test]
@@ -43,6 +175,63 @@ fn json_integer_lexemes_and_rust_ranges_stay_exact() {
     assert!(read::<u8>(&json, b"1e0").is_err());
     assert_eq!(read::<u8>(&json, b"0").unwrap(), 0);
     assert!(read::<u8>(&json, b"-0").is_err());
+}
+
+/// Exact endpoints must survive the signed and unsigned event paths in both codecs.
+#[test]
+fn integer_endpoints_and_adjacent_overflow() {
+    fn check<
+        T: Copy + Encode + for<'de> purrdf_model::Decode<'de> + std::fmt::Debug + PartialEq,
+    >(
+        codec: &impl Codec,
+        value: T,
+    ) {
+        let mut out = Vec::new();
+        encode(codec, &value, &mut out).unwrap();
+        assert_eq!(read::<T>(codec, &out).unwrap(), value);
+    }
+    macro_rules! widths {
+        ($($ty:ty),+) => {$(
+            for value in [<$ty>::MIN, <$ty>::MAX] {
+                check(&Json::default(), value);
+                check(&Cbor::default(), value);
+            }
+            let above = (i128::from(<$ty>::MAX) + 1).to_string();
+            let below = (i128::from(<$ty>::MIN) - 1).to_string();
+            for invalid in [above, below] {
+                assert!(read::<$ty>(&Json::default(), invalid.as_bytes()).is_err());
+            }
+        )+};
+    }
+    widths!(i8, i16, i32, i64, u8, u16, u32, u64);
+    check(&Json::default(), isize::MAX);
+    check(&Cbor::default(), isize::MAX);
+    let above = (isize::MAX as i128 + 1).to_string();
+    assert!(read::<isize>(&Json::default(), above.as_bytes()).is_err());
+}
+
+/// Preserve signed zero, subnormals and the largest finite floats without widening.
+#[test]
+fn json_float_and_character_boundaries() {
+    let json = Json::default();
+    macro_rules! floats {
+        ($ty:ty, $overflow:literal) => {
+            for value in [-0.0, <$ty>::from_bits(1), <$ty>::MIN_POSITIVE, <$ty>::MAX] {
+                let mut out = Vec::new();
+                encode(&json, &value, &mut out).unwrap();
+                assert_eq!(read::<$ty>(&json, &out).unwrap().to_bits(), value.to_bits());
+            }
+            assert!(read::<$ty>(&json, $overflow).is_err());
+            assert!(encode(&json, &<$ty>::INFINITY, &mut Vec::new()).is_err());
+        };
+    }
+    floats!(f32, b"3.5e38");
+    floats!(f64, b"1.8e308");
+    assert_eq!(read::<char>(&json, br#""\ud83d\udc08""#).unwrap(), '🐈');
+    assert!(read::<char>(&json, br#""ab""#).is_err());
+    assert!(read::<char>(&json, br#""""#).is_err());
+    read::<()>(&json, b"null").unwrap();
+    assert!(read::<()>(&json, b"false").is_err());
 }
 
 #[test]
@@ -234,6 +423,15 @@ fn cbor_distinguishes_borrowed_text_and_bytes_and_preserves_nested_option() {
         read::<Cow<'_, [u8]>>(&cbor, &[0x5f, 0x41, 0xff, 0x41, 0x00, 0xff]).unwrap(),
         Cow::Owned(value) if value == [0xff, 0x00]
     ));
+    let binary = purrdf_model::Bytes(vec![0xff, 0]);
+    assert_eq!(
+        read::<purrdf_model::Bytes>(&cbor, &[0x5f, 0x41, 0xff, 0x41, 0x00, 0xff]).unwrap(),
+        binary
+    );
+    let mut encoded = Vec::new();
+    encode(&cbor, &binary, &mut encoded).unwrap();
+    assert_eq!(encoded, [0x42, 0xff, 0]);
+    assert!(read::<Vec<u8>>(&cbor, &encoded).is_err());
     // Text chunks must each be UTF-8, even when their concatenation is valid.
     assert!(read::<Cow<'_, str>>(&cbor, &[0x7f, 0x61, 0xc3, 0x61, 0xa9, 0xff]).is_err());
     assert_eq!(
@@ -263,6 +461,12 @@ fn cbor_typed_float_preserves_bits_outside_ordinary_validator_contract() {
     let refused = check_encoding(&json, &Reading { value: nan }).unwrap_err();
     assert_eq!(refused.path().unwrap(), &[PathSegment::Field("value")]);
     assert!(matches!(refused.kind(), ModelErrorKind::Mismatch { .. }));
+    assert!(matches!(
+        purrdf_testkit::error_capture::Capture::read(&refused)
+            .child("detail")
+            .field("value"),
+        purrdf_model::error::ErrorValue::Float32Bits(0xff81_0012)
+    ));
     check_encoding(&codec, &Reading { value: nan }).unwrap();
 
     let mut bytes = Vec::new();

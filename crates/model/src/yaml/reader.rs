@@ -5,7 +5,6 @@ use std::borrow::Cow;
 
 use purrdf_lex::{
     allocation::{Ceiling, Memory},
-    json::Number,
     yaml as lex,
 };
 
@@ -169,10 +168,18 @@ impl<'arena, 'input, 'values> Reader<'arena, 'input, 'values> {
         path: &ModelPath<'_>,
         scalar: &lex::SyntaxScalar,
     ) -> Result<Cow<'input, str>, ModelError> {
-        if let Some(raw) = self.syntax.raw(scalar.raw)
-            && raw == scalar.text
-        {
-            return Ok(Cow::Borrowed(raw));
+        if let Some(raw) = self.syntax.raw(scalar.raw) {
+            if raw == scalar.text {
+                return Ok(Cow::Borrowed(raw));
+            }
+            // Borrow an unescaped quoted payload only when it equals the
+            // parser's normalized scalar byte for byte.
+            if let [quote @ (b'"' | b'\''), .., end] = raw.as_bytes()
+                && quote == end
+                && raw[1..raw.len() - 1] == scalar.text
+            {
+                return Ok(Cow::Borrowed(&raw[1..raw.len() - 1]));
+            }
         }
         self.core
             .copy_text(&scalar.text, self.at)
@@ -190,13 +197,15 @@ impl<'arena, 'input, 'values> Reader<'arena, 'input, 'values> {
         let occurrence = syntax
             .node(item.id)
             .ok_or_else(|| ModelError::mismatch(path, "admitted YAML occurrence"))?;
-        let resolved = syntax
-            .resolve_alias(item.id)
-            .and_then(|id| syntax.node(id))
-            .ok_or_else(|| ModelError::mismatch(path, "admitted YAML alias target"))?;
-        if matches!(occurrence.kind, lex::NodeKind::Alias { .. }) {
+        let resolved = if matches!(occurrence.kind, lex::NodeKind::Alias { .. }) {
             item.alias_at = item.alias_at.or(Some(occurrence.span.start));
-        }
+            syntax
+                .resolve_alias(item.id)
+                .and_then(|id| syntax.node(id))
+                .ok_or_else(|| ModelError::mismatch(path, "admitted YAML alias target"))?
+        } else {
+            occurrence
+        };
         self.at = item.alias_at.unwrap_or(occurrence.span.start);
         let shape = match hint {
             ReadHint::Value(shape) => Some(shape),
@@ -288,7 +297,13 @@ impl<'arena, 'input, 'values> Reader<'arena, 'input, 'values> {
                 }
             }
             lex::CoreScalar::Bool(value) => Scalar::Bool(value),
-            lex::CoreScalar::Number(value) => number(path, shape, value)?,
+            lex::CoreScalar::Number(value) => crate::json::project_number(
+                path,
+                shape,
+                value.as_number_ref(),
+                "representable YAML number",
+                || None,
+            )?,
             lex::CoreScalar::Text(_) => {
                 let lex::NodeKind::Scalar(scalar) = &resolved.kind else {
                     return Err(ModelError::mismatch(path, "YAML text scalar"));
@@ -345,34 +360,4 @@ impl<'input> ValueReader<'input> for Reader<'_, 'input, '_> {
             Step::Finished => Ok(None),
         }
     }
-}
-
-fn number(
-    path: &ModelPath<'_>,
-    shape: Option<Shape>,
-    value: &Number,
-) -> Result<Scalar<'static>, ModelError> {
-    let scalar = match shape {
-        Some(Shape::Signed(_)) => value.as_i128().map(Scalar::Signed),
-        Some(Shape::Unsigned(_)) => value.lexeme().parse::<u128>().ok().map(Scalar::Unsigned),
-        Some(Shape::Float32) => value
-            .lexeme()
-            .parse::<f32>()
-            .ok()
-            .filter(|value| value.is_finite())
-            .map(Scalar::Float32),
-        Some(Shape::Float64) => {
-            let value = value.as_f64();
-            value.is_finite().then_some(Scalar::Float64(value))
-        }
-        _ if value.is_integer() => value
-            .as_i128()
-            .map(Scalar::Signed)
-            .or_else(|| value.lexeme().parse::<u128>().ok().map(Scalar::Unsigned)),
-        _ => {
-            let value = value.as_f64();
-            value.is_finite().then_some(Scalar::Float64(value))
-        }
-    };
-    scalar.ok_or_else(|| ModelError::malformed(path, "representable YAML number", Refusal::Number))
 }

@@ -328,7 +328,7 @@ impl ResearchObjectIdentity {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for ResearchObjectIdentity as "struct ResearchObjectIdentity" {
+purrdf_model::json_record!(impl FromJson for ResearchObjectIdentity as "struct ResearchObjectIdentity" {
     "dataset_iri" => dataset_iri: required::<String>,
     "entity_base_iri" => entity_base_iri: required::<String>,
 } => ResearchObjectIdentity::new);
@@ -409,7 +409,7 @@ impl ResearchObjectPolicy {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for ResearchObjectPolicy as "struct ResearchObjectPolicy" {
+purrdf_model::json_record!(impl FromJson for ResearchObjectPolicy as "struct ResearchObjectPolicy" {
     "limits" => limits: required,
     "max_records" => max_records: required,
     "max_entities" => max_entities: required,
@@ -465,7 +465,7 @@ impl ResearchObjectConfig {
     }
 }
 
-purrdf_lex::json_record!(ResearchObjectConfig as "struct ResearchObjectConfig" {
+purrdf_model::json_record!(ResearchObjectConfig as "struct ResearchObjectConfig" {
     "roles" => roles: required,
     "identity" => identity: required,
     "policy" => policy: required,

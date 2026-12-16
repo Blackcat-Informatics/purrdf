@@ -299,7 +299,8 @@ enum Segment {
 /// Append the steps in `at` to the path an error already carries, keeping
 /// any storage refusal that replaced the path.
 fn locate(mut error: ModelError, at: &[Segment]) -> ModelError {
-    if let Ok(path) = &mut error.path {
+    if let Ok(location) = &mut error.path {
+        let path = &mut location.segments;
         let mut resident = Resident;
         let mut memory = Memory::resume(&mut resident, path.capacity() * size_of::<PathSegment>());
         for segment in at {

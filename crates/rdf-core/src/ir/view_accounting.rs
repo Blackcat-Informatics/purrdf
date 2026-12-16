@@ -105,6 +105,52 @@ impl ViewStats {
     }
 }
 
+#[derive(Debug)]
+struct RetentionLimit {
+    dimension: &'static str,
+    actual: usize,
+    limit: usize,
+}
+
+impl std::fmt::Display for RetentionLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "view retains {} {}, limit is {}",
+            self.actual, self.dimension, self.limit
+        )
+    }
+}
+
+impl std::error::Error for RetentionLimit {}
+
+impl purrdf_hash::error::StructuredError for RetentionLimit {
+    fn visit<'e>(&'e self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'e>) {
+        use purrdf_hash::error::ErrorValue;
+        let count = if matches!(self.dimension, "payload bytes" | "auxiliary bytes") {
+            ErrorValue::ByteCount
+        } else {
+            ErrorValue::Unsigned
+        };
+        visitor.variant("view-retention-limit");
+        visitor.value(Some("dimension"), ErrorValue::Text(self.dimension));
+        visitor.value(Some("actual"), count(self.actual as u128));
+        visitor.value(Some("limit"), count(self.limit as u128));
+    }
+}
+
+impl RetentionLimit {
+    #[cold]
+    fn diagnostic(self) -> Result<RdfDiagnostic, purrdf_lex::allocation::StorageError> {
+        use purrdf_lex::allocation::{Memory, Resident, retain_native_cause};
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let error =
+            RdfDiagnostic::try_error_with_memory("view-retention-limit", &self, &mut memory)?;
+        error.with_native_cause(retain_native_cause(self)?, &mut memory)
+    }
+}
+
 impl ViewLimits {
     pub(crate) fn check(self, stats: &ViewStats) -> Result<(), RdfDiagnostic> {
         for (name, actual, limit) in [
@@ -123,10 +169,12 @@ impl ViewLimits {
             ),
         ] {
             if actual > limit {
-                return Err(RdfDiagnostic::error(
-                    "view-retention-limit",
-                    format!("view retains {actual} {name}, limit is {limit}"),
-                ));
+                return Err(RetentionLimit {
+                    dimension: name,
+                    actual,
+                    limit,
+                }
+                .diagnostic()?);
             }
         }
         Ok(())

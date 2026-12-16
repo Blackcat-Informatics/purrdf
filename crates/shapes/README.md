@@ -495,7 +495,7 @@ allocations(N) == CHANGE_PATH_CONSTANT + per_focus_node * N
 `per_focus_node` is measured and asserted EXACTLY, at `N` and at `2N`, in
 `tests/sparql_path_alloc.rs`: **41** for a `sh:sparql` SELECT constraint, **95**
 for a custom `sh:ask` component over a two-valued path, **53** for a custom
-`sh:select` component, and **93** for a `sh:expression` function call over two
+`sh:select` component, and **89** for a `sh:expression` function call over two
 argument tuples.
 
 Two properties of that term are worth separating from its size. It is **flat in

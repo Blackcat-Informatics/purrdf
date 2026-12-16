@@ -137,11 +137,13 @@ pub mod cbor;
 mod codec;
 mod collection;
 mod describe;
+pub mod edit;
 mod external;
 pub mod json;
 pub mod layout;
 mod primitive;
 mod record;
+pub mod stream;
 mod value;
 pub mod xml;
 pub mod yaml;
@@ -153,6 +155,7 @@ pub use describe::{
     Shape, VariantAlias, VariantDescription, VariantPayload,
 };
 pub use external::{DocumentAccount, DocumentStorage, ExternalEnumReader, ExternalEnumWriter};
+pub use primitive::Bytes;
 pub use record::{
     DecodeRecord, EncodeRecord, FieldClaim, RecordNames, check_record_name, check_record_names,
     decode_record, read_field, read_model_end, read_position, read_record_fields,
@@ -238,7 +241,32 @@ impl ModelPath<'_> {
         self.step
     }
 
-    fn capture(&self) -> Result<Vec<PathSegment>, StorageError> {
+    /// Borrow the declared name if this step is a record field and the
+    /// emitted key matches it exactly. Dynamic keys carry no static lifetime.
+    pub fn field_name(&self, emitted: &str) -> Option<&'static str> {
+        match self.step {
+            Some((_, PathStep::Field(name))) if name == emitted => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Retain a matching declared name or copy a dynamic key into admitted storage.
+    ///
+    /// # Errors
+    /// Returns the original storage failure if the copy cannot be retained.
+    pub fn retain_name<S: purrdf_lex::allocation::Admission + ?Sized>(
+        &self,
+        name: &str,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<std::borrow::Cow<'static, str>, StorageError> {
+        use std::borrow::Cow;
+        match self.field_name(name) {
+            Some(name) => Ok(Cow::Borrowed(name)),
+            None => memory.string(name).map(Cow::Owned),
+        }
+    }
+
+    fn capture(&self) -> Result<Location, StorageError> {
         let mut admission = Resident;
         let mut memory = Memory::new(&mut admission);
         let mut segments = Vec::new();
@@ -253,7 +281,10 @@ impl ModelPath<'_> {
             cursor = parent;
         }
         segments.reverse();
-        Ok(segments)
+        Ok(Location {
+            segments,
+            detail: None,
+        })
     }
 }
 
@@ -280,8 +311,31 @@ fn format_path(
 /// Why a value could not be encoded or decoded, with the path where it failed.
 #[derive(Debug)]
 pub struct ModelError {
-    path: Result<Vec<PathSegment>, StorageError>,
+    path: Result<Location, StorageError>,
     kind: ModelErrorKind,
+}
+
+#[derive(Debug)]
+struct Location {
+    segments: Vec<PathSegment>,
+    detail: Option<Box<Detail>>,
+}
+
+#[derive(Debug)]
+enum Detail {
+    Float32(u32),
+    Float64(u64),
+    Count { declared: usize, actual: usize },
+    Depth { limit: usize, attempted: u128 },
+}
+
+impl StructuredError for Detail {
+    purrdf_hash::error_visit! {
+        Float32(bits) => "model-nonfinite-f32" { "value" => Value(ErrorValue::Float32Bits(*bits)) },
+        Float64(bits) => "model-nonfinite-f64" { "value" => Value(ErrorValue::Float64Bits(*bits)) },
+        Count { declared, actual } => "model-member-count" { "declared" => Unsigned(*declared as u128), "actual" => Unsigned(*actual as u128) },
+        Depth { limit, attempted } => "model-depth" { "limit" => Unsigned(*limit as u128), "attempted" => Unsigned(*attempted) },
+    }
 }
 
 /// The reason a [`ModelError`] was raised.
@@ -324,6 +378,20 @@ impl ModelError {
         Self {
             path: path.capture(),
             kind: ModelErrorKind::Mismatch { expected },
+        }
+    }
+
+    #[cold]
+    fn detailed(path: &ModelPath<'_>, expected: &'static str, detail: Detail) -> Self {
+        match Memory::new(&mut Resident).boxed(detail) {
+            Ok(detail) => {
+                let mut error = Self::mismatch(path, expected);
+                if let Ok(location) = &mut error.path {
+                    location.detail = Some(detail);
+                }
+                error
+            }
+            Err(cause) => Self::storage(path, cause),
         }
     }
 
@@ -386,7 +454,10 @@ impl ModelError {
     /// Return the original diagnostic storage refusal if the path could not
     /// be retained. The model failure and its cause remain available.
     pub fn path(&self) -> Result<&[PathSegment], StorageError> {
-        self.path.as_deref().map_err(|cause| *cause)
+        self.path
+            .as_ref()
+            .map(|location| location.segments.as_slice())
+            .map_err(|cause| *cause)
     }
 
     /// The reason for the failure.
@@ -434,35 +505,46 @@ impl std::error::Error for ModelError {
     }
 }
 
-impl StructuredError for ModelError {
+impl StructuredError for ModelErrorKind {
     fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
-        match &self.kind {
-            ModelErrorKind::Mismatch { expected } => {
+        match self {
+            Self::Mismatch { expected } => {
                 visitor.variant("model.mismatch");
                 visitor.value(Some("expected"), ErrorValue::Code(expected));
             }
-            ModelErrorKind::Sink(error) => {
+            Self::Sink(error) => {
                 visitor.variant("model.sink");
                 visitor.value(Some("cause"), ErrorValue::Cause(error));
             }
-            ModelErrorKind::Malformed { expected, cause } => {
+            Self::Malformed { expected, cause } => {
                 visitor.variant("model.malformed");
                 visitor.value(Some("expected"), ErrorValue::Code(expected));
                 visitor.value(Some("cause"), ErrorValue::Cause(cause.as_ref()));
             }
-            ModelErrorKind::InputLimit { actual, maximum } => {
+            Self::InputLimit { actual, maximum } => {
                 visitor.variant("model.input-limit");
                 visitor.value(Some("actual"), ErrorValue::ByteCount(*actual as u128));
                 visitor.value(Some("maximum"), ErrorValue::ByteCount(*maximum as u128));
             }
-            ModelErrorKind::TrailingInput => visitor.variant("model.trailing-input"),
-            ModelErrorKind::Storage(cause) => {
+            Self::TrailingInput => visitor.variant("model.trailing-input"),
+            Self::Storage(cause) => {
                 visitor.variant("model.storage");
                 visitor.value(Some("cause"), ErrorValue::Cause(cause));
             }
         }
+    }
+}
+
+impl StructuredError for ModelError {
+    fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
+        self.kind.visit(visitor);
         let segments = match &self.path {
-            Ok(segments) => segments,
+            Ok(location) => {
+                if let Some(detail) = &location.detail {
+                    visitor.value(Some("detail"), ErrorValue::Record(&**detail));
+                }
+                &location.segments
+            }
             Err(cause) => {
                 visitor.value(Some("path"), ErrorValue::Cause(cause));
                 return;
@@ -490,6 +572,30 @@ impl StructuredError for ModelError {
     }
 }
 
+#[derive(Debug)]
+struct SinkCount {
+    offered: usize,
+    accepted: usize,
+}
+
+impl fmt::Display for SinkCount {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(if self.accepted == 0 {
+            "sink accepted no bytes"
+        } else {
+            "sink reported more bytes than it was offered"
+        })
+    }
+}
+impl std::error::Error for SinkCount {}
+impl StructuredError for SinkCount {
+    purrdf_hash::error_visit! {
+        @record self { offered, accepted } => "model-sink-count" {
+            "offered" => ByteCount(self.offered as u128), "accepted" => ByteCount(self.accepted as u128)
+        }
+    }
+}
+
 /// A caller-owned destination for encoded bytes.
 ///
 /// A sink may accept fewer bytes than offered. [`Sink::write_all_bytes`] loops
@@ -511,25 +617,30 @@ pub trait Sink {
     /// The sink retains the prefix accepted before a failure.
     fn write_all_bytes(&mut self, mut bytes: &[u8]) -> std::io::Result<()> {
         while !bytes.is_empty() {
-            match self.write_some(bytes) {
-                Ok(0) => {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::WriteZero,
-                        "sink accepted no bytes",
-                    ));
-                }
-                Ok(taken) if taken <= bytes.len() => bytes = &bytes[taken..],
-                Ok(_) => {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "sink reported more bytes than it was offered",
-                    ));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
-            }
+            let count = accepted(bytes.len(), self.write_some(bytes))?;
+            bytes = &bytes[count..];
         }
         Ok(())
+    }
+}
+
+#[cold]
+fn invalid_count(offered: usize, accepted: usize) -> std::io::Error {
+    let kind = if accepted == 0 {
+        std::io::ErrorKind::WriteZero
+    } else {
+        std::io::ErrorKind::InvalidData
+    };
+    error::io_error(kind, SinkCount { offered, accepted })
+}
+
+#[inline]
+fn accepted(offered: usize, result: std::io::Result<usize>) -> std::io::Result<usize> {
+    match result {
+        Ok(count) if (1..=offered).contains(&count) => Ok(count),
+        Ok(accepted) => Err(invalid_count(offered, accepted)),
+        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => Ok(0),
+        Err(error) => Err(error),
     }
 }
 

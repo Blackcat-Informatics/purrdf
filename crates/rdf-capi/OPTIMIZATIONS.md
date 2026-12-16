@@ -89,3 +89,9 @@ Governors bound work and memory at the cost of per-step accounting. Callback
 serialization lowers peak memory and moves chunk handling into the caller.
 
 There is no benchmark in this crate directory; no throughput number is stated here.
+
+## Structured diagnostics
+
+Projection and SHACL product refusals keep their native causes until the
+C diagnostic boundary. Read the structured cause for field pointers and
+operands. The success path does no diagnostic rendering.

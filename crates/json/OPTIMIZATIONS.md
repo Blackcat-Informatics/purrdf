@@ -99,3 +99,11 @@ guarantees. The allocation figures come from
 corpus figures from `cargo bench -p purrdf-json --bench ordered_json_corpus
 --profile dev -- /path/to/corpus`; run the latter on your own files to measure
 your input. `--bench ordered_json` reports latency only.
+
+## Typed source edits
+
+`Document::edit` resolves changes against the original JSON occurrences.
+An empty batch lends the original text. A changed batch checks for overlap
+before streaming replacements and untouched runs into one bounded buffer. The revised source is
+analyzed under the same profile and decoded into the requested type before
+it is returned. Use fresh encoding when presentation does not matter.

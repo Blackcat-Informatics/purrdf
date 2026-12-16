@@ -787,6 +787,13 @@ enum Spelling {
     Short(u8),
     Hex(u8, usize),
 }
+/// Whether the default double-quoted spelling copies the entire body verbatim.
+#[must_use]
+pub fn unescaped_double_quoted_body(text: &str) -> bool {
+    text.chars()
+        .all(|c| matches!(double_spelling(c, EscapeSet::ALL), Some(Spelling::Raw)))
+}
+
 fn double_spelling(c: char, escapes: EscapeSet) -> Option<Spelling> {
     if is_printable(c) && !is_break(c) && !matches!(c, '\u{feff}' | '"' | '\\') {
         return Some(Spelling::Raw);

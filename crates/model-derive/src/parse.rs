@@ -52,6 +52,7 @@ pub(crate) struct Field {
 #[derive(Default)]
 pub(crate) struct Attributes {
     pub(crate) crate_path: Option<String>,
+    pub(crate) resource: Option<String>,
     pub(crate) rename: Option<Name>,
     pub(crate) aliases: Vec<Name>,
     pub(crate) default: Option<DefaultValue>,
@@ -164,6 +165,12 @@ pub(crate) fn parse(input: TokenStream) -> Result<Item> {
         }
         _ => return Err(Diagnostic::new(keyword.span(), "invalid Model declaration")),
     };
+    if attributes.resource.is_some() && !matches!(body, Body::Struct(Fields::Record(_))) {
+        return Err(Diagnostic::new(
+            keyword.span(),
+            "a resource mapping requires a named record",
+        ));
+    }
     match &body {
         Body::Struct(fields) => collect_field_path_identifiers(fields, &mut identifiers),
         Body::Enum(variants) => {
@@ -194,7 +201,7 @@ fn collect_path_identifiers(attrs: &Attributes, names: &mut BTreeSet<String>) {
         Some(DefaultValue::Function(path)) => Some(path),
         _ => None,
     };
-    for path in [&attrs.crate_path, &attrs.with]
+    for path in [&attrs.crate_path, &attrs.with, &attrs.resource]
         .into_iter()
         .filter_map(Option::as_ref)
         .chain(default)
@@ -540,6 +547,7 @@ fn attributes(attrs: &[Attribute], context: Context) -> Result<Attributes> {
             ));
         }
         match (context, key) {
+            (Context::Struct, "resource") => parsed.resource = Some(path_value(attr)?),
             (Context::Struct | Context::Enum, "crate") => {
                 parsed.crate_path = Some(path_value(attr)?);
             }

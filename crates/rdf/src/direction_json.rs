@@ -13,8 +13,8 @@ use purrdf_lex::json::Value;
 use purrdf_lex::json::record::DecodeError;
 
 /// A base direction as its lowercase token, `None` as `null`.
-pub(crate) fn direction_to_json(direction: Option<RdfTextDirection>) -> Value {
-    direction.map_or(Value::Null, |direction| Value::from(direction.as_str()))
+pub(crate) fn direction_to_json(direction: Option<RdfTextDirection>) -> Option<&'static str> {
+    direction.map(RdfTextDirection::as_str)
 }
 
 /// A base direction read from its lowercase token.

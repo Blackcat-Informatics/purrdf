@@ -220,44 +220,9 @@ fn bench(c: &mut Bench) {
     }
     group.finish();
 }
-const SELECTED_GRAPH: &str = "https://example.org/selected";
-
-fn named_graph_data(rows: usize) -> Arc<RdfDataset> {
-    let mut builder = RdfDatasetBuilder::new();
-    let predicate = builder.intern_iri("https://example.org/value").unwrap();
-    let rdf_type = builder.intern_iri(purrdf_iri::vocab::rdf::TYPE).unwrap();
-    let subclass = builder
-        .intern_iri(purrdf_iri::vocab::rdfs::SUB_CLASS_OF)
-        .unwrap();
-    let child = builder.intern_iri("https://example.org/Child").unwrap();
-    let parent = builder.intern_iri("https://example.org/Parent").unwrap();
-    let selected = builder.intern_iri(SELECTED_GRAPH).unwrap();
-    let sibling = builder.intern_iri("https://example.org/sibling").unwrap();
-    let good = builder.intern_literal(RdfLiteral::simple("good")).unwrap();
-    let bad = builder.intern_literal(RdfLiteral::simple("bad")).unwrap();
-    builder
-        .push_quad(child, subclass, parent, Some(selected))
-        .unwrap();
-    for row in 0..rows {
-        let subject = builder
-            .intern_iri(&format!("https://example.org/subject{row}"))
-            .unwrap();
-        builder
-            .push_quad(subject, rdf_type, child, Some(selected))
-            .unwrap();
-        builder
-            .push_quad(subject, predicate, good, Some(selected))
-            .unwrap();
-        builder
-            .push_quad(subject, predicate, bad, Some(sibling))
-            .unwrap();
-        builder
-            .push_annotation_in_graph(subject, predicate, bad, Some(sibling))
-            .unwrap();
-        builder.push_quad(subject, predicate, bad, None).unwrap();
-    }
-    builder.freeze().expect("named-graph data")
-}
+#[path = "support/resource_graph.rs"]
+mod resource_graph;
+use resource_graph::{SELECTED_GRAPH, named_graph_data};
 
 fn composite_selection(source: &Arc<RdfDataset>) -> ShaclDatasetView {
     let limits = ViewLimits::default();
@@ -277,11 +242,7 @@ fn composite_selection(source: &Arc<RdfDataset>) -> ShaclDatasetView {
 }
 
 fn named_graph_bench(c: &mut Bench) {
-    let shapes = Arc::new(parse_shapes(
-        "@prefix sh: <http://www.w3.org/ns/shacl#> . <https://example.org/Shape> a sh:NodeShape; sh:targetClass <https://example.org/Parent>; sh:property [ sh:path <https://example.org/value>; sh:minCount 1; sh:maxCount 1 ] .",
-        None,
-    ).expect("named-graph shapes"));
-    let prepared = PreparedShapes::new(shapes);
+    let prepared = resource_graph::preparation();
     let mut group = c.benchmark_group("shacl_named_graph");
     for rows in [100, 10_000] {
         let source = named_graph_data(rows);
@@ -312,6 +273,34 @@ fn named_graph_bench(c: &mut Bench) {
             .validate()
             .expect("native report")
             .to_ntriples();
+        let selected = purrdf_core::GraphSelector::Named(TermValue::iri(SELECTED_GRAPH));
+        let validate = || {
+            let cold = PreparedShapes::new(Arc::clone(prepared.shapes()));
+            purrdf_shapes::rust_model::validate_resource_graph(&source, &selected, &cold)
+                .expect("resource graph validation")
+        };
+        assert_eq!(validate().to_ntriples(), expected);
+        group.bench_with_input(BenchmarkId::new("resource_graph", rows), &source, |b, _| {
+            b.iter(|| std::hint::black_box(validate()));
+        });
+        let union = ShaclDatasetView::project(Arc::clone(&source));
+        group.bench_with_input(BenchmarkId::new("union_scan", rows), &union, |b, view| {
+            b.iter(|| std::hint::black_box(view.quads().count()));
+        });
+        group.bench_with_input(
+            BenchmarkId::new("union_estimate", rows),
+            &union,
+            |b, view| {
+                b.iter(|| {
+                    std::hint::black_box(view.cardinality_estimate(
+                        None,
+                        None,
+                        None,
+                        GraphMatch::Any,
+                    ))
+                });
+            },
+        );
         for (name, view) in &views {
             let validator = prepared.bind_view(Arc::clone(view)).expect("binding");
             assert_eq!(

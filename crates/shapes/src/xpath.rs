@@ -555,6 +555,17 @@ impl XPathPreparedShapes {
         crate::engine::governed_validation(governors, || self.bind_dataset(data)?.validate())
     }
 
+    /// Bind a shared native dataset and validate it under one SPARQL budget.
+    /// # Errors
+    /// Returns admission, target, pattern and constraint failures.
+    pub fn validate_shared_dataset_with_governors(
+        &self,
+        data: Arc<RdfDataset>,
+        governors: &purrdf_sparql_eval::QueryGovernors,
+    ) -> Result<GovernedValidation, XPathValidationError> {
+        crate::engine::governed_validation(governors, || self.bind_shared_dataset(data)?.validate())
+    }
+
     fn bound(
         &self,
         operation: impl FnOnce(

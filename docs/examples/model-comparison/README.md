@@ -78,46 +78,32 @@ shared JSON workload.
 
 ## Recorded results
 
-Conditions: `rustc 1.102.0-nightly (2026-11-16)`, x86_64 Linux 7.3, AMD
-Ryzen AI Max+ 395 with 32 logical CPUs and the `performance` governor,
-`serde 1.0.230` and `serde_json 1.0.157`, the `[profile.bench]` above
-(`opt-level = 3`, fat LTO, one codegen unit). The process was not pinned to a
-CPU. Each timing value is the median of 100 samples. The allocation figures
-are exact counts for one operation of each executable's counting allocator.
-The target was the host triple `x86_64-unknown-linux-gnu` with no `--target`,
-built by `rustc 1.102.0-nightly (5df8c02af 2026-11-16)`. The run did not
-record `RUSTFLAGS` or a Cargo configuration, so any flags the managed Cargo
-wrapper applied are unknown.
-
-Throughput is bytes of JSON per second. Decode borrows each host name from
-the input, and encode writes into a fresh buffer.
+The comparison uses `rustc 1.102.0-nightly (5df8c02af 2026-11-16)` on
+x86_64 Linux 7.3 with an AMD Ryzen AI Max+ 395. The isolated bench profile
+uses optimization level 3, fat LTO and one code generation unit.
+The comparison dependencies are `serde 1.0.230` and `serde_json 1.0.157`.
+These are shared-host runs without CPU pinning. The wrapper controls build
+flags. Timing uses the middle estimate over 100 samples per operation.
+Decode borrows each host name from the input. Encode writes a fresh buffer.
 
 | Operation | Records | Derived | Handwritten | Serde |
 | --- | ---: | ---: | ---: | ---: |
-| Decode | 16 | 111.5 MiB/s | 105.5 MiB/s | 895.4 MiB/s |
-| Decode | 256 | 110.7 MiB/s | 102.7 MiB/s | 901.0 MiB/s |
-| Encode | 16 | 230.6 MiB/s | 139.8 MiB/s | 1.148 GiB/s |
-| Encode | 256 | 145.2 MiB/s | 153.9 MiB/s | 1.594 GiB/s |
+| Decode | 16 | 131.0 MiB/s | 98.03 MiB/s | 552.8 MiB/s |
+| Decode | 256 | 133.6 MiB/s | 103.0 MiB/s | 582.2 MiB/s |
+| Encode | 16 | 260.7 MiB/s | 254.1 MiB/s | 1.275 GiB/s |
+| Encode | 256 | 276.6 MiB/s | 287.5 MiB/s | 1.279 GiB/s |
 
-Allocation requests, requested bytes, retained bytes and peak working bytes
-for one operation:
+Each cell reports allocation requests, requested bytes, retained bytes
+and peak working bytes for one operation.
 
 | Operation | Records | Derived | Handwritten | Serde |
 | --- | ---: | --- | --- | --- |
-| Decode | 16 | 53, 9896, 384, 968 | 53, 9896, 384, 968 | 3, 672, 384, 384 |
-| Decode | 256 | 777, 155816, 6144, 6728 | 777, 155816, 6144, 6728 | 7, 12192, 6144, 6144 |
-| Encode | 16 | 121, 11816, 1024, 1807 | 121, 11816, 1024, 1807 | 8, 2040, 1024, 1024 |
-| Encode | 256 | 1805, 182456, 16384, 17167 | 1805, 182456, 16384, 17167 | 12, 32760, 16384, 16384 |
+| Decode | 16 | 6, 1200, 384, 912 | 6, 1200, 384, 912 | 3, 672, 384, 384 |
+| Decode | 256 | 10, 12720, 6144, 6672 | 10, 12720, 6144, 6672 | 7, 12192, 6144, 6144 |
+| Encode | 16 | 10, 2752, 1024, 1736 | 10, 2752, 1024, 1736 | 8, 2040, 1024, 1024 |
+| Encode | 256 | 14, 33472, 16384, 17096 | 14, 33472, 16384, 17096 | 12, 32760, 16384, 16384 |
 
-The derived and handwritten PurRDF mappings request identical allocations,
-and both retain the same bytes as Serde: the difference is in transient
-requests and in time. In this workload the PurRDF decoder takes about eight
-times as long as Serde and requests about 110 times as many allocations at 256
-records. The derive matches the handwritten mapping in allocations, and its decode
-throughput is within 8 percent. Encoding 16 records took 6.216 µs for the
-handwritten mapping and 3.767 µs for the derived one, although both request
-identical allocations and bytes and the 256-record results are close. That
-anomaly was not re-measured, so the equivalence of the handwritten encoder at
-16 records is not established.
-The comparison does not isolate the cause of the gap with a compiled-in
-Serde visitor.
+Both PurRDF mappings retain the same bytes as Serde. At 256 records they
+make three additional requests on decode and two on encode. Serde remains
+faster in both directions. The timing comparison does not isolate the
+cause or predict throughput on other workloads.

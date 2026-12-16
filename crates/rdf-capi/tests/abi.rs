@@ -1536,6 +1536,11 @@ fn projection_c_surface_rejects_write_only_lift_and_aliasing_outputs() {
         assert!(!error.is_null());
         let message = std::ffi::CStr::from_ptr(purrdf_error_message(error));
         assert!(message.to_bytes().windows(5).any(|bytes| bytes == b"scope"));
+        let native = purrdf::error::purrdf_error_native_cause_json(error);
+        assert!(!native.is_null());
+        let detail = std::ffi::CStr::from_ptr(native).to_str().unwrap();
+        assert!(detail.contains("rdf-projection"));
+        assert!(detail.contains("json-record-missing-field"));
         purrdf_error_free(error);
 
         let skos = CString::new("skos").unwrap();

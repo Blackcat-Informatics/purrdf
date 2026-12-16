@@ -19,7 +19,8 @@
 use core::marker::PhantomData;
 use std::borrow::Cow;
 
-use purrdf_core::{DatasetView, GraphSelector, RecordValues, TermValue};
+pub use purrdf_core::DatasetView;
+use purrdf_core::{GraphSelector, RecordValues, TermValue};
 use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_model::{Describe, DescriptionFn};
 use purrdf_xsd::XsdDatatype;
@@ -28,6 +29,8 @@ mod edit;
 mod error;
 mod layout;
 mod literal;
+mod model;
+pub use model::{NativeTerm, ResourceField};
 mod read;
 mod write;
 
@@ -108,10 +111,11 @@ impl<'a> Field<'a> {
 }
 
 /// The vocabulary and declared field contract of a resource type.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Mapping<'a> {
     class: &'a str,
     fields: &'a [Field<'a>],
+    by_name: Vec<usize>,
 }
 
 impl<'a> Mapping<'a> {
@@ -122,7 +126,27 @@ impl<'a> Mapping<'a> {
     /// Refuses invalid vocabulary, empty names, competing field bindings or
     /// a field that binds the class assertion's predicate.
     pub fn new(class: &'a str, fields: &'a [Field<'a>]) -> Result<Self, Fault> {
+        const LINEAR_FIELDS: usize = 12;
         validate_iri(class)?;
+        let mut by_name = Vec::new();
+        if fields.len() > LINEAR_FIELDS {
+            Memory::new(&mut Resident).reserve(&mut by_name, fields.len())?;
+            by_name.extend(0..fields.len());
+            by_name.sort_unstable_by_key(|&i| fields[i].predicate);
+            if by_name
+                .windows(2)
+                .any(|pair| fields[pair[0]].predicate == fields[pair[1]].predicate)
+            {
+                return Err(Fault::Mapping("field names and predicates must be unique"));
+            }
+            by_name.sort_unstable_by_key(|&i| fields[i].name);
+            if by_name
+                .windows(2)
+                .any(|pair| fields[pair[0]].name == fields[pair[1]].name)
+            {
+                return Err(Fault::Mapping("field names and predicates must be unique"));
+            }
+        }
         for (index, field) in fields.iter().enumerate() {
             validate_iri(field.predicate)?;
             if field.predicate == purrdf_iri::vocab::rdf::TYPE {
@@ -136,14 +160,19 @@ impl<'a> Mapping<'a> {
             if field.name.is_empty() {
                 return Err(Fault::Mapping("a field name is empty"));
             }
-            if fields[..index]
-                .iter()
-                .any(|earlier| earlier.name == field.name || earlier.predicate == field.predicate)
+            if by_name.is_empty()
+                && fields[..index].iter().any(|earlier| {
+                    earlier.name == field.name || earlier.predicate == field.predicate
+                })
             {
                 return Err(Fault::Mapping("field names and predicates must be unique"));
             }
         }
-        Ok(Self { class, fields })
+        Ok(Self {
+            class,
+            fields,
+            by_name,
+        })
     }
 
     /// The exact RDF class assertion required by this mapping.
@@ -157,11 +186,16 @@ impl<'a> Mapping<'a> {
     }
 
     fn field(&self, name: &'static str) -> Result<(usize, &Field<'a>), Fault> {
-        self.fields
-            .iter()
-            .enumerate()
-            .find(|(_, field)| field.name == name)
-            .ok_or(Fault::UnknownField(name))
+        let index = if self.by_name.is_empty() {
+            self.fields.iter().position(|field| field.name == name)
+        } else {
+            self.by_name
+                .binary_search_by_key(&name, |&i| self.fields[i].name)
+                .ok()
+                .map(|i| self.by_name[i])
+        }
+        .ok_or(Fault::UnknownField(name))?;
+        Ok((index, &self.fields[index]))
     }
 }
 
