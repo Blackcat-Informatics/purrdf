@@ -686,11 +686,17 @@ contracts and the implemented surfaces above are the basis for that growth.
 ```sh
 make metadata      # regenerate and verify projections and license bundles
 make check         # formatting, clippy, build, tests and hygiene
+make test-integration FIRST=purrdf-hnsw  # prioritize HNSW across all seven integration groups
 make bench         # report-only microbenchmarks
 make scale-corpus  # deterministic corpus generation
 make lubm          # comparison lane; native Rust generator, pinned external ontology/queries
 make watdiv        # comparison lane; frozen network dataset
 ```
+
+For earlier local feedback, set `FIRST` to one or more space-separated workspace
+package names. The integration groups with the most targets in those packages
+run first, with consumer targets breaking ties. The library, documentation,
+C ABI smoke and host gates remain separate.
 
 Consumers need stable Rust **1.98** or newer. Contributors use the nightly
 analysis toolchain declared in `rust-toolchain.toml`; the source uses no

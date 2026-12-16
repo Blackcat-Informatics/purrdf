@@ -71,7 +71,7 @@ simply not narrated here:
   FoQ posting indexes vs. an internal bitmap wavelet-matrix candidate.
 - `crates/purrdf/benches/purremb.rs` — `.purremb` validation, resident
   reopen, target and prefix access, exact/two-stage retrieval, streaming write,
-  binary64 access, and a one-million-chunk catalog.
+  64-bit floating-point access, and a one-million-chunk catalog.
 - `crates/purrdf/benches/purremb_alloc.rs` — one-shot allocation traffic and
   live-byte high-water probes over the same deterministic `.purremb` fixtures.
 - `crates/rdf-core/benches/csv.rs` — `purrdf_core::csv` read and write
@@ -706,14 +706,14 @@ deterministic fixtures without RNG, wall-clock values, local paths, or
 process-specific canonical input. The timed and allocation processes consume
 the exact same builders:
 
-- a 16,384-row x 384-coordinate binary32 matrix (27,267,328-byte artifact)
+- a 16,384-row x 384-coordinate single-precision matrix (27,267,328-byte artifact)
   with one stored matrix and raw-32, deterministic-L2-64, and
   deterministic-L2-384 Matryoshka spaces;
-- a 4,096-row x 128-coordinate binary64 matrix (4,722,368-byte artifact); and
+- a 4,096-row x 128-coordinate double-precision matrix (4,722,368-byte artifact)
 - exactly 1,000,000 digest-only chunk subjects distributed across 4,096
   retained document shards (217,642,688-byte artifact).
 
-The binary32 coordinates are a pure function of each `TargetId`. Coordinates
+The single-precision coordinates are a pure function of each `TargetId`. Coordinates
 after position 64 are correlated with the leading 64 coordinates, giving the
 fixture a deliberate nested-space shape. The retrieval comparison excludes the
 query row, obtains 128 candidates by an exact scan of the normalized
@@ -768,8 +768,8 @@ the one-million default.
 This `--quick` snapshot was measured on 2026-07-17 with rustc 1.96.1, Linux
 7.1.3, and an AMD Ryzen AI MAX+ 395 (16 cores / 32 threads). The host reports
 768 KiB L1d, 512 KiB L1i, 16 MiB L2, and 64 MiB L3 in aggregate. The 27.3 MB
-binary32 artifact fits within aggregate L3 while the 217.6 MB chunk catalog does
-not; both were resident in process memory. Values are Criterion point estimates
+single-precision artifact fits within aggregate L3. The 217.6 MB chunk catalog
+exceeds that capacity. Both were resident in process memory. Values are Criterion point estimates
 from one report-only run and are rounded. Sub-nanosecond target-by-row timing is
 an optimized tight-loop observation, not an end-to-end request latency.
 
@@ -1583,9 +1583,8 @@ corpus. That is an operator-driven, off-CI activity, and it should be
 **streamed into whatever consumes it rather than stored**: `SCALE_MODE=pipe`
 hands a loader the same bytes an unsharded run would have produced, and the
 default `stream` mode hands each shard to a sink and keeps nothing at all.
-`SCALE_MODE=files` exists for the operator who has a filesystem that can hold
-the run and a reason to keep it; it is opt-in, it demands an explicit
-`SCALE_OUT`, and no continuous-integration runner has the disk for it.
+Use `SCALE_MODE=files` with an explicit `SCALE_OUT` to retain the corpus on a
+filesystem with enough space. CI runners lack the disk capacity for this run.
 
 ### Sharding: what is a property of the algorithm, and what is not
 
@@ -2073,10 +2072,17 @@ it in 1.27 s, and extracted the seed in 1.70 s. The recorded job times were
 restoring the seed. The second includes the edit control. This measures Actions
 artifact transport, not cache-service latency or ordinary matrix wall time.
 
-Ordinary CI does not cache compiled Neoverse outputs. At the measurement
-review, the repository reported 408 cache entries and 10,748,886,524 active
-bytes against a configured 10 GB limit and seven-day retention. A seed of the
-measured size would add about 366 MB, and changing the shared assembly action
-would also rotate the existing x86 compiled-cache key. The measured reduction
-in compiler work does not establish that the additional archive fits the cache
-budget.
+Ordinary CI stores separate compiled outputs for `aarch64`,
+`aarch64-neoverse-v1` and `x86_64-v4`. The lookup binds the compiler, runner
+image, producer, manifests and build environment. Both Arm configurations
+also bind the cross tools, packages and installed headers. Only exact hits
+restore Cargo outputs together with their assembly receipts. Cargo checks
+source content and the gate validates each receipt and produces a new report.
+Every configuration can build independently on a miss.
+
+Only successful jobs on pushes to main publish these caches. The other
+configurations share parsed evidence across revisions for a given compiler
+and parser. Pull requests also read the native library cache without
+publishing their own copies. This limits pressure on the shared 10 GB
+budget. Compare lookup, transfer and save times alongside compiler counts
+and total runner time when evaluating cache turnover.

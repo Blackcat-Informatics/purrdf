@@ -358,7 +358,8 @@ def run_tests(gate):
 
 
 class LiveEvidenceTests(unittest.TestCase):
-    """Explicit opt-in: compile a tiny crate through the installed Cargo path."""
+    """Compile tiny crates with --live for PURRDF_SIMD_TEST_CONFIG (default x86_64)."""
+    config_name = os.environ.get("PURRDF_SIMD_TEST_CONFIG", "x86_64")
 
     def test_real_cargo_reuses_common_dependencies_and_keeps_feature_units_distinct(self):
         gate = loaded_gate()
@@ -384,7 +385,7 @@ class LiveEvidenceTests(unittest.TestCase):
                 data["build"]["rlib_packages"] = ["wrapper"]
                 data["site"][0]["measure"][0]["single_copy"] = True
                 manifest = gate.load_manifest(data)
-                config = gate.CONFIG_BY_NAME["x86_64"]
+                config = gate.CONFIG_BY_NAME[self.config_name]
                 options = argparse.Namespace(jobs=1, fresh=False, probe=None)
                 with patch.object(gate, "REPO_ROOT", root):
                     runner = runtime.Runner(gate, options, 1)
@@ -395,8 +396,7 @@ class LiveEvidenceTests(unittest.TestCase):
                     stats = runner.timings[config.name]
                     self.assertEqual(stats["rustc_invocations"], 3 if extra_feature else 2)
                     self.assertEqual(stats["fresh_artifacts"], 0 if extra_feature else 1)
-                    context_root = next(parent for parent in Path(first[0].unit).parents
-                                        if (parent / "cargo.graph-0.stderr.log").is_file())
+                    context_root = runner.log_directory
                     second_log = (context_root / "cargo.graph-1.stderr.log").read_text()
                     demo_invocations = [line for line in second_log.splitlines() if gate._RUNNING.match(line) and "--crate-name demo " in line]
                     self.assertEqual(len(demo_invocations), 1 if extra_feature else 0)
@@ -412,12 +412,12 @@ class LiveEvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="purrdf-asm-live-") as temporary:
             root = Path(temporary)
             (root / "src").mkdir()
-            (root / "Cargo.toml").write_text('[package]\nname="demo"\nversion="0.1.0"\nedition="2024"\n')
+            (root / "Cargo.toml").write_text('[workspace]\n[package]\nname="demo"\nversion="0.1.0"\nedition="2024"\n')
             (root / "Cargo.lock").write_text('version=4\n[[package]]\nname="demo"\nversion="0.1.0"\n')
             source = root / "src/lib.rs"
             source.write_text('pub mod kernel { #[inline(never)] pub fn dot(x: u64) -> u64 { x.wrapping_add(1) } }\n')
             manifest = gate.load_manifest(gate._manifest_dict())
-            config = gate.CONFIG_BY_NAME["x86_64"]
+            config = gate.CONFIG_BY_NAME[self.config_name]
             options = argparse.Namespace(jobs=1, fresh=False, probe=None)
             with patch.object(gate, "REPO_ROOT", root):
                 runner = runtime.Runner(gate, options, 1)

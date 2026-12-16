@@ -216,7 +216,7 @@ Cost on each frontier:
 | `purrdf-hash-conformance` | [crates/hash-conformance/OPTIMIZATIONS.md](../crates/hash-conformance/OPTIMIZATIONS.md) | Digest, SHAKE, hex, word ID, multiset and hasher benchmarks, instruction counts |
 | `purrdf-bench` | [crates/bench/OPTIMIZATIONS.md](../crates/bench/OPTIMIZATIONS.md) | `--shard K --shards N`, `--manifest`, streamed scale-corpus lane |
 | `purrdf-envelope-probe` | [crates/envelope-probe/OPTIMIZATIONS.md](../crates/envelope-probe/OPTIMIZATIONS.md) | Profile selection (`smoke` and larger) and `--groups N` |
-| `helper-census` | [crates/helper-census/OPTIMIZATIONS.md](../crates/helper-census/OPTIMIZATIONS.md) | Run one mode, narrow with `--root` and `--ledger` |
+| `helper-census` | [crates/helper-census/OPTIMIZATIONS.md](../crates/helper-census/OPTIMIZATIONS.md) | Prioritize integration shards, run one mode, narrow with `--root` and `--ledger` |
 | `wasm-link` | [crates/wasm-link/OPTIMIZATIONS.md](../crates/wasm-link/OPTIMIZATIONS.md) | `--check`, `--out PATH`, `--verbose` |
 
 ## How to measure

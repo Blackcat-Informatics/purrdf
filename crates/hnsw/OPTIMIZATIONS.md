@@ -20,6 +20,10 @@ and the measured recall and build-cost tables.
 - **Reused search scratch.** `search_batch` maps queries on the pool with order preserved;
   each worker reuses its visited scratch, and each query gets its own distance memo.
 - **Distance memo per query.** A search memoizes distances by candidate row.
+- **Native determinism tests.** The two controls for the default image share
+  one digest per test process. Each still reports and checks the pinned value
+  when run alone. Serial insertion and each explicit worker pool build their
+  own graphs.
 
 ## Opt-in
 
