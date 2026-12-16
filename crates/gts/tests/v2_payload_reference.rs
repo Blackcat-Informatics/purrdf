@@ -7,7 +7,7 @@
 
 use core::num::NonZeroU64;
 
-use purrdf_gts::v2::forward::{Event, PayloadVerdict, Stream};
+use purrdf_gts::v2::forward::{Event, PayloadVerdict, ResultCursor, SegmentProgressChange, Stream};
 use std::borrow::Cow;
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
@@ -169,12 +169,37 @@ fn assert_verified(case: &Case, graph: &RdfGraph<'_>) {
         .map(|identifier| identifier.as_str().unwrap().to_owned())
         .collect();
     assert_eq!(identifiers(&case.input), expected, "{}", case.label);
-    let committed = graph
-        .frame_wire
-        .iter()
-        .filter(|wire| wire.segment == 0 && wire.frame_type == Some(FrameType::Commit as u64))
-        .count();
-    assert_eq!(committed, 1, "{}", case.label);
+    let committed = case.result["committed_frames"].as_u64().unwrap();
+    assert_eq!(
+        graph.segment_durability[0].committed_frames, committed,
+        "whole read: {}",
+        case.label
+    );
+    assert_eq!(
+        forward_committed(&case.input, capacity(case.decoded_bytes_per_read)),
+        committed,
+        "forward read: {}",
+        case.label
+    );
+}
+
+/// The ordinary frames through the last commit of segment 0, as the forward
+/// reader settles them at the end of its input.
+fn forward_committed(bytes: &[u8], capacity: ReadCapacity) -> u64 {
+    let mut stream = Stream::new(capacity);
+    stream.feed(bytes, |_| {}).unwrap();
+    let changes = stream
+        .result_delta(true, &mut ResultCursor::default(), |_| {})
+        .unwrap();
+    changes
+        .segments()
+        .find_map(|change| match change {
+            SegmentProgressChange::Set(progress) if progress.authentication.segment == 0 => {
+                Some(progress.committed_frames)
+            }
+            _ => None,
+        })
+        .expect("segment 0 is readable")
 }
 
 fn nth_frame(bytes: &[u8], position: usize) -> purrdf_gts::v2::FrameEnvelope<'_> {
@@ -946,9 +971,11 @@ fn a_single_frame_read_refuses_a_reference_and_reads_its_target() {
     assert!(refused > 0 && read > 0);
 }
 
-/// A sink that refuses only its `limit`th write call, counting every call.
+/// A sink that refuses only its `limit`th write call, counting every call and
+/// keeping the bytes it accepted.
 struct Budget {
     calls: std::rc::Rc<core::cell::Cell<usize>>,
+    written: std::rc::Rc<core::cell::RefCell<Vec<u8>>>,
     limit: usize,
 }
 
@@ -959,6 +986,7 @@ impl std::io::Write for Budget {
         if call == self.limit {
             return Err(std::io::Error::other("refused"));
         }
+        self.written.borrow_mut().extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -967,15 +995,32 @@ impl std::io::Write for Budget {
     }
 }
 
+/// The frame types of the complete items of a written segment after its
+/// opener, and the bytes left over by a final incomplete item.
+fn written_frame_types(bytes: &[u8]) -> (Vec<u8>, usize) {
+    let opener = Item::first(bytes).unwrap().unwrap();
+    let mut rest = &bytes[opener.bytes().len()..];
+    let mut types = Vec::new();
+    while let Ok(Some(item)) = Item::first(rest) {
+        rest = &rest[item.bytes().len()..];
+        types.push(item.frame().unwrap().unwrap().field(FrameField::FrameType)[0]);
+    }
+    (types, rest.len())
+}
+
 /// A live writer whose cadence commit fails refuses every later append
 /// rather than continue without the commit. The same run whose sink accepts
 /// the commit appends again.
 #[test]
 fn a_failed_cadence_commit_refuses_later_appends() {
+    let blob = FrameType::Blob as u8;
+    let commit = FrameType::Commit as u8;
     let run = |limit: usize| {
         let calls = std::rc::Rc::new(core::cell::Cell::new(0));
+        let written = std::rc::Rc::new(core::cell::RefCell::new(Vec::new()));
         let sink = Budget {
             calls: std::rc::Rc::clone(&calls),
+            written: std::rc::Rc::clone(&written),
             limit,
         };
         let mut writer =
@@ -988,14 +1033,32 @@ fn a_failed_cadence_commit_refuses_later_appends() {
         let cadence = writer.add_blob(&noise(8, 199), None);
         let through_commit = calls.get();
         let after = writer.add_blob(&noise(8, 200), None);
-        (through_commit, cadence.is_ok(), after.is_ok())
+        let written = written.borrow().clone();
+        (through_commit, cadence.is_ok(), after.is_ok(), written)
     };
-    let (total, cadence, after) = run(usize::MAX);
+    let (total, cadence, after, written) = run(usize::MAX);
     assert!(cadence && after);
+    // The control commits at the cadence boundary, so its last write is the
+    // commit the failing run refuses.
+    let (types, leftover) = written_frame_types(&written);
+    assert_eq!(leftover, 0);
+    assert_eq!(types[..200], [blob; 200]);
+    assert_eq!(types[200], commit, "the cadence boundary writes a commit");
     // Refusing the last call of the cadence commit leaves its frame written.
-    let (_, cadence, after) = run(total - 1);
+    let (calls, cadence, after, written) = run(total - 1);
     assert!(!cadence);
     assert!(!after);
+    assert_eq!(
+        calls, total,
+        "the refused call is the cadence commit's last"
+    );
+    // Pieces of the refused commit's own write may have reached the sink,
+    // but no complete item follows the 200 blobs.
+    assert_eq!(
+        written_frame_types(&written).0,
+        [blob; 200],
+        "all 200 blobs reached the sink and no commit did"
+    );
 }
 
 /// Protects P7 section 3.9's reading order for a referring frame: its decoded
