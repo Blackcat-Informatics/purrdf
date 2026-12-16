@@ -4,11 +4,15 @@
 use super::cipher::KeyMaterial;
 use super::{KeyTable, SealAddress, SealError, SealingInputs};
 use crate::FastMap;
-use crate::v2::read::Credit;
+use crate::v2::fields::copy_bytes;
+use crate::v2::read::{Credit, Outcome, Plaintext, Refusal};
 use crate::v2::{
     FrameEnvelope, FrameField, FrameType, MalformedReason, ReadFailure, StageTag, WireError,
 };
-use std::{collections::TryReserveError, sync::LazyLock};
+use std::{
+    collections::TryReserveError,
+    sync::{Arc, LazyLock},
+};
 
 pub(in crate::v2) static NO_KEYS: LazyLock<SealingInputs> = LazyLock::new(SealingInputs::default);
 
@@ -89,15 +93,37 @@ impl OpeningCounts {
             index,
             ordinal,
         };
+        let mut kept = None;
+        let mut cached = None;
         if let Some(credit) = credit {
-            credit
-                .debit(
-                    8 + (body.len() as u128).div_ceil(8),
-                    StageTag::SealedOpening,
-                )
-                .map_err(ReadFailure::Stopped)?;
+            credit.debit_operation(
+                (StageTag::SealedOpening, opener, id, ordinal),
+                8 + (body.len() as u128).div_ceil(8),
+            )?;
+            cached = credit.opened(opener, id, ordinal).cloned();
+            kept = Some(credit);
         }
-        match key.open_padded(address, sv, body) {
+        let opened = match cached {
+            Some(Outcome::Opened(plain)) => Ok(copy_bytes(plain.as_slice())?),
+            Some(Outcome::Refused(Refusal::Aead)) => Err(SealError::Aead),
+            Some(Outcome::Refused(Refusal::Commitment)) => Err(SealError::Commitment),
+            _ => {
+                let result = key.open_padded(address, sv, body);
+                if let Some(credit) = kept {
+                    let outcome = match &result {
+                        Ok(plain) => Some(Outcome::Opened(Arc::new(Plaintext::copy_of(plain)?))),
+                        Err(SealError::Aead) => Some(Outcome::Refused(Refusal::Aead)),
+                        Err(SealError::Commitment) => Some(Outcome::Refused(Refusal::Commitment)),
+                        Err(_) => None,
+                    };
+                    if let Some(outcome) = outcome {
+                        credit.keep_opened((opener, id, ordinal), outcome)?;
+                    }
+                }
+                result
+            }
+        };
+        match opened {
             Ok(opened) => Ok((index, opened)),
             Err(err @ (SealError::Aead | SealError::Commitment)) => {
                 if let Some(count) = failed {

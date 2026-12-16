@@ -338,5 +338,51 @@ repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
   not measured. The caller key-input schedule is a function of the lists as
   offered, so a list with repeated entries pays for every repetition. The
   canonical check of a segment that claims the canonical form pays the labelling
-  of its own fold a second time, as one debit and without a second run. Forward
-  access makes no debit.
+  of its own fold a second time, as one debit and without a second run.
+- A forward read (`forward::Stream::with_work`) holds the cryptographic credit
+  only, because it runs no labelling. It debits the key-input schedule when the
+  stream is created, and the key resolutions, openings and signature checks of
+  a frame at the item boundary that decides the frame, at the whole read's
+  amounts and before any event of the frame is delivered. A held frame's
+  signature records are charged at the boundary that holds it, for the subject
+  its provisional link names; a healed frame is charged once more for its
+  changed subject. When one boundary decides a held frame and the frame that
+  heals it, the openings of both run before the signature checks of either,
+  and a keys frame whose layout the new frame decides is delivered after those
+  debits. The payload decoding of a held sealed frame is charged to the
+  payload credit before the payload of the frame that heals it. A sealed frame
+  opens only while content runs, and in a segment of a registry newer than the
+  second the fold of a held frame can stop content on an enumeration that
+  registry defines. There a sealed healing frame is decided with the stop the
+  held frame's fold gives, found by running that fold's decoders on scratch
+  copies of the dictionary, the declarations, the sealing state and the
+  budgets, so the healing frame is opened, and its key resolutions and
+  openings are charged, only when content still runs, as in the whole read,
+  and every debit of both frames precedes the events of the held frame. Any
+  other healing frame is decided first and takes the stopped verdict if the
+  held frame's fold stops content; it has no opening, so none of its debits
+  depends on the stop. A segment of the first two registries has no
+  enumeration to stop on.
+- While a complete loss is pending, each item boundary charges the recovery
+  prefix to the live credit, before the events of the boundary, and a failed
+  debit ends the live read at that stage. The live credit keeps a ledger of
+  operations, keyed by source record, stage, subject and cryptographic inputs,
+  so an operation already in it is not charged again. A recovery projection
+  charges a copy of the credit and returns what it spent, and the live
+  credit takes it back with `resume` at each boundary of a pending loss, so a
+  projection dropped afterwards keeps its charges. A projection of a declared
+  end (`observe_end`, `result_delta`) charges a copy that the stream drops: it
+  pays only the terminal work on top of what the boundaries paid, and the
+  stream's remaining credit is unchanged by it.
+- The ledger also holds the outcome of each evaluation a recovery projection
+  made: the key a recipient wrap unwrapped, and the plaintext or the refusal
+  of a sealed opening. A replay of the pending prefix therefore unwraps and
+  decrypts each of them once however many boundaries the loss stays pending
+  across. The plaintext copy is allocated fallibly, wiped when dropped and
+  not printed by `Debug`; the live stream's own evaluations are not kept. The
+  stream drops the whole ledger, plaintexts included, as soon as no frame is
+  held and no loss is pending and no replay of read bytes is running, at the
+  next item boundary or the end of a `feed`. While a loss is pending the
+  ledger holds one plaintext per sealed frame the projections opened, and
+  those frames lie inside the retained prefix, whose size the read already
+  bounds.

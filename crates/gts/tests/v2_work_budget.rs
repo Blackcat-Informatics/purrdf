@@ -5,7 +5,9 @@
 //! nested files of its breadth-first traversal (exact exhaustion, the failing
 //! debit one unit short, repeated key schedules, the stage and nested file of
 //! each stop, cancellation, and the credits each nested result states), and
-//! the cryptographic and canonical-check charges of a single file.
+//! the cryptographic and canonical-check charges of a single file, and the
+//! cryptographic charges of a forward read of a file, stage by stage and for
+//! every chunking of its bytes.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -425,4 +427,585 @@ fn the_graph_entry_point_charges_the_key_inputs_of_the_outer_file() {
     };
     assert_eq!(stop.stopped, cryptographic(StageTag::KeyInputValidation));
     assert_eq!(stop.child, None);
+}
+
+/// The inputs of a file with one sealed frame for one recipient and two
+/// commits signed with one composite key: its key-input schedule (stage 9),
+/// the unwrap (stage 1), the openings (stage 2) and the two verifications
+/// (stage 5) are each charged, in that order.
+struct SealedAndSigned {
+    wire: Vec<u8>,
+    verifying: Vec<u8>,
+    key_id: [u8; 32],
+    seed: [u8; 32],
+    recipient: [u8; 32],
+}
+
+impl SealedAndSigned {
+    fn new() -> Self {
+        Self::build(false, false)
+    }
+
+    /// The file with public rows between two sealed runs.
+    fn mixed() -> Self {
+        Self::build(true, true)
+    }
+
+    /// The file with a second sealed frame after its first signed commit.
+    fn repeated() -> Self {
+        Self::build(true, false)
+    }
+
+    fn build(repeated: bool, mixed: bool) -> Self {
+        use purrdf_gts::cose::SigningKeyRef;
+        use purrdf_gts::v2::sealing::{RecipientSecretKey, SegmentKey};
+        use purrdf_gts::v2::{Audience, CompositeSigning, RecipientWriter, WrapRecipient};
+
+        let graph = |iri: &str| {
+            use purrdf_gts::v2::{Line, RdfFold, Term};
+            let mut fold = RdfFold::default();
+            let id = fold.intern_term(Term::Iri(iri.into())).unwrap();
+            fold.add_line(Line::EmptyGraph(id)).unwrap();
+            fold
+        };
+        let seed = [0x53; 32];
+        let secret = RecipientSecretKey::from_seed(&seed);
+        let randomness = [0x23; 64];
+        let recipients = [WrapRecipient {
+            public: secret.public_key(),
+            randomness: &randomness,
+        }];
+        let key = SegmentKey::from_bytes([0x5a; 32]);
+        let audience = [0x33; 32];
+        let signing = purrdf_gts::cose::composite::SigningKey::from_bytes(&[42; 64]).unwrap();
+        let signers = [SigningKeyRef::Composite(&signing)];
+        let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+        writer
+            .add_audience(Audience {
+                id: audience,
+                context: b"release/1",
+                key: &key,
+                recipients: &recipients,
+            })
+            .unwrap();
+        let mut uses = 0u64;
+        writer
+            .add_private_rdf(&audience, &graph("https://example.org/private"), || {
+                uses += 1;
+                Ok(uses - 1)
+            })
+            .unwrap();
+        writer
+            .add_signed_commit_with_mode(&signers, CompositeSigning::Deterministic)
+            .unwrap();
+        if mixed {
+            writer
+                .add_public_rdf(&graph("https://example.org/public"))
+                .unwrap();
+            writer
+                .add_private_rdf(&audience, &graph("https://example.org/again"), || {
+                    uses += 1;
+                    Ok(uses - 1)
+                })
+                .unwrap();
+        } else if repeated {
+            writer
+                .add_private_rdf(&audience, &graph("https://example.org/again"), || {
+                    uses += 1;
+                    Ok(uses - 1)
+                })
+                .unwrap();
+        } else {
+            writer
+                .add_public_rdf(&graph("https://example.org/public"))
+                .unwrap();
+        }
+        writer
+            .add_signed_commit_with_mode(&signers, CompositeSigning::Deterministic)
+            .unwrap();
+        let wire = writer.into_inner();
+        let ReadGraph::Second(discovered) = read_with_inputs(
+            &wire,
+            ReadLimits::default(),
+            &SignatureInputs::default(),
+            None,
+        )
+        .unwrap() else {
+            panic!("the file is generation 2");
+        };
+        Self {
+            key_id: discovered.signatures[0].checks[0].key_id,
+            wire,
+            verifying: signing.verifying_key().to_bytes().to_vec(),
+            seed,
+            recipient: secret.public_key().identifier(),
+        }
+    }
+
+    /// The file with the stored identifier of the frame at `position`
+    /// damaged: the frame is held until the next frame names its computed
+    /// identifier, and heals.
+    fn healed(&self, position: u64) -> Self {
+        let sealing = self.sealing();
+        let read = self.forward(&[], 1 << 20, &sealing);
+        assert_eq!(read.stop, None);
+        let (_, identifier) = read
+            .identifiers
+            .iter()
+            .find(|(at, _)| *at == position)
+            .expect("the frame has an identifier");
+        let at = self
+            .wire
+            .windows(identifier.len())
+            .position(|window| window == identifier)
+            .expect("the frame stores its identifier");
+        let mut wire = self.wire.clone();
+        wire[at] ^= 1;
+        Self {
+            wire,
+            verifying: self.verifying.clone(),
+            key_id: self.key_id,
+            seed: self.seed,
+            recipient: self.recipient,
+        }
+    }
+
+    fn signatures(&self) -> SignatureInputs<'_> {
+        SignatureInputs::new(
+            vec![self.key_id],
+            vec![HeldKey {
+                key_id: self.key_id,
+                algorithm: 2,
+                public_key: &self.verifying,
+            }],
+        )
+    }
+
+    fn sealing(&self) -> SealingInputs {
+        SealingInputs::new(
+            &[],
+            &[RecipientInput {
+                suite: 1,
+                id: self.recipient,
+                seed: &self.seed,
+            }],
+        )
+        .unwrap()
+    }
+
+    /// The stage at which a whole read with the cryptographic credit `credit`
+    /// stops, or `None` when it completes.
+    fn whole(&self, credit: u64, sealing: &SealingInputs) -> Option<StageTag> {
+        read_cryptographic(&self.wire, credit, &self.signatures(), Some(sealing))
+            .err()
+            .map(|stop| {
+                let ReadStopped::Budget { stage, .. } = stop.stopped else {
+                    panic!("no signal is given");
+                };
+                assert_eq!(stop.stopped, cryptographic(stage));
+                stage
+            })
+    }
+
+    /// A forward read of the file in the chunks that end at `cuts`, then an
+    /// observation of the declared end, with the cryptographic credit
+    /// `credit`.
+    fn forward(&self, cuts: &[usize], credit: u64, sealing: &SealingInputs) -> ForwardRead {
+        use purrdf_gts::v2::forward::{Event, ResultCursor, Stream};
+        use purrdf_gts::v2::{ReadCapacity, ReadWork};
+
+        let work = ReadWork {
+            cryptographic_units: credit,
+            ..ReadWork::default()
+        };
+        let mut stream = Stream::with_work(
+            ReadCapacity::default(),
+            work,
+            self.signatures(),
+            Some(sealing),
+        );
+        let mut read = ForwardRead::default();
+        let stopped = |failure| match failure {
+            ReadFailure::Stopped(stop) => {
+                let ReadStopped::Budget { stage, .. } = stop.stopped else {
+                    panic!("no signal is given");
+                };
+                assert_eq!(stop.stopped, cryptographic(stage));
+                stage
+            }
+            other => panic!("unexpected failure {other:?}"),
+        };
+        let mut start = 0;
+        for end in cuts.iter().copied().chain([self.wire.len()]) {
+            let fed = stream.feed(&self.wire[start..end], |event| {
+                let position = match event {
+                    Event::Frame { position, .. }
+                    | Event::Signatures { position, .. }
+                    | Event::Content { position, .. } => position,
+                    Event::Identifier(arrival, id) => {
+                        read.identifiers.push((arrival.position, id));
+                        arrival.position
+                    }
+                    Event::Arrival(arrival, _) => arrival.position,
+                    Event::Fold(frame) => {
+                        let position = frame.position;
+                        read.folds.push(frame);
+                        position
+                    }
+                    _ => return,
+                };
+                read.positions.push(position);
+            });
+            if let Err(failure) = fed {
+                read.stop = Some(stopped(failure));
+                return read;
+            }
+            start = end;
+        }
+        if let Err(failure) = stream.result_delta(true, &mut ResultCursor::default(), |_| {}) {
+            read.stop = Some(stopped(failure));
+        }
+        read
+    }
+}
+
+/// What a forward read delivered and the stage at which it stopped.
+#[derive(Debug, Default, PartialEq)]
+struct ForwardRead {
+    /// The item position of every frame event, in delivery order.
+    positions: Vec<u64>,
+    /// The settled frames, in delivery order.
+    folds: Vec<purrdf_gts::v2::forward::FrameFoldResult>,
+    /// The identifier delivered for each frame position.
+    identifiers: Vec<(u64, [u8; 32])>,
+    stop: Option<StageTag>,
+}
+
+/// The least cryptographic credit with which a whole read of the file
+/// completes: the total of its debits.
+fn whole_total(file: &SealedAndSigned, sealing: &SealingInputs) -> u64 {
+    let (mut short, mut enough) = (0, 1 << 20);
+    assert_eq!(file.whole(enough, sealing), None);
+    while enough - short > 1 {
+        let middle = short + (enough - short) / 2;
+        if file.whole(middle, sealing).is_some() {
+            short = middle;
+        } else {
+            enough = middle;
+        }
+    }
+    enough
+}
+
+/// A forward read debits every charged stage at the amounts of the whole read
+/// of the same frames and in the same order: for every credit from zero to
+/// the total, both reads stop at the same stage or both complete. For each
+/// stage, the largest credit that stops there is one unit short of its last
+/// debit: the forward read stops at that stage and delivers no event of the
+/// frame it stopped at, and one more unit gets it past the stage. The exact
+/// total completes.
+#[test]
+fn a_forward_read_debits_each_stage_as_the_whole_read_does() {
+    let file = SealedAndSigned::new();
+    let sealing = file.sealing();
+    let total = whole_total(&file, &sealing);
+    let complete = file.forward(&[], total, &sealing);
+    assert_eq!(complete.stop, None);
+    let mut last_short = Vec::new();
+    for credit in 0..total {
+        let stage = file.whole(credit, &sealing).expect("a short credit stops");
+        let forward = file.forward(&[], credit, &sealing);
+        assert_eq!(forward.stop, Some(stage), "credit {credit}");
+        match last_short.last_mut() {
+            Some((last, at)) if *last == stage => *at = credit,
+            _ => last_short.push((stage, credit)),
+        }
+    }
+    let stages: Vec<StageTag> = last_short.iter().map(|(stage, _)| *stage).collect();
+    assert_eq!(
+        stages,
+        [
+            StageTag::KeyInputValidation,
+            StageTag::SealedKeyResolution,
+            StageTag::SealedOpening,
+            StageTag::SignatureVerification,
+        ]
+    );
+    for (stage, credit) in last_short {
+        let short = file.forward(&[], credit, &sealing);
+        assert_eq!(short.stop, Some(stage));
+        let past = file.forward(&[], credit + 1, &sealing);
+        assert_ne!(
+            past.stop,
+            Some(stage),
+            "one more unit passes stage {stage:?}"
+        );
+        // The frame the read stopped at is the first settled frame of the
+        // complete read that the short read did not deliver.
+        let stopped_at = complete
+            .folds
+            .iter()
+            .find(|frame| !short.positions.contains(&frame.position));
+        match stage {
+            StageTag::KeyInputValidation => assert_eq!(short.positions, [] as [u64; 0]),
+            StageTag::SealedKeyResolution | StageTag::SealedOpening => {
+                // The keys frame waits for the layout the first sealed frame
+                // decides, so its result belongs to that frame's boundary.
+                assert!(
+                    short.folds.iter().all(|fold| fold.position != 1)
+                        || short.positions.contains(&2),
+                    "{stage:?}: the keys frame's result waits"
+                );
+                let frame = stopped_at.expect("a sealed frame stopped the read");
+                assert_eq!(
+                    frame.frame_type,
+                    Some(purrdf_gts::v2::FrameType::Sealed as u64),
+                    "{stage:?}"
+                );
+            }
+            _ => {
+                let frame = stopped_at.expect("a signed frame stopped the read");
+                assert_eq!(frame.signatures.len(), 1);
+            }
+        }
+        if let Some(frame) = stopped_at {
+            assert!(
+                short.positions.iter().all(|&at| at < frame.position),
+                "{stage:?}: no event of the stopped frame or a later one"
+            );
+        }
+    }
+    assert_eq!(
+        file.forward(&[], total - 1, &sealing).stop,
+        Some(StageTag::SignatureVerification)
+    );
+}
+
+/// The least credit with which a forward read of the file completes.
+fn forward_total(file: &SealedAndSigned, sealing: &SealingInputs) -> u64 {
+    (0..1 << 12)
+        .find(|&credit| file.forward(&[], credit, sealing).stop.is_none())
+        .expect("a bounded credit completes the read")
+}
+
+/// The stages at which a forward read stops as its credit grows from zero to
+/// the total, each run of credits that stop at one stage counted once.
+fn stop_stages(file: &SealedAndSigned, sealing: &SealingInputs) -> Vec<StageTag> {
+    let mut stages = Vec::new();
+    for credit in 0..forward_total(file, sealing) {
+        let stage = file
+            .forward(&[], credit, sealing)
+            .stop
+            .expect("a short credit stops");
+        if stages.last() != Some(&stage) {
+            stages.push(stage);
+        }
+    }
+    stages
+}
+
+/// A boundary that decides two frames makes the openings of both before the
+/// signature checks of either, in frame order: a held signed commit that the
+/// next frame heals is verified after that sealed frame opens, and before the
+/// following sealed frame opens. The held commit is charged once for its
+/// stored identifier when it is held, and once for its computed identifier
+/// when the sealed frame heals it.
+#[test]
+fn a_boundary_opens_both_frames_before_it_verifies_either() {
+    let intact = SealedAndSigned::repeated();
+    let sealing = intact.sealing();
+    let healed = intact.healed(4);
+    assert_eq!(
+        stop_stages(&healed, &sealing),
+        [
+            StageTag::KeyInputValidation,
+            StageTag::SealedKeyResolution,
+            StageTag::SealedOpening,
+            StageTag::SignatureVerification,
+            StageTag::SealedOpening,
+            StageTag::SignatureVerification,
+            StageTag::SealedOpening,
+            StageTag::SignatureVerification,
+        ]
+    );
+}
+
+/// A held sealed frame that the next frame heals delivers none of its events
+/// before the debits of the frame that heals it: the signed commit that
+/// follows is charged at its boundary, and a read that stops at its
+/// verification has delivered neither the sealed frame nor the commit.
+#[test]
+fn a_held_sealed_frame_delivers_nothing_before_its_healing_frame_is_debited() {
+    let healed = SealedAndSigned::repeated().healed(3);
+    let sealing = healed.sealing();
+    let total = forward_total(&healed, &sealing);
+    let mut stopped_at_commit = 0;
+    for credit in 0..total {
+        let read = healed.forward(&[], credit, &sealing);
+        if read.stop == Some(StageTag::SignatureVerification) && !read.positions.contains(&4) {
+            stopped_at_commit += 1;
+            assert!(
+                !read.positions.contains(&3),
+                "credit {credit} delivered the held sealed frame before the debit that stopped"
+            );
+        }
+    }
+    assert!(stopped_at_commit > 0, "a short credit stops at the commit");
+    let whole = healed.forward(&[], total, &sealing);
+    assert_eq!(whole.stop, None);
+    assert!(whole.positions.contains(&3));
+}
+
+/// A read that stops at a debit of the boundary that settles a held frame has
+/// delivered the events of neither frame: the frames of the boundary are
+/// delivered together, or not at all, whatever credit the read had.
+fn assert_settled_together(file: &SealedAndSigned, held: u64, healing: u64) {
+    let sealing = file.sealing();
+    let total = forward_total(file, &sealing);
+    let mut stopped_between = 0;
+    for credit in 0..total {
+        let read = file.forward(&[], credit, &sealing);
+        let delivered = (
+            read.positions.contains(&held),
+            read.positions.contains(&healing),
+        );
+        assert!(
+            delivered.0 == delivered.1,
+            "credit {credit} delivered the frame at {held} and not the frame at {healing}, or the reverse"
+        );
+        if !delivered.0
+            && matches!(
+                read.stop,
+                Some(
+                    StageTag::SealedKeyResolution
+                        | StageTag::SealedOpening
+                        | StageTag::SignatureVerification
+                )
+            )
+        {
+            stopped_between += 1;
+        }
+    }
+    assert!(stopped_between > 0, "a short credit stops at the boundary");
+    assert!(
+        file.forward(&[], total, &sealing)
+            .positions
+            .contains(&healing),
+        "the whole credit delivers both"
+    );
+}
+
+/// A held sealed frame that a sealed frame heals: one unit short of any debit
+/// of their boundary stops the read before an event of either.
+#[test]
+fn a_held_sealed_frame_and_its_sealed_healer_are_debited_before_either_is_delivered() {
+    assert_settled_together(&SealedAndSigned::repeated().healed(2), 2, 3);
+}
+
+/// A held critical row frame that a sealed frame heals, as above.
+#[test]
+fn a_held_critical_row_frame_and_its_sealed_healer_are_debited_before_either_is_delivered() {
+    assert_settled_together(&SealedAndSigned::mixed().healed(6), 6, 7);
+}
+
+/// A held sealed frame's inner payload is charged to the read's decoded-byte
+/// budget before the payload of the frame that heals it, as in a read of the
+/// same frames in order: for every budget the healed file's frames are folded
+/// or refused as the intact file's are.
+#[test]
+fn a_held_sealed_frame_is_charged_to_the_payload_budget_before_its_healer() {
+    use purrdf_gts::v2::forward::Stream;
+    use purrdf_gts::v2::{ReadCapacity, ReadWork};
+
+    let intact = SealedAndSigned::repeated();
+    let sealing = intact.sealing();
+    let healed = intact.healed(2);
+    let states = |file: &SealedAndSigned, budget: u64| {
+        let mut capacity = ReadCapacity::default();
+        capacity.payload.decoded_bytes_per_read = budget;
+        let mut stream = Stream::with_work(
+            capacity,
+            ReadWork::default(),
+            file.signatures(),
+            Some(&sealing),
+        );
+        let mut states = Vec::new();
+        stream
+            .feed(&file.wire, |event| {
+                if let purrdf_gts::v2::forward::Event::Fold(fold) = event {
+                    states.push((fold.position, fold.state));
+                }
+            })
+            .unwrap();
+        states
+    };
+    let mut refused = 0;
+    for budget in 0..2048 {
+        let expected = states(&intact, budget);
+        refused += usize::from(
+            expected
+                .iter()
+                .any(|(_, state)| *state != purrdf_gts::v2::forward::FrameFold::Folded),
+        );
+        assert_eq!(states(&healed, budget), expected, "budget {budget}");
+    }
+    assert!(refused > 0, "a small budget refuses a frame");
+}
+
+/// A keys frame that is held for its link is decided at the boundary of the
+/// sealed frame that heals it, and its events and its layout result wait for
+/// that boundary's debits: a read that stops at the sealed frame's key
+/// resolution or opening delivers nothing of the keys frame.
+#[test]
+fn a_held_keys_frame_delivers_nothing_before_the_next_frame_is_debited() {
+    let healed = SealedAndSigned::new().healed(1);
+    let sealing = healed.sealing();
+    let total = forward_total(&healed, &sealing);
+    let mut stops = Vec::new();
+    for credit in 0..total {
+        let read = healed.forward(&[], credit, &sealing);
+        let stage = read.stop.expect("a short credit stops");
+        if matches!(
+            stage,
+            StageTag::SealedKeyResolution | StageTag::SealedOpening
+        ) {
+            // The keys frame is delivered with the sealed frame that heals
+            // it, and only once that frame's debits are made.
+            assert!(
+                !read.positions.contains(&1) || read.positions.contains(&2),
+                "credit {credit}"
+            );
+            stops.push((stage, read.positions.contains(&1)));
+        }
+    }
+    assert!(stops.contains(&(StageTag::SealedKeyResolution, false)));
+    assert!(stops.contains(&(StageTag::SealedOpening, false)));
+}
+
+purrdf_testkit::prop_test! {
+    #![prop_config(purrdf_testkit::prop::Config::with_cases(48))]
+
+    /// The debits of a forward read do not depend on the chunks its bytes
+    /// arrive in: for any chunking and any credit up to the total, the read
+    /// stops at the same stage, or completes, and delivers the same frames
+    /// as the read of one chunk.
+    #[test]
+    fn a_forward_read_debits_the_same_for_every_chunking(
+        cuts in purrdf_testkit::prop::collection::vec(0..1usize << 16, 0..12),
+        credit in 0..1u64 << 16,
+    ) {
+        static FILE: std::sync::OnceLock<(SealedAndSigned, u64)> = std::sync::OnceLock::new();
+        let (file, total) = FILE.get_or_init(|| {
+            let file = SealedAndSigned::new();
+            let total = whole_total(&file, &file.sealing());
+            (file, total)
+        });
+        let sealing = file.sealing();
+        let mut cuts: Vec<usize> = cuts.iter().map(|cut| cut % file.wire.len()).collect();
+        cuts.sort_unstable();
+        let credit = credit % (total + 1);
+        let whole = file.forward(&[], credit, &sealing);
+        let chunked = file.forward(&cuts, credit, &sealing);
+        purrdf_testkit::prop_assert_eq!(chunked, whole);
+    }
 }

@@ -48,7 +48,12 @@ use super::{
 };
 
 mod dispatch_report;
+mod frame;
+use super::work::ForwardWork;
+use crate::v2::read::{Credit, ReadWork, Spent};
 use crate::v2::sealing::{InnerKind, NO_KEYS, OpeningCounts, SealingInputs};
+use frame::{Lookahead, emit_key_record};
+use sealing::KeyRecord;
 
 type Digest = [u8; DIGEST_LENGTH];
 
@@ -456,6 +461,7 @@ struct Context<'keys> {
     values: Values<'keys>,
     visibility: VisibilityProgress,
     signatures: Arc<SignatureInputs<'keys>>,
+    work: ForwardWork<'keys>,
 }
 
 #[derive(Debug)]
@@ -475,6 +481,9 @@ struct CompleteLoss {
     held: KeptPrefix,
     previous_heals: bool,
     witness_span: Option<u64>,
+    /// The boundary whose prefix result the live credit has been charged
+    /// for.
+    charged_boundary: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -629,8 +638,11 @@ pub(super) struct EndRecovery {
     projection: Option<Observation>,
 }
 
-struct EndBudgets<'a, 'prefix> {
+struct EndBudgets<'a, 'prefix, 'credit, 'keys> {
     sealing: &'a SealingInputs,
+    /// A copy of the stream's remaining cryptographic credit: the work of a
+    /// projection belongs to that projection.
+    cryptographic: &'credit mut Credit<'keys>,
     failures: OpeningCounts,
     payload: &'a mut PayloadBudget,
     decode_errors: DecodeErrors,
@@ -657,6 +669,9 @@ pub(super) struct EndOutput<'a> {
     deliver: &'a mut dyn FnMut(EndEvent),
     project_storage: bool,
     end: bool,
+    /// What the projection of the point spent from a copy of the live
+    /// credit, for a stream that adopts the projection.
+    spent: Option<Spent>,
 }
 
 impl<'a> EndOutput<'a> {
@@ -669,6 +684,7 @@ impl<'a> EndOutput<'a> {
             deliver,
             project_storage: true,
             end,
+            spent: None,
         }
     }
 
@@ -677,6 +693,7 @@ impl<'a> EndOutput<'a> {
             deliver: self.deliver,
             project_storage: self.project_storage && project_storage,
             end: self.end,
+            spent: None,
         }
     }
 
@@ -823,7 +840,7 @@ impl EndChain<'_> {
         pending: Option<&PendingFrame>,
         previous: Option<&KeptItem>,
         witness: Option<&FrameEnvelope<'_>>,
-        budget: &mut EndBudgets<'_, '_>,
+        budget: &mut EndBudgets<'_, '_, '_, '_>,
         signatures: &SignatureInputs<'_>,
     ) -> Result<u64, ReadFailure> {
         if let Some(pending) = pending
@@ -848,7 +865,7 @@ impl EndChain<'_> {
         envelope: FrameEnvelope<'_>,
         link: LinkCheck,
         prepared: Option<&PendingPayload>,
-        budget: &mut EndBudgets<'_, '_>,
+        budget: &mut EndBudgets<'_, '_, '_, '_>,
         signatures: &SignatureInputs<'_>,
         extent: EndExtent<'_>,
     ) -> Result<u64, ReadFailure> {
@@ -1009,6 +1026,50 @@ impl EndChain<'_> {
                 commit.map(|c| c.valid),
             );
         }
+        let mut fold = if forbidden {
+            findings.mark_sealing_wire(crate::v2::sealing::FORBIDDEN_INDEX);
+            FrameFold::Opaque(OpaqueReason::Malformed)
+        } else {
+            FrameFold::checked(
+                &wire,
+                malformed.is_some()
+                    || matches!(findings.content, Some(ContentFinding::Malformed(_))),
+                payload,
+                stopped,
+                &envelope,
+                parity_unknown || matches!(findings.content, Some(ContentFinding::Unknown { .. })),
+            )
+        };
+        self.seals.note_envelope(
+            &envelope,
+            self.registry,
+            link.effective_identifier.map(|_| ordinary),
+        )?;
+        // The P8 operations of the frame precede its signature checks, as in
+        // the live stream.
+        budget.cryptographic.locate(extent.offset);
+        let unsealed = match (kind, decoded) {
+            (Some(FrameType::Sealed), Some(bytes)) if fold == FrameFold::Folded => {
+                let opened = self.seals.unseal(
+                    &envelope,
+                    bytes,
+                    &mut sealing::Scope {
+                        inputs: budget.sealing,
+                        failures: &mut budget.failures,
+                        budget: budget.payload,
+                        registry: self.registry,
+                        opener: &self.opener,
+                        ordinal: ordinary,
+                    },
+                    budget.cryptographic,
+                );
+                if let Err(ReadFailure::Stopped(stop)) = opened {
+                    return Err(ReadFailure::Stopped(stop));
+                }
+                Some(opened)
+            }
+            _ => None,
+        };
         let (signature_checks, authenticates) = if let Some(id) = link.effective_identifier {
             let scope = SignatureScope {
                 registry: self.registry,
@@ -1025,8 +1086,14 @@ impl EndChain<'_> {
                     .payload
                     .admits_content(envelope.field_length(FrameField::Signatures)))
             .then(|| envelope.read_field(FrameField::Signatures));
-            self.authentication
-                .record_frame(signatures, fields, scope, kind)?
+            budget.cryptographic.locate(extent.offset);
+            self.authentication.record_frame(
+                signatures,
+                fields,
+                scope,
+                kind,
+                budget.cryptographic,
+            )?
         } else {
             (Vec::new(), false)
         };
@@ -1037,27 +1104,8 @@ impl EndChain<'_> {
             commit,
             authenticates,
         );
-        let mut fold = if forbidden {
-            findings.mark_sealing_wire(crate::v2::sealing::FORBIDDEN_INDEX);
-            FrameFold::Opaque(OpaqueReason::Malformed)
-        } else {
-            FrameFold::checked(
-                &wire,
-                malformed.is_some()
-                    || matches!(findings.content, Some(ContentFinding::Malformed(_))),
-                payload,
-                stopped,
-                &envelope,
-                parity_unknown || matches!(findings.content, Some(ContentFinding::Unknown { .. })),
-            )
-        };
         let mut pending_key = None;
         let mut suppression = kind == Some(FrameType::Suppress);
-        self.seals.note_envelope(
-            &envelope,
-            self.registry,
-            link.effective_identifier.map(|_| ordinary),
-        )?;
         if fold == FrameFold::Folded
             && let (Some(kind), Some(bytes)) = (kind, decoded)
         {
@@ -1082,21 +1130,22 @@ impl EndChain<'_> {
                         pending_key = Some(key);
                         None
                     }),
-                FrameType::Sealed => self
-                    .seals
-                    .open(
-                        &envelope,
-                        bytes,
-                        &mut sealing::Scope {
-                            inputs: budget.sealing,
-                            failures: &mut budget.failures,
-                            budget: budget.payload,
-                            registry: self.registry,
-                            opener: &self.opener,
-                            ordinal: ordinary,
-                        },
-                        check,
-                    )
+                FrameType::Sealed => unsealed
+                    .ok_or(ReadFailure::MissingContent)?
+                    .and_then(|opened| {
+                        self.seals.inspect(
+                            opened,
+                            &mut sealing::Scope {
+                                inputs: budget.sealing,
+                                failures: &mut budget.failures,
+                                budget: budget.payload,
+                                registry: self.registry,
+                                opener: &self.opener,
+                                ordinal: ordinary,
+                            },
+                            check,
+                        )
+                    })
                     .map(|(inner, checks)| {
                         suppression = inner == InnerKind::Suppress;
                         budget.visibility.folded_seal(suppression);
@@ -1317,7 +1366,9 @@ impl<'keys> Stream<'keys> {
     }
 
     pub(super) fn for_blob_archive(limits: ReadCapacity) -> Self {
-        Self::with_shared_signatures(limits, Arc::default(), &NO_KEYS, DecodeErrors::Propagate)
+        let signatures = Arc::default();
+        let work = ForwardWork::begin(ReadWork::default(), &signatures, None);
+        Self::with_shared_signatures(limits, signatures, &NO_KEYS, DecodeErrors::Propagate, work)
     }
 
     /// Start a stream using the given capacity and caller-supplied signature inputs.
@@ -1326,18 +1377,53 @@ impl<'keys> Stream<'keys> {
         Self::with_inputs(limits, signatures, None)
     }
 
-    /// Start a stream with the caller's signature inputs and checked private keys.
+    /// Start a stream with the caller's signature inputs and checked private
+    /// keys, under the default credits of [`ReadWork`].
     #[must_use]
     pub fn with_inputs(
         limits: ReadCapacity,
         signatures: SignatureInputs<'keys>,
         sealing: Option<&'keys SealingInputs>,
     ) -> Self {
+        Self::with_work(limits, ReadWork::default(), signatures, sealing)
+    }
+
+    /// Start a stream with the caller's credits, signature inputs and checked
+    /// private keys.
+    ///
+    /// The stream debits the cryptographic credit of `work` at the amounts a
+    /// whole read of the same bytes charges, except that a frame held and
+    /// then healed is charged its signature verifications once more, for its
+    /// changed subject, so a forward read can spend more than a whole read of
+    /// the same bytes. It debits nothing from the labelling credit,
+    /// because a forward read runs no labelling. It debits the caller
+    /// key-input schedule (stage 9) of `signatures` and `sealing` here,
+    /// before it reads a byte. It debits the key resolutions (stage 1), the
+    /// openings (stage 2) and the signature verifications (stage 5) of a frame
+    /// at the item boundary that decides the frame, before it delivers any
+    /// event of the frame, so the debits do not depend on how the input is
+    /// split into chunks. A projection of a declared end debits its own work
+    /// from a copy of the remaining credit, and the stream keeps its credit.
+    ///
+    /// A failed debit or a signal of the caller ends the stream:
+    /// [`Self::feed`] returns [`ReadFailure::Stopped`] with the stage of that
+    /// debit and delivers no event of the frame it stopped at. A stop of the
+    /// key-input schedule is returned by the first call of [`Self::feed`] or
+    /// [`Self::result_delta`].
+    #[must_use]
+    pub fn with_work(
+        limits: ReadCapacity,
+        work: ReadWork,
+        signatures: SignatureInputs<'keys>,
+        sealing: Option<&'keys SealingInputs>,
+    ) -> Self {
+        let work = ForwardWork::begin(work, &signatures, sealing);
         Self::with_shared_signatures(
             limits,
             Arc::new(signatures),
             sealing.unwrap_or(&NO_KEYS),
             DecodeErrors::Summarize,
+            work,
         )
     }
 
@@ -1368,18 +1454,22 @@ impl<'keys> Stream<'keys> {
     }
 
     /// Return to the state of [`Stream::starting_at`] for the segment that
-    /// begins at `origin`, with the same capacity and signature inputs.
+    /// begins at `origin`, with the same capacity, credits and signature inputs.
+    /// The restarted stream is a new read: it begins with the credits the
+    /// stream was created with and debits its key-input schedule again.
     ///
     /// Everything read so far, including a recorded failure, is discarded, so
     /// a stream that stopped can read the next segment. A caller that holds a
     /// [`ResultCursor`] from before the restart creates a new cursor: the
     /// cursor's baseline and its ordinals belong to the discarded session.
     pub fn restart_at(&mut self, origin: u64) {
+        let work = self.context.work.restarted(&self.context.signatures);
         let fresh = Self::with_shared_signatures(
             self.limits,
             Arc::clone(&self.context.signatures),
             self.context.sealing,
             self.context.decode_errors,
+            work,
         )
         .at_origin(origin);
         *self = fresh;
@@ -1398,6 +1488,7 @@ impl<'keys> Stream<'keys> {
         signatures: Arc<SignatureInputs<'keys>>,
         sealing: &'keys SealingInputs,
         decode_errors: DecodeErrors,
+        work: ForwardWork<'keys>,
     ) -> Self {
         Self {
             input: InputItem::new(0, limits.payload.stored_bytes_per_frame),
@@ -1423,6 +1514,7 @@ impl<'keys> Stream<'keys> {
                 values: Values::default(),
                 visibility: VisibilityProgress::default(),
                 signatures,
+                work,
             },
             stop: None,
             feed_failed: false,
@@ -1718,6 +1810,7 @@ impl<'keys> Stream<'keys> {
     }
 
     fn observe_point_with(&self, output: &mut EndOutput<'_>) -> Result<Observation, ReadFailure> {
+        self.context.work.admitted()?;
         output.end &= !matches!(self.stop, Some(Tail::ReadFailed { .. }));
         let mut budget = self.context.payload.clone();
         let recovery = self.project_recovery(&mut budget, output)?;
@@ -1856,8 +1949,22 @@ impl<'keys> Stream<'keys> {
         }
         // A source failure retains the complete items already received.
         // Its non-final point does not scan a partial item or deliver arrivals.
+        let mut credit = self.context.work.projection();
+        let observed = self.retain_pending_prefix(observation, (budget, &mut credit), output);
+        output.spent = Some(credit.spent()?);
+        observed
+    }
+
+    fn retain_pending_prefix(
+        &self,
+        mut observation: Observation,
+        (budget, credit): (&mut PayloadBudget, &mut Credit<'keys>),
+        output: &mut EndOutput<'_>,
+    ) -> Result<Observation, ReadFailure> {
+        let point = &mut observation.point;
         let mut budget = EndBudgets {
             sealing: self.context.sealing,
+            cryptographic: credit,
             failures: self.context.failures.try_clone()?,
             payload: budget,
             decode_errors: self.context.decode_errors,
@@ -2092,7 +2199,7 @@ impl<'keys> Stream<'keys> {
         (item, frame): (Item<'_>, Option<FrameEnvelope<'_>>),
         witness: Option<&FrameEnvelope<'_>>,
         prepared: Option<&PendingPayload>,
-        budget: &mut EndBudgets<'_, '_>,
+        budget: &mut EndBudgets<'_, '_, '_, '_>,
         (extent, past): (EndExtent<'_>, &RecordHasher),
     ) -> Result<u64, ReadFailure> {
         if let Some(frame) = frame {
@@ -2292,6 +2399,7 @@ impl<'keys> Stream<'keys> {
                     Arc::clone(&self.context.signatures),
                     self.context.sealing,
                     self.context.decode_errors,
+                    self.context.work.clone(),
                 );
                 projection.origin = self.origin;
                 projection.context.failures = self.context.failures.try_clone()?;
@@ -2311,8 +2419,10 @@ impl<'keys> Stream<'keys> {
                             .is_some_and(|previous| previous.prefix.start() < failed.start());
                     let storage = if retains_pending {
                         let mut scope = segment.end_chain()?;
+                        let mut credit = projection.context.work.projection();
                         let mut end = EndBudgets {
                             sealing: self.context.sealing,
+                            cryptographic: &mut credit,
                             failures: projection.context.failures.try_clone()?,
                             payload: &mut projection.context.payload,
                             decode_errors: projection.context.decode_errors,
@@ -2330,6 +2440,8 @@ impl<'keys> Stream<'keys> {
                             &self.context.signatures,
                         )?;
                         projection.context.failures = end.failures;
+                        let spent = end.cryptographic.spent()?;
+                        projection.context.work.resume(spent)?;
                         projection.context.formed = end.formed;
                         projection.context.values = end.values;
                         projection.context.visibility = end.visibility;
@@ -2399,6 +2511,9 @@ impl<'keys> Stream<'keys> {
                     &mut projection.context.payload.clone(),
                     output,
                 )?;
+                if output.spent.is_none() {
+                    output.spent = Some(projection.context.work.credit().spent()?);
+                }
                 // The report can describe an earlier boundary after private replay.
                 // Its input position still includes the in-flight bytes.
                 if !terminal {
@@ -2530,6 +2645,7 @@ impl<'keys> Stream<'keys> {
                     held: KeptPrefix::new(end, 0),
                     previous_heals: false,
                     witness_span: None,
+                    charged_boundary: None,
                 };
                 self.apply_complete_recovery(loss, start, at, recovered, emit)?;
                 Ok(true)
@@ -2690,7 +2806,11 @@ impl<'keys> Stream<'keys> {
         if self.feed_failed {
             return Err(ReadFailure::ForwardStopped);
         }
-        let result = self.consume(bytes, &mut emit);
+        let result = self
+            .context
+            .work
+            .admitted()
+            .and_then(|()| self.consume(bytes, &mut emit));
         self.dispatch_stopped = matches!(&result, Err(ReadFailure::Generation(_)));
         self.feed_failed = result.is_err();
         result
@@ -2726,16 +2846,17 @@ impl<'keys> Stream<'keys> {
         loop {
             self.promote_fresh()?;
             if let Some(mut job) = self.replays.pop() {
-                let left = self.consume_step(&job.bytes[job.at..], emit)?.len();
+                let left = self.consume_step(&job.bytes[job.at..], true, emit)?.len();
                 job.at = job.bytes.len() - left;
                 if job.at < job.bytes.len() {
                     // The slot the pop freed holds it again.
                     self.replays.push(job);
                 }
             } else if rest.is_empty() {
+                self.release_settled_ledger();
                 return Ok(());
             } else {
-                rest = self.consume_step(rest, emit)?;
+                rest = self.consume_step(rest, false, emit)?;
             }
         }
     }
@@ -2768,13 +2889,18 @@ impl<'keys> Stream<'keys> {
     }
 
     /// Read `bytes` until they are used up or a step queued work that must be
-    /// read first. The bytes not yet read are returned.
+    /// read first. The bytes not yet read are returned. `replayed` names bytes
+    /// that were read before, whose operations the ledger still holds.
     fn consume_step<'a>(
         &mut self,
         mut bytes: &'a [u8],
+        replayed: bool,
         emit: &mut impl FnMut(Event<'_>),
     ) -> Result<&'a [u8], ReadFailure> {
         while !bytes.is_empty() && self.fresh.is_empty() {
+            if !replayed {
+                self.release_settled_ledger();
+            }
             if matches!(self.stop, Some(Tail::ReadFailed { .. })) {
                 return Ok(&bytes[bytes.len()..]);
             }
@@ -2863,6 +2989,14 @@ impl<'keys> Stream<'keys> {
             }
         }
         Ok(bytes)
+    }
+
+    /// Drop the ledger of charged operations once no frame is held and no
+    /// loss is pending: nothing a later boundary reads can be in it.
+    fn release_settled_ledger(&mut self) {
+        if self.pending.is_none() && self.complete_loss.is_none() {
+            self.context.work.credit().release_ledger();
+        }
     }
 
     fn record_oversized_span(&mut self, before: u64, bytes: &[u8]) -> Result<(), ReadFailure> {
@@ -3283,7 +3417,7 @@ impl<'keys> Stream<'keys> {
             provisional,
         })?;
         self.complete_loss = Some(self.complete_run(end, FailedFrame::New(failed), previous_heals));
-        Ok(())
+        self.charge_loss_boundary()
     }
 
     fn nonframe_failure(&self, item: &InputItem) -> Result<Option<ProvisionalItem>, ReadFailure> {
@@ -3369,6 +3503,31 @@ impl<'keys> Stream<'keys> {
             return self.decide_complete_loss(loss, emit);
         }
         self.complete_loss = Some(loss);
+        self.charge_loss_boundary()
+    }
+
+    /// Charge the live credit for the prefix result at the latest item
+    /// boundary of a pending complete loss, once for each boundary: the
+    /// operations the result needs that an earlier boundary or observation
+    /// has not paid for. A failed debit ends the live read.
+    ///
+    /// # Errors
+    /// [`ReadFailure::Stopped`] at a failed debit or an observed signal.
+    fn charge_loss_boundary(&mut self) -> Result<(), ReadFailure> {
+        let Some(loss) = &mut self.complete_loss else {
+            return Ok(());
+        };
+        let boundary = loss.run.last_complete_boundary();
+        if loss.charged_boundary == Some(boundary) {
+            return Ok(());
+        }
+        loss.charged_boundary = Some(boundary);
+        let mut discard = |_: EndEvent| {};
+        let mut output = EndOutput::at_point(false, &mut discard);
+        self.observe_point_with(&mut output)?;
+        if let Some(spent) = output.spent.take() {
+            self.context.work.resume(spent)?;
+        }
         Ok(())
     }
 
@@ -3384,6 +3543,7 @@ impl<'keys> Stream<'keys> {
             held: KeptPrefix::new(end, cap),
             previous_heals,
             witness_span: None,
+            charged_boundary: None,
         }
     }
 
@@ -3405,6 +3565,13 @@ impl<'keys> Stream<'keys> {
             .expect("the complete run is holding input");
         let consumed = loss.run.advance(bytes).map_err(ReadFailure::Framing)?;
         loss.held.append(&bytes[..consumed])?;
+        // The prefix result at this boundary is paid for before the decision
+        // delivers an item of it.
+        self.charge_loss_boundary()?;
+        let loss = self
+            .complete_loss
+            .as_ref()
+            .expect("the complete run is holding input");
         if loss.run.decision(false) != RunDecision::Waiting {
             let loss = self
                 .complete_loss
@@ -3529,6 +3696,7 @@ impl<'keys> Stream<'keys> {
             loss.held = witness.prefix;
             if loss.run.decision(false) == RunDecision::Waiting {
                 self.complete_loss = Some(loss);
+                self.charge_loss_boundary()?;
             } else {
                 self.decide_complete_loss(loss, emit)?;
             }
@@ -3739,7 +3907,17 @@ impl<'keys> Stream<'keys> {
                     segment.chain.preview_links(envelope.as_ref())
                 })
         });
-        self.settle_pending(links.pending, emit)?;
+        let mut prepared = prepared;
+        let ahead = self.settle_boundary(
+            &links,
+            envelope.as_ref(),
+            capture.as_deref(),
+            (&prefix, &mut prepared),
+            emit,
+        )?;
+        if matches!(ahead, Lookahead::Unchanged) {
+            self.settle_pending(links.pending, emit)?;
+        }
         self.settle_keys(envelope.as_ref(), emit)?;
         let span_start = self.span_in_flight.take();
         if let Some(envelope) = envelope {
@@ -3765,6 +3943,18 @@ impl<'keys> Stream<'keys> {
             let stored = capture
                 .as_ref()
                 .and_then(|capture| capture.stored_check(segment.registry));
+            if let Lookahead::Decided(decided) = ahead {
+                self.left_out += segment.deliver(*decided, &mut self.context, emit)?.0;
+                if self.observed == self.limits.items {
+                    self.settle_keys(None, emit)?;
+                }
+                self.previous = Some(KeptItem {
+                    prefix,
+                    healed: false,
+                    past,
+                });
+                return Ok(());
+            }
             if self.observed < self.limits.items && segment.chain.hold(provisional) {
                 let framing_decided = prepared.is_some();
                 let payload = match prepared {
@@ -3777,6 +3967,13 @@ impl<'keys> Stream<'keys> {
                         ),
                     )?),
                 };
+                self.context.work.charge_pending(
+                    &self.context.signatures,
+                    &envelope,
+                    provisional,
+                    (prefix.start(), segment.registry, &segment.opener),
+                    &self.context.payload,
+                )?;
                 emit(Event::Provisional {
                     segment: segment.ordinal,
                     position,
@@ -4120,20 +4317,14 @@ impl<'keys> Stream<'keys> {
                 next,
                 segment.next_position,
                 &mut |record, id| {
-                    if let Some(id) = id {
-                        emit(Event::Identifier(
-                            Arrival {
-                                segment: record.segment,
-                                position: record.position,
-                                kind: ArrivalKind::Frame,
-                                index: 0,
-                                status: ArrivalStatus::Folded,
-                                finality: ArrivalFinality::Settled,
-                            },
-                            id,
-                        ));
-                    }
-                    emit(Event::Fold(record));
+                    emit_key_record(
+                        KeyRecord {
+                            result: record,
+                            identifier: id,
+                            omitted: 0,
+                        },
+                        emit,
+                    );
                 },
             )?;
             segment
@@ -4284,428 +4475,6 @@ impl Segment {
             cadence: self.cadence,
             profile_parity: self.profile_parity,
         })
-    }
-
-    fn frame(
-        &mut self,
-        envelope: FrameEnvelope<'_>,
-        link: LinkCheck,
-        location: ItemLocation<'_>,
-        evidence: FramePayload,
-        context: &mut Context<'_>,
-        emit: &mut impl FnMut(Event<'_>),
-    ) -> Result<u64, ReadFailure> {
-        let ItemLocation {
-            position,
-            prefix,
-            span_start,
-        } = location;
-        let wire = envelope.check_wire_with_link(link, self.registry);
-        let payload = match evidence {
-            FramePayload::Checked(prepared) => prepared.restore(&envelope)?,
-            FramePayload::Stored(stored) => {
-                context
-                    .decode_errors
-                    .checked(envelope.check_decoded_payload(
-                        wire.payload,
-                        stored,
-                        &mut context.payload,
-                    ))?
-            }
-        };
-        let checked = envelope.finish_prepared(&wire, payload, &context.payload);
-        context
-            .visibility
-            .observe(checked.frame_type, Some(self.registry));
-        let kind = checked.kind;
-        let newly_omitted = self
-            .seals
-            .layout(self.registry, self.ordinal, kind, |notice| {
-                emit(Event::Sealing(notice));
-            });
-        let forbidden = self.seals.forbids(kind);
-        debug_assert_eq!(self.next_position, position);
-        self.next_position += 1;
-        self.storage.frame(
-            prefix.start(),
-            prefix.end() - prefix.start(),
-            kind,
-            |finding| {
-                emit(Event::Storage {
-                    segment: self.ordinal,
-                    finding,
-                });
-            },
-        )?;
-        let stopped = self.content_stopped;
-        self.content_stopped |= matches!(checked.unknown_type, Some(UnknownFrameType::Critical(_)));
-        let inner = match &checked.payload.state {
-            PayloadState::Verified(bytes)
-                if checked.malformed.is_none() && link.state != LinkState::Broken =>
-            {
-                Some(bytes.as_ref())
-            }
-            _ => None,
-        };
-        let index = if let (Some(FrameType::Index), Some(payload)) = (kind, inner)
-            && !forbidden
-        {
-            index::check(
-                &envelope,
-                payload,
-                self.registry,
-                self.chain.head(),
-                self.chain.range(),
-            )
-            .map(Some)
-        } else {
-            Ok(None)
-        };
-        if !envelope.transparent() {
-            let passes = ordinary_item_passes(
-                link.state,
-                checked.malformed.is_some() || index.is_err(),
-                checked.payload.stored,
-                matches!(checked.payload.state, PayloadState::Verified(_)),
-            );
-            let span = EndExtent::kept(prefix, span_start).logical_span(&self.spans);
-            if let Some(start) = span_start {
-                self.spans.settle_item(start, span.end, passes);
-            } else {
-                self.spans.begin_item(prefix.start());
-                self.spans.advance(original_frame(&envelope, prefix)?)?;
-                self.spans.finish_item(passes);
-            }
-            if let Some(profile) = &mut self.profile_parity {
-                if let Some(missing) = profile.advance(position, span) {
-                    self.storage.hold_missing_spans(missing);
-                }
-                self.storage.due_spans(|position, count| {
-                    emit(Event::Profile(ProfileViolation::stream(
-                        self.ordinal,
-                        StreamCheck::ParityMissing,
-                        position,
-                        count,
-                    )));
-                });
-            }
-        }
-        let mut parity_unknown = false;
-        let mut parity_findings = [None; 4];
-        if kind == Some(FrameType::Parity) {
-            let check = self.parity.inspect(
-                &envelope,
-                &checked,
-                self.chain.head(),
-                self.registry,
-                stopped,
-            )?;
-            let check = self.parity.record(check);
-            parity_unknown = matches!(check, ParityCheck::UnknownGeometry { .. });
-            if let Some(profile) = &mut self.profile_parity
-                && let Some(span) = check.stream_profile_span(&envelope)
-            {
-                profile.parity(position, span);
-            }
-            let segment = self.ordinal;
-            parity_findings = Self::report_parity(&mut self.spans, check);
-            for finding in parity_findings.into_iter().flatten() {
-                emit(Event::Parity {
-                    segment,
-                    position,
-                    finding,
-                });
-            }
-        }
-        let ordinary = self.chain.range().count().get() - 1;
-        let class = link.frame_class(envelope.transparent(), checked.frame_type);
-        let commit = self
-            .chain
-            .retain(link, checked.commit_claim, position, class)
-            .map_err(|error| ReadFailure::Segment(crate::v2::SegmentCheckError::Range(error)))?;
-        if link.effective_identifier.is_some()
-            && let Some(cadence) = &mut self.cadence
-            && let Some(finding) = cadence.frame(
-                self.ordinal,
-                position,
-                commit.is_some_and(|commit| commit.valid),
-            )
-        {
-            emit(Event::Profile(finding));
-        }
-        if self.registry.get() >= crate::v2::snapshot::transport::REGISTRY.get() {
-            self.storage.snapshot.frame(
-                prefix.start(),
-                position,
-                &self.opener,
-                &envelope,
-                crate::v2::snapshot::linked_payload(
-                    link,
-                    inner,
-                    matches!(checked.payload.state, PayloadState::Unchecked(_)),
-                    checked.payload.stored,
-                    checked.malformed,
-                ),
-                commit.map(|c| c.valid),
-            );
-        }
-        let segment = self.ordinal;
-        let (signature_checks, authenticates) = if let Some(id) = link.effective_identifier {
-            let scope = SignatureScope {
-                registry: self.registry,
-                header: &self.opener,
-                identifier: &id,
-                ordinary,
-                run_start: self.authentication.run_start,
-                link_holds: link.state != LinkState::Broken,
-                eligible: kind != Some(FrameType::Commit)
-                    || commit.is_some_and(|commit| commit.valid),
-            };
-            let fields = (checked.signatures_valid
-                && context
-                    .payload
-                    .admits_content(envelope.field_length(FrameField::Signatures)))
-            .then(|| envelope.read_field(FrameField::Signatures));
-            self.authentication
-                .record_frame(&context.signatures, fields, scope, kind)?
-        } else {
-            (Vec::new(), false)
-        };
-        if !signature_checks.is_empty() {
-            emit(Event::Signatures {
-                segment,
-                position,
-                checks: &signature_checks,
-            });
-        }
-        record_frame_end(
-            &mut self.file_end,
-            envelope.transparent(),
-            kind,
-            commit,
-            authenticates,
-        );
-        self.seal = self.seal.after_frame(
-            commit.is_some_and(|check| check.valid),
-            envelope.transparent(),
-            kind == Some(FrameType::Index),
-            prefix.end(),
-        );
-        let event = |payload| Event::Frame {
-            segment,
-            position,
-            offset: prefix.start(),
-            length: prefix.end() - prefix.start(),
-            frame_type: checked.frame_type,
-            payload,
-            link,
-            commit,
-            unknown_type: checked.unknown_type,
-            stopped,
-            stored: checked.payload.stored,
-        };
-        if kind != Some(FrameType::Sealed) {
-            emit(event(PayloadOutcome::from(&checked.payload.state)));
-        }
-        let settled = |kind, index, status| Arrival {
-            kind,
-            segment,
-            position,
-            index,
-            status,
-            finality: ArrivalFinality::Settled,
-        };
-        let mut fold = FrameFold::checked(
-            &wire,
-            checked.malformed.is_some(),
-            ParityPayload::from(&checked.payload.state),
-            stopped,
-            &envelope,
-            parity_unknown,
-        );
-        let prepared_key = if fold == FrameFold::Folded && kind == Some(FrameType::Keys) {
-            inner.map(|bytes| {
-                self.seals
-                    .prepare(position, self.registry, &envelope, bytes, context.sealing)
-            })
-        } else {
-            None
-        };
-        if !matches!(&prepared_key, Some(Ok(_)))
-            && let Some(id) = link.effective_identifier
-        {
-            emit(Event::Identifier(
-                settled(ArrivalKind::Frame, 0, ArrivalStatus::Folded),
-                id,
-            ));
-        }
-        if fold != FrameFold::Folded {
-            self.content.omit(
-                &envelope,
-                (
-                    checked.kind,
-                    checked.link.state,
-                    checked.malformed.is_none()
-                        && matches!(checked.payload.state, PayloadState::Verified(_)),
-                ),
-                &context.payload,
-                &mut context.values,
-                stopped,
-            )?;
-        }
-        let mut skipped_rebuilds = Vec::new();
-        let mut findings = FrameFindings {
-            wire: checked
-                .malformed
-                .filter(|_| kind != Some(FrameType::Parity)),
-            parity: parity_findings,
-            ..FrameFindings::default()
-        };
-        match index {
-            Ok(Some(index)) => {
-                findings.index_mismatches = index.mismatches();
-                for claim in findings.index_mismatches.into_iter().flatten() {
-                    emit(Event::IndexMismatch {
-                        segment,
-                        position,
-                        claim,
-                    });
-                }
-                for (kind, bytes) in index.unverified {
-                    let arrival = settled(
-                        ArrivalKind::IndexClaim,
-                        kind as u64,
-                        ArrivalStatus::Unverified,
-                    );
-                    emit(Event::IndexClaim(arrival, kind, bytes));
-                }
-            }
-            Ok(None) => {}
-            Err(error) => {
-                let finding =
-                    self.reject_content(&envelope, position, ReadFailure::Content(error), emit)?;
-                findings.content = Some(finding);
-                if !stopped || finding.reason() == OpaqueReason::Malformed {
-                    fold = FrameFold::Opaque(finding.reason());
-                }
-            }
-        }
-        if forbidden {
-            findings.mark_sealing_wire(crate::v2::sealing::FORBIDDEN_INDEX);
-            fold = FrameFold::Opaque(OpaqueReason::Malformed);
-        }
-        let mut pending_key = None;
-        let mut verdict = PayloadVerdict::read(&checked.payload.state);
-        self.seals.note_envelope(
-            &envelope,
-            self.registry,
-            link.effective_identifier.map(|_| ordinary),
-        )?;
-        if fold == FrameFold::Folded
-            && let (Some(kind), Some(bytes)) = (kind, inner)
-        {
-            let mut observe = |input: Input<'_>| {
-                let checks = self.content.observe(
-                    position,
-                    input,
-                    &mut context.values,
-                    &mut context.formed,
-                    |arrival, value| emit(Event::Arrival(arrival, value)),
-                )?;
-                let units = checks.unit_count;
-                Ok((checks, units))
-            };
-            let mut suppression = kind == FrameType::Suppress;
-            let result = match kind {
-                FrameType::Keys => prepared_key.ok_or(ReadFailure::MissingContent)?.map(|key| {
-                    pending_key = Some(key);
-                    None
-                }),
-                FrameType::Sealed => self
-                    .seals
-                    .open(
-                        &envelope,
-                        bytes,
-                        &mut sealing::Scope {
-                            inputs: context.sealing,
-                            failures: &mut context.failures,
-                            budget: &mut context.payload,
-                            registry: self.registry,
-                            opener: &self.opener,
-                            ordinal: ordinary,
-                        },
-                        observe,
-                    )
-                    .map(|(inner, checks)| {
-                        suppression = inner == InnerKind::Suppress;
-                        context.visibility.folded_seal(suppression);
-                        checks
-                    }),
-                _ => observe(Input {
-                    kind,
-                    content: envelope.read_field(FrameField::Content),
-                    bytes,
-                })
-                .map(|(checks, _)| Some(checks)),
-            };
-            match result {
-                Ok(checks) => {
-                    if suppression {
-                        self.authentication.count_folded_suppression(authenticates);
-                    }
-                    if let Some(mut checks) = checks {
-                        skipped_rebuilds = findings.retain_content(&mut checks);
-                        emit(Event::Content {
-                            segment,
-                            position,
-                            checks,
-                        });
-                    }
-                }
-                Err(error) if matches!(kind, FrameType::Sealed | FrameType::Keys) => {
-                    fold = sealing::refusal(error, &mut findings, &mut verdict)?;
-                    self.content_stopped |=
-                        fold == FrameFold::Opaque(OpaqueReason::UnsupportedCritical);
-                }
-                Err(error) => {
-                    let finding = self.reject_content(&envelope, position, error, emit)?;
-                    findings.content = Some(finding);
-                    fold = FrameFold::Opaque(finding.reason());
-                }
-            }
-        }
-        if kind == Some(FrameType::Sealed) {
-            emit(event(verdict.outcome()));
-        }
-        let result = FrameFoldResult {
-            class,
-            authenticated: self.authentication.authenticated_frames(),
-            segment,
-            position,
-            offset: prefix.start(),
-            length: prefix.end() - prefix.start(),
-            frame_type: checked.frame_type,
-            state: fold,
-            checks: FrameChecks {
-                link: link.state,
-                stored: checked.payload.stored,
-                payload: verdict,
-                commit,
-                unknown_type: checked.unknown_type,
-            },
-            findings,
-            signatures: signature_checks,
-            skipped_rebuilds,
-        };
-        if let Some(key) = pending_key {
-            self.seals.wait(key, result, link.effective_identifier);
-        } else {
-            emit(Event::Fold(result));
-        }
-        self.seals
-            .emit_findings(self.ordinal, |notice| emit(Event::Sealing(notice)));
-        self.seals.index_fold(kind, fold);
-        Ok(newly_omitted + fold.left_out())
     }
 
     fn reject_content(
