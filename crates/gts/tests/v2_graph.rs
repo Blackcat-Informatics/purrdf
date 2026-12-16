@@ -307,7 +307,7 @@ fn assert_stream_profile_wire(wire: &[u8], access: u64, overlong: bool) {
     assert_eq!(record[1], Value::from(2_u64));
     assert_eq!(segment[5], Value::Array(vec![2_u64.into(), 1_u64.into()]));
     assert_eq!(segment[7], Value::Array(vec![2_u64.into(), 3_u64.into()]));
-    assert_eq!(record[3].as_array().unwrap()[9], Value::from(access));
+    assert_eq!(record[3].as_array().unwrap()[10], Value::from(access));
     let capability = Value::Array(vec![3_u64.into(), 2_u64.into()]);
     assert!(
         record[2]
@@ -2927,7 +2927,8 @@ fn whole_file_result_body_matches_the_minimal_committed_segment() {
         })
         .unwrap();
     let prefix = concat!(
-        "8702028682010582020882030282040582050b8206118a1a040000001a040000001bffffffffffffffff1a040000001b0000001000000000",
+        "8702028682010582020882030282040582050b8206118b1a040000001a040000001b0000010000000000",
+        "1b00000100000000001a040000001b0000001000000000",
         "1a040000001b00000020000000001b00000020000000001b0000002000000000018101828080"
     );
     let mut expected_envelope = purrdf_hash::hex::decode(prefix).unwrap();
@@ -4914,8 +4915,9 @@ fn unopened_read_result_records_the_used_capabilities_and_inputs() {
     let mut limits = ReadLimits::default();
     limits.second_generation.payload.stored_bytes_per_frame = 1;
     limits.second_generation.payload.decoded_bytes_per_frame = 2;
+    limits.work.labelling_units = 3;
+    limits.work.cryptographic_units = 1000;
     limits.labelling = Some(ReadLabellingLimits {
-        work: Limit::new(3),
         lines_per_fold: 4,
         bytes_per_read: 9,
     });
@@ -4938,7 +4940,8 @@ fn unopened_read_result_records_the_used_capabilities_and_inputs() {
     let mut bytes = Vec::new();
     result.write_read_result(&mut bytes).unwrap();
     let expected = concat!(
-        "8702028682010582020882030282040582050b8206118a01020304050607080901810182815820",
+        "8702028682010582020882030282040582050b8206118b0102031903e8040506070809",
+        "01810182815820",
         "1010101010101010101010101010101010101010101010101010101010101010",
         "81835820",
         "2020202020202020202020202020202020202020202020202020202020202020",

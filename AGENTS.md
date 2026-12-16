@@ -363,8 +363,10 @@ PurRDF is a hot-path backbone over an immutable, value-interned dataset.
   hasher.
 * **The gate is compiled like production.** `[profile.dev]` builds everything
   at `opt-level = 3` with debug assertions and overflow checks on; those two
-  are not negotiable. `[profile.test]` sets only `debug = 0`. Neither profile
-  sets `lto` or `codegen-units = 1`. `make build-profile-hygiene` checks the
+  are not negotiable. It carries no debug information (`debug = 0`, repeated
+  in `.cargo/config.toml` so a home configuration cannot raise it), and
+  `[profile.test]` inherits it unchanged. It sets neither `lto` nor
+  `codegen-units = 1`. `make build-profile-hygiene` checks the
   effective profile of every unit Cargo resolves, not the manifest.
 
 ## 5. Brand & naming

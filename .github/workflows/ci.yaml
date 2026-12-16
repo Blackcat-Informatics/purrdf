@@ -380,14 +380,14 @@ jobs:
       CARGO_UNSTABLE_CHECKSUM_FRESHNESS: 'true'
       CARGO_BUILD_FINGERPRINT: content
     # Debug-info policy is not set here any more. `[profile.dev]` in Cargo.toml
-    # owns it (line tables for our crates, none for dependencies), so this job
+    # owns it (no debug information for any unit), so this job
     # gets the artifact saving it used to buy with CARGO_PROFILE_TEST_DEBUG on
     # every other lane too -- and a second place to set one thing was exactly the
     # kind of manifest shadow `helper-census --cargo-policy build-profiles` reports.
     steps:
       # This lane links the workspace's test targets, which is the largest thing CI
-      # builds -- one binary per integration-test file, each carrying the line
-      # tables `[profile.dev]` asks for, plus the umbrella crate's doctests, whose
+      # builds -- one binary per integration-test file, each linked under the
+      # profile `Cargo.toml` and `.cargo/config.toml` set (no debug information), plus the umbrella crate's doctests, whose
       # link line pulls in every member crate at once.
       #
       # A hosted runner ships ~30 GB of preinstalled toolchains this repository

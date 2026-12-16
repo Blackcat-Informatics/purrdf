@@ -40,6 +40,24 @@
   item is assembled once when ready to send to the sink. Scratch includes
   the encoded pieces, their links and the contiguous sink buffer.
 
+### External enums and maps
+
+- The JSON, CBOR, YAML and TOML codecs wrap their readers and writers in the
+  shared external enum adapter. It keeps one small frame per open compound so
+  it can close a variant map after its payload, and it reads a variant's name
+  before its payload with no buffering. The frames are admitted through the
+  wrapped codec's document account, so the YAML and TOML ceilings cover them,
+  and their buffer is released when the root value completes. Internal,
+  adjacent and untagged tags would need buffered input and are refused.
+- The ordered map is a balanced tree in one slot array, so each insertion
+  admits the array growth before allocating and refuses with a typed storage
+  error; the standard ordered map allocates a node per entry with no such
+  refusal. The array doubles, so decoding allocates logarithmically often.
+  It writes in its own key order with no sorting buffer.
+- Hash maps have no mapping. Decoding untrusted keys into a hasher with a
+  known seed allows chosen collisions with probing work quadratic in the entry count, and a
+  random seed breaks byte determinism.
+
 ### Typed XML
 
 - The XML reader projects Lex's depth-bounded document into a flat model
@@ -58,7 +76,8 @@
   stack and key indexes. Input-backed text can borrow where its original
   bytes equal the decoded value.
 - The writer buffers one complete document. Its allocation ceiling includes
-  output, scalar spelling, keys and transparent frames. Model failures leave
+  output, scalar spelling, keys, transparent frames and the adapter frame
+  stack. Model failures leave
   that document unsent, and sink failures report only the confirmed prefix.
 
 ### Fixed state layouts

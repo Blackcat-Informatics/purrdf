@@ -53,7 +53,7 @@ fn unsupported_tagged_enum_does_not_emit_a_document() {
     assert!(matches!(
         failure.kind(),
         ErrorKind::Model(error)
-            if matches!(error.kind(), ModelErrorKind::Mismatch { expected: "YAML enum representation" })
+            if matches!(error.kind(), ModelErrorKind::Mismatch { expected: "external enum representation" })
     ));
     assert_eq!(failure.document(), Some(1));
     assert_eq!(output, b"");

@@ -50,6 +50,20 @@ mapping if absence is allowed. Encoding an absent option omits a record
 field. It rejects null array elements and map entries at their model paths.
 Empty tables and arrays retain their values.
 
+An enum without a tag setting uses the external representation shared with
+the JSON, CBOR and YAML model codecs. A unit variant is its name as a string,
+`retry = "Never"`. Any other variant is a table with one key, the variant
+name, whose value is the payload: the value of a newtype variant, an array for
+a tuple variant and a table for a record variant. Fresh output writes dotted
+keys, as in `"retry"."Backoff"."initial" = 100`, and input may use any TOML
+spelling of the same tables, such as a `[retry.Backoff]` header.
+The document root is a table, so a root enum value needs a payload variant.
+Internal, adjacent and untagged enum representations are refused. Maps write
+their text keys in sorted order. The
+[typed configuration example](examples/typed_config.rs) takes one derived
+configuration with an enum field and map fields through TOML, JSON and CBOR;
+run it with `cargo run -p purrdf-toml --example typed_config`.
+
 The native JSON and CBOR model codecs refuse temporal fields at their model
 paths. Select an explicit representation in the application schema when
 transferring a temporal value to either format. Preserve its kind and

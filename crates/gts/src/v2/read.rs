@@ -226,14 +226,12 @@ pub struct ReadLabellingLimits {
     pub lines_per_fold: u64,
     /// Cumulative labelled weight across the own folds and the file fold.
     pub bytes_per_read: u64,
-    /// The walk limit `L` of the labelling of each fold. The default is
-    /// `2^64 - 1`, as the read contract states: a lower limit refuses a fold
-    /// whose walk carries its running total above it, as an honoured mark does.
-    /// The work of the read is bounded by the whole-read labelling credit
-    /// `ReadLimits::work.labelling_units` ([`ReadWork`]), whose default is the
-    /// finite `2^40`, chosen against the defaults of `lines_per_fold` (`2^26`)
-    /// and `bytes_per_read` (`2^37`) of this type; set that field to raise it.
-    pub work: Limit,
+    // A whole read walks every fold with the limit `2^64 - 1`: no walk limit is
+    // offered, because a lower one would refuse folds the capacity of the
+    // result does not state. The work of the read is bounded by the whole-read
+    // labelling credit `ReadLimits::work.labelling_units` ([`ReadWork`]), whose
+    // default is the finite `2^40`, chosen against the defaults of
+    // `lines_per_fold` (`2^26`) and `bytes_per_read` (`2^37`) of this type.
 }
 
 impl Default for ReadLabellingLimits {
@@ -241,16 +239,15 @@ impl Default for ReadLabellingLimits {
         Self {
             lines_per_fold: 1 << 26,
             bytes_per_read: 1 << 37,
-            work: Limit::new(u64::MAX),
         }
     }
 }
 
 impl ReadLabellingLimits {
     /// Whether every requested labelling dimension has a finite ceiling. The
-    /// walk limit is not a dimension: it stays at `2^64 - 1`, and the
     /// whole-read labelling credit `ReadLimits::work.labelling_units` bounds
-    /// the labelling work, which [`ReadLimits::is_finite`] requires to be finite.
+    /// the labelling work, and [`ReadLimits::is_finite`] requires it to be
+    /// finite.
     #[must_use]
     pub const fn is_finite(self) -> bool {
         self.lines_per_fold != u64::MAX && self.bytes_per_read != u64::MAX
@@ -1692,6 +1689,9 @@ fn file_outcome_with_evidence<'a, 'keys>(
 ) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
     let source_failure = evidence.source_failure;
     let readers = evidence.readers;
+    // The capacity states the credits before the key input schedule: for a
+    // nested read, the remaining values at its entry.
+    let work = limits.work;
     charge_key_inputs(&mut limits, signatures, sealing, &mut evidence)?;
     let labelling = *limits
         .labelling
@@ -1700,6 +1700,7 @@ fn file_outcome_with_evidence<'a, 'keys>(
         readers,
         read: limits.second_generation,
         labelling,
+        work,
         signatures,
     };
     match read_and_label(bytes, limits, signatures, sealing, &mut evidence, proof) {
@@ -1836,7 +1837,7 @@ fn label_and_evaluate_profiles<'a>(
             LabellingCapacity::new(fold_limits.lines_per_fold, fold_limits.bytes_per_read)
                 .with_credit(credit, stop);
         let report = graph
-            .label_read(fold_limits.work, &mut capacity)
+            .label_read(Limit::new(u64::MAX), &mut capacity)
             .map_err(|cause| {
                 let offset = match &cause {
                     ReadLabellingError::Segment(error) => error.offset,
