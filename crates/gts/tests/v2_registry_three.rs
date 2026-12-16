@@ -180,6 +180,20 @@ fn judge(file: &[u8]) -> Verdict {
     }
 }
 
+/// Whether the one frame of a file passes the framing test (P1 section 6.7).
+fn passes_framing(file: &[u8]) -> bool {
+    let opener = Item::first(file).unwrap().unwrap();
+    let header = Header::decode(opener).unwrap();
+    Item::first(&file[opener.bytes().len()..])
+        .unwrap()
+        .unwrap()
+        .passes_framing_test(
+            Some((header.registry_version(), &header.identifier().unwrap())),
+            None,
+        )
+        .unwrap()
+}
+
 fn clean(graph: &RdfGraph<'_>) -> bool {
     graph.unsupported_registries.is_empty()
         && graph.frame_failures.is_empty()
@@ -219,7 +233,11 @@ fn digest() -> Value {
 
 /// A P4 pin: a blake3 qualified name and a byte length.
 fn pin() -> Value {
-    array(vec![array(vec![uint(1), digest()]), uint(5)])
+    pin_of(1)
+}
+
+fn pin_of(algorithm: u64) -> Value {
+    array(vec![array(vec![uint(algorithm), digest()]), uint(5)])
 }
 
 fn page(revision: u64, bank: u64, coordinate: u64, slot: u64, payload: usize) -> Frame {
@@ -300,6 +318,11 @@ impl Descriptor {
     }
 
     fn frame(&self, revision: u64) -> Frame {
+        self.frame_with(revision, 1)
+    }
+
+    /// The descriptor with `algorithm` in its first executable pin.
+    fn frame_with(&self, revision: u64, algorithm: u64) -> Frame {
         let record = array(vec![
             text("https://example.org/operation"),
             array(vec![text("https://example.org/code"), pin()]),
@@ -307,7 +330,7 @@ impl Descriptor {
             text("wasm-core-1"),
             uint(self.abi),
             array(vec![text("https://example.org/definition"), pin()]),
-            pin(),
+            pin_of(algorithm),
             pin(),
             array(self.inputs.clone()),
             array(vec![parameter("out", "object", 32)]),
@@ -383,11 +406,18 @@ fn enumeration_values_above_the_registry_are_refused_only_at_registry_three() {
         ),
     ] {
         assert_eq!(judge(&valid.file(3)), CLEAN, "{name}: neighbour");
+        // P7 R11 judges the value of a content record: a finding of the
+        // frame's content step, not of its envelope.
         let refused = judge(&invalid.file(3));
+        assert_eq!(refused.envelope, None, "{name}");
         assert_eq!(
-            refused.envelope,
+            refused.content,
             Some(MalformedReason::UnregisteredValue),
             "{name}"
+        );
+        assert!(
+            passes_framing(&invalid.file(3)),
+            "{name}: the framing test excludes the rules of the frame type"
         );
         assert_eq!(
             standing(&invalid.file(3)).link,
@@ -800,4 +830,148 @@ fn a_content_value_is_judged_last_and_only_over_a_verified_payload() {
         Some(UnknownFrameType::Noncritical(STRING_INDEX)),
         "the verified neighbour is"
     );
+}
+
+/// Protects P1 section 1.4 and P2-57, P2-62 for a pin algorithm: the value
+/// zero and a value no version assigns are `unregistered_value`, and in a
+/// segment of a later registry an unassigned value makes the frame of
+/// unknown type. Algorithm 1 is the neighbour that must read.
+#[test]
+fn a_pin_algorithm_is_an_enumeration_of_its_own() {
+    let state_page = |algorithm: u64| {
+        Frame::new(
+            STATE_PAGE,
+            array(vec![
+                uint(2),
+                digest(),
+                pin_of(algorithm),
+                uint(0),
+                uint(0),
+                uint(9),
+            ]),
+            vec![0; 9],
+        )
+    };
+    let named = |algorithm: u64| {
+        let mut frame = string_index(1, 1);
+        frame.content = array(vec![
+            uint(0),
+            array(vec![uint(1)]),
+            array(vec![uint(algorithm), digest()]),
+            uint(4),
+            uint(1),
+            uint(1),
+        ]);
+        frame
+    };
+    type Make<'a> = &'a dyn Fn(u64) -> Frame;
+    let descriptor = |algorithm: u64| Descriptor::valid().frame_with(1, algorithm);
+    for (name, make) in [
+        ("state_page", &state_page as Make<'_>),
+        ("executable", &descriptor as Make<'_>),
+    ] {
+        assert_eq!(judge(&make(1).file(3)), CLEAN, "{name}: neighbour");
+        for algorithm in [0, 2] {
+            let refused = judge(&make(algorithm).file(3));
+            assert_eq!(
+                refused.content,
+                Some(MalformedReason::UnregisteredValue),
+                "{name}: algorithm {algorithm}"
+            );
+        }
+        assert_eq!(
+            standing(&make(2).file(4)),
+            Standing {
+                link: LinkState::Linked,
+                unknown: Some(UnknownFrameType::Noncritical(if name == "state_page" {
+                    STATE_PAGE
+                } else {
+                    EXECUTABLE
+                })),
+                opaque: true,
+            },
+            "{name}: a later registry"
+        );
+        assert_eq!(
+            judge(&make(0).file(4)).content,
+            Some(MalformedReason::UnregisteredValue),
+            "{name}: zero is assigned in no registry"
+        );
+    }
+    // The qualified name of a `string_index` target is judged the same way.
+    assert_eq!(judge(&named(1).file(3)), CLEAN);
+    assert_eq!(
+        judge(&named(0).file(3)).content,
+        Some(MalformedReason::UnregisteredValue)
+    );
+    assert_eq!(
+        standing(&named(2).file(4)).unknown,
+        Some(UnknownFrameType::Noncritical(STRING_INDEX))
+    );
+}
+
+/// The payload of a `snapshot` frame whose body holds `arrays` single-element
+/// arrays around a scalar, after the two record bytes `prefix`.
+fn snapshot_payload(prefix: [u8; 2], arrays: usize) -> Vec<u8> {
+    let mut payload = prefix.to_vec();
+    payload.extend(std::iter::repeat_n(0x81, arrays));
+    payload.push(0);
+    payload
+}
+
+/// Protects P1 section 6.3a SHALLOW FINDINGS for a `snapshot`: a role that
+/// is not registered at payload byte 1 and a wrong record length at byte 0 are
+/// decided before an item at depth 1025 and keep their own finding; the
+/// payload whose first failure is the item at depth 1025 is refused for depth,
+/// and one whose deepest item stands at depth 1024 reads.
+#[test]
+fn a_snapshot_pair_is_judged_before_the_depth_refusal() {
+    use purrdf_gts::v2::{PayloadRefusal, ReadFailure};
+    let outcome = |payload: Vec<u8>| {
+        let file = Frame::new(19, array(vec![]), payload).file(3);
+        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+            panic!("a generation 2 file")
+        };
+        let depth = graph.frame_failures.iter().any(|failure| {
+            matches!(
+                failure.failure,
+                ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth)
+            )
+        });
+        (depth, judge(&file).envelope)
+    };
+    assert_eq!(
+        outcome(snapshot_payload([0x82, 7], 1023)),
+        (false, Some(MalformedReason::UnregisteredValue))
+    );
+    assert_eq!(
+        outcome(snapshot_payload([0x83, 1], 1023)),
+        (false, Some(MalformedReason::WrongLength))
+    );
+    assert_eq!(outcome(snapshot_payload([0x82, 1], 1023)), (true, None));
+    assert_eq!(outcome(snapshot_payload([0x82, 1], 1022)), (false, None));
+}
+
+/// Protects the offset contract of `working.rs`: the first offending value of
+/// a descriptor is reported at its offset in the frame, counted from the
+/// frame's first byte, not in its payload.
+#[test]
+fn a_descriptor_violation_is_reported_at_its_offset_in_the_frame() {
+    use purrdf_gts::v2::ReadFailure;
+    let file = Descriptor::valid().frame_with(1, 0).file(3);
+    let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file")
+    };
+    let offsets: Vec<usize> = graph
+        .frame_failures
+        .iter()
+        .filter_map(|failure| match &failure.failure {
+            ReadFailure::Wire(error) => Some(error.offset),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offsets.len(), 1);
+    // The algorithm 0 stands in front of the digest's byte-string head.
+    let expected = file.windows(3).position(|w| w == [0, 0x58, 0x20]).unwrap();
+    assert_eq!(offsets[0] + HEADER.len(), expected);
 }

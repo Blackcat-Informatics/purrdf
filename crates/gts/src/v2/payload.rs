@@ -273,6 +273,7 @@ pub(super) struct PayloadWire<'a> {
     fields: Result<DecodedFields<'a>, WireError>,
     stored: Option<(NonZeroU64, &'a [u8; STORED_CHECK_LENGTH], &'a [u8])>,
     forbidden: Option<WireError>,
+    registry: NonZeroU64,
 }
 
 impl PayloadWire<'_> {
@@ -444,6 +445,7 @@ impl<'a> FrameEnvelope<'a> {
             fields,
             stored,
             forbidden,
+            registry,
         }
     }
 
@@ -549,7 +551,7 @@ impl<'a> FrameEnvelope<'a> {
                     }
                 };
                 budget.charged = charge;
-                self.refuse_nesting(state)
+                self.refuse_nesting(state, wire.registry)
             }
         };
         Ok(PayloadCheck {
@@ -562,16 +564,17 @@ impl<'a> FrameEnvelope<'a> {
 
 impl<'a> FrameEnvelope<'a> {
     // P1 §6.3a, form 2, for the stored payload of this frame.
-    fn refuse_nesting(&self, state: PayloadState<'a>) -> PayloadState<'a> {
+    fn refuse_nesting(&self, state: PayloadState<'a>, registry: NonZeroU64) -> PayloadState<'a> {
         let Ok(kind) = self.read_field(FrameField::FrameType).uint() else {
             return state;
         };
-        nesting_refusal(kind, self.read_field(FrameField::Content), state)
+        nesting_refusal(kind, self.read_field(FrameField::Content), state, registry)
     }
 }
 
 /// P1 §6.3a, form 2: a verified payload of a frame type whose grammar nests
-/// (terms, bindings, suppressions, snapshots), measured after decompression
+/// (bindings, suppressions, snapshots; terms are walked too and a typed
+/// failure always precedes), measured after decompression
 /// and, for a sealed frame, after the cipher and the commitment accept it,
 /// is left unchecked when an item stands at depth 1025, unless a typed
 /// failure of a shallower item is decided before that item's first byte: that
@@ -584,6 +587,7 @@ pub(super) fn nesting_refusal<'a>(
     kind: u64,
     content: Fields<'_>,
     state: PayloadState<'a>,
+    registry: NonZeroU64,
 ) -> PayloadState<'a> {
     let PayloadState::Verified(bytes) = &state else {
         return state;
@@ -597,7 +601,7 @@ pub(super) fn nesting_refusal<'a>(
             Ok(Some(item)) => rest = &rest[item.bytes().len()..],
             Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => {
                 let point = bytes.len() - rest.len() + error.offset() as usize;
-                return if typed_failure_before(kind, content, bytes, point) {
+                return if typed_failure_before(kind, content, (bytes, point), registry) {
                     state
                 } else {
                     PayloadState::Unchecked(PayloadRefusal::NestingDepth)
@@ -610,10 +614,30 @@ pub(super) fn nesting_refusal<'a>(
 
 /// Whether the grammar of the frame type fails on a typed finding decided
 /// before the byte at `point` of the payload.
-fn typed_failure_before(kind: u64, mut content: Fields<'_>, payload: &[u8], point: usize) -> bool {
+/// Whether no root item of `bytes` holds an item at depth `limit + 1`.
+pub(super) fn within_nesting(bytes: &[u8], limit: usize) -> bool {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match Item::first_with_depth(rest, limit) {
+            Ok(Some(item)) => rest = &rest[item.bytes().len()..],
+            Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => return false,
+            Ok(None) | Err(_) => return true,
+        }
+    }
+    true
+}
+
+fn typed_failure_before(
+    kind: u64,
+    mut content: Fields<'_>,
+    (payload, point): (&[u8], usize),
+    registry: NonZeroU64,
+) -> bool {
     use super::{ContentError, FrameType};
-    let registry = NonZeroU64::new(REGISTRY_VERSION).expect("the registry version is nonzero");
     let failure = match kind {
+        k if k == FrameType::Snapshot as u64 => super::snapshot::transport::payload_role(payload)
+            .err()
+            .map(ContentError::from),
         k if k == FrameType::Terms as u64 => super::terms::first_payload_fault(payload, registry),
         k if k == FrameType::Bindings as u64 || k == FrameType::Suppress as u64 => {
             let Ok(()) = content.record(1) else {

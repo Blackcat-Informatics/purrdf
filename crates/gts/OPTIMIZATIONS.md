@@ -361,7 +361,8 @@ reader that supports registry 3 or an earlier-format copy.
 ## Trade-offs
 
 - A registry 3 read measures the nesting of the decoded payload of a frame of
-  a nesting type (terms, bindings, suppressions, snapshots) larger than 1024
+  a nesting type (bindings, suppressions, snapshots; a payload of terms is
+  walked too and gives the same result) larger than 1024
   bytes with one structural walk before its content decoder walks it again.
   A smaller payload cannot hold an item at depth 1025 and is not walked. The
   second walk is kept so that the refusal follows the order of the content

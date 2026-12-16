@@ -13,7 +13,7 @@ use std::{borrow::Cow, io::Write, num::NonZeroU64};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-/// The ten inner types defined by registry 2.
+/// The inner types defined by registries 2 and 3.
 pub enum InnerKind {
     /// Terms in this dictionary.
     Terms = 1,
@@ -35,6 +35,9 @@ pub enum InnerKind {
     Pack = 9,
     /// Sealed index of private pack members.
     Members = 10,
+    /// A snapshot block or root: empty content and the payload of a `snapshot`
+    /// frame. Registry 3 assigns it.
+    Snapshot = 11,
 }
 impl InnerKind {
     pub(in crate::v2) const fn frame(self) -> Option<FrameType> {
@@ -48,10 +51,11 @@ impl InnerKind {
             Self::Suppress => FrameType::Suppress,
             Self::External => FrameType::External,
             Self::Pack => FrameType::Pack,
+            Self::Snapshot => FrameType::Snapshot,
             Self::Members => return None,
         })
     }
-    fn parse(code: u64) -> Option<Self> {
+    fn parse(code: u64, registry: NonZeroU64) -> Option<Self> {
         Some(match code {
             1 => Self::Terms,
             2 => Self::Quads,
@@ -63,12 +67,13 @@ impl InnerKind {
             8 => Self::External,
             9 => Self::Pack,
             10 => Self::Members,
+            11 if registry.get() >= 3 => Self::Snapshot,
             _ => return None,
         })
     }
     fn read_content(self, fields: &mut Fields<'_>) -> Result<(), WireError> {
         if let Some(kind) = self.frame() {
-            ContentShape::read_prefix(u64::from(kind as u8), fields)
+            ContentShape::read_prefix(kind, fields)
         } else {
             fields.record(2)?;
             fields.uint()?;
@@ -151,7 +156,12 @@ impl<'a> OpenedInner<'a> {
         f.record(6)?;
         let kind_at = f.offset();
         let code = f.uint()?;
-        let kind = InnerKind::parse(code);
+        let kind = InnerKind::parse(code, registry);
+        // P2-57: a code a later version assigns is `forbidden_combination` for
+        // a reader that implements the declared version.
+        if kind.is_none() && code == InnerKind::Snapshot as u64 && registry.get() < 3 {
+            return Err(WireError::new(MalformedReason::ForbiddenCombination, kind_at).into());
+        }
         if kind.is_none() && (code == 0 || registry.get() <= 2) {
             return Err(WireError::new(MalformedReason::UnregisteredValue, kind_at).into());
         }
@@ -165,6 +175,7 @@ impl<'a> OpenedInner<'a> {
         let length_at = f.offset();
         let length = f.uint()?;
         let digest = f.fixed_bytes()?;
+        let storage_at = f.offset();
         let storage = read_storage(&mut f, registry)?;
         let body_at = f.offset();
         let body = f.bytes()?;
@@ -176,6 +187,16 @@ impl<'a> OpenedInner<'a> {
         }
         if let Some(kind) = kind.and_then(InnerKind::frame) {
             crate::v2::frame::check_type_length(kind, length, length_at)?;
+        }
+        // P8-66: a sealed snapshot is never compressed, and is not decompressed
+        // to find out.
+        if kind == Some(InnerKind::Snapshot) && !matches!(storage, InnerStorage::Plain) {
+            return Err(WireError::new(MalformedReason::ForbiddenCombination, storage_at).into());
+        }
+        // P1 section 6.3a: the authenticated inner record is the root, so the
+        // content of a type this reader does not know stands one level lower.
+        if kind.is_none() && !payload::within_nesting(content, super::super::NESTING_LIMIT - 1) {
+            return Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth));
         }
         budget
             .charge_inner(length)
@@ -203,11 +224,24 @@ impl<'a> OpenedInner<'a> {
             }
         };
         let data = match kind.and_then(InnerKind::frame) {
-            Some(frame) => payload::nesting_refusal(frame as u64, Fields::new(content), data),
+            Some(frame) => {
+                payload::nesting_refusal(frame as u64, Fields::new(content), data, registry)
+            }
             None => data,
         };
         let payload = match data {
-            PayloadState::Verified(data) => data,
+            PayloadState::Verified(data) => {
+                // P8-66, step 10: the pair, role and closed body of a snapshot.
+                if kind == Some(InnerKind::Snapshot) {
+                    crate::v2::snapshot::transport::payload_role(&data).map_err(|error| {
+                        WireError::new(
+                            error.reason,
+                            body_at + head::head_len(data.len() as u64) + error.offset,
+                        )
+                    })?;
+                }
+                data
+            }
             PayloadState::Damaged(cause) => return Err(ReadFailure::PayloadDamage(cause)),
             PayloadState::Unchecked(cause) => return Err(ReadFailure::PayloadRefusal(cause)),
         };
@@ -342,6 +376,121 @@ mod tests {
                 reason: MalformedReason::WrongLength,
                 offset: 2
             })
+        ));
+    }
+
+    /// The plaintext of a sealed inner record, padded as the cipher would.
+    fn plain(code: u8, content: &[u8], payload: &[u8], storage: &[u8]) -> Vec<u8> {
+        let mut plain = vec![0x86, code];
+        plain.extend_from_slice(content);
+        head::write_head(&mut plain, head::UNSIGNED, payload.len() as u64).unwrap();
+        head::write_bytes(&mut plain, &payload::payload_digest(payload)).unwrap();
+        plain.extend_from_slice(storage);
+        head::write_bytes(&mut plain, payload).unwrap();
+        plain.resize(super::super::cipher::padded_size(plain.len()).unwrap(), 0);
+        plain
+    }
+
+    fn open(plain: &[u8], registry: u64) -> Result<Vec<u8>, ReadFailure> {
+        OpenedInner::decode(
+            plain,
+            NonZeroU64::new(registry).unwrap(),
+            &mut PayloadBudget::new(ReadCapacity::default().payload),
+            |_| {},
+        )
+        .map(|inner| inner.payload.into_owned())
+    }
+
+    fn reason(failure: ReadFailure) -> (MalformedReason, usize) {
+        match failure {
+            ReadFailure::Wire(error) => (error.reason, error.offset),
+            other => panic!("a wire failure, not {other:?}"),
+        }
+    }
+
+    /// The sealed snapshot of P8-66: empty content, stored plain, one pair
+    /// with a registered role, and the code unassigned below registry 3.
+    #[test]
+    fn a_sealed_snapshot_is_judged_by_its_storage_then_its_pair() {
+        const PLAIN: &[u8] = &[0x81, 1];
+        let pair = [0x82, 1, 0x40];
+        assert_eq!(
+            open(&plain(11, &[0x80], &pair, PLAIN), 3).unwrap(),
+            pair,
+            "a role 1 pair is admitted"
+        );
+        // P2-57: a reader of registry 2 holds the code in a later version.
+        assert_eq!(
+            reason(open(&plain(11, &[0x80], &pair, PLAIN), 2).unwrap_err()).0,
+            MalformedReason::ForbiddenCombination
+        );
+        assert_eq!(
+            reason(open(&plain(12, &[0x80], &pair, PLAIN), 2).unwrap_err()).0,
+            MalformedReason::UnregisteredValue,
+            "the neighbouring unassigned code is unregistered"
+        );
+        // Step 8: compressed storage is refused, never decompressed.
+        let compressed = [0x82, 2, payload::ZSTD as u8];
+        assert_eq!(
+            reason(open(&plain(11, &[0x80], &pair, &compressed), 3).unwrap_err()).0,
+            MalformedReason::ForbiddenCombination
+        );
+        // Step 10: the role is registered, and a pair has two elements.
+        assert_eq!(
+            reason(open(&plain(11, &[0x80], &[0x82, 7, 0x40], PLAIN), 3).unwrap_err()).0,
+            MalformedReason::UnregisteredValue
+        );
+        assert_eq!(
+            reason(open(&plain(11, &[0x80], &[0x83, 1, 0x40, 0x40], PLAIN), 3).unwrap_err()).0,
+            MalformedReason::WrongLength
+        );
+        // The content of a snapshot is the empty list.
+        assert_eq!(
+            reason(open(&plain(11, &[0x81, 0], &pair, PLAIN), 3).unwrap_err()).0,
+            MalformedReason::WrongLength
+        );
+    }
+
+    /// P1 section 6.3a: the decoded payload of a sealed snapshot is a root
+    /// whose item at depth 1025 is refused, unless the pair fails first, and
+    /// the content of an inner type this reader does not know stands one level
+    /// below the inner record.
+    #[test]
+    fn a_sealed_inner_record_is_measured_from_its_own_root() {
+        const PLAIN: &[u8] = &[0x81, 1];
+        let nested = |prefix: &[u8], arrays: usize| {
+            let mut bytes = prefix.to_vec();
+            bytes.extend(std::iter::repeat_n(0x81, arrays));
+            bytes.push(0);
+            bytes
+        };
+        // The pair is depth 1; its body's deepest item stands at 1 + arrays + 1.
+        let deepest_1024 = nested(&[0x82, 1], 1022);
+        let deepest_1025 = nested(&[0x82, 1], 1023);
+        assert_eq!(
+            open(&plain(11, &[0x80], &deepest_1024, PLAIN), 3).unwrap(),
+            deepest_1024
+        );
+        assert!(matches!(
+            open(&plain(11, &[0x80], &deepest_1025, PLAIN), 3),
+            Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth))
+        ));
+        // A role 7 at byte 1 precedes the item at depth 1025.
+        assert_eq!(
+            reason(open(&plain(11, &[0x80], &nested(&[0x82, 7], 1023), PLAIN), 3).unwrap_err()).0,
+            MalformedReason::UnregisteredValue
+        );
+        // An unknown inner type: its content is element 2 of the record.
+        let unknown = |arrays: usize| open(&plain(12, &nested(&[], arrays), &[0x80], PLAIN), 4);
+        assert!(matches!(
+            unknown(1022),
+            Err(ReadFailure::UnknownFrame(
+                crate::v2::UnknownFrameType::Critical(18)
+            ))
+        ));
+        assert!(matches!(
+            unknown(1023),
+            Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth))
         ));
     }
 }

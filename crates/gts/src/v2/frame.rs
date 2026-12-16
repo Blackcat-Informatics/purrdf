@@ -316,9 +316,6 @@ pub(super) struct FrameWire<'a> {
     pub(super) link: LinkCheck,
     pub(super) payload: PayloadWire<'a>,
     pub(super) malformed: Option<WireError>,
-    /// `malformed` is only the judgement of an unregistered content value,
-    /// which stands only once the payload verifies.
-    value_only: bool,
     pub(super) parity_envelope_damaged: bool,
     pub(super) signatures_valid: bool,
 }
@@ -492,12 +489,7 @@ impl<'a> FrameEnvelope<'a> {
         let payload_error = wire
             .snapshot_payload_error(self, &payload.state)
             .or(payload.malformed);
-        let (malformed, commit_claim) = self.commit_claim(
-            wire,
-            payload_error,
-            matches!(payload.state, PayloadState::Verified(_)),
-            budget,
-        );
+        let (malformed, commit_claim) = self.commit_claim(wire, payload_error, budget);
         FrameCheck {
             kind: wire.kind,
             frame_type: wire.frame_type,
@@ -525,11 +517,32 @@ impl<'a> FrameEnvelope<'a> {
                 let length = self.read_field(FrameField::DecodedLength).uint().ok()?;
                 super::working::check_page(self.read_field(FrameField::Content), length, registry)
             }
-            FrameType::Executable => super::working::check_descriptor(
-                self.read_field(FrameField::Content),
-                Fields::new(payload),
-                registry,
-            ),
+            FrameType::Executable => {
+                // Offsets of the descriptor are offsets in the frame: the
+                // decoded bytes start after the byte-string head, or at the
+                // stored field when the payload is compressed.
+                let start = self.start(FrameField::Payload);
+                let base = if self.payload_wire(registry).compressed_length().is_some() {
+                    start
+                } else {
+                    start + purrdf_lex::cbor::head::head_len(payload.len() as u64)
+                };
+                super::working::check_descriptor(
+                    self.read_field(FrameField::Content),
+                    Fields::at(payload, base),
+                    registry,
+                )
+            }
+            // A content value the segment's own registry does not assign.
+            FrameType::StringIndex | FrameType::SourceIndex => {
+                let refusal = self
+                    .content_value_refusal(kind as u64, registry)
+                    .filter(|value| !(value.above && registry.get() > REGISTRY_VERSION))?;
+                return Some(ReadFailure::Wire(WireError::new(
+                    MalformedReason::UnregisteredValue,
+                    refusal.offset,
+                )));
+            }
             _ => return None,
         };
         Some(match checked.err()? {
@@ -547,14 +560,11 @@ impl<'a> FrameEnvelope<'a> {
         &self,
         wire: &FrameWire<'_>,
         payload_malformed: Option<WireError>,
-        verified: bool,
         budget: &PayloadBudget,
     ) -> (Option<WireError>, Option<CommitClaim<'a>>) {
         let known = wire.kind;
-        // An unregistered content value is judged only over a verified payload.
         let mut malformed = wire
             .malformed
-            .filter(|_| verified || !wire.value_only)
             .or_else(|| self.check_type_length(known))
             .or(payload_malformed);
         let mut commit_claim = None;
@@ -654,21 +664,17 @@ impl<'a> FrameEnvelope<'a> {
             .or(signature_error)
             .or_else(|| self.plain_storage_error(known))
             .or_else(|| self.empty_signatures_error(known));
-        // P2-57 and P2-62: a content value the registry does not assign is
-        // judged last, and only for a frame that is linked or healed, whose
-        // envelope is well formed and whose stored bytes match their digest.
-        let value = match frame_type {
-            Ok(code) if envelope_error.is_none() && link.state != LinkState::Broken => {
-                self.content_value_refusal(code, registry)
-            }
+        // P2-62: a content value that only a later registry assigns makes the
+        // frame of a later segment a frame of unknown type, once its payload
+        // verifies. The value of the segment's own registry is judged by the
+        // frame's content step, which the framing test does not run.
+        let later_value = match frame_type {
+            Ok(code) if envelope_error.is_none() && link.state != LinkState::Broken => self
+                .content_value_refusal(code, registry)
+                .filter(|value| value.above && registry.get() > REGISTRY_VERSION),
             _ => None,
         };
-        let later_value = value.filter(|value| value.above && registry.get() > REGISTRY_VERSION);
-        let value_error = value
-            .filter(|_| later_value.is_none())
-            .map(|value| WireError::new(MalformedReason::UnregisteredValue, value.offset));
-        let value_only = envelope_error.is_none() && value_error.is_some();
-        let malformed = envelope_error.or(value_error);
+        let malformed = envelope_error;
         let later_unknown = match (later_value, frame_type, critical) {
             (Some(_), Ok(code), Ok(critical)) if malformed.is_none() => Some(if critical {
                 UnknownFrameType::Critical(code)
@@ -689,7 +695,6 @@ impl<'a> FrameEnvelope<'a> {
             link,
             payload,
             malformed,
-            value_only,
             parity_envelope_damaged,
             signatures_valid: signature_error.is_none(),
         }

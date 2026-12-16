@@ -200,6 +200,9 @@ impl<'a> GraphReader<'a, '_> {
                         segment.opening_pack = None;
                         result?;
                     }
+                    // P8-66: admitted, folded and contributing nothing; the
+                    // pair, role and body were judged when the record opened.
+                    InnerKind::Snapshot => {}
                     InnerKind::Members => {
                         segment
                             .members

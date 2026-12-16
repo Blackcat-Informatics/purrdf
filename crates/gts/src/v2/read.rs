@@ -4168,11 +4168,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     result => result?,
                 }
             }
-            FrameType::Snapshot
-            | FrameType::Summary
+            FrameType::Snapshot | FrameType::Summary => {}
+            FrameType::StatePage
+            | FrameType::Executable
             | FrameType::StringIndex
-            | FrameType::SourceIndex => {}
-            FrameType::StatePage | FrameType::Executable => {
+            | FrameType::SourceIndex => {
                 let payload = verified_payload(checked.frame.payload.state)?;
                 match frame.working_state_error(kind, &payload, segment.registry) {
                     None => {}

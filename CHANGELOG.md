@@ -16,12 +16,15 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   byte, whatever it is. In the wire framing the read ends there with the
   finding `exceeds_capacity` and `nesting_depth`, length 1 and count 1025, and
   forms no fold; the forward stream stops at the same byte for any chunking of
-  its input. In a decoded payload of a type whose grammar nests (terms,
-  bindings, suppressions and snapshots, including the inner payload of a
-  sealed frame), measured after decompression and the cipher, the frame is
+  its input. In a decoded payload of a type whose grammar nests (bindings,
+  suppressions and snapshots, including the inner payload of a sealed
+  frame, and the content record of a sealed inner type the reader does not
+  know), measured after decompression and the cipher, the frame is
   left unchecked and opaque with `exceeds_capacity` and the same finding at
   the frame, and the read continues; a typed failure of a shallower item that
-  is decided first keeps its finding. `ReadFailure::NestingBound`,
+  is decided first keeps its finding, for a snapshot its pair and role. A
+  payload of terms is walked as well; its typed grammar fails before any item
+  at that depth, so the walk changes no outcome. `ReadFailure::NestingBound`,
   `PayloadRefusal::NestingDepth`, `forward::Tail::NestingDepth` and
   `ItemRefusal::nesting` and `ItemRefusal::boundary` report the refusal.
   `DetectionCapacity::nesting_depth` and
@@ -32,8 +35,16 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   their content, while types 22, 25 and 26 are not admitted further. A content
   value that the registry does not assign is a value violation that leaves
   the frame linked, and in a segment of a later registry makes the frame a
-  frame of unknown type. It is judged after the whole envelope, and only over
-  a payload that verifies.
+  frame of unknown type. It is a finding of the frame's content step, made
+  only over a payload that verifies, and it does not fail the framing test.
+  A pin algorithm is such a value: zero and a value no version assigns are
+  `unregistered_value`. Registry 3 assigns the sealed inner type 11 for a
+  snapshot: empty content, stored plain, and the pair and role of a
+  `snapshot` frame; a registry 2 reader reports `forbidden_combination` for
+  the code, a compressed inner snapshot is refused before decompression, and
+  an admitted one is folded and contributes nothing. `InnerKind::Snapshot`
+  names it and `RecipientWriter::add_sealed` seals it in a registry 3
+  segment only (`SealedWriteError::Registry` otherwise).
   `RecipientWriter::add_sealed` refuses an item at depth 1025 in the content
   record or the payload with `SealedWriteError::Nesting`.
 - `purrdf_gts::v2::forward::walk_structure` lists the segments and frames of a

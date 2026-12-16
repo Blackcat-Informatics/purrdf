@@ -348,3 +348,44 @@ fn a_count_mismatch_decided_after_the_walk_does_not_precede_the_depth_refusal() 
         (false, true)
     );
 }
+
+/// P1 section 6.3a, form 2: a forward read folds each frame of the payload
+/// vectors as the whole read does, in every chunking, so a payload with an
+/// item at depth 1025 is opaque with `exceeds_capacity` in both and the
+/// vectors at depth 1024 and 1023 fold.
+#[test]
+fn the_forward_payload_bound_folds_as_the_whole_read_folds() {
+    use purrdf_gts::v2::forward::{Event, FrameFold, OpaqueReason};
+    use purrdf_gts::v2::{ReadCapacity, ReadGraph};
+    let vectors = purrdf_lex::json::read(PAYLOAD).unwrap();
+    let mut refused = 0;
+    for case in vectors["cases"].as_array().unwrap() {
+        let label = case["label"].as_str().unwrap();
+        let bytes = input(case["input_file"].as_str().unwrap());
+        let ReadGraph::Second(graph) =
+            purrdf_gts::v2::read(&bytes, ReadCapacity::default()).unwrap()
+        else {
+            panic!("{label}: a generation 2 file")
+        };
+        let whole: Vec<FrameFold> = graph.frame_wire.iter().map(|wire| wire.fold).collect();
+        for chunk in [1, 7, bytes.len()] {
+            let mut stream = Stream::new(ReadCapacity::default());
+            let mut folds = Vec::new();
+            for part in bytes.chunks(chunk) {
+                stream
+                    .feed(part, |event| {
+                        if let Event::Fold(frame) = event {
+                            folds.push(frame.state);
+                        }
+                    })
+                    .unwrap();
+            }
+            assert_eq!(folds, whole, "{label}: chunks of {chunk}");
+        }
+        refused += whole
+            .iter()
+            .filter(|fold| **fold == FrameFold::Opaque(OpaqueReason::ExceedsCapacity))
+            .count();
+    }
+    assert_eq!(refused, 2, "the plain and the compressed 1025 vectors");
+}

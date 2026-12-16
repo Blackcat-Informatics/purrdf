@@ -906,7 +906,12 @@ impl Segment {
             fold = FrameFold::Opaque(OpaqueReason::Malformed);
         }
         if fold == FrameFold::NotContent
-            && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind
+            && let Some(
+                kind @ (FrameType::StatePage
+                | FrameType::Executable
+                | FrameType::StringIndex
+                | FrameType::SourceIndex),
+            ) = kind
             && (kind == FrameType::StatePage || inner.is_some())
             && link.state != LinkState::Broken
             && checked.malformed.is_none()

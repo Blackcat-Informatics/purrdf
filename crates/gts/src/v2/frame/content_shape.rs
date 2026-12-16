@@ -13,6 +13,10 @@ enum Field {
     Uint,
     Digest,
     ExternalAlgorithm,
+    /// The algorithm of a qualified name whose values the registry assigns:
+    /// the value zero and a value above the assignments are judged as an
+    /// enumeration.
+    NamedAlgorithm,
     ExternalDigest,
     Runs,
     Media,
@@ -28,8 +32,8 @@ enum Field {
 }
 
 use Field::{
-    Digest, Enum, ExternalAlgorithm, ExternalDigest, Media, MediaTag, OptionUint, OptionUintTag,
-    Record, Runs, Text, Uint,
+    Digest, Enum, ExternalAlgorithm, ExternalDigest, Media, MediaTag, NamedAlgorithm, OptionUint,
+    OptionUintTag, Record, Runs, Text, Uint,
 };
 
 const RUN: &[Field] = &[Record(2), Uint, Uint];
@@ -116,7 +120,7 @@ impl ContentShape {
                 OptionUint,
                 OptionUintTag,
                 Record(2),
-                ExternalAlgorithm,
+                NamedAlgorithm,
                 ExternalDigest,
                 Uint,
                 Enum(STRING_INDEX_SCHEMES),
@@ -185,11 +189,12 @@ impl ContentShape {
     }
 
     /// Consume exactly the typed content record at the start of an inner frame field.
+    /// The prefix of the record of a type the segment's registry resolved.
     pub(in crate::v2) fn read_prefix(
-        frame_type: u64,
+        kind: FrameType,
         fields: &mut Fields<'_>,
     ) -> Result<(), WireError> {
-        let mut shape = Self::new(frame_type, fields.offset());
+        let mut shape = Self::of_kind(kind, fields.offset());
         let rest = shape.feed_bytes(fields.remaining(), true)?;
         let end = shape.offset;
         shape.finish()?;
@@ -309,6 +314,15 @@ impl ContentShape {
                 }
             }
             Some(ExternalAlgorithm) if major == uint => self.external_algorithm = argument,
+            Some(NamedAlgorithm) if major == uint => {
+                self.external_algorithm = argument;
+                if argument != BLAKE3_256 && self.value.is_none() {
+                    self.value = Some(ValueRefusal {
+                        offset,
+                        above: argument > BLAKE3_256,
+                    });
+                }
+            }
             Some(Runs) if major == array => {
                 self.runs = argument;
                 self.run_fields = RUN;

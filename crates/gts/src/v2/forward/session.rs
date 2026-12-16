@@ -991,12 +991,7 @@ impl EndChain<'_> {
         let payload_malformed = wire
             .decoded_snapshot_error(&envelope, decoded)
             .or(payload_malformed);
-        let (malformed, claim) = envelope.commit_claim(
-            &wire,
-            payload_malformed,
-            matches!(payload, ParityPayload::Verified),
-            budget.payload,
-        );
+        let (malformed, claim) = envelope.commit_claim(&wire, payload_malformed, budget.payload);
         let mut skipped_rebuilds = Vec::new();
         let mut findings = FrameFindings {
             wire: malformed.filter(|_| kind != Some(FrameType::Parity)),
@@ -1285,7 +1280,12 @@ impl EndChain<'_> {
             self.authentication.count_folded_suppression(authenticates);
         }
         if fold == FrameFold::NotContent
-            && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind
+            && let Some(
+                kind @ (FrameType::StatePage
+                | FrameType::Executable
+                | FrameType::StringIndex
+                | FrameType::SourceIndex),
+            ) = kind
             && malformed.is_none()
             && link.state != LinkState::Broken
             && (kind == FrameType::StatePage || decoded.is_some())
