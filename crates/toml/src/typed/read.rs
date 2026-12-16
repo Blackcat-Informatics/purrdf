@@ -3,17 +3,43 @@
 
 use std::borrow::Cow;
 
+use purrdf_lex::allocation::{Ceiling, Memory};
 use purrdf_model::{
-    Compound, Event, ModelError, ModelPath, ReadHint, Scalar as EventScalar, Shape, TemporalKind,
-    ValueReader,
+    Compound, DocumentStorage, Event, ExternalEnumReader, ModelError, ModelPath, ReadHint,
+    Scalar as EventScalar, Shape, TemporalKind, ValueReader,
 };
 
 use super::Account;
 use crate::{Float, Kind, Node, Scalar};
 
 /// A model event reader backed by the validated TOML arena.
+///
+/// Enums use the external representation of [`ExternalEnumReader`].
 #[derive(Debug)]
 pub struct Reader {
+    events: ExternalEnumReader<Arena>,
+}
+
+impl Reader {
+    pub(super) fn new(nodes: Vec<Node>, max_model_bytes: u64) -> Self {
+        Self {
+            events: ExternalEnumReader::new(Arena::new(nodes, max_model_bytes)),
+        }
+    }
+}
+
+impl<'de> ValueReader<'de> for Reader {
+    fn read(
+        &mut self,
+        path: &ModelPath<'_>,
+        hint: ReadHint,
+    ) -> Result<Option<Event<'de>>, ModelError> {
+        self.events.read(path, hint)
+    }
+}
+
+#[derive(Debug)]
+struct Arena {
     nodes: Vec<Node>,
     stack: Vec<Frame>,
     account: Account,
@@ -36,8 +62,19 @@ struct Frame {
     has_key: bool,
 }
 
-impl Reader {
-    pub(super) fn new(nodes: Vec<Node>, max_model_bytes: u64) -> Self {
+impl DocumentStorage for Arena {
+    type Admission = Ceiling;
+
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, Ceiling>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.account.memory(body)
+    }
+}
+
+impl Arena {
+    fn new(nodes: Vec<Node>, max_model_bytes: u64) -> Self {
         Self {
             nodes,
             account: Account::new(max_model_bytes),
@@ -114,7 +151,7 @@ impl Reader {
     }
 }
 
-impl<'de> ValueReader<'de> for Reader {
+impl<'de> ValueReader<'de> for Arena {
     fn read(
         &mut self,
         path: &ModelPath<'_>,

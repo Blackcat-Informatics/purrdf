@@ -3,9 +3,15 @@
 
 use std::borrow::Cow;
 
-use purrdf_lex::{json::Number, yaml as lex};
+use purrdf_lex::{
+    allocation::{Ceiling, Memory},
+    json::Number,
+    yaml as lex,
+};
 
-use crate::{Compound, Event, ModelError, ModelPath, ReadHint, Scalar, Shape, ValueReader};
+use crate::{
+    Compound, DocumentStorage, Event, ModelError, ModelPath, ReadHint, Scalar, Shape, ValueReader,
+};
 
 use super::key::{Keys, Refusal};
 
@@ -58,6 +64,17 @@ pub(super) struct Reader<'arena, 'input, 'values> {
     pending: Option<Item>,
     frames: Vec<Frame<'arena>>,
     pub(super) at: usize,
+}
+
+impl DocumentStorage for Reader<'_, '_, '_> {
+    type Admission = Ceiling;
+
+    fn document_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(&mut Memory<'_, Ceiling>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.core.with_memory(body)
+    }
 }
 
 impl<'arena, 'input, 'values> Reader<'arena, 'input, 'values> {
