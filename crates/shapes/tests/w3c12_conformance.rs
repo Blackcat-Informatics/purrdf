@@ -979,13 +979,22 @@ fn emit_case_records(graded: &[Graded]) {
             w3c_earl::record_grade(&g.result, None, None)
         };
         let pin = purrdf_testkit::cases::pin(&entry_file(&g.id, &g.section));
+        // The SPARQL 1.2 RL root is pinned at its own commit and is not graded
+        // under the SHACL editor's draft.
+        let (revision, profile) = match g.root {
+            Root12::SparqlRl => (
+                purrdf_shacl_conformance::shacl12::W3C12_SPARQL_RL_SUITE_COMMIT,
+                "sparql-1.2-rl",
+            ),
+            _ => (W3C12_SUITE_COMMIT, ShaclProfile::ED_20261126.id()),
+        };
         CaseRecord::new(
             slice,
             &Source {
                 origin,
                 root: "vectors/shacl12/tests",
-                revision: W3C12_SUITE_COMMIT,
-                profile: ShaclProfile::ED_20261126.id(),
+                revision,
+                profile,
             },
             &pin,
             g.id.clone(),

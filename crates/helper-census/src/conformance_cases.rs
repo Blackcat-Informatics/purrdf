@@ -469,6 +469,17 @@ fn pin_of(file: &Path) -> Pin {
     purrdf_testkit::cases::pin(file)
 }
 
+/// The file `relative` names under `base`, when it is a plain relative path
+/// naming an existing file. A name from a shard log is untrusted: a root, a
+/// prefix or a parent component never reaches the filesystem.
+fn contained(base: &Path, relative: &str) -> Option<std::path::PathBuf> {
+    let plain = Path::new(relative)
+        .components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)));
+    let candidate = base.join(relative);
+    (plain && candidate.is_file()).then_some(candidate)
+}
+
 /// The slice and case records of a Python row, read from the `-rfExXsp`
 /// short summary of its pytest run.
 fn pytest_lines(
@@ -527,15 +538,14 @@ fn pytest_lines(
             .split(':')
             .next()
             .unwrap_or(&id);
-        let manifest = root.join(python.base).join(file);
-        if !manifest.is_file() {
+        let Some(manifest) = contained(&root.join(python.base), file) else {
             findings.push(format!(
-                "row `{}`: node {id} names no file {}",
+                "row `{}`: node {id} names no file under {}",
                 row.name,
-                manifest.display()
+                root.join(python.base).display()
             ));
             continue;
-        }
+        };
         let record = CaseRecord::new(python.slice, &source, &pin_of(&manifest), id.clone())
             .kind("pytest-node")
             .group(file)
@@ -671,8 +681,7 @@ fn libtest_lines(row: &Row, root: &Path, findings: &mut Vec<String>) -> Vec<Line
         let Some(pin) = provenance
             .crates
             .iter()
-            .map(|krate| root.join(krate).join(source_file))
-            .find(|candidate| candidate.is_file())
+            .find_map(|krate| contained(&root.join(krate), source_file))
             .map(|candidate| pin_of(&candidate))
         else {
             findings.push(format!(
@@ -911,7 +920,7 @@ fn replace_block(document: &str, table: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, SHARDS, run};
+    use super::{Action, SHARDS, contained, run};
     use purrdf_testkit::cases::{
         CaseRecord, Coverage, Inventory, Pin, RowUnit, SLICE_MARKER, SliceRecord, Source,
     };
@@ -979,6 +988,19 @@ mod tests {
 
     fn succeeded(code: ExitCode) -> bool {
         format!("{code:?}") == format!("{:?}", ExitCode::SUCCESS)
+    }
+
+    /// A name from a shard log reaches the filesystem only as a plain relative
+    /// path under its fixture base: a parent or absolute name is refused even
+    /// when the file it names exists, and a plain name of an existing file is
+    /// accepted.
+    #[test]
+    fn a_log_name_reaches_only_a_plain_file_under_its_base() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(contained(base, "Cargo.toml").is_some());
+        assert!(contained(base, "../helper-census/Cargo.toml").is_none());
+        assert!(contained(base, env!("CARGO_MANIFEST_DIR")).is_none());
+        assert!(contained(base, "missing.rs").is_none());
     }
 
     /// A libtest log that cargo coloured, as CI prints it, reads the same as
