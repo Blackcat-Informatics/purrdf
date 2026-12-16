@@ -4129,7 +4129,7 @@ fn a_parity_candidate_resumes_across_a_lost_item_and_repairs_its_bytes() {
     assert_eq!(graph.repaired.as_deref(), Some(intact.as_slice()));
 
     let mut limits = ReadLimits::default();
-    limits.second_generation_nesting_depth = 3;
+    limits.second_generation_nesting_depth = 4;
     let ReadGraph::Second(graph) = read_with_limits(&damaged, limits).unwrap() else {
         panic!("the bounded reader admits the parity candidate at its structural depth");
     };
@@ -4139,8 +4139,8 @@ fn a_parity_candidate_resumes_across_a_lost_item_and_repairs_its_bytes() {
     assert!(matches!(
         error.failure,
         ReadFailure::ItemDepth {
-            required: 3,
-            limit: 2,
+            required: 4,
+            limit: 3,
             ..
         }
     ));
@@ -4152,7 +4152,7 @@ fn a_parity_candidate_resumes_across_a_lost_item_and_repairs_its_bytes() {
     let mut with_decoy = damaged[..=index_offset].to_vec();
     with_decoy.extend_from_slice(&decoy);
     with_decoy.extend_from_slice(&damaged[index_offset + 1..]);
-    limits.second_generation_nesting_depth = 3;
+    limits.second_generation_nesting_depth = 4;
     let ReadGraph::Second(graph) = read_with_limits(&with_decoy, limits).unwrap() else {
         panic!("a non-parity decoy must not preempt the later parity candidate");
     };
@@ -4318,7 +4318,7 @@ fn recovery_accepts_whichever_valid_candidate_is_earlier() {
     assert_eq!(opener.offset, index + 1);
 
     let mut limits = ReadLimits::default();
-    limits.second_generation_nesting_depth = 3;
+    limits.second_generation_nesting_depth = 4;
     let ReadGraph::Second(graph) = read_with_limits(&resync_first, limits).unwrap() else {
         panic!("the bounded reader admits the later resync opener at its structural depth");
     };
@@ -4328,8 +4328,8 @@ fn recovery_accepts_whichever_valid_candidate_is_earlier() {
     assert!(matches!(
         error.failure,
         ReadFailure::ItemDepth {
-            required: 3,
-            limit: 2,
+            required: 4,
+            limit: 3,
             ..
         }
     ));
@@ -4668,7 +4668,7 @@ fn generation_detection_bounds_opener_bytes_work_and_depth() {
     ));
 
     let nested_arrays = 4;
-    let exact_depth = nested_arrays + 1;
+    let exact_depth = nested_arrays + 2;
     let mut deep_opener = vec![0xa2, 0x61, b'a'];
     deep_opener.extend(std::iter::repeat_n(0x81, nested_arrays));
     deep_opener.extend_from_slice(&[0x00, 0x61, b'v', 0x01]);
@@ -4707,30 +4707,30 @@ fn generation_detection_bounds_opener_bytes_work_and_depth() {
     ));
 
     let recovered = include_bytes!("fixtures/v2/P1/resync-first-byte-foreign.whole.bin");
-    limits.detection.nesting_depth = 2;
+    limits.detection.nesting_depth = 3;
     assert!(matches!(
         read_with_limits(recovered, limits).unwrap(),
         ReadGraph::Second(_)
     ));
-    limits.detection.nesting_depth = 1;
+    limits.detection.nesting_depth = 2;
     let error = read_with_limits(recovered, limits).unwrap_err();
     assert!(matches!(
         error.failure,
         ReadFailure::DetectionDepth {
-            required: 2,
-            limit: 1,
+            required: 3,
+            limit: 2,
             ..
         }
     ));
 
-    limits.detection.nesting_depth = 2;
-    limits.second_generation_nesting_depth = 1;
+    limits.detection.nesting_depth = 3;
+    limits.second_generation_nesting_depth = 2;
     let error = read_with_limits(recovered, limits).unwrap_err();
     assert!(matches!(
         error.failure,
         ReadFailure::ItemDepth {
-            required: 2,
-            limit: 1,
+            required: 3,
+            limit: 2,
             ..
         }
     ));
@@ -4752,7 +4752,7 @@ fn bounded_recovery_and_body_framing_apply_their_nesting_limits() {
     damaged[opener_len..opener_len + held_len].copy_from_slice(&deep_held);
 
     let mut limits = ReadLimits::default();
-    limits.detection.nesting_depth = held_depth;
+    limits.detection.nesting_depth = held_depth + 1;
     assert!(matches!(
         read_with_limits(source, limits).unwrap(),
         ReadGraph::Second(_)
@@ -4771,7 +4771,7 @@ fn bounded_recovery_and_body_framing_apply_their_nesting_limits() {
     assert!(matches!(
         &error.failure,
         ReadFailure::DetectionDepth { required, limit, .. }
-            if *required == held_depth && *limit == held_depth - 1
+            if *required == held_depth + 1 && *limit == held_depth
     ));
 
     let mut body = include_bytes!("fixtures/v2/P1/header-minimal.bin").to_vec();
@@ -4779,7 +4779,7 @@ fn bounded_recovery_and_body_framing_apply_their_nesting_limits() {
     body.extend(std::iter::repeat_n(0x81, body_depth));
     body.push(0);
     limits = ReadLimits::default();
-    limits.second_generation_nesting_depth = body_depth;
+    limits.second_generation_nesting_depth = body_depth + 1;
     assert!(matches!(
         read_with_limits(&body, limits).unwrap(),
         ReadGraph::Second(_)
@@ -4789,21 +4789,16 @@ fn bounded_recovery_and_body_framing_apply_their_nesting_limits() {
     assert!(matches!(
         &error.failure,
         ReadFailure::ItemDepth { required, limit, .. }
-            if *required == body_depth && *limit == body_depth - 1
+            if *required == body_depth + 1 && *limit == body_depth
     ));
     let cause = std::error::Error::source(&error)
         .and_then(|source| source.downcast_ref::<StructuralError>())
         .expect("the native item depth refusal remains inspectable");
-    assert_eq!(
-        cause.kind(),
-        DecodeErrorKind::Depth {
-            limit: body_depth - 1
-        }
-    );
+    assert_eq!(cause.kind(), DecodeErrorKind::Depth { limit: body_depth });
 
     let opener = include_bytes!("fixtures/v2/P1/header-minimal.bin");
     limits = ReadLimits::default();
-    limits.second_generation_nesting_depth = 2;
+    limits.second_generation_nesting_depth = 3;
     assert!(matches!(
         read_with_limits(opener, limits).unwrap(),
         ReadGraph::Second(_)
@@ -4813,8 +4808,8 @@ fn bounded_recovery_and_body_framing_apply_their_nesting_limits() {
     assert!(matches!(
         error.failure,
         ReadFailure::ItemDepth {
-            required: 2,
-            limit: 1,
+            required: 3,
+            limit: 2,
             ..
         }
     ));

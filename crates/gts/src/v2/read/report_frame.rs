@@ -1440,6 +1440,13 @@ const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
         PayloadUnchecked(PayloadRefusal::StoredSize(count)) => {
             (20, Some(31), None, true, Some(count))
         }
+        PayloadUnchecked(PayloadRefusal::NestingDepth) => (
+            20,
+            Some(100),
+            None,
+            true,
+            Some(super::super::NESTING_LIMIT as u64 + 1),
+        ),
         PayloadUnchecked(PayloadRefusal::TotalDecoded(count)) => {
             (20, Some(86), None, true, Some(count))
         }

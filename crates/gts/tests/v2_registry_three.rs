@@ -563,7 +563,7 @@ fn nested_item_file(depth: usize) -> Vec<u8> {
 /// bound.
 #[test]
 fn the_nesting_bound_is_one_thousand_and_twenty_four() {
-    use purrdf_gts::v2::{ReadFailure, ReadLimits, read_with_limits};
+    use purrdf_gts::v2::{ReadLimits, read_with_limits};
 
     let within = nested_item_file(1024);
     let ReadGraph::Second(graph) = read(&within, ReadCapacity::default()).unwrap() else {
@@ -575,26 +575,38 @@ fn the_nesting_bound_is_one_thousand_and_twenty_four() {
         "the item at depth 1024 is judged"
     );
 
+    let refusal = |graph: ReadGraph<'_>| {
+        let ReadGraph::Second(graph) = graph else {
+            panic!("a generation 2 file");
+        };
+        assert!(
+            graph.opaque_items.is_empty(),
+            "the refused item is judged by no grammar"
+        );
+        graph
+            .item_refusal
+            .expect("the read ends at the depth refusal")
+    };
     let deep = nested_item_file(1025);
-    let error = read(&deep, ReadCapacity::default()).unwrap_err();
-    assert!(
-        matches!(
-            error.failure,
-            ReadFailure::ItemDepth {
-                required: 1025,
-                limit: 1024,
-                ..
-            }
-        ),
-        "{error:?}"
+    let refused = refusal(read(&deep, ReadCapacity::default()).unwrap());
+    assert!(refused.nesting);
+    assert_eq!(
+        refused.offset,
+        HEADER.len() + 1024,
+        "the first byte at depth 1025"
     );
-    assert_eq!(error.offset, HEADER.len() + 1024);
+    assert_eq!(
+        refused.boundary,
+        HEADER.len(),
+        "the segment ends before its item"
+    );
+    assert_eq!((refused.length, refused.limit), (1, 1024));
 
     let mut limits = ReadLimits::default();
     limits.second_generation_nesting_depth = usize::MAX;
-    let error = read_with_limits(&deep, limits).unwrap_err();
-    assert!(
-        matches!(error.failure, ReadFailure::ItemDepth { required: 1025, .. }),
-        "an unlimited capacity does not lift the format bound: {error:?}"
+    let unlimited = refusal(read_with_limits(&deep, limits).unwrap());
+    assert_eq!(
+        unlimited, refused,
+        "an unlimited capacity does not lift the format bound"
     );
 }

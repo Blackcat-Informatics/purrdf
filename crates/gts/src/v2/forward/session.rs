@@ -555,6 +555,17 @@ pub enum Tail {
         /// Requested count when a capacity was exceeded.
         count: u64,
     },
+    /// The first item at depth `NESTING_LIMIT + 1` in a root of the wire
+    /// ended the read at its first byte (P1 §6.3a).
+    NestingDepth {
+        /// File-relative offset of the refused byte.
+        offset: u64,
+        /// File-relative offset of the item holding the refused byte, where
+        /// the readable bytes end.
+        boundary: u64,
+        /// The depth of the refused item.
+        count: u64,
+    },
     /// The input source reported a read failure.
     ReadFailed {
         /// File-relative or record-relative byte offset, according to the finding.
@@ -594,14 +605,19 @@ impl Tail {
             Self::Torn { .. } => 1,
             // The undelimitable remainder only becomes a damaged region
             // when reading resumes. The recovery path counts it then.
-            Self::Undelimitable { .. } | Self::ItemCount { .. } | Self::ReadFailed { .. } => 0,
+            Self::Undelimitable { .. }
+            | Self::ItemCount { .. }
+            | Self::NestingDepth { .. }
+            | Self::ReadFailed { .. } => 0,
         }
     }
 }
 
 fn file_end_at(tail: Option<Tail>, settled: FileEnd) -> FileEnd {
     match tail {
-        Some(Tail::ItemCount { .. } | Tail::ReadFailed { .. }) => FileEnd::NotRead,
+        Some(Tail::ItemCount { .. } | Tail::NestingDepth { .. } | Tail::ReadFailed { .. }) => {
+            FileEnd::NotRead
+        }
         Some(Tail::Undelimitable { .. }) => FileEnd::Undelimitable,
         Some(Tail::Torn { .. }) => FileEnd::Torn,
         None => settled,
@@ -654,6 +670,9 @@ fn segment_end_at(tail: Option<Tail>, boundary: u64) -> u64 {
     match tail {
         Some(
             Tail::ItemCount { offset, .. }
+            | Tail::NestingDepth {
+                boundary: offset, ..
+            }
             | Tail::Torn { offset, .. }
             | Tail::Undelimitable { offset, .. },
         ) => offset,
@@ -1661,6 +1680,7 @@ impl<'keys> Stream<'keys> {
     fn point(&self, end: bool) -> Point {
         let position = match self.stop {
             Some(Tail::ItemCount { offset, length, .. }) => offset + length,
+            Some(Tail::NestingDepth { offset, .. }) => offset + 1,
             Some(Tail::ReadFailed { offset, .. }) => offset,
             _ => {
                 if let Some(legacy) = &self.legacy {
@@ -1989,8 +2009,10 @@ impl<'keys> Stream<'keys> {
         budget: &mut PayloadBudget,
         output: &mut EndOutput<'_>,
     ) -> Result<Option<EndRecovery>, ReadFailure> {
-        if matches!(self.stop, Some(Tail::ItemCount { .. }))
-            || self.legacy.is_some()
+        if matches!(
+            self.stop,
+            Some(Tail::ItemCount { .. } | Tail::NestingDepth { .. })
+        ) || self.legacy.is_some()
             || self.lost.is_some()
         {
             return Ok(None);
@@ -3224,6 +3246,12 @@ impl<'keys> Stream<'keys> {
                 InputStep::Lost(_, error) if matches!(error.kind(), DecodeErrorKind::TooLong) => {
                     return Err(ReadFailure::Framing(error));
                 }
+                InputStep::Lost(_, error)
+                    if matches!(error.kind(), DecodeErrorKind::Depth { .. }) =>
+                {
+                    self.stop_at_nesting(&error);
+                    return Ok(&bytes[bytes.len()..]);
+                }
                 InputStep::Lost(consumed, _) => {
                     self.begin_loss(restart.as_ref(), emit)?;
                     bytes = &bytes[consumed..];
@@ -3246,6 +3274,17 @@ impl<'keys> Stream<'keys> {
             }
         }
         Ok(bytes)
+    }
+
+    /// End the read at the first item deeper than the nesting bound.
+    fn stop_at_nesting(&mut self, error: &purrdf_lex::cbor::StructuralError) {
+        if self.stop.is_none() {
+            self.stop = Some(Tail::NestingDepth {
+                offset: error.offset(),
+                boundary: self.input.prefix.start(),
+                count: crate::v2::NESTING_LIMIT as u64 + 1,
+            });
+        }
     }
 
     /// Drop the ledger of charged operations once no frame is held and no
@@ -3907,6 +3946,10 @@ impl<'keys> Stream<'keys> {
             InputStep::Complete(consumed) => (consumed, true),
             InputStep::Lost(_, cause) if matches!(cause.kind(), DecodeErrorKind::TooLong) => {
                 return Err(ReadFailure::Framing(cause));
+            }
+            InputStep::Lost(_, cause) if matches!(cause.kind(), DecodeErrorKind::Depth { .. }) => {
+                self.stop_at_nesting(&cause);
+                return Ok(&bytes[bytes.len()..]);
             }
             InputStep::Lost(consumed, _) => (consumed, false),
         };

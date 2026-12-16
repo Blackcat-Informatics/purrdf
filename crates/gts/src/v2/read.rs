@@ -128,7 +128,7 @@ impl Default for DetectionCapacity {
     fn default() -> Self {
         Self {
             encoded_opener_bytes: 64 * 1024 * 1024,
-            nesting_depth: 256,
+            nesting_depth: super::NESTING_LIMIT,
             work: 192 * 1024 * 1024,
         }
     }
@@ -631,7 +631,13 @@ impl RdfGraph<'_> {
         if let Some(refused) = self.item_refusal {
             return Err(ReadError {
                 offset: refused.offset,
-                failure: ReadFailure::ItemCapacity(refused.limit),
+                failure: if refused.nesting {
+                    ReadFailure::NestingBound {
+                        limit: refused.limit,
+                    }
+                } else {
+                    ReadFailure::ItemCapacity(refused.limit)
+                },
             });
         }
         if let Some(offset) = self.annotation_width_offset {
@@ -1234,10 +1240,23 @@ fn unopened_finding(
             .map(|length| {
                 FileFinding::ItemCount(ItemRefusal {
                     offset: error.offset,
+                    boundary: error.offset,
                     length,
                     limit: *limit,
+                    nesting: false,
                 })
             }),
+        ReadFailure::ItemDepth { limit, .. } | ReadFailure::DetectionDepth { limit, .. }
+            if *limit >= super::NESTING_LIMIT =>
+        {
+            Some(FileFinding::ItemCount(ItemRefusal {
+                offset: error.offset,
+                boundary: error.offset,
+                length: 1,
+                limit: *limit as u64,
+                nesting: true,
+            }))
+        }
         _ => None,
     }
 }
@@ -1497,7 +1516,10 @@ fn detect_opener<'a>(
     if available == 0 && !bytes.is_empty() {
         return Err(refusal(1));
     }
-    match Item::first_with_depth(&bytes[..available], capacity.nesting_depth) {
+    match Item::first_with_depth(
+        &bytes[..available],
+        capacity.nesting_depth.min(super::NESTING_LIMIT),
+    ) {
         Ok(Some(item)) => {
             let required = item
                 .bytes()
@@ -2771,8 +2793,26 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 }) => {
                     self.graph.item_refusal = Some(ItemRefusal {
                         offset,
+                        boundary: offset,
                         length: self.bytes.len() - offset,
                         limit,
+                        nesting: false,
+                    });
+                    break;
+                }
+                Err(ReadError {
+                    offset: refused,
+                    failure: ReadFailure::ItemDepth { limit, .. },
+                }) if limit >= super::NESTING_LIMIT => {
+                    // The first item at depth `limit + 1` ends the read at
+                    // its first byte (P1 §6.3a, form 1). The segment ends
+                    // where the item holding it begins.
+                    self.graph.item_refusal = Some(ItemRefusal {
+                        offset: refused,
+                        boundary: offset,
+                        length: 1,
+                        limit: limit as u64,
+                        nesting: true,
                     });
                     break;
                 }

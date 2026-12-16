@@ -109,6 +109,7 @@ fn index_digest(fold: &RdfGraph<'_>) -> Option<(usize, Option<[u8; 32]>)> {
                 PayloadRefusal::StoredSize(_)
                     | PayloadRefusal::DecodedSize(_)
                     | PayloadRefusal::TotalDecoded(_)
+                    | PayloadRefusal::NestingDepth
             ))
         ) {
             return Some((index.offset, None));

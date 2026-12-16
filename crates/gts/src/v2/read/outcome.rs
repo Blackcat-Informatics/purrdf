@@ -70,16 +70,24 @@ pub enum FileEnd {
     AtValidCommit,
 }
 
-/// An unread suffix caused by the read-wide item limit.
+/// An unread suffix caused by the read-wide item limit, or the refusal of
+/// the first item at depth `NESTING_LIMIT + 1` in a root of the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ItemRefusal {
     /// The first unread byte.
     pub offset: usize,
-    /// Length of the unread suffix.
+    /// The end of the readable bytes: the offset itself for an item count,
+    /// and the start of the item holding the refused byte for a depth
+    /// refusal.
+    pub boundary: usize,
+    /// Length of the unread suffix, or `1` for a depth refusal.
     pub length: usize,
-    /// The caller's item limit.
+    /// The caller's item limit, or the deepest depth admitted.
     pub limit: u64,
+    /// Whether the refusal is for depth (P1 §6.3a, form 1) and not for the
+    /// item count.
+    pub nesting: bool,
 }
 
 impl FileEnd {
@@ -290,6 +298,11 @@ pub enum ReadFailure {
     Framing(StructuralError),
     /// The item is outside the item count capacity.
     ItemCapacity(u64),
+    /// An item of a root of the wire stands deeper than the format admits.
+    NestingBound {
+        /// The deepest depth the format admits.
+        limit: u64,
+    },
     /// The source stopped on an actual failed range request.
     SourceRead(SourceReadFailure),
     /// The caller's failed request does not follow the delivered prefix.

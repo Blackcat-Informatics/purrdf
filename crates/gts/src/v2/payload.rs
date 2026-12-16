@@ -7,10 +7,11 @@ use std::borrow::Cow;
 use std::collections::TryReserveError;
 
 use purrdf_hash::blake3::Hasher;
-use purrdf_lex::cbor::head;
+use purrdf_lex::cbor::{DecodeErrorKind, head};
 use purrdf_zstd::decoding::{FrameDecoder, errors::FrameDecoderError};
 
 use super::fields::Fields;
+use super::item::Item;
 use super::stored_reference::{self, NoTargets, ReferenceTargets, TargetLookup};
 use super::{
     DIGEST_LENGTH, FrameEnvelope, FrameField, MalformedReason, REGISTRY_VERSION, WireError,
@@ -143,6 +144,9 @@ pub enum PayloadRefusal {
     UnknownCodec(u64),
     /// An unimplemented storage alternative in a newer registry.
     UnknownStorage(u64),
+    /// A decoded payload holding an item nested deeper than the nesting
+    /// bound. The payload is not interpreted.
+    NestingDepth,
     /// A `stored_reference` whose otherwise eligible target was itself left
     /// unchecked. The target's own finding identifies the refusal, so the
     /// reference carries no finding of its own.
@@ -545,7 +549,7 @@ impl<'a> FrameEnvelope<'a> {
                     }
                 };
                 budget.charged = charge;
-                state
+                self.refuse_nesting(state)
             }
         };
         Ok(PayloadCheck {
@@ -553,6 +557,34 @@ impl<'a> FrameEnvelope<'a> {
             malformed,
             state,
         })
+    }
+}
+
+impl<'a> FrameEnvelope<'a> {
+    // P1 §6.3a: a verified payload of a CBOR-walked frame type is measured
+    // after decompression. An item deeper than the bound leaves the payload
+    // unchecked; any other framing failure is the content decoder's to judge.
+    fn refuse_nesting(&self, state: PayloadState<'a>) -> PayloadState<'a> {
+        let PayloadState::Verified(bytes) = &state else {
+            return state;
+        };
+        let walked = matches!(
+            self.read_field(FrameField::FrameType).uint(),
+            Ok(1..=7 | 10 | 11 | 13 | 15 | 17 | 19..=22 | 24)
+        );
+        if !walked || bytes.len() <= super::NESTING_LIMIT {
+            return state;
+        }
+        let mut rest: &[u8] = bytes;
+        loop {
+            match Item::first_with_depth(rest, super::NESTING_LIMIT) {
+                Ok(Some(item)) => rest = &rest[item.bytes().len()..],
+                Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => {
+                    return PayloadState::Unchecked(PayloadRefusal::NestingDepth);
+                }
+                Ok(None) | Err(_) => return state,
+            }
+        }
     }
 }
 

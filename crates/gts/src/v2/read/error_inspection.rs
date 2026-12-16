@@ -45,6 +45,7 @@ impl StructuredError for ReadFailure {
         },
         FirstGenerationCapacity(cause) => "gts-read-first-generation-capacity" { "cause" => Cause(cause) },
         ItemCapacity(limit) => "gts-v2-read-item-capacity" { "limit" => Unsigned(u128::from(*limit)) },
+        NestingBound { limit } => "gts-v2-read-nesting-bound" { "limit" => Unsigned(u128::from(*limit)) },
         SourceRead(failure) => "gts-v2-source-read-failed" { "extent" => Record(failure) },
         InvalidSourceReadExtent { failure, prefix_length } => "gts-v2-invalid-source-read-extent" {
             "extent" => Record(failure), "prefix_length" => ByteCount(*prefix_length as u128),
@@ -156,6 +157,7 @@ impl StructuredError for PayloadRefusal {
         StoredSize(length) => "gts-v2-payload-stored-size" { "length" => ByteCount(u128::from(*length)) },
         DecodedSize(length) => "gts-v2-payload-decoded-size" { "length" => ByteCount(u128::from(*length)) },
         TotalDecoded(length) => "gts-v2-payload-total-decoded" { "length" => ByteCount(u128::from(*length)) },
+        NestingDepth => "gts-v2-payload-nesting-depth" {},
         UnknownCodec(code) => "gts-v2-payload-unknown-codec" { "code" => Unsigned(u128::from(*code)) },
         UnknownStorage(code) => "gts-v2-payload-unknown-storage" { "code" => Unsigned(u128::from(*code)) },
         Inherited { position, unknown_codec } => "gts-v2-payload-reference-unchecked" {

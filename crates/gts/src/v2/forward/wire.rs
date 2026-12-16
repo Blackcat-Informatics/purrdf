@@ -6,7 +6,9 @@ use std::collections::TryReserveError;
 
 use purrdf_hash::blake3::RecordHasher;
 use purrdf_lex::allocation::try_boxed;
-use purrdf_lex::cbor::{StructuralAdvance, StructuralError, StructuralFramer, StructuralPart};
+use purrdf_lex::cbor::{
+    BoundedStructuralFramer, StructuralAdvance, StructuralError, StructuralPart,
+};
 
 use crate::v2::fields::Fields;
 use crate::v2::frame::{ContentShape, ElidedContent, ElidedFields, SignatureShape};
@@ -68,7 +70,7 @@ enum Walk {
 /// stop at each field so its consumer can cap and hash fields independently.
 #[derive(Debug)]
 pub(super) struct ItemFramer {
-    framer: StructuralFramer,
+    framer: BoundedStructuralFramer,
     walk: Walk,
     first_map: Option<MapGeneration>,
     origin: u64,
@@ -80,7 +82,7 @@ pub(super) struct ItemFramer {
 impl ItemFramer {
     pub(super) const fn new(offset: u64, origin: u64) -> Self {
         Self {
-            framer: StructuralFramer::new(offset),
+            framer: BoundedStructuralFramer::new(offset, crate::v2::NESTING_LIMIT),
             walk: Walk::Prefix { array: false },
             first_map: None,
             origin,
@@ -91,7 +93,8 @@ impl ItemFramer {
     }
 
     pub(super) fn reset(&mut self, offset: u64) {
-        self.framer.reset(offset);
+        self.framer
+            .reset_with_limit(offset, crate::v2::NESTING_LIMIT);
         self.walk = Walk::Prefix { array: false };
         self.first_map = None;
         self.identifier_length = 0;
@@ -153,7 +156,9 @@ impl ItemFramer {
                         if byte == FRAME_KIND as u8 {
                             debug_assert!(!completed);
                             self.walk = Walk::Frame { index: 0 };
-                            self.framer.reset(self.offset());
+                            // The envelope array is depth one.
+                            self.framer
+                                .reset_with_limit(self.offset(), crate::v2::NESTING_LIMIT - 1);
                         } else {
                             self.walk = Walk::Other;
                         }
@@ -170,7 +175,8 @@ impl ItemFramer {
                 *index += 1;
                 item_end = *index == FIELDS.len();
                 if !item_end {
-                    self.framer.reset(self.offset());
+                    self.framer
+                        .reset_with_limit(self.offset(), crate::v2::NESTING_LIMIT - 1);
                 }
             }
             _ => {}

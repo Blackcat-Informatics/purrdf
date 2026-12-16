@@ -237,7 +237,7 @@ impl RdfGraph<'_> {
         let mut current = next_opener();
         let mut recoveries = self.resynchronizations.iter().peekable();
         let last_end = if let Some(refusal) = self.item_refusal {
-            refusal.offset
+            refusal.boundary
         } else if let Some((_, admitted_end)) = self.failed_source {
             admitted_end
         } else if let Some(damage) = self.framing_tail {
