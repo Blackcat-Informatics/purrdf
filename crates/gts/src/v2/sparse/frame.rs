@@ -14,6 +14,7 @@ use super::{RangeReason, Stop};
 use crate::v2::fields::Fields;
 use crate::v2::link::permissive_identifier;
 use crate::v2::payload::{STORED_CHECK_LENGTH, ZSTD};
+use crate::v2::stored_reference::OneTarget;
 use crate::v2::{
     DIGEST_LENGTH, FRAME_FIELDS, FrameEnvelope, FrameField, FrameType, Item, LinkState,
     PayloadBudget, PayloadCapacity, PayloadState,
@@ -57,11 +58,21 @@ impl FrameHead {
         if code.is_none() && expected.is_some() {
             return Err(Stop::Unknown(invalid));
         }
-        let kind = code.and_then(FrameType::from_code);
+        // The registry of the segment is judged once its header is read.
+        let kind = if expected == Some(FrameType::Index)
+            && code == Some(FrameType::StructuralIndex as u64)
+        {
+            Some(FrameType::StructuralIndex)
+        } else {
+            code.and_then(FrameType::from_code)
+        };
         if expected.is_some() && kind.is_none() && invalid == RangeReason::Placement {
             return Err(Stop::Unknown(RangeReason::FrameType));
         }
-        if expected.is_some_and(|expected| kind != Some(expected)) {
+        if expected.is_some_and(|expected| {
+            kind != Some(expected)
+                && !(expected == FrameType::Index && kind == Some(FrameType::StructuralIndex))
+        }) {
             return Err(Stop::Unknown(invalid));
         }
 
@@ -342,13 +353,32 @@ impl LocalFrame {
     }
 }
 
+/// The ordinary position a frame's well-formed `stored_reference` names.
+pub(super) fn reference_position(
+    input: &mut Input<impl FnMut(u64, &mut [u8]) -> io::Result<()>>,
+    item: &mut ItemInput,
+    registry: NonZeroU64,
+) -> Result<Option<u64>, Stop> {
+    let invalid = RangeReason::Payload;
+    let extent = item.extent().clone();
+    let bytes = item.bytes(input, extent.start, extent.end - extent.start, invalid)?;
+    let frame = Item::first(&bytes)
+        .map_err(|_| Stop::Unknown(invalid))?
+        .filter(|item| item.bytes().len() == bytes.len())
+        .ok_or(Stop::Unknown(invalid))?
+        .frame()
+        .map_err(|_| Stop::Unknown(invalid))?
+        .ok_or(Stop::Unknown(invalid))?;
+    Ok(frame.payload_wire(registry).reference_position())
+}
+
 pub(super) fn verify(
     input: &mut Input<impl FnMut(u64, &mut [u8]) -> io::Result<()>>,
     item: &mut ItemInput,
-    head: &FrameHead,
-    previous: &[u8; DIGEST_LENGTH],
+    (head, previous): (&FrameHead, &[u8; DIGEST_LENGTH]),
     capacity: PayloadCapacity,
     registry: NonZeroU64,
+    target: Option<&OneTarget<'_>>,
 ) -> Result<LocalFrame, Stop> {
     let invalid = RangeReason::Payload;
     let extent = item.extent().clone();
@@ -368,16 +398,18 @@ pub(super) fn verify(
         return Err(Stop::Unknown(RangeReason::Identifier));
     }
     let payload = frame.payload_wire(registry);
-    if let Some(length) = payload.compressed_length() {
+    if let Some(length) = payload.charged_decoded_length() {
         input.charge(length)?;
     }
     let mut budget = PayloadBudget::new(PayloadCapacity {
         decoded_bytes_per_read: u64::MAX,
         ..capacity
     });
-    let checked = frame
-        .check_payload(payload, &mut budget)
-        .map_err(Stop::DecodeResource)?;
+    let checked = match target {
+        Some(target) => frame.check_payload_with(payload, &mut budget, target),
+        None => frame.check_payload(payload, &mut budget),
+    }
+    .map_err(Stop::DecodeResource)?;
     if checked.malformed.is_some() {
         return Err(Stop::Unknown(invalid));
     }

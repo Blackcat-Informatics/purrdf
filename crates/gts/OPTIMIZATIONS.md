@@ -23,6 +23,16 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   concatenating them.
 - **Deterministic writer.** The same input and parameters give the same bytes;
   compaction takes its timestamp as a parameter.
+- **Shared recovery lookahead.** A failed item in `v2::forward::Stream` is
+  decided once its 4 KiB resynchronization lookahead is held. When the item
+  after it fails as well, its run takes over the walked lookahead and its
+  buffer instead of walking, copying and replaying the same bytes again, and
+  the candidate scan stops once every marker that could start inside the
+  failed item has been seen. Adjacent failed items that hold no marker
+  candidate therefore cost their own bytes plus one lookahead, not one
+  lookahead each; a failed item that holds a candidate still scans up to the
+  lookahead for its decision. Every decision is made at the same input
+  position, so events and results are unchanged.
 
 ## Opt-in
 
@@ -40,6 +50,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Close an incrementally written segment with an index | `v2::SegmentWriter::new_indexed(sink)?` (also `new_indexed_with_parity`, `new_indexed_live`), append, then `close_indexed(limit, &mut capacity)`; sparse `read_range` then serves it |
 | Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | List the segments and frames of a large unindexed generation 2 file | `v2::forward::walk_structure(&mut source, length, capacity, emit)`: heads and identifiers only, payloads skipped by seek |
+| Store repeated payloads once in a generation 2 segment | `v2::SegmentWriter::new_reusing(sink, v2::PayloadReuse::new(entries, bytes))?` (or `reusing_payloads` before the first frame, on a registry 3 opener); `.with_filter(bytes)` adds a blocked Bloom filter within a byte budget of at least 64 bytes; `reuse_counters()` reports offered, lookups, reused, collisions and not-indexed frames |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Larger `zstd-rsyncable` units or window | `Writer::set_rsyncable_layout(RsyncableLayout::default().with_unit(n)?.with_window_log(w)?)` (also on `StreamWriter`; `codec::encode_chain_with_layout`; `MediumPlan::rsyncable_layout` in `purrdf-rdf`) |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
@@ -271,6 +282,60 @@ explicit trusted-input choice.
 - **Snapshot page sizes.** `benches/v2_native_snapshot.rs` records writer
   workspace, physical requests, decoded bytes and output allocations across page
   sizes and quad orders; use it to pick a page size for your access pattern.
+
+## Payload reuse
+
+Payload reuse is off unless the writer elects it with a `PayloadReuse` before
+its opener: `SegmentWriter::new_reusing`, `new_with_parity_reusing` and
+`new_live_reusing` open a registry 3 segment that may store a reference, and
+`reusing_payloads` elects it on a registry 3 writer that has written no frame.
+An elected writer indexes each eligible single-payload frame of at least 64
+bytes (the compression threshold; a shorter payload is never smaller as a
+reference) by frame type and the first 8 bytes of its payload digest. It
+compares the full bytes before it writes a reference in place of the payload,
+and writes the frame in full on any key collision.
+
+The index is bounded by `PayloadReuse::new(entries, bytes)`: at most `entries`
+distinct payloads and `bytes` retained bytes, the filter's bytes included.
+Past either bound a frame is written directly and counted as not indexed,
+never refused. `reuse_retained` reports the index and filter bytes held.
+
+`with_filter(budget)` adds a cache-blocked Bloom filter consulted before each
+index probe. Each payload sets its bits inside one 64-byte block, so a test
+reads one cache line. The filter takes the smallest power-of-two block count
+whose best hash count meets `FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry
+bound, capped by the budget and the byte bound; `filter_layout` reports the
+chosen bytes, hash count and expected false-positive rate. A positive answer
+for an absent payload costs one index probe and is counted as
+`filter_false_positives`; it never changes an output byte. The filter is off
+by default because it only pays when most payloads are unique.
+
+The report-only bench `v2_payload_reuse` writes a log of 20,000 records
+(2,400,467 payload bytes; three in four repeat one of 231 status lines) on a
+live writer. Measured on an AMD Ryzen AI MAX+ 395 (32 threads), `bench`
+profile; write times are the central estimate over 100 samples:
+
+| Writer | Stored bytes | Reused | Index bytes | Peak working bytes | Write time |
+|---|---|---|---|---|---|
+| direct | 5,253,007 | 0 | 0 | 8,692,163 | 72.1 ms |
+| zstd level 3 | 4,567,746 | 0 | 0 | 8,739,718 | 165.0 ms |
+| reuse | 3,036,916 | 14,769 | 734,994 | 5,281,885 | 68.4 ms |
+| reuse and zstd | 3,026,363 | 14,769 | 734,994 | 5,298,259 | 92.4 ms |
+| reuse, zstd and a 64 KiB filter | 3,026,363 | 14,769 | 734,994 | 5,363,795 | 106.5 ms |
+
+Reuse sends 448,274 bytes through the compressor in place of 2,400,467. The
+filter, capped at 64 KiB with five hashes, plans an expected false-positive
+rate of 2.31% at its entry bound of 65,536. It answered all 5,231 unique
+payloads without a probe, with no false positive, but did not shorten the
+write on this mostly repeated input.
+
+Reading costs more allocation: the reader keeps direct payload
+bytes until the end of their segment so a reference can resolve (borrowed for a
+plain payload in the whole read, copied for a compressed payload and in the
+forward reader). In the bench the read of the reused segment makes 121,763
+allocations against 106,988 for the direct one. The sparse reader caches the
+verified eligible frames of a registry 3 segment so no frame is decoded or
+charged twice.
 
 ## Trade-offs
 

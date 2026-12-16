@@ -33,6 +33,7 @@ mod segment;
 mod signature;
 pub mod snapshot;
 mod sparse;
+mod stored_reference;
 mod terms;
 mod writer;
 pub use writer::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
@@ -105,11 +106,12 @@ pub use terms::{
 pub use writer::{
     AppendOutcome, CanonicalBlob, CheckedAppend, CheckedAppendError, CoSignError, Compaction,
     CompactionOutcome, CompactionStop, CompositeSigning, CompressionLevelError, ContainerBlob,
-    ContainerExportCommits, ContainerWriteError, DisplacedAppend, FilesAppendError, FilesBlob,
-    FilesWriteProblem, FrameCompression, FramePosition, LiveLine, LiveTerm, OrphanClose,
-    OrphanCloseError, PackMember, PackWritten, SegmentWriteError, SegmentWriter,
-    SignatureWriteError, TermHandle, TermTableBound, append_checked, append_checked_with,
-    append_container_export, append_cosigned_commit, append_cosigned_commit_with_mode,
+    ContainerExportCommits, ContainerWriteError, DedicatedAppend, DisplacedAppend,
+    FilesAppendError, FilesBlob, FilesWriteProblem, FilterLayout, FrameCompression, FramePosition,
+    LiveLine, LiveTerm, OrphanClose, OrphanCloseError, PackMember, PackWritten, PayloadReuse,
+    ReuseCounters, ReuseRetained, SegmentWriteError, SegmentWriter, SignatureWriteError,
+    TermHandle, TermTableBound, append_checked, append_checked_with, append_container_export,
+    append_cosigned_commit, append_cosigned_commit_with_mode, append_dedicated_checked,
     append_files_segment, close_orphan, compact, compact_segment, compact_with, rdf_segment_bytes,
     write_canonical_segment, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
     write_rdf_segment,

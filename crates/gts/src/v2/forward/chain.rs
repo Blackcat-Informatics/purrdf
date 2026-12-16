@@ -62,6 +62,17 @@ impl Chain {
         &self.range
     }
 
+    /// The ordinary position the next frame takes (P1-40a): the frames of
+    /// the range after the opener, and a pending frame that holds an
+    /// identifier.
+    pub(super) fn next_ordinary(&self) -> u64 {
+        self.range.count().get() - 1
+            + u64::from(
+                self.pending
+                    .is_some_and(|link| link.effective_identifier.is_some()),
+            )
+    }
+
     pub(super) const fn committed(&self) -> u64 {
         self.committed
     }

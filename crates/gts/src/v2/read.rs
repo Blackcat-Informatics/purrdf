@@ -6,7 +6,6 @@
     reason = "preserve native failure data without allocating on the refusal path"
 )]
 
-use core::fmt;
 use core::num::NonZeroU64;
 use core::ops::Range;
 use std::borrow::Cow;
@@ -28,15 +27,15 @@ use super::references::{
     ReferenceFold, ReferenceLocation, StateLocation,
 };
 use super::signature::{AuthenticationProgress, SignatureScope};
+use super::stored_reference::{DirectPayloads, Observed, ObservedPayload};
 use super::{
     CanonicalLabellingCheck, CanonicalStructureCheck, CommitCheck, ContentError, DIGEST_LENGTH,
-    DefinitionFindings, FoldError, FormedBudget, FrameCheck, FrameEnvelope, FrameField, FrameType,
-    Generation, Header, IndexPrefixCheck, IndexStorageFinding, IndexStorageItem, Item, ItemKind,
-    LinkState, MalformedReason, ParityCheck, ParityFinding, ParitySolveError, PayloadBudget,
-    PayloadCapacity, PayloadDamage, PayloadRefusal, PayloadState, RESYNC_MAX_BYTES, RdfFold,
-    ResyncCandidate, ResyncRefusal, ResyncScan, Row, RowFindings, SegmentAuthentication,
-    SegmentCheckError, SegmentDictionary, SegmentFrame, SegmentVerifier, SignatureCheck,
-    SignatureInputs, StoredState, UnknownFrameType, ValueName, ValueStore, WireError,
+    FoldError, FormedBudget, FrameCheck, FrameEnvelope, FrameField, FrameType, Generation, Header,
+    IndexStorageFinding, IndexStorageItem, Item, ItemKind, LinkState, MalformedReason, ParityCheck,
+    ParityFinding, PayloadBudget, PayloadCapacity, PayloadDamage, PayloadRefusal, PayloadState,
+    RESYNC_MAX_BYTES, RdfFold, ResyncCandidate, ResyncRefusal, ResyncScan, Row,
+    SegmentAuthentication, SegmentCheckError, SegmentDictionary, SegmentFrame, SegmentVerifier,
+    SignatureInputs, StoredState, ValueStore, WireError,
 };
 use crate::{FastMap, model::Graph};
 
@@ -51,6 +50,7 @@ mod frame_wire;
 mod labelling_size;
 mod ordered;
 mod orphan;
+mod outcome;
 mod own_segment;
 pub(super) use orphan::read_for_orphan_close;
 mod references;
@@ -72,6 +72,12 @@ pub(in crate::v2) use frame_wire::FrameProfileFacts;
 pub use frame_wire::{FrameWireFindings, FrameWireResult, PayloadOutcome, PayloadUnchecked};
 use labelling_size::LabellingSize;
 pub use ordered::OrderedContent;
+use outcome::OpaqueItemLocation;
+pub use outcome::{
+    FileEnd, FrameSignatures, FramingDamage, GraphIndexCheck, ItemRefusal, LineageFinding,
+    ParityRecovery, ProfileNotChecked, ReadError, ReadFailure, RecoveryRefusal, Resynchronization,
+    SegmentDurability, SkippedSegment, UncommittedTail, VerifiedBlob,
+};
 pub(super) use own_segment::OwnSegment;
 use own_segment::OwnSegments;
 pub use own_segment::SegmentExtent;
@@ -722,555 +728,6 @@ impl RdfGraph<'_> {
 impl<'a> RdfGraph<'a> {
     pub(in crate::v2) fn own_segments(&self) -> impl ExactSizeIterator<Item = &OwnSegment<'a>> {
         self.own_segments.iter()
-    }
-}
-
-/// A segment whose complete items were framed without link or content checks.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct SkippedSegment {
-    /// File-relative segment ordinal.
-    pub ordinal: u64,
-    /// The opener's position and the reason the segment was skipped.
-    pub opener: ReadError,
-    /// Item count including the opener and each undelimitable region.
-    pub items: usize,
-    opener_length: usize,
-    unreadable_resync_displaced: Option<bool>,
-    state: Option<OpenerState>,
-}
-
-/// A lineage finding at a segment opener.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum LineageFinding {
-    /// A later segment begins a lineage without a predecessor.
-    Begins,
-    /// The declared previous head differs from the preceding segment's head.
-    HeadMismatch,
-    /// The declared ordinal has no preceding segment or is out of sequence.
-    OrdinalMismatch,
-}
-
-/// The end of a readable GTS v2 file under P7 §1.2.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum FileEnd {
-    /// The item limit prevented reading the rest of the file.
-    NotRead,
-    /// The input ends in an undelimitable region.
-    Undelimitable,
-    /// The input ends inside an item.
-    Torn,
-    /// The last segment holds no valid commit.
-    #[default]
-    NoCommit,
-    /// Uncommitted ordinary material follows the last valid commit.
-    AfterCommit,
-    /// The last valid commit carries an authenticating signature.
-    AtAuthenticatedCommit,
-    /// The end is at a valid commit.
-    AtValidCommit,
-}
-
-/// An unread suffix caused by the read-wide item limit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ItemRefusal {
-    /// The first unread byte.
-    pub offset: usize,
-    /// Length of the unread suffix.
-    pub length: usize,
-    /// The caller's item limit.
-    pub limit: u64,
-}
-
-impl FileEnd {
-    const fn wire_code(self) -> u8 {
-        match self {
-            Self::AtAuthenticatedCommit => 1,
-            Self::AtValidCommit => 2,
-            Self::AfterCommit => 3,
-            Self::NoCommit => 4,
-            Self::Torn => 5,
-            Self::Undelimitable => 6,
-            Self::NotRead => 7,
-        }
-    }
-
-    pub(super) const fn error_code(self) -> &'static str {
-        match self {
-            Self::NotRead => "not-read",
-            Self::Undelimitable => "undelimitable",
-            Self::Torn => "torn",
-            Self::NoCommit => "no-commit",
-            Self::AfterCommit => "after-commit",
-            Self::AtAuthenticatedCommit => "at-authenticated-commit",
-            Self::AtValidCommit => "at-valid-commit",
-        }
-    }
-
-    pub(super) const fn observe_uncommitted(&mut self) {
-        if matches!(self, Self::AtAuthenticatedCommit | Self::AtValidCommit) {
-            *self = Self::AfterCommit;
-        }
-    }
-
-    pub(super) const fn observe_commit(&mut self, authenticated: bool) {
-        *self = if authenticated {
-            Self::AtAuthenticatedCommit
-        } else {
-            Self::AtValidCommit
-        };
-    }
-}
-
-/// The checked signatures of an ordinary frame.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct FrameSignatures {
-    /// File-relative segment ordinal of the frame.
-    pub segment: u64,
-    /// Item position within the segment, counting the opener as zero.
-    pub position: usize,
-    /// File-relative byte offset of the frame.
-    pub offset: usize,
-    /// Signature results in their original record order.
-    pub checks: Vec<SignatureCheck>,
-}
-
-/// A readable segment declares a profile outside the reader's implemented set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ProfileNotChecked {
-    /// File-relative segment ordinal.
-    pub segment: u64,
-    /// File-relative byte offset of the opener.
-    pub offset: usize,
-    /// Declared profile code, including codes outside the profile registry.
-    pub profile: NonZeroU64,
-}
-
-/// Commit coverage of one readable segment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct SegmentDurability {
-    /// File-relative segment ordinal.
-    pub segment: u64,
-    /// Ordinary frames through the last valid commit, including the commit.
-    pub committed_frames: u64,
-    /// Counted ordinary frames after the last valid commit, or from the opener
-    /// when no valid commit was found.
-    pub uncommitted_tail: Option<UncommittedTail>,
-}
-
-/// Ordinary frames outside a segment's committed prefix.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct UncommittedTail {
-    /// Item position of the first counted frame, with the opener at zero.
-    pub position: usize,
-    /// Ordinary frames with an effective identifier, excluding indexes.
-    pub count: u64,
-}
-
-/// The prefix check of an index encountered during a graph read.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct GraphIndexCheck {
-    /// Physical offset of the index frame.
-    pub offset: usize,
-    /// Prefix comparisons or the failure that prevented them.
-    pub prefix: Result<IndexPrefixCheck, ReadFailure>,
-    fold_claims: Option<super::index::IndexFoldClaims>,
-    pub(super) declared_digest: Option<[u8; DIGEST_LENGTH]>,
-}
-
-/// A verified resync opener reached by scanning after framing failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Resynchronization {
-    /// Byte offset of the accepted opener.
-    pub offset: usize,
-    /// Skipped bytes when the opener starts inside the failed item.
-    pub damage: Option<FramingDamage>,
-}
-
-/// A verified parity frame reached after an undelimitable region.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ParityRecovery {
-    /// Byte range skipped before the accepted parity frame.
-    pub damage: FramingDamage,
-    /// File offset of the parity frame that continued the segment.
-    pub offset: usize,
-    /// Whether the parity anchor differs from the preceding known head.
-    pub detached: bool,
-}
-
-/// A recovery scan reached the total decoded-byte limit in a readable segment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct RecoveryRefusal {
-    /// File-relative ordinal of the segment whose recovery scan was refused.
-    pub segment: u64,
-    /// Item position where the candidate begins, counting the opener as zero.
-    pub position: usize,
-    /// Byte offset of the refused candidate.
-    pub offset: usize,
-    /// Encoded size of a parity candidate or the fixed resync charge.
-    pub length: usize,
-    /// Total decoded bytes including the refused charge, saturated at the wire limit.
-    pub requested_total: u64,
-}
-
-/// The extent and kind of a framing break in the input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum FramingDamage {
-    /// Bytes that end inside an otherwise structurally valid CBOR item.
-    TornTail {
-        /// Byte offset of the torn item.
-        offset: usize,
-        /// Number of skipped bytes.
-        length: usize,
-    },
-    /// Bytes that contain a structural CBOR violation.
-    Undelimitable {
-        /// Byte offset of the undelimitable item.
-        offset: usize,
-        /// Number of skipped bytes.
-        length: usize,
-    },
-}
-
-impl FramingDamage {
-    const fn offset(self) -> usize {
-        match self {
-            Self::TornTail { offset, .. } | Self::Undelimitable { offset, .. } => offset,
-        }
-    }
-}
-
-/// The declared media type and verified bytes of an embedded blob.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct VerifiedBlob<'a> {
-    /// Blob identity and length.
-    pub name: ValueName,
-    /// Media type from the declaration.
-    pub media_type: Option<Cow<'a, str>>,
-    /// Verified payload, borrowed for plain storage.
-    pub bytes: Cow<'a, [u8]>,
-}
-
-/// A graph read could not verify or interpret the item at this byte offset.
-#[derive(Debug)]
-pub struct ReadError {
-    /// File-relative start of the affected item.
-    pub offset: usize,
-    /// The framing, verification or interpretation failure.
-    pub failure: ReadFailure,
-}
-
-#[derive(Debug)]
-struct OpaqueItemLocation {
-    segment: u64,
-    position: usize,
-    offset: usize,
-    length: usize,
-}
-
-/// The reason an item could not be used to materialize a graph.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum ReadFailure {
-    /// No opener was found.
-    Empty,
-    /// The first item's generation cannot be read.
-    Generation(Generation),
-    /// The CBOR item could not be delimited.
-    Framing(StructuralError),
-    /// The item is outside the item count capacity.
-    ItemCapacity(u64),
-    /// The source stopped on an actual failed range request.
-    SourceRead(SourceReadFailure),
-    /// The caller's failed request does not follow the delivered prefix.
-    InvalidSourceReadExtent {
-        /// The supplied failed range.
-        failure: SourceReadFailure,
-        /// Number of bytes actually supplied to the reader.
-        prefix_length: usize,
-    },
-    /// Generation detection needs more opener bytes than admitted.
-    DetectionBytes {
-        /// First encoded byte beyond the capacity.
-        required: usize,
-        /// Configured opener-byte ceiling.
-        limit: usize,
-        /// Native framing failure that led bounded recovery to this ceiling.
-        cause: Option<StructuralError>,
-    },
-    /// Generation detection needs more nesting than admitted.
-    DetectionDepth {
-        /// First nesting depth beyond the capacity.
-        required: usize,
-        /// Configured nesting ceiling.
-        limit: usize,
-        /// Native structural refusal at the first excess opening item.
-        cause: StructuralError,
-    },
-    /// A generation 2 item needs more nesting than admitted.
-    ItemDepth {
-        /// First nesting depth beyond the capacity.
-        required: usize,
-        /// Configured generation 2 item nesting ceiling.
-        limit: usize,
-        /// Native structural refusal at the first excess opening item.
-        cause: StructuralError,
-    },
-    /// Generation detection needs more structural work than admitted.
-    DetectionWork {
-        /// Conservative work charge required by the opener.
-        required: usize,
-        /// Configured structural-work ceiling.
-        limit: usize,
-        /// Native framing failure that led bounded recovery to this ceiling.
-        cause: Option<StructuralError>,
-    },
-    /// A generation 1 resource exceeded its explicit read capacity.
-    FirstGenerationCapacity(crate::reader::GtsReadLimitError),
-    /// A generation 1 opener exceeded the forward reader's retained prefix.
-    FirstGenerationInput {
-        /// Length of the original input observed so far.
-        required: usize,
-        /// Number of original input bytes supplied for this handoff.
-        available: usize,
-    },
-    /// The item failed the structural classification rules.
-    Classification(MalformedReason),
-    /// A header or envelope field failed validation.
-    Wire(WireError),
-    /// The registry code is newer than this graph reader.
-    Registry(u64),
-    /// The link hash of a newer registry is unavailable.
-    UnavailableHash(NonZeroU64),
-    /// Lineage does not match the previous segment.
-    Lineage,
-    /// An item kind requires additional interpretation.
-    Item(ItemKind),
-    /// A frame type requires additional interpretation.
-    Frame(FrameType),
-    /// An unknown frame type in a newer registry.
-    UnknownFrame(UnknownFrameType),
-    /// The link to the preceding frame is broken.
-    BrokenLink,
-    /// The decoded payload failed verification.
-    PayloadDamage(PayloadDamage),
-    /// The payload could not be checked.
-    PayloadRefusal(PayloadRefusal),
-    /// The segment verifier could not complete a check.
-    Segment(SegmentCheckError),
-    /// Parity reconstruction could not run.
-    ParityRepair(ParitySolveError),
-    /// The commit disagrees with the computed prefix.
-    Commit,
-    /// The content of a verified frame is malformed or unavailable.
-    Content(ContentError),
-    /// The verification result has no content for this frame.
-    MissingContent,
-    /// Isolating this segment did not reproduce its original admission.
-    SegmentOwnFold(u64),
-    /// The requested whole-read canonical and labelling report could not run.
-    Labelling(Box<ReadLabellingError>),
-    /// The read ended at a failed debit of its work budget or at the caller's
-    /// signal, and returns no result.
-    Stopped(ReadStop),
-    /// The report for the nested read could not be retained.
-    BundleReport(purrdf_hash::error::IoFailure),
-    /// The work receipt disagrees with the allowance supplied to the reader.
-    BundleCharge {
-        /// P7 capacity field being deducted.
-        field: &'static str,
-        /// Amount available to the read.
-        allowance: u64,
-        /// Amount charged by the read.
-        charged: u64,
-    },
-    /// A borrowed nested blob lies outside the bytes of its parent read.
-    BundleBlobRange,
-    /// Some definitions could not be read.
-    Definitions(DefinitionFindings),
-    /// Some rows could not be resolved.
-    Rows(RowFindings),
-    /// Some bindings or suppression entries could not be resolved.
-    References(ReferenceFindings),
-    /// The annotation multiplicity is wider than the wire format.
-    AnnotationWidth,
-    /// The declared unit or blob identity disagrees with its decoded bytes.
-    BlobDigest,
-    /// No verified unit was available to a recipe entry.
-    MissingUnit(ValueName),
-    /// The recipe entry's length disagrees with the unit it names.
-    UnitLength(ValueName),
-    /// The recipe or value exceeds the remaining rebuild capacity.
-    RebuildCapacity(ValueName),
-    /// The graph could not retain the verified content.
-    Fold(FoldError),
-    /// No segment key was available for this frame.
-    SegmentKeyUnavailable,
-    /// This read exhausted the failed-opening count for this key.
-    FailedOpenings,
-    /// An authenticated opening failed or its host refused an operation.
-    Seal(super::sealing::SealError),
-    /// An ML-DSA verification operation could not complete.
-    Signature(crate::mldsa65::Error),
-    /// A strict RDF projection cannot use a recovered resync prefix.
-    RecoveredResync(Resynchronization),
-    /// A strict RDF projection cannot use a prefix with a parity resumption.
-    RecoveredParity(ParityRecovery),
-    /// A strict RDF projection cannot use a prefix with a refused recovery.
-    RecoveryRefused(RecoveryRefusal),
-    /// A strict RDF projection requires the file to end at an item boundary.
-    FramingTail {
-        /// The unchecked range of the supplied input.
-        damage: FramingDamage,
-        /// The native CBOR framing failure, when the reader observed it.
-        cause: Option<StructuralError>,
-    },
-    /// The graph records an omission without a more specific retained cause.
-    OmittedContent,
-    /// A previous feed failed and ended the forward stream.
-    ForwardStopped,
-    /// The total byte length of the forward source exceeds the wire position range.
-    ForwardInputTooLong,
-}
-
-impl fmt::Display for ReadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "GTS graph read at byte {}: {}",
-            self.offset, self.failure
-        )
-    }
-}
-
-impl fmt::Display for ReadFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Framing(error) => error.fmt(f),
-            Self::SourceRead(failure) => write!(
-                f,
-                "the source could not deliver {} bytes at offset {}",
-                failure.length, failure.offset,
-            ),
-            Self::InvalidSourceReadExtent {
-                failure,
-                prefix_length,
-            } => write!(
-                f,
-                "the failed {}-byte range at offset {} does not follow the {}-byte prefix",
-                failure.length, failure.offset, prefix_length,
-            ),
-            Self::Wire(error) => error.fmt(f),
-            Self::Segment(error) => error.fmt(f),
-            Self::ParityRepair(error) => error.fmt(f),
-            Self::Content(error) => error.fmt(f),
-            Self::Fold(error) => error.fmt(f),
-            Self::Labelling(error) => error.fmt(f),
-            Self::Stopped(stop) => stop.fmt(f),
-            Self::BundleReport(error) => error.fmt(f),
-            Self::BundleCharge {
-                field,
-                allowance,
-                charged,
-            } => {
-                write!(
-                    f,
-                    "Bundle read charged {charged} against {field} allowance {allowance}"
-                )
-            }
-            Self::BundleBlobRange => f.write_str("nested blob does not lie in its source"),
-            Self::Signature(error) => error.fmt(f),
-            Self::Seal(error) => error.fmt(f),
-            Self::UnavailableHash(algorithm) => {
-                write!(
-                    f,
-                    "the segment uses unavailable link hash algorithm {algorithm}"
-                )
-            }
-            Self::RecoveredResync(_) => {
-                f.write_str("the RDF fold omits material before a resync opener")
-            }
-            Self::RecoveredParity(_) => {
-                f.write_str("the RDF fold omits material before a parity resumption")
-            }
-            Self::RecoveryRefused(_) => f.write_str("the decoded-byte limit prevented recovery"),
-            Self::FramingTail {
-                damage: FramingDamage::TornTail { .. },
-                ..
-            } => f.write_str("the file ends inside an item"),
-            Self::FramingTail {
-                damage: FramingDamage::Undelimitable { .. },
-                ..
-            } => f.write_str("the file ends with undelimitable bytes"),
-            Self::OmittedContent => f.write_str("the RDF fold omits content"),
-            Self::FirstGenerationInput {
-                required,
-                available,
-            } => write!(
-                f,
-                "generation 1 handoff needs {required} original input bytes, received {available}"
-            ),
-            Self::ForwardStopped => f.write_str("a previous feed ended the forward stream"),
-            Self::ForwardInputTooLong => {
-                f.write_str("the forward source exceeds the 64-bit GTS byte position range")
-            }
-            Self::SegmentOwnFold(segment) => {
-                write!(
-                    f,
-                    "the own fold of segment {segment} disagrees with the original admission"
-                )
-            }
-            failure => write!(f, "{failure:?}"),
-        }
-    }
-}
-
-impl std::error::Error for ReadError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.failure.source()
-    }
-}
-
-impl std::error::Error for ReadFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Framing(error) => Some(error),
-            Self::Wire(error) => Some(error),
-            Self::Segment(error) => Some(error),
-            Self::ParityRepair(error) => Some(error),
-            Self::Content(error) => Some(error),
-            Self::Fold(error) => Some(error),
-            Self::Labelling(error) => Some(error.as_ref()),
-            Self::BundleReport(error) => Some(error),
-            Self::Signature(error) => Some(error),
-            Self::Seal(error) => Some(error),
-            Self::DetectionDepth { cause, .. } | Self::ItemDepth { cause, .. } => Some(cause),
-            Self::DetectionBytes {
-                cause: Some(cause), ..
-            }
-            | Self::DetectionWork {
-                cause: Some(cause), ..
-            }
-            | Self::FramingTail {
-                cause: Some(cause), ..
-            } => Some(cause),
-            Self::FirstGenerationCapacity(error) => Some(error),
-            Self::PayloadDamage(PayloadDamage::DecodeFailed(error)) => Some(error),
-            _ => None,
-        }
     }
 }
 
@@ -2135,6 +1592,7 @@ struct Segment<'a> {
     references: PendingReferences,
     labelling: LabellingSize,
     state_run: Option<ReferenceLocation>,
+    direct: DirectPayloads<'a>,
 }
 
 enum Unit<'a> {
@@ -2782,6 +2240,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 .resume_parity(candidate.anchor, &candidate.table)?;
             self.retain_frame_wire(FrameWireResult {
                 class: super::link::FrameClass::Transparent,
+                closing_index: false,
                 detached: false,
                 malformed: false,
                 critical: Some(false),
@@ -3242,7 +2701,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         if let Some(segment) = segment
             && segment
                 .parity
-                .close_refuses_total(self.bytes, self.payload.clone(), self.item_nesting_depth)
+                .close_refuses_total(
+                    self.bytes,
+                    self.payload.clone(),
+                    self.item_nesting_depth,
+                    &segment.direct,
+                )
                 .map_err(|failure| ReadError { offset, failure })?
         {
             return Ok(false);
@@ -3656,6 +3120,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     &mut self.graph.repaired,
                     &mut self.payload,
                     self.item_nesting_depth,
+                    &segment.direct,
                 )
                 .map_err(|failure| ReadError { offset, failure })?;
         }
@@ -3938,13 +3403,15 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 if framed {
                     self.deliver_held(held.take(), segment)?;
                 }
-                let checked =
-                    envelope
-                        .check_prepared(&wire, &mut self.payload)
-                        .map_err(|error| ReadError {
-                            offset,
-                            failure: ReadFailure::Segment(SegmentCheckError::Payload(error)),
-                        })?;
+                // A held frame is delivered above when this one is framed;
+                // otherwise it still takes the position before this one.
+                let position = segment.verifier.ordinary_count() + u64::from(held.is_some());
+                let checked = envelope
+                    .check_prepared_with(&wire, &mut self.payload, &segment.direct.before(position))
+                    .map_err(|error| ReadError {
+                        offset,
+                        failure: ReadFailure::Segment(SegmentCheckError::Payload(error)),
+                    })?;
                 let frame = GraphFrame {
                     offset,
                     envelope,
@@ -3954,9 +3421,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     // Independent payload checks occur before an attempted scan.
                     let kind = frame.checked.kind;
                     let failure = match kind {
-                        Some(kind @ (FrameType::Index | FrameType::Parity)) => {
-                            ReadFailure::Frame(kind)
-                        }
+                        Some(
+                            kind @ (FrameType::Index
+                            | FrameType::StructuralIndex
+                            | FrameType::Parity),
+                        ) => ReadFailure::Frame(kind),
                         _ => frame
                             .checked
                             .malformed
@@ -4074,6 +3543,23 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .map_err(|failure| ReadError { offset, failure })?;
         }
         let ordinal = segment.verifier.ordinary_count();
+        if checked.link.effective_identifier.is_some() {
+            segment
+                .direct
+                .record(
+                    ordinal,
+                    &Observed {
+                        envelope: &envelope,
+                        malformed: checked.malformed.is_some(),
+                        link: checked.link.state,
+                        payload: ObservedPayload::of(&checked.payload.state),
+                    },
+                )
+                .map_err(|error| ReadError {
+                    offset,
+                    failure: ReadFailure::Segment(SegmentCheckError::Payload(error)),
+                })?;
+        }
         if segment.registry.get() >= 2 && !envelope.transparent() {
             segment
                 .members
@@ -4113,9 +3599,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             u64::from(checked.frame_type == Some(FrameType::Suppress as u64));
         let wire = self.graph.frame_wire.len();
         self.retain_frame_wire(FrameWireResult {
-            class: checked
-                .link
-                .frame_class(envelope.transparent(), checked.frame_type),
+            class: checked.link.frame_class(
+                envelope.transparent(),
+                checked.frame_type,
+                segment.registry,
+            ),
+            closing_index: checked
+                .frame_type
+                .is_some_and(|code| FrameType::code_is_closing_index(code, segment.registry)),
             detached: segment.verifier.predecessor() != segment.verifier.head(),
             malformed: checked.malformed.is_some()
                 && checked.frame_type != Some(FrameType::Parity as u64),
@@ -4188,7 +3679,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             Err(failure) => return Err(ReadError { offset, failure }),
         }
-        if kind == Some(FrameType::Index)
+        if matches!(kind, Some(FrameType::Index | FrameType::StructuralIndex))
             && segment.registry.get() >= 2
             && !segment.seal_layout.sealed
         {
@@ -4265,18 +3756,22 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     ) -> Result<bool, ReadFailure> {
         let mut checked = checked;
         let kind = checked.kind;
-        let forbidden_index = kind == Some(FrameType::Index) && segment.seal_layout.sealed;
+        let forbidden_index = matches!(kind, Some(FrameType::Index | FrameType::StructuralIndex))
+            && segment.seal_layout.sealed;
         if forbidden_index {
             checked
                 .malformed
                 .get_or_insert(super::sealing::FORBIDDEN_INDEX);
         }
-        let accelerator = matches!(kind, Some(FrameType::Index | FrameType::Parity));
+        let accelerator = matches!(
+            kind,
+            Some(FrameType::Index | FrameType::StructuralIndex | FrameType::Parity)
+        );
         let broken = checked.link.state == LinkState::Broken;
         let failed_wire = broken || checked.malformed.is_some();
         let opaque = !accelerator
             && (failed_wire || !matches!(checked.payload.state, PayloadState::Verified(_)));
-        if kind == Some(FrameType::Index)
+        if matches!(kind, Some(FrameType::Index | FrameType::StructuralIndex))
             && failed_wire
             && let PayloadState::Unchecked(refusal @ PayloadRefusal::TotalDecoded(_)) =
                 checked.payload.state
@@ -4390,7 +3885,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         {
             super::fields::push(&mut self.graph.profile_violations, finding)?;
         }
-        let counted = covered && kind != Some(FrameType::Index);
+        let counted = covered && !kind.is_some_and(FrameType::is_closing_index);
         if counted {
             segment
                 .authentication
@@ -4403,7 +3898,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             segment.durability.committed_frames = segment.verifier.ordinary_count();
             segment.durability.uncommitted_tail = None;
             segment.end.observe_commit(authenticates);
-        } else if !frame.transparent() && kind != Some(FrameType::Index) {
+        } else if !frame.transparent() && !kind.is_some_and(FrameType::is_closing_index) {
             segment.end.observe_uncommitted();
             if counted {
                 let tail =
@@ -4504,7 +3999,10 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         if stopped
             && !matches!(
                 kind,
-                FrameType::Commit | FrameType::Parity | FrameType::Index
+                FrameType::Commit
+                    | FrameType::Parity
+                    | FrameType::Index
+                    | FrameType::StructuralIndex
             )
         {
             if covered {
@@ -4605,12 +4103,26 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     result => result?,
                 }
             }
-            FrameType::Snapshot | FrameType::Certification => {}
+            FrameType::Snapshot => {}
+            FrameType::Certification => {
+                let payload = verified_payload(checked.frame.payload.state)?;
+                if let Err(error) = super::certification::admission::check_carrier(
+                    self.bytes,
+                    (offset, frame.bytes().len()),
+                    position == 0,
+                    &payload,
+                ) {
+                    segment.index_content.opaque_frame(Some(kind));
+                    self.graph.left_out += 1;
+                    self.graph
+                        .retain_content_failure(offset, ReadFailure::Wire(error))?;
+                }
+            }
             FrameType::Commit if checked.commit.is_some() => {
                 return Ok(committed);
             }
             FrameType::Commit => return Err(ReadFailure::Commit),
-            FrameType::Index if forbidden_index => {
+            FrameType::Index | FrameType::StructuralIndex if forbidden_index => {
                 segment.index_storage.closing_index(offset);
                 super::fields::push(
                     &mut self.graph.frame_failures,
@@ -4620,7 +4132,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     },
                 )?;
             }
-            FrameType::Index => {
+            FrameType::Index | FrameType::StructuralIndex => {
                 segment.index_storage.closing_index(offset);
                 let prefix = if let Some(prefix) = checked.index.take() {
                     prefix.map_err(ReadFailure::Content)
@@ -5017,6 +4529,7 @@ fn segment_from_header(
         references: PendingReferences::default(),
         labelling: LabellingSize::default(),
         state_run: None,
+        direct: DirectPayloads::new(registry, 0),
         parity: ParityStream::new(extent, identifier, registry)?,
         stream_cadence: None,
     })

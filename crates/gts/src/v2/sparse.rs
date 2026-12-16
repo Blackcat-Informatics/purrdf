@@ -13,10 +13,12 @@ use purrdf_lex::{
 use crate::FastMap;
 use crate::v2::fields::{Fields, push};
 use crate::v2::frame::check_content_shape;
+use crate::v2::stored_reference::{self, OneTarget};
 use crate::v2::{
     ContentError, DIGEST_LENGTH, FoldError, FrameField, FrameType, Header, Item, ItemKind,
     PayloadResourceError, ReadCapacity, ReadFailure, WireError,
 };
+use std::rc::Rc;
 
 mod claims;
 mod frame;
@@ -27,7 +29,7 @@ mod report;
 mod unit;
 
 use claims::Claims;
-use frame::{FrameHead, LocalFrame, Strings, predecessor, verify};
+use frame::{FrameHead, LocalFrame, Strings, predecessor, reference_position, verify};
 pub use graph::{RangeGraph, RangeRow, RangeTerm};
 use input::{Input, ItemInput};
 use opening::{IndexArea, Layout, index_area, locate};
@@ -307,6 +309,10 @@ struct PlacedIndex {
     covered: Vec<Covered>,
     items: FastMap<usize, ItemInput>,
     opener: [u8; DIGEST_LENGTH],
+    /// Locally verified frames a reference can resolve against, by item,
+    /// with whether each is itself a reference; kept so that no payload is
+    /// decoded or charged twice.
+    verified: FastMap<usize, (Rc<LocalFrame>, bool)>,
 }
 
 impl<R> QueryRead<'_, R>
@@ -360,8 +366,15 @@ where
         .map_err(|_| Stop::Unknown(invalid))?;
         let opener = header
             .identifier()
-            .filter(|_| header.registry_version().get() <= crate::v2::REGISTRY_VERSION)
+            .filter(|_| header.registry_version() <= super::snapshot::transport::REGISTRY)
             .ok_or(Stop::Unknown(invalid))?;
+        // The registry that holds a structural index is judged here, after the
+        // frame head named its type.
+        if index.head.kind == Some(FrameType::StructuralIndex)
+            && header.registry_version() < super::snapshot::transport::REGISTRY
+        {
+            return Err(Stop::Unknown(RangeReason::IndexItem));
+        }
         self.scope = Some(RangeScope {
             header_offset,
             index_offset,
@@ -396,13 +409,17 @@ where
         let frame = verify(
             &mut self.input,
             &mut index,
-            &head,
-            &previous,
+            (&head, &previous),
             self.capacity.payload,
             registry,
+            None,
         )?;
         let (count, _) = frame.content().count_and_digest()?;
-        let claims = Claims::read(frame.payload(), registry)?;
+        let claims = Claims::read(
+            frame.payload(),
+            registry,
+            head.kind == Some(FrameType::StructuralIndex),
+        )?;
         self.scope
             .as_mut()
             .expect("a verified index follows an admitted segment opener")
@@ -428,6 +445,7 @@ where
             covered,
             items,
             opener,
+            verified: FastMap::default(),
         })
     }
 
@@ -458,30 +476,110 @@ where
             .or_insert_with(|| ItemInput::new(layout.items[item].clone())))
     }
 
-    fn fetch(&mut self, placed: &mut PlacedIndex, covered: Covered) -> Result<LocalFrame, Stop> {
-        let PlacedIndex {
-            layout,
-            items,
-            opener,
-            ..
-        } = placed;
-        let previous = self.local_predecessor(layout, items, covered.item, opener)?;
-        let item = Self::item(layout, items, covered.item)?;
+    fn fetch(
+        &mut self,
+        placed: &mut PlacedIndex,
+        covered: Covered,
+    ) -> Result<Rc<LocalFrame>, Stop> {
+        self.fetch_as(placed, covered, false)
+    }
+
+    /// Read and verify one covered frame (P7 §3.9 READING A FRAME). A
+    /// `dependency` is the target of a reference and must be stored
+    /// directly; a referring frame first reads its target once.
+    fn fetch_as(
+        &mut self,
+        placed: &mut PlacedIndex,
+        covered: Covered,
+        dependency: bool,
+    ) -> Result<Rc<LocalFrame>, Stop> {
+        if let Some((frame, reference)) = placed.verified.get(&covered.item) {
+            if dependency && *reference {
+                return Err(Stop::Unknown(RangeReason::Payload));
+            }
+            return Ok(Rc::clone(frame));
+        }
+        let registry = placed.registry;
         let capacity = self.capacity.payload;
-        let head = FrameHead::read(
+        let previous = {
+            let PlacedIndex {
+                layout,
+                items,
+                opener,
+                ..
+            } = &mut *placed;
+            let previous = self.local_predecessor(layout, items, covered.item, opener)?;
+            let item = Self::item(layout, items, covered.item)?;
+            let head = FrameHead::read(
+                &mut self.input,
+                item,
+                Some(covered.kind),
+                Strings::Full {
+                    stored_limit: capacity.stored_bytes_per_frame,
+                },
+                RangeReason::Placement,
+            )?;
+            head.check_full(&mut self.input, item, registry)?;
+            head.admit_payload(&mut self.input, item, capacity, RangeReason::Payload)?;
+            head.acquire(&mut self.input, item, capacity)?;
+            (head, previous)
+        };
+        let referenced = if stored_reference::registry_allows(registry) {
+            let item = Self::item(&placed.layout, &mut placed.items, covered.item)?;
+            reference_position(&mut self.input, item, registry)?
+        } else {
+            None
+        };
+        let target = match referenced {
+            Some(_) if dependency => return Err(Stop::Unknown(RangeReason::Payload)),
+            Some(position) => Some((position, self.reference_target(placed, covered, position)?)),
+            None => None,
+        };
+        let one = target.as_ref().map(|(position, frame)| OneTarget {
+            position: *position,
+            frame_type: covered.kind as u64,
+            bytes: frame.payload(),
+        });
+        let item = Self::item(&placed.layout, &mut placed.items, covered.item)?;
+        let frame = Rc::new(verify(
             &mut self.input,
             item,
-            Some(covered.kind),
-            Strings::Full {
-                stored_limit: capacity.stored_bytes_per_frame,
-            },
-            RangeReason::Placement,
-        )?;
-        let registry = placed.registry;
-        head.check_full(&mut self.input, item, registry)?;
-        head.admit_payload(&mut self.input, item, capacity, RangeReason::Payload)?;
-        head.acquire(&mut self.input, item, capacity)?;
-        verify(&mut self.input, item, &head, &previous, capacity, registry)
+            (&previous.0, &previous.1),
+            capacity,
+            registry,
+            one.as_ref(),
+        )?);
+        if stored_reference::registry_allows(registry)
+            && stored_reference::eligible_type(covered.kind as u64)
+        {
+            placed.verified.try_reserve(1)?;
+            placed
+                .verified
+                .insert(covered.item, (Rc::clone(&frame), referenced.is_some()));
+        }
+        Ok(frame)
+    }
+
+    /// P7 §3.9 REFERENCE LOOKUP: the target must be an earlier covered
+    /// ordinary position of the same type, read once and verified as a
+    /// direct frame.
+    fn reference_target(
+        &mut self,
+        placed: &mut PlacedIndex,
+        covered: Covered,
+        position: u64,
+    ) -> Result<Rc<LocalFrame>, Stop> {
+        let ordinal = placed
+            .covered
+            .binary_search_by_key(&covered.item, |entry| entry.item)
+            .map_err(|_| Stop::Unknown(RangeReason::Payload))?;
+        let target = usize::try_from(position)
+            .ok()
+            .filter(|&target| target < ordinal)
+            .and_then(|target| placed.covered.get(target).copied())
+            .filter(|target| target.kind == covered.kind)
+            .ok_or(Stop::Unknown(RangeReason::Payload))?;
+        self.fetch_as(placed, target, true)
     }
 
     fn units(

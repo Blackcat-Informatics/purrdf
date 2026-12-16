@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use core::num::NonZeroU64;
+
 use purrdf_hash::blake3::{Hasher, Streaming};
 use purrdf_lex::cbor::{Limits, borrowed_prefix, head};
 
@@ -56,12 +58,17 @@ impl FrameClass {
 }
 
 impl LinkCheck {
-    pub(super) const fn frame_class(&self, transparent: bool, kind: Option<u64>) -> FrameClass {
+    pub(super) const fn frame_class(
+        &self,
+        transparent: bool,
+        kind: Option<u64>,
+        registry: NonZeroU64,
+    ) -> FrameClass {
         if transparent {
             FrameClass::Transparent
         } else if self.effective_identifier.is_none() {
             FrameClass::NoIdentifier
-        } else if matches!(kind, Some(code) if code == FrameType::Index as u64) {
+        } else if matches!(kind, Some(code) if FrameType::code_is_closing_index(code, registry)) {
             FrameClass::Index
         } else {
             FrameClass::Counted

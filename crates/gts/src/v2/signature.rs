@@ -470,7 +470,7 @@ impl AuthenticationProgress {
         if !scope.link_holds {
             self.begin_run(scope.ordinary + 1);
         }
-        if kind != Some(super::FrameType::Index) {
+        if !kind.is_some_and(super::FrameType::is_closing_index) {
             self.count_frame(*scope.identifier, scope.link_holds);
         }
         let Some(fields) = fields else {

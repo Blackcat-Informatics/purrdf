@@ -11,6 +11,7 @@ use purrdf_lex::cbor::head;
 use purrdf_zstd::decoding::{FrameDecoder, errors::FrameDecoderError};
 
 use super::fields::Fields;
+use super::stored_reference::{self, NoTargets, ReferenceTargets, TargetLookup};
 use super::{
     DIGEST_LENGTH, FrameEnvelope, FrameField, MalformedReason, REGISTRY_VERSION, WireError,
 };
@@ -142,6 +143,33 @@ pub enum PayloadRefusal {
     UnknownCodec(u64),
     /// An unimplemented storage alternative in a newer registry.
     UnknownStorage(u64),
+    /// A `stored_reference` whose otherwise eligible target was itself left
+    /// unchecked. The target's own finding identifies the refusal, so the
+    /// reference carries no finding of its own.
+    Inherited {
+        /// The target's ordinary position in the segment.
+        position: u64,
+        /// Whether the target was refused for an unknown codec or storage
+        /// rather than for capacity.
+        unknown_codec: bool,
+    },
+}
+
+impl PayloadRefusal {
+    /// Whether the refusal is an unknown codec or storage, directly or
+    /// through a reference target, rather than a capacity limit.
+    #[must_use]
+    pub const fn is_unknown_codec(self) -> bool {
+        matches!(
+            self,
+            Self::UnknownCodec(_)
+                | Self::UnknownStorage(_)
+                | Self::Inherited {
+                    unknown_codec: true,
+                    ..
+                }
+        )
+    }
 }
 
 /// A failed payload check under P1 §5.4.
@@ -158,6 +186,9 @@ pub enum PayloadDamage {
     DecodedLength,
     /// The decoded bytes have a different digest from the declaration.
     PayloadDigest,
+    /// A `stored_reference` names no eligible, verified direct frame earlier
+    /// in its segment.
+    ReferenceTarget,
 }
 
 /// Payload check state, retaining decoded bytes only on verification.
@@ -228,6 +259,8 @@ enum Storage<'a> {
         codec: NonZeroU64,
         check: &'a [u8; STORED_CHECK_LENGTH],
     },
+    /// `stored_reference`: the ordinary position of the target in this segment.
+    Reference(u64),
     Unknown(u64),
 }
 
@@ -243,6 +276,29 @@ impl PayloadWire<'_> {
         self.fields.as_ref().ok().and_then(|fields| {
             matches!(fields.storage, Storage::Compressed { .. }).then_some(fields.length)
         })
+    }
+
+    /// The decoded length a range read charges before decoding: that of a
+    /// `stored_compressed` or `stored_reference` payload.
+    pub(super) fn charged_decoded_length(&self) -> Option<u64> {
+        self.fields.as_ref().ok().and_then(|fields| {
+            matches!(
+                fields.storage,
+                Storage::Compressed { .. } | Storage::Reference(_)
+            )
+            .then_some(fields.length)
+        })
+    }
+
+    /// The target position of a well-formed `stored_reference`.
+    pub(super) fn reference_position(&self) -> Option<u64> {
+        match self.fields {
+            Ok(DecodedFields {
+                storage: Storage::Reference(position),
+                ..
+            }) if self.forbidden.is_none() => Some(position),
+            _ => None,
+        }
     }
 
     pub(super) fn stored_check(&self) -> Option<StoredState> {
@@ -333,15 +389,27 @@ impl<'a> FrameEnvelope<'a> {
             registry,
             self.storage_shape(),
         );
-        let forbidden = (length == Ok(0)
-            && digest.is_ok()
-            && matches!(storage.as_ref(), Ok(Storage::Compressed { .. })))
-        .then(|| {
-            WireError::new(
-                MalformedReason::ForbiddenCombination,
-                self.start(FrameField::Storage),
-            )
-        });
+        let forbidden_at =
+            |field| WireError::new(MalformedReason::ForbiddenCombination, self.start(field));
+        let forbidden = match (length, digest.is_ok(), storage.as_ref()) {
+            (Ok(0), true, Ok(Storage::Compressed { .. })) => {
+                Some(forbidden_at(FrameField::Storage))
+            }
+            (Ok(length), true, Ok(Storage::Reference(_))) => {
+                let eligible = self
+                    .read_field(FrameField::FrameType)
+                    .uint()
+                    .is_ok_and(stored_reference::eligible_type);
+                if !eligible || length == 0 {
+                    Some(forbidden_at(FrameField::Storage))
+                } else if matches!(payload, Ok(StoredBody { length: 1.., .. })) {
+                    Some(forbidden_at(FrameField::Payload))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         let stored =
             storage
                 .as_ref()
@@ -375,13 +443,24 @@ impl<'a> FrameEnvelope<'a> {
         }
     }
 
+    /// The payload check with no earlier frames of the segment in view: a
+    /// `stored_reference` resolves to no target.
     pub(super) fn check_payload(
         &self,
         wire: PayloadWire<'a>,
         budget: &mut PayloadBudget,
     ) -> Result<PayloadCheck<'a>, PayloadResourceError> {
+        self.check_payload_with(wire, budget, &NoTargets)
+    }
+
+    pub(super) fn check_payload_with(
+        &self,
+        wire: PayloadWire<'a>,
+        budget: &mut PayloadBudget,
+        targets: &dyn ReferenceTargets,
+    ) -> Result<PayloadCheck<'a>, PayloadResourceError> {
         let stored = wire.stored_check();
-        self.check_decoded_payload(wire, stored, budget)
+        self.check_decoded_payload(wire, stored, budget, targets)
     }
 
     pub(super) fn check_decoded_payload(
@@ -389,8 +468,25 @@ impl<'a> FrameEnvelope<'a> {
         wire: PayloadWire<'a>,
         stored: Option<StoredState>,
         budget: &mut PayloadBudget,
+        targets: &dyn ReferenceTargets,
     ) -> Result<PayloadCheck<'a>, PayloadResourceError> {
         let mut malformed = wire.grammar_error();
+        if wire.forbidden.is_some()
+            && matches!(
+                wire.fields,
+                Ok(DecodedFields {
+                    storage: Storage::Reference(_),
+                    ..
+                })
+            )
+        {
+            // P1-40b: an ineligible reference is damaged at step 0.
+            return Ok(PayloadCheck {
+                stored,
+                malformed,
+                state: PayloadState::Damaged(PayloadDamage::Malformed),
+            });
+        }
         let Ok(DecodedFields {
             length: decoded,
             digest,
@@ -419,6 +515,15 @@ impl<'a> FrameEnvelope<'a> {
                         check_plain(decoded, digest, payload)
                     }
                     Storage::Plain => check_plain(decoded, digest, payload),
+                    Storage::Reference(position) => {
+                        let kind = self.read_field(FrameField::FrameType).uint().unwrap_or(0);
+                        follow_stored_reference(
+                            targets.lookup(position, kind),
+                            position,
+                            decoded,
+                            digest,
+                        )?
+                    }
                     Storage::Unknown(tag) => {
                         PayloadState::Unchecked(PayloadRefusal::UnknownStorage(tag))
                     }
@@ -470,6 +575,20 @@ fn read_storage<'a>(
             check: fields.fixed_bytes()?,
         }),
         1 | 2 => Err(wrong_length),
+        3 => {
+            if count != 2 {
+                return Err(wrong_length);
+            }
+            let position = fields.uint()?;
+            if !stored_reference::registry_allows(registry) {
+                // P1-40b: a known tag in a segment declaring an earlier registry.
+                return Err(WireError::new(
+                    MalformedReason::ForbiddenCombination,
+                    offset,
+                ));
+            }
+            Ok(Storage::Reference(position))
+        }
         tag if tag != 0 && registry.get() > REGISTRY_VERSION => {
             if let Some(closed) = closed {
                 closed?;
@@ -485,6 +604,34 @@ fn read_storage<'a>(
             tag_offset,
         )),
     }
+}
+
+/// P1-40c step 4 for a charged `stored_reference`: steps 5 and 6 judge the
+/// target's verified bytes against this frame's own length and digest. The
+/// verified bytes are copied so the referring frame owns its decoded payload.
+fn follow_stored_reference<'a>(
+    target: TargetLookup<'_>,
+    position: u64,
+    length: u64,
+    digest: &[u8; DIGEST_LENGTH],
+) -> Result<PayloadState<'a>, PayloadResourceError> {
+    let bytes = match target {
+        TargetLookup::Failed => return Ok(PayloadState::Damaged(PayloadDamage::ReferenceTarget)),
+        TargetLookup::Unchecked(refusal) => {
+            return Ok(PayloadState::Unchecked(PayloadRefusal::Inherited {
+                position,
+                unknown_codec: refusal.is_unknown_codec(),
+            }));
+        }
+        TargetLookup::Verified(bytes) => bytes,
+    };
+    Ok(match check_plain(length, digest, bytes) {
+        PayloadState::Verified(_) => {
+            PayloadState::Verified(Cow::Owned(stored_reference::copy(bytes)?))
+        }
+        PayloadState::Damaged(damage) => PayloadState::Damaged(damage),
+        PayloadState::Unchecked(refusal) => PayloadState::Unchecked(refusal),
+    })
 }
 
 fn check_stored(

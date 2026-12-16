@@ -1071,7 +1071,7 @@ impl<R: Read + Seek> Walker<'_, R> {
             open.span.sealed = true;
             open.span.covered = check.actual_count;
         }
-        let class = link.frame_class(envelope.transparent(), Some(code));
+        let class = link.frame_class(envelope.transparent(), Some(code), registry);
         if let Some(identifier) = link.effective_identifier {
             open.range.append(&identifier).map_err(WalkError::Range)?;
             open.head = identifier;

@@ -147,6 +147,7 @@ impl StructuredError for PayloadDamage {
         TrailingCompressedBytes => "gts-v2-payload-trailing-bytes" {},
         DecodedLength => "gts-v2-payload-decoded-length" {},
         PayloadDigest => "gts-v2-payload-digest" {},
+        ReferenceTarget => "gts-v2-payload-reference-target" {},
     }
 }
 
@@ -157,6 +158,10 @@ impl StructuredError for PayloadRefusal {
         TotalDecoded(length) => "gts-v2-payload-total-decoded" { "length" => ByteCount(u128::from(*length)) },
         UnknownCodec(code) => "gts-v2-payload-unknown-codec" { "code" => Unsigned(u128::from(*code)) },
         UnknownStorage(code) => "gts-v2-payload-unknown-storage" { "code" => Unsigned(u128::from(*code)) },
+        Inherited { position, unknown_codec } => "gts-v2-payload-reference-unchecked" {
+            "position" => Unsigned(u128::from(*position)),
+            "unknown_codec" => Boolean(*unknown_codec),
+        },
     }
 }
 

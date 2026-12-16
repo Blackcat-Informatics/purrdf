@@ -13,6 +13,7 @@ use core::num::NonZeroU64;
 use super::fields::Fields;
 use super::parity::ParityClaim;
 use super::payload::PayloadWire;
+use super::stored_reference::{NoTargets, ReferenceTargets};
 use super::{
     CommitClaim, DIGEST_LENGTH, FRAME_FIELDS, LinkCheck, LinkState, MalformedReason, PayloadBudget,
     PayloadCheck, PayloadResourceError, PayloadState, REGISTRY_VERSION, StoredState, WireError,
@@ -63,6 +64,8 @@ pub enum FrameType {
     Snapshot = 19,
     /// Advanced certification of exact archive bytes.
     Certification = 20,
+    /// A closing index that claims structure and no fold, from registry three.
+    StructuralIndex = 21,
 }
 
 impl FrameType {
@@ -113,10 +116,27 @@ impl FrameType {
             match code {
                 19 => return Some(Self::Snapshot),
                 20 => return Some(Self::Certification),
+                21 => return Some(Self::StructuralIndex),
                 _ => {}
             }
         }
         Self::from_code(code)
+    }
+
+    /// Whether this is a closing index: the full `index` or a
+    /// `structural_index`.
+    #[must_use]
+    pub const fn is_closing_index(self) -> bool {
+        matches!(self, Self::Index | Self::StructuralIndex)
+    }
+
+    /// Whether a frame type code names a closing index under `registry`.
+    ///
+    /// Code 21 names a `structural_index` only from registry three; below it
+    /// the code is unregistered and the frame is an ordinary counted frame.
+    #[must_use]
+    pub const fn code_is_closing_index(code: u64, registry: NonZeroU64) -> bool {
+        matches!(Self::from_registry(code, registry), Some(kind) if kind.is_closing_index())
     }
 
     /// The registry's critical flag.
@@ -126,6 +146,7 @@ impl FrameType {
             self,
             Self::Commit
                 | Self::Index
+                | Self::StructuralIndex
                 | Self::Parity
                 | Self::Keys
                 | Self::Snapshot
@@ -392,7 +413,18 @@ impl<'a> FrameEnvelope<'a> {
         wire: &FrameWire<'a>,
         budget: &mut PayloadBudget,
     ) -> Result<FrameCheck<'a>, PayloadResourceError> {
-        let payload = self.check_payload(wire.payload, budget)?;
+        self.check_prepared_with(wire, budget, &NoTargets)
+    }
+
+    /// The prepared check with the earlier ordinary frames of the segment
+    /// in view for a `stored_reference` (P1-40c).
+    pub(super) fn check_prepared_with(
+        &self,
+        wire: &FrameWire<'a>,
+        budget: &mut PayloadBudget,
+        targets: &dyn ReferenceTargets,
+    ) -> Result<FrameCheck<'a>, PayloadResourceError> {
+        let payload = self.check_payload_with(wire.payload, budget, targets)?;
         Ok(self.finish_prepared(wire, payload, budget))
     }
 
@@ -463,7 +495,8 @@ impl<'a> FrameEnvelope<'a> {
         predecessor: &[u8; DIGEST_LENGTH],
         registry: NonZeroU64,
         budget: &mut PayloadBudget,
-    ) -> Result<Option<LinkCheck>, PayloadResourceError> {
+        targets: &dyn ReferenceTargets,
+    ) -> Result<Option<(LinkCheck, PayloadState<'a>)>, PayloadResourceError> {
         let link = self.check_link(predecessor, None);
         if link.state != LinkState::Linked {
             return Ok(None);
@@ -473,11 +506,11 @@ impl<'a> FrameEnvelope<'a> {
         if stored == Some(StoredState::Mismatch) {
             return Ok(None);
         }
-        let payload = self.check_decoded_payload(wire, stored, budget)?;
+        let payload = self.check_decoded_payload(wire, stored, budget, targets)?;
         let passes = matches!(payload.state, PayloadState::Verified(_))
             || (stored == Some(StoredState::Matches)
                 && matches!(payload.state, PayloadState::Unchecked(_)));
-        Ok(passes.then_some(link))
+        Ok(passes.then_some((link, payload.state)))
     }
 
     pub(super) fn check_wire(
@@ -518,7 +551,8 @@ impl<'a> FrameEnvelope<'a> {
             .or(link.identity_error)
             .or_else(|| payload.grammar_error())
             .or(link.identifier_error)
-            .or(signature_error);
+            .or(signature_error)
+            .or_else(|| self.certification_envelope_error(known));
         let parity_envelope_damaged = known == Some(FrameType::Parity)
             && (malformed.is_some()
                 || self.field(FrameField::Storage) != [0x81, 1]
@@ -573,6 +607,25 @@ impl<'a> FrameEnvelope<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// A certification frame stores its payload plainly and carries no
+    /// signature of its own; its evidence lives inside the payload.
+    fn certification_envelope_error(&self, known: Option<FrameType>) -> Option<WireError> {
+        if known != Some(FrameType::Certification) {
+            return None;
+        }
+        let field = if self.field(FrameField::Storage) != [0x81, 1] {
+            FrameField::Storage
+        } else if self.field_length(FrameField::Signatures) != 1 {
+            FrameField::Signatures
+        } else {
+            return None;
+        };
+        Some(WireError::new(
+            MalformedReason::ForbiddenCombination,
+            self.start(field),
+        ))
     }
 
     fn check_type_length(&self, known: Option<FrameType>) -> Option<WireError> {

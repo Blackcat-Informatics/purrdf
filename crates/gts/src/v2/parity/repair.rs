@@ -5,6 +5,7 @@ use core::{num::NonZeroU64, ops::Range};
 use purrdf_lex::cbor::DecodeErrorKind;
 
 use super::Digest;
+use crate::v2::stored_reference::{DirectPayloads, Observed, ObservedPayload};
 use crate::v2::{
     Item, PayloadBudget, ReadFailure, SegmentCheckError,
     fields::{copy_bytes, push},
@@ -57,6 +58,8 @@ pub(super) struct SegmentInput<'a> {
     pub(super) opener: Digest,
     pub(super) registry: NonZeroU64,
     pub(super) nesting_depth: Option<usize>,
+    /// The segment's direct payload store from the original read.
+    pub(super) direct: &'a DirectPayloads<'a>,
 }
 
 #[derive(Default)]
@@ -107,6 +110,9 @@ impl SegmentInput<'_> {
         let mut head = self.opener;
         let mut head_run: Option<usize> = None;
         let mut failed_since_head = false;
+        // Original targets stay usable only before the first run, where no
+        // run can move their coordinates.
+        let mut first_run = None;
         while let Some(&(patch, _, _)) = touched.get(next) {
             while self.items[input_item].bytes.end <= patch {
                 if let Some(ordinary) = self.items[input_item].ordinary {
@@ -118,7 +124,15 @@ impl SegmentInput<'_> {
             }
             let index = runs.len();
             let begin = self.items[input_item].bytes.start;
-            let (checked_end, checked) = self.walk(&working, budget, begin, input_item, head)?;
+            let run_position = self.ordinary_before(input_item);
+            let base_end = *first_run.get_or_insert(run_position);
+            let (checked_end, checked) = self.walk(
+                &working,
+                budget,
+                (begin, input_item, run_position),
+                head,
+                base_end,
+            )?;
             while self.items[input_item].bytes.end < checked_end {
                 input_item += 1;
             }
@@ -177,15 +191,25 @@ impl SegmentInput<'_> {
         Ok(())
     }
 
+    /// The ordinary position of the item at `index`: the ordinary frames
+    /// before it, the opener excluded.
+    fn ordinary_before(&self, index: usize) -> u64 {
+        self.items[..index]
+            .iter()
+            .filter(|item| item.ordinary.is_some())
+            .count() as u64
+    }
+
     fn walk(
         &self,
         working: &[u8],
         budget: &mut PayloadBudget,
-        begin: usize,
-        mut input_item: usize,
+        (begin, mut input_item, mut position): (usize, usize, u64),
         mut head: Digest,
+        base_end: u64,
     ) -> Result<(usize, RunResult), ReadFailure> {
         let start = self.items[0].bytes.start;
+        let mut run_targets = DirectPayloads::new(self.registry, position);
         let mut at = begin;
         let mut ordinary = None;
         if input_item == 0 {
@@ -221,13 +245,26 @@ impl SegmentInput<'_> {
             let Some(frame) = item.frame().map_err(ReadFailure::Framing)? else {
                 return Ok((at, RunResult::Failed));
             };
-            let Some(link) = frame
-                .check_repair(&head, self.registry, budget)
+            let targets = run_targets.repair_view(self.direct, base_end, position);
+            let Some((link, payload)) = frame
+                .check_repair(&head, self.registry, budget, &targets)
                 .map_err(|error| ReadFailure::Segment(SegmentCheckError::Payload(error)))?
             else {
                 return Ok((at, RunResult::Failed));
             };
             if let Some(identifier) = link.effective_identifier {
+                run_targets
+                    .record(
+                        position,
+                        &Observed {
+                            envelope: &frame,
+                            malformed: false,
+                            link: link.state,
+                            payload: ObservedPayload::of(&payload),
+                        },
+                    )
+                    .map_err(|error| ReadFailure::Segment(SegmentCheckError::Payload(error)))?;
+                position += 1;
                 head = identifier;
                 ordinary = Some(identifier);
             }
@@ -249,6 +286,7 @@ mod tests {
     use core::num::NonZeroU64;
 
     use super::{Candidate, OriginalItem, ParityRepairFailure, RunResult, SegmentInput, Write};
+    use crate::v2::stored_reference::{NO_PAYLOADS, NoTargets};
     use crate::v2::{Header, Item, PayloadBudget, ReadCapacity, ReadFailure};
 
     #[test]
@@ -300,6 +338,7 @@ mod tests {
                 opener,
                 registry,
                 nesting_depth: None,
+                direct: &NO_PAYLOADS,
             }
             .verify(
                 &mut candidates,
@@ -336,9 +375,10 @@ mod tests {
             opener: [0; 32],
             registry: NonZeroU64::MIN,
             nesting_depth: Some(depth),
+            direct: &NO_PAYLOADS,
         };
         assert!(matches!(
-            input.walk(&working, &mut budget, 1, 1, [0; 32]),
+            input.walk(&working, &mut budget, (1, 1, 0), [0; 32], 0),
             Ok((end, RunResult::Failed)) if end == working.len()
         ));
 
@@ -346,7 +386,7 @@ mod tests {
             nesting_depth: Some(depth - 1),
             ..input
         };
-        let Err(error) = input.walk(&working, &mut budget, 1, 1, [0; 32]) else {
+        let Err(error) = input.walk(&working, &mut budget, (1, 1, 0), [0; 32], 0) else {
             panic!("the adjacent repaired item must exceed its nesting limit");
         };
         assert!(matches!(
@@ -376,7 +416,7 @@ mod tests {
         let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
         assert!(
             frame
-                .check_repair(&head, registry, &mut budget)
+                .check_repair(&head, registry, &mut budget, &NoTargets)
                 .unwrap()
                 .is_some()
         );

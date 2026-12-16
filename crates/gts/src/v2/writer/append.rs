@@ -189,6 +189,8 @@ pub enum CheckedAppendError {
     Write(io::Error),
     /// An initial frame could not be authored.
     InitialFrames(SegmentWriteError),
+    /// A dedicated segment does not begin with the exact minimal header.
+    DedicatedOpener,
 }
 
 impl std::fmt::Display for CheckedAppendError {
@@ -203,6 +205,9 @@ impl std::fmt::Display for CheckedAppendError {
             Self::Storage(cause) => cause.fmt(f),
             Self::Write(cause) => cause.fmt(f),
             Self::InitialFrames(cause) => cause.fmt(f),
+            Self::DedicatedOpener => {
+                f.write_str("a dedicated GTS segment must begin with the minimal header")
+            }
         }
     }
 }
@@ -224,7 +229,107 @@ impl purrdf_hash::error::StructuredError for CheckedAppendError {
         Storage(cause) => "gts-v2-append-storage" { "cause" => Cause(cause) },
         Write(cause) => "gts-v2-append-write" { "cause" => Cause(cause) },
         InitialFrames(cause) => "gts-v2-append-initial-frames" { "cause" => Cause(cause) },
+        DedicatedOpener => "gts-v2-append-dedicated-opener" {},
     }
+}
+
+/// The result of a checked append of a complete dedicated segment.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum DedicatedAppend<W> {
+    /// The segment landed exactly at the observed end of the file.
+    Appended {
+        /// The no-recovery check outcome.
+        outcome: AppendOutcome,
+        /// The position after the segment.
+        end: u64,
+        /// The caller-owned sink after the write.
+        sink: W,
+    },
+    /// Nothing was written. `AppendedResync` asks for a separate recovery
+    /// append before the dedicated segment.
+    Refused {
+        /// The reason no append was made.
+        outcome: AppendOutcome,
+        /// The unchanged caller-owned sink.
+        sink: W,
+    },
+}
+
+/// Check an observed prefix and append a complete dedicated segment verbatim.
+///
+/// A dedicated segment starts a fresh run with the exact minimal header and no
+/// lineage, so a signed opener is never rewritten. The dedicated segments are
+/// a closing publication, an independently distributed assertion segment, a
+/// certification carrier and a working segment after its release. The prefix passes the same
+/// structural check and whole read as [`append_checked`]. A prefix that needs
+/// filler or a resync opener is refused with `AppendedResync`; append the
+/// recovery with [`append_checked`] first. The callback appends the segment as
+/// one write and returns the position after it.
+///
+/// # Errors
+/// [`CheckedAppendError::DedicatedOpener`] when `segment` does not begin with
+/// the minimal header followed by at least one item. A read or allocation error
+/// leaves the sink untouched. A write that does not end at the observed end
+/// plus the segment length returns a write error carrying a
+/// [`super::DisplacedAppend`] with the reported end.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve the native whole-read failure"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep the checked inputs and the dedicated segment explicit"
+)]
+pub fn append_dedicated_checked<W: Write>(
+    mut sink: W,
+    mut bytes: Vec<u8>,
+    source_failure: Option<SourceReadFailure>,
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&SealingInputs>,
+    segment: &[u8],
+    append_once: impl FnOnce(&mut W, &[u8]) -> io::Result<u64>,
+) -> Result<DedicatedAppend<W>, CheckedAppendError> {
+    let header = &crate::v2::snapshot::transport::HEADER;
+    if segment.len() <= header.len() || !segment.starts_with(header) {
+        return Err(CheckedAppendError::DedicatedOpener);
+    }
+    let read_end = bytes.len() as u64;
+    if source_failure.is_some_and(|failure| {
+        failure.offset != read_end || failure.offset.checked_add(failure.length).is_none()
+    }) {
+        return Err(CheckedAppendError::SourceExtent);
+    }
+    let outcome =
+        check(&bytes, source_failure.is_some(), None).map_err(CheckedAppendError::Structural)?;
+    if outcome != AppendOutcome::Appended {
+        return Ok(DedicatedAppend::Refused { outcome, sink });
+    }
+    if !bytes.is_empty() {
+        bytes
+            .try_reserve_exact(RESYNC_MAX_BYTES)
+            .map_err(CheckedAppendError::Storage)?;
+        bytes.resize(bytes.len() + RESYNC_MAX_BYTES, 0);
+    }
+    let tail = read_tail(&bytes, read_end as usize, None, limits, signatures, sealing)?;
+    drop(bytes);
+    if tail.filler != 0 || tail.torn_start.is_some() {
+        return Ok(DedicatedAppend::Refused {
+            outcome: AppendOutcome::AppendedResync,
+            sink,
+        });
+    }
+    let end = append_once(&mut sink, segment).map_err(CheckedAppendError::Write)?;
+    if read_end.checked_add(segment.len() as u64) != Some(end) {
+        return Err(CheckedAppendError::Write(io::Error::other(
+            super::DisplacedAppend {
+                confirmed_end: end,
+                cause: io::Error::from(io::ErrorKind::InvalidData),
+            },
+        )));
+    }
+    Ok(DedicatedAppend::Appended { outcome, end, sink })
 }
 
 /// Check an observed prefix and append a new, unprofiled resync segment.

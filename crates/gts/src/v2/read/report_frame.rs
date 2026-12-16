@@ -120,6 +120,9 @@ pub enum PayloadDamageReason {
     Length,
     /// The decoder failed or did not consume the stored payload.
     Decode,
+    /// A `stored_reference` names no eligible, verified direct frame
+    /// earlier in its segment.
+    ReferenceTarget,
 }
 
 impl RdfGraph<'_> {
@@ -204,9 +207,7 @@ impl RdfGraph<'_> {
         let report = FrameReport::from(wire);
         let detail = self.report_wire_findings(wire);
         let envelope = detail.map(|mut entry| {
-            if wire.frame_type == Some(FrameType::Index as u64)
-                && entry.malformed == Some(FORBIDDEN_INDEX)
-            {
+            if wire.closing_index && entry.malformed == Some(FORBIDDEN_INDEX) {
                 entry.malformed = None;
             }
             entry
@@ -306,7 +307,7 @@ impl RdfGraph<'_> {
         for reason in keys {
             emit(report.key_finding(reason))?;
         }
-        let is_index = wire.frame_type == Some(FrameType::Index as u64);
+        let is_index = wire.closing_index;
         if !is_index && wire.frame_type != Some(FrameType::Sealed as u64) {
             return Ok(());
         }
@@ -373,6 +374,7 @@ impl RdfGraph<'_> {
             || observed.is_some_and(|index| {
                 self.source_read_failure().is_none()
                     && index.fold_claims.is_none()
+                    && wire.frame_type != Some(FrameType::StructuralIndex as u64)
                     && prefix.is_some()
                     && label.is_some_and(|label| {
                         label.content_digest.as_ref().is_ok_and(|digest| {
@@ -734,7 +736,12 @@ pub(super) fn at_offset<T, K: Copy + Ord>(
 fn payload_finding(verdict: PayloadVerdict) -> Option<FrameRecordFinding> {
     use FrameRecordFinding as Finding;
     match verdict {
+        // An inherited refusal is reported once, at its target.
+        PayloadVerdict::Unchecked(PayloadRefusal::Inherited { .. }) => None,
         PayloadVerdict::Unchecked(refusal) => Some(Finding::PayloadUnchecked(refusal)),
+        PayloadVerdict::ReferenceTarget => Some(Finding::PayloadDamaged(
+            PayloadDamageReason::ReferenceTarget,
+        )),
         PayloadVerdict::PayloadDigest => Some(Finding::PayloadDamaged(PayloadDamageReason::Digest)),
         PayloadVerdict::DecodedLength => Some(Finding::PayloadDamaged(PayloadDamageReason::Length)),
         PayloadVerdict::DecodeFailed | PayloadVerdict::TrailingCompressedBytes => {
@@ -926,8 +933,7 @@ impl SealingReport {
     }
 
     pub(super) const fn forbids_index(&self, frame: &FrameFoldResult) -> bool {
-        self.earlier_indexes
-            && matches!(frame.frame_type, Some(code) if code == FrameType::Index as u64)
+        self.earlier_indexes && frame.closing_index
     }
 
     pub(super) fn malformed_recipient(&self) -> bool {
@@ -1423,11 +1429,18 @@ const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
         PayloadUnchecked(PayloadRefusal::TotalDecoded(count)) => {
             (20, Some(86), None, true, Some(count))
         }
+        // Proof: `payload_finding` maps an inherited refusal to no finding,
+        // and the sealed and parity paths cannot inherit one, because a
+        // `stored_reference` is ill-formed on those frame types (P1-40b).
+        PayloadUnchecked(PayloadRefusal::Inherited { .. }) => {
+            panic!("an inherited refusal has no finding of its own")
+        }
         PayloadDamaged(reason) => {
             let code = match reason {
                 PayloadDamageReason::Digest => 12,
                 PayloadDamageReason::Length => 13,
                 PayloadDamageReason::Decode => 16,
+                PayloadDamageReason::ReferenceTarget => 103,
             };
             (13, Some(code), None, true, None)
         }

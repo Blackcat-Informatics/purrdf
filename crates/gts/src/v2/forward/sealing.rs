@@ -8,8 +8,8 @@ use super::result::{
     ContentFinding, FrameFindings, FrameFold, FrameFoldResult, OpaqueReason, PayloadVerdict,
 };
 use crate::v2::{
-    FrameEnvelope, FrameField, FrameType, MalformedReason, PayloadBudget, PayloadRefusal,
-    ReadFailure, UnknownFrameType,
+    FrameEnvelope, FrameField, FrameType, MalformedReason, PayloadBudget, ReadFailure,
+    UnknownFrameType,
     fields::Fields,
     sealing::{
         InnerKind, KeyTable, MemberLayout, OpenedInner, OpeningCounts, PendingKey, SealError,
@@ -132,10 +132,10 @@ impl<'a> Seals<'a> {
         self.admitted_indexes
     }
     pub(super) const fn forbids(&self, kind: Option<FrameType>) -> bool {
-        self.sealed && matches!(kind, Some(FrameType::Index))
+        self.sealed && matches!(kind, Some(FrameType::Index | FrameType::StructuralIndex))
     }
     pub(super) fn index_fold(&mut self, kind: Option<FrameType>, fold: FrameFold) {
-        if !self.sealed && kind == Some(FrameType::Index) {
+        if !self.sealed && matches!(kind, Some(FrameType::Index | FrameType::StructuralIndex)) {
             self.seen_index = true;
             self.admitted_indexes += u64::from(fold == FrameFold::NotContent);
         }
@@ -345,10 +345,7 @@ pub(super) fn refusal(
         ReadFailure::PayloadRefusal(cause) => {
             findings.inner_payload = true;
             *verdict = PayloadVerdict::Unchecked(cause);
-            if matches!(
-                cause,
-                PayloadRefusal::UnknownCodec(_) | PayloadRefusal::UnknownStorage(_)
-            ) {
+            if cause.is_unknown_codec() {
                 OpaqueReason::UnknownCodec
             } else {
                 OpaqueReason::ExceedsCapacity

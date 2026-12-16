@@ -10,7 +10,7 @@ use purrdf_lex::cbor::StructuralError;
 use crate::v2::fields::push;
 use crate::v2::forward::OpenerState;
 use crate::v2::index::IndexFoldClaims;
-use crate::v2::{FrameType, FrameWireResult, Header, Item, SignatureInputs};
+use crate::v2::{FrameWireResult, Header, Item, SignatureInputs};
 
 use super::state::ReadPoint;
 use super::{
@@ -303,8 +303,7 @@ pub(super) fn admitted_closing_index_frame<'a>(
         .rev()
         .filter_map(|(frame, admission)| admission.map(|admission| (frame, admission)));
     let (last, _) = ordinary.next()?;
-    (last.frame_type == Some(FrameType::Index as u64) && ordinary.all(|(_, admitted)| admitted))
-        .then_some(last)
+    (last.closing_index && ordinary.all(|(_, admitted)| admitted)).then_some(last)
 }
 
 #[derive(Default)]

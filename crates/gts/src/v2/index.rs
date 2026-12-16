@@ -112,33 +112,49 @@ impl TypeRuns {
         head: &Digest,
         range: &Range,
         content: Option<&IndexContent>,
-    ) -> Option<Result<(IndexPrefixCheck, IndexFoldClaims), ContentError>> {
+    ) -> Option<Result<(IndexPrefixCheck, Option<IndexFoldClaims>), ContentError>> {
         if checked.malformed.is_some() || checked.link.state == LinkState::Broken {
             return None;
         }
         let PayloadState::Verified(payload) = &checked.payload.state else {
             return None;
         };
-        Some(self.check(frame, payload, registry, head, range, content))
+        Some(self.check(
+            frame,
+            payload,
+            (registry, checked.kind == Some(FrameType::StructuralIndex)),
+            head,
+            range,
+            content,
+        ))
     }
 
     fn check(
         &self,
         frame: &FrameEnvelope<'_>,
         payload: &[u8],
-        registry: NonZeroU64,
+        (registry, structural): (NonZeroU64, bool),
         head: &Digest,
         range: &Range,
         content: Option<&IndexContent>,
-    ) -> Result<(IndexPrefixCheck, IndexFoldClaims), ContentError> {
+    ) -> Result<(IndexPrefixCheck, Option<IndexFoldClaims>), ContentError> {
         let (count, claimed_head) = frame.read_field(FrameField::Content).count_and_digest()?;
         let mut fields = Fields::new(payload);
-        fields.record(6)?;
+        // A structural index states no statistics and no content digest.
+        fields.record(if structural { 4 } else { 6 })?;
         let type_runs_match = self.compare(&mut fields, registry)?;
         let graph_directory_matches = check_graph_directory(&mut fields, registry, content)?;
-        let statistics = check_statistics(&mut fields, content)?;
+        let statistics = if structural {
+            None
+        } else {
+            Some(check_statistics(&mut fields, content)?)
+        };
         let root = fields.fixed_bytes::<DIGEST_LENGTH>()?;
-        let content_digest = read_content_digest(&mut fields, registry)?;
+        let content_digest = if structural {
+            None
+        } else {
+            read_content_digest(&mut fields, registry)?
+        };
         let pack_members_match = check_pack_members(&mut fields, content)?;
         fields.finish()?;
         let prefix = IndexPrefixCheck {
@@ -150,10 +166,10 @@ impl TypeRuns {
         };
         Ok((
             prefix,
-            IndexFoldClaims {
+            statistics.map(|statistics| IndexFoldClaims {
                 statistics,
                 content_digest,
-            },
+            }),
         ))
     }
 

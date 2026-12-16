@@ -347,6 +347,7 @@ impl Content<'_> {
             }
             FrameType::Commit
             | FrameType::Index
+            | FrameType::StructuralIndex
             | FrameType::Parity
             | FrameType::Snapshot
             | FrameType::Certification => {}

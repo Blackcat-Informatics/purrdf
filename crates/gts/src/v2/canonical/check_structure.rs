@@ -117,7 +117,8 @@ impl Kind {
             FrameType::Keys
             | FrameType::Sealed
             | FrameType::Snapshot
-            | FrameType::Certification => Self::Other,
+            | FrameType::Certification
+            | FrameType::StructuralIndex => Self::Other,
         }
     }
 

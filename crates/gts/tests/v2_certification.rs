@@ -2,6 +2,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! Verify real multi-family signatures, historical PKI and chained reference bytes.
+//!
+//! These explicit verification cases are host-only: the trust adapter runs
+//! the `openssl` executable as a child process and the cases read their
+//! fixtures and write trust scratch through the filesystem. The DER,
+//! signature, timestamp and revocation checks they drive are general
+//! semantics with no WebAssembly branch, so `docs/WASM_TESTING.md` gives
+//! them no WebAssembly execution; the library they call builds for
+//! `wasm32-unknown-unknown`.
 
 #[path = "../examples/certification/openssl.rs"]
 mod openssl;

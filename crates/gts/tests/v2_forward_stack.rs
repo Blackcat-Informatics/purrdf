@@ -18,10 +18,11 @@ use purrdf_hash::blake3::Hasher;
 /// callers' locals.
 const SMALL_STACK: usize = 256 * 1024;
 const LARGE_STACK: usize = 16 * 1024 * 1024;
-/// Long enough for every failed item to reach its resync decision, which
-/// needs 4 KiB past it, and short because recovery replays that 4 KiB window
-/// once for each adjacent failed one-byte item.
-const REPEATED: usize = 6 * 1024;
+/// Many times the 4 KiB lookahead that each failed item's resync decision
+/// needs. Adjacent failed one-byte items share one walked lookahead, so this
+/// many of them read in milliseconds; a reader that walked and replayed the
+/// lookahead once per item would spend minutes here.
+const REPEATED: usize = 192 * 1024;
 /// Noise reaches the deepest call chain, a decided loss that checks a link.
 const NOISE: usize = 192 * 1024;
 

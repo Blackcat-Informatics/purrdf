@@ -1,0 +1,21 @@
+{
+  "name": "admission",
+  "status": "derived from the text",
+  "section": "P1 section 2.1a, P5 sections 4 and 6, P7 sections 3 and 8, P8-28",
+  "note": "Use registry 3. Compare the index_claim subsequence at position 6, with matching payload values, after the frame arrival. Repeat bytewise and whole-prefix feeds. For edits rebuild dependent framing and commitments. Compare only the named judgments.",
+  "cases": [
+    {"label":"full","input_file":"idx-structural-index.index.bin","mode":"forward","claims":[[7,0,6,2,6,[1]],[7,0,6,3,6,[1]],[7,0,6,4,6,[1]],[7,0,6,6,6,[1]],[7,0,6,7,6,[1]]]},
+    {"label":"structural","input_file":"idx-structural-index.structural.bin","mode":"forward","claims":[[7,0,6,2,6,[1]],[7,0,6,3,6,[1]],[7,0,6,7,6,[1]]],"labelling_debits":0},
+    {"label":"both-prohibited","items":["canonical header","keys","sealed","index","structural_index"],"mode":"whole","reason":"forbidden_combination","positions":[0,3,4],"opaque_indexes":[3,4],"r19_indexes":[]},
+    {"label":"keyless","items":["header","keys","sealed","structural_index"],"mode":"forward","keys_held":false,"reason":"forbidden_combination","positions":[3],"claims":[]},
+    {"label":"late","items":["header","structural_index","keys","sealed"],"mode":"forward","claims_before_keys":[2,3,7],"claims_retracted":[],"reason":"forbidden_combination","positions":[1],"usable_for_exclusion":false},
+    {"label":"sparse","indexes":["index","structural_index"],"mode":"sparse","type_runs":[[17,1],[18,1]],"range_status":"unknown","reason":"sealed"},
+    {"label":"sealed-member","items":["header","keys","sealed pack","sealed_members","commit"],"clear_index_required":false,"p8_28_findings":[]},
+    {"label":"profile-tail","profile":"evidence","items":["header","signed valid commit","structural_index","offsets","locator"],"uncommitted_tail":0,"check_3_count":0},
+    {"label":"profile-parity","profile":"stream","items":["header","valid commit","structural_index","final short span parity","offsets","locator"],"final_span_covered":true},
+    {"label":"secure-positions","ordinary":["blob","structural_index","commit","index"],"committed_frames":3,"committed_counted_positions":[0,2]},
+    {"label":"fresh-run","predecessor":"readable","dedicated":["P10 QD-3","P10 QSA-1 complete segment","P11 carrier","P12 working"],"header_hex":"8701020301810181018101","lineage_finding":"lineage_begins","run_segments":1},
+    {"label":"ordinary-append","predecessor":"readable without lineage","operation":"checked append","lineage":"present","ordinal":1},
+    {"label":"embedded-authority","predecessor":"readable with lineage ordinal 5","operation":"checked append with an embedded role 3 frame","lineage":"present","ordinal":6}
+  ]
+}

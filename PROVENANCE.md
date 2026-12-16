@@ -283,6 +283,19 @@ The passive observed-defect controls use the unchanged
 `P1/marks-observed-judged-by-nothing.count-1.bin`,
 `P1/marks-observed-judged-by-nothing.count-7.bin` and
 `P1/marks-observed-on-scope.bin` cases from the same pin.
+The structural closing index fixtures `P7/idx-structural-index.json`,
+`P7/idx-structural-index.index.bin`, `P7/idx-structural-index.structural.bin`,
+`P7/idx-structural-index.v1-header.bin` and `P7/admission.json` are byte copies
+from the [revision d2f278cc](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/vectors/v2/P7),
+checked against its `vectors/v2/SHA256SUMS`. The frame follows
+[P5 section 4.1a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P5.md#41a-the-structural_index-frame).
+The certification admission cases `P11/admission.json` and the matching
+`P11/INDEX.md` are byte copies from the same revision, checked against the same
+digest list. The generic carrier checks follow
+[P11 section 1.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P11.md#11-generic-reader-checks),
+and dedicated appends follow
+[P1 section 2.1a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P1.md#21a-growing-a-file).
+The payload reference fixtures `P1/payload-reference.*` are byte copies from the [revision 785dbb14](https://github.com/Blackcat-Informatics/gmeow-gts/tree/785dbb14/vectors/v2/P1), checked against its `vectors/v2/SHA256SUMS`. The grammar and resolution follow P1 section 3.1a, the direct payload store and reference lookup follow P7 sections 3.8 and 3.9, and repair follows P5 section 7.2 at the same revision.
 The native publication fixtures in `crates/gts/tests/fixtures/v2/proposals/snapshot-publication`
 come verbatim from the [publication corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/837b112b33694dae8951dab5ef367c5ae27a321e/vectors/v2/proposals/snapshot-publication).
 Publication, catalog selection, P4 ranges and signed assertion segments follow

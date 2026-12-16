@@ -41,11 +41,13 @@ mod rdf;
 mod references;
 mod resync;
 mod retained;
+mod reuse;
 mod sealing;
 mod signature;
 
 pub use append::{
-    AppendOutcome, CheckedAppend, CheckedAppendError, append_checked, append_checked_with,
+    AppendOutcome, CheckedAppend, CheckedAppendError, DedicatedAppend, append_checked,
+    append_checked_with, append_dedicated_checked,
 };
 pub(crate) use compact::ConstructedCanonical;
 pub(super) use compact::write_structure;
@@ -69,6 +71,7 @@ pub use positions::FramePosition;
 pub use rdf::{rdf_segment_bytes, write_rdf_segment};
 pub(super) use references::ReferenceRecords;
 pub use resync::DisplacedAppend;
+pub use reuse::{FilterLayout, PayloadReuse, ReuseCounters, ReuseRetained};
 pub use sealing::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
 pub(super) use signature::prepare_snapshot_authority;
 pub use signature::{CompositeSigning, SignatureWriteError};
@@ -155,6 +158,9 @@ pub enum SegmentWriteError {
         /// The frame type the writer refused.
         frame_type: FrameType,
     },
+    /// Payload reuse is elected only before the first frame of a segment
+    /// whose opener declares registry version three or later.
+    ReuseElection,
 }
 
 impl fmt::Display for SegmentWriteError {
@@ -208,6 +214,9 @@ impl fmt::Display for SegmentWriteError {
                 f,
                 "a GTS v2 closable segment cannot cover a {frame_type:?} frame in its closing index"
             ),
+            Self::ReuseElection => f.write_str(
+                "GTS v2 payload reuse needs a registry version 3 opener and no earlier frame",
+            ),
             Self::DistributionSize {
                 frame_type,
                 field,
@@ -243,6 +252,7 @@ impl std::error::Error for SegmentWriteError {
             | Self::DuplicateBlob(_)
             | Self::ClosingIndexAbsent
             | Self::UncoveredContent { .. }
+            | Self::ReuseElection
             | Self::IncompleteFold
             | Self::EmptyValue
             | Self::EmptyPack
@@ -287,6 +297,7 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         UncoveredContent { frame_type } => "gts-v2-closing-index-uncovered" {
             "frame_type" => Unsigned(*frame_type as u128)
         },
+        ReuseElection => "gts-v2-payload-reuse-election" {},
         DistributionSize { frame_type, field, length } => "gts-v2-distribution-size" {
             "frame_type" => Unsigned(*frame_type as u128),
             "field" => Unsigned(*field as u128),
@@ -321,7 +332,14 @@ pub struct SegmentWriter<W> {
     flush_frames: bool,
     live_interval: Option<u64>,
     positions: positions::Positions,
+    /// Whether the opener declares a registry that holds references.
+    references: bool,
+    reuse: Option<Box<reuse::ReuseIndex>>,
 }
+
+/// The decoded length below which a payload is stored plain and never
+/// written as a reference: its direct form is no larger than either.
+const COMPRESSION_THRESHOLD: usize = 64;
 
 impl<W: Write> SegmentWriter<W> {
     /// Write the header of a new segment with no profile or canonical claim.
@@ -407,8 +425,67 @@ impl<W: Write> SegmentWriter<W> {
         Self::open_live(sink, parity, Some(Self::observations()?))
     }
 
+    /// Start a segment that [`Self::close_indexed`] closes with a structural
+    /// index.
+    ///
+    /// The segment declares registry version three, the first that holds the
+    /// structural index. The closing index states the type runs, graph
+    /// directory, range root and pack members of the covered frames and no
+    /// statistics or content digest, so closing labels nothing. The retained
+    /// bounds and the refusal of uncovered content are those of
+    /// [`Self::new_indexed`].
+    ///
+    /// # Errors
+    /// Returns an error if allocation or the header write fails.
+    pub fn new_structural_indexed(sink: W) -> io::Result<Self> {
+        Self::open_registry(
+            sink,
+            3,
+            None,
+            Some(Self::structural_observations()?),
+            None,
+            None,
+        )
+    }
+
+    /// Start a structurally closable segment that carries recovery parity.
+    ///
+    /// As [`Self::new_structural_indexed`], with the parity of
+    /// [`Self::new_indexed_with_parity`].
+    ///
+    /// # Errors
+    /// Returns an error if allocation or the header write fails.
+    pub fn new_structural_indexed_with_parity(sink: W) -> io::Result<Self> {
+        let parity = try_boxed(Recorder::new_closing()?).map_err(io::Error::other)?;
+        Self::open_registry(
+            sink,
+            3,
+            Some(parity),
+            Some(Self::structural_observations()?),
+            None,
+            None,
+        )
+    }
+
+    /// Start a structurally closable live stream with the stream profile and
+    /// parity.
+    ///
+    /// As [`Self::new_structural_indexed_with_parity`] under the profile of
+    /// [`Self::new_live`].
+    ///
+    /// # Errors
+    /// Returns an error if allocation or the header write fails.
+    pub fn new_structural_indexed_live(sink: W) -> io::Result<Self> {
+        let parity = try_boxed(Recorder::new_closing()?).map_err(io::Error::other)?;
+        Self::open_live_registry(sink, 3, parity, Some(Self::structural_observations()?))
+    }
+
     fn observations() -> io::Result<Box<index::IndexObservations>> {
         try_boxed(index::IndexObservations::retaining()).map_err(io::Error::other)
+    }
+
+    fn structural_observations() -> io::Result<Box<index::IndexObservations>> {
+        try_boxed(index::IndexObservations::retaining_structural()).map_err(io::Error::other)
     }
 
     /// Close the segment in place: write the closing index, the parity frame
@@ -463,7 +540,23 @@ impl<W: Write> SegmentWriter<W> {
         parity: Box<Recorder>,
         index: Option<Box<index::IndexObservations>>,
     ) -> io::Result<Self> {
-        let mut writer = Self::open(sink, Some(parity), index, Some(Profile::Stream), None)?;
+        Self::open_live_registry(sink, 1, parity, index)
+    }
+
+    fn open_live_registry(
+        sink: W,
+        registry: u64,
+        parity: Box<Recorder>,
+        index: Option<Box<index::IndexObservations>>,
+    ) -> io::Result<Self> {
+        let mut writer = Self::open_registry(
+            sink,
+            registry,
+            Some(parity),
+            index,
+            Some(Profile::Stream),
+            None,
+        )?;
         writer.live_interval = Some(0);
         Ok(writer)
     }
@@ -551,7 +644,86 @@ impl<W: Write> SegmentWriter<W> {
             flush_frames: false,
             live_interval: None,
             positions: positions::Positions::new(length),
+            references: registry >= super::snapshot::transport::REGISTRY.get(),
+            reuse: None,
         })
+    }
+
+    /// Start a segment, as [`Self::new`], that writes a repeated payload as a
+    /// reference to its first occurrence (P1 §3.1a).
+    ///
+    /// The election precedes the opener, which declares registry version
+    /// three, the first that holds `stored_reference`. An ordinary frame of a
+    /// type among 1 to 11 and 13 whose decoded bytes, at least the
+    /// compression threshold of 64, equal those of an earlier direct frame of
+    /// the same type in this segment, held by the bounded index of `reuse`,
+    /// stores only that frame's ordinary position. Every content record,
+    /// decoded length, payload digest and identifier is the one the direct
+    /// form has, so the segment reads to the same fold, chain and commits. A
+    /// reference discloses the reuse and its distance, and every frame of the
+    /// segment shares one disclosure audience. A frame read alone at a
+    /// recorded position cannot resolve its reference. Compression from
+    /// [`Self::compressed`] applies to the direct frames.
+    ///
+    /// # Errors
+    /// Returns an error if allocation or the header write fails.
+    pub fn new_reusing(sink: W, reuse: PayloadReuse) -> Result<Self, SegmentWriteError> {
+        Self::open_registry(sink, 3, None, None, None, None)?.reusing_payloads(reuse)
+    }
+
+    /// Start a segment with the parity of [`Self::new_with_parity`] and the
+    /// payload references of [`Self::new_reusing`].
+    ///
+    /// Parity frames are never referenced and do not count in a reference's
+    /// ordinary position; each span's parity covers the stored bytes.
+    ///
+    /// # Errors
+    /// Returns an error if allocation or the header write fails.
+    pub fn new_with_parity_reusing(
+        sink: W,
+        reuse: PayloadReuse,
+    ) -> Result<Self, SegmentWriteError> {
+        let parity = try_boxed(Recorder::new()?).map_err(io::Error::other)?;
+        Self::open_registry(sink, 3, Some(parity), None, None, None)?.reusing_payloads(reuse)
+    }
+
+    /// Start a live stream, as [`Self::new_live`], with the payload
+    /// references of [`Self::new_reusing`].
+    ///
+    /// # Errors
+    /// Returns an error if allocation or the header write fails.
+    pub fn new_live_reusing(sink: W, reuse: PayloadReuse) -> Result<Self, SegmentWriteError> {
+        let parity = try_boxed(Recorder::new()?).map_err(io::Error::other)?;
+        Self::open_live_registry(sink, 3, parity, None)?.reusing_payloads(reuse)
+    }
+
+    /// Elect payload reuse, as [`Self::new_reusing`], for a writer whose
+    /// opener declares registry version three or later and that has written
+    /// no frame, such as one from [`Self::new_structural_indexed`].
+    ///
+    /// # Errors
+    /// Returns [`SegmentWriteError::ReuseElection`] for an earlier opener or
+    /// after the first frame, or the allocator's refusal of the filter.
+    pub fn reusing_payloads(mut self, reuse: PayloadReuse) -> Result<Self, SegmentWriteError> {
+        if !self.references || self.range.count().get() != 1 || self.head != Some(self.opener) {
+            return Err(SegmentWriteError::ReuseElection);
+        }
+        let index = reuse::ReuseIndex::new(reuse).map_err(io::Error::other)?;
+        self.reuse = Some(try_boxed(index).map_err(io::Error::other)?);
+        Ok(self)
+    }
+
+    /// The work of the payload reuse index, when reuse is elected.
+    #[must_use]
+    pub fn reuse_counters(&self) -> Option<ReuseCounters> {
+        self.reuse.as_deref().map(reuse::ReuseIndex::counters)
+    }
+
+    /// The bytes the payload reuse index and its filter retain, when reuse is
+    /// elected.
+    #[must_use]
+    pub fn reuse_retained(&self) -> Option<ReuseRetained> {
+        self.reuse.as_deref().map(reuse::ReuseIndex::retained)
     }
 
     /// Store each eligible frame payload as one zstd frame at the level
@@ -591,6 +763,8 @@ impl<W: Write> SegmentWriter<W> {
             flush_frames: false,
             live_interval: None,
             positions: positions::Positions::new(at),
+            references: false,
+            reuse: None,
         }
     }
 
@@ -609,6 +783,8 @@ impl<W: Write> SegmentWriter<W> {
             flush_frames,
             live_interval,
             positions,
+            references,
+            reuse,
         } = self;
         (
             previous,
@@ -626,6 +802,8 @@ impl<W: Write> SegmentWriter<W> {
                 flush_frames,
                 live_interval,
                 positions,
+                references,
+                reuse,
             },
         )
     }
@@ -715,11 +893,13 @@ impl<W: Write> SegmentWriter<W> {
     /// its unit digest. The frame is byte-identical to [`Self::add_blob`] over
     /// the concatenated bytes.
     ///
-    /// With compression off, the parts are streamed: each is hashed and then
-    /// written in turn, so the blob is never joined in memory and the writer
-    /// holds only the parts the caller already owns. With compression on, the
-    /// codec encodes the whole payload at once, so the parts are gathered into
-    /// one buffer for it and this method then behaves as [`Self::add_blob`].
+    /// With compression and payload reuse off, the parts are streamed: each
+    /// is hashed and then written in turn, so the blob is never joined in
+    /// memory and the writer holds only the parts the caller already owns.
+    /// With compression on, the codec encodes the whole payload at once, and
+    /// with reuse elected, the payload is compared with earlier ones, so the
+    /// parts are gathered into one buffer and this method then behaves as
+    /// [`Self::add_blob`].
     ///
     /// The iterator is walked twice on the streamed path, once for the unit
     /// and payload digests and once to write, so it must yield the same parts
@@ -732,7 +912,7 @@ impl<W: Write> SegmentWriter<W> {
         parts: impl IntoIterator<Item = &'a [u8]> + Clone,
         media_type: Option<&str>,
     ) -> Result<Digest, SegmentWriteError> {
-        if self.compression.is_some() {
+        if self.compression.is_some() || self.reuse.is_some() {
             let mut gathered = Vec::new();
             for part in parts {
                 gathered.extend_from_slice(part);
@@ -747,9 +927,14 @@ impl<W: Write> SegmentWriter<W> {
         let digest = unit_digest_parts(parts.clone());
         let payload = payload_digest_parts(parts.clone());
         self.check_distribution_size(FrameType::Blob, FrameField::DecodedLength, length)?;
-        self.append_stored(FrameType::Blob, parts, length, &payload, None, |output| {
-            write_blob_content(output, &digest, media_type)
-        })?;
+        self.append_stored(
+            FrameType::Blob,
+            parts,
+            length,
+            &payload,
+            StoredForm::Plain,
+            |output| write_blob_content(output, &digest, media_type),
+        )?;
         self.retain_blob(ValueName { digest, length }, true, media_type)?;
         Ok(digest)
     }
@@ -833,8 +1018,27 @@ impl<W: Write> SegmentWriter<W> {
     ) -> Result<Digest, SegmentWriteError> {
         self.check_distribution_size(frame_type, FrameField::DecodedLength, payload.len() as u64)?;
         let digest = payload_digest(payload);
+        let prepared = match self.reuse.as_deref_mut() {
+            Some(index) => {
+                if let Some(target) = index.find(frame_type, &digest, payload) {
+                    return self.append_stored(
+                        frame_type,
+                        core::iter::empty(),
+                        payload.len() as u64,
+                        &digest,
+                        StoredForm::Reference(target),
+                        content,
+                    );
+                }
+                index
+                    .prepare(frame_type, &digest, payload)
+                    .map_err(io::Error::other)?
+            }
+            None => None,
+        };
+        let position = self.range.count().get() - 1;
         let compressed = match &mut self.compression {
-            Some(encoder) if payload.len() >= 64 => {
+            Some(encoder) if payload.len() >= COMPRESSION_THRESHOLD => {
                 let stored = encoder.compress(payload);
                 if stored.len().saturating_add(16) < payload.len() {
                     Some(stored)
@@ -850,11 +1054,16 @@ impl<W: Write> SegmentWriter<W> {
             core::iter::once(payload),
             payload.len() as u64,
             &digest,
-            compressed.as_deref(),
+            compressed.as_deref().into(),
             content,
         );
         if let (Some(encoder), Some(stored)) = (&mut self.compression, compressed) {
             encoder.recycle(stored);
+        }
+        if result.is_ok()
+            && let (Some(index), Some(prepared)) = (self.reuse.as_deref_mut(), prepared)
+        {
+            index.insert(prepared, position);
         }
         result
     }
@@ -868,20 +1077,24 @@ impl<W: Write> SegmentWriter<W> {
         parts: P,
         length: u64,
         digest: &Digest,
-        compressed: Option<&[u8]>,
+        stored: StoredForm<'_>,
         content: impl FnOnce(&mut HashingWriter<'_, RecordingWriter<'_, W>>) -> io::Result<()>,
     ) -> Result<Digest, SegmentWriteError>
     where
         P: IntoIterator<Item = &'a [u8]>,
     {
-        if let Some(stored) = compressed
-            && !matches_zstd_header(length, stored)
+        if let StoredForm::Compressed(compressed) = stored
+            && !matches_zstd_header(length, compressed)
         {
             return Err(
                 io::Error::other("GTS compression produced an incompatible zstd header").into(),
             );
         }
-        let stored_length = compressed.map_or(length, |stored| stored.len() as u64);
+        let stored_length = match stored {
+            StoredForm::Plain => length,
+            StoredForm::Compressed(compressed) => compressed.len() as u64,
+            StoredForm::Reference(_) => 0,
+        };
         self.check_distribution_size(frame_type, FrameField::Payload, stored_length)?;
         // This ordinary path has a one-byte empty signatures array. Parity is
         // independently bounded by the fixed geometry and bypasses this path.
@@ -893,7 +1106,7 @@ impl<W: Write> SegmentWriter<W> {
                 parts,
                 length,
                 digest,
-                compressed,
+                stored,
                 content,
             )?;
             head::write_head(sink, head::ARRAY, 0)?;
@@ -1055,7 +1268,14 @@ fn write_frame_body<W: Write>(
     payload: &[u8],
     content: impl FnOnce(&mut HashingWriter<'_, W>) -> io::Result<()>,
 ) -> io::Result<Digest> {
-    write_stored_frame_body(sink, predecessor, frame_type, payload, None, content)
+    write_stored_frame_body(
+        sink,
+        predecessor,
+        frame_type,
+        payload,
+        StoredForm::Plain,
+        content,
+    )
 }
 
 fn write_stored_frame_body<W: Write>(
@@ -1063,7 +1283,7 @@ fn write_stored_frame_body<W: Write>(
     predecessor: &Digest,
     frame_type: FrameType,
     payload: &[u8],
-    compressed: Option<&[u8]>,
+    stored: StoredForm<'_>,
     content: impl FnOnce(&mut HashingWriter<'_, W>) -> io::Result<()>,
 ) -> io::Result<Digest> {
     write_stored_frame_parts(
@@ -1073,9 +1293,26 @@ fn write_stored_frame_body<W: Write>(
         core::iter::once(payload),
         payload.len() as u64,
         &payload_digest(payload),
-        compressed,
+        stored,
         content,
     )
+}
+
+/// The storage form of a written frame (P1 §3.1, §3.1a).
+#[derive(Clone, Copy)]
+enum StoredForm<'a> {
+    /// `stored_plain`: the decoded bytes themselves.
+    Plain,
+    /// `stored_compressed` with these zstd bytes.
+    Compressed(&'a [u8]),
+    /// `stored_reference` to this ordinary position, with empty bytes.
+    Reference(u64),
+}
+
+impl<'a> From<Option<&'a [u8]>> for StoredForm<'a> {
+    fn from(compressed: Option<&'a [u8]>) -> Self {
+        compressed.map_or(Self::Plain, Self::Compressed)
+    }
 }
 
 /// Write one frame whose payload is the concatenation of `parts`, of
@@ -1091,7 +1328,7 @@ fn write_stored_frame_parts<'a, W: Write, P>(
     parts: P,
     length: u64,
     digest: &Digest,
-    compressed: Option<&[u8]>,
+    stored: StoredForm<'_>,
     content: impl FnOnce(&mut HashingWriter<'_, W>) -> io::Result<()>,
 ) -> io::Result<Digest>
 where
@@ -1109,7 +1346,7 @@ where
         parts,
         length,
         digest,
-        compressed,
+        stored,
         content,
     )
 }
@@ -1138,7 +1375,7 @@ fn write_envelope_body<'a, W: Write, P>(
     parts: P,
     length: u64,
     digest: &Digest,
-    compressed: Option<&[u8]>,
+    stored: StoredForm<'_>,
     content: impl FnOnce(&mut HashingWriter<'_, W>) -> io::Result<()>,
 ) -> io::Result<Digest>
 where
@@ -1158,19 +1395,28 @@ where
         head::write_bytes(&mut identity, digest)?;
     }
     let identifier = *hasher.finalize().as_bytes();
-    if let Some(compressed) = compressed {
-        const CODEC: NonZeroU64 = NonZeroU64::new(ZSTD).expect("zstd has a registered code");
-        head::write_head(sink, head::ARRAY, 3)?;
-        head::write_head(sink, head::UNSIGNED, 2)?;
-        head::write_head(sink, head::UNSIGNED, CODEC.get())?;
-        head::write_bytes(sink, &stored_digest(CODEC, compressed))?;
-        head::write_bytes(sink, compressed)?;
-    } else {
-        head::write_head(sink, head::ARRAY, 1)?;
-        head::write_head(sink, head::UNSIGNED, 1)?;
-        head::write_head(sink, head::BYTES, length)?;
-        for part in parts {
-            sink.write_all(part)?;
+    match stored {
+        StoredForm::Compressed(compressed) => {
+            const CODEC: NonZeroU64 = NonZeroU64::new(ZSTD).expect("zstd has a registered code");
+            head::write_head(sink, head::ARRAY, 3)?;
+            head::write_head(sink, head::UNSIGNED, 2)?;
+            head::write_head(sink, head::UNSIGNED, CODEC.get())?;
+            head::write_bytes(sink, &stored_digest(CODEC, compressed))?;
+            head::write_bytes(sink, compressed)?;
+        }
+        StoredForm::Reference(position) => {
+            head::write_head(sink, head::ARRAY, 2)?;
+            head::write_head(sink, head::UNSIGNED, 3)?;
+            head::write_head(sink, head::UNSIGNED, position)?;
+            head::write_head(sink, head::BYTES, 0)?;
+        }
+        StoredForm::Plain => {
+            head::write_head(sink, head::ARRAY, 1)?;
+            head::write_head(sink, head::UNSIGNED, 1)?;
+            head::write_head(sink, head::BYTES, length)?;
+            for part in parts {
+                sink.write_all(part)?;
+            }
         }
     }
     head::write_bytes(sink, &identifier)?;
@@ -1216,7 +1462,7 @@ fn snapshot_frame_body(
         core::iter::once(payload),
         payload.len() as u64,
         &digest,
-        None,
+        StoredForm::Plain,
         |w| w.write_all(&[0x80]),
     )?;
     Ok((digest, identifier))
@@ -1567,7 +1813,7 @@ mod tests {
                 &predecessor,
                 FrameType::Snapshot,
                 &data,
-                stored.as_deref(),
+                stored.as_deref().into(),
                 |out| out.write_all(&[0x80]),
             )
             .unwrap();
@@ -1979,9 +2225,11 @@ mod blob_parts_tests {
 
     /// `add_blob_parts` writes the same frames and returns the same digest as
     /// `add_blob` over the concatenated bytes, for zero-length, one-part and
-    /// many-part blobs, with and without compression and a media type.
+    /// many-part blobs, with and without compression and a media type, and
+    /// with payload reuse, where the repeat of each blob is a reference.
     #[test]
     fn add_blob_parts_is_byte_identical_to_add_blob_over_the_concatenation() {
+        use super::PayloadReuse;
         let compressible = vec![b'a'; 300];
         let many: Vec<Vec<u8>> = (0..200_u8).map(|index| vec![index; 7]).collect();
         let shapes: Vec<Vec<&[u8]>> = vec![
@@ -1992,12 +2240,17 @@ mod blob_parts_tests {
             vec![&compressible[..100], &compressible[100..]],
             many.iter().map(Vec::as_slice).collect(),
         ];
-        for compressed in [false, true] {
+        for (compressed, reusing) in [(false, false), (true, false), (false, true), (true, true)] {
             for media in [None, Some("text/plain")] {
                 for parts in &shapes {
                     let concatenated: Vec<u8> = parts.concat();
                     let open = || {
-                        let writer = SegmentWriter::new(Vec::new()).expect("a segment opens");
+                        let writer = if reusing {
+                            SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(8, 1 << 16))
+                                .expect("a segment opens")
+                        } else {
+                            SegmentWriter::new(Vec::new()).expect("a segment opens")
+                        };
                         if compressed {
                             writer.compressed(FrameCompression::level(3).expect("level 3"))
                         } else {
@@ -2005,13 +2258,21 @@ mod blob_parts_tests {
                         }
                     };
                     let mut whole = open();
-                    let whole_digest = whole
-                        .add_blob(&concatenated, media)
-                        .expect("the blob appends");
                     let mut streamed = open();
-                    let streamed_digest = streamed
-                        .add_blob_parts(parts.iter().copied(), media)
-                        .expect("the parts append");
+                    let mut whole_digest = None;
+                    let mut streamed_digest = None;
+                    for _ in 0..2 {
+                        whole_digest = Some(
+                            whole
+                                .add_blob(&concatenated, media)
+                                .expect("the blob appends"),
+                        );
+                        streamed_digest = Some(
+                            streamed
+                                .add_blob_parts(parts.iter().copied(), media)
+                                .expect("the parts append"),
+                        );
+                    }
                     assert_eq!(
                         streamed_digest,
                         whole_digest,
@@ -2022,9 +2283,13 @@ mod blob_parts_tests {
                     assert_eq!(
                         streamed.sink,
                         whole.sink,
-                        "frames, {} parts, compressed {compressed}",
+                        "frames, {} parts, compressed {compressed}, reusing {reusing}",
                         parts.len()
                     );
+                    if reusing {
+                        let reused = streamed.reuse_counters().expect("reuse is elected").reused;
+                        assert_eq!(reused, u64::from(concatenated.len() >= 64));
+                    }
                 }
             }
         }

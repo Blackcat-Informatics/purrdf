@@ -78,7 +78,10 @@ impl<'a> GraphReader<'a, '_> {
             .iter_mut()
             .zip(&mut self.graph.ordinary_folds[start..])
         {
-            if frame.frame_type == Some(FrameType::Index as u64) {
+            if frame
+                .frame_type
+                .is_some_and(|code| FrameType::code_is_closing_index(code, segment.registry))
+            {
                 frame.record_opaque(crate::v2::forward::OpaqueReason::Malformed);
                 if let Some(fold) = ordinary {
                     *fold = false;
@@ -212,10 +215,9 @@ impl<'a> GraphReader<'a, '_> {
             let outcome = match &failure {
                 ReadFailure::Seal(SealError::Aead | SealError::Commitment)
                 | ReadFailure::PayloadDamage(_) => Some(PayloadOutcome::Damaged),
-                ReadFailure::PayloadRefusal(
-                    crate::v2::PayloadRefusal::UnknownCodec(_)
-                    | crate::v2::PayloadRefusal::UnknownStorage(_),
-                ) => Some(PayloadOutcome::Unchecked(PayloadUnchecked::UnknownCodec)),
+                ReadFailure::PayloadRefusal(refusal) if refusal.is_unknown_codec() => {
+                    Some(PayloadOutcome::Unchecked(PayloadUnchecked::UnknownCodec))
+                }
                 ReadFailure::PayloadRefusal(_) => {
                     Some(PayloadOutcome::Unchecked(PayloadUnchecked::ExceedsCapacity))
                 }

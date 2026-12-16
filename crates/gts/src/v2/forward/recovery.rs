@@ -121,7 +121,9 @@ pub(super) struct CompleteRun {
     position: u64,
     following_start: u64,
     remaining_items: u64,
+    initial_items: u64,
     first: bool,
+    witness_end: Option<u64>,
     cursor: Option<StructuralFramer>,
 }
 
@@ -133,9 +135,74 @@ impl CompleteRun {
             position: failed_end,
             following_start: failed_end,
             remaining_items,
+            initial_items: remaining_items,
             first: true,
+            witness_end: None,
             cursor: Some(StructuralFramer::new(failed_end)),
         }
+    }
+
+    pub(super) const fn position(&self) -> u64 {
+        self.position
+    }
+
+    const fn counted(&self) -> u64 {
+        self.initial_items - self.remaining_items
+    }
+
+    /// The end of the item that follows the witness, when this run reached
+    /// its scan decision and walked that item whole. `held` holds the bytes
+    /// from `held_start` through this run's position.
+    pub(super) fn following_item_end(&self, held_start: u64, held: &[u8]) -> Option<u64> {
+        let start = self.witness_end?;
+        if self.decision(false) != RunDecision::Scan || self.counted() < 2 {
+            return None;
+        }
+        let bytes = held.get(usize::try_from(start.checked_sub(held_start)?).ok()?..)?;
+        let mut cursor = StructuralFramer::new(start);
+        match cursor.advance(bytes) {
+            Ok(StructuralAdvance::Complete(_)) if cursor.offset() <= self.position => {
+                Some(cursor.offset())
+            }
+            _ => None,
+        }
+    }
+
+    /// The run of the failed witness that follows this run's failed item,
+    /// taken over from this run's walk.
+    ///
+    /// `next` has just held its own witness, which ends at `witness_end`, the
+    /// end of the item after this run's witness. This run walked the same
+    /// bytes from that boundary with the same framing and counted the same
+    /// items, so `next` continues from this run's position without walking
+    /// them again. The result is `None` unless `next` is in exactly that
+    /// state and the walked items leave its item limit unreached, which
+    /// keeps every decision where a fresh walk would make it.
+    pub(super) fn continued(self, next: &Self, witness_end: u64) -> Option<Self> {
+        let fresh = next.counted() == 1
+            && !next.first
+            && next.cursor.is_some()
+            && next.position == witness_end
+            && next.following_start == witness_end
+            && Some(next.failed_end) == self.witness_end;
+        if !fresh || self.position < witness_end || self.position >= next.scan_end {
+            return None;
+        }
+        let remaining_items = next
+            .remaining_items
+            .checked_sub(self.counted().checked_sub(2)?)
+            .filter(|&remaining| remaining != 0)?;
+        Some(Self {
+            failed_end: next.failed_end,
+            scan_end: next.scan_end,
+            position: self.position,
+            following_start: self.following_start,
+            remaining_items,
+            initial_items: next.initial_items,
+            first: false,
+            witness_end: next.witness_end,
+            cursor: self.cursor,
+        })
     }
 
     /// An observed end, including a failed read, does not count a partial item.
@@ -177,6 +244,7 @@ impl CompleteRun {
         self.cursor = delimitable.then(|| StructuralFramer::new(end));
         if delimitable {
             self.following_start = end;
+            self.witness_end = Some(end);
         }
         self.first = false;
         self.remaining_items -= 1;
@@ -255,7 +323,7 @@ impl CompleteRun {
             let (taken, recovered) =
                 scanner.advance_before(&bytes[..length], budget, self.failed_end)?;
             at += taken as u64;
-            if recovered.is_some() {
+            if recovered.is_some() || scanner.settled_before(self.failed_end) {
                 return Ok((at, recovered));
             }
         }
@@ -341,11 +409,21 @@ impl Scanner {
             if let Some(recovered) = self.current(budget)? {
                 return Ok((index + 1, Some(recovered)));
             }
+            if self.settled_before(starts_before) {
+                return Ok((index + 1, None));
+            }
         }
         if self.marker.prefix_len() == 0 {
             self.past.update(&bytes[hashed..]);
         }
         Ok((bytes.len(), None))
+    }
+
+    /// Whether every marker that starts before `starts_before` has been seen
+    /// and decided, so the rest of the range can hold no candidate.
+    const fn settled_before(&self, starts_before: u64) -> bool {
+        self.candidate.is_none()
+            && self.position >= starts_before.saturating_add(ResyncMarker::BYTES.len() as u64 - 1)
     }
 
     fn current(&mut self, budget: &mut PayloadBudget) -> Result<Option<Recovered>, ScanError> {

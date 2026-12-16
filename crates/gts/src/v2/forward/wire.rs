@@ -831,7 +831,8 @@ mod tests {
             .frame()
             .unwrap()
             .unwrap();
-        let mut storage = vec![0x82, 3, 0x59, 0x20, 0x00];
+        // Storage tag 4 is unknown to this reader (tag 3 is `stored_reference`).
+        let mut storage = vec![0x82, 4, 0x59, 0x20, 0x00];
         storage.resize(storage.len() + 8192, 0);
         let mut identifier = vec![0x5f];
         identifier.resize(160, 0x40);
@@ -874,7 +875,7 @@ mod tests {
             } else {
                 assert!(matches!(
                     checked.payload.state,
-                    PayloadState::Unchecked(PayloadRefusal::UnknownStorage(3))
+                    PayloadState::Unchecked(PayloadRefusal::UnknownStorage(4))
                 ));
                 let cause = checked.malformed.unwrap();
                 assert_eq!(
@@ -1029,6 +1030,7 @@ mod tests {
                         wire.payload,
                         stored,
                         &mut PayloadBudget::new(limits.payload),
+                        &crate::v2::stored_reference::NoTargets,
                     )
                     .unwrap();
                 assert_eq!(checked.stored, Some(expected));

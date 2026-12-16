@@ -264,6 +264,7 @@ impl StructuredError for FrameChecks {
                 }
                 PayloadVerdict::DecodedLength => ErrorValue::Code("decoded-length"),
                 PayloadVerdict::PayloadDigest => ErrorValue::Code("payload-digest"),
+                PayloadVerdict::ReferenceTarget => ErrorValue::Code("reference-target"),
             },
         );
         if let Some(commit) = self.commit {

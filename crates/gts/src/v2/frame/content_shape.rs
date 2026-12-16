@@ -81,7 +81,9 @@ impl ContentShape {
                 Media,
                 MediaTag,
             ],
-            Some(FrameType::Commit | FrameType::Index) => &[Record(2), Uint, Digest],
+            Some(FrameType::Commit | FrameType::Index | FrameType::StructuralIndex) => {
+                &[Record(2), Uint, Digest]
+            }
             Some(FrameType::Sealed) => &[Record(3), Uint, Uint, Digest],
             Some(FrameType::Parity) => &[Record(5), Uint, Uint, Uint, Digest, Digest],
         };

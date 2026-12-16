@@ -1085,3 +1085,199 @@ fn checked_append_writes_nothing_after_a_source_or_generation_refusal() {
         assert_eq!(sink.as_slice(), &[] as &[u8]);
     }
 }
+
+/// Protects P1 2.1a: a dedicated segment keeps its exact minimal opener and
+/// begins a fresh run, and the next ordinary append continues from its head
+/// with ordinal one, then two.
+#[test]
+fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
+    use purrdf_gts::v2::{CheckedAppendError, DedicatedAppend, append_dedicated_checked};
+    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
+    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
+    let offset = archive
+        .windows(MINIMAL.len())
+        .rposition(|window| window == MINIMAL)
+        .unwrap();
+    let (prefix, carrier) = archive.split_at(offset);
+    let keys = SignatureInputs::default();
+    let limits = ReadLimits::default();
+    let write = |file: &mut Vec<u8>, bytes: &[u8]| {
+        file.write_all(bytes)?;
+        Ok(file.len() as u64)
+    };
+    let DedicatedAppend::Appended { outcome, end, sink } = append_dedicated_checked(
+        prefix.to_vec(),
+        prefix.to_vec(),
+        None,
+        limits,
+        &keys,
+        None,
+        carrier,
+        write,
+    )
+    .unwrap() else {
+        panic!("a prefix at an item boundary admits a dedicated segment");
+    };
+    assert_eq!(outcome, AppendOutcome::Appended);
+    assert_eq!((end, sink.as_slice()), (archive.len() as u64, &archive[..]));
+    let WholeFileRead::Opened(read) =
+        read_second_only_with_file_outcome(&sink, limits, &keys, None).unwrap()
+    else {
+        panic!("the archive is readable");
+    };
+    let ReadGraph::Second(graph) = read.graph else {
+        panic!("expected a generation 2 graph");
+    };
+    assert_eq!(
+        graph.lineage_findings,
+        [(offset, purrdf_gts::v2::LineageFinding::Begins)]
+    );
+
+    let commit = Item::first(&carrier[MINIMAL.len()..]).unwrap().unwrap();
+    let commit = &carrier[MINIMAL.len() + commit.bytes().len()..];
+    let identifier = Item::first(commit)
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap()
+        .field(FrameField::Identifier);
+    let mut file = sink;
+    for (ordinal, head) in [(1, identifier[2..].to_vec()), (2, Vec::new())] {
+        let start = file.len();
+        let CheckedAppend::Opened { writer, .. } = append_checked(
+            file.clone(),
+            file.clone(),
+            None,
+            limits,
+            &keys,
+            None,
+            NonZeroUsize::MIN,
+            write,
+        )
+        .unwrap() else {
+            panic!("an ordinary append continues the run");
+        };
+        file = writer.into_inner();
+        let lineage = placed_head_lineage(&file, start).unwrap();
+        assert_eq!(lineage.ordinal.get(), ordinal);
+        if !head.is_empty() {
+            assert_eq!(lineage.previous_head, head.as_slice());
+        }
+    }
+
+    // A prefix that needs recovery, and a segment without the minimal opener.
+    let torn = &archive[..offset + 5];
+    let DedicatedAppend::Refused { outcome, sink } = append_dedicated_checked(
+        torn.to_vec(),
+        torn.to_vec(),
+        None,
+        limits,
+        &keys,
+        None,
+        carrier,
+        write,
+    )
+    .unwrap() else {
+        panic!("a torn prefix needs a separate recovery");
+    };
+    assert_eq!(outcome, AppendOutcome::AppendedResync);
+    assert_eq!(sink, torn);
+    assert!(matches!(
+        append_dedicated_checked(
+            prefix.to_vec(),
+            prefix.to_vec(),
+            None,
+            limits,
+            &keys,
+            None,
+            &carrier[MINIMAL.len()..],
+            write,
+        ),
+        Err(CheckedAppendError::DedicatedOpener)
+    ));
+}
+
+/// The frozen `ordinary-append` and `embedded-authority` lineage rows of P1
+/// §2.1a: a checked append after a readable segment without lineage writes
+/// lineage `present` with ordinal 1, and each later append names the
+/// previous ordinal plus one, so the append after ordinal 5 writes ordinal 6.
+/// Every lineage of the grown file is checked by the whole reader. The
+/// embedded role 3 frame of the `embedded-authority` row is not written: a
+/// checked-append opener declares registry version 1, which holds no
+/// `snapshot` frame, and no public writer appends a role 3 frame to an
+/// ordinary segment.
+#[test]
+fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
+    let cases = purrdf_lex::json::read(include_str!("fixtures/v2/P7/admission.json")).unwrap();
+    let row = |label: &str| {
+        cases["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["label"].as_str() == Some(label))
+            .unwrap()
+            .clone()
+    };
+    let ordinary = row("ordinary-append");
+    let embedded = row("embedded-authority");
+    for case in [&ordinary, &embedded] {
+        assert_eq!(case["lineage"].as_str(), Some("present"));
+    }
+    assert_eq!(
+        embedded["predecessor"].as_str(),
+        Some("readable with lineage ordinal 5")
+    );
+    let first = ordinary["ordinal"].as_u64().unwrap();
+    let last = embedded["ordinal"].as_u64().unwrap();
+    assert_eq!((first, last), (1, 6));
+
+    let limits = ReadLimits::default();
+    let signatures = SignatureInputs::default();
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"first segment", None).unwrap();
+    writer.add_commit().unwrap();
+    let mut file = writer.into_inner();
+    for ordinal in first..=last {
+        let start = file.len();
+        let CheckedAppend::Opened {
+            outcome,
+            mut writer,
+        } = append_checked(
+            file.clone(),
+            file.clone(),
+            None,
+            limits,
+            &signatures,
+            None,
+            NonZeroUsize::MIN,
+            |sink, bytes| {
+                sink.write_all(bytes)?;
+                Ok(sink.len() as u64)
+            },
+        )
+        .unwrap()
+        else {
+            panic!("a readable prefix is appended to");
+        };
+        assert_eq!(outcome, AppendOutcome::Appended);
+        writer.add_blob(b"appended segment", None).unwrap();
+        writer.add_commit().unwrap();
+        file = writer.into_inner();
+        let lineage = placed_head_lineage(&file, start).unwrap();
+        assert_eq!(lineage.ordinal.get(), ordinal);
+    }
+    let WholeFileRead::Opened(read) =
+        read_second_only_with_file_outcome(&file, limits, &signatures, None).unwrap()
+    else {
+        panic!("the grown file is readable");
+    };
+    let ReadGraph::Second(graph) = read.graph else {
+        panic!("generation two");
+    };
+    assert_eq!(graph.segment_durability.len(), 7);
+    assert_eq!(
+        graph.lineage_findings,
+        [] as [(usize, purrdf_gts::v2::LineageFinding); 0]
+    );
+}
