@@ -838,31 +838,46 @@ fn the_declared_end_projection_carries_the_misplaced_carrier() {
     assert!(!misplaced(&torn, true));
 }
 
-/// Protects the certification frame's check order (P11 section 1.1): the P1
-/// envelope, link and payload checks come first, then the R4 storage check
-/// (element 7), then the empty signature list (element 10). Forbidden storage
-/// is reported before a malformed signature record, while the same record
-/// under plain storage reports its own error and the plain frame with the
-/// empty list reports nothing.
+/// Protects the certification frame's check order (P11 section 1.1, P6
+/// section 1): the P1 envelope, link and payload checks come first, then the
+/// signature records (element 10), then the R4 storage check (element 7),
+/// then the empty signature list. A malformed record reports its own
+/// WrongType under either storage. Compressed storage with a well-formed
+/// non-empty list reports the storage error, and a valid carrier reports
+/// nothing.
 #[test]
-fn certification_storage_is_judged_after_payload_and_before_the_signature_list() {
+fn certification_storage_follows_the_signature_record_check() {
     let (offset, original) = archival();
     let carrier = Carrier::parse(&original, offset);
     // A one-element signature list holding an integer instead of a record.
     let malformed_signatures = vec![0x81, 0];
 
-    let mut forbidden = carrier.clone();
-    forbidden.frame_storage = compressed_storage();
-    forbidden.frame_signatures = malformed_signatures.clone();
+    let mut compressed = carrier.clone();
+    compressed.frame_storage = compressed_storage();
+    compressed.frame_signatures = malformed_signatures.clone();
     assert_eq!(
-        judge(&forbidden.assemble(), offset).0,
-        Some((4, MalformedReason::ForbiddenCombination))
+        judge(&compressed.assemble(), offset).0,
+        Some((4, MalformedReason::WrongType))
     );
 
     let mut signature = carrier.clone();
     signature.frame_signatures = malformed_signatures;
-    let (first, _) = judge(&signature.assemble(), offset);
-    assert!(matches!(first, Some((4, reason)) if reason != MalformedReason::ForbiddenCombination));
+    assert_eq!(
+        judge(&signature.assemble(), offset).0,
+        Some((4, MalformedReason::WrongType))
+    );
+
+    // A shape-valid signature record in a non-empty list.
+    let mut list = vec![0x81, 0x83, 2];
+    head::write_bytes(&mut list, &[7; 32]).unwrap();
+    head::write_bytes(&mut list, &[9; 64]).unwrap();
+    let mut signed = carrier.clone();
+    signed.frame_storage = compressed_storage();
+    signed.frame_signatures = list;
+    assert_eq!(
+        judge(&signed.assemble(), offset).0,
+        Some((4, MalformedReason::ForbiddenCombination))
+    );
 
     assert_eq!(judge(&carrier.assemble(), offset).0, None);
 }

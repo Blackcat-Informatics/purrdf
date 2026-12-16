@@ -525,6 +525,11 @@ impl<'a> FrameEnvelope<'a> {
         self.check_wire_with_link(self.check_link(predecessor, witness, registry), registry)
     }
 
+    /// Judges the envelope of a frame whose link is already checked. The first
+    /// malformed field is reported in this order: the outer fields, the link
+    /// identity, the payload grammar, the link identifier, the signature
+    /// records (element 10), the certification storage (element 7) and last
+    /// the empty signature list of a certification frame.
     pub(super) fn check_wire_with_link(
         &self,
         link: LinkCheck,
@@ -554,8 +559,8 @@ impl<'a> FrameEnvelope<'a> {
             .or(link.identity_error)
             .or_else(|| payload.grammar_error())
             .or(link.identifier_error)
-            .or_else(|| self.certification_storage_error(known))
             .or(signature_error)
+            .or_else(|| self.certification_storage_error(known))
             .or_else(|| self.certification_signatures_error(known));
         let parity_envelope_damaged = known == Some(FrameType::Parity)
             && (malformed.is_some()
@@ -614,7 +619,7 @@ impl<'a> FrameEnvelope<'a> {
     }
 
     /// A certification frame stores its payload plainly (element 7). The
-    /// check follows the envelope, link and payload checks and precedes the
+    /// check follows the signature record check and precedes the empty
     /// signature list check.
     fn certification_storage_error(&self, known: Option<FrameType>) -> Option<WireError> {
         (known == Some(FrameType::Certification) && self.field(FrameField::Storage) != [0x81, 1])
