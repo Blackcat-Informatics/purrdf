@@ -10,11 +10,10 @@ use crate::{ModelError, ModelPath, Scalar};
 #[derive(Debug)]
 pub(super) enum Refusal {
     Repeated { first: usize, repeated: usize },
-    Number,
     CollectionKey,
     NullOption,
     Depth { limit: usize },
-    Output { limit: usize },
+    Output { attempted: u128, limit: usize },
 }
 
 impl fmt::Display for Refusal {
@@ -24,11 +23,10 @@ impl fmt::Display for Refusal {
                 f,
                 "YAML key at byte {repeated} repeats the key at byte {first}"
             ),
-            Self::Number => f.write_str("number is not representable by the selected type"),
             Self::CollectionKey => f.write_str("a YAML model key must be a scalar"),
             Self::NullOption => f.write_str("a present YAML option cannot encode as null"),
             Self::Depth { limit } => write!(f, "YAML output depth exceeds {limit}"),
-            Self::Output { limit } => write!(f, "YAML document output exceeds {limit} bytes"),
+            Self::Output { limit, .. } => write!(f, "YAML document output exceeds {limit} bytes"),
         }
     }
 }
@@ -38,11 +36,10 @@ impl std::error::Error for Refusal {}
 impl purrdf_hash::error::StructuredError for Refusal {
     purrdf_hash::error_visit! {
         Repeated { first, repeated } => "yaml-model-duplicate-key" { "first" => ByteCount(*first as u128), "repeated" => ByteCount(*repeated as u128) },
-        Number => "yaml-model-number-range" {},
         CollectionKey => "yaml-model-collection-key" {},
         NullOption => "yaml-model-null-option" {},
         Depth { limit } => "yaml-model-depth" { "limit" => Unsigned(*limit as u128) },
-        Output { limit } => "yaml-model-output" { "limit" => ByteCount(*limit as u128) },
+        Output { attempted, limit } => "yaml-model-output" { "attempted" => ByteCount(*attempted), "limit" => ByteCount(*limit as u128) },
     }
 }
 

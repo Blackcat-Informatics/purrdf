@@ -203,10 +203,23 @@ fn conflicts_precede_replacement_and_escaped_bytes_count_against_the_limit() {
             .unwrap()
             .is::<purrdf::model::edit::Conflict>()
     );
-    assert!(
-        doc.edit::<String>(&profile, &[replace("\n\n\n\n1")])
-            .is_err()
-    );
+    let error = doc
+        .edit::<String>(&profile, &[replace("\n\n\n\n1")])
+        .unwrap_err();
+    let native = purrdf_testkit::error_capture::Capture::read(&error)
+        .child("cause")
+        .child("cause");
+    assert_eq!(native.code, "std-io-native-cause");
+    let limit = native.child("cause");
+    assert_eq!(limit.code, "model-edit-output-limit");
+    assert!(matches!(
+        limit.field("attempted"),
+        purrdf::error::ErrorValue::ByteCount(11)
+    ));
+    assert!(matches!(
+        limit.field("limit"),
+        purrdf::error::ErrorValue::ByteCount(10)
+    ));
     let (_, text) = doc
         .edit::<String>(&profile, &[replace("\n\n\n\n")])
         .unwrap();

@@ -32,6 +32,60 @@ types so generated code names the re-exported runtime.
 
 Use [the XML mapping guide](XML.md) for namespace-aware application documents.
 
+## Stream independent documents
+
+Use `stream::Reader` and `stream::Writer` with a byte ceiling per payload.
+Choose `Framing::Lines` for compact JSON or `Framing::LengthPrefixed` for
+binary and multiline formats. The latter puts the payload length in an
+eight-byte little-endian unsigned integer before each document.
+
+```rust
+use purrdf_model::{InputLimits, json::Json, stream::{Framing, Reader, Writer}};
+
+fn main() -> Result<(), purrdf_model::ModelError> {
+    let mut source = &b"\"one\"\n\"two\"\n"[..];
+    let mut reader = Reader::new(Framing::Lines, InputLimits { max_bytes: 64 });
+    let mut writer = Writer::new(Framing::Lines, 64);
+    let codec = Json::default();
+    let mut output = Vec::new();
+    while let Some(name) = reader.read::<&str>(&codec, &mut source)? {
+        writer.stage(&codec, &name)?;
+        writer.drain(&mut output)?;
+    }
+    assert_eq!(output, b"\"one\"\n\"two\"\n");
+    Ok(())
+}
+```
+
+The reader can read ahead. A borrowed value must be consumed before the next
+read. A codec refusal consumes one frame. Discard the reader after a framing
+refusal. Use `next_bytes` for a decoder that accepts a borrowed slice.
+Staging holds one complete payload and framing bytes. For a single document
+that can stream directly to its destination, use `encode` with a sink.
+
+For asynchronous transport, pass an async closure to `read_async`,
+`next_bytes_async` or `drain_async`. Each call supplies one buffer and expects
+an `io::Result<usize>` with the completed byte count. A zero read signals
+EOF. A pending operation must be safe to cancel without transferring bytes.
+Resume with the same reader or drain the pending suffix of the writer.
+The transport supplies its own executor and backpressure. `read_async`
+borrows a `Sync` codec across the await. For a thread-local codec, await
+`next_bytes_async` and pass the returned slice to `decode`.
+
+## Strict JSON records
+
+Use `purrdf_model::json_record!` to map a fixed object with the Lex
+`FromJson` and `ToJson` traits. A constructor can validate the typed fields
+and return its native failure. For conditional fields, `json::tagged`
+reads the discriminator and returns the reader for the selected variant.
+Use `json::write_record` for compact JSON under a byte ceiling. Borrowed
+records and sequences share the default JSON reader depth limit of 128.
+A depth refusal reports the attempted count and limit.
+
+Inspect failures through `purrdf_model::error::StructuredError`. The
+visitor borrows the model path, typed operands and nested causes. Keep
+the error until inspection ends. Use `Display` for human-readable output.
+
 ## Build and test
 
 ```bash

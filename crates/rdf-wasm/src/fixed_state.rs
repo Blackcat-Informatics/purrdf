@@ -108,15 +108,139 @@ pub(crate) struct Refusal {
     pub(crate) native_cause_json: Option<String>,
 }
 
-impl Refusal {
-    fn spec(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            code: SPEC_CODE,
-            native_cause_json: None,
+enum Boundary<'a> {
+    Declaration {
+        field: &'a WireField,
+        missing: Option<&'static str>,
+    },
+    Integer {
+        name: &'a str,
+        signed: bool,
+        value: HostValue,
+    },
+    Identifier(u64),
+    Kind {
+        expected: &'a str,
+        actual: AccessError,
+    },
+}
+
+enum HostValue {
+    Number(u64),
+    BigInt(String),
+    Other(String),
+}
+
+impl HostValue {
+    fn capture(value: &JsValue) -> Self {
+        if value.is_bigint() {
+            Self::BigInt(bigint_digits(value))
+        } else if let Some(number) = value.as_f64() {
+            Self::Number(number.to_bits())
+        } else {
+            Self::Other(
+                value
+                    .js_typeof()
+                    .as_string()
+                    .expect("typeof returns a string"),
+            )
         }
     }
+}
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_name = String)]
+    fn bigint_digits(value: &JsValue) -> String;
+}
+
+impl std::fmt::Display for Boundary<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Declaration {
+                field,
+                missing: Some(parameter),
+            } => write!(
+                f,
+                "field {} of type {} needs {parameter}",
+                field.id, field.kind
+            ),
+            Self::Declaration {
+                field,
+                missing: None,
+            } => write!(f, "unknown field type {:?}", field.kind),
+            Self::Integer {
+                name, signed: true, ..
+            } => write!(
+                f,
+                "{name} must be an integer within signed 64 bits (bigint or safe number)"
+            ),
+            Self::Integer {
+                name,
+                signed: false,
+                ..
+            } => write!(
+                f,
+                "{name} must be a nonnegative integer within 64 bits (bigint or safe number)"
+            ),
+            Self::Identifier(_) => f.write_str("field must be an identifier within 32 bits"),
+            Self::Kind { expected, .. } => write!(f, "the field is not {expected}"),
+        }
+    }
+}
+
+impl StructuredError for Boundary<'_> {
+    fn visit<'a>(&'a self, visitor: &mut dyn ErrorVisitor<'a>) {
+        match self {
+            Self::Declaration { field, missing } => {
+                visitor.variant(SPEC_CODE);
+                visitor.value(Some("field"), ErrorValue::Unsigned(field.id.into()));
+                visitor.value(Some("type"), ErrorValue::Text(&field.kind));
+                visitor.value(
+                    Some("reason"),
+                    ErrorValue::Code(if missing.is_some() {
+                        "missing-parameter"
+                    } else {
+                        "unknown-type"
+                    }),
+                );
+                visitor.value(
+                    Some("parameter"),
+                    missing.map_or(ErrorValue::Absent, ErrorValue::Code),
+                );
+            }
+            Self::Integer {
+                name,
+                signed,
+                value,
+            } => {
+                visitor.variant(HOST_CODE);
+                visitor.value(Some("argument"), ErrorValue::Code(name));
+                visitor.value(Some("signed"), ErrorValue::Boolean(*signed));
+                visitor.value(Some("bits"), ErrorValue::Unsigned(64));
+                let (kind, operand) = match value {
+                    HostValue::Number(bits) => ("number", ErrorValue::Float64Bits(*bits)),
+                    HostValue::BigInt(digits) => ("bigint", ErrorValue::Text(digits)),
+                    HostValue::Other(kind) => (kind.as_str(), ErrorValue::Absent),
+                };
+                visitor.value(Some("type"), ErrorValue::Code(kind));
+                visitor.value(Some("value"), operand);
+            }
+            Self::Identifier(id) => {
+                visitor.variant(HOST_CODE);
+                visitor.value(Some("argument"), ErrorValue::Code("field"));
+                visitor.value(Some("bits"), ErrorValue::Unsigned(32));
+                visitor.value(Some("value"), ErrorValue::Unsigned((*id).into()));
+            }
+            Self::Kind { expected, actual } => {
+                actual.visit(visitor);
+                visitor.value(Some("expected"), ErrorValue::Code(expected));
+            }
+        }
+    }
+}
+
+impl Refusal {
     fn host(message: impl Into<String>, code: &'static str) -> Self {
         Self {
             message: message.into(),
@@ -170,12 +294,12 @@ fn variant_code(error: &dyn StructuredError) -> &'static str {
 }
 
 /// A parameter the field's type requires.
-fn need<T>(field: &WireField, value: Option<T>, parameter: &str) -> Result<T, Refusal> {
+fn need<T>(field: &WireField, value: Option<T>, parameter: &'static str) -> Result<T, Refusal> {
     value.ok_or_else(|| {
-        Refusal::spec(format!(
-            "field {} of type {} needs {parameter}",
-            field.id, field.kind
-        ))
+        Refusal::native(&Boundary::Declaration {
+            field,
+            missing: Some(parameter),
+        })
     })
 }
 
@@ -209,7 +333,12 @@ fn kind(field: &mut WireField) -> Result<KindSpec, Refusal> {
         "presence" => KindSpec::Presence {
             of: need(field, field.of, "of")?,
         },
-        other => return Err(Refusal::spec(format!("unknown field type {other:?}"))),
+        _ => {
+            return Err(Refusal::native(&Boundary::Declaration {
+                field,
+                missing: None,
+            }));
+        }
     })
 }
 
@@ -284,10 +413,11 @@ pub(crate) fn compile(declaration: &str) -> Result<StateImage, Refusal> {
 )]
 fn host_unsigned(name: &str, value: &JsValue) -> Result<u64, Refusal> {
     let refused = || {
-        Refusal::host(
-            format!("{name} must be a nonnegative integer within 64 bits (bigint or safe number)"),
-            HOST_CODE,
-        )
+        Refusal::native(&Boundary::Integer {
+            name,
+            signed: false,
+            value: HostValue::capture(value),
+        })
     };
     if value.is_bigint() {
         return u64::try_from(value.clone()).map_err(|_| refused());
@@ -309,10 +439,11 @@ fn host_unsigned(name: &str, value: &JsValue) -> Result<u64, Refusal> {
 )]
 fn host_signed(name: &str, value: &JsValue) -> Result<i64, Refusal> {
     let refused = || {
-        Refusal::host(
-            format!("{name} must be an integer within signed 64 bits (bigint or safe number)"),
-            HOST_CODE,
-        )
+        Refusal::native(&Boundary::Integer {
+            name,
+            signed: true,
+            value: HostValue::capture(value),
+        })
     };
     if value.is_bigint() {
         return i64::try_from(value.clone()).map_err(|_| refused());
@@ -326,8 +457,7 @@ fn host_signed(name: &str, value: &JsValue) -> Result<i64, Refusal> {
 
 fn host_field(value: &JsValue) -> Result<u32, Refusal> {
     let id = host_unsigned("field", value)?;
-    u32::try_from(id)
-        .map_err(|_| Refusal::host("field must be an identifier within 32 bits", HOST_CODE))
+    u32::try_from(id).map_err(|_| Refusal::native(&Boundary::Identifier(id)))
 }
 
 /// Copy image bytes into storage admitted by `memory`. The copy is reserved
@@ -379,10 +509,13 @@ impl FixedState {
         if admitted(info.kind) {
             Ok(())
         } else {
-            Err(Refusal::host(
-                format!("the field is not {name}"),
-                "layout-kind-mismatch",
-            ))
+            Err(Refusal::native(&Boundary::Kind {
+                expected: name,
+                actual: AccessError::KindMismatch {
+                    field: info.id,
+                    kind: info.kind.name(),
+                },
+            }))
         }
     }
 
@@ -531,11 +664,14 @@ mod tests {
             .native_cause_json
             .expect("a native refusal keeps its structured fields");
         assert!(fields.contains("\"bit\""), "{fields}");
-        assert!(
-            compile(missing)
-                .expect_err("no width")
-                .native_cause_json
-                .is_none()
-        );
+        let fields = compile(missing)
+            .expect_err("no width")
+            .native_cause_json
+            .unwrap();
+        for name in ["field", "unsigned", "missing-parameter", "bits"] {
+            assert!(fields.contains(name), "{fields}");
+        }
+        let unknown = compile(&valid.replace("unsigned", "other")).expect_err("unknown type");
+        assert!(unknown.native_cause_json.unwrap().contains("unknown-type"));
     }
 }

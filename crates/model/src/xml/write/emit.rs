@@ -125,7 +125,14 @@ impl<'a, S: Sink + ?Sized> Emitter<'a, '_, '_, S> {
 
     fn open(&mut self, id: Id, layout: &'static Element, depth: usize) -> Result<(), ModelError> {
         if depth > self.codec.limits.max_depth {
-            return Err(self.mismatch("an XML element within the depth limit"));
+            return Err(ModelError::detailed(
+                self.base,
+                "an XML element within the depth limit",
+                crate::Detail::Depth {
+                    limit: self.codec.limits.max_depth,
+                    attempted: depth as u128,
+                },
+            ));
         }
         if !layout.valid() {
             return Err(self.mismatch("an unambiguous and valid XML layout"));
@@ -269,8 +276,11 @@ impl<'a, S: Sink + ?Sized> Emitter<'a, '_, '_, S> {
         if let Some(error) = self.output.failure.take() {
             return Err(ModelError::sink(self.base, error));
         }
-        result.map_err(|_| {
-            ModelError::sink(self.base, io::Error::other("XML text formatting failed"))
+        result.map_err(|cause| {
+            ModelError::sink(
+                self.base,
+                purrdf_hash::error::io_error(io::ErrorKind::Other, cause),
+            )
         })
     }
 

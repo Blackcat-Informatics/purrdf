@@ -80,6 +80,30 @@ pub enum Location<'a> {
     },
 }
 
+#[derive(Debug)]
+struct OutputLimit {
+    attempted: u128,
+    limit: usize,
+}
+
+impl std::fmt::Display for OutputLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "edit requires {} bytes, above the {}-byte limit",
+            self.attempted, self.limit
+        )
+    }
+}
+impl std::error::Error for OutputLimit {}
+impl purrdf_hash::error::StructuredError for OutputLimit {
+    purrdf_hash::error_visit! {
+        @record self { attempted, limit } => "model-edit-output-limit" {
+            "attempted" => ByteCount(self.attempted), "limit" => ByteCount(self.limit as u128)
+        }
+    }
+}
+
 struct Output {
     bytes: Vec<u8>,
     limit: usize,
@@ -87,23 +111,17 @@ struct Output {
 
 impl Output {
     fn append(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        let size = self
-            .bytes
-            .len()
-            .checked_add(bytes.len())
-            .ok_or(std::io::ErrorKind::FileTooLarge)?;
-        if size > self.limit {
-            return Err(std::io::ErrorKind::FileTooLarge.into());
+        let attempted = self.bytes.len() as u128 + bytes.len() as u128;
+        if attempted > self.limit as u128 {
+            return Err(purrdf_hash::error::io_error(
+                std::io::ErrorKind::FileTooLarge,
+                OutputLimit {
+                    attempted,
+                    limit: self.limit,
+                },
+            ));
         }
-        let cap = self.bytes.capacity();
-        if cap < size {
-            let target = cap.saturating_mul(2).max(size).min(self.limit);
-            Memory::resume(&mut Resident, cap)
-                .reserve(&mut self.bytes, target)
-                .map_err(std::io::Error::other)?;
-        }
-        self.bytes.extend_from_slice(bytes);
-        Ok(())
+        crate::stream::append(&mut self.bytes, bytes, self.limit)
     }
 
     fn scalar(&mut self, value: &Scalar<'_>) -> Result<(), ModelError> {
@@ -247,5 +265,7 @@ pub fn apply<'a>(
         .map_err(sink)?;
     String::from_utf8(output.bytes)
         .map(Cow::Owned)
-        .map_err(|_| ModelError::mismatch(&ModelPath::root(), "UTF-8 document"))
+        .map_err(|error| {
+            ModelError::malformed(&ModelPath::root(), "UTF-8 document", error.utf8_error())
+        })
 }

@@ -1352,19 +1352,13 @@ create_exception!(
 /// own error handler.
 fn product_error(py: Python<'_>, refusal: &ShapesProductRefusal) -> PyErr {
     let error = ShapesProductError::new_err(refusal.to_string());
-    let dimension = refusal.dimension_label().map_or_else(
-        || py.None(),
-        |label| {
-            label
-                .into_pyobject(py)
-                .map_or_else(|_| py.None(), |bound| bound.into_any().unbind())
-        },
-    );
-    // A failure to set the attribute would mean the exception object refused an
-    // ordinary `setattr`, which cannot happen for a Python-level exception class;
-    // it is ignored rather than replacing a precise refusal with a vaguer one.
-    let _ = error.value(py).setattr("dimension", dimension);
-    error
+    if let Err(failure) = error
+        .value(py)
+        .setattr("dimension", refusal.dimension_label())
+    {
+        return failure;
+    }
+    crate::py_store::presentation::with_native_error(py, error, Some(refusal))
 }
 
 /// An immutable shape preparation: the parse-and-analyze work done once, reusable

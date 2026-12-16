@@ -102,3 +102,9 @@ and not a production path.
 Dataset validation passes a shared native dataset to the validator.
 Reuse prepared shapes for repeated runs. Text input still incurs a parse
 for each call.
+
+## Projection and product errors
+
+Projection and SHACL product exceptions expose native cause data on the
+failure path. Read `native_cause` or `native_cause_json` for typed details
+without parsing the exception message.

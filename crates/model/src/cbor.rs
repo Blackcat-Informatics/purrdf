@@ -88,10 +88,15 @@ impl Codec for Cbor {
 #[derive(Debug)]
 enum ProjectionKind {
     Tag(u64),
-    BignumPayload,
-    IntegerRange,
-    FloatRange,
-    Simple,
+    BignumPayload(u8),
+    IntegerRange {
+        negative: bool,
+        argument: u128,
+        cause: Option<std::num::TryFromIntError>,
+    },
+    WideInteger(Vec<u8>),
+    FloatRange(u64),
+    Simple(u8),
     DuplicateField,
     OptionArity,
 }
@@ -100,12 +105,14 @@ impl fmt::Display for ProjectionKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Tag(tag) => write!(f, "unsupported CBOR tag {tag}"),
-            Self::BignumPayload => f.write_str("a CBOR bignum requires a byte string"),
-            Self::IntegerRange => f.write_str("CBOR integer exceeds the requested model range"),
-            Self::FloatRange => {
+            Self::BignumPayload(_) => f.write_str("a CBOR bignum requires a byte string"),
+            Self::IntegerRange { .. } | Self::WideInteger(_) => {
+                f.write_str("CBOR integer exceeds the requested model range")
+            }
+            Self::FloatRange(_) => {
                 f.write_str("CBOR float is not exactly representable at the requested width")
             }
-            Self::Simple => f.write_str("CBOR simple value has no model representation"),
+            Self::Simple(_) => f.write_str("CBOR simple value has no model representation"),
             Self::DuplicateField => f.write_str("CBOR record repeats a field name"),
             Self::OptionArity => f.write_str("a CBOR option array has more than one element"),
         }
@@ -115,10 +122,14 @@ impl fmt::Display for ProjectionKind {
 impl purrdf_hash::error::StructuredError for ProjectionKind {
     purrdf_hash::error_visit! {
         Tag(tag) => "model-cbor-unsupported-tag" { "tag" => Unsigned(u128::from(*tag)) },
-        BignumPayload => "model-cbor-bignum-payload" {},
-        IntegerRange => "model-cbor-integer-range" {},
-        FloatRange => "model-cbor-float-range" {},
-        Simple => "model-cbor-simple" {},
+        BignumPayload(major) => "model-cbor-bignum-payload" { "major" => Unsigned(u128::from(*major)) },
+        IntegerRange { negative, argument, cause } => "model-cbor-integer-range" {
+            "negative" => Boolean(*negative), "argument" => Unsigned(*argument),
+            "cause" => Value(cause.as_ref().map_or(crate::error::ErrorValue::Absent, |cause| crate::error::ErrorValue::Cause(cause)))
+        },
+        WideInteger(encoded) => "model-cbor-integer-range" { "encoded" => Bytes(encoded) },
+        FloatRange(bits) => "model-cbor-float-range" { "value" => Value(crate::error::ErrorValue::Float64Bits(*bits)), "bits" => Unsigned(32) },
+        Simple(code) => "model-cbor-simple" { "code" => Unsigned(u128::from(*code)) },
         DuplicateField => "model-cbor-duplicate-field" {},
         OptionArity => "model-cbor-option-arity" {},
     }
@@ -136,7 +147,16 @@ impl fmt::Display for ProjectionError {
     }
 }
 
-impl std::error::Error for ProjectionError {}
+impl std::error::Error for ProjectionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.kind {
+            ProjectionKind::IntegerRange {
+                cause: Some(cause), ..
+            } => Some(cause),
+            _ => None,
+        }
+    }
+}
 
 impl purrdf_hash::error::StructuredError for ProjectionError {
     purrdf_hash::error_visit! {
@@ -213,6 +233,16 @@ impl<'de> Items<'de> {
         push_resident(path, &mut self.frames, frame)
     }
 
+    #[cold]
+    fn wide_integer(&self, path: &ModelPath<'_>, raw: BorrowedItem<'_>) -> ModelError {
+        let mut encoded = Vec::new();
+        if let Err(cause) = Memory::new(&mut Resident).reserve(&mut encoded, raw.encoded().len()) {
+            return ModelError::storage(path, cause);
+        }
+        encoded.extend_from_slice(raw.encoded());
+        self.refuse(path, raw, ProjectionKind::WideInteger(encoded))
+    }
+
     fn word(
         &self,
         path: &ModelPath<'_>,
@@ -225,37 +255,42 @@ impl<'de> Items<'de> {
             if !matches!(tag, POSITIVE_BIGNUM | NEGATIVE_BIGNUM) {
                 return Err(self.refuse(path, raw, ProjectionKind::Tag(tag)));
             }
-            let chunks = child
-                .byte_chunks()
-                .ok_or_else(|| self.refuse(path, child, ProjectionKind::BignumPayload))?;
+            let chunks = child.byte_chunks().ok_or_else(|| {
+                self.refuse(path, child, ProjectionKind::BignumPayload(child.major()))
+            })?;
             let mut value = 0_u128;
             for byte in chunks.flatten() {
                 value = value
                     .checked_mul(256)
                     .and_then(|value| value.checked_add(u128::from(*byte)))
-                    .ok_or_else(|| self.refuse(path, raw, ProjectionKind::IntegerRange))?;
+                    .ok_or_else(|| self.wide_integer(path, raw))?;
             }
             (tag == NEGATIVE_BIGNUM, value)
         } else {
             let argument = head::read_argument(&mut bytes, major)
-                .ok_or_else(|| self.refuse(path, raw, ProjectionKind::IntegerRange))?;
+                .ok_or_else(|| self.wide_integer(path, raw))?;
             (major == head::NEGATIVE, u128::from(argument))
         };
 
-        let signed = || {
-            i128::try_from(argument)
-                .ok()
-                .map(|value| if negative { !value } else { value })
-                .map(Scalar::Signed)
+        let range = |cause| {
+            self.refuse(
+                path,
+                raw,
+                ProjectionKind::IntegerRange {
+                    negative,
+                    argument,
+                    cause,
+                },
+            )
         };
-        let unsigned = || (!negative).then_some(Scalar::Unsigned(argument));
-        let value = match shape {
-            Some(Shape::Signed(_)) => signed(),
-            Some(Shape::Unsigned(_)) => unsigned(),
-            _ if negative => signed(),
-            _ => unsigned(),
-        };
-        value.ok_or_else(|| self.refuse(path, raw, ProjectionKind::IntegerRange))
+        if matches!(shape, Some(Shape::Unsigned(_))) && negative {
+            return Err(range(None));
+        }
+        if negative || matches!(shape, Some(Shape::Signed(_))) {
+            let value = i128::try_from(argument).map_err(|cause| range(Some(cause)))?;
+            return Ok(Scalar::Signed(if negative { !value } else { value }));
+        }
+        Ok(Scalar::Unsigned(argument))
     }
 
     fn scalar(
@@ -290,10 +325,9 @@ impl<'de> Items<'de> {
                 let value = StructuralItem::from(item);
                 if let Some(bits) = value.float_bits() {
                     if matches!(shape, Some(Shape::Float32)) {
-                        return value
-                            .exact_float32()
-                            .map(Scalar::Float32)
-                            .ok_or_else(|| self.refuse(path, item, ProjectionKind::FloatRange));
+                        return value.exact_float32().map(Scalar::Float32).ok_or_else(|| {
+                            self.refuse(path, item, ProjectionKind::FloatRange(bits))
+                        });
                     }
                     return Ok(Scalar::Float64(f64::from_bits(bits)));
                 }
@@ -301,7 +335,11 @@ impl<'de> Items<'de> {
                     [0xf4] => Ok(Scalar::Bool(false)),
                     [0xf5] => Ok(Scalar::Bool(true)),
                     [0xf6] => Ok(Scalar::Unit),
-                    _ => Err(self.refuse(path, item, ProjectionKind::Simple)),
+                    [byte] => Err(self.refuse(path, item, ProjectionKind::Simple(byte & 31))),
+                    [_, code] => Err(self.refuse(path, item, ProjectionKind::Simple(*code))),
+                    _ => {
+                        unreachable!("an admitted non-float simple item occupies one or two bytes")
+                    }
                 }
             }
             _ => Err(ModelError::mismatch(path, "CBOR scalar")),
@@ -570,9 +608,13 @@ fn string(
 impl<S: Sink + ?Sized> Definite<'_, S> {
     fn check_depth(&self, path: &ModelPath<'_>) -> Result<(), ModelError> {
         if self.depth == self.maximum_depth {
-            return Err(ModelError::mismatch(
+            return Err(ModelError::detailed(
                 path,
                 "CBOR value within the nesting limit",
+                crate::Detail::Depth {
+                    limit: self.maximum_depth,
+                    attempted: self.depth as u128 + 1,
+                },
             ));
         }
         Ok(())
@@ -786,8 +828,17 @@ fn verify_members(
     count: usize,
     expected: Option<usize>,
 ) -> Result<(), ModelError> {
-    if expected.is_some_and(|expected| expected != count) {
-        return Err(ModelError::mismatch(path, "complete CBOR compound"));
+    if let Some(declared) = expected
+        && declared != count
+    {
+        return Err(ModelError::detailed(
+            path,
+            "complete CBOR compound",
+            crate::Detail::Count {
+                declared,
+                actual: count,
+            },
+        ));
     }
     Ok(())
 }

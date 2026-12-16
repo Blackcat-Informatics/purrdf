@@ -22,7 +22,7 @@ use purrdf_lex::json::{Object, Value};
 use super::super::json_codec::role_map_json;
 use super::super::loss::record_contract_loss;
 use super::super::util::{validate_compact_term, validate_role_map};
-use super::super::{ProjectionError, ProjectionPackage, validate_absolute_iri};
+use super::super::{ProjectionError, ProjectionPackage};
 use super::json::{
     ResearchObjectPackageProjection, ResearchObjectReadOutcome, canonical_json, ensure_sound,
     json_pointer, normalize_lifted_jsonld, parse_strict_json, require_artifact,
@@ -254,7 +254,7 @@ impl JsonLdProfileVocabulary for CroissantVocabulary {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for CroissantConfig as "struct CroissantConfig" {
+purrdf_model::json_record!(impl FromJson for CroissantConfig as "struct CroissantConfig" {
     "common" => common: required::<ResearchObjectConfig>,
     "context" => context: required::<OfflineJsonLdContext>,
     "vocabulary" => vocabulary: required::<CroissantVocabulary>,
@@ -1327,7 +1327,7 @@ impl Decoder<'_> {
         pointer: &str,
         allow_relative: bool,
     ) -> Result<String, ProjectionError> {
-        if validate_absolute_iri(id, "Croissant entity identity").is_ok() {
+        if purrdf_iri::absolute_verdict(id) == Some(true) {
             return Ok(id.to_owned());
         }
         if !allow_relative {

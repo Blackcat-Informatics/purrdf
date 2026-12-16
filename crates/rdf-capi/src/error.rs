@@ -87,13 +87,20 @@ impl PurrdfError {
     /// the native cause record.
     pub(crate) fn profile(refusal: purrdf_validate::profile::ProfileRefusal) -> Self {
         let mut error = Self::new(PurrdfStatus::InvalidArgument, refusal.to_string());
-        let details = error.details.get_or_insert_with(Box::default);
-        match purrdf_validate::native_error::to_json(&refusal) {
+        error.attach_fields(&refusal);
+        error
+            .details
+            .get_or_insert_with(Box::default)
+            .original_cause = Some(OriginalCause::Profile(refusal));
+        error
+    }
+
+    pub(crate) fn attach_fields(&mut self, cause: &dyn purrdf_lex::error::StructuredError) {
+        let details = self.details.get_or_insert_with(Box::default);
+        match purrdf_validate::native_error::to_json(cause) {
             Ok(record) => details.native_cause_json = Some(sanitized(&record.to_string())),
             Err(failure) => details.inspection_failure = Some(failure),
         }
-        details.original_cause = Some(OriginalCause::Profile(refusal));
-        error
     }
 
     /// Preserve the original native canonicalization cause while mapping host text.

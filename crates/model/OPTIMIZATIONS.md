@@ -154,3 +154,35 @@ bytes separately for JSON and CBOR. The fixture defaults to 256 records.
 Set `PURRDF_MODEL_ROWS` to vary the count. Append `-- --counts` on Linux
 to collect retired user instructions through perf. The input, fixture and
 round-trip comparison are outside each measurement window.
+
+## Record transport and validation
+
+The framed reader grows one reusable buffer up to the payload ceiling plus
+framing. It scans only new bytes for LF through the Lex byte scanner and
+compacts unread bytes when another read is needed. The writer retains one
+frame so a short write or a cancelled asynchronous drain can resume at the
+first unsent byte. Both can retain their largest buffer until dropped.
+The codec's own storage bounds apply separately.
+
+A strict JSON record indexes a borrowed object in a stack array with one
+slot per declared name. Members in declaration order need one name check
+each. A reordered member can require a linear search. Duplicate checks
+remain in field order and the first unknown key stays in document order.
+The compact writer borrows record fields and sequence elements. A custom
+mapping can still supply a JSON value for a subtree. Borrowed compounds
+have the same nesting ceiling as the default JSON reader. The writer checks
+depth before descending and leaves sibling count independent of depth.
+
+Run `cargo bench -p purrdf-model --bench bulk_counts -- --counts` to
+measure contiguous column access. Byte-aligned columns of 8, 16, 32 and
+64 bits dispatch once on width and byte order. The compiler can vectorize
+the resulting slice operations. A bitwise reduction checks narrow integer
+writes before the first store. On overflow a second pass finds the original
+offending value. Strided and bit-packed columns keep the masked access path.
+
+On a Ryzen AI Max+ 395 with the optimized benchmark profile, a contiguous
+column of 4096 unsigned 16-bit values takes 1991 retired user instructions
+to load and 2931 to validate and store. The scalar bulk loop takes 315937
+and 557603 respectively in the same three-operation harness. Signed stores
+use 3946 instructions compared with 565789 for the scalar loop.
+Neither measurement includes fixture construction or any allocation calls.

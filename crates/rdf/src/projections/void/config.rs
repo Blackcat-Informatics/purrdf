@@ -6,18 +6,18 @@ use crate::projections::util::absolute_iri;
 use crate::projections::util::validate_portable_bound;
 use std::collections::{BTreeMap, BTreeSet};
 
-use purrdf_lex::json::{Object, Value};
+use purrdf_lex::json::Value;
 
 use crate::native_codecs::NativeRdfFormat;
 
-use super::super::dataset_description::{format_from_json, format_to_json};
+use super::super::dataset_description::format_from_json;
 use super::super::json_codec::role_map_json;
 use super::super::util::validate_role_map;
 use super::super::{
     ProjectionDirection, ProjectionError, ProjectionLimits, validate_absolute_iri,
     validate_language_tag,
 };
-use purrdf_lex::json::record::{DecodeError, FromJson, Record, ToJson};
+use purrdf_lex::json::record::{DecodeError, FromJson};
 use purrdf_lex::json_string_enum;
 
 /// Exact source graph selected for one VoID input role.
@@ -56,8 +56,13 @@ impl VoidGraphSelector {
 impl FromJson for VoidGraphSelector {
     /// `{"mode": "default-graph"}` or `{"mode": "named-graph", "graph_iri": …}`.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "internally tagged enum RawVoidGraphSelector")?;
-        let selector = match fields.tag("mode", &["default-graph", "named-graph"])? {
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum RawVoidGraphSelector",
+            "mode",
+            &["default-graph", "named-graph"],
+        )?;
+        let selector = match tag {
             "default-graph" => Self::DefaultGraph,
             _ => {
                 let graph_iri: String = fields.required("graph_iri")?;
@@ -70,16 +75,12 @@ impl FromJson for VoidGraphSelector {
     }
 }
 
-impl ToJson for VoidGraphSelector {
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::DefaultGraph => Object::new().with("mode", "default-graph"),
-            Self::NamedGraph { graph_iri } => Object::new()
-                .with("mode", "named-graph")
-                .with("graph_iri", graph_iri.as_str()),
-        })
+purrdf_lex::json_record!(impl ToJson for VoidGraphSelector => |item, fields| {
+    match item {
+        Self::DefaultGraph => fields(&[("mode", &"default-graph")]),
+        Self::NamedGraph { graph_iri } => fields(&[("mode", &"named-graph"), ("graph_iri", graph_iri)]),
     }
-}
+});
 
 /// Complete caller-owned source predicate binding for VoID extraction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,7 +146,7 @@ impl VoidSourceRoles {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for VoidSourceRoles as "struct RawVoidSourceRoles" {
+purrdf_model::json_record!(impl FromJson for VoidSourceRoles as "struct RawVoidSourceRoles" {
     "rdf_type" => rdf_type: required::<String>,
     "header_version" => header_version: required::<String>,
     "header_abstract" => header_abstract: required::<String>,
@@ -323,7 +324,7 @@ impl VoidDatasetPrefix {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for VoidDatasetPrefix as "struct RawVoidDatasetPrefix" {
+purrdf_model::json_record!(impl FromJson for VoidDatasetPrefix as "struct RawVoidDatasetPrefix" {
     "dataset_iri" => dataset_iri: required::<String>,
     "iri_prefix" => iri_prefix: required::<String>,
 } => VoidDatasetPrefix::new);
@@ -373,7 +374,7 @@ impl VoidExternalLinkMapping {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for VoidExternalLinkMapping as "struct RawVoidExternalLinkMapping" {
+purrdf_model::json_record!(impl FromJson for VoidExternalLinkMapping as "struct RawVoidExternalLinkMapping" {
     "source_predicate" => source_predicate: required::<String>,
     "target_predicate" => target_predicate: required::<String>,
 } => VoidExternalLinkMapping::new);
@@ -479,55 +480,43 @@ impl FromJson for VoidStaticValue {
     /// `{"kind": "iri" | "typed-literal" | "language-literal", …}`, each arm
     /// through its validating constructor, and no undeclared member.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "internally tagged enum RawVoidStaticValue")?;
-        let static_value =
-            match fields.tag("kind", &["iri", "typed-literal", "language-literal"])? {
-                "iri" => {
-                    let value: String = fields.required("value")?;
-                    fields.deny_unknown()?;
-                    Self::iri(value)
-                }
-                "typed-literal" => {
-                    let lexical: String = fields.required("lexical")?;
-                    let datatype: String = fields.required("datatype")?;
-                    fields.deny_unknown()?;
-                    Self::typed_literal(lexical, datatype)
-                }
-                _ => {
-                    let lexical: String = fields.required("lexical")?;
-                    let language: String = fields.required("language")?;
-                    let direction = fields.optional_with("direction", direction_from_json)?;
-                    fields.deny_unknown()?;
-                    Self::language_literal(lexical, language, direction)
-                }
-            };
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum RawVoidStaticValue",
+            "kind",
+            &["iri", "typed-literal", "language-literal"],
+        )?;
+        let static_value = match tag {
+            "iri" => {
+                let value: String = fields.required("value")?;
+                fields.deny_unknown()?;
+                Self::iri(value)
+            }
+            "typed-literal" => {
+                let lexical: String = fields.required("lexical")?;
+                let datatype: String = fields.required("datatype")?;
+                fields.deny_unknown()?;
+                Self::typed_literal(lexical, datatype)
+            }
+            _ => {
+                let lexical: String = fields.required("lexical")?;
+                let language: String = fields.required("language")?;
+                let direction = fields.optional_with("direction", direction_from_json)?;
+                fields.deny_unknown()?;
+                Self::language_literal(lexical, language, direction)
+            }
+        };
         Ok(static_value?)
     }
 }
 
-impl ToJson for VoidStaticValue {
-    /// `kind` first, then the arm's members; an absent direction is `null`.
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::Iri { value } => Object::new()
-                .with("kind", "iri")
-                .with("value", value.as_str()),
-            Self::TypedLiteral { lexical, datatype } => Object::new()
-                .with("kind", "typed-literal")
-                .with("lexical", lexical.as_str())
-                .with("datatype", datatype.as_str()),
-            Self::LanguageLiteral {
-                lexical,
-                language,
-                direction,
-            } => Object::new()
-                .with("kind", "language-literal")
-                .with("lexical", lexical.as_str())
-                .with("language", language.as_str())
-                .with("direction", direction_to_json(*direction)),
-        })
+purrdf_lex::json_record!(impl ToJson for VoidStaticValue => |item, fields| {
+    match item {
+        Self::Iri { value } => fields(&[("kind", &"iri"), ("value", value)]),
+        Self::TypedLiteral { lexical, datatype } => fields(&[("kind", &"typed-literal"), ("lexical", lexical), ("datatype", datatype)]),
+        Self::LanguageLiteral { lexical, language, direction } => fields(&[("kind", &"language-literal"), ("lexical", lexical), ("language", language), ("direction", &direction_to_json(*direction))]),
     }
-}
+});
 
 /// One caller-authored statement whose subject is the described dataset IRI.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -562,7 +551,7 @@ impl VoidStaticStatement {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for VoidStaticStatement as "struct RawVoidStaticStatement" {
+purrdf_model::json_record!(impl FromJson for VoidStaticStatement as "struct RawVoidStaticStatement" {
     "predicate" => predicate: required::<String>,
     "object" => object: required,
 } => VoidStaticStatement::new);
@@ -677,7 +666,7 @@ impl VoidExecutionLimits {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for VoidExecutionLimits as "struct RawVoidExecutionLimits" {
+purrdf_model::json_record!(impl FromJson for VoidExecutionLimits as "struct RawVoidExecutionLimits" {
     "max_input_records" => max_input_records: required,
     "max_output_records" => max_output_records: required,
     "max_partitions" => max_partitions: required,
@@ -1030,7 +1019,30 @@ impl FromJson for VoidConfig {
     /// (absent or `null` for none) through
     /// [`VoidConfig::with_document_base_iri`].
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "struct RawVoidConfig")?;
+        let index = purrdf_model::json::index(
+            value,
+            "struct RawVoidConfig",
+            &[
+                "format",
+                "dataset_iri",
+                "generated_resource_base_iri",
+                "header_subject_iri",
+                "source_roles",
+                "header_graph",
+                "alignment_graph",
+                "metadata_graph",
+                "data_graphs",
+                "vocabulary",
+                "local_datasets",
+                "external_datasets",
+                "external_links",
+                "static_statements",
+                "limits",
+                "execution_limits",
+                "document_base_iri",
+            ],
+        )?;
+        let mut fields = index.reader()?;
         let format = format_from_json(&mut fields, "format")?;
         let dataset_iri: String = fields.required("dataset_iri")?;
         let generated_resource_base_iri: String = fields.required("generated_resource_base_iri")?;
@@ -1071,33 +1083,25 @@ impl FromJson for VoidConfig {
     }
 }
 
-impl ToJson for VoidConfig {
-    fn to_json(&self) -> Value {
-        Value::Object(
-            Object::new()
-                .with("format", format_to_json(self.format))
-                .with("dataset_iri", self.dataset_iri.as_str())
-                .with(
-                    "generated_resource_base_iri",
-                    self.generated_resource_base_iri.as_str(),
-                )
-                .with("header_subject_iri", self.header_subject_iri.as_str())
-                .with("source_roles", self.source_roles.to_json())
-                .with("header_graph", self.header_graph.to_json())
-                .with("alignment_graph", self.alignment_graph.to_json())
-                .with("metadata_graph", self.metadata_graph.to_json())
-                .with("data_graphs", self.data_graphs.to_json())
-                .with("vocabulary", self.vocabulary.to_json())
-                .with("local_datasets", self.local_datasets.to_json())
-                .with("external_datasets", self.external_datasets.to_json())
-                .with("external_links", self.external_links.to_json())
-                .with("static_statements", self.static_statements.to_json())
-                .with("limits", self.limits.to_json())
-                .with("execution_limits", self.execution_limits.to_json())
-                .with("document_base_iri", self.document_base_iri.to_json()),
-        )
-    }
-}
+purrdf_lex::json_record!(impl ToJson for VoidConfig => |config, fields| {
+    fields(&[("format", &config.format.id()),
+("dataset_iri", &config.dataset_iri),
+("generated_resource_base_iri", &config.generated_resource_base_iri),
+("header_subject_iri", &config.header_subject_iri),
+("source_roles", &config.source_roles),
+("header_graph", &config.header_graph),
+("alignment_graph", &config.alignment_graph),
+("metadata_graph", &config.metadata_graph),
+("data_graphs", &config.data_graphs),
+("vocabulary", &config.vocabulary),
+("local_datasets", &config.local_datasets),
+("external_datasets", &config.external_datasets),
+("external_links", &config.external_links),
+("static_statements", &config.static_statements),
+("limits", &config.limits),
+("execution_limits", &config.execution_limits),
+("document_base_iri", &config.document_base_iri)])
+});
 
 #[cfg(test)]
 mod tests {

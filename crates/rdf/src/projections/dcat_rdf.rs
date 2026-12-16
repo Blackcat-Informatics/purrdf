@@ -10,11 +10,11 @@ use std::sync::Arc;
 use purrdf_core::{
     DatasetView, LossLedger, RdfDataset, RdfDatasetBuilder, RdfLiteral, check_ledger_sound,
 };
-use purrdf_lex::json::{Object, Value};
+use purrdf_lex::json::Value;
 
 use crate::native_codecs::NativeRdfFormat;
 
-use super::dataset_description::{format_from_json, format_to_json, serialize_description};
+use super::dataset_description::{format_from_json, serialize_description};
 use super::research_object::{
     DCAT_PROFILE, DcatConfig, DcatRole, ResearchActivity, ResearchAgent, ResearchChecksum,
     ResearchField, ResearchObjectModel, ResearchRecordSet, ResearchResource, ResearchRole,
@@ -25,7 +25,7 @@ use super::{
     ConstructViewConfig, ProjectionError, ProjectionLimits, RdfDescriptionProjection,
     project_construct_view, stable_identifier, validate_absolute_iri,
 };
-use purrdf_lex::json::record::{DecodeError, FromJson, Record, ToJson};
+use purrdf_lex::json::record::{DecodeError, FromJson};
 
 /// Mandatory target-core vocabulary and output bound for mapped DCAT RDF.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +100,7 @@ impl DcatRdfMappingConfig {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for DcatRdfMappingConfig as "struct RawDcatRdfMappingConfig" {
+purrdf_model::json_record!(impl FromJson for DcatRdfMappingConfig as "struct RawDcatRdfMappingConfig" {
     "dcat" => dcat: required,
     "rdf_type" => rdf_type: required::<String>,
     "xsd_string" => xsd_string: required::<String>,
@@ -145,7 +145,12 @@ const DCAT_RDF_SOURCE_MODES: &[&str] = &["mapped", "construct"];
 impl FromJson for DcatRdfSource {
     /// `{"mode": "mapped" | "construct", "config": …}`, and no other member.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "adjacently tagged enum DcatRdfSource")?;
+        let index = purrdf_model::json::index(
+            value,
+            "adjacently tagged enum DcatRdfSource",
+            &["mode", "config"],
+        )?;
+        let mut fields = index.reader()?;
         let mode = fields.tag("mode", DCAT_RDF_SOURCE_MODES)?;
         let config = fields
             .raw("config")?
@@ -159,19 +164,21 @@ impl FromJson for DcatRdfSource {
     }
 }
 
-impl ToJson for DcatRdfSource {
-    fn to_json(&self) -> Value {
-        let (mode, config) = match self {
-            Self::Mapped(config) => ("mapped", config.to_json()),
-            Self::Construct(config) => ("construct", config.to_json()),
-        };
-        Value::Object(Object::new().with("mode", mode).with("config", config))
+purrdf_lex::json_record!(impl ToJson for DcatRdfSource => |source, fields| {
+    match source {
+        Self::Mapped(config) => fields(&[("mode", &"mapped"), ("config", config)]),
+        Self::Construct(config) => fields(&[("mode", &"construct"), ("config", config)]),
     }
-}
+});
 
 impl FromJson for DcatRdfConfig {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "struct RawDcatRdfConfig")?;
+        let index = purrdf_model::json::index(
+            value,
+            "struct RawDcatRdfConfig",
+            &["format", "source", "document_base_iri"],
+        )?;
+        let mut fields = index.reader()?;
         let format = format_from_json(&mut fields, "format")?;
         let source = fields.required("source")?;
         let document_base_iri = fields.optional("document_base_iri")?;
@@ -180,16 +187,11 @@ impl FromJson for DcatRdfConfig {
     }
 }
 
-impl ToJson for DcatRdfConfig {
-    fn to_json(&self) -> Value {
-        Value::Object(
-            Object::new()
-                .with("format", format_to_json(self.format))
-                .with("source", self.source.to_json())
-                .with("document_base_iri", self.document_base_iri.to_json()),
-        )
-    }
-}
+purrdf_lex::json_record!(impl ToJson for DcatRdfConfig => |config, fields| {
+    fields(&[("format", &config.format.id()),
+("source", &config.source),
+("document_base_iri", &config.document_base_iri)])
+});
 
 impl DcatRdfConfig {
     /// Construct a native DCAT RDF policy with no inferred syntax or mapping.
@@ -473,14 +475,11 @@ impl DcatEmitter<'_> {
             self.push_iri(&record_set.id, DcatRole::Field, &field.id)?;
         }
         for row in &record_set.rows {
-            let bytes = canonical_json_bounded(
+            let lexical = super::util::canonical_string_bounded(
                 row,
                 self.config.dcat().common().limits(),
                 "DCAT RDF inline row",
             )?;
-            let lexical = std::str::from_utf8(&bytes)
-                .expect("canonical JSON is UTF-8")
-                .to_owned();
             self.push_literal(
                 &record_set.id,
                 DcatRole::Records,

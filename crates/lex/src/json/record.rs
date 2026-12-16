@@ -611,10 +611,52 @@ pub trait FromJsonNative: Sized {
     ) -> Result<Self, DecodeError>;
 }
 
+/// One level of a JSON record, borrowed for the duration of a writer call.
+/// Field order, omissions and number spellings match [`ToJson::to_json`].
+pub enum JsonView<'a, 'item> {
+    /// Members in declaration order.
+    Record(&'a [(&'static str, &'a dyn ToJson)]),
+    /// Elements in wire order.
+    Sequence(&'a mut dyn Iterator<Item = &'item dyn ToJson>),
+    /// Unescaped text.
+    Text(&'a str),
+    /// An exact integer.
+    Integer(i128),
+    /// A native JSON value with its original member order and number lexemes.
+    Value(&'a Value),
+}
+
+impl fmt::Debug for JsonView<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Record(fields) => f
+                .debug_struct("Record")
+                .field("members", &fields.len())
+                .finish(),
+            Self::Sequence(_) => f.debug_struct("Sequence").finish_non_exhaustive(),
+            Self::Text(text) => text.fmt(f),
+            Self::Integer(value) => value.fmt(f),
+            Self::Value(value) => value.fmt(f),
+        }
+    }
+}
+
+/// Destination for a borrowed record or one of its members.
+pub type JsonVisitor<'a> = dyn FnMut(JsonView<'_, '_>) -> Result<(), super::WriteError> + 'a;
+
 /// A type written as a JSON value.
 pub trait ToJson {
     /// The value, members in the type's declared order.
     fn to_json(&self) -> Value;
+
+    /// Present exactly one JSON value to the destination. A custom mapping
+    /// can lend its fields or supply its native value tree.
+    ///
+    /// # Errors
+    /// Returns the destination's byte limit or storage refusal.
+    fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+        emit(JsonView::Value(&self.to_json()))
+    }
 }
 
 /// A type that names a JSON object member: a string, or a closed enum spelled
@@ -743,11 +785,39 @@ pub fn into_owned(mut value: Value) -> Owned {
 /// [`Record::deny_unknown`] then refuses whatever is left. A refusal raised
 /// while reading a member carries that member's name in its pointer.
 pub struct Record<'a> {
+    fields: Fields<'a>,
     object: &'a Object,
     taken: Vec<&'static str>,
     allocation: Option<&'a dyn RecordAllocation>,
 }
 purrdf_hash::debug_non_exhaustive!(Record<'_> { taken });
+
+/// One declared member of a closed record, before typed conversion.
+#[derive(Debug, Clone, Copy)]
+pub enum Member<'a> {
+    /// The document omits this field.
+    Absent,
+    /// Exactly one occurrence, including explicit null.
+    Present(&'a Value),
+    /// The member occurs more than once.
+    Duplicate,
+}
+
+enum Fields<'a> {
+    Indexed(Declared<'a>),
+    // Internally tagged records discover the field set after reading the tag.
+    Inline {
+        names: [&'static str; 6],
+        len: usize,
+    },
+    Dynamic,
+}
+
+struct Declared<'a> {
+    names: &'static [&'static str],
+    slots: std::slice::Iter<'a, Member<'a>>,
+    unknown: Option<(&'a str, &'a Value)>,
+}
 
 impl Drop for Record<'_> {
     fn drop(&mut self) {
@@ -783,6 +853,14 @@ impl<'a> Record<'a> {
         match value {
             Value::Object(object) => Ok(Self {
                 object,
+                fields: if allocation.is_some() {
+                    Fields::Dynamic
+                } else {
+                    Fields::Inline {
+                        names: [""; 6],
+                        len: 0,
+                    }
+                },
                 taken: Vec::new(),
                 allocation,
             }),
@@ -790,6 +868,28 @@ impl<'a> Record<'a> {
                 other, expecting, allocation,
             )),
         }
+    }
+
+    /// Read an object indexed in declaration order. Supply one slot per name
+    /// and the first undeclared member in document order, if any.
+    /// Read every declared field once in order before checking unknown names.
+    ///
+    /// # Errors
+    /// Returns the original record type refusal for a non-object.
+    pub fn indexed(
+        value: &'a Value,
+        expecting: &str,
+        names: &'static [&'static str],
+        slots: &'a [Member<'a>],
+        unknown: Option<(&'a str, &'a Value)>,
+    ) -> Result<Self, DecodeError> {
+        let mut record = Self::new(value, expecting)?;
+        record.fields = Fields::Indexed(Declared {
+            names,
+            slots: slots.iter(),
+            unknown,
+        });
+        Ok(record)
     }
 
     /// Read a native primitive through the original record law.
@@ -825,17 +925,54 @@ impl<'a> Record<'a> {
     /// Returns `duplicate field`, at the member, when the object writes `name`
     /// twice.
     pub fn raw(&mut self, name: &'static str) -> Result<Option<&'a Value>, DecodeError> {
+        if let Fields::Indexed(indexed) = &mut self.fields {
+            let position = indexed.names.len().checked_sub(indexed.slots.len());
+            if position.and_then(|i| indexed.names.get(i)).copied() != Some(name) {
+                return Err(DecodeError::unknown_field(name, indexed.names));
+            }
+            return match indexed.slots.next() {
+                Some(Member::Present(value)) => Ok(Some(*value)),
+                Some(Member::Absent) => Ok(None),
+                Some(Member::Duplicate) => Err(DecodeError::duplicate_field(name).within(name)),
+                None => Err(DecodeError::missing_field(name)),
+            };
+        }
         match self.allocation {
             Some(allocation) => allocation
                 .take(&mut self.taken, name)
                 .map_err(DecodeError::from_storage)?,
-            None => self.taken.push(name),
+            None => {
+                if let Fields::Inline { names, len } = &mut self.fields {
+                    if let Some(slot) = names.get_mut(*len) {
+                        *slot = name;
+                        *len += 1;
+                    } else {
+                        let mut resident = crate::allocation::Resident;
+                        let mut memory = crate::allocation::Memory::new(&mut resident);
+                        memory
+                            .reserve(&mut self.taken, names.len() * 2)
+                            .map_err(DecodeError::from_storage)?;
+                        self.taken.extend_from_slice(names);
+                        self.taken.push(name);
+                        self.fields = Fields::Dynamic;
+                    }
+                } else {
+                    crate::allocation::Memory::resume(
+                        &mut crate::allocation::Resident,
+                        self.taken.capacity() * size_of::<&str>(),
+                    )
+                    .push(&mut self.taken, name)
+                    .map_err(DecodeError::from_storage)?;
+                }
+            }
         }
-        if self.object.count(name) > 1 {
+        let mut members = self.object.iter().filter(|(key, _)| *key == name);
+        let value = members.next().map(|(_, value)| value);
+        if members.next().is_some() {
             return Err(DecodeError::duplicate_field_native(name, self.allocation)
                 .within_native(name, self.allocation));
         }
-        Ok(self.object.get(name))
+        Ok(value)
     }
 
     /// A mandatory member.
@@ -938,19 +1075,30 @@ impl<'a> Record<'a> {
         match self.first_unknown() {
             Some((name, _)) => Err(DecodeError::unknown_field_native(
                 name,
-                &self.taken,
+                self.declared_names(),
                 self.allocation,
             )),
             None => Ok(()),
         }
     }
 
+    fn declared_names(&self) -> &[&'static str] {
+        match &self.fields {
+            Fields::Indexed(index) => index.names,
+            Fields::Inline { names, len } => &names[..*len],
+            Fields::Dynamic => &self.taken,
+        }
+    }
+
     /// The first undeclared member in original object order, with its native value.
     /// This borrows the original input without rendering or decoding it again.
     pub fn first_unknown(&self) -> Option<(&'a str, &'a Value)> {
+        if let Fields::Indexed(index) = &self.fields {
+            return index.unknown;
+        }
         self.object
             .iter()
-            .find(|(name, _)| !self.taken.contains(&name.as_str()))
+            .find(|(name, _)| !self.declared_names().contains(&name.as_str()))
             .map(|(name, value)| (name.as_str(), value))
     }
 }
@@ -1057,6 +1205,10 @@ macro_rules! json_string_enum {
             fn to_json(&self) -> $crate::json::Value {
                 $crate::json::Value::from(self.json_str())
             }
+
+            fn visit_json(&self, emit: &mut $crate::json::record::JsonVisitor<'_>) -> Result<(), $crate::json::WriteError> {
+                emit($crate::json::record::JsonView::Text(self.json_str()))
+            }
         }
 
         impl $crate::json::record::JsonKey for $type {
@@ -1090,6 +1242,9 @@ macro_rules! json_string_enum {
 /// (`required`, `optional`, `defaulted`), optionally turbofished with the
 /// member's type when the constructor alone cannot infer it.
 ///
+/// * `impl ToJson for T => |value, fields| { … }` passes a slice of name and
+///   borrowed member pairs to `fields` exactly once. A tagged union can select
+///   members by variant. The same declaration builds trees and feeds writers.
 /// * `impl ToJson for T { "name" => field, … }` writes the members in order,
 ///   each through its own [`ToJson`](crate::json::record::ToJson).
 /// * `impl FromJson for T as "struct T" { "name" => field: required, … }`
@@ -1120,6 +1275,27 @@ macro_rules! json_string_enum {
 /// ```
 #[macro_export]
 macro_rules! json_record {
+    (impl ToJson for $type:ty => |$this:ident, $fields:ident| $body:block) => {
+        impl $crate::json::record::ToJson for $type {
+            fn to_json(&self) -> $crate::json::Value {
+                let $this = self;
+                let $fields = |members: &[(&'static str, &dyn $crate::json::record::ToJson)]| {
+                    $crate::json::Value::Object(members.iter()
+                        .map(|(key, value)| ((*key).to_owned(), value.to_json()))
+                        .collect())
+                };
+                $body
+            }
+
+            fn visit_json(&self, emit: &mut $crate::json::record::JsonVisitor<'_>) -> Result<(), $crate::json::WriteError> {
+                let $this = self;
+                let mut $fields = |members: &[(&'static str, &dyn $crate::json::record::ToJson)]| {
+                    emit($crate::json::record::JsonView::Record(members))
+                };
+                $body
+            }
+        }
+    };
     (impl ToJson for $type:ty { $($name:expr => $field:ident),* $(,)? }) => {
         impl $crate::json::record::ToJson for $type {
             fn to_json(&self) -> $crate::json::Value {
@@ -1128,9 +1304,20 @@ macro_rules! json_record {
                         $(.with($name, $crate::json::record::ToJson::to_json(&self.$field)))*,
                 )
             }
+
+            fn visit_json(&self, emit: &mut $crate::json::record::JsonVisitor<'_>) -> Result<(), $crate::json::WriteError> {
+                emit($crate::json::record::JsonView::Record(&[$(($name, &self.$field)),*]))
+            }
         }
     };
-    (impl FromJson for $type:ty as $expecting:literal {
+    (@open $value:ident $record:ident $expecting:literal [$($name:expr),*]) => {
+        let mut $record = $crate::json::record::Record::new($value, $expecting)?;
+    };
+    (@open $value:ident $record:ident $expecting:literal [$($name:expr),*] $index:path) => {
+        let slots = $index($value, $expecting, &[$($name),*])?;
+        let mut $record = slots.reader()?;
+    };
+    ($(@index $index:path,)? impl FromJson for $type:ty as $expecting:literal {
         $($name:expr => $field:ident : $reader:ident $(::<$member:ty>)?),* $(,)?
     } $(=> $constructor:path)?) => {
         impl $crate::json::record::FromJson for $type {
@@ -1141,7 +1328,7 @@ macro_rules! json_record {
             fn from_json(
                 value: &$crate::json::Value,
             ) -> Result<Self, $crate::json::record::DecodeError> {
-                let mut record = $crate::json::record::Record::new(value, $expecting)?;
+                $crate::json_record!(@open value record $expecting [$($name),*] $($index)?);
                 $(let $field $(: $member)? = record.$reader($name)?;)*
                 record.deny_unknown()?;
                 $crate::json_record!(@build $($constructor)? { $($field),* })
@@ -1154,11 +1341,11 @@ macro_rules! json_record {
     (@build $constructor:path { $($field:ident),* }) => {
         Ok($constructor($($field),*)?)
     };
-    ($type:ty as $expecting:literal {
+    ($(@index $index:path,)? $type:ty as $expecting:literal {
         $($name:expr => $field:ident : $reader:ident $(::<$member:ty>)?),* $(,)?
     } $(=> $constructor:path)?) => {
         $crate::json_record!(impl ToJson for $type { $($name => $field),* });
-        $crate::json_record!(impl FromJson for $type as $expecting {
+        $crate::json_record!($(@index $index,)? impl FromJson for $type as $expecting {
             $($name => $field : $reader $(::<$member>)?),*
         } $(=> $constructor)?);
     };
@@ -1199,12 +1386,20 @@ impl FromJson for String {
 }
 
 impl ToJson for String {
+    fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+        emit(JsonView::Text(self))
+    }
+
     fn to_json(&self) -> Value {
         Value::from(self.as_str())
     }
 }
 
 impl ToJson for str {
+    fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+        emit(JsonView::Text(self))
+    }
+
     fn to_json(&self) -> Value {
         Value::from(self)
     }
@@ -1253,7 +1448,10 @@ impl ToJson for bool {
 }
 
 macro_rules! json_integer {
-    ($($type:ty => $expecting:literal),+ $(,)?) => {$(
+    (@wide usize, $value:expr) => { $value as i128 };
+    (@wide isize, $value:expr) => { $value as i128 };
+    (@wide $type:ident, $value:expr) => { i128::from($value) };
+    ($($type:ident => $expecting:literal),+ $(,)?) => {$(
         impl FromJson for $type {
             fn from_json(value: &Value) -> Result<Self, DecodeError> {
                 Self::from_json_native(value, None)
@@ -1273,6 +1471,9 @@ macro_rules! json_integer {
         }
         impl ToJson for $type {
             fn to_json(&self) -> Value { Value::from(*self) }
+            fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+                emit(JsonView::Integer(json_integer!(@wide $type, *self)))
+            }
         }
     )+};
 }
@@ -1353,6 +1554,10 @@ impl FromJson for Value {
 }
 
 impl ToJson for Value {
+    fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+        emit(JsonView::Value(self))
+    }
+
     fn to_json(&self) -> Value {
         self.clone()
     }
@@ -1382,6 +1587,13 @@ impl<T: FromJson> FromJson for Option<T> {
 }
 
 impl<T: ToJson> ToJson for Option<T> {
+    fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+        match self {
+            Some(value) => value.visit_json(emit),
+            None => emit(JsonView::Value(&Value::Null)),
+        }
+    }
+
     fn to_json(&self) -> Value {
         self.as_ref().map_or(Value::Null, ToJson::to_json)
     }
@@ -1394,12 +1606,20 @@ impl<T: FromJson> FromJson for Box<T> {
 }
 
 impl<T: ToJson + ?Sized> ToJson for Box<T> {
+    fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+        (**self).visit_json(emit)
+    }
+
     fn to_json(&self) -> Value {
         (**self).to_json()
     }
 }
 
 impl<T: ToJson + ?Sized> ToJson for &T {
+    fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+        (**self).visit_json(emit)
+    }
+
     fn to_json(&self) -> Value {
         (**self).to_json()
     }
@@ -1412,18 +1632,32 @@ impl<T: FromJson> FromJson for Vec<T> {
 }
 
 impl<T: ToJson> ToJson for Vec<T> {
+    fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+        self.as_slice().visit_json(emit)
+    }
+
     fn to_json(&self) -> Value {
         self.as_slice().to_json()
     }
 }
 
 impl<T: ToJson> ToJson for [T] {
+    fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+        emit(JsonView::Sequence(
+            &mut self.iter().map(|item| item as &dyn ToJson),
+        ))
+    }
+
     fn to_json(&self) -> Value {
         Value::Array(self.iter().map(ToJson::to_json).collect())
     }
 }
 
 impl<T: ToJson, const N: usize> ToJson for [T; N] {
+    fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+        self.as_slice().visit_json(emit)
+    }
+
     fn to_json(&self) -> Value {
         self.as_slice().to_json()
     }
@@ -1439,6 +1673,12 @@ impl<T: FromJson + Ord> FromJson for BTreeSet<T> {
 }
 
 impl<T: ToJson> ToJson for BTreeSet<T> {
+    fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+        emit(JsonView::Sequence(
+            &mut self.iter().map(|item| item as &dyn ToJson),
+        ))
+    }
+
     fn to_json(&self) -> Value {
         Value::Array(self.iter().map(ToJson::to_json).collect())
     }
@@ -1479,6 +1719,12 @@ macro_rules! json_tuple {
             fn to_json(&self) -> Value {
                 let ($($name,)+) = self;
                 Value::Array(vec![$($name.to_json()),+])
+            }
+
+            #[allow(non_snake_case)]
+            fn visit_json(&self, emit: &mut JsonVisitor<'_>) -> Result<(), super::WriteError> {
+                let ($($name,)+) = self;
+                emit(JsonView::Sequence(&mut [$($name as &dyn ToJson),+].into_iter()))
             }
         }
     )+};

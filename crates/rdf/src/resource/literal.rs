@@ -148,7 +148,7 @@ pub(super) fn parse_scalar(
         }
         (XsdValue::Boolean(value), Shape::Bool) => Scalar::Bool(value),
         (XsdValue::Integer { value, .. }, Shape::Signed(_)) => {
-            Scalar::Signed(value.to_i128().map_err(|_| ValueError::Representation)?)
+            Scalar::Signed(value.to_i128().map_err(ValueError::Integer)?)
         }
         (XsdValue::Integer { value, .. }, Shape::Unsigned(_)) => {
             // The magnitude is read from the binary limbs, so a value above

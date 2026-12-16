@@ -211,3 +211,14 @@ text by reference and take ownership of decoded binary storage.
 `NativeTerm` and `ResourceRef` use native terms in graph operations.
 Their document representations require storage for a flat sequence of
 term parts. Only an explicit follow operation reads the linked resource.
+
+## Projection and visualization JSON
+
+Fixed records use the model field index. Internally tagged variants read
+the tag first and declare only the fields of the selected variant. The
+compact writer borrows fields for projection packages, terms and visual
+exports. Dynamic metadata can still require a JSON subtree. The byte limit
+covers escaped output. A refusal retains the field pointer and its native
+cause for inspection before rendering. Absolute IRI validation scans the
+borrowed text. A choice between a URL and another representation uses the
+allocation-free lexical verdict, so it needs no diagnostic storage.

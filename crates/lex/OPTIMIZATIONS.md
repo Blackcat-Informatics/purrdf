@@ -121,3 +121,12 @@ that one release. Use `PURRDF_LEX_ROWS` to set the batch size and
 and overflow share the ordered index. Duplicate detection compares decoded
 names across both stores. Use the default zero slots for large or deeply
 nested objects where per-frame storage dominates.
+
+## Strict JSON records
+
+A model index provides borrowed field slots to the strict reader. A record
+with a variant-dependent field set tracks six names inline and admits
+overflow storage on demand. A caller-supplied allocation account still sees
+all dynamic name storage. The borrowed JSON visitor exposes declared fields,
+sequence members and text to a compact writer without cloning a value tree. The `json-record-depth` capacity reports
+the number of open borrowed containers.

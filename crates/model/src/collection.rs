@@ -75,8 +75,17 @@ impl<'de, T: Decode<'de> + Describe, const N: usize> Decode<'de> for [T; N] {
         else {
             return Err(ModelError::mismatch(path, "sequence"));
         };
-        if members.is_some_and(|count| count != N) {
-            return Err(ModelError::mismatch(path, "array of the declared length"));
+        if let Some(actual) = members
+            && actual != N
+        {
+            return Err(ModelError::detailed(
+                path,
+                "array of the declared length",
+                crate::Detail::Count {
+                    declared: N,
+                    actual,
+                },
+            ));
         }
         let mut values = Vec::new();
         // N comes from the destination type, never an unchecked wire length.
@@ -147,8 +156,8 @@ macro_rules! tuples {
                 else {
                     return Err(ModelError::mismatch(path, "tuple"));
                 };
-                if members.is_some_and(|count| count != [$($index),+].len()) {
-                    return Err(ModelError::mismatch(path, "tuple of the declared arity"));
+                if let Some(actual) = members && actual != [$($index),+].len() {
+                    return Err(ModelError::detailed(path, "tuple of the declared arity", crate::Detail::Count { declared: [$($index),+].len(), actual }));
                 }
                 let mut ended = false;
                 let value = ($(tuple_member::<$member>(&mut ended, &path.index($index), reader)?,)+);

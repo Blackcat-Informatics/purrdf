@@ -106,3 +106,8 @@ report-only, and they are not production paths.
 Validation retains the parsed dataset for shared indexed probes, including
 runs with query governors or XPath patterns. Reuse a shapes product across
 invocations to avoid repeated shape preparation.
+
+## SHACL product errors
+
+Product validation forwards request refusals through the native error
+chain. Command output formats the refusal at the presentation boundary.

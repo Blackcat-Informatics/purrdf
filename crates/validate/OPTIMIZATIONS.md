@@ -105,3 +105,10 @@ bench target.
 Validation retains the parsed dataset and binds the prepared shapes to a
 shared view. Matching validation options reuse the preparation. A request
 with different options creates its own configured preparation.
+
+## Validation refusals and reasoning limits
+
+Product validation retains the original request refusal in shared storage.
+Structured inspection borrows it before any host formatting. Positive
+reasoning limits use a six-field model index and retain the exact decimal
+string and parse error when conversion fails.

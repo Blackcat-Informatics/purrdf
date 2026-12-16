@@ -1073,8 +1073,7 @@ fn intern_term_row(
                     "object_id",
                 ],
             )?;
-            validate_absolute_iri(&row.value, "term IRI")
-                .map_err(|error| ProjectionError::term(error.message()))?;
+            validate_absolute_iri(&row.value, "term IRI").map_err(ProjectionError::into_term)?;
             builder.intern_iri_with_memory(&row.value, memory)?
         }
         "blank" => {

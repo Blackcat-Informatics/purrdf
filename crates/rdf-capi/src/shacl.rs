@@ -2054,7 +2054,10 @@ fn product_error(refusal: &ShapesProductRefusal) -> PurrdfError {
             &refusal.to_string(),
         );
     }
-    PurrdfError::product(refusal.dimension_label(), refusal.to_string()).retaining_cause(refusal)
+    let mut error = PurrdfError::product(refusal.dimension_label(), refusal.to_string())
+        .retaining_cause(refusal);
+    error.attach_fields(refusal);
+    error
 }
 
 /// Borrow `len` bytes at `product`, refusing a null pointer by name.

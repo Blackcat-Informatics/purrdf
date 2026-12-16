@@ -401,6 +401,73 @@ fn typed_scalar_and_bulk_writes_round_trip() {
     purrdf_testkit::assert_golden!("layout_kinds_32.hex", &hex_dump(image.as_bytes()));
 }
 
+/// Dense lanes have the scalar byte order and sign extension even on a
+/// partial run with a tail. A late overflow cannot commit an earlier lane.
+#[test]
+fn dense_columns_agree_with_individual_elements() {
+    for bits in [8_u8, 16, 32, 64] {
+        for big_endian in [false, true] {
+            let gap = u64::from(bits) * 39;
+            let layout = compile(LayoutSpec {
+                schema: SchemaSpec {
+                    fields: vec![
+                        FieldSpec::new(1, "u".into(), KindSpec::Unsigned { bits }, Some(39)),
+                        FieldSpec::new(2, "s".into(), KindSpec::Signed { bits }, Some(39)),
+                    ],
+                    records: vec![],
+                    dictionaries: vec![],
+                    tables: vec![],
+                },
+                physical: PhysicalSpec {
+                    size: gap / 4,
+                    placements: vec![
+                        PlacementSpec {
+                            big_endian,
+                            ..place(1, 0, 0)
+                        },
+                        PlacementSpec {
+                            big_endian,
+                            ..place(2, gap, 0)
+                        },
+                    ],
+                    reserved: vec![],
+                },
+            });
+            let u = layout.field(1).unwrap();
+            let s = layout.field(2).unwrap();
+            let mut image = StateImage::new(layout, INSTANCE).unwrap();
+            let max = u64::MAX >> (64 - bits);
+            let min = i64::MIN >> (64 - bits);
+            let unsigned = std::array::from_fn::<_, 37, _>(|i| max - i as u64);
+            let signed = std::array::from_fn::<_, 37, _>(|i| min + i64::try_from(i).unwrap());
+            image.write_unsigned(u, 1, &unsigned).unwrap();
+            image.write_signed(s, 1, &signed).unwrap();
+            if bits < 64 {
+                assert!(matches!(
+                    image.write_unsigned(u, 1, &[0, max + 1]),
+                    Err(AccessError::Overflow { .. })
+                ));
+                assert!(matches!(
+                    image.write_signed(s, 1, &[0, min - 1]),
+                    Err(AccessError::Overflow { .. })
+                ));
+            }
+            let mut u_out = [0; 37];
+            let mut s_out = [0; 37];
+            image.read_unsigned(u, 1, &mut u_out).unwrap();
+            image.read_signed(s, 1, &mut s_out).unwrap();
+            assert_eq!(u_out, unsigned);
+            assert_eq!(s_out, signed);
+            for (i, (a, b)) in (1..).zip(unsigned.into_iter().zip(signed)) {
+                assert_eq!(image.read(u, i).unwrap(), Some(Value::Unsigned(a)));
+                assert_eq!(image.read(s, i).unwrap(), Some(Value::Signed(b)));
+            }
+            assert_eq!(image.read(u, 0).unwrap(), Some(Value::Unsigned(0)));
+            assert_eq!(image.read(s, 38).unwrap(), Some(Value::Signed(0)));
+        }
+    }
+}
+
 /// Every refused write leaves every byte of the image unchanged, and its
 /// valid neighbour succeeds.
 #[test]

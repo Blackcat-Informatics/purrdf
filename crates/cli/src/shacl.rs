@@ -213,7 +213,8 @@ pub(crate) fn pack(
                     "--base",
                 )
             }
-            refusal @ purrdf_validate::ShapesProductRefusal::Admission(_) => {
+            refusal @ (purrdf_validate::ShapesProductRefusal::Admission(_)
+            | purrdf_validate::ShapesProductRefusal::Request(_)) => {
                 refusal_error(&format!("--shapes {shapes}"), &refusal)
             }
         })

@@ -118,7 +118,10 @@ impl Writer {
             return Err(ModelError::malformed(
                 path,
                 "bounded YAML output",
-                Refusal::Output { limit },
+                Refusal::Output {
+                    attempted: self.output.len() as u128 + text.len() as u128,
+                    limit,
+                },
             ));
         }
         self.scratch
@@ -294,10 +297,15 @@ impl Writer {
             Scalar::Float64(value) if value.is_finite() => {
                 self.display(path, &format_args!("{value:e}"))
             }
-            Scalar::Float32(_) | Scalar::Float64(_) => Err(ModelError::malformed(
+            Scalar::Float32(value) => Err(ModelError::malformed(
                 path,
                 "finite YAML float",
-                Refusal::Number,
+                crate::json::NumberFailure::Float32(value.to_bits()),
+            )),
+            Scalar::Float64(value) => Err(ModelError::malformed(
+                path,
+                "finite YAML float",
+                crate::json::NumberFailure::Float64(value.to_bits()),
             )),
             Scalar::Bytes(_) => Err(ModelError::mismatch(path, "YAML value other than bytes")),
             Scalar::Temporal { .. } => {

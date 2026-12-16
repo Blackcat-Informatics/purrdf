@@ -5,11 +5,13 @@ use super::super::selection::{GraphSelection, SubjectSelector};
 use crate::projections::util::validated;
 use std::collections::{BTreeMap, BTreeSet};
 
-use purrdf_lex::json::{Object, Value};
+use purrdf_lex::json::Value;
+#[cfg(test)]
+use purrdf_lex::json::record::ToJson;
 
 use super::super::{ProjectionError, ProjectionLimits, validate_absolute_iri};
 use crate::native_codecs::okf::{MAX_OKF_BUNDLE_BYTES, MAX_OKF_DOCUMENT_BYTES, MAX_OKF_DOCUMENTS};
-use purrdf_lex::json::record::{DecodeError, FromJson, Record, ToJson};
+use purrdf_lex::json::record::{DecodeError, FromJson};
 use purrdf_lex::json_string_enum;
 
 /// Stable unified-projection profile name for caller-curated OKF bundles.
@@ -925,12 +927,7 @@ json_string_enum!(OkfLinkStyle {
     Paragraphs => "paragraphs",
 });
 
-/// `{"kind": …}` plus the variant's members, and no other member.
-fn tagged(kind: &str) -> Object {
-    Object::new().with("kind", kind)
-}
-
-purrdf_lex::json_record!(OkfCategory as "struct OkfCategory" {
+purrdf_model::json_record!(OkfCategory as "struct OkfCategory" {
     "directory" => directory: required,
     "document_type" => document_type: required,
     "index_heading" => index_heading: required,
@@ -940,45 +937,44 @@ purrdf_lex::json_record!(OkfCategory as "struct OkfCategory" {
 
 impl FromJson for OkfPathStrategy {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "internally tagged enum OkfPathStrategy")?;
-        let strategy =
-            match fields.tag("kind", &["subject-local-name", "predicate", "stable-hash"])? {
-                "subject-local-name" => Self::SubjectLocalName,
-                "predicate" => Self::Predicate {
-                    predicate: fields.required("predicate")?,
-                    rendering: fields.required("rendering")?,
-                },
-                _ => Self::StableHash {
-                    prefix: fields.required("prefix")?,
-                },
-            };
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum OkfPathStrategy",
+            "kind",
+            &["subject-local-name", "predicate", "stable-hash"],
+        )?;
+        let strategy = match tag {
+            "subject-local-name" => Self::SubjectLocalName,
+            "predicate" => Self::Predicate {
+                predicate: fields.required("predicate")?,
+                rendering: fields.required("rendering")?,
+            },
+            _ => Self::StableHash {
+                prefix: fields.required("prefix")?,
+            },
+        };
         fields.deny_unknown()?;
         Ok(strategy)
     }
 }
 
-impl ToJson for OkfPathStrategy {
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::SubjectLocalName => tagged("subject-local-name"),
-            Self::Predicate {
-                predicate,
-                rendering,
-            } => tagged("predicate")
-                .with("predicate", predicate.as_str())
-                .with("rendering", rendering.to_json()),
-            Self::StableHash { prefix } => tagged("stable-hash").with("prefix", prefix.as_str()),
-        })
+purrdf_lex::json_record!(impl ToJson for OkfPathStrategy => |item, fields| {
+    match item {
+        Self::SubjectLocalName => fields(&[("kind", &"subject-local-name")]),
+        Self::Predicate { predicate, rendering } => fields(&[("kind", &"predicate"), ("predicate", predicate), ("rendering", rendering)]),
+        Self::StableHash { prefix } => fields(&[("kind", &"stable-hash"), ("prefix", prefix)]),
     }
-}
+});
 
 impl FromJson for OkfValueMode {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "internally tagged enum OkfValueMode")?;
-        let mode = match fields.tag(
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum OkfValueMode",
             "kind",
             &["text", "iri", "boolean", "integer", "decimal", "date-time"],
-        )? {
+        )?;
+        let mode = match tag {
             "text" => Self::Text {
                 rendering: fields.required("rendering")?,
             },
@@ -993,20 +989,18 @@ impl FromJson for OkfValueMode {
     }
 }
 
-impl ToJson for OkfValueMode {
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::Text { rendering } => tagged("text").with("rendering", rendering.to_json()),
-            Self::Iri => tagged("iri"),
-            Self::Boolean => tagged("boolean"),
-            Self::Integer => tagged("integer"),
-            Self::Decimal => tagged("decimal"),
-            Self::DateTime => tagged("date-time"),
-        })
+purrdf_lex::json_record!(impl ToJson for OkfValueMode => |item, fields| {
+    match item {
+        Self::Text { rendering } => fields(&[("kind", &"text"), ("rendering", rendering)]),
+        Self::Iri => fields(&[("kind", &"iri")]),
+        Self::Boolean => fields(&[("kind", &"boolean")]),
+        Self::Integer => fields(&[("kind", &"integer")]),
+        Self::Decimal => fields(&[("kind", &"decimal")]),
+        Self::DateTime => fields(&[("kind", &"date-time")]),
     }
-}
+});
 
-purrdf_lex::json_record!(OkfFieldMapping as "struct OkfFieldMapping" {
+purrdf_model::json_record!(OkfFieldMapping as "struct OkfFieldMapping" {
     "predicates" => predicates: required,
     "cardinality" => cardinality: required,
     "value_mode" => value_mode: required,
@@ -1014,8 +1008,13 @@ purrdf_lex::json_record!(OkfFieldMapping as "struct OkfFieldMapping" {
 
 impl FromJson for OkfResourceMapping {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "internally tagged enum OkfResourceMapping")?;
-        let resource = match fields.tag("kind", &["omit", "subject", "predicate"])? {
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum OkfResourceMapping",
+            "kind",
+            &["omit", "subject", "predicate"],
+        )?;
+        let resource = match tag {
             "omit" => Self::Omit,
             "subject" => Self::Subject,
             _ => Self::Predicate {
@@ -1027,17 +1026,15 @@ impl FromJson for OkfResourceMapping {
     }
 }
 
-impl ToJson for OkfResourceMapping {
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::Omit => tagged("omit"),
-            Self::Subject => tagged("subject"),
-            Self::Predicate { mapping } => tagged("predicate").with("mapping", mapping.to_json()),
-        })
+purrdf_lex::json_record!(impl ToJson for OkfResourceMapping => |item, fields| {
+    match item {
+        Self::Omit => fields(&[("kind", &"omit")]),
+        Self::Subject => fields(&[("kind", &"subject")]),
+        Self::Predicate { mapping } => fields(&[("kind", &"predicate"), ("mapping", mapping)]),
     }
-}
+});
 
-purrdf_lex::json_record!(OkfFrontmatterMappings as "struct OkfFrontmatterMappings" {
+purrdf_model::json_record!(OkfFrontmatterMappings as "struct OkfFrontmatterMappings" {
     "title" => title: optional,
     "description" => description: optional,
     "resource" => resource: required,
@@ -1048,8 +1045,13 @@ purrdf_lex::json_record!(OkfFrontmatterMappings as "struct OkfFrontmatterMapping
 
 impl FromJson for OkfBodyValueMode {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "internally tagged enum OkfBodyValueMode")?;
-        let mode = match fields.tag("kind", &["text", "markdown-literal"])? {
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum OkfBodyValueMode",
+            "kind",
+            &["text", "markdown-literal"],
+        )?;
+        let mode = match tag {
             "text" => Self::Text {
                 rendering: fields.required("rendering")?,
             },
@@ -1060,23 +1062,21 @@ impl FromJson for OkfBodyValueMode {
     }
 }
 
-impl ToJson for OkfBodyValueMode {
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::Text { rendering } => tagged("text").with("rendering", rendering.to_json()),
-            Self::MarkdownLiteral => tagged("markdown-literal"),
-        })
+purrdf_lex::json_record!(impl ToJson for OkfBodyValueMode => |item, fields| {
+    match item {
+        Self::Text { rendering } => fields(&[("kind", &"text"), ("rendering", rendering)]),
+        Self::MarkdownLiteral => fields(&[("kind", &"markdown-literal")]),
     }
-}
+});
 
-purrdf_lex::json_record!(OkfBodySection as "struct OkfBodySection" {
+purrdf_model::json_record!(OkfBodySection as "struct OkfBodySection" {
     "heading" => heading: optional,
     "predicates" => predicates: required,
     "style" => style: required,
     "value_mode" => value_mode: required,
 });
 
-purrdf_lex::json_record!(OkfLinkSection as "struct OkfLinkSection" {
+purrdf_model::json_record!(OkfLinkSection as "struct OkfLinkSection" {
     "heading" => heading: optional,
     "predicates" => predicates: required,
     "relation_label" => relation_label: optional,
@@ -1085,7 +1085,7 @@ purrdf_lex::json_record!(OkfLinkSection as "struct OkfLinkSection" {
     "targets" => targets: required,
 });
 
-purrdf_lex::json_record!(OkfIndexConfig as "struct OkfIndexConfig" {
+purrdf_model::json_record!(OkfIndexConfig as "struct OkfIndexConfig" {
     "root_heading" => root_heading: required,
     "categories_heading" => categories_heading: required,
     "fidelity_heading" => fidelity_heading: required,
@@ -1093,7 +1093,7 @@ purrdf_lex::json_record!(OkfIndexConfig as "struct OkfIndexConfig" {
 });
 
 // Every member, then [`OkfGenerationConfig::new`]'s whole-profile checks.
-purrdf_lex::json_record!(OkfGenerationConfig as "struct OkfGenerationConfig" {
+purrdf_model::json_record!(OkfGenerationConfig as "struct OkfGenerationConfig" {
     "graph_selection" => graph_selection: required,
     "categories" => categories: required,
     "path_strategy" => path_strategy: required,

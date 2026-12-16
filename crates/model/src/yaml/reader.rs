@@ -5,7 +5,6 @@ use std::borrow::Cow;
 
 use purrdf_lex::{
     allocation::{Ceiling, Memory},
-    json::Number,
     yaml as lex,
 };
 
@@ -298,7 +297,13 @@ impl<'arena, 'input, 'values> Reader<'arena, 'input, 'values> {
                 }
             }
             lex::CoreScalar::Bool(value) => Scalar::Bool(value),
-            lex::CoreScalar::Number(value) => number(path, shape, value)?,
+            lex::CoreScalar::Number(value) => crate::json::project_number(
+                path,
+                shape,
+                value.as_number_ref(),
+                "representable YAML number",
+                || None,
+            )?,
             lex::CoreScalar::Text(_) => {
                 let lex::NodeKind::Scalar(scalar) = &resolved.kind else {
                     return Err(ModelError::mismatch(path, "YAML text scalar"));
@@ -355,34 +360,4 @@ impl<'input> ValueReader<'input> for Reader<'_, 'input, '_> {
             Step::Finished => Ok(None),
         }
     }
-}
-
-fn number(
-    path: &ModelPath<'_>,
-    shape: Option<Shape>,
-    value: &Number,
-) -> Result<Scalar<'static>, ModelError> {
-    let scalar = match shape {
-        Some(Shape::Signed(_)) => value.as_i128().map(Scalar::Signed),
-        Some(Shape::Unsigned(_)) => value.lexeme().parse::<u128>().ok().map(Scalar::Unsigned),
-        Some(Shape::Float32) => value
-            .lexeme()
-            .parse::<f32>()
-            .ok()
-            .filter(|value| value.is_finite())
-            .map(Scalar::Float32),
-        Some(Shape::Float64) => {
-            let value = value.as_f64();
-            value.is_finite().then_some(Scalar::Float64(value))
-        }
-        _ if value.is_integer() => value
-            .as_i128()
-            .map(Scalar::Signed)
-            .or_else(|| value.lexeme().parse::<u128>().ok().map(Scalar::Unsigned)),
-        _ => {
-            let value = value.as_f64();
-            value.is_finite().then_some(Scalar::Float64(value))
-        }
-    };
-    scalar.ok_or_else(|| ModelError::malformed(path, "representable YAML number", Refusal::Number))
 }

@@ -14,6 +14,11 @@
 //! the variant name, whose value is the payload (`{"Name":[1,2]}`). A unit
 //! variant is also a text map key.
 
+mod record;
+#[doc(hidden)]
+pub use purrdf_lex::json_record as lex_record;
+pub use record::{Index, index, record_string, tagged, write_record};
+
 use std::borrow::Cow;
 use std::fmt;
 
@@ -88,10 +93,6 @@ fn malformed(path: &ModelPath<'_>, expected: &'static str, cause: lex::Error) ->
     ModelError::malformed(path, expected, cause)
 }
 
-fn expected(path: &ModelPath<'_>, what: &'static str, at: usize) -> ModelError {
-    malformed(path, what, lex::Error::new(ErrorKind::Expected(what), at))
-}
-
 fn number(
     path: &ModelPath<'_>,
     hint: ReadHint,
@@ -105,7 +106,92 @@ fn number(
             lex::Error::new(cause.kind(), at + cause.offset()),
         )
     })?;
-    let scalar = match hint.shape() {
+    let expected = "a representable JSON number";
+    project_number(path, hint.shape(), value, expected, || {
+        Some(lex::Error::new(ErrorKind::Expected(expected), at))
+    })
+}
+
+#[derive(Debug)]
+pub(crate) enum NumberFailure {
+    Lexeme {
+        text: String,
+        domain: &'static str,
+        bits: Option<u32>,
+        cause: Option<lex::Error>,
+    },
+    Float32(u32),
+    Float64(u64),
+}
+
+impl fmt::Display for NumberFailure {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::Lexeme {
+            cause: Some(error), ..
+        } = self
+        {
+            return error.fmt(out);
+        }
+        out.write_str("number is not representable by the selected type")
+    }
+}
+
+impl std::error::Error for NumberFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Lexeme {
+                cause: Some(error), ..
+            } => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl crate::error::StructuredError for NumberFailure {
+    fn visit<'a>(&'a self, visitor: &mut dyn crate::error::ErrorVisitor<'a>) {
+        use crate::error::ErrorValue;
+        match self {
+            Self::Lexeme {
+                text,
+                domain,
+                bits,
+                cause,
+            } => {
+                visitor.variant(if cause.is_some() {
+                    "json-model-number-range"
+                } else {
+                    "yaml-model-number-range"
+                });
+                visitor.value(Some("lexeme"), ErrorValue::Text(text));
+                visitor.value(Some("domain"), ErrorValue::Code(domain));
+                visitor.value(
+                    Some("bits"),
+                    bits.map_or(ErrorValue::Absent, |n| ErrorValue::Unsigned(n.into())),
+                );
+                if let Some(cause) = cause {
+                    visitor.value(Some("cause"), ErrorValue::Cause(cause));
+                }
+            }
+            Self::Float32(bits) => {
+                visitor.variant("model-nonfinite-f32");
+                visitor.value(Some("value"), ErrorValue::Float32Bits(*bits));
+            }
+            Self::Float64(bits) => {
+                visitor.variant("model-nonfinite-f64");
+                visitor.value(Some("value"), ErrorValue::Float64Bits(*bits));
+            }
+        }
+    }
+}
+
+pub(crate) fn project_number(
+    path: &ModelPath<'_>,
+    shape: Option<Shape>,
+    value: NumberRef<'_>,
+    expected: &'static str,
+    cause: impl FnOnce() -> Option<lex::Error>,
+) -> Result<Scalar<'static>, ModelError> {
+    let scalar = match shape {
         Some(Shape::Signed(_)) => value.as_i128().map(Scalar::Signed),
         Some(Shape::Unsigned(_)) => value.as_u128().map(Scalar::Unsigned),
         Some(Shape::Float32) => {
@@ -125,7 +211,28 @@ fn number(
             value.is_finite().then_some(Scalar::Float64(value))
         }
     };
-    scalar.ok_or_else(|| expected(path, "a representable JSON number", at))
+    scalar.ok_or_else(|| {
+        let (domain, bits) = match shape {
+            Some(Shape::Unsigned(bits)) => ("unsigned", Some(bits)),
+            Some(Shape::Signed(bits)) => ("signed", Some(bits)),
+            Some(Shape::Float32) => ("float", Some(32)),
+            Some(Shape::Float64) => ("float", Some(64)),
+            _ => ("number", None),
+        };
+        match Memory::new(&mut Resident).string(value.lexeme()) {
+            Ok(text) => ModelError::malformed(
+                path,
+                expected,
+                NumberFailure::Lexeme {
+                    text,
+                    domain,
+                    bits,
+                    cause: cause(),
+                },
+            ),
+            Err(storage) => ModelError::storage(path, storage),
+        }
+    })
 }
 
 enum Container<'de> {
@@ -533,12 +640,16 @@ impl<S: Sink + ?Sized> Compact<'_, S> {
             Scalar::Char(value) => self.string(path, value.encode_utf8(&mut [0; 4])),
             Scalar::Signed(value) => self.integer(path, value),
             Scalar::Unsigned(value) => self.integer(path, value),
-            Scalar::Float32(value) => {
-                self.float(path, Number::from_f32_with_memory(value, &mut memory))
-            }
-            Scalar::Float64(value) => {
-                self.float(path, Number::from_f64_with_memory(value, &mut memory))
-            }
+            Scalar::Float32(value) => self.float(
+                path,
+                Number::from_f32_with_memory(value, &mut memory),
+                crate::Detail::Float32(value.to_bits()),
+            ),
+            Scalar::Float64(value) => self.float(
+                path,
+                Number::from_f64_with_memory(value, &mut memory),
+                crate::Detail::Float64(value.to_bits()),
+            ),
             Scalar::Bytes(_) => Err(ModelError::mismatch(path, "JSON value other than bytes")),
             Scalar::Temporal { .. } => Err(ModelError::mismatch(
                 path,
@@ -551,10 +662,11 @@ impl<S: Sink + ?Sized> Compact<'_, S> {
         &mut self,
         path: &ModelPath<'_>,
         number: Result<Option<Number>, StorageError>,
+        refusal: crate::Detail,
     ) -> Result<(), ModelError> {
         let number = number
             .map_err(|cause| ModelError::storage(path, cause))?
-            .ok_or_else(|| ModelError::mismatch(path, "finite JSON float"))?;
+            .ok_or_else(|| ModelError::detailed(path, "finite JSON float", refusal))?;
         self.bytes(path, number.lexeme().as_bytes())
     }
 }
@@ -606,7 +718,19 @@ impl<S: Sink + ?Sized> Compact<'_, S> {
                     Kind::Some | Kind::Newtype | Kind::KeyNewtype(_) => Some(1),
                     _ => frame.expected,
                 };
-                if frame.pending_value || expected.is_some_and(|count| count != frame.count) {
+                if let Some(declared) = expected
+                    && declared != frame.count
+                {
+                    return Err(ModelError::detailed(
+                        path,
+                        "complete compound",
+                        crate::Detail::Count {
+                            declared,
+                            actual: frame.count,
+                        },
+                    ));
+                }
+                if frame.pending_value {
                     return Err(ModelError::mismatch(path, "complete compound"));
                 }
                 match frame.kind {

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use purrdf_core::DatasetView;
 use purrdf_lex::xml::Node;
 
-use super::super::json_codec::ToJson;
+use super::super::util::canonical_json_bounded;
 use super::super::{
     ProjectionArtifactSink, ProjectionError, ProjectionPackage, ProjectionPackageSink,
     escape_xml_attribute, escape_xml_text,
@@ -381,7 +381,11 @@ fn render_graphml_into<W: LpgTextWriter + ?Sized>(
     }
     output.push("  <graph id=\"G\" edgedefault=\"directed\">\n")?;
     output.push(&format!("    <data key=\"{GRAPH_JSON}\">"))?;
-    output.push_hex(purrdf_lex::json::write_compact(&graph.to_json()).as_bytes())?;
+    output.push_hex(&canonical_json_bounded(
+        graph,
+        config.limits(),
+        "canonical LPG JSON",
+    )?)?;
     output.push("</data>\n")?;
     for node in &graph.nodes {
         output.push(&format!(

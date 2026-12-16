@@ -38,6 +38,7 @@ purrdf-hash = { workspace = true }
 purrdf-iri = { workspace = true }
 purrdf-xsd = { workspace = true }
 purrdf-lex = { workspace = true }
+purrdf-model = { workspace = true }
 purrdf-rdf = { workspace = true }
 purrdf-sparql-results = { workspace = true }
 

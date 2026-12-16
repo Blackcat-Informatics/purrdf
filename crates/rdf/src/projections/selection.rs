@@ -10,8 +10,10 @@
 
 use std::collections::BTreeSet;
 
-use purrdf_lex::json::record::{DecodeError, FromJson, Record, ToJson};
-use purrdf_lex::json::{Object, Value};
+use purrdf_lex::json::Value;
+#[cfg(test)]
+use purrdf_lex::json::record::ToJson;
+use purrdf_lex::json::record::{DecodeError, FromJson};
 
 use super::{ProjectionError, validate_absolute_iri};
 
@@ -91,8 +93,13 @@ impl FromJson for GraphSelection {
     /// `{"kind": "all"}` or `{"kind": "include", "default_graph",
     /// "named_graphs"}`, validated as [`GraphSelection::include`] validates.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "internally tagged enum GraphSelection")?;
-        let selection = match fields.tag("kind", &["all", "include"])? {
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum GraphSelection",
+            "kind",
+            &["all", "include"],
+        )?;
+        let selection = match tag {
             "all" => Self::All,
             _ => Self::Include {
                 default_graph: fields.required("default_graph")?,
@@ -105,20 +112,12 @@ impl FromJson for GraphSelection {
     }
 }
 
-impl ToJson for GraphSelection {
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::All => Object::new().with("kind", "all"),
-            Self::Include {
-                default_graph,
-                named_graphs,
-            } => Object::new()
-                .with("kind", "include")
-                .with("default_graph", *default_graph)
-                .with("named_graphs", named_graphs.to_json()),
-        })
+purrdf_lex::json_record!(impl ToJson for GraphSelection => |item, fields| {
+    match item {
+        Self::All => fields(&[("kind", &"all")]),
+        Self::Include { default_graph, named_graphs } => fields(&[("kind", &"include"), ("default_graph", default_graph), ("named_graphs", named_graphs)]),
     }
-}
+});
 
 /// Caller-supplied RDF-type and subject-namespace membership test.
 ///
@@ -220,7 +219,7 @@ impl SubjectSelector {
     }
 }
 
-purrdf_lex::json_record!(SubjectSelector as "struct SubjectSelector" {
+purrdf_model::json_record!(SubjectSelector as "struct SubjectSelector" {
     "type_predicate" => type_predicate: optional,
     "any_types" => any_types: required,
     "all_types" => all_types: required,

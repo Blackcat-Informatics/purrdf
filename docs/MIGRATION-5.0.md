@@ -103,6 +103,20 @@ example exercises handwritten and derived mappings through the same codec.
 [Independent codec](../crates/model/examples/independent_codec.rs) ·
 [Supported declarations and attributes](../crates/model/README.md#derive-a-model)
 
+### Streaming and structured refusals
+
+For a line or length framed transport, give the model reader a payload
+limit per record. Finish with the borrowed value before requesting another
+frame. Stage a frame once and resume `drain_async` after cancellation.
+The [streaming example](../crates/model/README.md#stream-independent-documents)
+shows the corresponding synchronous loop.
+
+Inspect a model failure through `StructuredError` to retain the field path,
+numeric operands and native causes. Match `ShapesProductRefusal::Request`
+to receive a shared `CompleteValidationError` for a refused validation
+request. Keep admission refusals separate from request failures.
+Projection JSON decoding retains the constructor error and the field pointer.
+
 ### Named resources and source edits
 
 To use the same named record in documents and RDF, add

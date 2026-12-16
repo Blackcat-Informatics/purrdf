@@ -36,6 +36,10 @@ purrdf-alloc-probe.workspace = true
 purrdf-testkit = { workspace = true }
 
 [[bench]]
+name = "bulk_counts"
+harness = false
+
+[[bench]]
 name = "layout"
 harness = false
 

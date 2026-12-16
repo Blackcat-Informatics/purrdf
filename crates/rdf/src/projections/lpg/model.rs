@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use purrdf_lex::json::{Object, Value};
 
-use super::super::json_codec::{Fields, FromJson, JsonError, ToJson};
+use super::super::json_codec::{FromJson, JsonError, ToJson};
 use super::super::util::canonical_json_bounded;
 use super::super::{
     ProjectionError, ProjectionLimits, ProjectionTerm, stable_identifier, validate_absolute_iri,
@@ -242,8 +242,9 @@ impl<T: Ord + FromJson> LpgSelection<T> {
         expecting: &str,
         (include, exclude): (&'static str, &'static str),
     ) -> Result<Self, JsonError> {
-        let mut fields = Fields::new(value, expecting)?;
-        let selection = match fields.tag("mode", SELECTION_MODES)? {
+        let (tag, mut fields) =
+            purrdf_model::json::tagged(value, expecting, "mode", SELECTION_MODES)?;
+        let selection = match tag {
             "all" => Self::All {
                 exclude: fields.required(exclude)?,
             },
@@ -917,7 +918,7 @@ impl LpgGraph {
             )));
         }
         let graph: Self = super::super::json_codec::from_slice(bytes)
-            .map_err(|error| ProjectionError::syntax(format!("parse LPG JSON: {error}")))?;
+            .map_err(|error| ProjectionError::json_read("LPG JSON", error))?;
         graph.validate(config)?;
         if graph.to_canonical_json(config)? != bytes {
             return Err(ProjectionError::syntax(
@@ -1116,7 +1117,7 @@ fn require_id_order<T>(
 }
 
 fn validate_iri_data(value: &str, field: &str) -> Result<(), ProjectionError> {
-    validate_absolute_iri(value, field).map_err(|error| ProjectionError::integrity(error.message()))
+    validate_absolute_iri(value, field).map_err(ProjectionError::into_integrity)
 }
 
 fn validate_resource(
@@ -1230,7 +1231,7 @@ pub(super) fn collect_node_terms(term: &ProjectionTerm, nodes: &mut BTreeSet<Pro
 
 // ── JSON shapes ────────────────────────────────────────────────────────────
 
-purrdf_lex::json_record!(impl FromJson for LpgConfig as "struct LpgConfig" {
+purrdf_model::json_record!(impl FromJson for LpgConfig as "struct LpgConfig" {
     "rdf_type" => rdf_type: required::<String>,
     "scope" => scope: required,
     "limits" => limits: required,
@@ -1244,7 +1245,7 @@ purrdf_lex::json_record!(impl ToJson for LpgConfig {
     "execution_limits" => execution_limits,
 });
 
-purrdf_lex::json_record!(impl FromJson for LpgExecutionLimits as "struct LpgExecutionLimits" {
+purrdf_model::json_record!(impl FromJson for LpgExecutionLimits as "struct LpgExecutionLimits" {
     "max_input_records" => input_records: required,
     "max_model_records" => model_records: required,
     "max_nodes" => nodes: required,
@@ -1294,8 +1295,13 @@ impl ToJson for LpgNamedGraphSelection {
 impl FromJson for LpgScope {
     /// `{"mode": "all"}` with no other member, or `{"mode": "select", …}`.
     fn from_json(value: &Value) -> Result<Self, JsonError> {
-        let mut fields = Fields::new(value, "internally tagged enum LpgScope")?;
-        let scope = match fields.tag("mode", &["all", "select"])? {
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum LpgScope",
+            "mode",
+            &["all", "select"],
+        )?;
+        let scope = match tag {
             "all" => Self::All,
             _ => Self::Select {
                 include_default_graph: fields.required("include_default_graph")?,
@@ -1310,32 +1316,27 @@ impl FromJson for LpgScope {
     }
 }
 
-impl ToJson for LpgScope {
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::All => Object::new().with("mode", "all"),
-            Self::Select {
-                include_default_graph,
-                named_graphs,
-                predicates,
-                node_types,
-                edge_types,
-            } => Object::new()
-                .with("mode", "select")
-                .with("include_default_graph", *include_default_graph)
-                .with("named_graphs", named_graphs.to_json())
-                .with("predicates", predicates.to_json())
-                .with("node_types", node_types.to_json())
-                .with("edge_types", edge_types.to_json()),
-        })
+purrdf_lex::json_record!(impl ToJson for LpgScope => |scope, fields| {
+    match scope {
+        Self::All => fields(&[("mode", &"all")]),
+        Self::Select { include_default_graph, named_graphs, predicates, node_types, edge_types } => fields(&[
+            ("mode", &"select"), ("include_default_graph", include_default_graph),
+            ("named_graphs", named_graphs), ("predicates", predicates),
+            ("node_types", node_types), ("edge_types", edge_types),
+        ]),
     }
-}
+});
 
 impl FromJson for LpgGraphContext {
     /// `{"kind": "default"}` with no other member, or `{"kind": "named", "name"}`.
     fn from_json(value: &Value) -> Result<Self, JsonError> {
-        let mut fields = Fields::new(value, "internally tagged enum LpgGraphContext")?;
-        let context = match fields.tag("kind", &["default", "named"])? {
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum LpgGraphContext",
+            "kind",
+            &["default", "named"],
+        )?;
+        let context = match tag {
             "default" => Self::Default,
             _ => Self::Named {
                 name: fields.required("name")?,
@@ -1346,18 +1347,14 @@ impl FromJson for LpgGraphContext {
     }
 }
 
-impl ToJson for LpgGraphContext {
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::Default => Object::new().with("kind", "default"),
-            Self::Named { name } => Object::new()
-                .with("kind", "named")
-                .with("name", name.to_json()),
-        })
+purrdf_lex::json_record!(impl ToJson for LpgGraphContext => |context, fields| {
+    match context {
+        Self::Default => fields(&[("kind", &"default")]),
+        Self::Named { name } => fields(&[("kind", &"named"), ("name", name)]),
     }
-}
+});
 
-purrdf_lex::json_record!(LpgRdfQuad as "struct LpgRdfQuad" {
+purrdf_model::json_record!(LpgRdfQuad as "struct LpgRdfQuad" {
     "subject" => subject: required,
     "predicate" => predicate: required,
     "object" => object: required,
@@ -1366,11 +1363,13 @@ purrdf_lex::json_record!(LpgRdfQuad as "struct LpgRdfQuad" {
 
 impl FromJson for LpgPropertyAtom {
     fn from_json(value: &Value) -> Result<Self, JsonError> {
-        let mut fields = Fields::new(value, "internally tagged enum LpgPropertyAtom")?;
-        let atom = match fields.tag(
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum LpgPropertyAtom",
             "kind",
             &["boolean", "integer", "decimal", "float", "string"],
-        )? {
+        )?;
+        let atom = match tag {
             "boolean" => Self::Boolean {
                 value: fields.required("value")?,
             },
@@ -1392,43 +1391,37 @@ impl FromJson for LpgPropertyAtom {
     }
 }
 
-impl ToJson for LpgPropertyAtom {
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::Boolean { value } => Object::new().with("kind", "boolean").with("value", *value),
-            Self::Integer { value } => Object::new().with("kind", "integer").with("value", *value),
-            Self::Decimal { lexical } => Object::new()
-                .with("kind", "decimal")
-                .with("lexical", lexical.as_str()),
-            Self::Float { bits } => Object::new().with("kind", "float").with("bits", *bits),
-            Self::String { value } => Object::new()
-                .with("kind", "string")
-                .with("value", value.as_str()),
-        })
+purrdf_lex::json_record!(impl ToJson for LpgPropertyAtom => |atom, fields| {
+    match atom {
+        Self::Boolean { value } => fields(&[("kind", &"boolean"), ("value", value)]),
+        Self::Integer { value } => fields(&[("kind", &"integer"), ("value", value)]),
+        Self::Decimal { lexical } => fields(&[("kind", &"decimal"), ("lexical", lexical)]),
+        Self::Float { bits } => fields(&[("kind", &"float"), ("bits", bits)]),
+        Self::String { value } => fields(&[("kind", &"string"), ("value", value)]),
     }
-}
+});
 
-purrdf_lex::json_record!(LpgLabel as "struct LpgLabel" {
+purrdf_model::json_record!(LpgLabel as "struct LpgLabel" {
     "statement_id" => statement_id: required,
     "value" => value: required,
     "rdf" => rdf: required,
 });
 
-purrdf_lex::json_record!(LpgProperty as "struct LpgProperty" {
+purrdf_model::json_record!(LpgProperty as "struct LpgProperty" {
     "statement_id" => statement_id: required,
     "key" => key: required,
     "value" => value: required,
     "rdf" => rdf: required,
 });
 
-purrdf_lex::json_record!(LpgNode as "struct LpgNode" {
+purrdf_model::json_record!(LpgNode as "struct LpgNode" {
     "id" => id: required,
     "identity" => identity: required,
     "labels" => labels: required,
     "properties" => properties: required,
 });
 
-purrdf_lex::json_record!(LpgEdge as "struct LpgEdge" {
+purrdf_model::json_record!(LpgEdge as "struct LpgEdge" {
     "id" => id: required,
     "source" => source: required,
     "target" => target: required,
@@ -1436,14 +1429,14 @@ purrdf_lex::json_record!(LpgEdge as "struct LpgEdge" {
     "rdf" => rdf: required,
 });
 
-purrdf_lex::json_record!(LpgReifier as "struct LpgReifier" {
+purrdf_model::json_record!(LpgReifier as "struct LpgReifier" {
     "id" => id: required,
     "reifier" => reifier: required,
     "statement" => statement: required,
     "graph" => graph: required,
 });
 
-purrdf_lex::json_record!(LpgAnnotation as "struct LpgAnnotation" {
+purrdf_model::json_record!(LpgAnnotation as "struct LpgAnnotation" {
     "id" => id: required,
     "reifier" => reifier: required,
     "predicate" => predicate: required,
@@ -1451,7 +1444,7 @@ purrdf_lex::json_record!(LpgAnnotation as "struct LpgAnnotation" {
     "graph" => graph: required,
 });
 
-purrdf_lex::json_record!(LpgGraph as "struct LpgGraph" {
+purrdf_model::json_record!(LpgGraph as "struct LpgGraph" {
     "schema_version" => schema_version: required,
     "nodes" => nodes: required,
     "edges" => edges: required,

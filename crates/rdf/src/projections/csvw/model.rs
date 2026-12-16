@@ -6,10 +6,10 @@
 use std::collections::BTreeMap;
 
 use purrdf_core::RdfTextDirection;
-use purrdf_lex::json::{Object, Value};
+use purrdf_lex::json::Value;
 
 use super::super::{ProjectionError, validate_absolute_iri};
-use purrdf_lex::json::record::{DecodeError, FromJson, Record, ToJson};
+use purrdf_lex::json::record::{DecodeError, FromJson};
 
 /// Natural-language values keyed by a BCP47 language tag.
 ///
@@ -176,7 +176,7 @@ pub struct CsvwDatatype {
     pub max_exclusive: Option<Value>,
 }
 
-purrdf_lex::json_record!(CsvwNumericFormat as "struct CsvwNumericFormat" {
+purrdf_model::json_record!(CsvwNumericFormat as "struct CsvwNumericFormat" {
     "pattern" => pattern: optional,
     "decimal_char" => decimal_char: required,
     "group_char" => group_char: optional,
@@ -185,7 +185,12 @@ purrdf_lex::json_record!(CsvwNumericFormat as "struct CsvwNumericFormat" {
 impl FromJson for CsvwDatatypeFormat {
     /// `{"kind": "pattern" | "numeric", "value": …}`; other members are ignored.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "adjacently tagged enum CsvwDatatypeFormat")?;
+        let index = purrdf_model::json::index(
+            value,
+            "adjacently tagged enum CsvwDatatypeFormat",
+            &["kind", "value"],
+        )?;
+        let mut fields = index.reader()?;
         let kind = fields.tag("kind", &["pattern", "numeric"])?;
         let content = fields
             .raw("value")?
@@ -198,17 +203,14 @@ impl FromJson for CsvwDatatypeFormat {
     }
 }
 
-impl ToJson for CsvwDatatypeFormat {
-    fn to_json(&self) -> Value {
-        let (kind, content) = match self {
-            Self::Pattern(pattern) => ("pattern", pattern.to_json()),
-            Self::Numeric(numeric) => ("numeric", numeric.to_json()),
-        };
-        Value::Object(Object::new().with("kind", kind).with("value", content))
+purrdf_lex::json_record!(impl ToJson for CsvwDatatypeFormat => |item, fields| {
+    match item {
+        Self::Pattern(value) => fields(&[("kind", &"pattern"), ("value", value)]),
+        Self::Numeric(value) => fields(&[("kind", &"numeric"), ("value", value)]),
     }
-}
+});
 
-purrdf_lex::json_record!(CsvwDatatype as "struct CsvwDatatype" {
+purrdf_model::json_record!(CsvwDatatype as "struct CsvwDatatype" {
     "id" => id: optional,
     "base" => base: required,
     "format" => format: optional,

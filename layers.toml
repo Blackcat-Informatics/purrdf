@@ -52,7 +52,7 @@ deps = []
 
 [[crate]]
 name = "purrdf-bench"
-deps = ["purrdf-hash", "purrdf-iri", "purrdf-lex", "purrdf-rdf", "purrdf-sparql-results", "purrdf-xsd"]
+deps = ["purrdf-hash", "purrdf-iri", "purrdf-lex", "purrdf-model", "purrdf-rdf", "purrdf-sparql-results", "purrdf-xsd"]
 
 [[crate]]
 name = "purrdf-hash"
@@ -87,7 +87,7 @@ deps = []
 
 [[crate]]
 name = "helper-census"
-deps = ["purrdf-regex", "purrdf-glob", "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-testkit", "purrdf-toml", "purrdf-xsd"]
+deps = ["purrdf-regex", "purrdf-glob", "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-model", "purrdf-testkit", "purrdf-toml", "purrdf-xsd"]
 
 [[crate]]
 name = "purrdf-deflate"
@@ -349,6 +349,7 @@ deps = [
     "purrdf-core",
     "purrdf-hash",
     "purrdf-lex",
+    "purrdf-model",
     "purrdf-sparql-algebra",
     "purrdf-sparql-eval",
     "purrdf-text",
@@ -410,6 +411,7 @@ deps = [
     "purrdf-hash",
     "purrdf-iri",
     "purrdf-lex",
+    "purrdf-model",
     "purrdf-rdf",
     "purrdf-shapes",
     "purrdf-sparql-eval",

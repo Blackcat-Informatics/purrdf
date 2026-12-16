@@ -19,7 +19,9 @@ use purrdf_core::loss::{
     LOSS_CSVW_TERMS_SUBJECT_UNSELECTED,
 };
 use purrdf_core::{DatasetView, LossLedger, check_ledger_sound, rdf_to_csvw_terms_loss_ledger};
-use purrdf_lex::json::{Object, Value};
+use purrdf_lex::json::Value;
+#[cfg(test)]
+use purrdf_lex::json::record::ToJson;
 
 use super::config::CsvwConfig;
 use super::input::CsvwInput;
@@ -33,7 +35,7 @@ use crate::projections::{
     ProjectionDirection, ProjectionError, ProjectionLimits, ProjectionPackage, ProjectionTerm,
     validate_absolute_iri,
 };
-use purrdf_lex::json::record::{DecodeError, FromJson, Record, ToJson};
+use purrdf_lex::json::record::{DecodeError, FromJson};
 
 /// Stable loss-contract target for the curated terms profile.
 pub const CSVW_TERMS_PROFILE: &str = "csvw-terms";
@@ -565,7 +567,7 @@ impl CsvwTermsConfig {
     }
 }
 
-purrdf_lex::json_record!(CsvwTermsIdentityColumn as "struct CsvwTermsIdentityColumn" {
+purrdf_model::json_record!(CsvwTermsIdentityColumn as "struct CsvwTermsIdentityColumn" {
     "name" => name: required,
     "titles" => titles: required,
     "datatype" => datatype: required,
@@ -576,8 +578,13 @@ const VALUE_MODE_KINDS: &[&str] = &["iri", "literal"];
 
 impl FromJson for CsvwTermsValueMode {
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "internally tagged enum CsvwTermsValueMode")?;
-        let mode = if fields.tag("kind", VALUE_MODE_KINDS)? == "iri" {
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum CsvwTermsValueMode",
+            "kind",
+            VALUE_MODE_KINDS,
+        )?;
+        let mode = if tag == "iri" {
             Self::Iri {
                 datatype: fields.required("datatype")?,
             }
@@ -593,24 +600,12 @@ impl FromJson for CsvwTermsValueMode {
     }
 }
 
-impl ToJson for CsvwTermsValueMode {
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::Iri { datatype } => Object::new()
-                .with("kind", "iri")
-                .with("datatype", datatype.to_json()),
-            Self::Literal {
-                datatype,
-                language,
-                direction,
-            } => Object::new()
-                .with("kind", "literal")
-                .with("datatype", datatype.to_json())
-                .with("language", language.to_json())
-                .with("direction", direction_to_json(*direction)),
-        })
+purrdf_lex::json_record!(impl ToJson for CsvwTermsValueMode => |item, fields| {
+    match item {
+        Self::Iri { datatype } => fields(&[("kind", &"iri"), ("datatype", datatype)]),
+        Self::Literal { datatype, language, direction } => fields(&[("kind", &"literal"), ("datatype", datatype), ("language", language), ("direction", &direction_to_json(*direction))]),
     }
-}
+});
 
 /// The tags of [`CsvwTermsCardinality`].
 const CARDINALITY_KINDS: &[&str] = &["one", "many"];
@@ -619,8 +614,13 @@ impl FromJson for CsvwTermsCardinality {
     /// `{"kind": "one"}` or `{"kind": "many", "separator": …}`; any other member
     /// is refused.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "internally tagged enum CsvwTermsCardinality")?;
-        let cardinality = if fields.tag("kind", CARDINALITY_KINDS)? == "one" {
+        let (tag, mut fields) = purrdf_model::json::tagged(
+            value,
+            "internally tagged enum CsvwTermsCardinality",
+            "kind",
+            CARDINALITY_KINDS,
+        )?;
+        let cardinality = if tag == "one" {
             Self::One
         } else {
             Self::Many {
@@ -632,18 +632,14 @@ impl FromJson for CsvwTermsCardinality {
     }
 }
 
-impl ToJson for CsvwTermsCardinality {
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::One => Object::new().with("kind", "one"),
-            Self::Many { separator } => Object::new()
-                .with("kind", "many")
-                .with("separator", separator.as_str()),
-        })
+purrdf_lex::json_record!(impl ToJson for CsvwTermsCardinality => |item, fields| {
+    match item {
+        Self::One => fields(&[("kind", &"one")]),
+        Self::Many { separator } => fields(&[("kind", &"many"), ("separator", separator)]),
     }
-}
+});
 
-purrdf_lex::json_record!(CsvwTermsColumn as "struct CsvwTermsColumn" {
+purrdf_model::json_record!(CsvwTermsColumn as "struct CsvwTermsColumn" {
     "name" => name: required,
     "titles" => titles: required,
     "predicate" => predicate: required,
@@ -652,7 +648,7 @@ purrdf_lex::json_record!(CsvwTermsColumn as "struct CsvwTermsColumn" {
     "required" => required: required,
 });
 
-purrdf_lex::json_record!(CsvwTermsTable as "struct CsvwTermsTable" {
+purrdf_model::json_record!(CsvwTermsTable as "struct CsvwTermsTable" {
     "name" => name: required,
     "table_url" => table_url: required,
     "artifact_path" => artifact_path: required,
@@ -661,13 +657,13 @@ purrdf_lex::json_record!(CsvwTermsTable as "struct CsvwTermsTable" {
     "columns" => columns: required,
 });
 
-purrdf_lex::json_record!(CsvwTermsLimits as "struct CsvwTermsLimits" {
+purrdf_model::json_record!(CsvwTermsLimits as "struct CsvwTermsLimits" {
     "max_rows" => rows: required,
     "max_values" => values: required,
     "max_values_per_cell" => values_per_cell: required,
 });
 
-purrdf_lex::json_record!(impl FromJson for CsvwTermsConfig as "struct CsvwTermsConfig" {
+purrdf_model::json_record!(impl FromJson for CsvwTermsConfig as "struct CsvwTermsConfig" {
     "csvw" => csvw: required,
     "metadata_path" => metadata_path: required::<String>,
     "graph_selection" => graph_selection: required,

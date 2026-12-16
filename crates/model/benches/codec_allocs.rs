@@ -69,10 +69,96 @@ fn measure(
     measured
 }
 
+purrdf_lex::json_record!(impl ToJson for Row<'_> {
+    "label" => label, "index" => index, "active" => active,
+});
+
+#[derive(Debug, PartialEq)]
+struct Receipt {
+    label: String,
+    index: u64,
+    active: bool,
+}
+
+purrdf_model::json_record!(impl FromJson for Receipt as "receipt" {
+    "label" => label: required, "index" => index: required, "active" => active: required,
+});
+
+fn read_receipts(operation: &str, size: usize, window: &CountWindow<'_>) -> (u64, String) {
+    use purrdf_lex::json::record::{FromJson, Record, ToJson, items_with};
+    let rows: Vec<_> = (0..size as u64)
+        .map(|index| Row {
+            label: "borrowed field",
+            index,
+            active: index % 2 == 0,
+        })
+        .collect();
+    let value = rows.to_json();
+    let mut result = Vec::new();
+    let measured = window(Box::new(|| {
+        result = match operation {
+            "dynamic" => items_with(&value, |value| {
+                let mut fields = Record::new(value, "receipt")?;
+                let receipt = Receipt {
+                    label: fields.required("label")?,
+                    index: fields.required("index")?,
+                    active: fields.required("active")?,
+                };
+                fields.deny_unknown()?;
+                Ok::<_, purrdf_lex::json::record::DecodeError>(receipt)
+            })
+            .unwrap(),
+            "indexed" => Vec::<Receipt>::from_json(&value).unwrap(),
+            _ => unreachable!("registered operation"),
+        };
+        result.len() as u64
+    }));
+    assert_eq!(result.len(), rows.len());
+    for (read, row) in result.iter().zip(rows) {
+        assert_eq!(
+            (read.label.as_str(), read.index, read.active),
+            (row.label, row.index, row.active)
+        );
+    }
+    measured
+}
+
+fn record(operation: &str, size: usize, window: &CountWindow<'_>) -> (u64, String) {
+    let rows: Vec<_> = (0..size as u64)
+        .map(|index| Row {
+            label: "borrowed field",
+            index,
+            active: index % 2 == 0,
+        })
+        .collect();
+    let mut buffer = Vec::new();
+    let measured = window(Box::new(|| {
+        buffer = match operation {
+            "tree" => purrdf_lex::json::record::to_vec(&rows),
+            "direct" => purrdf_model::json::record_string(&rows)
+                .unwrap()
+                .into_bytes(),
+            _ => unreachable!("registered operation"),
+        };
+        buffer.len() as u64
+    }));
+    assert_eq!(buffer, purrdf_lex::json::record::to_vec(&rows));
+    measured
+}
+
 fn main() {
     let spec = CountRows {
         bench: "model_codecs",
-        rows: &["json_encode", "json_decode", "cbor_encode", "cbor_decode"],
+        rows: &[
+            "json_encode",
+            "json_decode",
+            "cbor_encode",
+            "cbor_decode",
+            "record_tree",
+            "record_direct",
+            "receipt_dynamic",
+            "receipt_indexed",
+        ],
         size: ("PURRDF_MODEL_ROWS", 256),
         samples: "PURRDF_MODEL_SAMPLES",
     };
@@ -81,6 +167,8 @@ fn main() {
         &|row, size, window| {
             let (format, operation) = row.split_once('_').unwrap();
             match format {
+                "receipt" => read_receipts(operation, size, window),
+                "record" => record(operation, size, window),
                 "json" => measure(&Json::default(), operation, size, window),
                 "cbor" => measure(&Cbor::default(), operation, size, window),
                 _ => unreachable!("registered codec"),
