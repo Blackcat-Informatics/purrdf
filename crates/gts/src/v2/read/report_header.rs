@@ -27,14 +27,6 @@ pub(in crate::v2) struct ReportHeader<'keys> {
     pub(in crate::v2) signatures: &'keys SignatureInputs<'keys>,
 }
 
-/// The credits a forward read states. This reader's forward access does not
-/// yet debit the cryptographic or key-input credit, so it states both credits
-/// at `2^64 - 1`.
-pub(in crate::v2) const FORWARD_WORK: ReadWork = ReadWork {
-    labelling_units: u64::MAX,
-    cryptographic_units: u64::MAX,
-};
-
 impl ReportHeader<'_> {
     pub(super) fn write<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
         self.write_for(sink, ReportAccess::Whole, WHOLE_PROFILE_CAPABILITIES)

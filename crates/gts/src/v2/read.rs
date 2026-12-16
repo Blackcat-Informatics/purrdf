@@ -63,7 +63,7 @@ mod sealing;
 mod state;
 mod work;
 pub use work::{BudgetResource, ReadStop, ReadStopped, ReadWork, StageTag, StoppedChild};
-pub(in crate::v2) use work::{Credit, observe};
+pub(in crate::v2) use work::{Credit, Outcome, Plaintext, Refusal, Spent, observe};
 
 use blob::{BlobClaim, RebuildBudget, UnitUsage};
 pub use blob::{BlobEntry, ExternalBlob, RebuildResult, RebuildState, UnreferencedUnit};
@@ -1121,16 +1121,10 @@ fn charge_key_inputs(
         offset: 0,
         failure: ReadFailure::Stopped(stop),
     };
-    observe(signatures.stop(), Some(StageTag::KeyInputValidation)).map_err(stopped)?;
     let mut cryptographic = Credit::new(limits.work.cryptographic_units, signatures.stop());
-    signatures
-        .debit_key_inputs(&mut cryptographic)
+    cryptographic
+        .debit_key_inputs(signatures, sealing)
         .map_err(stopped)?;
-    if let Some(sealing) = sealing {
-        sealing
-            .debit_key_inputs(&mut cryptographic)
-            .map_err(stopped)?;
-    }
     evidence.key_input_spent = limits.work.cryptographic_units - cryptographic.remaining();
     limits.work.cryptographic_units = cryptographic.remaining();
     Ok(())

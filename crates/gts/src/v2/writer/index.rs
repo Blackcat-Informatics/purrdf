@@ -442,6 +442,72 @@ mod tests {
         }
     }
 
+    /// A clear index that the next frame heals still counts as an index before
+    /// the first sealed frame: the sealed frame, decided at the same boundary,
+    /// reports the layout notice that clears it.
+    #[test]
+    fn a_healed_index_before_the_first_sealed_frame_keeps_the_layout_notice() {
+        use crate::v2::CanonicalForm;
+        use crate::v2::forward::{FrameFold, SealNotice};
+
+        let mut writer = SegmentWriter::open_registry(
+            Vec::new(),
+            2,
+            None,
+            Some(Box::default()),
+            None,
+            Some(CanonicalForm::V1),
+        )
+        .unwrap();
+        let opener_end = writer.sink.len();
+        writer.add_commit().unwrap();
+        writer.append_index([0; 3], None).unwrap();
+        writer
+            .append(FrameType::Sealed, &[0; 32], |w| {
+                w.write_all(&[0x83, 0, 0, 0x58, 0x20])?;
+                w.write_all(&[0; 32])
+            })
+            .unwrap();
+        let mut bytes = writer.into_inner();
+        let read = |bytes: &[u8]| {
+            let mut stream = Stream::new(ReadCapacity::default());
+            let mut notices = Vec::new();
+            let mut folds = Vec::new();
+            let mut identifiers = Vec::new();
+            stream
+                .feed(bytes, |event| match event {
+                    Event::Sealing(notice) => notices.push(notice),
+                    Event::Fold(fold) => folds.push((fold.position, fold.state)),
+                    Event::Identifier(arrival, id) => identifiers.push((arrival.position, id)),
+                    _ => {}
+                })
+                .unwrap();
+            (notices, folds, identifiers)
+        };
+        let (notices, folds, identifiers) = read(&bytes);
+        assert_eq!(
+            notices,
+            [SealNotice::ClearIndexLayout {
+                segment: 0,
+                canonical_header: Some((0, opener_end as u64)),
+                earlier_indexes: true,
+            }]
+        );
+        assert!(folds.contains(&(2, FrameFold::NotContent)));
+        let (_, identifier) = identifiers
+            .iter()
+            .find(|(position, _)| *position == 2)
+            .expect("the index frame has an identifier");
+        let at = bytes
+            .windows(identifier.len())
+            .position(|window| window == identifier)
+            .expect("the frame stores its identifier");
+        bytes[at] ^= 1;
+        let (healed_notices, healed_folds, _) = read(&bytes);
+        assert_eq!(healed_notices, notices);
+        assert_eq!(healed_folds, folds);
+    }
+
     /// A structural index is held by a registry three segment and refused by
     /// an earlier registry; a payload that states a fold claim or is cut short
     /// does not check. The valid neighbour of each refusal is read clean.

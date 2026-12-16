@@ -51,9 +51,16 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   `labelling_units` and `cryptographic_units` in place of the labelling walk
   limit. A nested Bundle result states the credits that the outer read and the
   nested reads before it left at the entry of its key-input schedule, beside
-  the five shared byte and item allowances. A forward result states both
-  credits at `2^64 - 1`, because the forward reader does not yet debit the
-  cryptographic or key-input credit. `ReadLabellingLimits::work` is removed:
+  the five shared byte and item allowances. A forward result states the
+  credits its stream began with. The new `forward::Stream::with_work` takes
+  them; the other constructors take the defaults of `ReadWork`. A forward read
+  debits the cryptographic credit at the whole read's amounts, for the key-input
+  schedule when the stream is created and for the key resolutions, openings
+  and signature checks of a frame before any event of that frame, and it
+  debits no labelling credit. A frame held and then healed is charged its
+  signature checks once more, for its changed subject, so a forward read can
+  spend more than a whole read of the same bytes. A failed debit or a signal
+  of the caller ends the stream with `ReadFailure::Stopped`. `ReadLabellingLimits::work` is removed:
   every fold of a whole read is walked with the limit `2^64 - 1`, so the
   capacity states every limit that applies. `ConversionCapacity::labelling_units`
   was a per-fold walk limit with no effect below the engine's own limit; it is

@@ -449,6 +449,486 @@ fn end_point_includes_a_held_commit_when_the_scan_keeps_the_original_segment() {
     );
 }
 
+/// The signed commits that follow a complete lost item are verified by the
+/// result of each item boundary, and the live credit pays for them there: one
+/// unit short of the verifications ends the live read at stage 5 before an
+/// event of the lost item or the frames behind it, and the exact credit reads
+/// on. An observation of the end then pays for nothing the boundaries paid
+/// for, so every repeated observation gives the same result and leaves the
+/// live credit as it is. Each verification is charged once however the bytes
+/// are chunked, so the boundaries a loss stays pending across do not add to it.
+#[test]
+fn a_recovery_prefix_is_charged_to_the_live_credit_at_each_boundary_once() {
+    use crate::cose::SigningKeyRef;
+    use crate::v2::{HeldKey, ReadStop, ReadWork, StageTag};
+
+    let key = crate::cose::composite::SigningKey::from_bytes(&[7; 64]).unwrap();
+    let public = key.verifying_key().to_bytes();
+    let key_id = crate::v2::signature::key_identifier(2, &public);
+    let stream = |credit| {
+        Stream::with_work(
+            ReadCapacity::default(),
+            ReadWork {
+                cryptographic_units: credit,
+                ..ReadWork::default()
+            },
+            SignatureInputs::new(
+                vec![key_id],
+                vec![HeldKey {
+                    key_id,
+                    algorithm: 2,
+                    public_key: &public,
+                }],
+            ),
+            None,
+        )
+    };
+    let schedule = (0..1 << 12)
+        .find(|&credit| stream(credit).context.work.admitted().is_ok())
+        .unwrap();
+    for commits in [1u64, 3] {
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer.add_blob(b"before commit", None).unwrap();
+        for _ in 0..commits {
+            writer
+                .add_signed_commit_with_mode(
+                    &[SigningKeyRef::Composite(&key)],
+                    crate::v2::CompositeSigning::Deterministic,
+                )
+                .unwrap();
+        }
+        let mut bytes = writer.into_inner();
+        let opener = Item::first(&bytes).unwrap().unwrap().bytes().len();
+        let failed_end = opener
+            + Item::first(&bytes[opener..])
+                .unwrap()
+                .unwrap()
+                .bytes()
+                .len();
+        bytes[failed_end - 1] = 0;
+        let read = |credit, chunk: usize| {
+            let mut stream = stream(credit);
+            let mut events = 0;
+            let fed = bytes.chunks(chunk).try_for_each(|part| {
+                stream.feed(part, |event| {
+                    events += usize::from(matches!(event, Event::Frame { .. } | Event::Fold(_)));
+                })
+            });
+            (fed.map(|()| stream), events)
+        };
+        let total = schedule + commits * 68;
+        for chunk in [bytes.len(), 7, 1] {
+            let (short, events) = read(total - 1, chunk);
+            let Err(ReadFailure::Stopped(stop)) = short else {
+                panic!("one unit short of the verifications stops the live read");
+            };
+            assert_eq!(stop, ReadStop::budget(StageTag::SignatureVerification));
+            if commits == 1 {
+                assert_eq!(events, 0, "no event of the lost item or those behind it");
+            }
+            let mut exact = read(total, chunk).0.unwrap();
+            assert_eq!(
+                exact.context.work.credit().remaining(),
+                0,
+                "{commits} commits in chunks of {chunk}"
+            );
+        }
+        let exact = read(total, bytes.len()).0.unwrap();
+        for _ in 0..2 {
+            let end = exact.observe_end(&mut |_| {}).unwrap().point;
+            assert_eq!(end.committed_frames, commits + 1);
+            assert_eq!(end.file_end, FileEnd::AtAuthenticatedCommit);
+        }
+    }
+}
+
+/// A stream whose key-input schedule stopped delivers no observation and no
+/// result without a prior feed, as it accepts no byte: one unit short of the
+/// schedule stops every entry point at stage 9, and the exact credit observes.
+#[test]
+fn a_stopped_key_input_schedule_ends_every_entry_point_of_an_unfed_stream() {
+    use crate::v2::{HeldKey, ReadStop, ReadWork, StageTag};
+
+    let public = [3u8; 1984];
+    let key_id = crate::v2::signature::key_identifier(2, &public);
+    let stream = |credit| {
+        Stream::with_work(
+            ReadCapacity::default(),
+            ReadWork {
+                cryptographic_units: credit,
+                ..ReadWork::default()
+            },
+            SignatureInputs::new(
+                vec![],
+                vec![HeldKey {
+                    key_id,
+                    algorithm: 2,
+                    public_key: &public,
+                }],
+            ),
+            None,
+        )
+    };
+    let schedule = (0..1 << 12)
+        .find(|&credit| stream(credit).observe_end(&mut |_| {}).is_ok())
+        .unwrap();
+    let short = stream(schedule - 1);
+    let Err(ReadFailure::Stopped(stop)) = short.observe_end(&mut |_| {}) else {
+        panic!("the observation of a stopped schedule is a stop");
+    };
+    assert_eq!(stop, ReadStop::budget(StageTag::KeyInputValidation));
+    let write = |stream: &Stream<'_>| {
+        stream.write_dispatch_read_result(
+            true,
+            &[],
+            ReadLabellingLimits::default(),
+            |_, _| panic!("no legacy result"),
+            &mut Vec::new(),
+        )
+    };
+    assert!(write(&short).is_err());
+    assert!(write(&stream(schedule)).is_ok());
+}
+
+/// A held frame's signature record is charged at the item boundary that
+/// holds it, before the point is delivered, and the observations of it charge
+/// nothing more: the stream spends what a whole read of the same bytes spends,
+/// whatever the number of observations, and one unit short stops the stream at
+/// stage 5 at the boundary, with no item of the held frame delivered.
+#[test]
+fn a_held_frame_charges_its_signature_record_once_at_its_boundary() {
+    use crate::cose::SigningKeyRef;
+    use crate::v2::{HeldKey, ReadLimits, ReadStop, ReadWork, StageTag};
+
+    let key = crate::cose::composite::SigningKey::from_bytes(&[7; 64]).unwrap();
+    let public = key.verifying_key().to_bytes();
+    let key_id = crate::v2::signature::key_identifier(2, &public);
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"before commit", None).unwrap();
+    writer
+        .add_signed_commit_with_mode(
+            &[SigningKeyRef::Composite(&key)],
+            crate::v2::CompositeSigning::Deterministic,
+        )
+        .unwrap();
+    let mut bytes = writer.into_inner();
+    let mut identifier = None;
+    Stream::new(ReadCapacity::default())
+        .feed(&bytes, |event| {
+            if let Event::Identifier(arrival, id) = event
+                && arrival.position == 2
+            {
+                identifier = Some(id);
+            }
+        })
+        .unwrap();
+    let identifier = identifier.expect("the commit has an identifier");
+    let at = bytes
+        .windows(identifier.len())
+        .position(|window| window == identifier)
+        .expect("the commit stores its identifier");
+    bytes[at] ^= 1;
+    let inputs = || {
+        SignatureInputs::new(
+            vec![key_id],
+            vec![HeldKey {
+                key_id,
+                algorithm: 2,
+                public_key: &public,
+            }],
+        )
+    };
+    let forward = |credit, observations| {
+        let mut stream = Stream::with_work(
+            ReadCapacity::default(),
+            ReadWork {
+                cryptographic_units: credit,
+                ..ReadWork::default()
+            },
+            inputs(),
+            None,
+        );
+        let mut provisional = 0;
+        stream.feed(&bytes, |event| {
+            provisional += usize::from(matches!(event, Event::Provisional { .. }));
+        })?;
+        assert_eq!(provisional, 1, "the commit is held");
+        for _ in 0..observations {
+            stream.observe_end(&mut |_| {})?;
+        }
+        Ok::<(), ReadFailure>(())
+    };
+    let whole = (0..1 << 12)
+        .find(|&credit| {
+            let mut limits = ReadLimits::default();
+            limits.work.cryptographic_units = credit;
+            crate::v2::read_with_inputs(&bytes, limits, &inputs(), None).is_ok()
+        })
+        .unwrap();
+    for observations in [0, 1, 2] {
+        assert!(forward(whole, observations).is_ok(), "{observations}");
+        let Err(ReadFailure::Stopped(stop)) = forward(whole - 1, observations) else {
+            panic!("one unit short stops the stream");
+        };
+        assert_eq!(stop, ReadStop::budget(StageTag::SignatureVerification));
+    }
+    let mut delivered = 0;
+    let mut stream = Stream::with_work(
+        ReadCapacity::default(),
+        ReadWork {
+            cryptographic_units: whole - 1,
+            ..ReadWork::default()
+        },
+        inputs(),
+        None,
+    );
+    assert!(
+        stream
+            .feed(&bytes, |event| delivered +=
+                usize::from(matches!(event, Event::Provisional { .. })))
+            .is_err()
+    );
+    assert_eq!(delivered, 0);
+}
+
+/// A held frame that a later frame heals is charged once for each subject of
+/// its record: the stored identifier at the boundary that holds it and the
+/// computed identifier at the boundary that heals it, one verification more
+/// than a whole read, which sees only the final identifier.
+#[test]
+fn a_healed_frame_charges_each_subject_of_its_signature_record_once() {
+    use crate::cose::SigningKeyRef;
+    use crate::v2::{HeldKey, ReadLimits, ReadWork};
+
+    let key = crate::cose::composite::SigningKey::from_bytes(&[7; 64]).unwrap();
+    let public = key.verifying_key().to_bytes();
+    let key_id = crate::v2::signature::key_identifier(2, &public);
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"before commit", None).unwrap();
+    let signers = [SigningKeyRef::Composite(&key)];
+    writer
+        .add_signed_commit_with_mode(&signers, crate::v2::CompositeSigning::Deterministic)
+        .unwrap();
+    writer.add_blob(b"after commit", None).unwrap();
+    let mut bytes = writer.into_inner();
+    let mut identifier = None;
+    Stream::new(ReadCapacity::default())
+        .feed(&bytes, |event| {
+            if let Event::Identifier(arrival, id) = event
+                && arrival.position == 2
+            {
+                identifier = Some(id);
+            }
+        })
+        .unwrap();
+    let identifier = identifier.expect("the commit has an identifier");
+    let at = bytes
+        .windows(identifier.len())
+        .position(|window| window == identifier)
+        .expect("the commit stores its identifier");
+    bytes[at] ^= 1;
+    let inputs = || {
+        SignatureInputs::new(
+            vec![key_id],
+            vec![HeldKey {
+                key_id,
+                algorithm: 2,
+                public_key: &public,
+            }],
+        )
+    };
+    let forward = |credit| {
+        let mut healed = false;
+        let mut stream = Stream::with_work(
+            ReadCapacity::default(),
+            ReadWork {
+                cryptographic_units: credit,
+                ..ReadWork::default()
+            },
+            inputs(),
+            None,
+        );
+        stream.feed(&bytes, |event| {
+            healed |= matches!(
+                event,
+                Event::Frame { position: 2, link, .. } if link.state == LinkState::Healed
+            );
+        })?;
+        stream.observe_end(&mut |_| {})?;
+        assert!(healed, "the commit is healed");
+        Ok::<(), ReadFailure>(())
+    };
+    let whole = (0..1 << 12)
+        .find(|&credit| {
+            let mut limits = ReadLimits::default();
+            limits.work.cryptographic_units = credit;
+            crate::v2::read_with_inputs(&bytes, limits, &inputs(), None).is_ok()
+        })
+        .unwrap();
+    assert!(forward(whole + 68).is_ok());
+    assert!(forward(whole + 67).is_err());
+}
+
+/// A frame with a damaged stored identifier is held until the next frame
+/// names its computed identifier and heals it. The next frame is decided at the
+/// same item boundary, so its signature debit is made before an event of either
+/// frame is delivered: one unit short of it stops at stage 5 with no frame event
+/// of either, and the exact credit delivers both, the first healed.
+#[test]
+fn a_boundary_that_heals_a_held_frame_debits_the_next_frame_before_any_event() {
+    use crate::cose::SigningKeyRef;
+    use crate::v2::{HeldKey, ReadStop, ReadWork, StageTag};
+
+    let key = crate::cose::composite::SigningKey::from_bytes(&[7; 64]).unwrap();
+    let public = key.verifying_key().to_bytes();
+    let key_id = crate::v2::signature::key_identifier(2, &public);
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"held frame", None).unwrap();
+    writer
+        .add_signed_commit_with_mode(
+            &[SigningKeyRef::Composite(&key)],
+            crate::v2::CompositeSigning::Deterministic,
+        )
+        .unwrap();
+    let mut bytes = writer.into_inner();
+    let mut identifier = None;
+    let mut intact = Stream::new(ReadCapacity::default());
+    intact
+        .feed(&bytes, |event| {
+            if let Event::Identifier(arrival, id) = event
+                && arrival.position == 1
+            {
+                identifier = Some(id);
+            }
+        })
+        .unwrap();
+    let identifier = identifier.expect("the first frame has an identifier");
+    let at = bytes
+        .windows(identifier.len())
+        .position(|window| window == identifier)
+        .expect("the frame stores its identifier");
+    bytes[at] ^= 1;
+    let run = |credit| {
+        let mut stream = Stream::with_work(
+            ReadCapacity::default(),
+            ReadWork {
+                cryptographic_units: credit,
+                ..ReadWork::default()
+            },
+            SignatureInputs::new(
+                vec![key_id],
+                vec![HeldKey {
+                    key_id,
+                    algorithm: 2,
+                    public_key: &public,
+                }],
+            ),
+            None,
+        );
+        let mut frames = Vec::new();
+        let fed = stream.feed(&bytes, |event| {
+            if let Event::Frame { position, link, .. } = event {
+                frames.push((position, link.state));
+            }
+        });
+        (fed, frames)
+    };
+    let schedule = (0..1 << 12).find(|&credit| run(credit).0.is_ok()).unwrap();
+    let (short, frames) = run(schedule - 1);
+    let Err(ReadFailure::Stopped(stop)) = short else {
+        panic!("one unit short of the verification stops the stream");
+    };
+    assert_eq!(stop, ReadStop::budget(StageTag::SignatureVerification));
+    assert_eq!(frames, []);
+    let (exact, frames) = run(schedule);
+    exact.unwrap();
+    assert_eq!(frames, [(1, LinkState::Healed), (2, LinkState::Linked)]);
+}
+
+/// A suppression frame whose stored identifier is damaged is held until the
+/// next frame heals it, and the signed commit that heals it authenticates the
+/// suppression: the visibility the stream reports is that of the same frames
+/// with the identifier intact, however early the boundary decides the commit.
+#[test]
+fn a_healed_suppression_is_authenticated_by_the_commit_that_heals_it() {
+    use crate::cose::SigningKeyRef;
+    use crate::v2::{
+        HeldKey, Line, RdfFold, ReferenceFold, ResolvedLeaf, Suppression, SuppressionClaim, Term,
+    };
+
+    let key = crate::cose::composite::SigningKey::from_bytes(&[7; 64]).unwrap();
+    let public = key.verifying_key().to_bytes();
+    let key_id = crate::v2::signature::key_identifier(2, &public);
+    let mut rdf = RdfFold::default();
+    let [subject, predicate, object] =
+        ["urn:s", "urn:p", "urn:o"].map(|iri| rdf.intern_term(Term::Iri(iri.into())).unwrap());
+    rdf.add_line(Line::Quad([subject, predicate, object], None))
+        .unwrap();
+    let mut references = ReferenceFold::default();
+    references.suppressions.push(SuppressionClaim {
+        offset: 0,
+        entry: Suppression::Term(ResolvedLeaf::Named(subject)),
+    });
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_rdf_with_references(&rdf, &references).unwrap();
+    writer
+        .add_signed_commit_with_mode(
+            &[SigningKeyRef::Composite(&key)],
+            crate::v2::CompositeSigning::Deterministic,
+        )
+        .unwrap();
+    let mut bytes = writer.into_inner();
+    let read = |bytes: &[u8]| {
+        let mut stream = Stream::with_work(
+            ReadCapacity::default(),
+            ReadWork::default(),
+            SignatureInputs::new(
+                vec![key_id],
+                vec![HeldKey {
+                    key_id,
+                    algorithm: 2,
+                    public_key: &public,
+                }],
+            ),
+            None,
+        );
+        let mut suppression = None;
+        let mut identifiers = Vec::new();
+        stream
+            .feed(bytes, |event| match event {
+                Event::Frame {
+                    position,
+                    frame_type,
+                    ..
+                } if frame_type == Some(FrameType::Suppress as u64) => {
+                    suppression = Some(position);
+                }
+                Event::Identifier(arrival, id) => identifiers.push((arrival.position, id)),
+                _ => {}
+            })
+            .unwrap();
+        (stream.point(false).visibility, suppression, identifiers)
+    };
+    let (intact, suppression, identifiers) = read(&bytes);
+    assert_eq!(
+        intact,
+        Visibility::Complete {
+            unauthenticated_suppress: 0
+        }
+    );
+    let suppression = suppression.expect("the file has a suppression frame");
+    let (_, identifier) = identifiers
+        .iter()
+        .find(|(position, _)| *position == suppression)
+        .expect("the suppression frame has an identifier");
+    let at = bytes
+        .windows(identifier.len())
+        .position(|window| window == identifier)
+        .expect("the frame stores its identifier");
+    bytes[at] ^= 1;
+    assert_eq!(read(&bytes).0, intact);
+}
+
 #[test]
 fn end_point_replays_the_recovered_suffix_without_advancing_the_live_stream() {
     use crate::v2::forward::SegmentProgressChange;
@@ -4221,4 +4701,235 @@ fn adjacent_failed_items_cost_their_bytes_and_one_lookahead() {
             "{byte:#04x}: {short} steps for 16 KiB, {long} for 32 KiB"
         );
     }
+}
+
+/// A sealed frame behind a lost item is opened, and its recipient wrap
+/// unwrapped, once for every boundary a loss stays pending across, however
+/// many frames follow the loss and however often the end is observed: the
+/// ledger of the live credit holds the outcome of each evaluation, so a
+/// replay of the recovery prefix neither charges nor evaluates it again.
+#[test]
+fn a_sealed_frame_behind_a_loss_is_opened_once_across_its_boundaries() {
+    use crate::cose::SigningKeyRef;
+    use crate::v2::sealing::{RecipientInput, RecipientSecretKey, SealingInputs, SegmentKey};
+    use crate::v2::{
+        Audience, CompositeSigning, Line, RdfFold, RecipientWriter, Term, WrapRecipient,
+    };
+
+    let graph = |iri: &str| {
+        let mut fold = RdfFold::default();
+        let id = fold.intern_term(Term::Iri(iri.into())).unwrap();
+        fold.add_line(Line::EmptyGraph(id)).unwrap();
+        fold
+    };
+    let seed = [0x53; 32];
+    let secret = RecipientSecretKey::from_seed(&seed);
+    let randomness = [0x23; 64];
+    let recipients = [WrapRecipient {
+        public: secret.public_key(),
+        randomness: &randomness,
+    }];
+    let key = SegmentKey::from_bytes([0x5a; 32]);
+    let audience = [0x33; 32];
+    let signing = crate::cose::composite::SigningKey::from_bytes(&[42; 64]).unwrap();
+    let signers = [SigningKeyRef::Composite(&signing)];
+    let sealing = SealingInputs::new(
+        &[],
+        &[RecipientInput {
+            suite: 1,
+            id: secret.public_key().identifier(),
+            seed: &seed,
+        }],
+    )
+    .unwrap();
+    let evaluations = |behind: usize, chunk: Option<usize>| {
+        let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+        writer
+            .add_audience(Audience {
+                id: audience,
+                context: b"release/1",
+                key: &key,
+                recipients: &recipients,
+            })
+            .unwrap();
+        writer
+            .add_public_rdf(&graph("https://example.org/lost"))
+            .unwrap();
+        let mut uses = 0u64;
+        writer
+            .add_private_rdf(&audience, &graph("https://example.org/private"), || {
+                uses += 1;
+                Ok(uses - 1)
+            })
+            .unwrap();
+        for ordinal in 0..behind {
+            writer
+                .add_public_rdf(&graph(&format!("https://example.org/public/{ordinal}")))
+                .unwrap();
+        }
+        writer
+            .add_signed_commit_with_mode(&signers, CompositeSigning::Deterministic)
+            .unwrap();
+        let mut bytes = writer.into_inner();
+        let mut at = 0;
+        let mut lost = 0;
+        for _ in 0..3 {
+            at += Item::first(&bytes[at..]).unwrap().unwrap().bytes().len();
+            lost = at;
+        }
+        bytes[lost - 1] = 0;
+        let mut stream = Stream::with_work(
+            ReadCapacity::default(),
+            ReadWork::default(),
+            SignatureInputs::default(),
+            Some(&sealing),
+        );
+        let mut kept = 0;
+        for part in bytes.chunks(chunk.unwrap_or(bytes.len())) {
+            stream.feed(part, |_| {}).unwrap();
+            kept = kept.max(stream.context.work.credit().ledger_len());
+        }
+        assert!(
+            chunk.is_none() || kept > 0,
+            "a pending loss keeps its operations"
+        );
+        assert_eq!(
+            stream.context.work.credit().ledger_len(),
+            0,
+            "a decided loss releases them"
+        );
+        let after_feed = stream.context.work.credit().evaluations();
+        for _ in 0..2 {
+            stream.observe_end(&mut |_| {}).unwrap();
+        }
+        (after_feed, stream.context.work.credit().evaluations())
+    };
+    let runs =
+        [(1, Some(1)), (6, Some(1)), (6, None)].map(|(behind, chunk)| evaluations(behind, chunk));
+    let (fed, _) = runs[0];
+    assert!(fed >= 2, "the unwrap and the opening are evaluated");
+    for (behind_fed, observed) in runs {
+        assert_eq!(
+            behind_fed, fed,
+            "frames behind the loss and chunking add no evaluation"
+        );
+        assert_eq!(
+            observed, fed,
+            "an observation of the end evaluates nothing again"
+        );
+    }
+}
+
+/// A read with no held frame and no pending loss keeps no operation: the
+/// ledger holds only what a later boundary can reach, so a stream does not
+/// grow with the frames it has read.
+#[test]
+fn a_settled_read_keeps_no_operation_in_its_ledger() {
+    use crate::cose::SigningKeyRef;
+
+    let key = crate::cose::composite::SigningKey::from_bytes(&[7; 64]).unwrap();
+    let public = key.verifying_key().to_bytes();
+    let key_id = crate::v2::signature::key_identifier(2, &public);
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    for _ in 0..4 {
+        writer.add_blob(b"payload", None).unwrap();
+        writer
+            .add_signed_commit_with_mode(
+                &[SigningKeyRef::Composite(&key)],
+                crate::v2::CompositeSigning::Deterministic,
+            )
+            .unwrap();
+    }
+    let bytes = writer.into_inner();
+    let mut stream = Stream::with_work(
+        ReadCapacity::default(),
+        ReadWork::default(),
+        SignatureInputs::new(
+            vec![key_id],
+            vec![crate::v2::HeldKey {
+                key_id,
+                algorithm: 2,
+                public_key: &public,
+            }],
+        ),
+        None,
+    );
+    for part in bytes.chunks(1) {
+        stream.feed(part, |_| {}).unwrap();
+    }
+    assert!(stream.context.work.credit().evaluations() >= 4);
+    assert_eq!(stream.context.work.credit().ledger_len(), 0);
+}
+
+/// A frame decided before a held frame's fold stopped content is given the
+/// verdict it would have been given after the stop: for every combination of
+/// the inputs of the verdict, the stopped verdict equals the verdict computed
+/// with the stop. A malformed frame, a broken link and a parity frame that is
+/// not content keep their verdict, and every other verdict yields.
+#[test]
+fn a_frame_decided_before_a_stop_takes_the_verdict_it_would_take_after_it() {
+    use crate::v2::forward::FrameFold;
+    use crate::v2::forward::session::frame::stopped_fold;
+    use crate::v2::link::LinkState;
+    use crate::v2::parity::ParityPayload;
+    use crate::v2::payload::PayloadRefusal;
+    use crate::v2::{FrameType, UnknownFrameType};
+
+    let kinds = [
+        None,
+        Some(FrameType::Sealed),
+        Some(FrameType::Commit),
+        Some(FrameType::Parity),
+        Some(FrameType::Terms),
+        Some(FrameType::Keys),
+    ];
+    let unknown = [
+        None,
+        Some(UnknownFrameType::Critical(99)),
+        Some(UnknownFrameType::Noncritical(98)),
+    ];
+    let links = [
+        None,
+        Some(LinkState::Linked),
+        Some(LinkState::Healed),
+        Some(LinkState::Broken),
+    ];
+    let payloads = [
+        ParityPayload::Verified,
+        ParityPayload::Damaged,
+        ParityPayload::Unchecked(PayloadRefusal::UnknownCodec(5)),
+        ParityPayload::Unchecked(PayloadRefusal::DecodedSize(1)),
+    ];
+    let mut checked = 0;
+    for kind in kinds {
+        for unknown_type in unknown {
+            for link in links {
+                for malformed in [false, true] {
+                    for payload in payloads {
+                        for parity_unknown in [false, true] {
+                            let verdict = |stopped| {
+                                FrameFold::wire_checks(
+                                    kind,
+                                    unknown_type,
+                                    link,
+                                    malformed,
+                                    payload,
+                                    stopped,
+                                    parity_unknown,
+                                )
+                            };
+                            let plain_parity = kind == Some(FrameType::Parity) && !parity_unknown;
+                            assert_eq!(
+                                stopped_fold(verdict(false), plain_parity),
+                                verdict(true),
+                                "{kind:?} {unknown_type:?} {link:?} {malformed} {parity_unknown}"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 6 * 3 * 4 * 2 * 4 * 2);
 }
