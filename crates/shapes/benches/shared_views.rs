@@ -275,12 +275,9 @@ fn named_graph_bench(c: &mut Bench) {
             .to_ntriples();
         let selected = purrdf_core::GraphSelector::Named(TermValue::iri(SELECTED_GRAPH));
         let validate = || {
-            purrdf_shapes::rust_model::validate_resource_graph(
-                &source,
-                &selected,
-                prepared.shapes(),
-            )
-            .expect("resource graph validation")
+            let cold = PreparedShapes::new(Arc::clone(prepared.shapes()));
+            purrdf_shapes::rust_model::validate_resource_graph(&source, &selected, &cold)
+                .expect("resource graph validation")
         };
         assert_eq!(validate().to_ntriples(), expected);
         group.bench_with_input(BenchmarkId::new("resource_graph", rows), &source, |b, _| {

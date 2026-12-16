@@ -103,6 +103,30 @@ example exercises handwritten and derived mappings through the same codec.
 [Independent codec](../crates/model/examples/independent_codec.rs) ·
 [Supported declarations and attributes](../crates/model/README.md#derive-a-model)
 
+### Named resources and source edits
+
+To use the same named record in documents and RDF, add
+`#[model(crate = ::purrdf::model, resource = ::purrdf::resource)]`.
+Supply the predicate mapping and graph explicitly. Pass a shared dataset
+and a `PreparedShapes` reference to `validate_resource_graph`. Reuse
+the same preparation across resource graphs. Select `ModelLiteral<T>`
+for canonical scalar values and `NativeTerm` for lexical identity. Use
+`ResourceRef<T>` for a link to a separately stored resource.
+The [SHACL example](examples/shacl-rust-model/README.md) shows how to
+read and edit a shared reference in a named graph.
+
+For SHACL blank nodes, pass raw labels through
+`scope.qualify_label(label)` when constructing a `Term::BlankNode`.
+Lookup treats an encoded scope as part of the identity. This also
+protects a raw label that happens to resemble a scope envelope.
+
+Use `Bytes` when the representation requires a binary scalar. A
+`Vec<u8>` remains a sequence of integers. For JSON, TOML or YAML with
+significant source formatting, parse a document and call
+`document.edit::<Config>(&profile, &changes)` with paths into the original
+source. The [source editing cases](../crates/purrdf/tests/model_source_edits.rs)
+show field insertion, array replacement and located conflicts.
+
 ## The canonical line sequence
 
 This section is enough to reimplement the 5.0 canonical document. The labelling

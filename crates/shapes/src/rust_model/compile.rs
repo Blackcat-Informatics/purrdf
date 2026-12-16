@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use std::fmt;
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 use purrdf_core::{FastMap, FastSet, GraphSelector, RdfDataset};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
@@ -69,6 +72,7 @@ pub struct RustModels<'a> {
     names: FastMap<String, String>,
     fields: FastMap<String, Vec<ModelField>>,
     shapes: &'a Shapes,
+    prepared: OnceLock<crate::engine::PreparedShapes>,
 }
 
 impl<'a> RustModels<'a> {
@@ -105,7 +109,10 @@ impl<'a> RustModels<'a> {
         data: &std::sync::Arc<RdfDataset>,
         graph: &GraphSelector,
     ) -> Result<ValidationReport, RustModelError> {
-        validate_resource_graph(data, graph, self.shapes)
+        let prepared = self
+            .prepared
+            .get_or_init(|| crate::engine::PreparedShapes::new(Arc::new(self.shapes.clone())));
+        validate_resource_graph(data, graph, prepared)
     }
 }
 
@@ -518,6 +525,7 @@ pub fn compile_rust_models<'a>(
         names,
         fields,
         shapes: request.shapes(),
+        prepared: OnceLock::new(),
     })
 }
 
@@ -528,9 +536,9 @@ fn rendered(arguments: fmt::Arguments<'_>) -> Result<String, StorageError> {
 fn push(out: &mut String, arguments: fmt::Arguments<'_>) -> Result<(), StorageError> {
     let mut resident = Resident;
     let mut memory = Memory::resume(&mut resident, out.capacity());
-    let text = memory.format(&arguments)?;
-    memory.push_str(out, &text)?;
-    memory.release_string(text)
+    let mut result = Ok(());
+    memory.append_text(out, |sink| result = sink.write_fmt(arguments))?;
+    result.map_err(|_| StorageError::FormattingFailed)
 }
 
 fn emit_type(
@@ -553,24 +561,22 @@ fn emit_type(
             value,
             ..
         } = field;
-        let ty = match value {
-            Value::Native => Memory::new(&mut Resident).string("::purrdf::resource::NativeTerm")?,
-            Value::Literal(_, rust) => {
-                rendered(format_args!("::purrdf::resource::ModelLiteral<{rust}>"))?
-            }
-            Value::Reference(_, rust) => {
-                rendered(format_args!("::purrdf::resource::ResourceRef<{rust}>"))?
-            }
+        let (kind, argument, close) = match value {
+            Value::Native => ("NativeTerm", "", ""),
+            Value::Literal(_, rust) => ("ModelLiteral<", *rust, ">"),
+            Value::Reference(_, rust) => ("ResourceRef<", *rust, ">"),
+        };
+        let (open, end) = if wrapper.is_empty() {
+            ("", "")
+        } else {
+            ("<", ">")
         };
         push(
             out,
-            format_args!("    /// Native predicate {predicate:?}.\n"),
+            format_args!(
+                "    /// Native predicate {predicate:?}.\n    pub {name}: {wrapper}{open}::purrdf::resource::{kind}{argument}{close}{end},\n"
+            ),
         )?;
-        if wrapper.is_empty() {
-            push(out, format_args!("    pub {name}: {ty},\n"))?;
-        } else {
-            push(out, format_args!("    pub {name}: {wrapper}<{ty}>,\n"))?;
-        }
     }
     push(
         out,

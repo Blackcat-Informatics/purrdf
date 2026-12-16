@@ -30,6 +30,9 @@ use crate::term::{NamedNode, Term, term_id_to_native};
 /// (including any quoted-triple component) is not interned in this dataset, in which
 /// case the pattern matches nothing.
 ///
+/// Blank labels use [`purrdf_core::BlankScope::qualify_label`], including
+/// raw default-scope labels in the reserved marker namespace.
+///
 /// A quoted triple is resolved over the native term walk's work list: its subject,
 /// predicate and object, each fully before the next, and the first component the
 /// dataset lacks ends the lookup.
@@ -39,17 +42,11 @@ pub fn resolve_id(dataset: &impl ShaclRead, term: &Term) -> Option<TermId> {
         |(), term| {
             match term {
                 Term::NamedNode(node) => dataset.term_id_by_iri(node.as_str()),
-                // The native term carries the SCOPE-QUALIFIED label `term_id_to_native`
-                // rendered; decode it back to the `(label, scope)` pair the dataset
-                // holds. A label a caller MINTED rather than read out of a dataset is
-                // raw, not qualified, so the verbatim default-scope lookup is kept as
-                // the fallback. (The two spellings differ only for a scoped or
-                // marker-prefixed label; every other label is its own qualification.)
+                // A qualified label names exactly one blank. A default-scope
+                // label that looks like an envelope has its own qualification.
                 Term::BlankNode(label) => {
                     let (decoded, scope) = ::purrdf_rdf::BlankScope::unqualify_label(label);
-                    dataset.term_id_by_blank(&decoded, scope).or_else(|| {
-                        dataset.term_id_by_blank(label, ::purrdf_rdf::BlankScope::DEFAULT)
-                    })
+                    dataset.term_id_by_blank(&decoded, scope)
                 }
                 Term::Literal(literal) => dataset.term_id_by_literal(
                     literal.value(),

@@ -446,7 +446,7 @@ fn exact_resource_binding_keeps_the_shapes_graph_separate_from_every_data_graph(
                 .all(|stats| stats.materializations == 0)
         );
         assert_eq!(
-            validate_resource_graph(&source, &selected, prepared.shapes())
+            validate_resource_graph(&source, &selected, &prepared)
                 .unwrap()
                 .to_ntriples()
                 .unwrap(),

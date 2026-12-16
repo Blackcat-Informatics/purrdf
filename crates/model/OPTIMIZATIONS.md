@@ -59,13 +59,21 @@
   known seed allows chosen collisions with probing work quadratic in the entry count, and a
   random seed breaks byte determinism.
 
+### Field and sequence storage
+
+A fixed array admits space for the declared length once. A conflicting
+wire count fails before allocation. An uncounted sequence must end after
+the last array member. Record writers can use `ModelPath::retain_name`
+to borrow an exact declared spelling and admit a copy of any other key.
+
 ### Typed XML
 
 - The XML reader projects Lex's depth-bounded document into a flat model
   event sequence. The writer stages model values so attributes can precede
   content in XML even when an application emits fields in another order.
   The model storage ceiling covers these buffers, and the writer sends
-  escaped value fragments directly to the caller's sink.
+  escaped value fragments directly to the caller's sink. Static field names,
+  Boolean spellings and the empty unit value borrow their storage.
 
 ### Typed YAML
 
@@ -78,8 +86,10 @@
   bytes equal the decoded value.
 - The writer buffers one complete document. Its allocation ceiling includes
   output, scalar spelling, keys, transparent frames and the adapter frame
-  stack. Model failures leave
-  that document unsent, and sink failures report only the confirmed prefix.
+  stack. Numbers use a 40-byte stack buffer. Text that needs no escapes
+  goes directly into the admitted document buffer. Escaped text uses the
+  Lex spelling rules under the remaining ceiling. Model failures leave the
+  document unsent and sink failures report only the confirmed prefix.
 
 ### Fixed state layouts
 

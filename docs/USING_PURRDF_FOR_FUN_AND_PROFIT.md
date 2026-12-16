@@ -137,7 +137,9 @@ element layout. An independent `Codec` reads borrowed input and writes into a
 caller-owned `Sink`. Compile a `layout::LayoutSpec` to address packed
 counters, flags, codes and byte strings by field and index without parsing or
 rebuilding the image. An umbrella-only consumer reaches the same APIs through
-`purrdf::model`.
+`purrdf::model`. Use `Bytes` for one binary scalar and `Vec<u8>` for a
+sequence of integers. Apply `edit::Edit` changes through the JSON, TOML or
+YAML document to keep unrelated source bytes intact.
 
 **Pairs with.** [`purrdf-lex`](#purrdf-lex) for its native document grammars.
 
@@ -156,6 +158,8 @@ application can implement by hand. It does not supply a wire codec.
 
 **Outside PurRDF.** Import `Model` from the runtime crate and derive it on the
 application type. A crate-path setting supports a renamed runtime dependency.
+For a named record, `#[model(resource = ::purrdf::resource)]` also derives
+the RDF resource mapping used by the SHACL Rust generator.
 
 **Pairs with.** [`purrdf-model`](#purrdf-model) for the runtime traits.
 

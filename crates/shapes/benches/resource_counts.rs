@@ -22,14 +22,21 @@ fn measure(row: &str, size: usize, window: &CountWindow<'_>) -> (u64, String) {
     let selected = GraphSelector::Named(TermValue::iri(SELECTED_GRAPH));
     let prepared = preparation();
     let union = ShaclDatasetView::project(Arc::clone(&source));
-    let run = || validate_resource_graph(&source, &selected, prepared.shapes()).unwrap();
+    let run = || validate_resource_graph(&source, &selected, &prepared).unwrap();
     assert!(run().conforms);
     purrdf_par::broadcast(|_| ()).expect("worker initialization");
     match row {
-        "validate" => {
+        "validate" | "reuse" => {
             let mut result = None;
             let measured = window(Box::new(|| {
-                let report = result.insert(black_box(run()));
+                let report = if row == "validate" {
+                    let cold =
+                        purrdf_shapes::engine::PreparedShapes::new(Arc::clone(prepared.shapes()));
+                    validate_resource_graph(&source, &selected, &cold).unwrap()
+                } else {
+                    run()
+                };
+                let report = result.insert(black_box(report));
                 u64::from(report.conforms)
             }));
             assert!(result.unwrap().conforms);
@@ -54,7 +61,7 @@ fn measure(row: &str, size: usize, window: &CountWindow<'_>) -> (u64, String) {
 fn main() {
     let spec = CountRows {
         bench: "resource_counts",
-        rows: &["validate", "union_scan", "union_estimate"],
+        rows: &["validate", "reuse", "union_scan", "union_estimate"],
         size: ("PURRDF_RESOURCE_ROWS", 10_000),
         samples: "PURRDF_RESOURCE_SAMPLES",
     };

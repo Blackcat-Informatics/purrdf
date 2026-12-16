@@ -79,12 +79,16 @@ impl<'de, T: Decode<'de> + Describe, const N: usize> Decode<'de> for [T; N] {
             return Err(ModelError::mismatch(path, "array of the declared length"));
         }
         let mut values = Vec::new();
+        // N comes from the destination type, never an unchecked wire length.
+        Memory::new(&mut Resident)
+            .reserve(&mut values, N)
+            .map_err(|cause| ModelError::storage(path, cause))?;
         let mut ended = false;
         for index in 0..N {
             let at = path.index(index);
             let value = read_position(&mut ended, &at, reader, T::describe().shape, T::decode)?
                 .ok_or_else(|| ModelError::mismatch(&at, "array member"))?;
-            Resident::push(&mut values, value).map_err(|cause| ModelError::storage(&at, cause))?;
+            values.push(value);
         }
         read_model_end(&path.index(N), reader)?;
         values

@@ -456,12 +456,13 @@ impl PreparedTargets {
                                 match resolve_id(data.core_view(), &candidate) {
                                     Some(id) => {
                                         selected.selected_ids.insert(id);
+                                        prepared.enumerated_ids.insert(id);
                                     }
                                     None => {
                                         selected.selected_foreign.insert(candidate.clone());
+                                        prepared.enumerated_foreign.insert(candidate);
                                     }
                                 }
-                                prepared.insert_enumerated(data.core_view(), candidate);
                             }
                             prepared.asks.push(Arc::new(selected));
                         }
@@ -514,16 +515,6 @@ impl PreparedTargets {
             term,
             &mut self.explicit_ids,
             &mut self.explicit_foreign,
-        );
-    }
-
-    /// Record a node a SHACL-SPARQL `sh:ask` target's SELECT enumerated.
-    fn insert_enumerated(&mut self, dataset: &impl ShaclRead, term: Term) {
-        insert_resolved(
-            dataset,
-            term,
-            &mut self.enumerated_ids,
-            &mut self.enumerated_foreign,
         );
     }
 
@@ -582,7 +573,19 @@ impl PreparedTargets {
 
     fn resolve_all(&self, data: &ShaclData) -> Vec<FocusNode> {
         let dataset = data.core_view();
-        let mut seen_ids = self.explicit_ids.clone();
+        // The class view already suppresses asserted and derived overlaps.
+        // A single class and no other ID targets need no membership table.
+        let classes_or_explicit_only = self.enumerated_ids.is_empty()
+            && self.subject_predicates.is_empty()
+            && self.object_predicates.is_empty();
+        let single_class = classes_or_explicit_only
+            && self.target_class_ids.len() == 1
+            && self.explicit_ids.is_empty();
+        let mut seen_ids = if classes_or_explicit_only && self.target_class_ids.is_empty() {
+            IdSet::default()
+        } else {
+            self.explicit_ids.clone()
+        };
         let mut nodes: Vec<FocusNode> = self
             .explicit_ids
             .iter()
@@ -592,7 +595,7 @@ impl PreparedTargets {
 
         for &class in &self.target_class_ids {
             for subject in data.class_view().instances_of(class) {
-                if seen_ids.insert(subject) {
+                if single_class || seen_ids.insert(subject) {
                     nodes.push(FocusNode::Interned(subject));
                 }
             }
@@ -1184,6 +1187,11 @@ pub(crate) fn resolve_focus_nodes(
     let classes = target_binding.classes;
     let model = target_binding.model;
     let ds = data.core_view();
+    let declared = crate::target_eval::declared_shape_targets(
+        data,
+        shape,
+        binding.validation_request().shacl_profile,
+    );
     let mut seen_ids: IdSet = IdSet::default();
     let mut seen_foreign: FastSet<Term> = FastSet::default();
     let mut nodes: Vec<FocusNode> = Vec::new();
@@ -1220,8 +1228,10 @@ pub(crate) fn resolve_focus_nodes(
             // Upper bound on the pushes this target adds: one Vec growth step
             // instead of amortized doubling across the loop.
             nodes.reserve(ids.len());
+            // Class and predicate selectors already yield distinct IDs.
+            let unique = targets.len() == 1 && declared.is_empty();
             for id in ids {
-                if seen_ids.insert(id) {
+                if unique || seen_ids.insert(id) {
                     nodes.push(FocusNode::Interned(id));
                 }
             }
@@ -1258,11 +1268,7 @@ pub(crate) fn resolve_focus_nodes(
     }
 
     // Explicit shape targets: the data graph's `n sh:shape <shape>` triples.
-    for id in crate::target_eval::declared_shape_targets(
-        data,
-        shape,
-        binding.validation_request().shacl_profile,
-    ) {
+    for id in declared {
         if seen_ids.insert(id) {
             nodes.push(FocusNode::Interned(id));
         }

@@ -148,8 +148,7 @@ impl From<crate::json_schema::SchemaCompileError> for RustModelError {
     }
 }
 
-/// Validate only the explicitly selected graph using the original parsed
-/// shapes. Named graph membership and the statement layer are selected before
+/// Validate only the explicitly selected graph using the prepared shapes. Named graph membership and the statement layer are selected before
 /// invoking SHACL. This does not validate across the union of data graphs.
 ///
 /// # Errors
@@ -159,10 +158,13 @@ impl From<crate::json_schema::SchemaCompileError> for RustModelError {
 pub fn validate_resource_graph(
     data: &Arc<RdfDataset>,
     graph: &GraphSelector,
-    shapes: &Shapes,
+    prepared: &crate::engine::PreparedShapes,
 ) -> Result<ValidationReport, RustModelError> {
-    let selected = resource_data(data, graph, shapes)?;
-    crate::engine::validate_with(&selected, shapes).map_err(validation_error)
+    prepared
+        .bind_resource_graph(data, graph)?
+        .validate()
+        .map_err(crate::report::CompleteValidationError::into_shapes)
+        .map_err(validation_error)
 }
 
 impl crate::engine::PreparedShapes {
@@ -200,11 +202,7 @@ fn resource_data(
         GraphSelector::Named(name) => {
             let view = match data.as_ref().term_id_by_value(name) {
                 Some(id) => ShaclDatasetView::named_graph(Arc::clone(data), id),
-                None => ShaclDatasetView::default_graph(
-                    RdfDatasetBuilder::new()
-                        .freeze()
-                        .map_err(|error| RustModelError::boxed(error, RustModelError::Graph))?,
-                ),
+                None => ShaclDatasetView::absent_graph(Arc::clone(data), name)?,
             };
             (view, Some(name))
         }

@@ -306,6 +306,15 @@ enum Source {
     Delta(Dense<DeltaDatasetView>),
 }
 
+#[derive(Debug, Clone)]
+enum Selection {
+    Any,
+    Default,
+    Named(TermId),
+    // No local handle exists. Keep the validated name for snapshot identity.
+    Absent(purrdf_lex::allocation::Shared<TermValue>),
+}
+
 /// Shared SHACL data view over native, composite or mutation-snapshot carriers.
 ///
 /// The adapter maps compact term handles while borrowing original term payloads
@@ -318,7 +327,7 @@ pub struct ShaclDatasetView {
     projected: bool,
     /// One physical graph read as the default. Any leaves graph selection
     /// to the probe or the whole-dataset union projection.
-    selected_graph: GraphMatch,
+    selected_graph: Selection,
     statements_projected: bool,
     /// Whether this source can put the SAME projected row on the wire twice, and
     /// therefore whether a probe has to dedup at all. Decided once, here, from
@@ -351,16 +360,28 @@ impl ShaclDatasetView {
     /// every [`GraphMatch::Named`] argument.
     #[must_use]
     pub fn named_graph(source: Arc<RdfDataset>, graph: TermId) -> Self {
-        Self::selected(source, GraphMatch::Named(graph))
+        Self::selected(source, Selection::Named(graph))
     }
 
     /// Read only the physical default graph, projecting its statement layers.
     #[must_use]
     pub fn default_graph(source: Arc<RdfDataset>) -> Self {
-        Self::selected(source, GraphMatch::Default)
+        Self::selected(source, Selection::Default)
     }
 
-    fn selected(source: Arc<RdfDataset>, graph: GraphMatch) -> Self {
+    pub(crate) fn absent_graph(
+        source: Arc<RdfDataset>,
+        name: &TermValue,
+    ) -> Result<Self, purrdf_lex::allocation::StorageError> {
+        use purrdf_lex::allocation::{Shared, StorageError};
+        let value = name
+            .try_clone()
+            .map_err(|_| StorageError::AllocationFailed)?;
+        let name = Shared::try_new(value).map_err(|_| StorageError::AllocationFailed)?;
+        Ok(Self::selected(source, Selection::Absent(name)))
+    }
+
+    fn selected(source: Arc<RdfDataset>, graph: Selection) -> Self {
         let mut view = Self::new(Source::Native(source), false);
         view.selected_graph = graph;
         view.statements_projected = true;
@@ -452,7 +473,7 @@ impl ShaclDatasetView {
         Self {
             source,
             projected,
-            selected_graph: GraphMatch::Any,
+            selected_graph: Selection::Any,
             statements_projected: projected,
             source_can_duplicate,
             materialized: OnceLock::new(),
@@ -518,17 +539,17 @@ impl ShaclDatasetView {
         // The composite has a new id space. Resolve the selected graph's complete
         // identity there rather than carrying a numerically equal, foreign id.
         view.selected_graph = match self.selected_graph {
-            GraphMatch::Named(graph) => {
+            Selection::Named(graph) => {
                 let value = self
                     .term_value(graph)
                     .expect("resident selected graph resolves");
-                GraphMatch::Named(
+                Selection::Named(
                     view.term_id_by_value(&value)
                         .expect("resident composite lookup")
                         .expect("the retained source's graph term stays interned"),
                 )
             }
-            other => other,
+            ref other => other.clone(),
         };
         view.wrapped_delta = wrapped_delta;
         Ok(view)
@@ -573,7 +594,7 @@ impl ShaclDatasetView {
     pub fn materialized(&self) -> Result<&Arc<RdfDataset>, crate::error::ShapesError> {
         if let Source::Native(source) = &self.source
             && !self.projected
-            && matches!(self.selected_graph, GraphMatch::Any)
+            && matches!(self.selected_graph, Selection::Any)
             && !self.statements_projected
         {
             return Ok(source);
@@ -651,7 +672,7 @@ impl ShaclDatasetView {
         {
             // Keep the native index cursor independent of the overlay iterator
             // and its duplicate table, even when reading a union.
-            let flatten = self.projected || !matches!(self.selected_graph, GraphMatch::Any);
+            let flatten = self.projected || !matches!(self.selected_graph, Selection::Any);
             let dedup = self.projected && self.source_can_duplicate;
             let mut previous = None;
             return Either::Left(
@@ -706,7 +727,7 @@ impl ShaclDatasetView {
                     if !allowed {
                         return None;
                     }
-                    if self.projected || !matches!(self.selected_graph, GraphMatch::Any) {
+                    if self.projected || !matches!(self.selected_graph, Selection::Any) {
                         q.g = None;
                     }
                     // Native selection cannot duplicate a base row. Reject an overlay
@@ -752,18 +773,20 @@ impl ShaclDatasetView {
     }
     /// Translate one logical graph constraint to the retained source's index.
     fn source_graph(&self, graph: GraphMatch) -> GraphMatch {
-        if !matches!(self.selected_graph, GraphMatch::Any) {
-            self.selected_graph
-        } else if self.projected {
-            GraphMatch::Any
-        } else {
-            graph
+        match self.selected_graph {
+            Selection::Any if self.projected => GraphMatch::Any,
+            Selection::Any => graph,
+            Selection::Named(id) => GraphMatch::Named(id),
+            Selection::Default | Selection::Absent(_) => GraphMatch::Default,
         }
     }
 
     fn graph_allowed(&self, graph: GraphMatch) -> bool {
-        !self.projected && matches!(self.selected_graph, GraphMatch::Any)
-            || !matches!(graph, GraphMatch::Named(_))
+        match self.selected_graph {
+            Selection::Absent(_) => false,
+            Selection::Any if !self.projected => true,
+            _ => !matches!(graph, GraphMatch::Named(_)),
+        }
     }
 
     fn raw_probe(
@@ -825,8 +848,8 @@ impl ShaclDatasetView {
     // When a caller supplied one selected graph, that selection is its logical default.
     pub(crate) const fn rule_base_graph(&self) -> Option<TermId> {
         match self.selected_graph {
-            GraphMatch::Named(id) => Some(id),
-            GraphMatch::Default | GraphMatch::Any => None,
+            Selection::Named(id) => Some(id),
+            Selection::Default | Selection::Absent(_) | Selection::Any => None,
         }
     }
 
@@ -844,7 +867,7 @@ impl ShaclDatasetView {
     }
 
     pub(crate) fn has_rule_base_collision(&self, iri: &str) -> bool {
-        matches!(self.selected_graph, GraphMatch::Any)
+        matches!(self.selected_graph, Selection::Any)
             && self
                 .term_id_by_iri(iri)
                 .is_some_and(|id| match &self.source {
@@ -852,6 +875,10 @@ impl ShaclDatasetView {
                     Source::Composite(dense) => dense.source.has_named_graph(dense.source_id(id)),
                     Source::Delta(dense) => dense.source.has_named_graph(dense.source_id(id)),
                 })
+    }
+
+    pub(crate) const fn missing_graph(&self) -> bool {
+        matches!(self.selected_graph, Selection::Absent(_))
     }
 
     pub(crate) fn raw_reifiers(&self) -> impl Iterator<Item = QuadIds> + '_ {
@@ -1072,7 +1099,7 @@ impl purrdf_core::ContentIdentified for ShaclDatasetView {
 
     fn content_identity(&self) -> Result<purrdf_hash::hex::Digest32, DataIdentityError> {
         // Refuse before hashing the source: a refused request computes nothing.
-        if let GraphMatch::Named(graph) = self.selected_graph
+        if let Selection::Named(graph) = self.selected_graph
             && matches!(
                 self.resolve_term(graph),
                 TermRef::Literal { .. } | TermRef::Triple { .. }
@@ -1102,14 +1129,27 @@ impl purrdf_core::ContentIdentified for ShaclDatasetView {
             u8::from(self.projected),
             u8::from(self.statements_projected),
         ]);
-        match self.selected_graph {
-            GraphMatch::Any => {
+        let name = match &self.selected_graph {
+            Selection::Any => {
                 hash.update(&[0]);
+                None
             }
-            GraphMatch::Default => {
+            Selection::Default => {
                 hash.update(&[3]);
+                None
             }
-            GraphMatch::Named(graph) => match self.resolve_term(graph) {
+            Selection::Named(graph) => Some(self.resolve_term(*graph)),
+            Selection::Absent(value) => Some(match value.as_ref() {
+                TermValue::Iri(iri) => TermRef::Iri(iri),
+                TermValue::Blank { label, scope } => TermRef::Blank {
+                    label,
+                    scope: *scope,
+                },
+                _ => return Err(DataIdentityError::SelectedGraphNotAName),
+            }),
+        };
+        if let Some(name) = name {
+            match name {
                 TermRef::Iri(iri) => {
                     hash.update(&[1]);
                     purrdf_hash::frame::frame_le_with(iri.as_bytes(), &mut |bytes| {
@@ -1128,7 +1168,7 @@ impl purrdf_core::ContentIdentified for ShaclDatasetView {
                 TermRef::Literal { .. } | TermRef::Triple { .. } => {
                     return Err(DataIdentityError::SelectedGraphNotAName);
                 }
-            },
+            }
         }
         Ok(purrdf_hash::hex::Digest32::new(*hash.finalize().as_bytes()))
     }
@@ -1229,7 +1269,7 @@ impl DatasetView for ShaclDatasetView {
             return 0;
         }
         if !matches!(self.source, Source::Native(_))
-            && matches!(self.selected_graph, GraphMatch::Any)
+            && matches!(self.selected_graph, Selection::Any)
             && (self.projected || self.statements_projected)
         {
             return u64::try_from(self.quads_for_pattern(s, p, o, g).count())
@@ -1279,7 +1319,11 @@ impl DatasetView for ShaclDatasetView {
             Source::Delta(dense) => dense.source.stats_fingerprint(),
         };
         let graph = self.rule_base_graph().map_or_else(
-            || u64::from(matches!(self.selected_graph, GraphMatch::Default)) << 61,
+            || match self.selected_graph {
+                Selection::Absent(_) => 1 << 60,
+                Selection::Default => 1 << 61,
+                _ => 0,
+            },
             |graph| {
                 purrdf_hash::mix::splitmix64_step(
                     u64::try_from(graph.index()).expect("resident term index fits u64"),
@@ -1330,7 +1374,7 @@ impl DatasetView for ShaclDatasetView {
             }
         };
         graphs.take(
-            if self.projected || !matches!(self.selected_graph, GraphMatch::Any) {
+            if self.projected || !matches!(self.selected_graph, Selection::Any) {
                 0
             } else {
                 usize::MAX
@@ -1341,7 +1385,7 @@ impl DatasetView for ShaclDatasetView {
     /// for its own id, behind the same projection gate that empties the enumeration.
     fn has_named_graph(&self, graph: TermId) -> bool {
         !self.projected
-            && matches!(self.selected_graph, GraphMatch::Any)
+            && matches!(self.selected_graph, Selection::Any)
             && match &self.source {
                 Source::Native(source) => source.has_named_graph(graph),
                 Source::Composite(dense) => dense.source.has_named_graph(dense.source_id(graph)),
@@ -1426,6 +1470,28 @@ mod statement_layer_tests {
             b.push_annotation(reifier, p, o).unwrap();
         }
         b.freeze().unwrap()
+    }
+
+    /// An uninterned graph name selects no source rows and keeps its snapshot identity.
+    #[test]
+    fn absent_graph_identity_includes_the_requested_name() {
+        use purrdf_core::ContentIdentified as _;
+        let data = source(true, true);
+        let select = |name| {
+            ShaclDatasetView::absent_graph(Arc::clone(&data), &TermValue::iri(name)).unwrap()
+        };
+        let first = select("https://example.org/a");
+        let second = select("https://example.org/b");
+        assert_eq!(first.quads().count(), 0);
+        assert_eq!(
+            first.cardinality_estimate(None, None, None, GraphMatch::Any),
+            0
+        );
+        assert_ne!(
+            first.content_identity().unwrap(),
+            second.content_identity().unwrap()
+        );
+        assert_eq!(first.stats().materializations, 0);
     }
 
     /// The certificate is forwarded from a native source and withheld when that source

@@ -26,6 +26,10 @@ Tuning guidance for the lossless TOML 1.1.0 codec. The contract is in the
 - **Deterministic identity.** The document IRI is derived from source and
   profile; nothing reads the clock or randomness.
 
+- **Typed keys.** The writer borrows declared record names that match
+  the emitted key. Dynamic keys occupy admitted storage until the tree
+  is released. Both forms count toward the reader's model budget.
+
 ## Opt-in
 
 | Need | Call |

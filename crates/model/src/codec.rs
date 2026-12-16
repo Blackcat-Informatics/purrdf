@@ -106,6 +106,20 @@ pub fn check_encoding(
     encode(codec, value, &mut std::io::sink())
 }
 
+pub(crate) fn number_bytes<'a>(
+    path: &ModelPath<'_>,
+    digits: &'a mut [u8; 40],
+    value: impl std::fmt::Display,
+) -> Result<&'a [u8], ModelError> {
+    use std::io::Write as _;
+    // Signed 128-bit integers need at most 40 bytes. Exponent-form binary
+    // floats have at most 17 significant digits and a three-digit exponent.
+    let mut out = digits.as_mut_slice();
+    write!(out, "{value}").map_err(|error| ModelError::sink(path, error))?;
+    let used = 40 - out.len();
+    Ok(&digits[..used])
+}
+
 pub(crate) fn push_resident<T>(
     path: &ModelPath<'_>,
     items: &mut Vec<T>,

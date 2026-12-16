@@ -126,7 +126,8 @@ pub use syntax::{
 };
 pub use write::{
     EmitError, EmitLimits, EmitPolicy, EmitStyle, EmittedScalar, EscapeSet, PlainMode,
-    ScalarContext, emit_scalar, emit_scalar_exact, plain_lexical_allowed, write,
+    ScalarContext, emit_scalar, emit_scalar_exact, plain_lexical_allowed,
+    unescaped_double_quoted_body, write,
 };
 
 #[cfg(test)]

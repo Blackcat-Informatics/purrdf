@@ -2782,6 +2782,9 @@ impl OriginalRuleBase<'_> {
                 dataset.annotation_quads().filter(|row| row.g.is_none()),
             ),
             Self::View(view) => {
+                if view.missing_graph() {
+                    return Ok(());
+                }
                 let selected = view.rule_base_graph();
                 let graph_matches = |row: &QuadIds| row.g == selected;
                 push_named_rule_base(

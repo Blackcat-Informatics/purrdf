@@ -249,6 +249,22 @@ impl ModelPath<'_> {
         }
     }
 
+    /// Retain a matching declared name or copy a dynamic key into admitted storage.
+    ///
+    /// # Errors
+    /// Returns the original storage failure if the copy cannot be retained.
+    pub fn retain_name<S: purrdf_lex::allocation::Admission + ?Sized>(
+        &self,
+        name: &str,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<std::borrow::Cow<'static, str>, StorageError> {
+        use std::borrow::Cow;
+        match self.field_name(name) {
+            Some(name) => Ok(Cow::Borrowed(name)),
+            None => memory.string(name).map(Cow::Owned),
+        }
+    }
+
     fn capture(&self) -> Result<Vec<PathSegment>, StorageError> {
         let mut admission = Resident;
         let mut memory = Memory::new(&mut admission);

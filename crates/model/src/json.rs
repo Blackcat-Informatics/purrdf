@@ -404,13 +404,9 @@ impl<S: Sink + ?Sized> Compact<'_, S> {
         path: &ModelPath<'_>,
         value: impl fmt::Display,
     ) -> Result<(), ModelError> {
-        use std::io::Write as _;
-        // A 128-bit integer has at most 39 decimal digits and one sign.
         let mut digits = [0; 40];
-        let mut out = digits.as_mut_slice();
-        write!(out, "{value}").map_err(|error| ModelError::sink(path, error))?;
-        let used = 40 - out.len();
-        self.bytes(path, &digits[..used])
+        let text = crate::codec::number_bytes(path, &mut digits, value)?;
+        self.bytes(path, text)
     }
 
     fn value(&mut self, path: &ModelPath<'_>, null: bool) -> Result<(), ModelError> {

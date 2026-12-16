@@ -47,6 +47,7 @@ impl<T: Encode + for<'de> Decode<'de>> ResourceTerm for ModelLiteral<T> {
         }
         let shape = describe().shape;
         let scalar = if datatype == XsdDatatype::String && matches!(shape, Shape::Text) {
+            validate_string(&lexical_form)?;
             Scalar::Text(Cow::Owned(lexical_form))
         } else {
             let scalar = parse_scalar(&lexical_form, datatype, shape)?;
@@ -208,6 +209,12 @@ impl ValueWriter for LiteralWriter {
     }
 }
 
+pub(super) fn validate_string(value: &str) -> Result<(), ValueError> {
+    purrdf_xsd::simple::read_xml_string(value)
+        .map(|_| ())
+        .map_err(|_| ValueError::Xsd(Some(purrdf_xsd::ErrorCode::Forg0001)))
+}
+
 fn write_scalar(
     datatype: XsdDatatype,
     shape: Shape,
@@ -216,7 +223,10 @@ fn write_scalar(
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
     let lexical = scalar_text(scalar, datatype, &mut memory)?;
-    // These formatters produce canonical forms over the entire Rust domain.
+    if datatype == XsdDatatype::String {
+        validate_string(&lexical)?;
+    }
+    // These formatters produce canonical forms over the admitted domain.
     // Restricted integer types and derived strings still need facet validation.
     let canonical = matches!(
         (datatype, shape, scalar),

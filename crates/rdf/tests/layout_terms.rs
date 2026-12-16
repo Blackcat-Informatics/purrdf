@@ -179,7 +179,7 @@ const FIELDS: &[Field<'static>] = &[
         Cardinality::Scalar,
         XsdDatatype::Boolean,
     ),
-    Field::literal::<Vec<u8>>(
+    Field::literal::<purrdf_model::Bytes>(
         "tag",
         "http://example.org/tag",
         Cardinality::Scalar,

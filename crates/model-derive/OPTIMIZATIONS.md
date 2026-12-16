@@ -8,6 +8,10 @@ The derive runs on the compiler host. It scans compiler token trees and emits
 model implementations without a third-party parsing or quotation package.
 The macro's parser and emitter are not part of the application binary.
 
+The macro computes generic field bounds, recursive references and
+borrowed lifetimes once per declaration. A declaration without generic
+parameters skips field type tokenization for bounds.
+
 ## Opt-in
 
 The derive has no optimization switches.

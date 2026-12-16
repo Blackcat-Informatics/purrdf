@@ -204,7 +204,9 @@ lookup allocation. Wider records use one permutation of field indices to
 check predicate and name uniqueness, then retain it for binary search.
 Readers resolve borrowed vocabulary IRIs. Opening an edit captures original
 objects during field decoding, which avoids repeating the graph probes.
-Canonical string reads move their lexical buffer into the model.
+Canonical string reads check the XML character domain and move the
+lexical buffer into the model. Fixed layouts look up validated table
+text by reference and take ownership of decoded binary storage.
 
 `NativeTerm` and `ResourceRef` use native terms in graph operations.
 Their document representations require storage for a flat sequence of

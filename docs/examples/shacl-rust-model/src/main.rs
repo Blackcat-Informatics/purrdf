@@ -14,7 +14,7 @@ use purrdf::{
     },
     serialize_dataset,
     shapes::{
-        engine::parse_shapes,
+        engine::{PreparedShapes, parse_shapes},
         rust_model::{ResourceShapeBinding, emit_resource_shapes, validate_resource_graph},
         shapes::{Constraint, NodeKindValue, Path, from_dataset},
         term::{NamedNode, Term},
@@ -57,7 +57,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let selected = GraphSelector::Named(TermValue::iri(SELECTED));
     let other = GraphSelector::Named(TermValue::iri(OTHER));
     let wrong_class = GraphSelector::Named(TermValue::iri("https://example.org/wrongAuthorClass"));
-    let original = parse_shapes(include_str!("../shapes.ttl"), None)?;
+    let original =
+        PreparedShapes::new(Arc::new(parse_shapes(include_str!("../shapes.ttl"), None)?));
     let fields = [
         Field::literal::<i128>("rank", RANK, Cardinality::Scalar, XsdDatatype::Integer),
         Field::literal::<i128>("limit", LIMIT, Cardinality::Scalar, XsdDatatype::Integer),
@@ -168,7 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }],
     )?;
     let shapes = RdfDataset::union(&[&book_shape, &person_shape])?;
-    let from_rust = from_dataset(&Arc::new(shapes))?;
+    let from_rust = PreparedShapes::new(Arc::new(from_dataset(&Arc::new(shapes))?));
     for shapes in [&original, &from_rust] {
         assert!(validate_resource_graph(&input, &selected, shapes)?.conforms);
         let class_report = validate_resource_graph(&input, &wrong_class, shapes)?;

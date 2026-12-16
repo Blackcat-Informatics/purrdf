@@ -45,6 +45,57 @@ fn json_integer_lexemes_and_rust_ranges_stay_exact() {
     assert!(read::<u8>(&json, b"-0").is_err());
 }
 
+/// Exact endpoints must survive the signed and unsigned event paths in both codecs.
+#[test]
+fn integer_endpoints_and_adjacent_overflow() {
+    fn check<T: Encode + for<'de> purrdf_model::Decode<'de> + std::fmt::Debug + PartialEq>(
+        codec: &impl Codec,
+        value: T,
+    ) {
+        let mut out = Vec::new();
+        encode(codec, &value, &mut out).unwrap();
+        assert_eq!(read::<T>(codec, &out).unwrap(), value);
+    }
+    macro_rules! widths {
+        ($($ty:ty),+) => {$(
+            for value in [<$ty>::MIN, <$ty>::MAX] {
+                check(&Json::default(), value);
+                check(&Cbor::default(), value);
+            }
+            let above = (<$ty>::MAX as i128 + 1).to_string();
+            let below = (<$ty>::MIN as i128 - 1).to_string();
+            for invalid in [above, below] {
+                assert!(read::<$ty>(&Json::default(), invalid.as_bytes()).is_err());
+            }
+        )+};
+    }
+    widths!(i8, i16, i32, i64, u8, u16, u32, u64, isize, usize);
+}
+
+/// Preserve signed zero, subnormals and the largest finite floats without widening.
+#[test]
+fn json_float_and_character_boundaries() {
+    let json = Json::default();
+    macro_rules! floats {
+        ($ty:ty, $overflow:literal) => {
+            for value in [-0.0, <$ty>::from_bits(1), <$ty>::MIN_POSITIVE, <$ty>::MAX] {
+                let mut out = Vec::new();
+                encode(&json, &value, &mut out).unwrap();
+                assert_eq!(read::<$ty>(&json, &out).unwrap().to_bits(), value.to_bits());
+            }
+            assert!(read::<$ty>(&json, $overflow).is_err());
+            assert!(encode(&json, &<$ty>::INFINITY, &mut Vec::new()).is_err());
+        };
+    }
+    floats!(f32, b"3.5e38");
+    floats!(f64, b"1.8e308");
+    assert_eq!(read::<char>(&json, br#""\ud83d\udc08""#).unwrap(), '🐈');
+    assert!(read::<char>(&json, br#""ab""#).is_err());
+    assert!(read::<char>(&json, br#""""#).is_err());
+    read::<()>(&json, b"null").unwrap();
+    assert!(read::<()>(&json, b"false").is_err());
+}
+
 #[test]
 fn json_borrowing_and_duplicate_field_offset() {
     let json = Json::default();

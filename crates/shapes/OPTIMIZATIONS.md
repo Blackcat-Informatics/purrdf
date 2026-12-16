@@ -264,12 +264,28 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   unbounded by the limit.
 - The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
 
+## Target and path evaluation
+
+A single class target can consume the distinct asserted and derived
+instances directly. Mixed target sets still combine overlapping IDs
+before canonical sorting. Path evaluation compacts repeated IDs in
+first-seen order in the existing buffer. This keeps the buffer's
+capacity until the result is dropped. SPARQL result conversion moves
+owned lexical buffers and preserves the scope of blank nodes.
+
+The Rust generator writes field declarations directly into the admitted
+source buffer. Use the `document_counts` bench in `purrdf` to measure
+generation with a prepared schema request.
+
 ## Resource validation
 
 Reuse `PreparedShapes` and call `bind_resource_graph` with a shared dataset
 and an exact selector. The view probes the selected graph in the original
 indexes. A shapes graph in SPARQL shares the same selection. A missing
-graph behaves as an empty graph.
+graph keeps its name and the source dictionary and exposes zero rows.
+`RustModels::validate` prepares a copy of the borrowed shapes on its
+first call. Repeated calls share the analysis. Source generation alone
+does not trigger preparation.
 
 For native graph unions, wildcard graph index runs keep identical triples
 adjacent. Remembering the previous triple suffices for ordinary rows.
@@ -282,8 +298,9 @@ Composite and delta unions retain general duplicate detection.
 
 Run `cargo bench -p purrdf-shapes --bench resource_counts -- --counts`
 on Linux for allocation reports and retired user instructions. Validation
-reuses the parsed shapes and immutable source. The measurement includes
-selection, binding and validation, and retains the report until the window
-closes. Set `PURRDF_RESOURCE_ROWS` to vary the number of subjects and
+reuses the parsed shapes and immutable source. The `validate` row
+includes shape preparation and the `reuse` row starts with prepared
+shapes. Both include selection, binding and validation and retain the
+report until the window closes. Set `PURRDF_RESOURCE_ROWS` to vary the number of subjects and
 `PURRDF_RESOURCE_SAMPLES` to vary the number of fresh child processes.
 The union estimate is a bound. Use the union scan to obtain an exact count.

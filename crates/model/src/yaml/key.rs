@@ -53,7 +53,7 @@ enum Key {
     Negative(i128),
     Nonnegative(u128),
     Float(u64),
-    Text(String),
+    Text(Cow<'static, str>),
 }
 
 #[derive(Default)]
@@ -80,11 +80,12 @@ impl Keys {
                 Scalar::Unsigned(value) => Key::Nonnegative(*value),
                 Scalar::Float32(value) => Key::Float(float_key(f64::from(*value))),
                 Scalar::Float64(value) => Key::Float(float_key(*value)),
-                Scalar::Text(value) => Key::Text(memory.string(value).map_err(store)?),
+                Scalar::Text(value) => Key::Text(path.retain_name(value, memory).map_err(store)?),
                 Scalar::Char(value) => Key::Text(
                     memory
                         .string(value.encode_utf8(&mut [0; 4]))
-                        .map_err(store)?,
+                        .map_err(store)?
+                        .into(),
                 ),
                 Scalar::Bytes(_) => {
                     return Err(ModelError::mismatch(
@@ -107,7 +108,7 @@ impl Keys {
                 ));
             }
             let payload = match &key {
-                Key::Text(text) => text.capacity(),
+                Key::Text(Cow::Owned(text)) => text.capacity(),
                 _ => 0,
             };
             let total = self

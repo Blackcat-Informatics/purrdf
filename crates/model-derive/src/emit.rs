@@ -72,7 +72,15 @@ enum Mode {
     Resource,
 }
 
+struct FieldBounds<'a> {
+    field: &'a Field,
+    uses_generic: bool,
+    recursive: bool,
+}
+
 struct Emitter<'a> {
+    fields: Vec<FieldBounds<'a>>,
+    borrowed: BTreeSet<&'a str>,
     item: &'a Item,
     de: String,
     target: String,
@@ -93,7 +101,48 @@ impl<'a> Emitter<'a> {
         while item.identifiers.iter().any(|name| name.starts_with(&local)) {
             local.push('_');
         }
+        // The same declaration contributes bounds to every generated impl.
+        // Concrete declarations without parameters need no type tokenization.
+        let generics = &item.generics;
+        let mut borrowed = BTreeSet::new();
+        let mut analyze = |field: &'a Field| {
+            let mut uses_generic = false;
+            let mut recursive = false;
+            if field.attributes.skip.is_none() && !generics.arguments.is_empty() {
+                let words = token_words(&field.ty);
+                uses_generic = generics
+                    .arguments
+                    .iter()
+                    .filter(|name| !name.starts_with('\''))
+                    .any(|name| words.contains(name.trim_start_matches("r#")));
+                if !uses_generic || field.attributes.with.is_some() {
+                    borrowed.extend(
+                        generics
+                            .lifetime_names
+                            .iter()
+                            .filter(|name| words.contains(name.trim_start_matches('\'')))
+                            .map(String::as_str),
+                    );
+                }
+                recursive = uses_generic && refers_to_model(&field.ty, &item.name);
+            }
+            FieldBounds {
+                field,
+                uses_generic,
+                recursive,
+            }
+        };
+        let fields = match &item.body {
+            Body::Struct(fields) => field_list(fields).iter().map(&mut analyze).collect(),
+            Body::Enum(variants) => variants
+                .iter()
+                .flat_map(|variant| field_list(&variant.fields))
+                .map(&mut analyze)
+                .collect(),
+        };
         Self {
+            fields,
+            borrowed,
             item,
             de,
             target,
@@ -136,16 +185,6 @@ impl<'a> Emitter<'a> {
         out
     }
 
-    fn all_fields(&self) -> Vec<&Field> {
-        match &self.item.body {
-            Body::Struct(fields) => field_list(fields).iter().collect(),
-            Body::Enum(variants) => variants
-                .iter()
-                .flat_map(|variant| field_list(&variant.fields))
-                .collect(),
-        }
-    }
-
     fn signature(&self, mode: Mode) -> (String, String) {
         let base = &self.base;
         let generics = &self.item.generics;
@@ -153,8 +192,16 @@ impl<'a> Emitter<'a> {
         let mut bounds = BTreeSet::new();
         if matches!(mode, Mode::Decode) {
             params.insert(0, self.de.clone());
+            for lifetime in &self.borrowed {
+                bounds.insert(format!("{}: {lifetime}", self.de));
+            }
         }
-        for field in self.all_fields() {
+        for &FieldBounds {
+            field,
+            uses_generic,
+            recursive,
+        } in &self.fields
+        {
             if (matches!(mode, Mode::Decode)
                 || (matches!(mode, Mode::Resource) && field.attributes.skip.is_some()))
                 && takes_default(&field.attributes)
@@ -163,22 +210,6 @@ impl<'a> Emitter<'a> {
             }
             if field.attributes.skip.is_some() {
                 continue;
-            }
-            let words = token_words(&field.ty);
-            let uses_generic = generics
-                .arguments
-                .iter()
-                .filter(|name| !name.starts_with('\''))
-                .any(|name| words.contains(name.trim_start_matches("r#")));
-            if matches!(mode, Mode::Decode) && (!uses_generic || field.attributes.with.is_some()) {
-                // Concrete borrowed mappings resolve through their native
-                // impls. Adding explicit Decode predicates for two borrows
-                // of the same type at different lifetimes is ambiguous.
-                for lifetime in &generics.lifetime_names {
-                    if words.contains(lifetime.trim_start_matches('\'')) {
-                        bounds.insert(format!("{}: {lifetime}", self.de));
-                    }
-                }
             }
             if matches!(mode, Mode::Resource) {
                 let resource = self
@@ -192,7 +223,7 @@ impl<'a> Emitter<'a> {
                 } else {
                     "ResourceField"
                 };
-                if uses_generic && !refers_to_model(&field.ty, &self.item.name) {
+                if uses_generic && !recursive {
                     bounds.insert(format!("{}: {resource}::{contract}", field.ty));
                 }
                 continue;
@@ -211,7 +242,6 @@ impl<'a> Emitter<'a> {
                 bounds.insert(format!("{}: {trait_}", field.ty));
                 continue;
             }
-            let recursive = uses_generic && refers_to_model(&field.ty, &self.item.name);
             if uses_generic && !recursive {
                 let trait_ = match mode {
                     Mode::Encode => format!("{base}::Encode"),

@@ -29,7 +29,7 @@ use crate::report::{Severity, ValidationResult};
 use crate::shapes::prefixes::PrefixResolver;
 use crate::shapes::{ComponentValidator, Path, QueryRefusal, ShaclInstances, audit_query};
 use crate::sparql::{run_ask_with_shacl_prebinding_view, run_select_with_shacl_prebinding_view};
-use crate::term::{Literal, NamedNode, Term, term_value_to_native};
+use crate::term::{Literal, NamedNode, Term, term_value_into_native};
 use crate::validator_alternatives::{AlternativeValidator, ValidatorLanguage};
 
 /// Discriminator for a SPARQL validator's query form.
@@ -60,8 +60,8 @@ pub(crate) struct Validator {
     /// or `sh:validator`).
     pub attachment: &'static str,
     /// The pre-binding restriction its query violates, when it violates one. A
-    /// violation is not a query syntax error. REC20170720 Appendix A requires
-    /// graph-wide refusal, including unused declarations; WD20260918 limits the
+    /// violation is not a query syntax error. `REC20170720` Appendix A requires
+    /// graph-wide refusal, including unused declarations. `WD20260918` limits the
     /// restriction to execution with pre-bound variables. The parser applies
     /// that applicability rule separately from this purpose-specific audit.
     pub prebinding: Option<QueryRefusal>,
@@ -139,7 +139,7 @@ pub(crate) struct ComponentRegistry {
     /// Native implementations supersede these validators. Compatibility lints
     /// report them as unexecuted; REC admission also checks their declarations.
     pub alternative_prebinding: Vec<PrebindingViolation>,
-    /// The canonical first REC20170720 declaration refusal, including native
+    /// The canonical first `REC20170720` declaration refusal, including native
     /// alternatives. Other laws leave this empty and judge actual execution.
     pub rec_declaration_refusal: Option<(String, crate::profile::AdmissionRefusal)>,
 }
@@ -222,7 +222,7 @@ impl ComponentRegistry {
                 // signature pre-binds. The syntax rules hold whether or not anything
                 // runs the validator, so a violation is collected like a custom
                 // component's. A pre-binding violation is not a syntax violation, and
-                // an alternative never executes. REC20170720 nevertheless requires
+                // an alternative never executes. `REC20170720` nevertheless requires
                 // graph-wide refusal; other laws record the violation for `lint`.
                 // The parse resolves no function, so a query calling
                 // a function this engine does not have is well-formed and loads.
@@ -722,18 +722,17 @@ pub(crate) fn eval_select_validator<
             let failure = failure_index.and_then(|i| solutions.cell(row, i));
             let message = message_index.and_then(|i| solutions.cell(row, i));
             let row_message = report
-                .map(|report| report.row_message(focus, failure.as_ref(), message.as_ref()))
+                .map(|report| report.row_message(focus, failure, message))
                 .transpose()?
                 .flatten();
             let selected_messages = row_message.as_ref().map_or(messages, std::slice::from_ref);
             let focus_node = this_index
                 .and_then(|i| solutions.cell(row, i))
-                .as_ref()
-                .map_or_else(|| focus.clone(), term_value_to_native);
+                .map_or_else(|| focus.clone(), term_value_into_native);
 
             let (result_path, result_path_structure) =
                 match path_index.and_then(|i| solutions.cell(row, i)) {
-                    Some(value) => (Some(term_value_to_native(&value)), None),
+                    Some(value) => (Some(term_value_into_native(value)), None),
                     None => (path_term.clone(), path_structure.clone()),
                 };
 
@@ -744,8 +743,7 @@ pub(crate) fn eval_select_validator<
             // shape's one value node is its focus node.
             let value = value_index
                 .and_then(|i| solutions.cell(row, i))
-                .as_ref()
-                .map(term_value_to_native)
+                .map(term_value_into_native)
                 .or_else(|| path.is_none().then(|| focus.clone()));
 
             let messages = if selected_messages.is_empty() {
@@ -757,7 +755,7 @@ pub(crate) fn eval_select_validator<
                 for (index, var) in solutions.variables().iter().enumerate() {
                     if let Some(value) = solutions.cell(row, index) {
                         template_bindings
-                            .push((var.as_str().to_owned(), term_value_to_native(&value)));
+                            .push((var.as_str().to_owned(), term_value_into_native(value)));
                     }
                 }
                 for (name, value) in bindings {
@@ -775,8 +773,7 @@ pub(crate) fn eval_select_validator<
                     .iter()
                     .find(|(variable, _)| *variable == name)
                     .and_then(|(_, column)| column.and_then(|i| solutions.cell(row, i)))
-                    .as_ref()
-                    .map(term_value_to_native)
+                    .map(term_value_into_native)
                     .or_else(|| (name == "this").then(|| focus.clone()))
                     .or_else(|| {
                         bindings

@@ -34,6 +34,10 @@ XML readers. Module detail is in the [crate README](README.md).
 - **No `unsafe` in this crate's scanners or readers, and it builds for
   `wasm32-unknown-unknown`.**
 
+- `yaml::unescaped_double_quoted_body` checks the default spelling of
+  each character. Writers can copy a matching body between delimiters
+  without staging a second string. The caller still bounds the output.
+
 ## Opt-in
 
 - **Your own byte class.** Build a `ByteClass` from a 256-entry table with
