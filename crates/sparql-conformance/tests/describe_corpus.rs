@@ -59,6 +59,7 @@ fn describe_corpus_is_green() {
             revision: "first-party",
             profile: "WD-sparql12-query-20261119",
         },
+        None,
         &manifest,
     );
     println!("DESCRIBE-CORPUS: passed {} total {total}", summary.passed);

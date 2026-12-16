@@ -1732,13 +1732,17 @@ jobs:
       - name: Conformance matrix (native Rust suites + rdflib gate)
         run: make conformance CONFORMANCE_ARGS="--from-results target/conformance-results"
 
+      # The inventory is collected after a red matrix step too, so the failing
+      # cases are published; the reconciliation step's own status still gates.
       - name: Download the exact case inventory checker
+        if: ${{ !cancelled() }}
         uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
         with:
           name: ${{ needs.workspace-hygiene.outputs.helper-artifact }}
           path: ${{ runner.temp }}/case-inventory-helper
 
       - name: Reconcile every row with unique case identifiers and check for drift
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           CASE_HELPER: ${{ runner.temp }}/case-inventory-helper/helper-census

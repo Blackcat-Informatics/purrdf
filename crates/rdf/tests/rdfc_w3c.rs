@@ -149,8 +149,28 @@ fn emit_slice() {
     .emit();
 }
 
-/// One case record for `input`, graded `failure` when it carries a message.
-fn emit_case(scope: &str, input: &Path, stem: &str, negative: bool, failure: Option<&str>) {
+/// The observed token of a canonicalization refusal: `refused:` and the
+/// error's stable variant code without its `canonical-` family prefix
+/// (`refused:budget`), so a budget refusal and any other refusal stay distinct
+/// in the record.
+fn refused(error: &purrdf_rdf::CanonError) -> String {
+    let code = purrdf_testkit::error_capture::Capture::read(error).code;
+    format!(
+        "refused:{}",
+        code.strip_prefix("canonical-").unwrap_or(code)
+    )
+}
+
+/// One case record for `input`: the engine's `observed` outcome, graded
+/// `failure` when it carries a message.
+fn emit_case(
+    scope: &str,
+    input: &Path,
+    stem: &str,
+    negative: bool,
+    observed: &str,
+    failure: Option<&str>,
+) {
     let record = CaseRecord::new(
         SLICE,
         &Source {
@@ -163,17 +183,11 @@ fn emit_case(scope: &str, input: &Path, stem: &str, negative: bool, failure: Opt
         stem,
     )
     .kind(if negative { "negative-poison" } else { "eval" })
-    .group(scope);
+    .group(scope)
+    .observed(observed);
     match failure {
-        None => record
-            .observed(if negative {
-                "refused:budget"
-            } else {
-                "canonicalized"
-            })
-            .emit(),
+        None => record.emit(),
         Some(message) => record
-            .observed("mismatch")
             .graded(Grade::Fail, message.lines().next().unwrap_or_default())
             .emit(),
     }
@@ -209,22 +223,27 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
                     scope,
                     input,
                     &stem,
-                    false,
+                    !expected_path.exists(),
+                    "refused:parse",
                     failures.last().map(String::as_str),
                 );
                 continue;
             }
         };
 
+        let outcome = try_canonicalize_with(
+            &quads,
+            hash_for(&stem),
+            &mut purrdf_core::CanonicalizationControl::new(
+                purrdf_rdf::rdfc12::RDFC_V2_CORPUS_POLICY,
+                None,
+            ),
+        );
+        let observed = match &outcome {
+            Ok(_) => "canonicalized".to_owned(),
+            Err(error) => refused(error),
+        };
         if expected_path.exists() {
-            let outcome = try_canonicalize_with(
-                &quads,
-                hash_for(&stem),
-                &mut purrdf_core::CanonicalizationControl::new(
-                    purrdf_rdf::rdfc12::RDFC_V2_CORPUS_POLICY,
-                    None,
-                ),
-            );
             match outcome {
                 Ok(canonical) => {
                     let actual_owner = canonical;
@@ -242,14 +261,7 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
             }
         } else {
             // Negative poison input must return the native work-budget refusal.
-            match try_canonicalize_with(
-                &quads,
-                hash_for(&stem),
-                &mut purrdf_core::CanonicalizationControl::new(
-                    purrdf_rdf::rdfc12::RDFC_V2_CORPUS_POLICY,
-                    None,
-                ),
-            ) {
+            match outcome {
                 Err(purrdf_rdf::CanonError::BudgetExceeded { .. }) => {}
                 Err(error) => failures.push(format!(
                     "{stem}: NEGATIVE test returned a different refusal: {error}"
@@ -264,6 +276,7 @@ fn run_w3c_fixtures(scope: &str, include: &dyn Fn(&str) -> bool) {
             input,
             &stem,
             !expected_path.exists(),
+            &observed,
             failures.get(before).map(String::as_str),
         );
     }

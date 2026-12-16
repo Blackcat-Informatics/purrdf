@@ -548,47 +548,47 @@ fn grade_infer(
 /// operation over `srlt:data`, and compares the INFERENCE graph — "The result of an
 /// evaluation test is the inference graph" — with `mf:result` under RDF isomorphism
 /// (canonical N-Quads).
+///
+/// The observed outcome is the result of the operation the grade is taken from: the
+/// check at the level the entry's type selects, or, for an evaluation entry, the infer
+/// operation after its stratified check.
 fn run_srl(tc: &SrlCase) -> (Result<(), String>, String) {
-    let observed = fs::read_to_string(&tc.ruleset).map_or_else(
-        |_| "not-run".to_owned(),
-        |text| match srl::check(
-            &text,
-            Some(&file_iri(&tc.ruleset)),
-            &[],
-            srl::CheckLevel::Stratified,
-        ) {
-            Ok(_) => "accepted".to_owned(),
-            Err(error) => format!("refused:{}", srl_stage(&error)),
-        },
-    );
-    (grade_srl(tc), observed)
-}
-
-/// Grade one SPARQL 1.2 RL entry as [`run_srl`] describes.
-fn grade_srl(tc: &SrlCase) -> Result<(), String> {
-    let text = fs::read_to_string(&tc.ruleset)
-        .map_err(|e| format!("cannot read {}: {e}", tc.ruleset.display()))?;
+    let text = match fs::read_to_string(&tc.ruleset) {
+        Ok(text) => text,
+        Err(e) => {
+            return (
+                Err(format!("cannot read {}: {e}", tc.ruleset.display())),
+                "not-run".to_owned(),
+            );
+        }
+    };
     let base = file_iri(&tc.ruleset);
     // SPARQL 1.2 RL exists only in the 1.2 family; `srl::check` and `srl::infer` take no
     // profile because there is no compatibility alternative to select.
     let check = |level| srl::check(&text, Some(&base), &[], level);
-    let positive = |level| check(level).map(drop).map_err(|e| e.to_string());
-    let expect_stage = |stage: &str| -> Result<(), String> {
-        match &check(srl::CheckLevel::Stratified) {
-            Err(error) => {
-                let actual = srl_stage(error);
-                if actual == stage {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "expected a {stage} failure, but the {actual} stage refused: {error}"
-                    ))
-                }
-            }
-            Ok(_) => Err(format!(
+    let refused = |error: &SrlError| format!("refused:{}", srl_stage(error));
+    let positive = |level| match check(level) {
+        Ok(_) => (Ok(()), "accepted".to_owned()),
+        Err(error) => (Err(error.to_string()), refused(&error)),
+    };
+    let expect_stage = |stage: &str| match &check(srl::CheckLevel::Stratified) {
+        Err(error) => {
+            let actual = srl_stage(error);
+            let grade = if actual == stage {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected a {stage} failure, but the {actual} stage refused: {error}"
+                ))
+            };
+            (grade, refused(error))
+        }
+        Ok(_) => (
+            Err(format!(
                 "expected a {stage} failure, but every stage accepted it"
             )),
-        }
+            "accepted".to_owned(),
+        ),
     };
     match tc.kind {
         SrlKind::PositiveSyntax => positive(srl::CheckLevel::Syntax),
@@ -597,48 +597,68 @@ fn grade_srl(tc: &SrlCase) -> Result<(), String> {
         SrlKind::NegativeSyntax => expect_stage("syntax"),
         SrlKind::NegativeWellFormedness => expect_stage("well-formedness"),
         SrlKind::NegativeStratification => expect_stage("stratification"),
-        SrlKind::Eval => {
-            let document = check(srl::CheckLevel::Stratified)
-                .map_err(|e| e.to_string())?
-                .into_document();
-            let (Some(data), Some(result)) = (&tc.data, &tc.result) else {
-                return Err("an evaluation entry has srlt:data and mf:result".to_owned());
-            };
-            let data = parse_turtle_file(data)?;
-            let inference = no_panic(|| {
-                srl::infer(&document, &data, &srl::InferOptions::default())
-                    .map_err(|e| e.to_string())
-            })?;
-            let produced =
-                expected_triples(&InferExpected::Triples(inference.inferred().to_vec()))?;
-            let expected = parse_turtle_file(result)?;
-            let produced_owner = try_canonicalize(
-                produced.as_ref(),
-                &mut purrdf_core::CanonicalizationControl::new(
-                    purrdf_core::CANON_CORPUS_POLICY,
-                    None,
-                ),
-            )
-            .unwrap();
-            let produced = produced_owner.nquads();
-            let expected_owner = try_canonicalize(
-                expected.as_ref(),
-                &mut purrdf_core::CanonicalizationControl::new(
-                    purrdf_core::CANON_CORPUS_POLICY,
-                    None,
-                ),
-            )
-            .unwrap();
-            let expected = expected_owner.nquads();
-            if produced == expected {
-                return Ok(());
-            }
-            Err(format!(
-                "inference graph differs from mf:result (RDFC-1.0):\n  produced:\n{produced}\n  \
-                 expected:\n{expected}"
-            ))
-        }
+        SrlKind::Eval => match check(srl::CheckLevel::Stratified) {
+            Err(error) => (Err(error.to_string()), refused(&error)),
+            Ok(checked) => grade_srl_eval(tc, &checked.into_document()),
+        },
     }
+}
+
+/// Run SPARQL 1.2 RL's infer operation for an evaluation entry whose rule set passed
+/// its stratified check, and grade its inference graph against `mf:result`. The
+/// observed outcome is the infer operation's: `inferred`, its refusal stage, or
+/// `not-run` when the entry's own data cannot be read.
+fn grade_srl_eval(tc: &SrlCase, document: &srl::RuleSetDocument) -> (Result<(), String>, String) {
+    let (Some(data), Some(result)) = (&tc.data, &tc.result) else {
+        return (
+            Err("an evaluation entry has srlt:data and mf:result".to_owned()),
+            "not-run".to_owned(),
+        );
+    };
+    let data = match parse_turtle_file(data) {
+        Ok(data) => data,
+        Err(error) => return (Err(error), "not-run".to_owned()),
+    };
+    let mut observed = "panicked".to_owned();
+    let inference = no_panic(|| {
+        srl::infer(document, &data, &srl::InferOptions::default()).map_err(|e| {
+            observed = format!("refused:{}", srl_stage(&e));
+            e.to_string()
+        })
+    });
+    let inference = match inference {
+        Ok(inference) => inference,
+        Err(error) => return (Err(error), observed),
+    };
+    (
+        grade_srl_inference(&inference, result),
+        "inferred".to_owned(),
+    )
+}
+
+/// Compare an inference graph with `mf:result` under RDF isomorphism.
+fn grade_srl_inference(inference: &srl::Inference, result: &std::path::Path) -> Result<(), String> {
+    let produced = expected_triples(&InferExpected::Triples(inference.inferred().to_vec()))?;
+    let expected = parse_turtle_file(result)?;
+    let produced_owner = try_canonicalize(
+        produced.as_ref(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    )
+    .unwrap();
+    let produced = produced_owner.nquads();
+    let expected_owner = try_canonicalize(
+        expected.as_ref(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    )
+    .unwrap();
+    let expected = expected_owner.nquads();
+    if produced == expected {
+        return Ok(());
+    }
+    Err(format!(
+        "inference graph differs from mf:result (RDFC-1.0):\n  produced:\n{produced}\n  \
+         expected:\n{expected}"
+    ))
 }
 
 /// The preparation stage an SRL error comes from.

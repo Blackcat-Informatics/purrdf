@@ -86,6 +86,7 @@ fn construct_corpus_is_green() {
             revision: "first-party",
             profile: "WD-sparql12-query-20261119",
         },
+        None,
         &manifest,
     );
     // The scoreboard line the conformance matrix scrapes. Printed BEFORE the

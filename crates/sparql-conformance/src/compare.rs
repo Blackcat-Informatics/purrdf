@@ -286,7 +286,8 @@ fn compare_update(
         )
         .into());
     };
-    let expected = crate::run::build_dataset(&case.base, data, graph_data)?;
+    let expected = crate::run::build_dataset(&case.base, data, graph_data)
+        .map_err(|failure| failure.message)?;
     let actual_canon = purrdf_core::try_canonicalize(actual, control)?;
     let expected_canon = purrdf_core::try_canonicalize(&expected, control)?;
     if actual_canon.nquads() == expected_canon.nquads() {

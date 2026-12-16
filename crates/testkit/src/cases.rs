@@ -45,15 +45,21 @@
 //! pins. A [`PeerAdapter`] runs each exported case on another engine, and
 //! [`replay`] turns its answers into an inventory of the same shape, verifying
 //! every manifest digest before the case runs; a case that pins no digest does
-//! not run. [`compare`] lists the cases
-//! whose grade differs between two inventories of the same slice and the cases
-//! the peer could not apply, each with its reason.
+//! not run. [`compare`] lists the cases two inventories of the same slice do
+//! not agree on: a case only one holds, a case whose records pin different
+//! inputs, a case the peer did not execute and a case graded differently, each
+//! with its reason. The export of a slice reported apart from its row's counts
+//! is marked [`Coverage::Unreconciled`], and the replay and the comparison
+//! carry that mark, because no count establishes that such a slice holds every
+//! case its run produced.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+
+use purrdf_hash::error::{ErrorValue, StructuredError};
 
 use crate::vectors::{self, Recorder, VectorError, VectorFile};
 
@@ -68,6 +74,8 @@ pub const SURFACE_RUST: &str = "rust";
 const FORMAT_KEY: &str = "format";
 /// The value of [`FORMAT_KEY`].
 const FORMAT: &str = "purrdf-conformance-cases/1";
+/// The header field an unreconciled export declares ([`Coverage`]).
+const COVERAGE_KEY: &str = "coverage";
 
 /// How a case was graded against its expectation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -175,6 +183,36 @@ impl RowUnit {
     }
 }
 
+/// Whether an inventory's cases are known to be every case its run reported.
+///
+/// [`Inventory::export`] states it, an export file carries it, and [`replay`]
+/// and [`compare`] pass it on, so a consumer of a peer comparison sees when no
+/// count stands behind the case set it compared.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Coverage {
+    /// Every slice counts in its matrix row, so the row's counts establish the
+    /// case set once the caller reconciles them
+    /// (`helper-census --conformance-cases --export` does). The inventory of a
+    /// whole run carries this value and writes no coverage header.
+    #[default]
+    Counted,
+    /// The export holds a slice marked [`RowUnit::Apart`]: no row count
+    /// establishes that it holds every case the run produced. The file
+    /// declares `coverage: unreconciled`.
+    Unreconciled,
+}
+
+impl Coverage {
+    /// The token of the `coverage` header an unreconciled inventory declares.
+    const UNRECONCILED: &'static str = "unreconciled";
+
+    /// The weaker of two coverages: unreconciled when either is.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        self.max(other)
+    }
+}
+
 /// Why a record or inventory was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordError {
@@ -198,8 +236,43 @@ pub enum RecordError {
         /// What the field requires.
         reason: &'static str,
     },
-    /// An inventory file is not one.
-    Inventory(String),
+    /// An inventory file does not declare the inventory format.
+    Format {
+        /// The format the file declares, if any.
+        found: Option<String>,
+    },
+    /// An inventory line holds no record kind.
+    EmptyRecord {
+        /// The 1-based line number.
+        line: usize,
+    },
+    /// An inventory line names a record kind other than `slice` or `case`.
+    RecordKind {
+        /// The 1-based line number.
+        line: usize,
+        /// The kind found.
+        kind: String,
+    },
+    /// Collecting the records of an inventory file refused them: a double
+    /// count, a conflicting slice or an undeclared slice.
+    Collection(Finding),
+    /// [`Inventory::export`] was asked for a slice the inventory does not hold.
+    NoSlice {
+        /// The slice asked for.
+        slice: String,
+    },
+    /// [`replay`] was handed an export that does not hold exactly one slice.
+    ReplaySlices {
+        /// The number of slices the export holds.
+        found: usize,
+    },
+    /// [`replay`] could not make the workspace path absolute.
+    Workspace {
+        /// The workspace path given.
+        path: PathBuf,
+        /// The I/O error kind.
+        kind: std::io::ErrorKind,
+    },
 }
 
 impl fmt::Display for RecordError {
@@ -216,7 +289,25 @@ impl fmt::Display for RecordError {
                 value,
                 reason,
             } => write!(f, "case record field `{field}` = {value:?}: {reason}"),
-            Self::Inventory(message) => write!(f, "case inventory: {message}"),
+            Self::Format { found } => write!(
+                f,
+                "case inventory: the file does not declare `{FORMAT_KEY}: {FORMAT}` (found {found:?})"
+            ),
+            Self::EmptyRecord { line } => write!(f, "case inventory: line {line} holds no record"),
+            Self::RecordKind { line, kind } => {
+                write!(f, "case inventory: line {line} has record kind {kind:?}")
+            }
+            Self::Collection(finding) => write!(f, "case inventory: {finding}"),
+            Self::NoSlice { slice } => write!(f, "case inventory: no slice {slice:?} to export"),
+            Self::ReplaySlices { found } => write!(
+                f,
+                "case inventory: a replay export holds exactly one slice, found {found}"
+            ),
+            Self::Workspace { path, kind } => write!(
+                f,
+                "case inventory: workspace {} cannot be made absolute: {kind}",
+                path.display()
+            ),
         }
     }
 }
@@ -227,6 +318,41 @@ impl std::error::Error for RecordError {
             Self::Field(error) => Some(error),
             _ => None,
         }
+    }
+}
+
+impl StructuredError for RecordError {
+    purrdf_hash::error_visit! {
+        Field(error) => "case-record-field" { "cause" => Cause(error) },
+        FieldCount { kind, expected, found } => "case-record-field-count" {
+            "kind" => Code(kind),
+            "expected" => Unsigned(*expected as u128),
+            "found" => Unsigned(*found as u128),
+        },
+        Value { field, value, reason } => "case-record-value" {
+            "field" => Code(field),
+            "value" => Text(value),
+            "reason" => Message(reason),
+        },
+        Format { found } => "case-inventory-format" {
+            "found" => Value(found.as_deref().map_or(ErrorValue::Absent, ErrorValue::Text)),
+        },
+        EmptyRecord { line } => "case-inventory-empty-record" {
+            "line" => Unsigned(*line as u128),
+        },
+        RecordKind { line, kind } => "case-inventory-record-kind" {
+            "line" => Unsigned(*line as u128),
+            "kind" => Text(kind),
+        },
+        Collection(finding) => "case-inventory-collection" { "finding" => Record(finding) },
+        NoSlice { slice } => "case-inventory-no-slice" { "slice" => Text(slice) },
+        ReplaySlices { found } => "case-inventory-replay-slices" {
+            "found" => Unsigned(*found as u128),
+        },
+        Workspace { path, kind } => "case-inventory-workspace" {
+            "path" => Bytes(path.as_os_str().as_encoded_bytes()),
+            "kind" => Record(kind),
+        },
     }
 }
 
@@ -919,11 +1045,45 @@ impl fmt::Display for Finding {
     }
 }
 
+impl StructuredError for Finding {
+    purrdf_hash::error_visit! {
+        DoubleCount { slice, id } => "case-double-count" {
+            "slice" => Text(slice),
+            "id" => Text(id),
+        },
+        ConflictingSlice { slice } => "case-conflicting-slice" { "slice" => Text(slice) },
+        UndeclaredSlice { slice, id } => "case-undeclared-slice" {
+            "slice" => Text(slice),
+            "id" => Text(id),
+        },
+        Lost { slice, id } => "case-lost" { "slice" => Text(slice), "id" => Text(id) },
+        Added { slice, id } => "case-added" { "slice" => Text(slice), "id" => Text(id) },
+        OriginChanged { slice, id, committed, live } => "case-origin-changed" {
+            "slice" => Text(slice),
+            "id" => Text(id),
+            "committed" => List(committed.iter().map(|field| ErrorValue::Text(field))),
+            "live" => List(live.iter().map(|field| ErrorValue::Text(field))),
+        },
+        OutcomeChanged { slice, id, committed, live } => "case-outcome-changed" {
+            "slice" => Text(slice),
+            "id" => Text(id),
+            "committed" => Text(committed),
+            "live" => Text(live),
+        },
+        SliceChanged { slice, committed, live } => "case-slice-changed" {
+            "slice" => Text(slice),
+            "committed" => Text(committed),
+            "live" => Text(live),
+        },
+    }
+}
+
 /// Every slice and case of a run, keyed by slice and case identifier.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inventory {
     slices: BTreeMap<String, SliceRecord>,
     cases: BTreeMap<(String, String), CaseRecord>,
+    coverage: Coverage,
 }
 
 impl Inventory {
@@ -996,9 +1156,16 @@ impl Inventory {
         self.cases.values()
     }
 
+    /// Whether the cases are known to be every case the run reported.
+    #[must_use]
+    pub const fn coverage(&self) -> Coverage {
+        self.coverage
+    }
+
     /// The inventory as a digest-verified [`crate::vectors`] file: every slice
     /// record, then every case record, each sorted, one per line, with the
-    /// record kind as the first field.
+    /// record kind as the first field. An [`Coverage::Unreconciled`] inventory
+    /// declares `coverage: unreconciled` in its header.
     #[must_use]
     pub fn render(&self) -> String {
         let mut recorder = Recorder::new();
@@ -1008,6 +1175,9 @@ impl Inventory {
                 "Generated by `helper-census --conformance-cases --write`; do not edit.",
             )?;
             recorder.header(FORMAT_KEY, FORMAT)?;
+            if self.coverage == Coverage::Unreconciled {
+                recorder.header(COVERAGE_KEY, Coverage::UNRECONCILED)?;
+            }
             for slice in self.slices.values() {
                 recorder.record(&encoded("slice", &slice.fields()))?;
             }
@@ -1033,11 +1203,23 @@ impl Inventory {
     /// one.
     pub fn parse(text: &str) -> Result<Self, RecordError> {
         let file = VectorFile::parse(text)?;
-        if file.header(FORMAT_KEY) != Some(FORMAT) {
-            return Err(RecordError::Inventory(format!(
-                "the file does not declare `{FORMAT_KEY}: {FORMAT}`"
-            )));
+        let declared = file.header(FORMAT_KEY);
+        if declared != Some(FORMAT) {
+            return Err(RecordError::Format {
+                found: declared.map(str::to_owned),
+            });
         }
+        let coverage = match file.header(COVERAGE_KEY) {
+            None => Coverage::Counted,
+            Some(Coverage::UNRECONCILED) => Coverage::Unreconciled,
+            Some(other) => {
+                return Err(RecordError::Value {
+                    field: COVERAGE_KEY,
+                    value: other.to_owned(),
+                    reason: "absent, or `unreconciled`",
+                });
+            }
+        };
         let mut lines = Vec::with_capacity(file.records().len());
         for record in file.records() {
             let fields = record
@@ -1046,27 +1228,27 @@ impl Inventory {
                 .map(|field| vectors::decode_str(field))
                 .collect::<Result<Vec<_>, _>>()?;
             let Some((kind, rest)) = fields.split_first() else {
-                return Err(RecordError::Inventory(format!(
-                    "line {} holds no record",
-                    record.line
-                )));
+                return Err(RecordError::EmptyRecord { line: record.line });
             };
             lines.push(match kind.as_str() {
                 "slice" => Line::Slice(SliceRecord::from_fields(rest)?),
                 "case" => Line::Case(CaseRecord::from_fields(rest)?),
                 other => {
-                    return Err(RecordError::Inventory(format!(
-                        "line {} has record kind {other:?}",
-                        record.line
-                    )));
+                    return Err(RecordError::RecordKind {
+                        line: record.line,
+                        kind: other.to_owned(),
+                    });
                 }
             });
         }
         let (inventory, findings) = Self::collect(lines);
-        if let Some(finding) = findings.first() {
-            return Err(RecordError::Inventory(finding.to_string()));
+        if let Some(finding) = findings.into_iter().next() {
+            return Err(RecordError::Collection(finding));
         }
-        Ok(inventory)
+        Ok(Self {
+            coverage,
+            ..inventory
+        })
     }
 
     /// Every difference between `self`, the committed inventory, and `live`,
@@ -1129,20 +1311,34 @@ impl Inventory {
     /// The pinned export of one slice for replay by a peer engine: the slice
     /// record and every case of it, as an inventory of its own.
     ///
+    /// The export holds the cases this inventory holds. For a slice that
+    /// counts in its row the export is [`Coverage::Counted`], and a caller that
+    /// hands it to a peer establishes coverage first, by reconciling the
+    /// slice's cases with the counts its run reported
+    /// (`helper-census --conformance-cases --export` does). A slice marked
+    /// [`RowUnit::Apart`] has no count to reconcile with, so its export is
+    /// [`Coverage::Unreconciled`] and says so in its file. An inventory that is
+    /// itself unreconciled keeps that mark.
+    ///
     /// # Errors
     ///
-    /// When the inventory holds no slice `slice`.
+    /// [`RecordError::NoSlice`] when the inventory holds no slice `slice`.
     pub fn export(&self, slice: &str) -> Result<Self, RecordError> {
-        let record = self
-            .slices
-            .get(slice)
-            .ok_or_else(|| RecordError::Inventory(format!("no slice {slice:?} to export")))?;
+        let record = self.slices.get(slice).ok_or_else(|| RecordError::NoSlice {
+            slice: slice.to_owned(),
+        })?;
+        let own = if record.row_unit == RowUnit::Apart {
+            Coverage::Unreconciled
+        } else {
+            Coverage::Counted
+        };
         Ok(Self {
             slices: BTreeMap::from([(slice.to_owned(), record.clone())]),
             cases: self
                 .cases_of(slice)
                 .map(|case| ((case.slice.clone(), case.id.clone()), case.clone()))
                 .collect(),
+            coverage: self.coverage.and(own),
         })
     }
 }
@@ -1182,17 +1378,24 @@ pub trait PeerAdapter {
 }
 
 /// Replay every case of the single-slice `export` through `adapter`, reading
-/// manifests under `workspace`.
+/// manifests under `workspace`, which is made absolute first (against the
+/// current directory when it is relative; an empty path is the current
+/// directory) so the adapter receives the absolute manifest path
+/// [`PeerAdapter`] promises.
 ///
 /// The result has the export's shape: the same slice identifier, with the
-/// surface `peer:<engine>` and the engine's version, and one case per exported
-/// case carrying the adapter's outcome. A case whose manifest is missing, whose
-/// record pins no digest, or whose manifest no longer matches its pinned digest
-/// is not run; it is graded [`Grade::Unattempted`] with the reason.
+/// surface `peer:<engine>` and the engine's version, the export's
+/// [`Coverage`], and one case per exported case carrying the adapter's outcome
+/// and the export's pins unchanged. A case
+/// whose manifest is missing, whose record pins no digest, or whose manifest
+/// no longer matches its pinned digest is not run; it is graded
+/// [`Grade::Unattempted`] with the reason.
 ///
 /// # Errors
 ///
-/// When `export` does not hold exactly one slice.
+/// [`RecordError::ReplaySlices`] when `export` does not hold exactly one
+/// slice, and [`RecordError::Workspace`] when `workspace` cannot be made
+/// absolute.
 pub fn replay(
     export: &Inventory,
     workspace: &Path,
@@ -1200,10 +1403,21 @@ pub fn replay(
 ) -> Result<Inventory, RecordError> {
     let mut slices = export.slices.values();
     let (Some(slice), None) = (slices.next(), slices.next()) else {
-        return Err(RecordError::Inventory(
-            "a replay export holds exactly one slice".to_owned(),
-        ));
+        return Err(RecordError::ReplaySlices {
+            found: export.slices.len(),
+        });
     };
+    // An empty path names the current directory, as it does for a relative
+    // path's resolution.
+    let base = if workspace.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        workspace
+    };
+    let workspace = std::path::absolute(base).map_err(|error| RecordError::Workspace {
+        path: workspace.to_owned(),
+        kind: error.kind(),
+    })?;
     let mut peer = Inventory {
         slices: BTreeMap::from([(
             slice.id.clone(),
@@ -1214,6 +1428,7 @@ pub fn replay(
             },
         )]),
         cases: BTreeMap::new(),
+        coverage: export.coverage,
     };
     for case in export.cases.values() {
         let manifest = workspace.join(&case.manifest);
@@ -1248,48 +1463,112 @@ pub fn replay(
     Ok(peer)
 }
 
-/// One case two engines graded differently, or one the peer could not apply.
+/// Why [`compare`] lists a case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisagreementKind {
+    /// Only one side holds the case; the missing side reads `not-run`,
+    /// [`Grade::Unattempted`].
+    Missing,
+    /// The two records pin different inputs (origin, root, revision, manifest
+    /// or manifest digest), so their grades are not evidence about one case
+    /// and are not compared.
+    Provenance,
+    /// The peer did not execute the case: its grade is skipped, unattempted
+    /// or inapplicable, whatever this engine's grade is.
+    PeerNotAttempted,
+    /// Both engines executed the same pinned case and graded it differently.
+    Grade,
+}
+
+/// One case two engines do not agree on, or one the peer could not apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Disagreement {
+    /// The slice the case belongs to.
+    pub slice: String,
     /// The case identifier.
     pub id: String,
+    /// Why the case is listed.
+    pub kind: DisagreementKind,
     /// This engine's observed outcome and grade.
     pub ours: (String, Grade),
     /// The peer's observed outcome and grade.
     pub peer: (String, Grade),
-    /// The peer's reason, for a case it did not grade.
+    /// The peer's reason for its grade, or why the case is listed when the
+    /// peer holds no record of it or pins another input.
     pub reason: String,
 }
 
-/// Every case of `ours` whose grade or applicability differs in `peer`, and
-/// every case one side holds that the other does not (graded
-/// [`Grade::Unattempted`] on the missing side, with the reason).
+/// What [`compare`] found: the disagreements, and whether the compared case
+/// set is known to be whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comparison {
+    /// [`Coverage::Unreconciled`] when either side is: an empty
+    /// [`Self::disagreements`] then means agreement on the cases compared, not
+    /// on every case the run produced.
+    pub coverage: Coverage,
+    /// Every case the two sides do not agree on, in slice and identifier
+    /// order.
+    pub disagreements: Vec<Disagreement>,
+}
+
+/// Every case `ours` and `peer`, two inventories of the same slices, do not
+/// agree on, in slice and identifier order: a case only one side holds
+/// ([`DisagreementKind::Missing`]); a case whose two records pin different
+/// inputs ([`DisagreementKind::Provenance`]); a case the peer did not execute,
+/// with its reason, even when this engine has the same grade
+/// ([`DisagreementKind::PeerNotAttempted`]); and a case both executed and
+/// graded differently ([`DisagreementKind::Grade`]). A case both executed on
+/// the same pinned input with the same grade is agreement and is not listed.
+/// The result carries the weaker [`Coverage`] of the two sides, so a
+/// comparison of an unreconciled export stays marked unreconciled.
 #[must_use]
-pub fn compare(ours: &Inventory, peer: &Inventory) -> Vec<Disagreement> {
+pub fn compare(ours: &Inventory, peer: &Inventory) -> Comparison {
     let missing = || ("not-run".to_owned(), Grade::Unattempted);
     let mut keys: Vec<&(String, String)> = ours.cases.keys().chain(peer.cases.keys()).collect();
     keys.sort();
     keys.dedup();
-    keys.into_iter()
+    let disagreements = keys
+        .into_iter()
         .filter_map(|key| {
             let left = ours.cases.get(key);
             let right = peer.cases.get(key);
-            let differs = match (left, right) {
-                (Some(left), Some(right)) => left.grade != right.grade,
-                _ => true,
+            let (kind, reason) = match (left, right) {
+                (Some(_), None) => (
+                    DisagreementKind::Missing,
+                    "the peer result holds no record of this case".to_owned(),
+                ),
+                (None, Some(right)) => (DisagreementKind::Missing, right.reason.clone()),
+                (None, None) => return None,
+                (Some(left), Some(right)) if left.origin_fields() != right.origin_fields() => (
+                    DisagreementKind::Provenance,
+                    format!(
+                        "the records pin different inputs: ours {:?}, the peer's {:?}",
+                        left.origin_fields(),
+                        right.origin_fields()
+                    ),
+                ),
+                (Some(_), Some(right)) if !right.grade.attempted() => {
+                    (DisagreementKind::PeerNotAttempted, right.reason.clone())
+                }
+                (Some(left), Some(right)) if left.grade != right.grade => {
+                    (DisagreementKind::Grade, right.reason.clone())
+                }
+                (Some(_), Some(_)) => return None,
             };
-            differs.then(|| Disagreement {
+            Some(Disagreement {
+                slice: key.0.clone(),
                 id: key.1.clone(),
+                kind,
                 ours: left.map_or_else(missing, |case| (case.observed.clone(), case.grade)),
                 peer: right.map_or_else(missing, |case| (case.observed.clone(), case.grade)),
-                reason: match (left, right) {
-                    (_, Some(right)) => right.reason.clone(),
-                    (Some(_), None) => "the peer result holds no record of this case".to_owned(),
-                    (None, None) => String::new(),
-                },
+                reason,
             })
         })
-        .collect()
+        .collect();
+    Comparison {
+        coverage: ours.coverage.and(peer.coverage),
+        disagreements,
+    }
 }
 
 #[cfg(test)]
@@ -1410,9 +1689,11 @@ mod tests {
         assert_eq!(committed().drift(&unchanged), Vec::new());
     }
 
-    /// A peer that accepts every case it is handed and counts the runs.
+    /// A peer that accepts every case it is handed, counts the runs and keeps
+    /// the manifest paths it was given.
     struct Stub {
         runs: usize,
+        manifests: Vec<PathBuf>,
     }
 
     impl PeerAdapter for Stub {
@@ -1422,8 +1703,9 @@ mod tests {
         fn version(&self) -> &'static str {
             "0"
         }
-        fn run(&mut self, _case: &CaseRecord, _manifest: &Path) -> PeerOutcome {
+        fn run(&mut self, _case: &CaseRecord, manifest: &Path) -> PeerOutcome {
             self.runs += 1;
+            self.manifests.push(manifest.to_owned());
             PeerOutcome {
                 observed: "accepted".to_owned(),
                 grade: Grade::Pass,
@@ -1433,11 +1715,21 @@ mod tests {
     }
 
     /// Replay verifies the pinned manifest before a case runs: a matching digest
-    /// runs the adapter, a changed manifest and a case that pins no digest are
-    /// unattempted with their reason, and `compare` lists exactly those.
+    /// runs the adapter with the absolute manifest path even when the workspace
+    /// is given relative to the current directory, a changed manifest and a
+    /// case that pins no digest are unattempted with their reason. `compare`
+    /// lists exactly those, including an unpinned case this engine also left
+    /// unattempted: equal non-execution grades are still missing peer evidence.
     #[test]
     fn replay_runs_a_verified_case_and_refuses_a_changed_or_unpinned_manifest() {
         let workspace = crate::paths::workspace_root!();
+        let relative = Path::new("../..");
+        let current = std::env::current_dir().expect("the test's current directory");
+        assert_eq!(
+            current.join(relative).canonicalize().ok(),
+            workspace.canonicalize().ok(),
+            "the test runs in its crate directory, two levels below the workspace"
+        );
         let pinned = pin(&workspace.join("crates/testkit/Cargo.toml"));
         let source = Source {
             origin: "demo",
@@ -1455,14 +1747,32 @@ mod tests {
         let cases = [
             make("a-verified", &pinned),
             make("b-changed", &changed),
-            make("c-unpinned", &Pin::inline(&pinned.path)),
+            make("c-unpinned", &Pin::inline(&pinned.path))
+                .observed("not-run")
+                .graded(Grade::Unattempted, "this run did not execute it"),
         ];
         let (ours, findings) = run(&cases);
         assert_eq!(findings, Vec::new());
         let export = ours.export("demo").expect("the slice exports");
-        let mut stub = Stub { runs: 0 };
-        let peer = replay(&export, &workspace, &mut stub).expect("one slice replays");
+        let mut stub = Stub {
+            runs: 0,
+            manifests: Vec::new(),
+        };
+        // An empty workspace is the current directory: the replay runs, and
+        // the manifests it names resolve there.
+        let mut here = Stub {
+            runs: 0,
+            manifests: Vec::new(),
+        };
+        let from_here = replay(&export, Path::new(""), &mut here).expect("an empty path replays");
+        assert_eq!(from_here.cases.len(), 3, "every exported case is recorded");
+        let peer = replay(&export, relative, &mut stub).expect("one slice replays");
         assert_eq!(stub.runs, 1, "only the verified case reaches the adapter");
+        assert!(
+            stub.manifests.iter().all(|path| path.is_absolute()),
+            "{:?}",
+            stub.manifests
+        );
         let grades: Vec<(&str, Grade)> = peer
             .cases()
             .map(|case| (case.id.as_str(), case.grade))
@@ -1475,10 +1785,132 @@ mod tests {
                 ("c-unpinned", Grade::Unattempted)
             ]
         );
-        let disagreements = compare(&ours, &peer);
-        let ids: Vec<&str> = disagreements.iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(ids, ["b-changed", "c-unpinned"]);
+        let comparison = compare(&ours, &peer);
+        assert_eq!(comparison.coverage, Coverage::Counted);
+        let disagreements = comparison.disagreements;
+        let listed: Vec<(&str, DisagreementKind)> = disagreements
+            .iter()
+            .map(|d| (d.id.as_str(), d.kind))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("b-changed", DisagreementKind::PeerNotAttempted),
+                ("c-unpinned", DisagreementKind::PeerNotAttempted)
+            ]
+        );
         assert!(disagreements[0].reason.contains("pinned digest"));
         assert!(disagreements[1].reason.contains("no pinned digest"));
+    }
+
+    /// The export of a slice reported apart from its row is marked
+    /// unreconciled, and the mark survives the export file, the replay and the
+    /// comparison, so an empty disagreement list cannot read as agreement on a
+    /// whole case set. The whole-run inventory and the export of a slice that
+    /// counts in its row carry no mark and write no coverage header, so the
+    /// committed inventory's bytes do not change.
+    #[test]
+    fn an_apart_export_stays_marked_unreconciled_through_replay_and_compare() {
+        let apart = SliceRecord {
+            id: "aside".to_owned(),
+            row_unit: RowUnit::Apart,
+            ..slice()
+        };
+        let mut beside = case("x", "W3C");
+        beside.slice = "aside".to_owned();
+        let lines = [
+            Line::Slice(slice()),
+            Line::Slice(apart),
+            Line::Case(case("a", "W3C")),
+            Line::Case(beside),
+        ];
+        let (whole, findings) = Inventory::collect(lines);
+        assert_eq!(findings, Vec::new());
+        assert_eq!(whole.coverage(), Coverage::Counted);
+        assert!(!whole.render().contains("coverage"));
+
+        let counted = whole.export("demo").expect("the counted slice exports");
+        assert_eq!(counted.coverage(), Coverage::Counted);
+
+        let export = whole.export("aside").expect("the apart slice exports");
+        assert_eq!(export.cases().count(), 1);
+        let file = export.render();
+        assert!(file.contains("coverage: unreconciled"), "{file}");
+        let read = Inventory::parse(&file).expect("the marked export reads back");
+        assert_eq!(read.coverage(), Coverage::Unreconciled);
+        let mut unknown = Recorder::new();
+        unknown.header(FORMAT_KEY, FORMAT).expect("header");
+        unknown.header(COVERAGE_KEY, "partial").expect("header");
+        assert!(
+            matches!(
+                Inventory::parse(&unknown.render()),
+                Err(RecordError::Value {
+                    field: COVERAGE_KEY,
+                    ..
+                })
+            ),
+            "a coverage the format does not define is refused"
+        );
+
+        let mut stub = Stub {
+            runs: 0,
+            manifests: Vec::new(),
+        };
+        let peer = replay(&read, Path::new("."), &mut stub).expect("one slice replays");
+        assert_eq!(peer.coverage(), Coverage::Unreconciled);
+        assert_eq!(compare(&whole, &peer).coverage, Coverage::Unreconciled);
+        assert_eq!(compare(&whole, &whole).coverage, Coverage::Counted);
+    }
+
+    /// `compare` refuses to call equal grades agreement when the two records
+    /// pin different inputs, and calls the same grades on the same pins
+    /// agreement.
+    #[test]
+    fn compare_names_a_provenance_mismatch_behind_equal_grades() {
+        let (ours, findings) = run(&[case("a", "W3C"), case("b", "W3C")]);
+        assert_eq!(findings, Vec::new());
+        assert_eq!(compare(&ours, &ours).disagreements, Vec::new());
+        let mut repinned = case("b", "W3C");
+        repinned.digest = "0".repeat(64);
+        let (peer, findings) = run(&[case("a", "W3C"), repinned]);
+        assert_eq!(findings, Vec::new());
+        let disagreements = compare(&ours, &peer).disagreements;
+        assert_eq!(disagreements.len(), 1, "{disagreements:?}");
+        assert_eq!(disagreements[0].id, "b");
+        assert_eq!(disagreements[0].kind, DisagreementKind::Provenance);
+        assert_eq!(disagreements[0].ours.1, disagreements[0].peer.1);
+    }
+
+    /// An inventory file that double-counts a case is refused with the finding
+    /// itself as typed error data, not its rendering; the same file without
+    /// the second record reads back.
+    #[test]
+    fn parse_keeps_a_collection_finding_as_typed_error_data() {
+        let file = |records: &[CaseRecord]| {
+            let mut recorder = Recorder::new();
+            recorder.header(FORMAT_KEY, FORMAT).expect("header");
+            recorder
+                .record(&encoded("slice", &slice().fields()))
+                .expect("slice record");
+            for record in records {
+                recorder
+                    .record(&encoded("case", &record.fields()))
+                    .expect("case record");
+            }
+            recorder.render()
+        };
+        let error = Inventory::parse(&file(&[case("a", "W3C"), case("a", "W3C")]))
+            .expect_err("a double count is refused");
+        assert_eq!(
+            error,
+            RecordError::Collection(Finding::DoubleCount {
+                slice: "demo".into(),
+                id: "a".into()
+            })
+        );
+        let capture = crate::error_capture::Capture::read(&error);
+        assert_eq!(capture.code, "case-inventory-collection");
+        let read = Inventory::parse(&file(&[case("a", "W3C")])).expect("one record reads back");
+        assert_eq!(read.cases().count(), 1);
     }
 }

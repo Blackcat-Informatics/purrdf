@@ -164,6 +164,9 @@ is never counted as an observation of the run.
 `helper-census --conformance-cases RESULTS_DIR` reads the shard results of a
 matrix run and fails when
 
+- the directory is not one whole run: it must hold exactly one result file per
+  shard and nothing else, each naming its own shard, with row indices that
+  start at zero and leave no gap;
 - a case identifier appears twice in its slice (a double count);
 - a row's pass, expected-failure-and-skip and failure counts differ from the
   unique case identifiers of the slices that name the row, so no row total can
@@ -187,18 +190,23 @@ reason.
 
 Replay by a peer engine verifies each exported manifest against its pinned
 digest before the case runs. A case with no digest to verify, such as an inline
-fixture, is not replayed.
+fixture, is not replayed. The comparison of two results lists every case they
+do not agree on: one that only one side holds, one whose records pin different
+inputs, one the peer did not execute (with its reason, even when this engine
+did not execute it either), and one both executed and graded differently.
 
-After a legitimate change, regenerate the inventory and the release table from a
-sharded run:
+After a legitimate change, regenerate the inventory and the release table from
+one fresh, complete run:
 
 ```bash
-python3 scripts/conformance-matrix.py --shard core --emit-results target/conformance-results/core.json
-python3 scripts/conformance-matrix.py --shard sparql --emit-results target/conformance-results/sparql.json
-python3 scripts/conformance-matrix.py --shard shapes --emit-results target/conformance-results/shapes.json
-python3 scripts/conformance-matrix.py --shard python --emit-results target/conformance-results/python.json
-make conformance-cases CASES_ARGS=--write
+make conformance-cases-regenerate
 ```
+
+The target runs every shard into a new empty directory under `target/`, so no
+result file of an earlier run can stand in for a shard that stopped. It stops at
+a red shard, has `conformance-matrix.py --from-results` check the shard and row
+set against the matrix registry, and only then rewrites the inventory and the
+table.
 
 The engine version is part of every slice record, so a release that bumps the
 version regenerates the inventory.
@@ -239,7 +247,7 @@ Counts by slice. A case is discovered when the harness reports it, applicable un
 | `shacl10/w3c` | SHACL Core + SHACL-SPARQL | sht:Validate entry | case | 120 | 120 | 120 | 120 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 11 |
 | `shacl12/proposed` | SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | manifest entry | apart | 13 | 13 | 13 | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 2 |
 | `shacl12/shacl-root` | SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | manifest entry | case | 592 | 592 | 592 | 592 | 0 | 0 | 0 | 0 | 0 | 0 | 18 | 74 |
-| `shacl12/sparql-rl` | SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | manifest entry | case | 209 | 209 | 209 | 209 | 0 | 0 | 0 | 0 | 0 | 0 | 60 | 6 |
+| `shacl12/sparql-rl` | SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | manifest entry | case | 209 | 209 | 209 | 209 | 0 | 0 | 0 | 0 | 0 | 0 | 41 | 6 |
 | `shacl12/unlisted` | SHACL 1.2 unlisted vendored files | manifest entry | case | 1 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | `shex/syntax-corpus` | ShEx syntax + ShExC/ShExJ round-trip | fixture | apart | 2223 | 2223 | 2223 | 2222 | 0 | 1 | 0 | 0 | 0 | 0 | 113 | 3 |
 | `shex/validation` | ShEx 2.1 validation | manifest entry | case | 1105 | 1105 | 1105 | 1105 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
@@ -309,13 +317,16 @@ Origins by slice: the suite, its manifest root, the pinned upstream revision and
 | `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-list-functions` | `first-party` | `WD-sparql12-query-20261119` | `mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
 | `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-property-functions` | `first-party` | `WD-sparql12-query-20261119` | `mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
 | `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-smoke` | `first-party` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
-| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-update` | `first-party` | `WD-sparql12-query-20261119` | `mf:UpdateEvaluationTest/update` | manifest | rust | 5.1.2 |
+| `sparql/first-party` | `first-party` | `crates/sparql-conformance/suite/purrdf-update` | `first-party` | `WD-sparql12-update-20261125` | `mf:UpdateEvaluationTest/update` | manifest | rust | 5.1.2 |
 | `sparql/governors` | `first-party` | `vectors/sparql-governors` | `first-party` | `WD-sparql12-query-20261119` | `aggregate, dataset, http, relation, user-function` | band | rust | 5.1.2 |
 | `sparql/w3c-sparql10` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `REC-rdf-sparql-query-20080115` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/ask, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/describe, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
 | `sparql/w3c-sparql10-superseded` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `WD-sparql12-query-20261119` | `mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
 | `sparql/w3c-sparql10-unlisted` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `REC-rdf-sparql-query-20080115` | `vendored file` | file role | rust | 5.1.2 |
-| `sparql/w3c-sparql11` | `W3C rdf-tests sparql11` | `crates/sparql-conformance/suite/w3c-sparql11` | `426c7df4b5d5` | `REC-sparql11-query-20130321` | `mf:NegativeSyntaxTest/unparsed, mf:NegativeUpdateSyntaxTest/update, mf:PositiveSyntaxTest/ask, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/select, mf:PositiveUpdateSyntaxTest/update, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select, mf:UpdateEvaluationTest/update` | manifest | rust | 5.1.2 |
-| `sparql/w3c-sparql12` | `W3C rdf-tests sparql12` | `crates/sparql-conformance/suite/w3c-sparql12` | `426c7df4b5d5` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:NegativeUpdateSyntaxTest/update, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/select, mf:PositiveUpdateSyntaxTest/update, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select, mf:UpdateEvaluationTest/update` | manifest | rust | 5.1.2 |
+| `sparql/w3c-sparql10-unlisted` | `W3C rdf-tests sparql10` | `crates/sparql-conformance/suite/w3c-sparql10` | `426c7df4b5d5` | `WD-sparql12-query-20261119` | `vendored file` | file role | rust | 5.1.2 |
+| `sparql/w3c-sparql11` | `W3C rdf-tests sparql11` | `crates/sparql-conformance/suite/w3c-sparql11` | `426c7df4b5d5` | `REC-sparql11-query-20130321` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/ask, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
+| `sparql/w3c-sparql11` | `W3C rdf-tests sparql11` | `crates/sparql-conformance/suite/w3c-sparql11` | `426c7df4b5d5` | `REC-sparql11-update-20130321` | `mf:NegativeUpdateSyntaxTest/update, mf:PositiveUpdateSyntaxTest/update, mf:UpdateEvaluationTest/update` | manifest | rust | 5.1.2 |
+| `sparql/w3c-sparql12` | `W3C rdf-tests sparql12` | `crates/sparql-conformance/suite/w3c-sparql12` | `426c7df4b5d5` | `WD-sparql12-query-20261119` | `mf:NegativeSyntaxTest/unparsed, mf:PositiveSyntaxTest/construct, mf:PositiveSyntaxTest/select, mf:QueryEvaluationTest/ask, mf:QueryEvaluationTest/construct, mf:QueryEvaluationTest/select` | manifest | rust | 5.1.2 |
+| `sparql/w3c-sparql12` | `W3C rdf-tests sparql12` | `crates/sparql-conformance/suite/w3c-sparql12` | `426c7df4b5d5` | `WD-sparql12-update-20261125` | `mf:NegativeUpdateSyntaxTest/update, mf:PositiveUpdateSyntaxTest/update, mf:UpdateEvaluationTest/update` | manifest | rust | 5.1.2 |
 | `xsd-regex/first-party` | `first-party, XSD Part 2 G and F&O 3.1 5.6` | `crates/rdf-core/corpus/xsd-regex` | `first-party` | `xsd-regexp` | `error, match, nomatch` | corpus file | rust | 5.1.2 |
 
 Cases not passed or failed, by reason.
@@ -354,11 +365,19 @@ Dated probes: measurements this run did not take, with their own date and proven
 
 `helper-census --conformance-cases RESULTS_DIR --export SLICE` prints one slice
 as a digest-verified export: every case with its identifier, manifest, pinned
-digest and expected grade. A peer engine replays an export through the
-`purrdf_testkit::cases::PeerAdapter` interface; `replay` refuses a case whose
-manifest bytes differ from the pin and grades it `unattempted`, and `compare`
-lists every case the two engines graded differently. No peer engine is wired
-to the interface, so the inventory holds no peer result.
+digest and expected grade. A slice that counts in its row exports only after
+the row reconciles, so the export holds every case the row reported. A slice
+marked `apart` has no row count to establish that; it exports with the header
+`coverage: unreconciled`, which states that no count stands behind its case set.
+A peer engine replays an export through the
+`purrdf_testkit::cases::PeerAdapter` interface; `replay` hands the adapter
+absolute manifest paths, refuses a case whose manifest bytes differ from the pin
+and grades it `unattempted`, and `compare` lists every case the two results do
+not agree on, as described above. Both carry the export's coverage: the replayed
+result keeps the header, and a comparison in which either side is unreconciled
+is marked unreconciled, so an empty list of disagreements is agreement on the
+cases compared and not on every case of the slice. No peer engine is wired to the interface, so
+the inventory holds no peer result.
 
 ## Scoreboard (per engine)
 

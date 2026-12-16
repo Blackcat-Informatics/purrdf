@@ -113,6 +113,12 @@ fn every_frozen_vector_matches_its_committed_expected_fold() {
     let mut diverging: BTreeSet<String> = BTreeSet::new();
     let mut spelling_only = None;
     let mut mismatch: Option<(String, String, String)> = None;
+    // The scoreboard counts in the case grades: `agreed` is the unledgered
+    // vectors that agree and `diverging` the ledgered ones that diverge, so
+    // the matrix's failures (`total - agreed - diverging`) are exactly the
+    // unledgered divergences and the ledgered vectors that agree (XPASS).
+    let mut agreed = 0_usize;
+    let mut ledgered_diverging = 0_usize;
     SliceRecord::rust(
         "gts/frozen-vectors",
         "GTS transport (frozen vectors)",
@@ -146,9 +152,23 @@ fn every_frozen_vector_matches_its_committed_expected_fold() {
         )
         .kind(format!("fold:{mode}"))
         .group("vectors");
-        if produced == expected {
+        let ledgered = KNOWN_DIVERGENCES.contains(&stem.as_str());
+        match (produced == expected, ledgered) {
+            (true, false) => agreed += 1,
+            (false, true) => ledgered_diverging += 1,
+            _ => {}
+        }
+        if produced == expected && ledgered {
+            record
+                .observed("fold-agrees")
+                .graded(
+                    Grade::Xpass,
+                    "the divergence ledger names this vector, but its fold agrees",
+                )
+                .emit();
+        } else if produced == expected {
             record.observed("fold-agrees").emit();
-        } else if KNOWN_DIVERGENCES.contains(&stem.as_str()) {
+        } else if ledgered {
             record
                 .observed("fold-diverges")
                 .graded(
@@ -177,10 +197,8 @@ fn every_frozen_vector_matches_its_committed_expected_fold() {
     // The umbrella matrix's row for this corpus. Printed BEFORE the assertions so
     // it is emitted whether the corpus agrees or not.
     println!(
-        "GTS-VECTORS: agreed {} total {} diverging {}",
-        stems.len() - diverging.len(),
+        "GTS-VECTORS: agreed {agreed} total {} diverging {ledgered_diverging}",
         stems.len(),
-        diverging.len(),
     );
 
     if let Some((produced, declared, frozen)) = spelling_only {

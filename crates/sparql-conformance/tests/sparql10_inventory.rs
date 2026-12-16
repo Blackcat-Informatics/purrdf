@@ -509,8 +509,20 @@ fn every_vendored_data_r2_file_is_listed_or_an_exact_unlisted_remainder() {
             "no manifest names this payload, so no case pairs it with a query and result",
         ),
     ] {
+        // The unlisted entry is graded under the FILTER scope SPARQL 1.2 defines
+        // (asserted above); every other file is graded against the SPARQL 1.0
+        // manifests that do or do not name it. The origin and revision stay
+        // the upstream ones either way.
+        let source = if role == "unlisted-entry" {
+            Source {
+                profile: "WD-sparql12-query-20261119",
+                ..SPARQL10
+            }
+        } else {
+            SPARQL10
+        };
         for file in files {
-            CaseRecord::new(slice, &SPARQL10, &cases::pin(&root.join(file)), *file)
+            CaseRecord::new(slice, &source, &cases::pin(&root.join(file)), *file)
                 .kind("vendored file")
                 .group(role)
                 .observed(observed)

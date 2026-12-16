@@ -191,8 +191,10 @@ fn table_head(local: &str) -> TermValue {
 ///
 /// # Errors
 ///
-/// Returns a message on any read, parse, or serialize failure (never silent).
-pub fn load_dataset(case: &SparqlTestCase) -> Result<Arc<RdfDataset>, String> {
+/// A [`RunStage::Setup`] failure when a data file or the `qt:constructDataFile`
+/// query cannot be read, and a [`RunStage::Evaluation`] failure on any parse,
+/// evaluation, serialize, merge or entailment failure (never silent).
+pub fn load_dataset(case: &SparqlTestCase) -> Result<Arc<RdfDataset>, RunFailure> {
     use purrdf_entail::{Materialization, Regime};
     // A `qt:constructDataFile` action contributes one more SOURCE DOCUMENT — the
     // serialization of a CONSTRUCT result graph — merged alongside any `qt:data`
@@ -202,7 +204,7 @@ pub fn load_dataset(case: &SparqlTestCase) -> Result<Arc<RdfDataset>, String> {
     if let Some(construct) = &case.construct_data {
         sources.push((construct_data_document(case, construct)?, None));
     }
-    let ds = freeze_sources(&sources, &case.graph_data)?;
+    let ds = freeze_sources(&sources, &case.graph_data).map_err(RunFailure::evaluation)?;
     // For a rule-table lane, close the dataset before it is queried (the eval loop is
     // untouched — it queries an already-reasoned dataset). `OWL-Direct` and `RIF` are
     // handled by the CALLER (the `QueryEval` arm), which has the two inputs this
@@ -222,7 +224,13 @@ pub fn load_dataset(case: &SparqlTestCase) -> Result<Arc<RdfDataset>, String> {
     // that has no use for it says so at the call site.
     purrdf_entail::materialize(&ds, plan)
         .map(|(closure, _report)| closure)
-        .map_err(|e| format!("entailment ({:?}) for {}: {e}", plan.regime(), case.iri))
+        .map_err(|e| {
+            RunFailure::evaluation(format!(
+                "entailment ({:?}) for {}: {e}",
+                plan.regime(),
+                case.iri
+            ))
+        })
 }
 
 /// The native media type for a data file, by extension. Most fixtures are Turtle,
@@ -309,14 +317,16 @@ fn file_base_iri(base: &str, path: &std::path::Path) -> String {
 ///
 /// # Errors
 ///
-/// Returns a message on any read, parse, or freeze failure (never silent).
+/// A [`RunStage::Setup`] failure when a file cannot be read, and a
+/// [`RunStage::Evaluation`] failure when one does not parse or the merge does
+/// not freeze (never silent).
 pub fn build_dataset(
     base: &str,
     data: &[std::path::PathBuf],
     graph_data: &[(String, std::path::PathBuf)],
-) -> Result<Arc<RdfDataset>, String> {
+) -> Result<Arc<RdfDataset>, RunFailure> {
     let sources = parse_sources(base, data, graph_data)?;
-    freeze_sources(&sources, graph_data)
+    freeze_sources(&sources, graph_data).map_err(RunFailure::evaluation)
 }
 
 /// One parsed source document plus the named graph its rows are retagged into
@@ -327,31 +337,36 @@ type Source = (Arc<RdfDataset>, Option<purrdf_core::RdfTerm>);
 /// declaration order. Separate from [`freeze_sources`] so a caller with a further
 /// source of its own — the `qt:constructDataFile` document in [`load_dataset`] —
 /// can add it before the merge and have it scoped like any other document.
+///
+/// A file that cannot be read is a [`RunStage::Setup`] failure; one that does
+/// not parse is a [`RunStage::Evaluation`] failure.
 fn parse_sources(
     base: &str,
     data: &[std::path::PathBuf],
     graph_data: &[(String, std::path::PathBuf)],
-) -> Result<Vec<Source>, String> {
+) -> Result<Vec<Source>, RunFailure> {
     let mut sources: Vec<Source> = Vec::with_capacity(data.len() + graph_data.len());
 
     for path in data {
-        let chunk = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let chunk = read_fixture(path)?;
         let ds = purrdf::parse_dataset(
             &chunk,
             data_media_type(path),
             Some(&file_base_iri(base, path)),
         )
-        .map_err(|e| format!("parse data {}: {e}", path.display()))?;
+        .map_err(|e| RunFailure::evaluation(format!("parse data {}: {e}", path.display())))?;
         sources.push((ds, None));
     }
 
     for (graph_iri, path) in graph_data {
-        let chunk = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let chunk = read_fixture(path)?;
         // Parse against the graph's OWN resolved IRI (not the shared harness
         // `BASE`) so a bare `<>` inside the file self-references this named
         // graph, exactly like a real per-file base would.
-        let ds = purrdf::parse_dataset(&chunk, data_media_type(path), Some(graph_iri))
-            .map_err(|e| format!("parse graph data {}: {e}", path.display()))?;
+        let ds =
+            purrdf::parse_dataset(&chunk, data_media_type(path), Some(graph_iri)).map_err(|e| {
+                RunFailure::evaluation(format!("parse graph data {}: {e}", path.display()))
+            })?;
         sources.push((ds, Some(purrdf_core::RdfTerm::Iri(graph_iri.clone()))));
     }
 
@@ -416,19 +431,30 @@ pub(crate) fn freeze_sources(
 ///
 /// # Errors
 ///
-/// Returns a message if the query cannot be read, parsed, or evaluated, if it is
-/// not a graph-producing form, or if the graph cannot be written to / read back
-/// from the declared media type.
+/// A [`RunStage::Setup`] failure if the query cannot be read, and a
+/// [`RunStage::Evaluation`] failure if it cannot be parsed or evaluated, if it
+/// is not a graph-producing form, or if the graph cannot be written to / read
+/// back from the declared media type.
 fn construct_data_document(
     case: &SparqlTestCase,
     construct: &crate::manifest::ConstructDataFile,
-) -> Result<Arc<RdfDataset>, String> {
+) -> Result<Arc<RdfDataset>, RunFailure> {
     let query_text = std::fs::read_to_string(&construct.query).map_err(|e| {
-        format!(
+        RunFailure::setup(format!(
             "read constructDataFile query {}: {e}",
             construct.query.display()
-        )
+        ))
     })?;
+    construct_graph(case, construct, &query_text).map_err(RunFailure::evaluation)
+}
+
+/// Evaluate the `qt:constructDataFile` query `query_text` over an empty dataset
+/// and round-trip its result graph through the declared media type.
+fn construct_graph(
+    case: &SparqlTestCase,
+    construct: &crate::manifest::ConstructDataFile,
+    query_text: &str,
+) -> Result<Arc<RdfDataset>, String> {
     let empty = purrdf_core::RdfDatasetBuilder::new()
         .freeze()
         .map_err(|e| format!("freeze the empty constructDataFile input dataset: {e}"))?;
@@ -437,7 +463,7 @@ fn construct_data_document(
         .query(
             &empty,
             SparqlRequest {
-                query: &query_text,
+                query: query_text,
                 base_iri: Some(&case.base),
                 substitutions: &[],
             },
@@ -519,18 +545,75 @@ fn merge_source(
     Ok(())
 }
 
+/// The stage a [`run`] failed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStage {
+    /// A fixture the case declares could not be read (the set [`run`] lists).
+    /// The engine was never handed the case.
+    Setup,
+    /// The engine parsed, loaded, entailed or evaluated the case and failed.
+    Evaluation,
+}
+
+/// Why [`run`] produced no outcome: the stage and the diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunFailure {
+    /// The stage the run failed in.
+    pub stage: RunStage,
+    /// The diagnostic.
+    pub message: String,
+}
+
+impl RunFailure {
+    /// A failure to read a fixture the case declares.
+    #[must_use]
+    pub fn setup(message: impl Into<String>) -> Self {
+        Self {
+            stage: RunStage::Setup,
+            message: message.into(),
+        }
+    }
+
+    /// A failure of the engine on the case.
+    #[must_use]
+    pub fn evaluation(message: impl Into<String>) -> Self {
+        Self {
+            stage: RunStage::Evaluation,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for RunFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// The bytes of the fixture file at `path`; a read error is
+/// [`RunStage::Setup`], since the engine is never handed the case.
+fn read_fixture(path: &std::path::Path) -> Result<Vec<u8>, RunFailure> {
+    std::fs::read(path).map_err(|e| RunFailure::setup(format!("read {}: {e}", path.display())))
+}
+
 /// Run `case`, optionally resolving `SERVICE` clauses through `remote`.
 ///
 /// # Errors
 ///
-/// Returns a message on a read/parse/evaluation failure (the harness decides
-/// whether that is an expected failure).
+/// A [`RunStage::Setup`] failure when a fixture the run reads cannot be read:
+/// the request file, a `qt:data` or `qt:graphData` file, a query's `FROM` or
+/// `FROM NAMED` source, the `qt:constructDataFile` query, a `.rif` document a
+/// RIF case's data names with `rif:usedWithProfile`, or an import that document
+/// names. Each loader classifies the failure where it reads the file. A
+/// [`RunStage::Evaluation`] failure when the engine fails to parse, load,
+/// entail or evaluate the case (the harness decides whether that is an expected
+/// failure).
 pub fn run(
     case: &SparqlTestCase,
     remote: Option<&(dyn ServiceResolver + Sync)>,
-) -> Result<RunOutcome, String> {
+) -> Result<RunOutcome, RunFailure> {
     let query_text = std::fs::read_to_string(&case.query)
-        .map_err(|e| format!("read query {}: {e}", case.query.display()))?;
+        .map_err(|e| RunFailure::setup(format!("read query {}: {e}", case.query.display())))?;
 
     match case.kind {
         // W3C syntax tests are parsed against the test file's own IRI as the
@@ -569,13 +652,13 @@ pub fn run(
             // fixtures happen to spell no `REL_NS` predicate today, but the registry
             // costs nothing to carry and keeps the two branches from silently
             // disagreeing about which predicates are calls.
-            let env = query_eval_env(case)?;
+            let env = query_eval_env(case).map_err(RunFailure::evaluation)?;
             let options = query_eval_options(case, &env);
             let result = match remote {
                 Some(source) => engine.query_with_source(&dataset, request, source, &options),
                 None => engine.query_with_options_view(&*dataset, request, &options),
             }
-            .map_err(|e| format!("evaluate {}: {e}", case.iri))?;
+            .map_err(|e| RunFailure::evaluation(format!("evaluate {}: {e}", case.iri)))?;
             let ordered = query_eval_is_ordered(&query_text);
             Ok(RunOutcome::Eval { result, ordered })
         }
@@ -583,7 +666,7 @@ pub fn run(
             // Apply the `ut:request` update to the pre-state dataset; the mutated
             // dataset is diffed against the expected post-state in `compare`.
             let mut dataset = build_dataset(&case.base, &case.data, &case.graph_data)?;
-            let env = update_eval_env(case)?;
+            let env = update_eval_env(case).map_err(RunFailure::evaluation)?;
             let engine = NativeSparqlEngine::new();
             let request = SparqlRequest {
                 query: &query_text,
@@ -593,10 +676,13 @@ pub fn run(
             let options = update_eval_options(&env);
             engine
                 .update_with_options(&mut dataset, request, &options)
-                .map_err(|e| format!("apply update {}: {e}", case.iri))?;
+                .map_err(|e| RunFailure::evaluation(format!("apply update {}: {e}", case.iri)))?;
             Ok(RunOutcome::Update(dataset))
         }
-        TestKind::Unknown => Err(format!("unmodeled test type for {}", case.iri)),
+        TestKind::Unknown => Err(RunFailure::evaluation(format!(
+            "unmodeled test type for {}",
+            case.iri
+        ))),
     }
 }
 
@@ -608,16 +694,18 @@ pub fn run(
 ///
 /// # Errors
 ///
-/// Returns a message on any load, parse, or entailment failure.
+/// A [`RunStage::Setup`] failure when a fixture cannot be read (see [`run`]),
+/// and a [`RunStage::Evaluation`] failure on any parse, load or entailment
+/// failure.
 pub fn query_eval_dataset(
     case: &SparqlTestCase,
     query_text: &str,
-) -> Result<Arc<RdfDataset>, String> {
+) -> Result<Arc<RdfDataset>, RunFailure> {
     // The older W3C dataset cases declare their source files in FROM clauses,
     // without qt:data/qt:graphData. Supply those documents under the parsed IRIs;
     // the unchanged evaluator applies its own active-dataset selection/merge.
     let mut loaded = case.clone();
-    for (iri, path) in query_dataset_sources(case, query_text)? {
+    for (iri, path) in query_dataset_sources(case, query_text).map_err(RunFailure::evaluation)? {
         if !loaded.graph_data.iter().any(|(graph, _)| *graph == iri) {
             loaded.graph_data.push((iri, path));
         }
@@ -630,7 +718,9 @@ pub fn query_eval_dataset(
     if case.regime == Some(purrdf_entail::Regime::OwlDirect) {
         let bgp = collect_query_bgp(&case.base, query_text);
         dataset = purrdf_entail::materialize_dl_reported(&dataset, &bgp)
-            .map_err(|e| format!("OWL-Direct entailment for {}: {e}", case.iri))?
+            .map_err(|e| {
+                RunFailure::evaluation(format!("OWL-Direct entailment for {}: {e}", case.iri))
+            })?
             .0;
     }
     // RIF entailment: the qt:data graph references one or more `.rif`
@@ -640,7 +730,7 @@ pub fn query_eval_dataset(
     if case.regime == Some(purrdf_entail::Regime::Rif) {
         let ruleset = build_rif_ruleset(case, &dataset)?;
         dataset = purrdf_entail::materialize_rif(&dataset, &ruleset)
-            .map_err(|e| format!("RIF entailment for {}: {e}", case.iri))?
+            .map_err(|e| RunFailure::evaluation(format!("RIF entailment for {}: {e}", case.iri)))?
             .0;
     }
     Ok(dataset)
@@ -908,17 +998,20 @@ use purrdf_iri::vocab::rif::USED_WITH_PROFILE as RIF_USED_WITH_PROFILE;
 ///
 /// # Errors
 ///
-/// Returns a message if the case has no `qt:data` file (so no fixture directory),
-/// if no `.rif` reference is found, or if any referenced `.rif` fails to parse.
+/// A [`RunStage::Setup`] failure if a referenced `.rif` document or one of its
+/// imports cannot be read, and a [`RunStage::Evaluation`] failure if the case
+/// has no `qt:data` file (so no fixture directory), if no `.rif` reference is
+/// found, or if a referenced document or import fails to parse.
 fn build_rif_ruleset(
     case: &SparqlTestCase,
     dataset: &RdfDataset,
-) -> Result<purrdf_entail::RuleSet, String> {
-    let dir = case
-        .data
-        .first()
-        .and_then(|p| p.parent())
-        .ok_or_else(|| format!("RIF case {} has no qt:data fixture directory", case.iri))?;
+) -> Result<purrdf_entail::RuleSet, RunFailure> {
+    let dir = case.data.first().and_then(|p| p.parent()).ok_or_else(|| {
+        RunFailure::evaluation(format!(
+            "RIF case {} has no qt:data fixture directory",
+            case.iri
+        ))
+    })?;
 
     // Collect the referenced `.rif` basenames in first-seen dataset order (dedup),
     // so the combined rule set is deterministic regardless of triple iteration.
@@ -940,10 +1033,10 @@ fn build_rif_ruleset(
         }
     }
     if basenames.is_empty() {
-        return Err(format!(
+        return Err(RunFailure::evaluation(format!(
             "RIF case {} references no rif:usedWithProfile document",
             case.iri
-        ));
+        )));
     }
 
     let mut ruleset = purrdf_entail::RuleSet::default();
@@ -960,35 +1053,58 @@ fn build_rif_ruleset(
 ///
 /// # Errors
 ///
-/// A message on any read, parse or import-resolution failure.
-fn load_rif_ruleset(rif_path: &std::path::Path) -> Result<purrdf_entail::RuleSet, String> {
+/// A [`RunStage::Setup`] failure when the document or an import cannot be
+/// read, and a [`RunStage::Evaluation`] failure on any parse or
+/// import-resolution failure.
+fn load_rif_ruleset(rif_path: &std::path::Path) -> Result<purrdf_entail::RuleSet, RunFailure> {
     let text = std::fs::read_to_string(rif_path)
-        .map_err(|e| format!("read rif {}: {e}", rif_path.display()))?;
+        .map_err(|e| RunFailure::setup(format!("read rif {}: {e}", rif_path.display())))?;
     let parsed = purrdf_entail::parse_rif_xml(&text, None)
-        .map_err(|e| format!("parse rif {}: {e}", rif_path.display()))?;
-    let dir = rif_path
-        .parent()
-        .ok_or_else(|| format!("rif {} has no directory", rif_path.display()))?;
-    purrdf_entail::resolve_rif_imports(parsed, |import| load_rif_import(dir, import))
-        .map_err(|e| format!("resolve rif {} imports: {e}", rif_path.display()))
+        .map_err(|e| RunFailure::evaluation(format!("parse rif {}: {e}", rif_path.display())))?;
+    let dir = rif_path.parent().ok_or_else(|| {
+        RunFailure::evaluation(format!("rif {} has no directory", rif_path.display()))
+    })?;
+    // The resolver answers the entailment crate in its own error type, so an
+    // import that cannot be read is kept here and reported as setup.
+    let mut unread: Option<RunFailure> = None;
+    let resolved = purrdf_entail::resolve_rif_imports(parsed, |import| {
+        load_rif_import(dir, import).map_err(|failure| {
+            let message = failure.message.clone();
+            if failure.stage == RunStage::Setup {
+                unread.get_or_insert(failure);
+            }
+            purrdf_entail::EntailError::Parse(message)
+        })
+    });
+    match (resolved, unread) {
+        (_, Some(failure)) => Err(failure),
+        (Ok(ruleset), None) => Ok(ruleset),
+        (Err(e), None) => Err(RunFailure::evaluation(format!(
+            "resolve rif {} imports: {e}",
+            rif_path.display()
+        ))),
+    }
 }
 
 /// The dataset an `Import` names: the vendored fixture whose file name is the location's
 /// last path segment. A `.rdf` fixture is RDF/XML; anything else is N-Triples. A missing
-/// fixture is a hard error.
+/// fixture is a hard error: [`RunStage::Setup`] when it cannot be read,
+/// [`RunStage::Evaluation`] when it does not parse.
 fn load_rif_import(
     dir: &std::path::Path,
     import: &purrdf_entail::RifImport,
-) -> Result<Arc<RdfDataset>, purrdf_entail::EntailError> {
+) -> Result<Arc<RdfDataset>, RunFailure> {
     let location = &import.location;
-    let fail = |why: String| purrdf_entail::EntailError::Parse(format!("import {location}: {why}"));
+    let fail = |why: String| RunFailure::evaluation(format!("import {location}: {why}"));
     let basename = location
         .rsplit(['/', '#'])
         .next()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| fail("the location has no basename".to_owned()))?;
     let path = dir.join(basename);
-    let bytes = std::fs::read(&path).map_err(|e| fail(format!("read {}: {e}", path.display())))?;
+    let bytes = std::fs::read(&path).map_err(|e| {
+        RunFailure::setup(format!("import {location}: read {}: {e}", path.display()))
+    })?;
     let media_type = if path.extension().and_then(|e| e.to_str()) == Some("rdf") {
         "application/rdf+xml"
     } else {

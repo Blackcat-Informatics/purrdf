@@ -379,7 +379,7 @@ fn json_node_to_value(node: &str) -> TermValue {
 fn run_shape_map_entry(
     entry: &Entry,
     caches: &mut Caches,
-    observed: &mut &'static str,
+    observed: &mut Observed,
 ) -> Result<(), String> {
     let schema = caches.schema(&entry.schema_url)?;
     let data = caches.dataset(&entry.data_url)?;
@@ -443,8 +443,39 @@ fn run_shape_map_entry(
     Ok(())
 }
 
+/// What the engine did with one manifest entry, independent of its grade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Observed {
+    /// The entry carries a trait the engine does not implement and was not run.
+    Skipped,
+    /// The schema, data or map could not be loaded, so no verdict exists.
+    RefusedLoad,
+    /// Every association conformed.
+    Conformant,
+    /// Every association failed to conform.
+    Nonconformant,
+    /// Some associations conformed and some did not.
+    Mixed,
+    /// The entry validated no association.
+    Empty,
+}
+
+impl Observed {
+    /// The observed-outcome token of the case record.
+    const fn token(self) -> &'static str {
+        match self {
+            Self::Skipped => "skipped",
+            Self::RefusedLoad => "refused:load",
+            Self::Conformant => "conformant",
+            Self::Nonconformant => "nonconformant",
+            Self::Mixed => "mixed",
+            Self::Empty => "empty",
+        }
+    }
+}
+
 /// The observed outcome of a set of association verdicts.
-fn verdict_of(verdicts: impl Iterator<Item = bool>) -> &'static str {
+fn verdict_of(verdicts: impl Iterator<Item = bool>) -> Observed {
     let (mut conformant, mut nonconformant) = (false, false);
     for verdict in verdicts {
         if verdict {
@@ -454,10 +485,10 @@ fn verdict_of(verdicts: impl Iterator<Item = bool>) -> &'static str {
         }
     }
     match (conformant, nonconformant) {
-        (true, false) => "conformant",
-        (false, true) => "nonconformant",
-        (true, true) => "mixed",
-        (false, false) => "empty",
+        (true, false) => Observed::Conformant,
+        (false, true) => Observed::Nonconformant,
+        (true, true) => Observed::Mixed,
+        (false, false) => Observed::Empty,
     }
 }
 
@@ -465,7 +496,7 @@ fn verdict_of(verdicts: impl Iterator<Item = bool>) -> &'static str {
 fn run_focus_entry(
     entry: &Entry,
     caches: &mut Caches,
-    observed: &mut &'static str,
+    observed: &mut Observed,
 ) -> Result<(), String> {
     let schema = caches.schema(&entry.schema_url)?;
     let data = caches.dataset(&entry.data_url)?;
@@ -477,9 +508,9 @@ fn run_focus_entry(
     let outcome = validate_entry(entry, &schema, &data, &[(focus, selector)])?;
     let conformant = outcome.all_conformant();
     *observed = if conformant {
-        "conformant"
+        Observed::Conformant
     } else {
-        "nonconformant"
+        Observed::Nonconformant
     };
     if conformant == entry.expect_conformant {
         Ok(())
@@ -543,14 +574,14 @@ fn validation_conformance() {
             .find(|t| SKIP_TRAITS.contains(&t.as_str()))
         {
             record
-                .observed("skipped")
+                .observed(Observed::Skipped.token())
                 .graded(Grade::Skipped, format!("trait {skip} is not implemented"))
                 .emit();
             *skipped.entry(skip.clone()).or_default() += 1;
             continue;
         }
         // What the engine did: a refusal until a verdict exists.
-        let mut engine_verdict = "refused:load";
+        let mut engine_verdict = Observed::RefusedLoad;
         let outcome = if entry.map_url.is_some() {
             run_shape_map_entry(&entry, &mut caches, &mut engine_verdict)
         } else {
@@ -558,7 +589,7 @@ fn validation_conformance() {
         };
         let ok = outcome.is_ok();
         let ledgered = xfail.get(entry.name.as_str()).copied();
-        let observed = engine_verdict;
+        let observed = engine_verdict.token();
         match (ok, ledgered) {
             (true, None) => record.observed(observed).emit(),
             (false, Some(why)) => record.observed(observed).graded(Grade::Xfail, why).emit(),

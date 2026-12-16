@@ -75,6 +75,7 @@ fn sparql_cdt_corpus() {
             revision: "e0a746561ad6a2db0f70fdcccb57eadea04f50c8",
             profile: "SEP-0009 at e0a7465",
         },
+        None,
         &manifest,
     );
     println!(

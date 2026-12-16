@@ -23,11 +23,13 @@
 //! row counts only.
 //!
 //! `--write` rewrites the committed inventory and the release table from the
-//! run; `--export SLICE` prints one slice as the pinned replay export.
+//! run; `--export SLICE` prints one slice as the pinned replay export, after
+//! its row reconciles, or marked `coverage: unreconciled` when the slice is
+//! reported apart from its row's counts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use purrdf_lex::json;
@@ -37,6 +39,8 @@ use purrdf_testkit::cases::{
 
 /// The shard result file format the matrix writes.
 const RESULTS_FORMAT: &str = "purrdf-conformance-shard/1";
+/// The shards of one matrix run, as `conformance-matrix.py` names them.
+const SHARDS: [&str; 4] = ["core", "sparql", "shapes", "python"];
 /// The committed inventory, relative to the workspace.
 const INVENTORY: &str = "docs/conformance-cases.tsv";
 /// The document holding the generated release table.
@@ -114,12 +118,13 @@ pub(crate) fn run(root: &Path, results: &Path, action: &Action) -> Result<ExitCo
     let mut findings: Vec<String> = Vec::new();
     let live = gather(&rows, root, &mut findings);
     if let Action::Export(slice) = action {
-        if !findings.is_empty() {
-            return report(&findings);
-        }
-        let export = live.export(slice).map_err(|error| error.to_string())?;
-        print!("{}", export.render());
-        return Ok(ExitCode::SUCCESS);
+        return match export(&rows, &live, slice, &mut findings)? {
+            Some(text) => {
+                print!("{text}");
+                Ok(ExitCode::SUCCESS)
+            }
+            None => report(&findings),
+        };
     }
     for row in &rows {
         reconcile(row, &live, &mut findings);
@@ -155,13 +160,13 @@ pub(crate) fn run(root: &Path, results: &Path, action: &Action) -> Result<ExitCo
             Err(error) => findings.push(format!("{INVENTORY}: {error}")),
         },
         Err(error) => findings.push(format!(
-            "{INVENTORY}: {error}; write it with --conformance-cases DIR --write"
+            "{INVENTORY}: {error}; write it with `make conformance-cases-regenerate`"
         )),
     }
     match block_of(&document) {
         Some(committed) if committed == table => {}
         Some(_) => findings.push(format!(
-            "{DOCUMENT}: the release table is stale; regenerate it with --conformance-cases DIR --write"
+            "{DOCUMENT}: the release table is stale; regenerate it with `make conformance-cases-regenerate`"
         )),
         None => findings.push(format!("{DOCUMENT}: no `{BEGIN}` block")),
     }
@@ -174,6 +179,33 @@ pub(crate) fn run(root: &Path, results: &Path, action: &Action) -> Result<ExitCo
         return Ok(ExitCode::SUCCESS);
     }
     report(&findings)
+}
+
+/// The rendered replay export of `slice`, or `None` when `findings` refuse it.
+///
+/// A peer replays exactly the exported cases, so the export of a slice that
+/// counts in its row must hold every case the row reported: the row reconciles
+/// first, and a lost case is a finding. A slice reported apart has no count to
+/// reconcile with; its export declares `coverage: unreconciled` instead
+/// ([`Inventory::export`]). A finding from gathering the logs refuses either.
+fn export(
+    rows: &[Row],
+    live: &Inventory,
+    slice: &str,
+    findings: &mut Vec<String>,
+) -> Result<Option<String>, String> {
+    if let Some(record) = live.slices().get(slice)
+        && record.row_unit != RowUnit::Apart
+    {
+        for row in rows.iter().filter(|row| row.name == record.row) {
+            reconcile(row, live, findings);
+        }
+    }
+    if !findings.is_empty() {
+        return Ok(None);
+    }
+    let export = live.export(slice).map_err(|error| error.to_string())?;
+    Ok(Some(export.render()))
 }
 
 fn report(findings: &[String]) -> Result<ExitCode, String> {
@@ -191,27 +223,58 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Every row of every shard file in `results`, in file then row order.
+/// Every row of the one matrix run in `results`, in row order.
+///
+/// The directory holds exactly one `<shard>.json` per name in [`SHARDS`] and
+/// nothing else, each file records its own shard, and the row indices of all of
+/// them are unique and run from zero without a gap. A missing shard, a stray
+/// file, a mislabelled file and a gap or repeat in the row indices are refused
+/// by name, so a partial run is never reconciled, checked or written as a whole
+/// one. The files do not state how many rows the matrix has, so rows lost from
+/// the end of the index range leave no gap here: which rows a shard owns, and
+/// so the row count, is the matrix registry's to say, and
+/// `conformance-matrix.py --from-results` checks that over the same directory.
 fn read_rows(results: &Path) -> Result<Vec<Row>, String> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(results)
+    let mut entries: Vec<String> = std::fs::read_dir(results)
         .map_err(|error| format!("{}: {error}", results.display()))?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
+        .map(|entry| {
+            entry
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .map_err(|error| format!("{}: {error}", results.display()))
         })
+        .collect::<Result<_, _>>()?;
+    entries.sort();
+    let expected: Vec<String> = SHARDS.iter().map(|shard| format!("{shard}.json")).collect();
+    let missing: Vec<&String> = expected
+        .iter()
+        .filter(|name| !entries.contains(name))
         .collect();
-    files.sort();
-    if files.is_empty() {
-        return Err(format!("{}: no shard result files", results.display()));
+    let stray: Vec<&String> = entries
+        .iter()
+        .filter(|name| !expected.contains(name))
+        .collect();
+    if !missing.is_empty() || !stray.is_empty() {
+        return Err(format!(
+            "{}: a matrix run holds exactly {expected:?}; missing {missing:?}, unexpected \
+             {stray:?}. Write every shard of one run into an empty directory",
+            results.display()
+        ));
     }
     let mut rows: Vec<(i64, Row)> = Vec::new();
-    for file in &files {
-        let text = std::fs::read_to_string(file)
+    for shard in SHARDS {
+        let file = results.join(format!("{shard}.json"));
+        let text = std::fs::read_to_string(&file)
             .map_err(|error| format!("{}: {error}", file.display()))?;
         let document = json::read(&text).map_err(|error| format!("{}: {error}", file.display()))?;
         if document["format"].as_str() != Some(RESULTS_FORMAT) {
             return Err(format!("{}: not a `{RESULTS_FORMAT}` file", file.display()));
+        }
+        if document["shard"].as_str() != Some(shard) {
+            return Err(format!(
+                "{}: records shard {:?}, not `{shard}`",
+                file.display(),
+                document["shard"].as_str()
+            ));
         }
         let list = document["rows"]
             .as_array()
@@ -245,6 +308,16 @@ fn read_rows(results: &Path) -> Result<Vec<Row>, String> {
         }
     }
     rows.sort_by_key(|(index, _)| *index);
+    for (position, (index, row)) in rows.iter().enumerate() {
+        if i64::try_from(position).ok() != Some(*index) {
+            return Err(format!(
+                "{}: row `{}` has index {index} where the run's row {position} belongs; \
+                 the row indices have a gap or a repeat",
+                results.display(),
+                row.name
+            ));
+        }
+    }
     let mut seen = BTreeSet::new();
     for (_, row) in &rows {
         if !seen.insert(row.name.clone()) {
@@ -809,24 +882,74 @@ fn replace_block(document: &str, table: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, run};
-    use purrdf_testkit::cases::{RowUnit, SLICE_MARKER, SliceRecord};
+    use super::{Action, SHARDS, run};
+    use purrdf_testkit::cases::{
+        CaseRecord, Coverage, Inventory, Pin, RowUnit, SLICE_MARKER, SliceRecord, Source,
+    };
     use std::path::Path;
     use std::process::ExitCode;
 
-    /// A shard result file holding one row whose log is `log`.
-    fn shard(dir: &Path, log: &str) {
+    /// One shard result row: matrix row `index`, named `name`, reporting
+    /// `passed` passes, whose log is `log`.
+    fn row(index: u32, name: &str, passed: u32, log: &str) -> String {
         let escaped = log
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
             .replace('\t', "\\t")
             .replace('\n', "\\n");
+        format!(
+            "{{\"index\":{index},\"name\":\"{name}\",\"source\":\"s\",\"passed\":{passed},\
+             \"xskip\":0,\"failed\":0,\"scoreboard_missing\":false,\"log\":\"{escaped}\"}}"
+        )
+    }
+
+    /// Write `dir/<file>.json` as a result file recording `shard` with `rows`.
+    fn shard_file(dir: &Path, file: &str, shard: &str, rows: &str) {
         let text = format!(
-            "{{\"format\":\"purrdf-conformance-shard/1\",\"rows\":[{{\"index\":0,\"name\":\"Row\",\
-             \"source\":\"s\",\"passed\":0,\"xskip\":0,\"failed\":0,\"scoreboard_missing\":false,\
-             \"log\":\"{escaped}\"}}]}}"
+            "{{\"format\":\"purrdf-conformance-shard/1\",\"shard\":\"{shard}\",\"rows\":[{rows}]}}"
         );
-        std::fs::write(dir.join("one.json"), text).expect("write the shard file");
+        std::fs::write(dir.join(format!("{file}.json")), text).expect("write the shard file");
+    }
+
+    /// One matrix run in `dir`: the first shard holds one row, reporting
+    /// `passed` passes, whose log is `log`; every other shard holds no row.
+    fn shards(dir: &Path, log: &str, passed: u32) {
+        for (position, shard) in SHARDS.iter().enumerate() {
+            let rows = if position == 0 {
+                row(0, "Row", passed, log)
+            } else {
+                String::new()
+            };
+            shard_file(dir, shard, shard, &rows);
+        }
+    }
+
+    /// The rendered export of `slice` from the run in `dir`, or `None` when
+    /// the findings refuse it.
+    fn exported(dir: &Path, slice: &str) -> Option<String> {
+        let rows = super::read_rows(dir).expect("a whole run reads");
+        let mut findings = Vec::new();
+        let live = super::gather(&rows, Path::new("."), &mut findings);
+        super::export(&rows, &live, slice, &mut findings).expect("the slice exports or is refused")
+    }
+
+    /// A results directory of its own, empty.
+    fn results_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("purrdf-cases-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("make the results directory");
+        dir
+    }
+
+    /// Remove the shard files and the directory [`shards`] wrote.
+    fn remove(dir: &Path) {
+        for shard in SHARDS {
+            std::fs::remove_file(dir.join(format!("{shard}.json"))).expect("remove a shard file");
+        }
+        std::fs::remove_dir(dir).expect("remove the results directory");
+    }
+
+    fn succeeded(code: ExitCode) -> bool {
+        format!("{code:?}") == format!("{:?}", ExitCode::SUCCESS)
     }
 
     /// A libtest log that cargo coloured, as CI prints it, reads the same as
@@ -842,28 +965,115 @@ mod tests {
     }
 
     /// `--export` refuses to hand a peer an inventory the logs did not
-    /// produce cleanly: a malformed record line is a finding, not a silently
-    /// shorter export, and the same logs without it export.
+    /// produce whole: a malformed record line is a finding, and so is a log
+    /// that lost a well-formed case record of a slice that counts in its row
+    /// while the row still reports the case, rather than a silently shorter
+    /// export. The same logs with every reported case export unmarked, and a
+    /// slice reported apart from its row, which no count can reconcile,
+    /// exports marked `coverage: unreconciled` rather than being refused.
     #[test]
-    fn export_refuses_logs_with_a_malformed_record_and_exports_clean_ones() {
-        let dir = std::env::temp_dir().join(format!("purrdf-cases-export-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("make the results directory");
+    fn export_refuses_logs_that_do_not_account_for_the_row_and_exports_whole_ones() {
+        let dir = results_dir("export");
+        let slice = SliceRecord::rust("t/slice", "Row", "case", "group", RowUnit::Case, "e1");
+        let aside = SliceRecord::rust("t/aside", "Row", "case", "group", RowUnit::Apart, "e1");
+        let source = Source {
+            origin: "o",
+            root: "r",
+            revision: "first-party",
+            profile: "p",
+        };
+        let record = |slice: &str| {
+            CaseRecord::new(slice, &source, &Pin::inline("r/m"), "a")
+                .kind("k")
+                .group("g")
+                .line()
+        };
+        let case = record("t/slice");
+        let beside = format!("{}{}", aside.line(), record("t/aside"));
+
+        shards(&dir, &format!("{}{case}{beside}", slice.line()), 1);
+        let whole = exported(&dir, "t/slice").expect("a whole log exports");
+        assert!(!whole.contains("coverage"), "{whole}");
+        let apart = exported(&dir, "t/aside").expect("an apart slice exports");
+        let read = Inventory::parse(&apart).expect("the export reads back");
+        assert_eq!(read.coverage(), Coverage::Unreconciled, "{apart}");
+        assert_eq!(read.cases().count(), 1);
+        assert!(succeeded(
+            run(Path::new("."), &dir, &Action::Export("t/aside".to_owned()))
+                .expect("the apart export runs")
+        ));
+
+        shards(&dir, &format!("{}{beside}", slice.line()), 1);
+        assert_eq!(
+            exported(&dir, "t/slice"),
+            None,
+            "a log that lost a reported case is refused"
+        );
+
+        shards(
+            &dir,
+            &format!("{}{case}{SLICE_MARKER}only-one-field\n", slice.line()),
+            1,
+        );
+        assert_eq!(
+            exported(&dir, "t/slice"),
+            None,
+            "a malformed record is refused"
+        );
+
+        remove(&dir);
+    }
+
+    /// A results directory is one whole matrix run: a missing shard, a stray
+    /// file, a file recording another shard and a gap or repeat in the row
+    /// indices are refused by name; the complete set reads, including a second
+    /// shard whose row takes the next index.
+    #[test]
+    fn a_partial_or_mixed_results_directory_is_refused() {
+        let dir = results_dir("complete");
         let slice = SliceRecord::rust("t/slice", "Row", "case", "group", RowUnit::Case, "e1");
         let action = Action::Export("t/slice".to_owned());
         let root = Path::new(".");
 
-        shard(&dir, &slice.line());
-        let clean = run(root, &dir, &action).expect("a clean log exports");
-        assert_eq!(format!("{clean:?}"), format!("{:?}", ExitCode::SUCCESS));
+        shards(&dir, &slice.line(), 0);
+        assert!(succeeded(
+            run(root, &dir, &action).expect("a whole run reads")
+        ));
 
-        shard(
-            &dir,
-            &format!("{}{SLICE_MARKER}only-one-field\n", slice.line()),
+        let second = SHARDS[1];
+        let other = SliceRecord::rust("t/other", "Other", "case", "group", RowUnit::Case, "e1");
+        shard_file(&dir, second, second, &row(1, "Other", 0, &other.line()));
+        assert!(succeeded(
+            run(root, &dir, &action).expect("the next index in another shard reads")
+        ));
+
+        shard_file(&dir, second, SHARDS[0], &row(1, "Other", 0, &other.line()));
+        let error = run(root, &dir, &action).expect_err("a mislabelled shard file is refused");
+        assert!(
+            error.contains(&format!("{second}.json")) && error.contains("records shard"),
+            "{error}"
         );
-        let broken = run(root, &dir, &action).expect("the export reports its findings");
-        assert_ne!(format!("{broken:?}"), format!("{:?}", ExitCode::SUCCESS));
 
-        std::fs::remove_file(dir.join("one.json")).expect("remove the shard file");
-        std::fs::remove_dir(&dir).expect("remove the results directory");
+        for index in [0, 2] {
+            shard_file(&dir, second, second, &row(index, "Other", 0, &other.line()));
+            let error =
+                run(root, &dir, &action).expect_err("a repeated or skipped index is refused");
+            assert!(error.contains("gap or a repeat"), "index {index}: {error}");
+        }
+        shards(&dir, &slice.line(), 0);
+
+        let stray = dir.join("older.json");
+        std::fs::write(&stray, "{}").expect("write a stray file");
+        let error = run(root, &dir, &action).expect_err("a stray file is refused");
+        assert!(error.contains("older.json"), "{error}");
+        std::fs::remove_file(&stray).expect("remove the stray file");
+
+        let last = dir.join(format!("{}.json", SHARDS[3]));
+        std::fs::remove_file(&last).expect("remove one shard file");
+        let error = run(root, &dir, &action).expect_err("a missing shard is refused");
+        assert!(error.contains(SHARDS[3]), "{error}");
+
+        shards(&dir, &slice.line(), 0);
+        remove(&dir);
     }
 }

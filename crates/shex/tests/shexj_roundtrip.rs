@@ -77,17 +77,54 @@ fn document_url(name: &str) -> String {
     format!("{CORPUS_URL}{name}.json")
 }
 
-fn round_trip(name: &str, source: &str) -> Result<(), String> {
+/// What the engine did with one document across the round-trip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoundTrip {
+    /// Both parses succeeded and the two ASTs are equal.
+    RoundTrips,
+    /// The parser refused the corpus document.
+    RefusedParse,
+    /// The parser refused the `to_shexj` serialization of its own AST.
+    RefusedReparse,
+    /// Both parses succeeded and the two ASTs differ.
+    Mismatch,
+}
+
+impl RoundTrip {
+    /// The observed-outcome token of the case record.
+    const fn token(self) -> &'static str {
+        match self {
+            Self::RoundTrips => "round-trips",
+            Self::RefusedParse => "refused:parse",
+            Self::RefusedReparse => "refused:reparse",
+            Self::Mismatch => "mismatch",
+        }
+    }
+}
+
+/// Round-trip one document: what the engine did, and the failure, if any.
+fn round_trip(name: &str, source: &str) -> (RoundTrip, Result<(), String>) {
     let url = document_url(name);
-    let first =
-        parse_shexj(source, Some(&url)).map_err(|e| format!("{name}: initial parse: {e}"))?;
+    let first = match parse_shexj(source, Some(&url)) {
+        Ok(first) => first,
+        Err(e) => {
+            return (
+                RoundTrip::RefusedParse,
+                Err(format!("{name}: initial parse: {e}")),
+            );
+        }
+    };
     let serialized = to_shexj(&first);
-    let second = parse_shexj(&serialized, Some(&url))
-        .map_err(|e| format!("{name}: reparse of to_shexj output: {e}"))?;
-    if first == second {
-        Ok(())
-    } else {
-        Err(format!("{name}: AST changed across round-trip"))
+    match parse_shexj(&serialized, Some(&url)) {
+        Err(e) => (
+            RoundTrip::RefusedReparse,
+            Err(format!("{name}: reparse of to_shexj output: {e}")),
+        ),
+        Ok(second) if first == second => (RoundTrip::RoundTrips, Ok(())),
+        Ok(_) => (
+            RoundTrip::Mismatch,
+            Err(format!("{name}: AST changed across round-trip")),
+        ),
     }
 }
 
@@ -113,15 +150,11 @@ fn ground_truth_corpus_round_trips() {
     for name in &names {
         let source = fs::read_to_string(dir.join(format!("{name}.json"))).expect("read .json");
         let xfail = XFAIL_ROUND_TRIP.iter().any(|(n, _)| n == name);
-        let outcome = round_trip(name, &source);
+        let (observed, outcome) = round_trip(name, &source);
         fixture(
             &dir.join(format!("{name}.json")),
             "shexj-round-trip",
-            if outcome.is_ok() {
-                "round-trips"
-            } else {
-                "refused:round-trip"
-            },
+            observed.token(),
             outcome.is_err(),
             XFAIL_ROUND_TRIP
                 .iter()

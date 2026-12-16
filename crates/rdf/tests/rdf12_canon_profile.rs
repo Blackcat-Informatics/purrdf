@@ -164,7 +164,7 @@ fn run_case(case: &Case) -> Result<purrdf_core::Canonicalized, String> {
 /// its pinned discriminant.
 #[test]
 fn the_corpus_matches_its_pinned_expectations() {
-    use purrdf_testkit::cases::{CaseRecord, RowUnit, SliceRecord, Source};
+    use purrdf_testkit::cases::{CaseRecord, Grade, RowUnit, SliceRecord, Source};
     const SLICE: &str = "rdfc12/profile-corpus";
     SliceRecord::rust(
         SLICE,
@@ -181,13 +181,16 @@ fn the_corpus_matches_its_pinned_expectations() {
         revision: "first-party",
         profile: "rdfc12-v3",
     };
+    // Every fixture is graded and recorded before the test fails, so a failing
+    // fixture and every one after it still appear in the case inventory.
+    let mut failures: Vec<String> = Vec::new();
     for case in load_manifest() {
         let actual = run_case(&case);
         let observed = match &actual {
             Ok(_) => "canonicalized".to_owned(),
             Err(discriminant) => format!("refused:{}", purrdf_testkit::cases::token(discriminant)),
         };
-        match (&case.expect, actual) {
+        let verdict: Result<(), String> = match (&case.expect, actual) {
             (Expectation::Golden, Ok(canonicalized)) => {
                 let nquads = canonicalized.nquads();
                 let canonical = case.file.with_extension("canonical");
@@ -201,42 +204,44 @@ fn the_corpus_matches_its_pinned_expectations() {
                     std::fs::write(&digest, format!("{hex}\n")).expect("write digest");
                     continue;
                 }
-                let expected = std::fs::read_to_string(&canonical)
-                    .unwrap_or_else(|e| panic!("{} has no pinned golden: {e}", case.rel));
-                assert_eq!(
-                    nquads, expected,
-                    "{} canonicalized to different bytes than the corpus pins",
-                    case.rel
-                );
-                let expected_hex = std::fs::read_to_string(&digest)
-                    .unwrap_or_else(|e| panic!("{} has no pinned digest: {e}", case.rel));
                 // The digest is pinned SEPARATELY from the bytes rather than derived
                 // from them at read time. Deriving it would make the file decorative:
                 // it is here so a consumer can compare a digest it computed itself
                 // against one this corpus published, which requires the two to be
                 // independently recorded.
-                assert_eq!(
-                    hex,
-                    expected_hex.trim(),
-                    "{} digest disagrees with its pinned value",
-                    case.rel
-                );
+                match (
+                    std::fs::read_to_string(&canonical),
+                    std::fs::read_to_string(&digest),
+                ) {
+                    (Err(e), _) => Err(format!("{} has no pinned golden: {e}", case.rel)),
+                    (_, Err(e)) => Err(format!("{} has no pinned digest: {e}", case.rel)),
+                    (Ok(expected), _) if nquads != expected => Err(format!(
+                        "{} canonicalized to different bytes than the corpus pins",
+                        case.rel
+                    )),
+                    (_, Ok(expected_hex)) if hex != expected_hex.trim() => Err(format!(
+                        "{} digest disagrees with its pinned value",
+                        case.rel
+                    )),
+                    _ => Ok(()),
+                }
             }
-            (Expectation::Refusal(want), Err(got)) => assert_eq!(
-                &got, want,
-                "{} was refused, but not with the discriminant the corpus pins",
+            (Expectation::Refusal(want), Err(got)) if &got == want => Ok(()),
+            (Expectation::Refusal(want), Err(got)) => Err(format!(
+                "{} was refused with {got}, not with the discriminant the corpus pins ({want})",
                 case.rel
-            ),
-            (Expectation::Golden, Err(got)) => {
-                panic!("{} must canonicalize, but was refused: {got}", case.rel)
-            }
-            (Expectation::Refusal(want), Ok(_)) => panic!(
+            )),
+            (Expectation::Golden, Err(got)) => Err(format!(
+                "{} must canonicalize, but was refused: {got}",
+                case.rel
+            )),
+            (Expectation::Refusal(want), Ok(_)) => Err(format!(
                 "{} MUST be refused ({want}) — it canonicalized instead, which for a \
                  reserved-vocabulary case means the profile's collision defense is open",
                 case.rel
-            ),
-        }
-        CaseRecord::new(
+            )),
+        };
+        let record = CaseRecord::new(
             SLICE,
             &source,
             &purrdf_testkit::cases::pin(&case.file),
@@ -250,9 +255,21 @@ fn the_corpus_matches_its_pinned_expectations() {
             Expectation::Golden => "golden",
             Expectation::Refusal(_) => "refusal",
         })
-        .observed(observed)
-        .emit();
+        .observed(observed);
+        match verdict {
+            Ok(()) => record.emit(),
+            Err(failure) => {
+                record.graded(Grade::Fail, failure.as_str()).emit();
+                failures.push(failure);
+            }
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "{} corpus fixture(s) disagree with their pinned expectation:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 /// The relations that hold BETWEEN cases: isomorphic inputs must agree byte for byte,

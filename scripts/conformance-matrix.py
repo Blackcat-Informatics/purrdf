@@ -755,8 +755,8 @@ def _suite_gts_vectors() -> SuiteResult:
     harness's `KNOWN_DIVERGENCES` ledger — vectors whose committed expectation
     this reader knowingly contradicts, each pinned on both sides by a dedicated
     test and held to XPASS discipline (a listed vector that starts agreeing fails
-    the harness). `Fail` can only be non-zero if the corpus changed size, which
-    the harness asserts separately.
+    the harness). `Fail` counts an unledgered divergence and a ledgered vector
+    that agrees (XPASS); the harness fails on either.
     """
     cmd = [
         "cargo", "test", "-p", "purrdf-rdf", "--locked",

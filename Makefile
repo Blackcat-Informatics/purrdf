@@ -59,7 +59,7 @@ override CARGO_POLICY_FUZZ := crates/gts/fuzz
 # merge-base of this ref with HEAD. The pre-commit hook reads the same variable.
 PURRDF_RATCHET_BASE ?= origin/main
 
-.PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags release-advisory-evidence w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance conformance-cases iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
+.PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags release-advisory-evidence w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance conformance-cases conformance-cases-regenerate iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
 	capi-header capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv miri geo-determinism geodtest
 
 # The changelog generator is pinned so the detailed CHANGELOG.md history stays
@@ -573,11 +573,26 @@ conformance: ## Umbrella conformance matrix: native Rust W3C suites + the Python
 
 # Case-level inventory of a sharded matrix run: reconcile every row with the unique
 # case identifiers of its slices and check the committed inventory and release table
-# (docs/CONFORMANCE.md). `CASES_ARGS=--write` regenerates both.
+# (docs/CONFORMANCE.md). `make conformance-cases-regenerate` regenerates both
+# from one fresh, complete run.
 CONFORMANCE_RESULTS ?= target/conformance-results
 CASES_ARGS ?=
 conformance-cases: ## Reconcile the matrix rows with unique case identifiers; drift-check docs/conformance-cases.tsv and the release table.
 	cargo run -q --locked -p helper-census -- --conformance-cases $(CONFORMANCE_RESULTS) $(CASES_ARGS)
+
+# Regenerate the inventory and the release table from one fresh, complete matrix
+# run: every shard writes into a new empty directory, so no file of an earlier
+# run can stand in for a shard that stopped; a red shard stops the run; the
+# matrix checks the shard and row set against its registry before the checker
+# writes anything.
+conformance-cases-regenerate: ## Run every matrix shard into a fresh directory, check it whole, then rewrite docs/conformance-cases.tsv and the release table.
+	@set -e; mkdir -p target; \
+	run="$$(mktemp -d target/conformance-run.XXXXXX)"; \
+	for shard in core sparql shapes python; do \
+	  python3 scripts/conformance-matrix.py --shard "$$shard" --emit-results "$$run/$$shard.json"; \
+	done; \
+	python3 scripts/conformance-matrix.py --from-results "$$run"; \
+	cargo run -q --locked -p helper-census -- --conformance-cases "$$run" --write
 
 iri-resolver-hygiene: ## Prove the resolver ring-fence: RFC 3986 reference resolution only in crates/iri/src.
 	python3 scripts/check-iri-resolver-singleton.py

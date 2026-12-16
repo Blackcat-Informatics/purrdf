@@ -177,7 +177,8 @@ fn run_manifest_cursor_case(manifest: &Path, label: &str) -> Result<(), Failed> 
     {
         let text = std::fs::read_to_string(&case.query)
             .map_err(|error| Failed::from(format!("read {}: {error}", case.query.display())))?;
-        let dataset = run::query_eval_dataset(case, &text).map_err(Failed::from)?;
+        let dataset = run::query_eval_dataset(case, &text)
+            .map_err(|failure| Failed::from(failure.message))?;
         let engine = run::query_eval_engine();
         let env = run::query_eval_env(case).map_err(Failed::from)?;
         let remote = service::build(case).map_err(Failed::from)?;
@@ -376,34 +377,40 @@ const ROW: &str = "SPARQL 1.0/1.1/1.2 evaluation (full corpus)";
 /// The W3C `rdf-tests` commit every vendored SPARQL root is pinned at.
 const RDF_TESTS_COMMIT: &str = "426c7df4b5d5d292e3ba09dc22e622ea301f230a";
 
-/// The slice, suite origin, upstream revision and dated specification of the
-/// suite root a manifest at `relative` (below `suite/`) belongs to.
-fn source_of(relative: &str) -> (&'static str, Source<'static>, String) {
+/// The slice, suite origin, upstream revision, dated Query specification and
+/// dated Update specification of the suite root a manifest at `relative`
+/// (below `suite/`) belongs to. SPARQL 1.0 has no Update language, so its root
+/// names no Update specification.
+fn source_of(relative: &str) -> (&'static str, Source<'static>, Option<&'static str>, String) {
     let root = relative.split('/').next().unwrap_or_default();
-    let (slice, origin, revision, profile) = match root {
+    let (slice, origin, revision, profile, update) = match root {
         "w3c-sparql10" => (
             "sparql/w3c-sparql10",
             "W3C rdf-tests sparql10",
             RDF_TESTS_COMMIT,
             "REC-rdf-sparql-query-20080115",
+            None,
         ),
         "w3c-sparql11" => (
             "sparql/w3c-sparql11",
             "W3C rdf-tests sparql11",
             RDF_TESTS_COMMIT,
             "REC-sparql11-query-20130321",
+            Some("REC-sparql11-update-20130321"),
         ),
         "w3c-sparql12" => (
             "sparql/w3c-sparql12",
             "W3C rdf-tests sparql12",
             RDF_TESTS_COMMIT,
             "WD-sparql12-query-20261119",
+            Some("WD-sparql12-update-20261125"),
         ),
         _ => (
             "sparql/first-party",
             "first-party",
             "first-party",
             "WD-sparql12-query-20261119",
+            Some("WD-sparql12-update-20261125"),
         ),
     };
     let root = format!("crates/sparql-conformance/suite/{root}");
@@ -415,6 +422,7 @@ fn source_of(relative: &str) -> (&'static str, Source<'static>, String) {
             revision,
             profile,
         },
+        update,
         root,
     )
 }
@@ -428,7 +436,7 @@ fn run_manifest_case(
 ) -> Result<(), Failed> {
     let summary = purrdf_sparql_conformance::run_manifest(manifest, control)
         .map_err(|e| Failed::from(format!("{label}: {e}")))?;
-    let (slice, source, root) = source_of(relative);
+    let (slice, source, update_profile, root) = source_of(relative);
     SliceRecord::rust(
         slice,
         ROW,
@@ -444,6 +452,7 @@ fn run_manifest_case(
             root: &root,
             ..source
         },
+        update_profile,
         manifest,
     );
     eprintln!("[{label}] {}", summary.tally_line());
