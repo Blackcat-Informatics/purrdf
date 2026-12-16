@@ -328,10 +328,18 @@ pub fn append_dedicated_checked<W: Write>(
     }
     let outcome =
         check(&bytes, source_failure.is_some(), None).map_err(CheckedAppendError::Structural)?;
-    if !matches!(
+    // A failed source read leaves the prefix unverified, whatever the
+    // structural walk of the bytes that arrived concludes: nothing is written.
+    let admitted = matches!(
         outcome,
         AppendOutcome::Appended | AppendOutcome::AppendedResync
-    ) {
+    );
+    if source_failure.is_some() || !admitted {
+        let outcome = if admitted {
+            AppendOutcome::RefusedRead
+        } else {
+            outcome
+        };
         return Ok(DedicatedAppend::Refused { outcome, sink });
     }
     if !bytes.is_empty() {

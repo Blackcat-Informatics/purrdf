@@ -1309,6 +1309,30 @@ fn a_dedicated_segment_follows_a_verified_recovery_but_not_an_unresolved_tail() 
         assert_eq!(&sink[prefix.len()..], carrier);
     }
 
+    // A failed source read refuses even when the bytes that arrived recover to
+    // a clean end: the recovered prefix above is admitted only without a failure.
+    let failure = SourceReadFailure {
+        offset: recovered.len() as u64,
+        length: 11,
+    };
+    let DedicatedAppend::Refused { outcome, sink } = append_dedicated_checked(
+        recovered.to_vec(),
+        recovered.to_vec(),
+        Some(failure),
+        limits,
+        &keys,
+        None,
+        carrier,
+        |_: &mut Vec<u8>, _: &[u8]| -> std::io::Result<u64> {
+            unreachable!("a failed source read is not appended to")
+        },
+    )
+    .unwrap() else {
+        panic!("a failed source read refuses the dedicated append");
+    };
+    assert_eq!(outcome, AppendOutcome::RefusedRead);
+    assert_eq!(sink, recovered.to_vec());
+
     let mut unresolved = archive[..offset].to_vec();
     unresolved.push(0xff);
     let DedicatedAppend::Refused { outcome, sink } = append_dedicated_checked(
