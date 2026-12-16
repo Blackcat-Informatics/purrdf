@@ -1275,3 +1275,63 @@ fn an_ordered_map_insertion_replaces_a_present_key_and_keeps_key_order() {
         [(1, 10), (2, 21)]
     );
 }
+
+/// A value the writer accepts is a value the reader accepts: both count item
+/// depth with the scalar leaf included. `containers` sequences wrap one `u8`.
+struct Nest(usize, bool);
+
+impl Encode for Nest {
+    fn encode(
+        &self,
+        path: &ModelPath<'_>,
+        writer: &mut dyn ValueWriter,
+    ) -> Result<(), purrdf_model::ModelError> {
+        if self.0 == 0 {
+            return if self.1 {
+                u128::MAX.encode(path, writer)
+            } else {
+                0_u8.encode(path, writer)
+            };
+        }
+        writer.write(
+            path,
+            Event::Begin {
+                kind: Compound::Sequence,
+                members: Some(1),
+            },
+        )?;
+        Self(self.0 - 1, self.1).encode(&path.index(0), writer)?;
+        writer.write(path, Event::End)
+    }
+}
+
+#[test]
+fn cbor_writer_and_reader_agree_on_item_depth_with_the_scalar_leaf() {
+    use purrdf_lex::cbor::{Limits, decode as lex_decode};
+    let defaults = Limits::DEFAULT.max_depth;
+    for limit in [8_usize, defaults] {
+        let limits = Limits { max_depth: limit };
+        let codec = Cbor::new(limits);
+        // `limit - 1` containers around a scalar is an item at depth `limit`.
+        // A bignum leaf is a tag over a byte string: one level deeper.
+        for (containers, bignum) in [(limit - 1, false), (limit - 2, true)] {
+            let mut accepted = Vec::new();
+            encode(&codec, &Nest(containers, bignum), &mut accepted).unwrap();
+            lex_decode(&accepted, limits).unwrap();
+            // One more level is refused by the writer, as the reader would.
+            let refused =
+                encode(&codec, &Nest(containers + 1, bignum), &mut Vec::new()).unwrap_err();
+            assert!(matches!(refused.kind(), ModelErrorKind::Mismatch { .. }));
+            let mut over = Vec::new();
+            encode(
+                &Cbor::new(Limits {
+                    max_depth: limit + 1,
+                }),
+                &Nest(containers + 1, bignum),
+                &mut over,
+            )
+            .unwrap();
+            lex_decode(&over, limits).unwrap_err();
+        }
+    }
+}

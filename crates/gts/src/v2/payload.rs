@@ -631,6 +631,16 @@ fn typed_failure_before(kind: u64, mut content: Fields<'_>, payload: &[u8], poin
         _ => None,
     };
     match failure {
+        // The count and the forbidden combination are decided only after the
+        // last entry, so the byte at `point` precedes neither.
+        Some(ContentError::Malformed(error))
+            if matches!(
+                error.reason,
+                MalformedReason::InconsistentCounts | MalformedReason::ForbiddenCombination
+            ) && !matches!(kind, k if k == FrameType::Terms as u64) =>
+        {
+            false
+        }
         Some(ContentError::Malformed(error)) => error.offset < point,
         Some(ContentError::UnknownEnumeration { offset, .. }) => offset < point,
         _ => false,

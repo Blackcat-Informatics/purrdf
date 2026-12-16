@@ -37,6 +37,8 @@ struct Frame {
     payload: Vec<u8>,
     storage: Vec<u8>,
     signatures: Vec<u8>,
+    /// The payload digest names other bytes than the payload.
+    wrong_digest: bool,
 }
 
 impl Frame {
@@ -48,6 +50,7 @@ impl Frame {
             payload,
             storage: vec![0x81, 1],
             signatures: vec![0x80],
+            wrong_digest: false,
         }
     }
 
@@ -64,9 +67,13 @@ impl Frame {
         bytes.extend([0xf4, 0xf4 + u8::from(self.transparent)]);
         bytes.extend(cbor::encode(&self.content));
         head::write_head(&mut bytes, head::UNSIGNED, self.payload.len() as u64).unwrap();
+        let mut covered = self.payload.clone();
+        if self.wrong_digest {
+            covered.push(0);
+        }
         head::write_bytes(
             &mut bytes,
-            &purrdf_hash::blake3::derive_key("gts2 payload", &self.payload),
+            &purrdf_hash::blake3::derive_key("gts2 payload", &covered),
         )
         .unwrap();
         bytes.extend_from_slice(&self.storage);
@@ -754,5 +761,43 @@ fn an_indefinite_identifier_leaves_the_frame_linked() {
     assert_eq!(
         judge(&indefinite).envelope,
         Some(MalformedReason::NotDeterministic)
+    );
+}
+
+/// Protects P2-57 and P2-62: the judgement of a content value comes after the
+/// whole envelope chain and only over a payload that verifies, so a frame
+/// whose stored bytes fail their digest is damaged, never unregistered.
+#[test]
+fn a_content_value_is_judged_last_and_only_over_a_verified_payload() {
+    let mut compressed = vec![0x83, 2, 1];
+    head::write_bytes(&mut compressed, &[0; 16]).unwrap();
+    let mut stored = string_index(2, 1);
+    stored.storage = compressed;
+    assert_eq!(
+        judge(&stored.file(3)).envelope,
+        Some(MalformedReason::ForbiddenCombination),
+        "a storage violation precedes the value, as for scheme 1"
+    );
+    let mut neighbour = string_index(1, 1);
+    neighbour.storage.clone_from(&stored.storage);
+    assert_eq!(
+        judge(&neighbour.file(3)).envelope,
+        Some(MalformedReason::ForbiddenCombination)
+    );
+
+    let mut damaged = string_index(2, 1);
+    damaged.wrong_digest = true;
+    let verdict = judge(&damaged.file(3));
+    assert_ne!(verdict.envelope, Some(MalformedReason::UnregisteredValue));
+    assert_ne!(verdict.content, Some(MalformedReason::UnregisteredValue));
+    let later = standing(&damaged.file(4));
+    assert_eq!(
+        later.unknown, None,
+        "a damaged later-registry frame is not of unknown type"
+    );
+    assert_eq!(
+        standing(&string_index(2, 1).file(4)).unknown,
+        Some(UnknownFrameType::Noncritical(STRING_INDEX)),
+        "the verified neighbour is"
     );
 }

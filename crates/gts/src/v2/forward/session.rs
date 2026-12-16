@@ -991,7 +991,12 @@ impl EndChain<'_> {
         let payload_malformed = wire
             .decoded_snapshot_error(&envelope, decoded)
             .or(payload_malformed);
-        let (malformed, claim) = envelope.commit_claim(&wire, payload_malformed, budget.payload);
+        let (malformed, claim) = envelope.commit_claim(
+            &wire,
+            payload_malformed,
+            matches!(payload, ParityPayload::Verified),
+            budget.payload,
+        );
         let mut skipped_rebuilds = Vec::new();
         let mut findings = FrameFindings {
             wire: malformed.filter(|_| kind != Some(FrameType::Parity)),
@@ -1043,7 +1048,10 @@ impl EndChain<'_> {
             }
         }
         let stopped = self.content_stopped;
-        self.content_stopped |= matches!(wire.unknown_type, Some(UnknownFrameType::Critical(_)));
+        self.content_stopped |= matches!(
+            wire.unknown(matches!(payload, ParityPayload::Verified)),
+            Some(UnknownFrameType::Critical(_))
+        );
         let mut parity_unknown = false;
         if kind == Some(FrameType::Parity) {
             let observation = self.parity.inspect_state(
@@ -1324,7 +1332,7 @@ impl EndChain<'_> {
                 stored,
                 payload: verdict,
                 commit,
-                unknown_type: wire.unknown_type,
+                unknown_type: wire.unknown(matches!(payload, ParityPayload::Verified)),
             },
             findings,
             signatures: signature_checks,

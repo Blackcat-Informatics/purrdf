@@ -86,6 +86,8 @@ pub enum SealedWriteError {
     Allocation(TryReserveError),
     /// An ordinary GTS frame write failed.
     Segment(SegmentWriteError),
+    /// The content record or payload holds an item at depth 1025.
+    Nesting,
 }
 purrdf_lex::variant_from!(SealedWriteError { Wrap(WrapError), Seal(SealError), Content(ContentError), Io(io::Error), Allocation(TryReserveError), Segment(SegmentWriteError) });
 
@@ -106,6 +108,7 @@ impl std::fmt::Display for SealedWriteError {
             Self::Io(cause) => cause.fmt(f),
             Self::Allocation(cause) => cause.fmt(f),
             Self::Segment(cause) => cause.fmt(f),
+            Self::Nesting => f.write_str("a sealed frame holds an item deeper than 1024 levels"),
         }
     }
 }
@@ -118,7 +121,11 @@ impl std::error::Error for SealedWriteError {
             Self::Io(cause) => Some(cause),
             Self::Allocation(cause) => Some(cause),
             Self::Segment(cause) => Some(cause),
-            Self::Key | Self::DuplicateRecipient | Self::PackLayout | Self::RawTerms => None,
+            Self::Key
+            | Self::DuplicateRecipient
+            | Self::PackLayout
+            | Self::RawTerms
+            | Self::Nesting => None,
         }
     }
 }
@@ -128,6 +135,7 @@ impl purrdf_hash::error::StructuredError for SealedWriteError {
         DuplicateRecipient => "gts-v2-author-duplicate-recipient" {},
         PackLayout => "gts-v2-author-pack-layout" {},
         RawTerms => "gts-v2-author-raw-terms" {},
+        Nesting => "gts-v2-author-nesting" {},
         Wrap(cause) => "gts-v2-author-wrap" { "cause" => Cause(cause) },
         Seal(cause) => "gts-v2-author-seal" { "cause" => Cause(cause) },
         Content(cause) => "gts-v2-author-content" { "cause" => Cause(cause) },
@@ -135,6 +143,27 @@ impl purrdf_hash::error::StructuredError for SealedWriteError {
         Allocation(cause) => "gts-v2-author-allocation" { "cause" => Cause(cause) },
         Segment(cause) => "gts-v2-author-segment" { "cause" => Cause(cause) },
     }
+}
+
+/// Whether no root item of `bytes` holds an item at depth 1025.
+#[allow(dead_code, reason = "temporarily unreferenced")]
+fn within_nesting(bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match crate::v2::Item::first_with_depth(rest, crate::v2::NESTING_LIMIT) {
+            Ok(Some(item)) => rest = &rest[item.bytes().len()..],
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    purrdf_lex::cbor::DecodeErrorKind::Depth { .. }
+                ) =>
+            {
+                return false;
+            }
+            Ok(None) | Err(_) => return true,
+        }
+    }
+    true
 }
 
 struct Entry<'a> {
@@ -318,6 +347,10 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         }
         if inner.kind == crate::v2::sealing::InnerKind::Terms {
             return Err(SealedWriteError::RawTerms);
+        }
+        // P1 section 1.1: no writer encodes an item at depth 1025.
+        if !within_nesting(inner.content) || !within_nesting(inner.payload) {
+            return Err(SealedWriteError::Nesting);
         }
         if let Some(kind) = inner.kind.frame()
             && let Some(header) = RowHeader::read_verified(
@@ -618,6 +651,9 @@ impl<W: Write> super::rdf::RdfFrameSink for PrivateRdf<'_, '_, W> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod nesting;
 
 #[cfg(test)]
 mod partial_runs;

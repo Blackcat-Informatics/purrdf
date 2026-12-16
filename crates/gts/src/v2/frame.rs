@@ -310,14 +310,27 @@ pub(super) struct FrameWire<'a> {
     pub(super) kind: Option<FrameType>,
     pub(super) frame_type: Option<u64>,
     pub(super) unknown_type: Option<UnknownFrameType>,
+    /// The frame is of unknown type because it holds a content value a later
+    /// registry assigns; it stands only over a verified payload.
+    later_unknown: Option<UnknownFrameType>,
     pub(super) link: LinkCheck,
     pub(super) payload: PayloadWire<'a>,
     pub(super) malformed: Option<WireError>,
+    /// `malformed` is only the judgement of an unregistered content value,
+    /// which stands only once the payload verifies.
+    value_only: bool,
     pub(super) parity_envelope_damaged: bool,
     pub(super) signatures_valid: bool,
 }
 
 impl FrameWire<'_> {
+    /// The frame type this read does not know, given whether the payload
+    /// verified.
+    pub(super) fn unknown(&self, verified: bool) -> Option<UnknownFrameType> {
+        self.unknown_type
+            .or_else(|| self.later_unknown.filter(|_| verified))
+    }
+
     pub(super) fn decoded_snapshot_error(
         &self,
         envelope: &FrameEnvelope<'_>,
@@ -479,11 +492,16 @@ impl<'a> FrameEnvelope<'a> {
         let payload_error = wire
             .snapshot_payload_error(self, &payload.state)
             .or(payload.malformed);
-        let (malformed, commit_claim) = self.commit_claim(wire, payload_error, budget);
+        let (malformed, commit_claim) = self.commit_claim(
+            wire,
+            payload_error,
+            matches!(payload.state, PayloadState::Verified(_)),
+            budget,
+        );
         FrameCheck {
             kind: wire.kind,
             frame_type: wire.frame_type,
-            unknown_type: wire.unknown_type,
+            unknown_type: wire.unknown(matches!(payload.state, PayloadState::Verified(_))),
             link: wire.link,
             payload,
             malformed,
@@ -529,11 +547,14 @@ impl<'a> FrameEnvelope<'a> {
         &self,
         wire: &FrameWire<'_>,
         payload_malformed: Option<WireError>,
+        verified: bool,
         budget: &PayloadBudget,
     ) -> (Option<WireError>, Option<CommitClaim<'a>>) {
         let known = wire.kind;
+        // An unregistered content value is judged only over a verified payload.
         let mut malformed = wire
             .malformed
+            .filter(|_| verified || !wire.value_only)
             .or_else(|| self.check_type_length(known))
             .or(payload_malformed);
         let mut commit_claim = None;
@@ -625,14 +646,19 @@ impl<'a> FrameEnvelope<'a> {
         };
         let signature_error = self.check_signatures(registry).err();
         let payload = self.payload_wire(registry);
+        let envelope_error = outer
+            .err()
+            .or(link.identity_error)
+            .or_else(|| payload.grammar_error())
+            .or(link.identifier_error)
+            .or(signature_error)
+            .or_else(|| self.plain_storage_error(known))
+            .or_else(|| self.empty_signatures_error(known));
         // P2-57 and P2-62: a content value the registry does not assign is
-        // judged only for a frame that is linked or healed.
+        // judged last, and only for a frame that is linked or healed, whose
+        // envelope is well formed and whose stored bytes match their digest.
         let value = match frame_type {
-            Ok(code)
-                if outer.is_ok()
-                    && link.identity_error.is_none()
-                    && link.state != LinkState::Broken =>
-            {
+            Ok(code) if envelope_error.is_none() && link.state != LinkState::Broken => {
                 self.content_value_refusal(code, registry)
             }
             _ => None,
@@ -641,22 +667,15 @@ impl<'a> FrameEnvelope<'a> {
         let value_error = value
             .filter(|_| later_value.is_none())
             .map(|value| WireError::new(MalformedReason::UnregisteredValue, value.offset));
-        let malformed = outer
-            .err()
-            .or(link.identity_error)
-            .or(value_error)
-            .or_else(|| payload.grammar_error())
-            .or(link.identifier_error)
-            .or(signature_error)
-            .or_else(|| self.plain_storage_error(known))
-            .or_else(|| self.empty_signatures_error(known));
-        let unknown_type = match (unknown_type, later_value, frame_type, critical) {
-            (None, Some(_), Ok(code), Ok(critical)) if malformed.is_none() => Some(if critical {
+        let value_only = envelope_error.is_none() && value_error.is_some();
+        let malformed = envelope_error.or(value_error);
+        let later_unknown = match (later_value, frame_type, critical) {
+            (Some(_), Ok(code), Ok(critical)) if malformed.is_none() => Some(if critical {
                 UnknownFrameType::Critical(code)
             } else {
                 UnknownFrameType::Noncritical(code)
             }),
-            (unknown, ..) => unknown,
+            _ => None,
         };
         let parity_envelope_damaged = known == Some(FrameType::Parity)
             && (malformed.is_some()
@@ -666,9 +685,11 @@ impl<'a> FrameEnvelope<'a> {
             kind: known,
             frame_type: frame_type.ok(),
             unknown_type,
+            later_unknown,
             link,
             payload,
             malformed,
+            value_only,
             parity_envelope_damaged,
             signatures_valid: signature_error.is_none(),
         }

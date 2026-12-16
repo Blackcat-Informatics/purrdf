@@ -27,10 +27,15 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   `DetectionCapacity::nesting_depth` and
   `ReadLimits::second_generation_nesting_depth` default to 1024, are read as
   at most 1024, and count the deepest item depth, a scalar leaf included.
-  The reader declares registry version 3 and reads the frame types 22 to 26
-  that it assigns; a content value of such a frame that the registry does not
-  assign is a value violation that leaves the frame linked, and in a segment
-  of a later registry makes the frame a frame of unknown type.
+  The reader declares registry version 3. For the frame types 22 to 26 it
+  checks the content record shape; types 23 and 24 also have local checks of
+  their content, while types 22, 25 and 26 are not admitted further. A content
+  value that the registry does not assign is a value violation that leaves
+  the frame linked, and in a segment of a later registry makes the frame a
+  frame of unknown type. It is judged after the whole envelope, and only over
+  a payload that verifies.
+  `RecipientWriter::add_sealed` refuses an item at depth 1025 in the content
+  record or the payload with `SealedWriteError::Nesting`.
 - `purrdf_gts::v2::forward::walk_structure` lists the segments and frames of a
   generation 2 file from frame heads and identifiers, seeking over payloads,
   including segments an append writer opens with a resync opener. It verifies
@@ -47,6 +52,11 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   the stream reads.
 
 ### Changed
+
+- The `purrdf-model` CBOR writer and reader count the same depth: item depth,
+  scalar leaf included. The writer refuses a value whose deepest item stands
+  deeper than `Limits::max_depth`, a bignum counting its tag and byte string,
+  so a value the writer accepts is a value the reader accepts.
 
 - Breaking: `purrdf_lex::cbor::Limits::max_depth` is the deepest item depth
   admitted, a scalar leaf included, where it was the number of open

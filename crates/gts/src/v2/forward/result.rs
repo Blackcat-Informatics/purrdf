@@ -686,7 +686,7 @@ impl FrameFold {
     ) -> Self {
         Self::wire_checks(
             wire.kind,
-            wire.unknown_type,
+            wire.unknown(matches!(payload, ParityPayload::Verified)),
             (!envelope.transparent()).then_some(wire.link.state),
             malformed,
             payload,
