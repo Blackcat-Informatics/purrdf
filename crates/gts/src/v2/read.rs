@@ -1632,7 +1632,7 @@ struct Segment<'a> {
     snapshot: super::snapshot::ObservedClose,
     index_content: IndexContent,
     summaries: super::summary::Intervals,
-    summary_store: super::summary::Store,
+    summary_store: super::summary::Store<'static>,
     pending_rows: Vec<PendingRows>,
     references: PendingReferences,
     labelling: LabellingSize,
@@ -4380,21 +4380,18 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         (offset, position): (usize, u64),
         segment: &Segment<'a>,
     ) -> Result<(), ReadFailure> {
-        let Some(claim) = super::summary::UnitClaim::read(content) else {
-            return Ok(());
-        };
-        let contradicted = match segment.summary_store.locate(&claim, position) {
-            super::summary::Located::Contradicted => true,
-            super::summary::Located::Unverified => false,
-            super::summary::Located::Unit(digest) => {
-                let bytes = match segment.units.get(&digest) {
-                    Some(Unit::Blob(index)) => self.graph.blobs[*index].bytes.as_ref(),
-                    Some(Unit::Chunk(bytes)) => bytes.as_ref(),
-                    None => return Ok(()),
-                };
-                super::summary::payload_holds_unit(payload, bytes) == Some(false)
-            }
-        };
+        let claim = super::summary::compare_string_index_frame(
+            &segment.summary_store,
+            content,
+            payload,
+            position,
+            |_, digest| match segment.units.get(digest) {
+                Some(Unit::Blob(index)) => Some(self.graph.blobs[*index].bytes.as_ref()),
+                Some(Unit::Chunk(bytes)) => Some(bytes.as_ref()),
+                None => None,
+            },
+        );
+        let contradicted = claim == Some(super::summary::SummaryClaim::Contradicted);
         if contradicted {
             self.graph
                 .record_content_finding(offset, FrameRecordFinding::StringIndex)?;

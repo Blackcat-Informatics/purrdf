@@ -10,7 +10,9 @@
 
 use core::num::NonZeroU64;
 
-use purrdf_gts::v2::forward::{ContentFinding, Event, FrameFold, OpaqueReason, Stream};
+use purrdf_gts::v2::forward::{
+    ContentFinding, Event, FrameFold, FrameFoldChange, OpaqueReason, ResultCursor, Stream,
+};
 use purrdf_gts::v2::{
     FrameField, FrameRecordFinding, Header, Item, MalformedReason, Membership, MembershipFilter,
     PostingGroup, ReadCapacity, ReadGraph, SegmentSummary, SegmentWriteError, SegmentWriter,
@@ -1527,4 +1529,71 @@ fn a_string_index_is_compared_with_the_unit_it_names() {
     assert_eq!(string_index_judged(length + 1, TEXT, 0), refused);
     // The commit at position 1 is no unit occurrence.
     assert_eq!(string_index_judged(length, TEXT, 1), refused);
+}
+
+/// The offset of the first frame of type `code`.
+fn offset_of_frame(file: &[u8], code: u64) -> usize {
+    let mut at = Item::first(file).unwrap().unwrap().bytes().len();
+    while let Some(item) = Item::first(&file[at..]).unwrap() {
+        let frame = item.frame().unwrap().unwrap();
+        if frame.field(FrameField::FrameType) == [0x18, code as u8] {
+            return at;
+        }
+        at += item.bytes().len();
+    }
+    panic!("no frame of type {code}")
+}
+
+/// The claim a string index gets when a damaged item sits before it, so that
+/// its frame is decided at the end of the input and not as it arrives.
+fn string_index_claim_at_end(filter_of: &[u8]) -> (Option<SummaryClaim>, Option<SummaryClaim>) {
+    let mut writer = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
+    let name = writer.add_blob(TEXT, None).unwrap();
+    writer.add_commit().unwrap();
+    writer
+        .add_string_index(&StringIndex {
+            target_position: 0,
+            member: None,
+            target_name: name,
+            target_length: TEXT.len() as u64,
+            law: SummaryLaw::Candidate,
+            filter: UnitFilter::for_unit(filter_of, 7).unwrap(),
+        })
+        .unwrap();
+    let mut file = writer.into_inner();
+    let before = offset_of_frame(&file, STRING_INDEX);
+    file.splice(before..before, [0x00]);
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut arrived = None;
+    stream
+        .feed(&file, |event| {
+            if let Event::Fold(frame) = event
+                && frame.frame_type == Some(STRING_INDEX)
+            {
+                arrived = Some(frame.findings.index_claim);
+            }
+        })
+        .unwrap();
+    let mut ended = None;
+    stream
+        .result_delta(true, &mut ResultCursor::default(), |change| {
+            if let FrameFoldChange::Set(frame) = change
+                && frame.frame_type == Some(STRING_INDEX)
+            {
+                ended = Some(frame.findings.index_claim);
+            }
+        })
+        .unwrap();
+    (arrived.flatten(), ended.flatten())
+}
+
+/// Protects P5-23f at the end of the input: a string index decided there is
+/// compared as one decided on arrival is, verified when the filter holds the
+/// unit and contradicted when it does not.
+#[test]
+fn a_string_index_decided_at_the_end_of_the_input_is_compared() {
+    let (_, verified) = string_index_claim_at_end(TEXT);
+    assert_eq!(verified, Some(SummaryClaim::Verified));
+    let (_, contradicted) = string_index_claim_at_end(b"unrelated bytes entirely 0123456789");
+    assert_eq!(contradicted, Some(SummaryClaim::Contradicted));
 }

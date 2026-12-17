@@ -329,40 +329,6 @@ impl Stream<'_> {
 }
 
 impl Segment {
-    /// Compare an admitted summary with the rows it covers (P5-23c). A
-    /// summary of an interval or entries that no longer parse is not
-    /// compared.
-    /// Keep the occurrences of a unit frame for a later `string_index`.
-    fn retain_units(
-        &mut self,
-        position: u64,
-        units: &super::super::content::RetainedUnits,
-    ) -> Result<(), ReadFailure> {
-        use crate::v2::summary::Units;
-        let mut occurrences = Vec::new();
-        occurrences
-            .try_reserve_exact(units.members.len())
-            .map_err(ReadFailure::from)?;
-        for (member, (occurrence, bytes)) in units.members.iter().enumerate() {
-            occurrences.push(*occurrence);
-            if matches!(occurrence, crate::v2::summary::Occurrence::Verified { .. }) {
-                self.summary_store
-                    .retain_body(position, member as u64, bytes);
-            }
-        }
-        let retained = if units.packed {
-            Units::Members(occurrences)
-        } else {
-            let Some(occurrence) = occurrences.first() else {
-                return Ok(());
-            };
-            Units::Whole(*occurrence)
-        };
-        self.summary_store
-            .retain_units(position, retained)
-            .map_err(ReadFailure::from)
-    }
-
     /// The R19 comparison of an admitted `string_index` against the unit
     /// occurrence it names, over the bytes retained as the unit arrived.
     fn compare_string_index(
@@ -371,42 +337,32 @@ impl Segment {
         payload: &[u8],
         position: u64,
     ) -> Option<crate::v2::SummaryClaim> {
-        use crate::v2::SummaryClaim;
-        let claim = crate::v2::summary::UnitClaim::read(content)?;
-        Some(match self.summary_store.locate(&claim, position) {
-            crate::v2::summary::Located::Contradicted => SummaryClaim::Contradicted,
-            crate::v2::summary::Located::Unverified => SummaryClaim::Unverified,
-            crate::v2::summary::Located::Unit(_) => {
-                match self
-                    .summary_store
-                    .body(&claim)
-                    .and_then(|bytes| crate::v2::summary::payload_holds_unit(payload, bytes))
-                {
-                    Some(true) => SummaryClaim::Verified,
-                    Some(false) => SummaryClaim::Contradicted,
-                    None => SummaryClaim::Unverified,
-                }
-            }
-        })
+        crate::v2::summary::compare_string_index_frame(
+            &self.summary_store,
+            content,
+            payload,
+            position,
+            |claim, _| self.summary_store.body(claim),
+        )
     }
 
+    /// Compare an admitted summary with the rows it covers (P5-23c). A
+    /// summary of an interval or entries that no longer parse is not
+    /// compared.
     fn compare_summary(
         &self,
         content: crate::v2::fields::Fields<'_>,
         payload: &[u8],
         position: u64,
     ) -> Option<[Option<crate::v2::SummaryClaim>; 2]> {
-        let interval = crate::v2::summary::interval(content)?;
-        let entries = crate::v2::summary::entries(payload, self.registry).ok()?;
         let (dictionary, fold) = self.content.comparison_context();
-        let outcome = crate::v2::summary::compare(
+        crate::v2::summary::compare_summary_frame(
             &self.summary_store,
-            &entries,
-            interval,
+            content,
+            payload,
             position,
             (dictionary, fold, self.registry),
-        );
-        Some(outcome.claims())
+        )
     }
 
     /// Charge the decoded length of a held sealed frame's inner frame to the
@@ -1115,7 +1071,9 @@ impl Segment {
                             .map_err(ReadFailure::from)?;
                     }
                     if let Some(units) = self.content.take_units() {
-                        self.retain_units(ordinary, &units)?;
+                        self.summary_store
+                            .retain_unit_frame(ordinary, units.packed, &units.members)
+                            .map_err(ReadFailure::from)?;
                     }
                     if suppression {
                         self.authentication.count_folded_suppression(authenticates);

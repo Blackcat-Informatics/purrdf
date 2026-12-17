@@ -808,6 +808,7 @@ struct EndChain<'a> {
     direct: DirectPayloads<'static>,
     carrier: crate::v2::certification::admission::Carrier,
     summaries: crate::v2::summary::Intervals,
+    summary_store: crate::v2::summary::Store<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -846,6 +847,22 @@ impl<'a> EndExtent<'a> {
 }
 
 impl EndChain<'_> {
+    /// Keep the rows and unit occurrences the frame just checked
+    /// contributed, for the comparison of a later index.
+    fn retain_comparison_inputs(&mut self, ordinary: u64) -> Result<(), ReadFailure> {
+        if let Some((rows, scope)) = self.content.take_rows() {
+            self.summary_store
+                .retain_rows(ordinary, rows, scope)
+                .map_err(ReadFailure::from)?;
+        }
+        if let Some(units) = self.content.take_units() {
+            self.summary_store
+                .retain_unit_frame(ordinary, units.packed, &units.members)
+                .map_err(ReadFailure::from)?;
+        }
+        Ok(())
+    }
+
     fn project_progress(&self, output: &mut EndOutput<'_>, damage: Option<Tail>) {
         (output.deliver)(EndEvent::SegmentProgress(segment_progress(
             self.ordinal,
@@ -1258,6 +1275,7 @@ impl EndChain<'_> {
             };
             match result {
                 Ok(Some(mut checks)) => {
+                    self.retain_comparison_inputs(ordinary)?;
                     skipped_rebuilds = findings.retain_content(&mut checks);
                 }
                 Ok(None) => {}
@@ -1298,6 +1316,45 @@ impl EndChain<'_> {
             let finding = ContentFinding::read(failure, false)?;
             findings.content = Some(finding);
             fold = FrameFold::Opaque(finding.reason());
+        }
+        if fold == FrameFold::NotContent
+            && malformed.is_none()
+            && link.state != LinkState::Broken
+            && let Some(payload) = decoded
+        {
+            match kind {
+                Some(FrameType::Summary) => {
+                    let (dictionary, store) = self.content.comparison_context();
+                    if let Some(claims) = crate::v2::summary::compare_summary_frame(
+                        &self.summary_store,
+                        envelope.read_field(FrameField::Content),
+                        payload,
+                        ordinary,
+                        (dictionary, store, self.registry),
+                    ) {
+                        findings.summary_claims = claims;
+                    }
+                }
+                Some(FrameType::StringIndex) => {
+                    findings.index_claim = crate::v2::summary::compare_string_index_frame(
+                        &self.summary_store,
+                        envelope.read_field(FrameField::Content),
+                        payload,
+                        ordinary,
+                        |claim, _| self.summary_store.body(claim),
+                    );
+                }
+                _ => {}
+            }
+        }
+        if self.registry >= crate::v2::snapshot::transport::REGISTRY {
+            let usable = fold == FrameFold::Folded && link.state != LinkState::Broken;
+            self.summary_store
+                .frame(
+                    ordinary,
+                    crate::v2::summary::Fact::of(kind, kind.is_none(), usable),
+                )
+                .map_err(ReadFailure::from)?;
         }
         if fold == FrameFold::NotContent
             && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind
@@ -1444,7 +1501,7 @@ struct Segment {
     profile_parity: Option<ParityCadence>,
     carrier: crate::v2::certification::admission::Carrier,
     summaries: crate::v2::summary::Intervals,
-    summary_store: crate::v2::summary::Store,
+    summary_store: crate::v2::summary::Store<'static>,
     direct: DirectPayloads<'static>,
 }
 
@@ -2521,6 +2578,7 @@ impl<'keys> Stream<'keys> {
                 direct: DirectPayloads::new(header.registry_version(), 0),
                 carrier: crate::v2::certification::admission::Carrier::default(),
                 summaries: crate::v2::summary::Intervals::default(),
+                summary_store: crate::v2::summary::Store::default(),
             })
         } else {
             None

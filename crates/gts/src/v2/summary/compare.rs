@@ -74,7 +74,11 @@ impl Fact {
 
 /// The retained comparison inputs of one segment, by ordinary position.
 #[derive(Debug, Default)]
-pub(in crate::v2) struct Store {
+pub(in crate::v2) struct Store<'b> {
+    /// The store of the frames before these, when this store continues a
+    /// segment already read: its positions are the first ones.
+    base: Option<&'b Self>,
+    /// The facts of the frames from position `base.len()` on.
     facts: Vec<Fact>,
     rows: FastMap<u64, (Vec<Row>, RowScope)>,
     units: FastMap<u64, Units>,
@@ -83,10 +87,51 @@ pub(in crate::v2) struct Store {
     bodies: FastMap<(u64, u64), Vec<u8>>,
 }
 
-impl Store {
+impl<'b> Store<'b> {
+    /// A store of the frames after those of `base`.
+    pub(in crate::v2) fn after(base: &'b Self) -> Self {
+        Self {
+            base: Some(base),
+            ..Self::default()
+        }
+    }
+
+    fn base_len(&self) -> u64 {
+        self.base.map_or(0, Store::len)
+    }
+
     /// The ordinary position the next frame takes.
     pub(in crate::v2) fn len(&self) -> u64 {
-        self.facts.len() as u64
+        self.base_len() + self.facts.len() as u64
+    }
+
+    fn fact(&self, position: u64) -> Option<Fact> {
+        if position < self.base_len() {
+            return self.base.and_then(|base| base.fact(position));
+        }
+        let at = usize::try_from(position - self.base_len()).ok()?;
+        self.facts.get(at).copied()
+    }
+
+    fn rows_at(&self, position: u64) -> Option<&(Vec<Row>, RowScope)> {
+        self.rows
+            .get(&position)
+            .or_else(|| self.base.and_then(|base| base.rows_at(position)))
+    }
+
+    fn units_at(&self, position: u64) -> Option<&Units> {
+        self.units
+            .get(&position)
+            .or_else(|| self.base.and_then(|base| base.units_at(position)))
+    }
+
+    /// Whether a frame before `position` could hide terms or rows.
+    fn opaque_before(&self, position: u64) -> bool {
+        let own = usize::try_from(position.saturating_sub(self.base_len())).unwrap_or(usize::MAX);
+        self.facts.iter().take(own).any(|fact| fact.opaque_source)
+            || self
+                .base
+                .is_some_and(|base| base.opaque_before(position.min(base.len())))
     }
 
     /// Record the ordinary frame at `position`. A position no frame was
@@ -96,7 +141,7 @@ impl Store {
         position: u64,
         fact: Fact,
     ) -> Result<(), std::collections::TryReserveError> {
-        let at = usize::try_from(position).unwrap_or(usize::MAX);
+        let at = usize::try_from(position.saturating_sub(self.base_len())).unwrap_or(usize::MAX);
         while self.facts.len() < at {
             crate::v2::fields::push(&mut self.facts, Fact::UNKNOWN)?;
         }
@@ -178,7 +223,7 @@ impl UnitClaim<'_> {
     }
 }
 
-impl Store {
+impl Store<'_> {
     /// Keep the occurrences of the unit frame at `position`.
     pub(in crate::v2) fn retain_units(
         &mut self,
@@ -188,6 +233,32 @@ impl Store {
         self.units.try_reserve(1)?;
         self.units.insert(position, units);
         Ok(())
+    }
+
+    /// Keep the occurrences of the unit frame at `position`, and the bytes of
+    /// each verified one, as a reader that does not retain its input sees
+    /// them: one entry for a blob or chunk, one per member of a pack.
+    pub(in crate::v2) fn retain_unit_frame(
+        &mut self,
+        position: u64,
+        packed: bool,
+        members: &[(Occurrence, Vec<u8>)],
+    ) -> Result<(), std::collections::TryReserveError> {
+        let mut occurrences = Vec::new();
+        occurrences.try_reserve_exact(members.len())?;
+        for (member, (occurrence, bytes)) in members.iter().enumerate() {
+            occurrences.push(*occurrence);
+            if matches!(occurrence, Occurrence::Verified { .. }) {
+                self.retain_body(position, member as u64, bytes);
+            }
+        }
+        if packed {
+            return self.retain_units(position, Units::Members(occurrences));
+        }
+        match occurrences.first() {
+            Some(occurrence) => self.retain_units(position, Units::Whole(*occurrence)),
+            None => Ok(()),
+        }
     }
 
     /// Keep the bytes of a verified occurrence; a refused allocation leaves
@@ -202,9 +273,11 @@ impl Store {
 
     /// The retained bytes of the occurrence a claim names.
     pub(in crate::v2) fn body(&self, claim: &UnitClaim<'_>) -> Option<&[u8]> {
+        let key = (claim.target, claim.member.unwrap_or(0));
         self.bodies
-            .get(&(claim.target, claim.member.unwrap_or(0)))
+            .get(&key)
             .map(Vec::as_slice)
+            .or_else(|| self.base.and_then(|base| base.body(claim)))
     }
 
     /// Resolve the occurrence a claim at ordinary position `index` names.
@@ -212,16 +285,13 @@ impl Store {
         if claim.target >= index {
             return Located::Contradicted;
         }
-        let Some(fact) = usize::try_from(claim.target)
-            .ok()
-            .and_then(|at| self.facts.get(at))
-        else {
+        let Some(fact) = self.fact(claim.target) else {
             return Located::Unverified;
         };
         let occurrence = match (fact.kind, claim.member) {
             (None, _) => return Located::Unverified,
             (Some(FrameType::Blob | FrameType::Chunk), None) | (Some(FrameType::Pack), Some(_)) => {
-                match (self.units.get(&claim.target), claim.member) {
+                match (self.units_at(claim.target), claim.member) {
                     (Some(Units::Whole(occurrence)), None) => *occurrence,
                     (Some(Units::Members(members)), Some(member)) => {
                         match usize::try_from(member).ok().and_then(|at| members.get(at)) {
@@ -267,7 +337,7 @@ impl Outcome {
 
 /// Compare every entry of `entries` over the interval `[first, first + count)`.
 pub(in crate::v2) fn compare(
-    store: &Store,
+    store: &Store<'_>,
     entries: &Entries<'_>,
     interval: (u64, u64),
     summary_position: u64,
@@ -277,13 +347,7 @@ pub(in crate::v2) fn compare(
     let (first, count) = interval;
     // A sealed frame, or one that could contribute terms or rows unseen,
     // anywhere through the summary leaves every claim unverified.
-    let through = usize::try_from(summary_position).unwrap_or(usize::MAX);
-    if store
-        .facts
-        .iter()
-        .take(through)
-        .any(|fact| fact.opaque_source)
-    {
+    if store.opaque_before(summary_position) {
         return Outcome {
             range: entries.range.as_ref().map(|_| SummaryClaim::Unverified),
             membership: entries
@@ -292,17 +356,15 @@ pub(in crate::v2) fn compare(
                 .map(|_| SummaryClaim::Unverified),
         };
     }
-    let covered = (first..first.saturating_add(count)).filter_map(|position| {
-        let index = usize::try_from(position).ok()?;
-        store.facts.get(index).map(|fact| (position, *fact))
-    });
+    let covered = (first..first.saturating_add(count))
+        .filter_map(|position| store.fact(position).map(|fact| (position, fact)));
     let mut frames = Vec::new();
     let mut complete = true;
     for (position, fact) in covered {
         if !fact.rows {
             continue;
         }
-        match store.rows.get(&position) {
+        match store.rows_at(position) {
             Some((rows, scope)) if fact.folded => frames.push((rows.as_slice(), *scope)),
             _ => complete = false,
         }
@@ -485,4 +547,42 @@ impl<'a> Digests<'a> {
             }
         })
     }
+}
+
+/// The R19 claims of an admitted `summary` over the retained facts of its
+/// segment, or `None` when its content record or payload cannot be read.
+pub(in crate::v2) fn compare_summary_frame(
+    store: &Store<'_>,
+    content: crate::v2::fields::Fields<'_>,
+    payload: &[u8],
+    position: u64,
+    context: (&SegmentDictionary, &RdfFold, NonZeroU64),
+) -> Option<[Option<SummaryClaim>; 2]> {
+    let interval = super::interval(content)?;
+    let entries = super::entries(payload, context.2).ok()?;
+    Some(compare(store, &entries, interval, position, context).claims())
+}
+
+/// The R19 claim of an admitted `string_index` over the occurrences the
+/// reader retained, tested against the bytes `unit` returns for a verified
+/// occurrence by its digest.
+pub(in crate::v2) fn compare_string_index_frame<'u>(
+    store: &Store<'_>,
+    content: crate::v2::fields::Fields<'_>,
+    payload: &[u8],
+    position: u64,
+    unit: impl FnOnce(&UnitClaim<'_>, &[u8; DIGEST_LENGTH]) -> Option<&'u [u8]>,
+) -> Option<SummaryClaim> {
+    let claim = UnitClaim::read(content)?;
+    Some(match store.locate(&claim, position) {
+        Located::Contradicted => SummaryClaim::Contradicted,
+        Located::Unverified => SummaryClaim::Unverified,
+        Located::Unit(digest) => match unit(&claim, &digest)
+            .and_then(|bytes| super::unit_filter::payload_holds_unit(payload, bytes))
+        {
+            Some(true) => SummaryClaim::Verified,
+            Some(false) => SummaryClaim::Contradicted,
+            None => SummaryClaim::Unverified,
+        },
+    })
 }
