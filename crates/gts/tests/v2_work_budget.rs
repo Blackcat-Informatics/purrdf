@@ -1042,8 +1042,7 @@ fn a_forward_read_debits_no_labelling_but_debits_the_cryptographic_stages() {
     limits.work.labelling_units = 0;
     let refused =
         read_second_only_with_file_outcome(&file.wire, limits, &file.signatures(), Some(&sealing))
-            .err()
-            .expect("a whole read needs labelling credit");
+            .expect_err("a whole read needs labelling credit");
     let ReadFailure::Stopped(stop) = refused.failure else {
         panic!("the whole read is stopped");
     };
