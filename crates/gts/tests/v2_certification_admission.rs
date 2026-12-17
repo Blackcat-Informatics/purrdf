@@ -1125,6 +1125,33 @@ fn an_end_projection_judges_the_carrier_placement_of_the_items_it_holds() {
         let record = carrier_at_end(&file, offset).expect("the carrier is delivered");
         assert!(carries_placement_finding(&record), "{name} is contrary");
     }
+    // A certification whose commit never arrives is judged where the segment
+    // ends at an opener the read skips, as the live reader judges it at an
+    // opener it reads.
+    let header_end = offset + HEADER.len();
+    let certification = Item::first(&original[header_end..])
+        .unwrap()
+        .unwrap()
+        .bytes()
+        .len();
+    let uncommitted = &original[..header_end + certification];
+    let mut skipped = original[..offset].to_vec();
+    skipped[2] = 9;
+    let mut ended = uncommitted.to_vec();
+    ended.extend_from_slice(&skipped);
+    let record = carrier_at_end(&ended, offset).expect("the carrier is delivered");
+    assert!(
+        carries_placement_finding(&record),
+        "a skipped opener ends the segment before the commit"
+    );
+    let mut committed = original.clone();
+    committed.extend_from_slice(&skipped);
+    assert!(
+        !carrier_at_end(&committed, offset)
+            .as_ref()
+            .is_some_and(carries_placement_finding),
+        "a skipped opener after the commit ends the segment in place"
+    );
     let mut undelimitable = original.clone();
     undelimitable.push(0xff);
     for (name, file) in [
