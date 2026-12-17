@@ -276,12 +276,15 @@ enum InnerStorage {
     Unknown(u64),
 }
 
-fn read_storage(fields: &mut Fields<'_>, registry: NonZeroU64) -> Result<InnerStorage, WireError> {
+fn read_storage(
+    fields: &mut Fields<'_>,
+    registry: NonZeroU64,
+) -> Result<InnerStorage, ReadFailure> {
     let start = fields.offset();
     let count = fields.array()?;
     let wrong_length = WireError::new(MalformedReason::WrongLength, start);
     if count == 0 {
-        return Err(wrong_length);
+        return Err(wrong_length.into());
     }
     let tag_at = fields.offset();
     match fields.uint()? {
@@ -290,25 +293,40 @@ fn read_storage(fields: &mut Fields<'_>, registry: NonZeroU64) -> Result<InnerSt
             let at = fields.offset();
             let code = fields.positive(MalformedReason::UnregisteredValue)?.get();
             if code != payload::ZSTD && registry.get() <= REGISTRY_VERSION {
-                return Err(WireError::new(MalformedReason::UnregisteredValue, at));
+                return Err(WireError::new(MalformedReason::UnregisteredValue, at).into());
             }
             Ok(InnerStorage::Compressed(code))
         }
         // Registry three assigns tag 3 to the outer storage only; the reader
         // that implements the declared version recognizes it here and
         // forbids it.
-        3 if registry.get() <= REGISTRY_VERSION => Err(WireError::new(
-            MalformedReason::ForbiddenCombination,
-            tag_at,
-        )),
-        1 | 2 => Err(wrong_length),
-        tag if tag != 0 && registry.get() > REGISTRY_VERSION => {
-            for _ in 1..count {
-                fields.closed_value()?;
-            }
-            Ok(InnerStorage::Unknown(tag))
+        3 if registry.get() <= REGISTRY_VERSION => {
+            Err(WireError::new(MalformedReason::ForbiddenCombination, tag_at).into())
         }
-        _ => Err(WireError::new(MalformedReason::UnregisteredValue, tag_at)),
+        1 | 2 => Err(wrong_length.into()),
+        tag if tag != 0 && registry.get() > REGISTRY_VERSION => {
+            // P1 section 6.3a: the values after the tag stand one level below
+            // the storage array, itself one level below the inner record, and
+            // the refusal that lies first in wire order wins.
+            let from = fields.offset();
+            let rest = fields.remaining();
+            let walked = (1..count).try_for_each(|_| fields.closed_value());
+            let walked_len = fields.offset() - from;
+            let bounded = if walked.is_ok() {
+                &rest[..walked_len]
+            } else {
+                rest
+            };
+            let depth_at = payload::nesting_refusal_at(bounded, super::super::NESTING_LIMIT - 2)
+                .map(|at| from + at);
+            match (walked, depth_at) {
+                (Err(error), Some(at)) if at > error.offset => Err(error.into()),
+                (_, Some(_)) => Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth)),
+                (Err(error), None) => Err(error.into()),
+                (Ok(()), None) => Ok(InnerStorage::Unknown(tag)),
+            }
+        }
+        _ => Err(WireError::new(MalformedReason::UnregisteredValue, tag_at).into()),
     }
 }
 
@@ -385,6 +403,34 @@ mod tests {
             Err(ReadFailure::PayloadRefusal(PayloadRefusal::UnknownStorage(
                 17
             )))
+        ));
+        // P1 section 6.3a: the values of an unknown storage stand at depth 3
+        // and below. A chain of 1022 singleton arrays around a leaf reaches
+        // depth 1025 and is refused for its depth; 1021 reach depth 1024 and
+        // keep the unknown tag. A scalar of the wrong type that comes first
+        // keeps its typed failure.
+        let storage = |arrays: usize, leaf: &[u8]| {
+            let mut storage = vec![0x82, 4];
+            storage.extend(vec![0x81; arrays]);
+            storage.extend_from_slice(leaf);
+            storage
+        };
+        assert!(matches!(
+            open(&storage(1022, &[0]), 4, 1),
+            Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth))
+        ));
+        assert!(matches!(
+            open(&storage(1021, &[0]), 4, 1),
+            Err(ReadFailure::PayloadRefusal(PayloadRefusal::UnknownStorage(
+                4
+            )))
+        ));
+        assert!(matches!(
+            open(&[0x83, 4, 0xf9, 0, 0, 0x81, 0], 4, 0),
+            Err(ReadFailure::Wire(WireError {
+                reason: MalformedReason::WrongType,
+                ..
+            }))
         ));
         assert!(matches!(
             open(&[0x82, 17, 0xf6], 4, 0),
