@@ -50,11 +50,11 @@ export yet.
 | RDF 1.2 | dump |
 | --- | --- |
 | default-graph statement | `s p o .` |
-| named-graph statement | `s p o g .`, with `g` an IRI or a blank node |
+| named-graph statement | `s p o g .`, with `g` an IRI |
 | blank node | `_:b<n>`, where `n` counts the blank nodes of the dataset in term order; the label is the same under every graph selection, and blank nodes that differ in segment or label stay distinct |
-| typed literal | `"lexical"^^<datatype>`, with `xsd:string` written bare |
+| typed literal | `"lexical"^^<datatype>` |
 | language literal | `"lexical"@tag`, with `--ltr` or `--rtl` for a base direction; the tag is written in the lower-case form PurRDF reads, because the reader keeps the case it is given |
-| triple term | `<<( s p o )>>` as an object, nested to any depth |
+| triple term | `<<( s p o )>>` as an object, nested to at most `RETE_MAX_TRIPLE_TERM_DEPTH` (64) levels |
 | reifier and annotation | the `rdf:reifies` and annotation statements that the snapshot projection already holds as ordinary statements |
 | named graph with no statement | no spelling: a lossless request refuses it, a projection that accepts `EmptyNamedGraph` drops it and counts it |
 
@@ -91,7 +91,7 @@ withholds ranges.
 | named graph, default graph, multi-pattern join, triple-term pattern, triple-term count | rows equal PurRDF's |
 | empty result | no rows on both sides |
 | graph listing | the selected graph only |
-| private neighbour | the published dataset has rows; the reader returns none, and the neighbour's IRIs are absent from the `.rete` bytes |
+| private neighbour | the published dataset has rows; the reader returns none. The case also searches the `.rete` bytes for the neighbour's IRIs, but that is no evidence of privacy, because the selected IRIs are not stored as text either; the graph listing and the neighbour query carry the check |
 
 Observed reader behaviour, recorded in `report.txt`, `report-shapes.txt` and
 `report-missing.txt` of the work directory:
@@ -125,6 +125,10 @@ A host that serves every range gets the right count from the same file.
 
 ## Unsupported and not claimed
 
+- A blank node as a graph name. The export writes it under a selection of all
+  graphs, but no case runs the reader on it.
+- A plain string literal written bare as `xsd:string`. The export writes it
+  that way, but no case runs the reader on it.
 - A named graph with no statement. The dump has no spelling for it.
 - Any claim that a `.rete` file is authenticated, signed or covered by a
   proof of the snapshot.

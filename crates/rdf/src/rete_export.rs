@@ -16,12 +16,16 @@
 //! | RDF 1.2 | dump |
 //! | --- | --- |
 //! | default-graph statement | `s p o .` |
-//! | named-graph statement | `s p o g .`, `g` an IRI or a blank node |
+//! | named-graph statement | `s p o g .`, `g` an IRI |
 //! | blank node | `_:b<n>`; `n` counts the blank nodes of the dataset in term order, so a blank node keeps its label under any graph selection and two blank nodes that differ in segment or label never merge |
-//! | typed literal | `"lexical"^^<datatype>`, `xsd:string` written bare |
+//! | typed literal | `"lexical"^^<datatype>` |
 //! | language literal | `"lexical"@tag`, with `--ltr` or `--rtl` for a base direction |
-//! | triple term | `<<( s p o )>>`, in object position and nested inside a triple term |
+//! | triple term | `<<( s p o )>>`, in object position and nested inside a triple term to at most [`RETE_MAX_TRIPLE_TERM_DEPTH`] levels |
 //! | reifier and annotation | the `rdf:reifies` and annotation statements the snapshot projection already holds as ordinary statements |
+//!
+//! The export also writes a blank node as a graph name (under a selection of
+//! all graphs) and an `xsd:string` literal bare; the reader qualification does
+//! not run either, so neither is claimed.
 //!
 //! One shape of an RDF 1.2 dataset has no spelling in the dump: a named graph
 //! that has no statement (N-Quads names a graph only on a statement). A

@@ -477,6 +477,9 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
     std::fs::write(work.join("build.log"), &built.stderr).unwrap();
     assert!(built.status.success(), "rete build failed");
     let rete = std::fs::read(&rete_path).unwrap();
+    // Not evidence of privacy: the selected graph's IRIs are not stored as text
+    // either, so this search cannot tell a leak from a compact encoding. The
+    // graph listing and the neighbour query below carry that case.
     for private in [&b"example.org/g2"[..], b"example.org/d"] {
         assert!(
             !rete.windows(private.len()).any(|window| window == private),
@@ -529,6 +532,7 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
         ),
     ];
     let mut report = String::new();
+    let mut ranged_answers = Vec::new();
     for (mode, whole) in [("ranged", "0"), ("small file fetched whole", "8")] {
         let host = Host::start(rete.clone(), Mode::Honour);
         put!(report, "== {mode} (RETE_HTTP_WHOLE_MB={whole})\n");
@@ -551,6 +555,9 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
                 }
                 "graphs" => assert_eq!(rows, [["<https://example.org/g1>".to_owned()]]),
                 _ => {}
+            }
+            if mode == "ranged" {
+                ranged_answers.push(rows.clone());
             }
             let bytes: usize = run.seen.iter().map(|seen| seen.body).sum();
             put!(
@@ -583,11 +590,13 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
         }
     }
 
-    // A host that ignores `Range`: the reader must answer correctly or fail,
-    // never answer with fewer rows.
+    // A host that ignores `Range` answers `200` with the whole file. At this
+    // pin the reader keeps that body and answers each query exactly as it does
+    // from a host that honours ranges, in one request that carries the file.
+    let file_len = rete.len();
     let host = Host::start(rete, Mode::Ignore);
     report.push_str("== a host that ignores Range\n");
-    for (name, query, same_as_published) in queries {
+    for ((name, query, _), honoured) in queries.iter().zip(&ranged_answers) {
         let run = rete_query(&cli, &work, &host, "0", query);
         put!(report, "{name}: {:?}\n", run.rows.as_ref().map(Vec::len));
         for seen in &run.seen {
@@ -603,16 +612,10 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
         for line in run.stderr.lines() {
             put!(report, "  stderr: {line}\n");
         }
-        match run.rows {
-            Ok(rows) if *same_as_published => {
-                assert_eq!(rows, purrdf_query(&oracle, query), "{name}");
-            }
-            Ok(_) => {}
-            Err(_) => assert!(
-                !run.stderr.trim().is_empty(),
-                "{name}: a failed read says why"
-            ),
-        }
+        assert_eq!(run.rows.as_ref().unwrap(), honoured, "{name}");
+        assert_eq!(run.seen.len(), 1, "{name}: one request");
+        assert_eq!(run.seen[0].status, 200, "{name}");
+        assert_eq!(run.seen[0].body, file_len, "{name}: the whole file");
     }
 
     // The published dataset above is smaller than the reader's first range, so
@@ -648,6 +651,7 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
             seen.body
         );
     }
+    let chain_len = chain_rete.len();
     let host = Host::start(chain_rete, Mode::Ignore);
     let run = rete_query(&cli, &work, &host, "0", lookup);
     put!(
@@ -668,18 +672,15 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
     for line in run.stderr.lines() {
         put!(report, "  stderr: {line}\n");
     }
-    match &run.rows {
-        Ok(rows) => assert_eq!(
-            rows, &expected,
-            "an answer from a host without ranges is the right one"
-        ),
-        Err(_) => assert!(!run.stderr.trim().is_empty(), "a failed read says why"),
-    }
+    assert_eq!(run.rows.as_ref().unwrap(), &expected);
+    assert_eq!(run.seen.len(), 1, "one request carries the whole file");
+    assert_eq!(run.seen[0].status, 200);
+    assert_eq!(run.seen[0].body, chain_len);
     std::fs::write(work.join("report.txt"), report).unwrap();
 }
 
-/// Every shape the mapping advertises reaches the reader and comes back as
-/// PurRDF reads it: typed and language literals with their tags as written,
+/// The shapes the document claims reach the reader and come back as PurRDF
+/// reads them: literals typed other than `xsd:string`, language literals,
 /// base directions, triple terms nested, reifiers with their annotations,
 /// blank nodes and named graphs.
 #[test]
