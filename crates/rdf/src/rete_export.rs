@@ -44,6 +44,7 @@
 use std::collections::{BTreeSet, TryReserveError};
 use std::fmt;
 
+use purrdf_events::TextDirection;
 use purrdf_gts::v2::{Line, LiteralDirection, RdfFold, Term, TermId};
 use purrdf_hash::{blake3, hex};
 use purrdf_lex::term_syntax::{
@@ -600,9 +601,12 @@ impl<'a> Writer<'a> {
                     language,
                     direction,
                 } => {
-                    let direction = direction.map(|direction| match direction {
-                        LiteralDirection::LeftToRight => "ltr",
-                        LiteralDirection::RightToLeft => "rtl",
+                    let direction = direction.map(|direction| {
+                        match direction {
+                            LiteralDirection::LeftToRight => TextDirection::Ltr,
+                            LiteralDirection::RightToLeft => TextDirection::Rtl,
+                        }
+                        .as_str()
                     });
                     write_literal(lexical, "", Some(language), direction, &mut self.out);
                 }
