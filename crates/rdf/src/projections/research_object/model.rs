@@ -5,11 +5,11 @@ use crate::direction_json::direction_to_json;
 use crate::projections::util::reject_duplicate_keys;
 use std::collections::BTreeSet;
 
-use purrdf_lex::json::{Object, Value};
+use purrdf_lex::json::Value;
 
 use super::super::{ProjectionDirection, ProjectionError, validate_absolute_iri};
 use super::ResearchObjectPolicy;
-use purrdf_lex::json::record::{ToJson, sorted_last_wins};
+use purrdf_lex::json::record::sorted_last_wins;
 
 /// RDF literal identity retained by the common research-object model.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -410,35 +410,23 @@ impl ResearchObjectModel {
     }
 }
 
-impl ToJson for ResearchText {
-    fn to_json(&self) -> Value {
-        Value::Object(self.members(Object::new()))
-    }
+macro_rules! text_members {
+    ($fields:ident, $text:ident $(, $prefix:expr)?) => {
+        $fields(&[$($prefix,)? ("value", &$text.value), ("datatype", &$text.datatype),
+            ("language", &$text.language), ("direction", &direction_to_json($text.direction))])
+    };
 }
 
-impl ResearchText {
-    /// The literal's members, after any members `object` already holds.
-    fn members(&self, object: Object) -> Object {
-        object
-            .with("value", self.value.as_str())
-            .with("datatype", self.datatype.as_str())
-            .with("language", self.language.to_json())
-            .with("direction", direction_to_json(self.direction))
-    }
-}
+purrdf_lex::json_record!(impl ToJson for ResearchText => |text, fields| {
+    text_members!(fields, text)
+});
 
-impl ToJson for ResearchValue {
-    /// `{"kind": "iri", "value": …}`, or `{"kind": "text"}` followed by the
-    /// literal's members.
-    fn to_json(&self) -> Value {
-        Value::Object(match self {
-            Self::Iri { value } => Object::new()
-                .with("kind", "iri")
-                .with("value", value.as_str()),
-            Self::Text(text) => text.members(Object::new().with("kind", "text")),
-        })
+purrdf_lex::json_record!(impl ToJson for ResearchValue => |item, fields| {
+    match item {
+        Self::Iri { value } => fields(&[("kind", &"iri"), ("value", value)]),
+        Self::Text(text) => text_members!(fields, text, ("kind", &"text")),
     }
-}
+});
 
 purrdf_lex::json_record!(impl ToJson for ResearchChecksum {
     "algorithm" => algorithm,

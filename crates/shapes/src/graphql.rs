@@ -31,9 +31,9 @@ use ::purrdf_rdf::loss::{LossEntry, LossLedger};
 
 use crate::json_schema::CompiledSchema;
 use crate::schema_catalog::{
-    CompiledSchemaCatalog, SchemaPath, definition_path, finish_text, is_annotation_keyword,
-    known_schema_keyword, pointer_escape, reference_key, schema_array_keywords,
-    schema_map_keywords, schema_single_keywords,
+    CompiledSchemaCatalog, EmissionInput, SchemaPath, definition_path, finish_text,
+    is_annotation_keyword, known_schema_keyword, pointer_escape, reference_key,
+    schema_array_keywords, schema_map_keywords, schema_single_keywords,
 };
 use crate::schema_import::{ImportedShapes, SchemaImportConfig, import_json_schema_from};
 
@@ -252,9 +252,8 @@ pub struct GraphqlPackage {
     pub names: GraphqlNameMap,
     /// JSON Schema assertions not represented exactly by GraphQL coercion.
     pub losses: LossLedger,
-    source_schema_json: String,
+    catalog: CompiledSchemaCatalog,
     config: GraphqlConfig,
-    source_definitions: BTreeMap<String, Value>,
     representations: BTreeMap<SchemaPath, Representation>,
     reference_targets: BTreeMap<String, String>,
     unions: BTreeMap<SchemaPath, Vec<UnionMember>>,
@@ -265,7 +264,7 @@ impl GraphqlPackage {
     /// import.
     #[must_use]
     pub fn source_schema_json(&self) -> &str {
-        &self.source_schema_json
+        &self.catalog.source
     }
 
     /// Translate one source JSON value into the generated GraphQL input naming
@@ -343,7 +342,7 @@ impl GraphqlPackage {
         direction: CodecDirection,
     ) -> Result<Value, GraphqlError> {
         ensure_value_size(value)?;
-        let schema = self.source_definitions.get(definition).ok_or_else(|| {
+        let schema = self.catalog.definition(definition).ok_or_else(|| {
             GraphqlError::new(format!("unknown GraphQL source definition {definition:?}"))
         })?;
         let translated =
@@ -377,65 +376,75 @@ pub fn emit_graphql(
     compiled: &CompiledSchema,
     config: &GraphqlConfig,
 ) -> Result<GraphqlPackage, GraphqlError> {
-    let catalog = CompiledSchemaCatalog::parse(compiled)
-        .map_err(|error| GraphqlError::new(error.to_string()))?;
-    let definitions = catalog.definitions();
-    for (key, definition) in definitions {
-        validate_schema_keywords(definition, &definition_path(key), 0)?;
+    EmissionInput::standalone(compiled)
+        .map_err(|error| GraphqlError::new(error.to_string()))?
+        .emit_graphql(config)
+}
+
+impl CompiledSchemaCatalog {
+    /// Emit a GraphQL package from the validated snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GraphqlError`] for the same language and resource
+    /// constraints as [`crate::emit_graphql`].
+    pub fn emit_graphql(&self, config: &GraphqlConfig) -> Result<GraphqlPackage, GraphqlError> {
+        EmissionInput::Shared(self).emit_graphql(config)
     }
+}
 
-    let mut planner = Planner::new(definitions, config)?;
-    planner.plan()?;
-    planner.plan_union_members()?;
-    planner.audit()?;
-    planner.relax_invalid_input_cycles()?;
-    let definition_maps = planner.definition_maps()?;
-    let sdl = planner.render_sdl()?;
-    limits::ensure_emitted(compiled.schema_json.len(), sdl.len(), "GraphQL SDL")
-        .map_err(GraphqlError::new)?;
-    let names = GraphqlNameMap {
-        dialect: GRAPHQL_DIALECT.to_owned(),
-        schema_name: config.schema_name.clone(),
-        definitions: definition_maps,
-        fields: planner
-            .fields
-            .iter()
-            .map(|(path, fields)| (path.to_string(), fields.clone()))
-            .collect(),
-        enum_values: planner
-            .enum_values
-            .iter()
-            .map(|(path, values)| (path.to_string(), values.clone()))
-            .collect(),
-        unions: planner.union_maps(),
-    };
-    let mut name_map_json = crate::json_model::write_pretty(&names.to_json());
-    name_map_json.push('\n');
-    limits::ensure_emitted(
-        compiled.schema_json.len(),
-        name_map_json.len(),
-        "GraphQL name map",
-    )
-    .map_err(GraphqlError::new)?;
+impl EmissionInput<'_> {
+    fn emit_graphql(self, config: &GraphqlConfig) -> Result<GraphqlPackage, GraphqlError> {
+        let definitions = self.definitions();
+        for (key, definition) in definitions {
+            validate_schema_keywords(definition, &definition_path(key), 0)?;
+        }
 
-    let mut artifacts = BTreeMap::new();
-    artifacts.insert(GRAPHQL_NAME_MAP_PATH.to_owned(), name_map_json.into_bytes());
-    artifacts.insert(GRAPHQL_SCHEMA_PATH.to_owned(), sdl.into_bytes());
-    Ok(GraphqlPackage {
-        schema_name: config.schema_name.clone(),
-        artifacts,
-        names,
-        losses: planner.ledger,
-        source_schema_json: compiled.schema_json.clone(),
-        config: config.clone(),
-        source_definitions: definitions
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect(),
-        representations: planner.representations,
-        reference_targets: planner.reference_targets,
-        unions: planner.unions,
-    })
+        let mut planner = Planner::new(definitions, config)?;
+        planner.plan()?;
+        planner.plan_union_members()?;
+        planner.audit()?;
+        planner.relax_invalid_input_cycles()?;
+        let definition_maps = planner.definition_maps()?;
+        let sdl = planner.render_sdl()?;
+        limits::ensure_emitted(self.source().len(), sdl.len(), "GraphQL SDL")
+            .map_err(GraphqlError::new)?;
+        let names = GraphqlNameMap {
+            dialect: GRAPHQL_DIALECT.to_owned(),
+            schema_name: config.schema_name.clone(),
+            definitions: definition_maps,
+            fields: planner
+                .fields
+                .iter()
+                .map(|(path, fields)| (path.to_string(), fields.clone()))
+                .collect(),
+            enum_values: planner
+                .enum_values
+                .iter()
+                .map(|(path, values)| (path.to_string(), values.clone()))
+                .collect(),
+            unions: planner.union_maps(),
+        };
+        let mut name_map_json = crate::json_model::write_pretty(&names.to_json());
+        name_map_json.push('\n');
+        limits::ensure_emitted(self.source().len(), name_map_json.len(), "GraphQL name map")
+            .map_err(GraphqlError::new)?;
+
+        let mut artifacts = BTreeMap::new();
+        artifacts.insert(GRAPHQL_NAME_MAP_PATH.to_owned(), name_map_json.into_bytes());
+        artifacts.insert(GRAPHQL_SCHEMA_PATH.to_owned(), sdl.into_bytes());
+        Ok(GraphqlPackage {
+            schema_name: config.schema_name.clone(),
+            artifacts,
+            names,
+            losses: planner.ledger,
+            config: config.clone(),
+            representations: planner.representations,
+            reference_targets: planner.reference_targets,
+            unions: planner.unions,
+            catalog: self.into_catalog(),
+        })
+    }
 }
 
 /// Import a deterministic PurRDF-emitted GraphQL September 2025 package as
@@ -461,12 +470,9 @@ pub fn import_graphql_package(
         )));
     }
     {
-        let retained = CompiledSchema {
-            schema_json: package.source_schema_json.clone(),
-            openapi_json: "{}\n".to_owned(),
-            losses: LossLedger::new(),
-        };
-        let expected = emit_graphql(&retained, &package.config)?;
+        let expected = CompiledSchemaCatalog::reparse(&package.catalog.source)
+            .map_err(|error| GraphqlError::new(error.to_string()))?
+            .emit_graphql(&package.config)?;
         if package.schema_name != expected.schema_name {
             return Err(GraphqlError::new(
                 "GraphQL package identity differs from deterministic re-emission",
@@ -488,7 +494,7 @@ pub fn import_graphql_package(
             ));
         }
     }
-    import_json_schema_from(GRAPHQL_DIALECT, &package.source_schema_json, config)
+    import_json_schema_from(GRAPHQL_DIALECT, &package.catalog.source, config)
         .map_err(|error| GraphqlError::new(format!("GraphQL package import: {error}")))
 }
 
@@ -1857,7 +1863,7 @@ impl GraphqlPackage {
                 let endpoint = self.reference_targets.get(&key).ok_or_else(|| {
                     GraphqlError::new(format!("missing resolved GraphQL reference for {key:?}"))
                 })?;
-                let target = self.source_definitions.get(endpoint).ok_or_else(|| {
+                let target = self.catalog.definition(endpoint).ok_or_else(|| {
                     GraphqlError::new(format!("{path}/$ref targets missing definition {key:?}"))
                 })?;
                 self.translate_value(

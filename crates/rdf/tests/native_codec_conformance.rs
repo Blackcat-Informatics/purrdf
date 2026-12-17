@@ -30,6 +30,7 @@
 //! silently.
 
 use purrdf_gts::files::media_type_for_path;
+use purrdf_testkit::cases::{CaseRecord, Grade, RowUnit, SliceRecord, Source};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -265,26 +266,40 @@ enum Outcome {
     Fail(String),
 }
 
-fn run_case(case: &Case) -> Outcome {
+/// Run one case: the grade and what the engine did, as an observed token.
+fn run_case(case: &Case) -> (Outcome, &'static str) {
     match case.kind {
         Kind::NegativeSyntax => {
             let bytes = std::fs::read(&case.action).expect("read action");
             match parse_dataset(&bytes, case.media_type, Some(&case.action_base)) {
-                Err(_) => Outcome::Pass,
-                Ok(_) => Outcome::Fail("negative-syntax test parsed without error".to_owned()),
+                Err(_) => (Outcome::Pass, "refused:syntax"),
+                Ok(_) => (
+                    Outcome::Fail("negative-syntax test parsed without error".to_owned()),
+                    "accepted",
+                ),
             }
         }
         Kind::PositiveSyntax | Kind::Eval => {
             let bytes = std::fs::read(&case.action).expect("read action");
             let ds = match parse_dataset(&bytes, case.media_type, Some(&case.action_base)) {
                 Ok(ds) => ds,
-                Err(e) => return Outcome::Fail(format!("parse action: {e:?}")),
+                Err(e) => {
+                    return (
+                        Outcome::Fail(format!("parse action: {e:?}")),
+                        "refused:syntax",
+                    );
+                }
             };
             // Round-trip the action dataset.
             match round_trip(&ds, case.media_type, &case.action_base) {
                 Ok(true) => {}
-                Ok(false) => return Outcome::Fail("action round-trip not isomorphic".to_owned()),
-                Err(e) => return Outcome::Fail(e),
+                Ok(false) => {
+                    return (
+                        Outcome::Fail("action round-trip not isomorphic".to_owned()),
+                        "round-trip-mismatch",
+                    );
+                }
+                Err(e) => return (Outcome::Fail(e), "refused:round-trip"),
             }
             // Eval: also compare the action dataset to the parsed result file.
             if let (Some(result), Some(rbase), Some(rmt)) =
@@ -293,7 +308,12 @@ fn run_case(case: &Case) -> Outcome {
                 let rbytes = std::fs::read(result).expect("read result");
                 let rds = match parse_dataset(&rbytes, rmt, Some(rbase)) {
                     Ok(rds) => rds,
-                    Err(e) => return Outcome::Fail(format!("parse result: {e:?}")),
+                    Err(e) => {
+                        return (
+                            Outcome::Fail(format!("parse result: {e:?}")),
+                            "refused:result",
+                        );
+                    }
                 };
                 if !datasets_isomorphic(
                     &ds,
@@ -305,10 +325,14 @@ fn run_case(case: &Case) -> Outcome {
                 )
                 .unwrap()
                 {
-                    return Outcome::Fail("action not isomorphic to mf:result".to_owned());
+                    return (
+                        Outcome::Fail("action not isomorphic to mf:result".to_owned()),
+                        "result-mismatch",
+                    );
                 }
+                return (Outcome::Pass, "isomorphic");
             }
-            Outcome::Pass
+            (Outcome::Pass, "accepted")
         }
     }
 }
@@ -325,13 +349,57 @@ fn w3c_rdf12_syntax_suites_round_trip() {
     let mut per_format: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new(); // (total, pass, gap)
 
     for suite in SUITES {
+        SliceRecord::rust(
+            &format!("codec/{}", suite.dir),
+            "Syntax codecs (Turtle/TriG/NT/NQ/RDF-XML)",
+            "manifest entry",
+            "manifest",
+            RowUnit::Case,
+            env!("CARGO_PKG_VERSION"),
+        )
+        .emit();
         for sub in suite.submanifests {
             for case in enumerate(suite, sub) {
                 total += 1;
                 let entry = per_format.entry(suite.dir).or_default();
                 entry.0 += 1;
                 let on_allowlist = gaps.get(case.name.as_str()).copied();
-                match (run_case(&case), on_allowlist) {
+                let (outcome, observed) = run_case(&case);
+                let (grade, reason) = match (&outcome, on_allowlist) {
+                    (Outcome::Pass, None) => (Grade::Pass, String::new()),
+                    (Outcome::Pass, Some(why)) => (Grade::Xpass, why.to_owned()),
+                    (Outcome::Fail(_), Some(why)) => (Grade::Xfail, why.to_owned()),
+                    (Outcome::Fail(reason), None) => (
+                        Grade::Fail,
+                        reason.lines().next().unwrap_or_default().to_owned(),
+                    ),
+                };
+                CaseRecord::new(
+                    &format!("codec/{}", suite.dir),
+                    &Source {
+                        origin: "W3C rdf-tests",
+                        root: "crates/rdf/tests/corpus/w3c",
+                        revision: "851911047ab1f01daca51498227cbf231e7d6705",
+                        profile: "rdf-1.2",
+                    },
+                    &purrdf_testkit::cases::pin(&case.action),
+                    format!(
+                        "{sub}/{}",
+                        case.action
+                            .file_name()
+                            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+                    ),
+                )
+                .kind(match case.kind {
+                    Kind::PositiveSyntax => "positive-syntax",
+                    Kind::NegativeSyntax => "negative-syntax",
+                    Kind::Eval => "eval",
+                })
+                .group(*sub)
+                .observed(observed)
+                .graded(grade, reason)
+                .emit();
+                match (outcome, on_allowlist) {
                     (Outcome::Pass, None) => {
                         passed += 1;
                         entry.1 += 1;

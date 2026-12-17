@@ -104,12 +104,6 @@ fn fixed_to_json(value: Option<Fixed>) -> Value {
     value.map(Fixed::into_raw).into()
 }
 
-/// A record every member of which is read by name; members it does not name
-/// are ignored.
-fn fields_of(value: &Value) -> Decoded<Record<'_>> {
-    Ok(Record::new(value, "an object")?)
-}
-
 /// An externally tagged enum value: the variant name, and its content (`None`
 /// for a variant written as a bare name).
 fn variant(value: &Value) -> Decoded<(&str, Option<&Value>)> {
@@ -336,9 +330,16 @@ impl RequestTerm {
             return Err(unknown_variant(name, &REQUEST_TERMS));
         }
         let body = content(name, body)?;
-        fields_of(body)
-            .and_then(|mut fields| Self::from_fields(name, &mut fields))
-            .map_err(|error| error.within(name))
+        match name {
+            "Lexical" => Self::from_fields(name, body, &["text", "language", "predicate"]),
+            "Vector" => Self::from_fields(name, body, &["embedding", "metric", "index_hint"]),
+            "Spatial" => Self::from_fields(name, body, &["geometry", "predicate", "max_distance"]),
+            "Temporal" | "NumericRange" => {
+                Self::from_fields(name, body, &["predicate", "lower", "upper"])
+            }
+            _ => Self::from_fields(name, body, &["entity"]),
+        }
+        .map_err(|error| error.within(name))
     }
 
     /// A fixed-point member, which must be present and may be `null`: its raw
@@ -347,7 +348,13 @@ impl RequestTerm {
         Ok(fields.required::<Option<i128>>(name)?.map(Fixed::from_raw))
     }
 
-    fn from_fields(name: &str, fields: &mut Record<'_>) -> Decoded<Self> {
+    fn from_fields<const N: usize>(
+        name: &str,
+        body: &Value,
+        names: &'static [&'static str; N],
+    ) -> Decoded<Self> {
+        let index = purrdf_model::json::index(body, "an object", names)?;
+        let fields = &mut index.reader()?;
         Ok(match name {
             "Lexical" => Self::Lexical {
                 text: fields.required("text")?,
@@ -446,7 +453,9 @@ impl RetrievalRequest {
     /// [`PlanError::InvalidJson`] for a shape error, and a term's own refusal
     /// otherwise.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let mut fields = fields_of(value)?;
+        let index =
+            purrdf_model::json::index(value, "an object", &["terms", "bound", "constraints"])?;
+        let mut fields = index.reader()?;
         Ok(Self {
             terms: fields
                 .required_with("terms", |value| items_with(value, RequestTerm::from_json))?,
@@ -478,7 +487,12 @@ impl ProducerBinding {
     /// [`PlanError::InvalidJson`] for a shape error, [`PlanError::InvalidIri`]
     /// for a stratum that is not an IRI.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let mut fields = fields_of(value)?;
+        let index = purrdf_model::json::index(
+            value,
+            "an object",
+            &["producer", "stratum", "request_terms"],
+        )?;
+        let mut fields = index.reader()?;
         Ok(Self {
             producer: fields.required("producer")?,
             stratum: fields.required_with("stratum", iri_of)?,
@@ -543,7 +557,13 @@ impl ProducerDecision {
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
         let (name, body) = variant(value)?;
         let read = |body: Option<&Value>| -> Decoded<Self> {
-            let mut fields = fields_of(content(name, body)?)?;
+            let names = if name == "Selected" {
+                &["producer", "stratum"]
+            } else {
+                &["producer", "reason"]
+            };
+            let index = purrdf_model::json::index(content(name, body)?, "an object", names)?;
+            let mut fields = index.reader()?;
             let producer = fields.required("producer")?;
             Ok(if name == "Selected" {
                 Self::Selected {
@@ -610,7 +630,8 @@ impl UnservedTerm {
     ///
     /// [`PlanError::InvalidJson`] for a shape error.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let mut fields = fields_of(value)?;
+        let index = purrdf_model::json::index(value, "an object", &["request_term", "reason"])?;
+        let mut fields = index.reader()?;
         Ok(Self {
             request_term: fields.required("request_term")?,
             reason: fields.required_with("reason", UnservedReason::from_json)?,
@@ -637,7 +658,18 @@ impl DepthInputs {
     ///
     /// [`PlanError::InvalidJson`] for a shape error.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let mut fields = fields_of(value)?;
+        let index = purrdf_model::json::index(
+            value,
+            "an object",
+            &[
+                "declared",
+                "cardinality",
+                "selectivity_ppm",
+                "selectivity_terms",
+                "licensed_prefix",
+            ],
+        )?;
+        let mut fields = index.reader()?;
         Ok(Self {
             declared: fields.required("declared")?,
             cardinality: fields.optional("cardinality")?,
@@ -666,7 +698,17 @@ impl StatisticsEntry {
     ///
     /// [`PlanError::InvalidJson`] for a shape error.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let mut fields = fields_of(value)?;
+        let index = purrdf_model::json::index(
+            value,
+            "an object",
+            &[
+                "subject",
+                "cardinality",
+                "selectivity_ppm",
+                "selectivity_terms",
+            ],
+        )?;
+        let mut fields = index.reader()?;
         Ok(Self {
             subject: fields.required("subject")?,
             cardinality: fields.optional("cardinality")?,
@@ -715,7 +757,9 @@ impl StatisticsSnapshot {
     /// [`PlanError::DuplicateStatisticsSubject`] when two entries name one
     /// subject.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let mut fields = fields_of(value)?;
+        let index =
+            purrdf_model::json::index(value, "an object", &["source", "revision", "entries"])?;
+        let mut fields = index.reader()?;
         Ok(Self {
             source: fields.required("source")?,
             revision: fields.required("revision")?,
@@ -823,7 +867,25 @@ impl Plan {
     /// [`PlanError::DuplicateStatisticsSubject`] for a statistics subject named
     /// twice.
     pub fn from_json(value: &Value) -> Result<Self, PlanError> {
-        let mut fields = fields_of(value)?;
+        let index = purrdf_model::json::index(
+            value,
+            "an object",
+            &[
+                "version",
+                "request_terms",
+                "constraints",
+                "read_bound",
+                "producer_bindings",
+                "producer_decisions",
+                "unserved_terms",
+                "stratum_depths",
+                "stratum_derivations",
+                "statistics_snapshot",
+                "registry_instance_id",
+                "registry_content_fingerprint",
+            ],
+        )?;
+        let mut fields = index.reader()?;
         let plan = Self {
             version: fields.required("version")?,
             request_terms: fields.required_with("request_terms", |value| {

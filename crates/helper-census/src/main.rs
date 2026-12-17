@@ -23,11 +23,13 @@
 
 mod asm_reports;
 mod book_guides;
+mod build_dir_sizes;
 mod capacity;
 mod cargo_fuzz_policy;
 mod cargo_policy;
 mod cargo_source_policy;
 mod census;
+mod conformance_cases;
 mod crate_docs;
 mod glossary;
 mod job_homes;
@@ -59,8 +61,11 @@ Usage: helper-census [--root DIR] [--ledger FILE] <mode>
        helper-census --wasm-package-hosts
        helper-census --cargo-source-policy ROOT CONSUMER [CARGO_HOME ROOT_JSON CONSUMER_JSON]
        helper-census [--root DIR] --cargo-policy [CHECK ... | update-metrics | report
-                     | home-for CRATE ... | shared-helper-evidence]
+                     | home-for CRATE ... | integration-order CRATE ... | shared-helper-evidence]
        helper-census --wasm-imports FILE
+       helper-census --build-dir-sizes DIR
+       helper-census [--root DIR] --conformance-cases RESULTS_DIR
+                     [--write | --export SLICE]
        helper-census [--root DIR] --non-rust-ratchet
                      (--base REV | --merge-base-with REF)
                      --target (index | worktree | rev:REV)
@@ -103,15 +108,26 @@ Modes:
   --wasm-imports FILE
                      fail when the WebAssembly module FILE imports anything,
                      naming each import
+  --build-dir-sizes DIR
+                     report, per package under DIR/debug/build, the unit
+                     directories, their bytes and the largest unit; report
+                     only, failing when DIR holds no debug/build tree
   --non-rust-ratchet fail when TARGET adds a non-Rust file without a
                      `Why not Rust:` explanation, or grows a legacy one under
                      a ratcheted root, compared with BASE (see AGENTS.md)
+  --conformance-cases RESULTS_DIR
+                     read the conformance matrix shard results in RESULTS_DIR,
+                     reconcile every row's counts with the unique case
+                     identifiers of its slices, and fail on drift from
+                     docs/conformance-cases.tsv or from the release table in
+                     docs/CONFORMANCE.md; --write regenerates both, --export
+                     prints one slice as the pinned replay export
   --cargo-policy     run the Cargo graph, manifest and build-policy checks
                      named after it (toolchain, build-profiles, banned-deps,
                      ledger-complete, layers, ring-fence, test-shards), every
                      check but ledger-complete when none is named, acquiring
                      each Cargo and manifest input once; or one command:
-                     update-metrics, report, home-for CRATE ...,
+                     update-metrics, report, home-for CRATE ..., integration-order CRATE ...,
                      shared-helper-evidence
   --help, -h         print this text
 
@@ -147,6 +163,7 @@ enum Mode {
     CrateDocs,
     BookGuides,
     NonRustRatchet,
+    ConformanceCases(PathBuf),
     Help,
 }
 
@@ -158,6 +175,7 @@ struct Arguments {
     mode: Mode,
     base: Option<non_rust::Base>,
     target: Option<non_rust::Target>,
+    cases: conformance_cases::Action,
 }
 
 impl Arguments {
@@ -176,6 +194,7 @@ fn parse_arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, 
     let mut mode = None;
     let mut base = None;
     let mut target = None;
+    let mut cases = None;
     let set = |next: Mode, mode: &mut Option<Mode>| {
         if mode.replace(next).is_some() {
             Err("give exactly one mode".to_owned())
@@ -231,6 +250,29 @@ fn parse_arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, 
             "--crate-docs" => set(Mode::CrateDocs, &mut mode)?,
             "--write-book-guides" => set(Mode::BookGuides, &mut mode)?,
             "--non-rust-ratchet" => set(Mode::NonRustRatchet, &mut mode)?,
+            "--conformance-cases" => set(
+                Mode::ConformanceCases(
+                    args.next()
+                        .filter(|path| !path.starts_with("--"))
+                        .ok_or("--conformance-cases needs a results directory")?
+                        .into(),
+                ),
+                &mut mode,
+            )?,
+            "--write" | "--export" => {
+                let next = if arg == "--write" {
+                    conformance_cases::Action::Write
+                } else {
+                    conformance_cases::Action::Export(
+                        args.next()
+                            .filter(|slice| !slice.starts_with("--"))
+                            .ok_or("--export needs a slice identifier")?,
+                    )
+                };
+                if cases.replace(next).is_some() {
+                    return Err("give one of --write and --export".to_owned());
+                }
+            }
             "--base" | "--merge-base-with" => {
                 let rev = args
                     .next()
@@ -267,12 +309,16 @@ fn parse_arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, 
             "--base, --merge-base-with and --target belong to --non-rust-ratchet".to_owned(),
         );
     }
+    if cases.is_some() && !matches!(mode, Mode::ConformanceCases(_)) {
+        return Err("--write and --export belong to --conformance-cases".to_owned());
+    }
     Ok(Arguments {
         root,
         ledger,
         mode,
         base,
         target,
+        cases: cases.unwrap_or(conformance_cases::Action::Check),
     })
 }
 
@@ -290,6 +336,8 @@ fn main() -> ExitCode {
         return cargo_policy::run(&args);
     } else if args.iter().any(|arg| arg == "--wasm-package-hosts") {
         Some(("wasm-package", wasm_package::run(&args)))
+    } else if args.iter().any(|arg| arg == "--build-dir-sizes") {
+        Some(("build-dir-sizes", build_dir_sizes::run(&args)))
     } else if args.iter().any(|arg| arg == "--wasm-imports") {
         Some(("wasm-imports", wasm_imports::run(&args)))
     } else if args.iter().any(|arg| arg == "--glossary-gate") {
@@ -349,6 +397,9 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
                 unreachable!("parse_arguments requires both");
             };
             return non_rust::run(&arguments.workspace_root(), base, target);
+        }
+        Mode::ConformanceCases(results) => {
+            return conformance_cases::run(&arguments.workspace_root(), results, &arguments.cases);
         }
         _ => {}
     }
@@ -438,6 +489,7 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
         | Mode::AsmReports
         | Mode::SelfTest
         | Mode::NonRustRatchet
+        | Mode::ConformanceCases(_)
         | Mode::Help
         | Mode::NoFeatures
         | Mode::PythonBindingTests

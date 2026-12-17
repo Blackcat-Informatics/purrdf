@@ -137,7 +137,13 @@ element layout. An independent `Codec` reads borrowed input and writes into a
 caller-owned `Sink`. Compile a `layout::LayoutSpec` to address packed
 counters, flags, codes and byte strings by field and index without parsing or
 rebuilding the image. An umbrella-only consumer reaches the same APIs through
-`purrdf::model`.
+`purrdf::model`. Use `Bytes` for one binary scalar and `Vec<u8>` for a
+sequence of integers. Apply `edit::Edit` changes through the JSON, TOML or
+YAML document to keep unrelated source bytes intact. For a sequence of
+documents, use `stream::Reader` and `stream::Writer` with line or length
+framing. Both support synchronous and asynchronous transports. For strict
+JSON records with native constructors, use `json_record!` and
+`json::write_record`.
 
 **Pairs with.** [`purrdf-lex`](#purrdf-lex) for its native document grammars.
 
@@ -156,6 +162,8 @@ application can implement by hand. It does not supply a wire codec.
 
 **Outside PurRDF.** Import `Model` from the runtime crate and derive it on the
 application type. A crate-path setting supports a renamed runtime dependency.
+For a named record, `#[model(resource = ::purrdf::resource)]` also derives
+the RDF resource mapping used by the SHACL Rust generator.
 
 **Pairs with.** [`purrdf-model`](#purrdf-model) for the runtime traits.
 
@@ -1045,7 +1053,7 @@ new Org text.
 
 **What it is.** The workspace's structural census and repository-hygiene tool, a host binary named `helper-census`.
 
-**Why use it.** It finds functionality written more than once: isomorphic function bodies, thin forwarders, integer constants compared by value and hex tables. It checks them against `helpers-ledger.toml`, which names the one home of each shared job. The same binary hosts other gates as modes: `--cargo-policy` (the toolchain pin, effective build profiles, banned dependencies and the dependency ledger, the crate layering and ring-fence, and the CI test shards), `--no-features`, `--non-rust-ratchet`, `--glossary-gate`, `--workflow-security`, `--wasm-imports`, `--python-binding-tests`, `--check-job-homes` and `--self-test`.
+**Why use it.** It finds functionality written more than once: isomorphic function bodies, thin forwarders, integer constants compared by value and hex tables. It checks them against `helpers-ledger.toml`, which names the one home of each shared job. The same binary hosts other gates as modes: `--cargo-policy` (the toolchain pin, effective build profiles, banned dependencies and the dependency ledger, the crate layering and ring-fence, and the CI test shards), `--no-features`, `--non-rust-ratchet`, `--glossary-gate`, `--workflow-security`, `--wasm-imports`, `--build-dir-sizes` (a report of compilation-unit artifact size per package), `--python-binding-tests`, `--check-job-homes` and `--self-test`.
 
 **Its job inside PurRDF.** It is the gate behind `make check`, the commit hooks and CI, and `scripts/check-shared-helpers.py` reads its `--index` output. It is never published, and no crate depends on it as a library.
 

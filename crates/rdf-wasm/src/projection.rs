@@ -11,8 +11,11 @@ use wasm_bindgen::prelude::*;
 
 use crate::dataset::{Dataset, diag_to_err};
 
-fn parse_projection_config(config_json: &str) -> Result<ProjectionConfig, String> {
-    ProjectionConfig::from_json(config_json.as_bytes()).map_err(|error| error.to_string())
+fn projection_error(error: purrdf::ProjectionError) -> JsValue {
+    let storage = error.storage_error();
+    crate::operation::native_diagnostic_to_js_with_message(
+        purrdf_validate::native_error::diagnostic("rdf-projection", error, storage),
+    )
 }
 
 /// A deterministic USTAR projection package and its canonical runtime ledger.
@@ -75,11 +78,12 @@ impl Dataset {
     pub fn project(&self, profile: &str, config_json: &str) -> Result<ProjectionPackage, JsValue> {
         let profile = profile
             .parse::<ProjectionProfile>()
-            .map_err(|error| JsError::new(&error.to_string()))?;
-        let config = parse_projection_config(config_json).map_err(|error| JsError::new(&error))?;
+            .map_err(projection_error)?;
+        let config =
+            ProjectionConfig::from_json(config_json.as_bytes()).map_err(projection_error)?;
         let frozen = self.view().freeze().map_err(|error| diag_to_err(&error))?;
-        let outcome = project_archive(frozen.as_ref(), profile, &config)
-            .map_err(|error| JsError::new(&error.to_string()))?;
+        let outcome =
+            project_archive(frozen.as_ref(), profile, &config).map_err(projection_error)?;
         Ok(ProjectionPackage {
             profile: outcome.profile.as_str().to_owned(),
             archive: outcome.archive,
@@ -97,13 +101,14 @@ impl Dataset {
     ) -> Result<ProjectionPackage, JsValue> {
         let profile = profile
             .parse::<ProjectionProfile>()
-            .map_err(|error| JsError::new(&error.to_string()))?;
-        let config = parse_projection_config(config_json).map_err(|error| JsError::new(&error))?;
-        let assets = RoCrateAssets::from_ustar(assets_archive, config.limits())
-            .map_err(|error| JsError::new(&error.to_string()))?;
+            .map_err(projection_error)?;
+        let config =
+            ProjectionConfig::from_json(config_json.as_bytes()).map_err(projection_error)?;
+        let assets =
+            RoCrateAssets::from_ustar(assets_archive, config.limits()).map_err(projection_error)?;
         let frozen = self.view().freeze().map_err(|error| diag_to_err(&error))?;
         let outcome = project_archive_with_assets(frozen.as_ref(), profile, &config, &assets)
-            .map_err(|error| JsError::new(&error.to_string()))?;
+            .map_err(projection_error)?;
         Ok(ProjectionPackage {
             profile: outcome.profile.as_str().to_owned(),
             archive: outcome.archive,
@@ -119,13 +124,9 @@ pub fn lift_projection(
     profile: &str,
     config_json: &str,
 ) -> Result<ProjectionLift, JsValue> {
-    let profile = profile
-        .parse::<LiftProfile>()
-        .map_err(|error| JsError::new(&error.to_string()))?;
-    let config = ProjectionConfig::from_json(config_json.as_bytes())
-        .map_err(|error| JsError::new(&error.to_string()))?;
-    let outcome = lift_archive(archive, profile, &config)
-        .map_err(|error| JsError::new(&error.to_string()))?;
+    let profile = profile.parse::<LiftProfile>().map_err(projection_error)?;
+    let config = ProjectionConfig::from_json(config_json.as_bytes()).map_err(projection_error)?;
+    let outcome = lift_archive(archive, profile, &config).map_err(projection_error)?;
     Ok(ProjectionLift {
         dataset: Some(Dataset::from_frozen(outcome.dataset.into())?),
         loss_ledger_json: outcome.loss_ledger.render_json(),
@@ -233,8 +234,10 @@ mod tests {
         assert_eq!(lifted_dataset.size(), 1);
         assert!(lifted.take_dataset().is_none());
 
-        let error = parse_projection_config(MISSING_SCOPE_CONFIG).expect_err("missing scope");
-        assert!(error.contains("scope"));
+        let error = ProjectionConfig::from_json(MISSING_SCOPE_CONFIG.as_bytes())
+            .expect_err("missing scope");
+        assert!(error.to_string().contains("scope"));
+        assert!(std::error::Error::source(&error).is_some());
     }
 
     #[test]

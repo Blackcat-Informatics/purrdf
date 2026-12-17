@@ -74,7 +74,7 @@ prop_test! {
         let request = fixture.request();
         let dense = request.coverage_report().expect("dense report");
         let sparse = request.sparse_coverage_report().expect("sparse report");
-        prop_assert_eq!(sparse.expand(), dense);
+        prop_assert_eq!(&sparse.expand(), &dense);
 
         // A shaped class outside the caller namespace has coverage rows but no
         // schema key, so compilation refuses it.
@@ -84,6 +84,8 @@ prop_test! {
         let full = compile_schema(&request, &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None)).expect("full compilation");
         let relation =
             compile_schema_relation(&request, &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None)).expect("relation compilation");
+        // Skipping emission must preserve every decision and its provenance.
+        prop_assert_eq!(&dense, &full.coverage);
         prop_assert_eq!(&relation.compiled.schema_json, &full.compiled.schema_json);
         prop_assert_eq!(&relation.compiled.openapi_json, &full.compiled.openapi_json);
         prop_assert_eq!(relation.key, full.key);

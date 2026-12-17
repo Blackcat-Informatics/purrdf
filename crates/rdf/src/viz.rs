@@ -726,7 +726,11 @@ pub fn project_graph_input(
 /// Project a dataset and serialize the model to deterministic JSON.
 pub fn project_dataset_json(dataset: &RdfDataset, spec: &VizSpec) -> Result<String, VizError> {
     let projection = project_dataset(dataset, spec)?;
-    Ok(purrdf_lex::json::write_compact(&projection.to_json()))
+    compact_json(&projection)
+}
+
+fn compact_json(value: &impl ToJson) -> Result<String, VizError> {
+    purrdf_model::json::record_string(value).map_err(VizError::Storage)
 }
 
 #[derive(Debug, Clone)]
@@ -1221,7 +1225,7 @@ impl<'a> ProjectionBuilder<'a> {
         statement: &VizStatementId,
         site: VizReferenceSite,
     ) -> Result<(), VizError> {
-        let site_key = purrdf_lex::json::write_compact(&site.to_json());
+        let site_key = compact_json(&site)?;
         let id = VizReferenceId(self.mint_id("reference", &format!("{}|{site_key}", statement.0))?);
         self.references.insert(
             id.clone(),

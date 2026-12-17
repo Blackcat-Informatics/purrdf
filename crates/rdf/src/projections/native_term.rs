@@ -108,7 +108,7 @@ fn capture<D: DatasetView, S: Admission + ?Sized>(
                         let mapped = match guard.term() {
                             TermRef::Iri(value) => {
                                 validate_absolute_iri(value, "term IRI")
-                                    .map_err(|error| ProjectionError::term(error.message()))?;
+                                    .map_err(ProjectionError::into_term)?;
                                 builder.intern_iri_with_memory(value, memory)?
                             }
                             TermRef::Blank { label, scope } => {

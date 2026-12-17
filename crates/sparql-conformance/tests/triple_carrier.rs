@@ -17,25 +17,28 @@ use purrdf_sparql_eval::{FallibleSparqlError, InProcessServiceResolver};
 fn run_triple(
     case: &manifest::SparqlTestCase,
     remote: &InProcessServiceResolver,
-) -> Result<Option<run::RunOutcome>, String> {
-    let text = std::fs::read_to_string(&case.query)
-        .map_err(|error| format!("read query {}: {error}", case.query.display()))?;
+) -> Result<Option<run::RunOutcome>, run::RunFailure> {
+    let text = std::fs::read_to_string(&case.query).map_err(|error| {
+        run::RunFailure::setup(format!("read query {}: {error}", case.query.display()))
+    })?;
     let dataset = run::query_eval_dataset(case, &text)?;
     let owned = Arc::try_unwrap(dataset).map_err(|_| {
-        format!(
+        run::RunFailure::evaluation(format!(
             "{}: corpus loader retained a second dataset owner",
             case.iri
-        )
+        ))
     })?;
     let compact = match TripleDataset::try_from(owned) {
         Ok(compact) => compact,
         Err(TripleReadError::NamedGraphsUnsupported) => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(run::RunFailure::evaluation(error.to_string())),
     };
     let engine = run::query_eval_engine();
-    let env = run::query_eval_env(case)?;
+    let env = run::query_eval_env(case).map_err(run::RunFailure::evaluation)?;
     let options = run::query_eval_options(case, &env).with_remote(Some(remote));
-    let read = compact.read().map_err(|error| error.to_string())?;
+    let read = compact
+        .read()
+        .map_err(|error| run::RunFailure::evaluation(error.to_string()))?;
     let result = engine.query_fallible_view(
         &read,
         SparqlRequest {
@@ -54,7 +57,10 @@ fn run_triple(
             error: TripleReadError::NamedGraphsUnsupported,
             ..
         }) => Ok(None),
-        Err(error) => Err(format!("evaluate {}: {error}", case.iri)),
+        Err(error) => Err(run::RunFailure::evaluation(format!(
+            "evaluate {}: {error}",
+            case.iri
+        ))),
     }
 }
 

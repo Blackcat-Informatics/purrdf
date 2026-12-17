@@ -29,6 +29,85 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+/// One case record per applicable (case, dated profile) execution: the SHACL
+/// executions reconcile with the matrix row, the query executions are reported
+/// apart from it. An execution under an unsupported profile is a failure the
+/// row counts, observed as the engine's refusal.
+fn emit_case_records(executions: &[community::Execution]) {
+    use purrdf_testkit::cases::{self, CaseRecord, Grade, RowUnit, SliceRecord, Source};
+    let engine = env!("CARGO_PKG_VERSION");
+    let shacl = "shacl/community";
+    let query = "sparql/community-query";
+    SliceRecord::rust(
+        shacl,
+        "Community SHACL dated profiles (REC 2017 / WD 2026)",
+        "dated execution",
+        "case",
+        RowUnit::Case,
+        engine,
+    )
+    .emit();
+    SliceRecord::rust(
+        query,
+        "Community SHACL dated profiles (REC 2017 / WD 2026)",
+        "dated execution",
+        "case",
+        RowUnit::Apart,
+        engine,
+    )
+    .emit();
+    let pin = cases::pin(&corpus_root().join("manifest.ttl"));
+    for execution in executions {
+        let slice = if execution.kind == "query-evaluation" {
+            query
+        } else {
+            shacl
+        };
+        let source = Source {
+            origin: "community-proposed corpus, agent-reviewed",
+            root: "corpora/community",
+            revision: "first-party",
+            profile: &execution.profile,
+        };
+        let mut kinds: Vec<String> = execution
+            .records
+            .iter()
+            .map(|record| cases::token(&format!("{:?}", record.observed.kind)))
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        let observed = match kinds.as_slice() {
+            [one] => one.clone(),
+            [] => "not-run".to_owned(),
+            _ => "mixed".to_owned(),
+        };
+        let (grade, reason) = if execution.unsupported() {
+            (
+                Grade::Fail,
+                "no built-in dated law implements this profile".to_owned(),
+            )
+        } else if execution.passed() {
+            (Grade::Pass, String::new())
+        } else {
+            (
+                Grade::Fail,
+                "a route did not establish the declared outcome".to_owned(),
+            )
+        };
+        CaseRecord::new(
+            slice,
+            &source,
+            &pin,
+            format!("{} {}", execution.case, execution.profile),
+        )
+        .kind(execution.kind.clone())
+        .group(execution.case.clone())
+        .observed(observed)
+        .graded(grade, reason)
+        .emit();
+    }
+}
+
 #[test]
 fn every_applicable_dated_execution_passes_exactly() {
     let mut control =
@@ -37,6 +116,7 @@ fn every_applicable_dated_execution_passes_exactly() {
     let corpus = Corpus::acquire(&corpus_root()).unwrap();
     let (totals, executions) = corpus.run(&mut control).unwrap();
     print!("{}", totals.scoreboard());
+    emit_case_records(&executions);
     for execution in &executions {
         for record in execution.records.iter().filter(|record| !record.passed) {
             println!(

@@ -398,6 +398,12 @@ impl<B: AsRef<[u8]>> StateImage<B> {
         let Kind::Unsigned { .. } = access.kind else {
             return Err(mismatch(access));
         };
+        if let Some(range) = column(access, start, out.len())
+            && let Some(bytes) = self.bytes.as_ref().get(range)
+        {
+            load_unsigned(bytes, out, access);
+            return Ok(());
+        }
         for (index, slot) in (start..).zip(out.iter_mut()) {
             *slot = bits::load_ordered(
                 self.bytes.as_ref(),
@@ -425,6 +431,12 @@ impl<B: AsRef<[u8]>> StateImage<B> {
         let Kind::Signed { bits } = access.kind else {
             return Err(mismatch(access));
         };
+        if let Some(range) = column(access, start, out.len())
+            && let Some(bytes) = self.bytes.as_ref().get(range)
+        {
+            load_signed(bytes, out, access);
+            return Ok(());
+        }
         for (index, slot) in (start..).zip(out.iter_mut()) {
             let raw = bits::load_ordered(
                 self.bytes.as_ref(),
@@ -528,6 +540,66 @@ impl<B: AsRef<[u8]>> StateImage<B> {
     }
 }
 
+// After bulk validation, a packed byte-aligned column can be converted as
+// fixed-size lanes. Keep stride, width and endian dispatch outside the loop
+// so LLVM can vectorize widening, narrowing and byte swaps on each target.
+fn column(access: &Access, start: u64, count: usize) -> Option<std::ops::Range<usize>> {
+    if access.stride != u64::from(access.width)
+        || !access.offset.is_multiple_of(8)
+        || !matches!(access.width, 8 | 16 | 32 | 64)
+        || count == 0
+    {
+        return None;
+    }
+    let first = usize::try_from(access.element(start).ok()? / 8).ok()?;
+    let length = count.checked_mul(access.width as usize / 8)?;
+    Some(first..first.checked_add(length)?)
+}
+
+macro_rules! column_access {
+    ($load:ident, $store:ident, $wide:ty, $($width:literal => $lane:ty),+) => {
+        fn $load(bytes: &[u8], out: &mut [$wide], access: &Access) {
+            match access.width {
+                $($width => {
+                    let (words, _) = bytes.as_chunks::<{size_of::<$lane>()}>();
+                    if access.big_endian {
+                        for (dst, word) in out.iter_mut().zip(words) {
+                            *dst = <$wide>::from(<$lane>::from_be_bytes(*word));
+                        }
+                    } else {
+                        for (dst, word) in out.iter_mut().zip(words) {
+                            *dst = <$wide>::from(<$lane>::from_le_bytes(*word));
+                        }
+                    }
+                })+
+                _ => unreachable!("column accepts only native byte widths"),
+            }
+        }
+
+        #[allow(clippy::cast_possible_truncation, reason = "bulk writes validate every value before narrowing")]
+        fn $store(bytes: &mut [u8], values: &[$wide], access: &Access) {
+            match access.width {
+                $($width => {
+                    let (words, _) = bytes.as_chunks_mut::<{size_of::<$lane>()}>();
+                    if access.big_endian {
+                        for (dst, &value) in words.iter_mut().zip(values) {
+                            *dst = (value as $lane).to_be_bytes();
+                        }
+                    } else {
+                        for (dst, &value) in words.iter_mut().zip(values) {
+                            *dst = (value as $lane).to_le_bytes();
+                        }
+                    }
+                })+
+                _ => unreachable!("column accepts only native byte widths"),
+            }
+        }
+    };
+}
+
+column_access!(load_unsigned, store_unsigned, u64, 8 => u8, 16 => u16, 32 => u32, 64 => u64);
+column_access!(load_signed, store_signed, i64, 8 => i8, 16 => i16, 32 => i32, 64 => i64);
+
 /// Resolve a run of elements of a field without a presence map.
 fn bulk(layout: &Layout, field: FieldRef, start: u64, len: usize) -> Result<&Access, AccessError> {
     let access = layout.access(field)?;
@@ -613,7 +685,10 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
         let Kind::Unsigned { bits } = access.kind else {
             return Err(mismatch(access));
         };
-        if let Some(value) = values.iter().find(|value| !fits(**value, bits)) {
+        if bits != 64
+            && !fits(values.iter().fold(0, |bits, &value| bits | value), bits)
+            && let Some(value) = values.iter().find(|value| !fits(**value, bits))
+        {
             return Err(AccessError::Overflow {
                 field: access.id,
                 value: i128::from(*value),
@@ -621,6 +696,12 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
             });
         }
         let bytes = self.bytes.as_mut();
+        if let Some(range) = column(access, start, values.len())
+            && let Some(column) = bytes.get_mut(range)
+        {
+            store_unsigned(column, values, access);
+            return Ok(());
+        }
         for (index, value) in (start..).zip(values) {
             put(
                 &self.layout,
@@ -649,7 +730,16 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
         let Kind::Signed { bits } = access.kind else {
             return Err(mismatch(access));
         };
-        if let Some(value) = values.iter().find(|value| !signed_fits(**value, bits)) {
+        // Complement negative lanes so every valid value has zero bits
+        // from the sign position upwards. Only a failed reduction needs
+        // a second pass to identify the first offending operand.
+        if bits != 64
+            && !signed_fits(
+                values.iter().fold(0, |mask, &n| mask | (n ^ (n >> 63))),
+                bits,
+            )
+            && let Some(value) = values.iter().find(|value| !signed_fits(**value, bits))
+        {
             return Err(AccessError::Overflow {
                 field: access.id,
                 value: i128::from(*value),
@@ -657,6 +747,12 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> StateImage<B> {
             });
         }
         let bytes = self.bytes.as_mut();
+        if let Some(range) = column(access, start, values.len())
+            && let Some(column) = bytes.get_mut(range)
+        {
+            store_signed(column, values, access);
+            return Ok(());
+        }
         for (index, value) in (start..).zip(values) {
             let raw = Encoded::Bits(low_bits(*value, bits));
             put(&self.layout, bytes, access, index, Some(raw))?;

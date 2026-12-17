@@ -891,8 +891,8 @@ pub fn lift_research_object(
             )?;
         }
         for checksum in &resource.checksums {
-            let key = purrdf_lex::json::record::to_vec(&(resource.id.as_str(), checksum));
-            let local = stable_identifier("checksum", &key)?;
+            let key = purrdf_model::json::record_string(&(resource.id.as_str(), checksum))?;
+            let local = stable_identifier("checksum", key.as_bytes())?;
             let checksum_id = config.identity().resolve_relative(&local)?;
             push_iri_triple(
                 &mut builder,

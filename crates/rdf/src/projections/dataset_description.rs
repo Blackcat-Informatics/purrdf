@@ -150,23 +150,50 @@ impl ConstructViewConfig {
     }
 }
 
+#[derive(Debug)]
+struct RequiredNullableString(purrdf_lex::json::Kind);
+
+impl std::fmt::Display for RequiredNullableString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("data did not match any variant of untagged enum RequiredNullableString")
+    }
+}
+
+impl std::error::Error for RequiredNullableString {}
+
+impl purrdf_hash::error::StructuredError for RequiredNullableString {
+    fn visit<'a>(&'a self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'a>) {
+        visitor.variant("projection-required-nullable-string");
+        visitor.value(
+            Some("found"),
+            purrdf_hash::error::ErrorValue::Record(&self.0),
+        );
+    }
+}
+
 impl FromJson for ConstructViewConfig {
     /// Every member is mandatory, `base_iri` included: it is a string or an
     /// explicit `null`, never absent, so a caller states that the query is
     /// self-contained rather than implying it by omission.
     fn from_json(value: &Value) -> Result<Self, DecodeError> {
-        let mut fields = Record::new(value, "struct RawConstructViewConfig")?;
+        let index = purrdf_model::json::index(
+            value,
+            "struct RawConstructViewConfig",
+            &[
+                "query",
+                "base_iri",
+                "limits",
+                "max_query_bytes",
+                "max_input_records",
+                "max_output_records",
+            ],
+        )?;
+        let mut fields = index.reader()?;
         let query: String = fields.required("query")?;
-        let base_iri = match fields.raw("base_iri")? {
-            None => return Err(DecodeError::missing_field("base_iri")),
-            Some(Value::Null) => None,
-            Some(Value::String(base)) => Some(base.clone()),
-            Some(_) => {
-                return Err(DecodeError::custom(
-                    "data did not match any variant of untagged enum RequiredNullableString",
-                ));
-            }
-        };
+        let base_iri = fields.required_with("base_iri", |value| match value {
+            Value::Null | Value::String(_) => Option::<String>::from_json(value),
+            other => Err(DecodeError::native(RequiredNullableString(other.kind()))),
+        })?;
         let limits = fields.required("limits")?;
         let max_query_bytes = fields.required("max_query_bytes")?;
         let max_input_records = fields.required("max_input_records")?;
@@ -194,7 +221,7 @@ purrdf_lex::json_record!(impl ToJson for ConstructViewConfig {
 
 /// Read a configuration's mandatory `format` member: a string the format
 /// registry's [`classify`](crate::native_codecs::classify) accepts, which
-/// includes the stable [`NativeRdfFormat::id`] that [`format_to_json`] writes.
+/// includes the stable [`NativeRdfFormat::id`] used by projection writers.
 pub(super) fn format_from_json(
     fields: &mut Record<'_>,
     name: &'static str,
@@ -205,12 +232,7 @@ pub(super) fn format_from_json(
     let spelling = value
         .as_str()
         .ok_or_else(|| DecodeError::invalid_type(value, "a string"))?;
-    crate::native_codecs::classify(spelling).map_err(DecodeError::custom)
-}
-
-/// A configuration's output syntax, as its stable [`NativeRdfFormat::id`].
-pub(super) fn format_to_json(format: NativeRdfFormat) -> Value {
-    Value::from(format.id())
+    crate::native_codecs::classify(spelling).map_err(DecodeError::native)
 }
 
 /// Materialized result of one bounded whole-dataset CONSTRUCT view.
@@ -1336,7 +1358,9 @@ mod tests {
             None
         );
         null_base["base_iri"] = Value::from(7_u8);
-        assert!(ConstructViewConfig::from_json(&null_base).is_err());
+        let error = ConstructViewConfig::from_json(&null_base).unwrap_err();
+        assert_eq!(error.pointer(), "/base_iri");
+        assert!(error.native_cause().is_some());
     }
 
     #[test]

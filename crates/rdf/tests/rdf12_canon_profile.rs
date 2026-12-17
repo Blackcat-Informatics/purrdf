@@ -127,12 +127,40 @@ fn load_manifest() -> Vec<Case> {
     cases
 }
 
-/// The canonical bytes for a case, or its refusal rendered in the manifest's
-/// discriminant spelling.
+/// The profile's refusal discriminants: the spellings a manifest pins and
+/// [`run_case`] reports for a refusal the profile specifies.
+fn is_profile_refusal(discriminant: &str) -> bool {
+    discriminant.starts_with("reserved-vocabulary ") || discriminant == "budget-exceeded"
+}
+
+/// The pin of a case's fixture. An unreadable fixture, which the verdict grades
+/// a failure, gets its path under `root` and no digest instead of the panic of
+/// [`purrdf_testkit::cases::pin`]. The manifest's relative path must name no
+/// `..` component, which a case record refuses; the corpus manifest has none.
+fn pin_of(case: &Case, root: &str) -> purrdf_testkit::cases::Pin {
+    if std::fs::metadata(&case.file).is_ok_and(|meta| meta.is_file())
+        && std::fs::read(&case.file).is_ok()
+    {
+        purrdf_testkit::cases::pin(&case.file)
+    } else {
+        purrdf_testkit::cases::Pin {
+            path: format!("{root}/{}", case.rel),
+            digest: String::new(),
+        }
+    }
+}
+
+/// The canonical bytes for a case, or why there are none: a refusal the profile
+/// specifies, in the manifest's discriminant spelling ([`is_profile_refusal`]),
+/// or a fixture that cannot be parsed, or a refusal the profile does not
+/// specify, each as a message no pinned discriminant equals, so the verdict
+/// grades it a failure and every later fixture is still graded. A fixture that
+/// cannot be read at all is the same failure, and its case is recorded with
+/// [`pin_of`], which pins no digest for it.
 fn run_case(case: &Case) -> Result<purrdf_core::Canonicalized, String> {
-    let bytes = std::fs::read(&case.file).unwrap_or_else(|e| panic!("read {:?}: {e}", case.file));
+    let bytes = std::fs::read(&case.file).map_err(|e| format!("read {:?}: {e}", case.file))?;
     let dataset = parse_dataset(&bytes, media_type_for_path(&case.file), None)
-        .unwrap_or_else(|e| panic!("{} must parse: {e}", case.rel));
+        .map_err(|e| format!("{} must parse: {e}", case.rel))?;
     match try_canonicalize_with(
         &dataset,
         CanonHash::Sha256,
@@ -151,12 +179,12 @@ fn run_case(case: &Case) -> Result<purrdf_core::Canonicalized, String> {
                 // The profile fixes exactly four positions; a fifth would be a
                 // profile change, and naming it "unknown" in a receipt a consumer
                 // pins would be worse than failing here.
-                other => panic!("unspecified term position {other:?}"),
+                other => return Err(format!("unspecified term position {other:?}")),
             };
             Err(format!("reserved-vocabulary {position} {}", err.iri()))
         }
         Err(CanonError::BudgetExceeded(_)) => Err("budget-exceeded".to_owned()),
-        Err(other) => panic!("unspecified refusal {other:?}"),
+        Err(other) => Err(format!("unspecified refusal {other:?}")),
     }
 }
 
@@ -164,9 +192,36 @@ fn run_case(case: &Case) -> Result<purrdf_core::Canonicalized, String> {
 /// its pinned discriminant.
 #[test]
 fn the_corpus_matches_its_pinned_expectations() {
+    use purrdf_testkit::cases::{CaseRecord, Grade, RowUnit, SliceRecord, Source};
+    const SLICE: &str = "rdfc12/profile-corpus";
+    SliceRecord::rust(
+        SLICE,
+        "RDF 1.2 canonicalization profile",
+        "manifest entry",
+        "expectation",
+        RowUnit::Apart,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    let source = Source {
+        origin: "purrdf-rdfc12 v3 (first-party)",
+        root: "vectors/rdf12-canon",
+        revision: "first-party",
+        profile: "rdfc12-v3",
+    };
+    // Every fixture is graded and recorded before the test fails, so a failing
+    // fixture and every one after it still appear in the case inventory.
+    let mut failures: Vec<String> = Vec::new();
     for case in load_manifest() {
         let actual = run_case(&case);
-        match (&case.expect, actual) {
+        let observed = match &actual {
+            Ok(_) => "canonicalized".to_owned(),
+            Err(discriminant) if is_profile_refusal(discriminant) => {
+                format!("refused:{}", purrdf_testkit::cases::token(discriminant))
+            }
+            Err(_) => "failed".to_owned(),
+        };
+        let verdict: Result<(), String> = match (&case.expect, actual) {
             (Expectation::Golden, Ok(canonicalized)) => {
                 let nquads = canonicalized.nquads();
                 let canonical = case.file.with_extension("canonical");
@@ -180,42 +235,72 @@ fn the_corpus_matches_its_pinned_expectations() {
                     std::fs::write(&digest, format!("{hex}\n")).expect("write digest");
                     continue;
                 }
-                let expected = std::fs::read_to_string(&canonical)
-                    .unwrap_or_else(|e| panic!("{} has no pinned golden: {e}", case.rel));
-                assert_eq!(
-                    nquads, expected,
-                    "{} canonicalized to different bytes than the corpus pins",
-                    case.rel
-                );
-                let expected_hex = std::fs::read_to_string(&digest)
-                    .unwrap_or_else(|e| panic!("{} has no pinned digest: {e}", case.rel));
                 // The digest is pinned SEPARATELY from the bytes rather than derived
                 // from them at read time. Deriving it would make the file decorative:
                 // it is here so a consumer can compare a digest it computed itself
                 // against one this corpus published, which requires the two to be
                 // independently recorded.
-                assert_eq!(
-                    hex,
-                    expected_hex.trim(),
-                    "{} digest disagrees with its pinned value",
-                    case.rel
-                );
+                match (
+                    std::fs::read_to_string(&canonical),
+                    std::fs::read_to_string(&digest),
+                ) {
+                    (Err(e), _) => Err(format!("{} has no pinned golden: {e}", case.rel)),
+                    (_, Err(e)) => Err(format!("{} has no pinned digest: {e}", case.rel)),
+                    (Ok(expected), _) if nquads != expected => Err(format!(
+                        "{} canonicalized to different bytes than the corpus pins",
+                        case.rel
+                    )),
+                    (_, Ok(expected_hex)) if hex != expected_hex.trim() => Err(format!(
+                        "{} digest disagrees with its pinned value",
+                        case.rel
+                    )),
+                    _ => Ok(()),
+                }
             }
-            (Expectation::Refusal(want), Err(got)) => assert_eq!(
-                &got, want,
-                "{} was refused, but not with the discriminant the corpus pins",
+            (Expectation::Refusal(want), Err(got)) if &got == want => Ok(()),
+            (Expectation::Refusal(want), Err(got)) => Err(format!(
+                "{} was refused with {got}, not with the discriminant the corpus pins ({want})",
                 case.rel
-            ),
-            (Expectation::Golden, Err(got)) => {
-                panic!("{} must canonicalize, but was refused: {got}", case.rel)
-            }
-            (Expectation::Refusal(want), Ok(_)) => panic!(
+            )),
+            (Expectation::Golden, Err(got)) => Err(format!(
+                "{} must canonicalize, but did not: {got}",
+                case.rel
+            )),
+            (Expectation::Refusal(want), Ok(_)) => Err(format!(
                 "{} MUST be refused ({want}) — it canonicalized instead, which for a \
                  reserved-vocabulary case means the profile's collision defense is open",
                 case.rel
-            ),
+            )),
+        };
+        let record = CaseRecord::new(
+            SLICE,
+            &source,
+            &pin_of(&case, source.root),
+            case.rel.clone(),
+        )
+        .kind(match case.expect {
+            Expectation::Golden => "golden",
+            Expectation::Refusal(_) => "refusal",
+        })
+        .group(match case.expect {
+            Expectation::Golden => "golden",
+            Expectation::Refusal(_) => "refusal",
+        })
+        .observed(observed);
+        match verdict {
+            Ok(()) => record.emit(),
+            Err(failure) => {
+                record.graded(Grade::Fail, failure.as_str()).emit();
+                failures.push(failure);
+            }
         }
     }
+    assert!(
+        failures.is_empty(),
+        "{} corpus fixture(s) disagree with their pinned expectation:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 /// The relations that hold BETWEEN cases: isomorphic inputs must agree byte for byte,
@@ -880,4 +965,52 @@ fn no_corpus_golden_leaks_the_reserved_namespace_under_the_flat_presentation() {
         checked >= 15,
         "not every corpus golden was checked under the flat presentation: {checked}"
     );
+}
+
+/// An unreadable fixture pins without a digest, which is what lets the loop
+/// record it and go on, and `run_case` reports it as an error.
+#[test]
+fn an_unreadable_fixture_pins_without_a_digest_and_is_a_run_case_error() {
+    let manifest = load_manifest();
+    let readable = manifest.first().expect("the corpus holds a case");
+    let missing = Case {
+        file: corpus_root().join("no-such-fixture.trig"),
+        rel: "no-such-fixture.trig".to_owned(),
+        expect: Expectation::Golden,
+    };
+    let lost = pin_of(&missing, "vectors/rdf12-canon");
+    assert_eq!(lost.path, "vectors/rdf12-canon/no-such-fixture.trig");
+    assert_eq!(lost.digest, "");
+    assert!(run_case(&missing).is_err());
+    let kept = pin_of(readable, "vectors/rdf12-canon");
+    assert_eq!(kept.digest.len(), 64, "a readable fixture keeps its digest");
+}
+
+/// A fixture that does not parse is reported as a failure message, not a
+/// panic, so the corpus test grades it and still records every later fixture;
+/// a golden fixture of the corpus still canonicalizes.
+#[test]
+fn an_unparsable_fixture_is_an_error_and_not_a_panic() {
+    let golden = load_manifest()
+        .into_iter()
+        .find(|case| matches!(case.expect, Expectation::Golden))
+        .expect("the corpus holds a golden");
+    assert!(run_case(&golden).is_ok(), "{}", golden.rel);
+    let file = std::env::temp_dir().join(format!(
+        "purrdf-canon-unparsable-{}.trig",
+        std::process::id()
+    ));
+    std::fs::write(&file, "<a> <b> .").expect("write the unparsable fixture");
+    let broken = Case {
+        file: file.clone(),
+        rel: "unparsable.trig".to_owned(),
+        expect: Expectation::Golden,
+    };
+    let outcome = run_case(&broken);
+    std::fs::remove_file(&file).expect("remove the unparsable fixture");
+    let Err(message) = outcome else {
+        panic!("an unparsable fixture is an error");
+    };
+    assert!(message.contains("must parse"), "{message}");
+    assert!(!is_profile_refusal(&message), "{message}");
 }

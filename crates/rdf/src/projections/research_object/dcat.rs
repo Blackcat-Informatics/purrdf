@@ -253,7 +253,7 @@ impl JsonLdProfileVocabulary for DcatVocabulary {
     }
 }
 
-purrdf_lex::json_record!(impl FromJson for DcatConfig as "struct DcatConfig" {
+purrdf_model::json_record!(impl FromJson for DcatConfig as "struct DcatConfig" {
     "common" => common: required::<ResearchObjectConfig>,
     "context" => context: required::<OfflineJsonLdContext>,
     "vocabulary" => vocabulary: required::<DcatVocabulary>,
@@ -1119,9 +1119,8 @@ impl DcatDecoder<'_> {
                 .at_path(DCAT_ARTIFACT));
             }
             if require_absolute {
-                validate_absolute_iri(&id, "DCAT entity reference").map_err(|error| {
-                    ProjectionError::integrity(error.message()).at_path(DCAT_ARTIFACT)
-                })?;
+                validate_absolute_iri(&id, "DCAT entity reference")
+                    .map_err(|error| error.into_integrity().at_path(DCAT_ARTIFACT))?;
             }
             references.push(id);
         }
@@ -1293,7 +1292,7 @@ impl DcatDecoder<'_> {
 }
 
 fn validate_node_id(value: &str) -> Result<(), ProjectionError> {
-    if validate_absolute_iri(value, "DCAT graph identity").is_ok() {
+    if purrdf_iri::absolute_verdict(value) == Some(true) {
         return Ok(());
     }
     if let Some(label) = value.strip_prefix("_:")

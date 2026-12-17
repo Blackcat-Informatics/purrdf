@@ -55,6 +55,7 @@ enum OriginalCause {
     Canonical(purrdf_core::CanonError),
     Diagnostic(RdfDiagnostic),
     Profile(purrdf_validate::profile::ProfileRefusal),
+    Product(purrdf_validate::ShapesProductRefusal),
 }
 
 /// The typed half of a [`PurrdfStatus::ShapesImportError`], kept as C strings so the
@@ -87,13 +88,20 @@ impl PurrdfError {
     /// the native cause record.
     pub(crate) fn profile(refusal: purrdf_validate::profile::ProfileRefusal) -> Self {
         let mut error = Self::new(PurrdfStatus::InvalidArgument, refusal.to_string());
-        let details = error.details.get_or_insert_with(Box::default);
-        match purrdf_validate::native_error::to_json(&refusal) {
+        error.attach_fields(&refusal);
+        error
+            .details
+            .get_or_insert_with(Box::default)
+            .original_cause = Some(OriginalCause::Profile(refusal));
+        error
+    }
+
+    fn attach_fields(&mut self, cause: &dyn purrdf_lex::error::StructuredError) {
+        let details = self.details.get_or_insert_with(Box::default);
+        match purrdf_validate::native_error::to_json(cause) {
             Ok(record) => details.native_cause_json = Some(sanitized(&record.to_string())),
             Err(failure) => details.inspection_failure = Some(failure),
         }
-        details.original_cause = Some(OriginalCause::Profile(refusal));
-        error
     }
 
     /// Preserve the original native canonicalization cause while mapping host text.
@@ -216,16 +224,20 @@ impl PurrdfError {
     /// The label is taken from the codec's own `ProductDimension::label`, never
     /// re-spelled here: a second transcription of a twenty-entry pinned contract is
     /// exactly how a renamed dimension would reach C hosts under its old name.
-    pub(crate) fn product(dimension: Option<&'static str>, message: impl Into<String>) -> Self {
-        Self {
-            execution_receipt: None,
-            details: None,
-            code: PurrdfStatus::ShapesProductError,
-            message: sanitized(&message.into()),
-            dimension: dimension.map(sanitized),
-            import: None,
-            diagnostic: None,
-        }
+    pub(crate) fn product(refusal: purrdf_validate::ShapesProductRefusal) -> Self {
+        let status = if purrdf_validate::canonical::native_canonical_cause(&refusal).is_some() {
+            PurrdfStatus::CanonicalizationError
+        } else {
+            PurrdfStatus::ShapesProductError
+        };
+        let mut error = Self::new(status, refusal.to_string());
+        error.dimension = refusal.dimension_label().map(sanitized);
+        error.attach_fields(&refusal);
+        error
+            .details
+            .get_or_insert_with(Box::default)
+            .original_cause = Some(OriginalCause::Product(refusal));
+        error
     }
 
     /// Map a kernel [`RdfDiagnostic`] to a `PurrdfError` under the given C status,
@@ -334,6 +346,7 @@ impl std::error::Error for PurrdfError {
             OriginalCause::Canonical(cause) => Some(cause),
             OriginalCause::Diagnostic(diagnostic) => Some(diagnostic),
             OriginalCause::Profile(refusal) => Some(refusal),
+            OriginalCause::Product(refusal) => Some(refusal),
         }
     }
 }

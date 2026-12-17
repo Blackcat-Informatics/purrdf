@@ -248,24 +248,54 @@ impl Parser<'_> {
     /// `sh:SPARQLRule`, or an instance of a SPARQL rule template, in canonical order.
     fn rule_typed_nodes(&self) -> Result<Vec<Term>, String> {
         let templates = self.rule_templates()?;
-        let mut instances = ShaclInstances::new(self.data, self.profile);
-        let classes: Vec<Option<TermId>> = [sh::RULE_CLASS, sh::TRIPLE_RULE, sh::SPARQL_RULE]
-            .iter()
-            .map(|iri| self.data.term_id_by_iri(iri))
-            .collect();
-        let mut out: Vec<Term> = Vec::new();
-        for (subject, _, class) in self.quads_with(None, Some(rdf::TYPE), None) {
-            let is_rule = templates.contains(&class)
-                || resolve_id(self.data, &subject).is_some_and(|node| {
-                    classes
-                        .iter()
-                        .any(|class| instances.is_instance(node, *class))
-                });
-            if is_rule && !out.contains(&subject) {
-                out.push(subject);
-            }
+        let classes = [sh::RULE_CLASS, sh::TRIPLE_RULE, sh::SPARQL_RULE]
+            .map(|iri| self.data.term_id_by_iri(iri));
+        if templates.is_empty() && classes.iter().all(Option::is_none) {
+            return Ok(Vec::new());
         }
-        crate::term::sort_terms_canonical(&mut out);
+        let template_ids: ::purrdf_rdf::IdSet = templates
+            .iter()
+            .map(|term| {
+                resolve_id(self.data, term)
+                    .expect("every template is a subject read from this same dataset")
+            })
+            .collect();
+        self.typed_subjects(|instances, ty| {
+            template_ids.contains(&ty)
+                || classes
+                    .iter()
+                    .flatten()
+                    .any(|&class| instances.reaches(ty, class))
+        })
+    }
+
+    /// Test each asserted type in place. Materialize only matching subjects,
+    /// once even if more than one of their types satisfies the predicate.
+    fn typed_subjects(
+        &self,
+        mut matches: impl FnMut(&mut ShaclInstances<'_>, TermId) -> bool,
+    ) -> Result<Vec<Term>, String> {
+        let Some(rdf_type) = self.data.term_id_by_iri(rdf::TYPE) else {
+            return Ok(Vec::new());
+        };
+        let mut instances = ShaclInstances::new(self.data, self.profile);
+        let mut out = Vec::new();
+        let mut seen = ::purrdf_rdf::IdSet::default();
+        let storage = |_| {
+            self.retain_native_refusal(crate::ShapesError::Storage(StorageError::AllocationFailed))
+        };
+        for quad in
+            quads_for_pattern_ids(self.data, None, Some(rdf_type), None, GraphFilter::AnyGraph)
+        {
+            if seen.contains(&quad.s) || !matches(&mut instances, quad.o) {
+                continue;
+            }
+            seen.try_reserve(1).map_err(storage)?;
+            seen.insert(quad.s);
+            out.try_reserve(1).map_err(storage)?;
+            out.push(self.try_source_term(quad.s)?);
+        }
+        out.sort_unstable_by(crate::term::canonical_cmp);
         Ok(out)
     }
 
@@ -289,29 +319,7 @@ impl Parser<'_> {
         let Some(class) = self.data.term_id_by_iri(class) else {
             return Ok(Vec::new());
         };
-        let mut instances = ShaclInstances::new(self.data, self.profile);
-        let mut out: Vec<Term> = Vec::new();
-        let mut seen = ::purrdf_rdf::IdSet::default();
-        let storage = |_| {
-            self.retain_native_refusal(crate::ShapesError::Storage(StorageError::AllocationFailed))
-        };
-        if let Some(rdf_type) = self.data.term_id_by_iri(rdf::TYPE) {
-            for quad in
-                quads_for_pattern_ids(self.data, None, Some(rdf_type), None, GraphFilter::AnyGraph)
-            {
-                if seen.contains(&quad.s) {
-                    continue;
-                }
-                seen.try_reserve(1).map_err(storage)?;
-                seen.insert(quad.s);
-                if instances.is_instance(quad.s, Some(class)) {
-                    out.try_reserve(1).map_err(storage)?;
-                    out.push(self.try_source_term(quad.s)?);
-                }
-            }
-        }
-        out.sort_unstable_by(crate::term::canonical_cmp);
-        Ok(out)
+        self.typed_subjects(|instances, ty| instances.reaches(ty, class))
     }
 
     /// Parse every rule set, in IRI order, and resolve each one's include closure.

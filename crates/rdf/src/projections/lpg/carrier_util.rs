@@ -16,7 +16,7 @@ pub(super) struct CarrierManifest {
     pub(super) lpg_schema_version: u32,
 }
 
-purrdf_lex::json_record!(CarrierManifest as "struct CarrierManifest" {
+purrdf_model::json_record!(CarrierManifest as "struct CarrierManifest" {
     "profile" => profile: required,
     "profile_version" => profile_version: required,
     "lpg_schema_version" => lpg_schema_version: required,
@@ -60,9 +60,7 @@ pub(super) fn json_string<T: ToJson + ?Sized>(
     config: &LpgConfig,
     description: &str,
 ) -> Result<String, ProjectionError> {
-    String::from_utf8(canonical_json_bounded(value, config.limits(), description)?).map_err(
-        |error| ProjectionError::integrity(format!("JSON encoder emitted non-UTF-8: {error}")),
-    )
+    super::super::util::canonical_string_bounded(value, config.limits(), description)
 }
 
 pub(super) fn parse_json<T: FromJson + ToJson>(
@@ -77,9 +75,8 @@ pub(super) fn parse_json<T: FromJson + ToJson>(
         ))
         .at_path(path));
     }
-    let value: T = super::super::json_codec::from_slice(bytes).map_err(|error| {
-        ProjectionError::syntax(format!("parse {description}: {error}")).at_path(path)
-    })?;
+    let value: T = super::super::json_codec::from_slice(bytes)
+        .map_err(|error| ProjectionError::json_read(description, error).at_path(path))?;
     if canonical_json_bounded(&value, config.limits(), description)? != bytes {
         return Err(ProjectionError::syntax(format!(
             "{description} is not in canonical PurRDF form"

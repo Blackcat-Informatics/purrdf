@@ -35,7 +35,10 @@ impl purrdf_hash::error::StructuredError for WriteError {
 }
 crate::variant_from!(WriteError { Storage(StorageError) });
 
-fn append<S: Admission + ?Sized>(
+/// Append a JSON fragment, checking the optional total byte ceiling before growth.
+/// # Errors
+/// Returns the byte limit or the original storage refusal.
+pub fn append<S: Admission + ?Sized>(
     out: &mut String,
     piece: &str,
     maximum: Option<u64>,
@@ -60,7 +63,10 @@ fn character<S: Admission + ?Sized>(
 ) -> Result<(), WriteError> {
     append(out, ch.encode_utf8(&mut [0; 4]), maximum, memory)
 }
-fn string<S: Admission + ?Sized>(
+/// Append a quoted JSON string, escaping its contents with the selected policy.
+/// # Errors
+/// Returns the byte limit or storage refusal. A prefix may have been appended.
+pub fn string<S: Admission + ?Sized>(
     out: &mut String,
     text: &str,
     escapes: JsonEscapes,

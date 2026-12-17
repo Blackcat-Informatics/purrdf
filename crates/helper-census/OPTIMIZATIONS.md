@@ -24,9 +24,16 @@ the modes, and the crate documentation is `src/main.rs`.
 
 ## Opt-in
 
+- **Prioritize integration tests.** `--cargo-policy integration-order CRATE ...`
+  orders every integration shard by target count in the named packages, then
+  by affected target count. The graph includes normal and build dependencies
+  and each test package's direct development dependencies. Ties keep the
+  existing shard order. The command reads Cargo metadata once. It cannot
+  infer every shared fixture or host dependency, so it never skips a shard.
+
 - **Run one mode, not all.** The modes are separate and each is cheaper than a full
   gate: `--check`, `--index`, `--census JOB`, `--count JOB`, `--no-features`,
-  `--non-rust-ratchet`, `--wasm-imports FILE`, `--job-homes`, `--dump-ledger` and
+  `--non-rust-ratchet`, `--wasm-imports FILE`, `--build-dir-sizes DIR`, `--job-homes`, `--dump-ledger` and
   others listed by `--help`.
 - **Narrow the root.** `--root DIR` and `--ledger FILE` select the tree and ledger.
 - **Group or select Cargo checks.** `--cargo-policy` with no check name runs every
@@ -62,3 +69,9 @@ the tool offers.
 A whole-workspace census is the mandatory check for shared helpers and is not a
 per-edit ritual. A narrower mode is quicker and does not establish the facts of the
 others.
+
+## Assembly reports
+
+The model reader indexes request, identity and report fields once per
+object. Configuration and site names remain dynamic. The merger checks
+those keys against the request before publishing the combined report.

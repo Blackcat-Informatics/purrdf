@@ -67,6 +67,15 @@ calling `purrdf-rdf` directly because the root re-exports it.
 Prefer the streaming and writer-based entry points of the sub-crates, and the
 `_to` forms of `prepare_gts_columnar` for large GTS blobs.
 
+## Measure typed document writes
+
+Run `cargo bench -p purrdf --bench document_counts -- --counts` on Linux
+with user instruction counters available. The benchmark measures TOML,
+XML and YAML reads and writes and SHACL Rust generation. It retains the output
+through each window, checks decoded records or generated field counts
+afterward and excludes input construction. Set `PURRDF_DOCUMENT_ROWS`
+and `PURRDF_DOCUMENT_SAMPLES` to vary the workload and sample count.
+
 ## Trade-offs
 
 The facade compiles every module, which costs build time and not run-time

@@ -62,6 +62,7 @@ use purrdf_shacl_conformance::file_iri;
 use purrdf_shapes::data::ShaclData;
 use purrdf_shapes::shapes::from_dataset_with_prefixes;
 use purrdf_shapes::{apply_rules, engine, text_ingest};
+use purrdf_testkit::cases::{self, CaseRecord, Grade, RowUnit, SliceRecord, Source};
 
 /// The rules corpus, under the workspace root.
 fn rules_dir() -> PathBuf {
@@ -124,10 +125,17 @@ fn load(case: &Case) -> Result<(purrdf_shapes::shapes::Shapes, Arc<RdfDataset>),
 }
 
 /// Run one case to a pass (`Ok`) / fail-with-reason (`Err`) verdict.
-fn run_case(case: &Case) -> Result<(), String> {
+/// Run `case`; `observed` ends as what the engine did: a refusal until the
+/// rules ran, then a refusal or an inferred graph.
+fn run_case(case: &Case, observed: &mut &'static str) -> Result<(), String> {
     let (shapes, projected) = load(case)?;
     let data = ShaclData::new(Arc::clone(&projected), Arc::clone(&projected), None);
     let outcome = apply_rules(&data, &shapes);
+    *observed = if outcome.is_err() {
+        "refused:evaluation"
+    } else {
+        "inferred-graph"
+    };
 
     if case.expect_err {
         return match outcome {
@@ -216,6 +224,68 @@ fn discover() -> Vec<Case> {
     cases
 }
 
+// ── Case records ───────────────────────────────────────────────────────────────
+
+/// The matrix row the rules slice reconciles with.
+const ROW: &str = "SHACL Rules";
+/// The pySHACL commit the vendored DASH rules cases are converted from.
+const DASH_COMMIT: &str = "5b46638cadde2e32efaed0ee53fc2545d5c0a179";
+/// The cases converted from the DASH rules tests; the rest are first-party.
+const DASH_CASES: [&str; 7] = [
+    "rectangle-sparql",
+    "classify-square-sparql",
+    "rectangle-triple",
+    "square-triple",
+    "functions-permutations",
+    "person2schema",
+    "schema2person",
+];
+/// The slice of the rules corpus.
+const SLICE: &str = "shacl/rules";
+
+fn emit_slice() {
+    SliceRecord::rust(
+        SLICE,
+        ROW,
+        "rules case",
+        "rules case",
+        RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+}
+
+/// One record per rules case: an `err-*` case observes a refusal, the others
+/// an inferred graph.
+fn emit_case(case: &Case, grade: Grade, reason: String, observed: &str) {
+    let pin = cases::pin(&case.input_path);
+    let vendored = DASH_CASES.contains(&case.name.as_str());
+    CaseRecord::new(
+        SLICE,
+        &Source {
+            origin: if vendored {
+                "RDFLib/pySHACL DASH rules tests"
+            } else {
+                "first-party"
+            },
+            root: "vectors/shacl/af/rules",
+            revision: if vendored { DASH_COMMIT } else { "first-party" },
+            profile: purrdf_shapes::ShaclProfile::LEGACY.id(),
+        },
+        &pin,
+        case.name.clone(),
+    )
+    .kind(if case.expect_err {
+        "rules refusal"
+    } else {
+        "rules inference"
+    })
+    .group("rules")
+    .observed(observed)
+    .graded(grade, reason)
+    .emit();
+}
+
 // ── Harness ────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -240,8 +310,17 @@ fn rules_conformance() {
     let mut passed = 0usize;
     let mut xfailed = 0usize;
 
+    emit_slice();
     for case in &cases {
-        let verdict = run_case(case);
+        let mut observed = "refused:load";
+        let verdict = run_case(case, &mut observed);
+        let (grade, reason) = match (&verdict, xfail.get(case.name.as_str())) {
+            (Ok(()), None) => (Grade::Pass, String::new()),
+            (Err(_), Some(why)) => (Grade::Xfail, (*why).to_owned()),
+            (Ok(()), Some(why)) => (Grade::Xpass, (*why).to_owned()),
+            (Err(e), None) => (Grade::Fail, e.lines().next().unwrap_or_default().to_owned()),
+        };
+        emit_case(case, grade, reason, observed);
         match (verdict, xfail.get(case.name.as_str())) {
             (Ok(()), None) => passed += 1,
             (Err(_), Some(_)) => xfailed += 1,

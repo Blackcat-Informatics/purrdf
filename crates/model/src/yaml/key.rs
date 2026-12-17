@@ -10,11 +10,10 @@ use crate::{ModelError, ModelPath, Scalar};
 #[derive(Debug)]
 pub(super) enum Refusal {
     Repeated { first: usize, repeated: usize },
-    Number,
     CollectionKey,
     NullOption,
     Depth { limit: usize },
-    Output { limit: usize },
+    Output { attempted: u128, limit: usize },
 }
 
 impl fmt::Display for Refusal {
@@ -24,11 +23,10 @@ impl fmt::Display for Refusal {
                 f,
                 "YAML key at byte {repeated} repeats the key at byte {first}"
             ),
-            Self::Number => f.write_str("number is not representable by the selected type"),
             Self::CollectionKey => f.write_str("a YAML model key must be a scalar"),
             Self::NullOption => f.write_str("a present YAML option cannot encode as null"),
             Self::Depth { limit } => write!(f, "YAML output depth exceeds {limit}"),
-            Self::Output { limit } => write!(f, "YAML document output exceeds {limit} bytes"),
+            Self::Output { limit, .. } => write!(f, "YAML document output exceeds {limit} bytes"),
         }
     }
 }
@@ -38,11 +36,10 @@ impl std::error::Error for Refusal {}
 impl purrdf_hash::error::StructuredError for Refusal {
     purrdf_hash::error_visit! {
         Repeated { first, repeated } => "yaml-model-duplicate-key" { "first" => ByteCount(*first as u128), "repeated" => ByteCount(*repeated as u128) },
-        Number => "yaml-model-number-range" {},
         CollectionKey => "yaml-model-collection-key" {},
         NullOption => "yaml-model-null-option" {},
         Depth { limit } => "yaml-model-depth" { "limit" => Unsigned(*limit as u128) },
-        Output { limit } => "yaml-model-output" { "limit" => ByteCount(*limit as u128) },
+        Output { attempted, limit } => "yaml-model-output" { "attempted" => ByteCount(*attempted), "limit" => ByteCount(*limit as u128) },
     }
 }
 
@@ -53,7 +50,7 @@ enum Key {
     Negative(i128),
     Nonnegative(u128),
     Float(u64),
-    Text(String),
+    Text(Cow<'static, str>),
 }
 
 #[derive(Default)]
@@ -80,11 +77,12 @@ impl Keys {
                 Scalar::Unsigned(value) => Key::Nonnegative(*value),
                 Scalar::Float32(value) => Key::Float(float_key(f64::from(*value))),
                 Scalar::Float64(value) => Key::Float(float_key(*value)),
-                Scalar::Text(value) => Key::Text(memory.string(value).map_err(store)?),
+                Scalar::Text(value) => Key::Text(path.retain_name(value, memory).map_err(store)?),
                 Scalar::Char(value) => Key::Text(
                     memory
                         .string(value.encode_utf8(&mut [0; 4]))
-                        .map_err(store)?,
+                        .map_err(store)?
+                        .into(),
                 ),
                 Scalar::Bytes(_) => {
                     return Err(ModelError::mismatch(
@@ -107,7 +105,7 @@ impl Keys {
                 ));
             }
             let payload = match &key {
-                Key::Text(text) => text.capacity(),
+                Key::Text(Cow::Owned(text)) => text.capacity(),
                 _ => 0,
             };
             let total = self

@@ -2093,6 +2093,30 @@ fn the_corpus_matches_its_pinned_expectations() {
         .iter()
         .filter(|case| case.band != Band::NotApplicable)
         .count();
+    let slice = "sparql/governors";
+    purrdf_testkit::cases::SliceRecord::rust(
+        slice,
+        "SPARQL execution governors",
+        "pinned case",
+        "band",
+        purrdf_testkit::cases::RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    let pin = purrdf_testkit::cases::pin(&corpus_root().join("manifest.tsv"));
+    let source = purrdf_testkit::cases::Source {
+        origin: "first-party",
+        root: "vectors/sparql-governors",
+        revision: "first-party",
+        profile: "WD-sparql12-query-20261119",
+    };
+    for case in &cases {
+        purrdf_testkit::cases::CaseRecord::new(slice, &source, &pin, case.name.clone())
+            .kind(purrdf_testkit::cases::token(&format!("{:?}", case.source)))
+            .group(purrdf_testkit::cases::token(&format!("{:?}", case.band)))
+            .observed(purrdf_testkit::cases::token(&case.outcome))
+            .emit();
+    }
     println!(
         "GOVERNOR-CORPUS: passed {} total {} bands {bands}",
         cases.len(),

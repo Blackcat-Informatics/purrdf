@@ -6,7 +6,7 @@ use std::{borrow::Cow, slice};
 use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_lex::json::{
     Value,
-    record::{DecodeError, JsonKey, Record, Within},
+    record::{DecodeError, FromJson as _, JsonKey, Record, Within},
 };
 use purrdf_model::{
     Compound, Decode, Describe, Description, DescriptionFn, Event, FieldDescription, ModelError,
@@ -49,6 +49,13 @@ fn record_label(name: Option<&str>) -> Result<&'static str, DecodeError> {
     match name {
         Some("Record") => Ok("conformance record"),
         Some("Observation") => Ok("conformance observation"),
+        Some("Input") => Ok("inventory input"),
+        Some("ServiceInput") => Ok("inventory service input"),
+        Some("ExpectedSpec") => Ok("inventory expected outcome"),
+        Some("Suite") => Ok("catalog suite"),
+        Some("Artifact") => Ok("reviewed artifact"),
+        Some("Case") => Ok("independent case review"),
+        Some("Index") => Ok("independent review registry"),
         _ => Err(DecodeError::custom("a conformance JSON record")),
     }
 }
@@ -145,6 +152,18 @@ impl<'de> Projection<'de, '_> {
                     .as_str()
                     .ok_or_else(|| DecodeError::invalid_type(value, "a string"))?;
                 return Ok(Event::Scalar(Scalar::Text(Cow::Borrowed(text))));
+            }
+            // The registry revision is u32 and the suite count is usize.
+            // Lex keeps the destination's name and the native pointer width.
+            Shape::Unsigned(32) => {
+                return Ok(Event::Scalar(Scalar::Unsigned(
+                    u32::from_json(value)?.into(),
+                )));
+            }
+            Shape::Unsigned(64) => {
+                return Ok(Event::Scalar(Scalar::Unsigned(
+                    usize::from_json(value)? as u128
+                )));
             }
             Shape::Bool => {
                 let boolean = value

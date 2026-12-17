@@ -2452,14 +2452,36 @@ pub(crate) fn build(
     build_form(request, CoverageForm::Dense)
 }
 
+/// Only emitters consume the per-class property maps and fragment templates.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Emit,
+    Report,
+}
+
+pub(crate) fn reports(
+    request: &SchemaCompileRequest<'_>,
+    form: CoverageForm,
+) -> Result<SchemaSurface, SchemaCompileError> {
+    build_inner(request, form, Purpose::Report)
+}
+
+pub(crate) fn build_form(
+    request: &SchemaCompileRequest<'_>,
+    form: CoverageForm,
+) -> Result<SchemaSurface, SchemaCompileError> {
+    build_inner(request, form, Purpose::Emit)
+}
+
 /// Build the relation and the coverage report in the stated form.
 #[allow(
     clippy::too_many_lines,
     reason = "one pass over the sorted schema rows, dispatching each axiom kind"
 )]
-pub(crate) fn build_form(
+fn build_inner(
     request: &SchemaCompileRequest<'_>,
     form: CoverageForm,
+    purpose: Purpose,
 ) -> Result<SchemaSurface, SchemaCompileError> {
     let union = RdfDataset::union(&[request.ontology(), request.shapes().shapes_dataset.as_ref()])?;
     let mut rows = dataset_rows(&union);
@@ -2991,6 +3013,7 @@ pub(crate) fn build_form(
         &supertypes,
         &class_axioms,
         form,
+        purpose,
     )
 }
 

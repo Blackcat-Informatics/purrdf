@@ -17,8 +17,15 @@ use crate::handles::PurrdfDataset;
 use crate::handles::into_handle;
 use crate::status::PurrdfStatus;
 
-fn projection_error(error: &ProjectionError) -> PurrdfError {
-    PurrdfError::new(PurrdfStatus::InvalidArgument, error.to_string())
+fn projection_error(error: ProjectionError) -> PurrdfError {
+    let storage = error.storage_error();
+    let message = error.to_string();
+    let diagnostic = purrdf_validate::native_error::diagnostic("rdf-projection", error, storage);
+    PurrdfError::from_owned_diagnostic_with_message(
+        PurrdfStatus::InvalidArgument,
+        diagnostic,
+        &message,
+    )
 }
 
 /// Project a frozen RDF dataset into a canonical deterministic USTAR carrier.
@@ -70,12 +77,11 @@ pub unsafe extern "C" fn purrdf_project(
 
             let profile = cstr_to_str(profile)?
                 .parse::<ProjectionProfile>()
-                .map_err(|error| projection_error(&error))?;
+                .map_err(projection_error)?;
             let config_bytes = std::slice::from_raw_parts(config_json, config_len);
-            let config = ProjectionConfig::from_json(config_bytes)
-                .map_err(|error| projection_error(&error))?;
+            let config = ProjectionConfig::from_json(config_bytes).map_err(projection_error)?;
             let outcome = project_archive(PurrdfDataset::dataset(dataset), profile, &config)
-                .map_err(|error| projection_error(&error))?;
+                .map_err(projection_error)?;
 
             let archive = into_handle(PurrdfBuffer::from(outcome.archive));
             let ledger = into_handle(PurrdfBuffer::from(
@@ -137,20 +143,19 @@ pub unsafe extern "C" fn purrdf_project_with_assets(
 
             let profile = cstr_to_str(profile)?
                 .parse::<ProjectionProfile>()
-                .map_err(|error| projection_error(&error))?;
+                .map_err(projection_error)?;
             let config_bytes = std::slice::from_raw_parts(config_json, config_len);
-            let config = ProjectionConfig::from_json(config_bytes)
-                .map_err(|error| projection_error(&error))?;
+            let config = ProjectionConfig::from_json(config_bytes).map_err(projection_error)?;
             let assets_bytes = std::slice::from_raw_parts(assets_archive, assets_len);
             let assets = RoCrateAssets::from_ustar(assets_bytes, config.limits())
-                .map_err(|error| projection_error(&error))?;
+                .map_err(projection_error)?;
             let outcome = project_archive_with_assets(
                 PurrdfDataset::dataset(dataset),
                 profile,
                 &config,
                 &assets,
             )
-            .map_err(|error| projection_error(&error))?;
+            .map_err(projection_error)?;
 
             let archive = into_handle(PurrdfBuffer::from(outcome.archive));
             let ledger = into_handle(PurrdfBuffer::from(
@@ -204,13 +209,11 @@ pub unsafe extern "C" fn purrdf_lift(
 
             let profile = cstr_to_str(profile)?
                 .parse::<LiftProfile>()
-                .map_err(|error| projection_error(&error))?;
+                .map_err(projection_error)?;
             let config_bytes = std::slice::from_raw_parts(config_json, config_len);
-            let config = ProjectionConfig::from_json(config_bytes)
-                .map_err(|error| projection_error(&error))?;
+            let config = ProjectionConfig::from_json(config_bytes).map_err(projection_error)?;
             let archive = std::slice::from_raw_parts(archive, archive_len);
-            let outcome = lift_archive(archive, profile, &config)
-                .map_err(|error| projection_error(&error))?;
+            let outcome = lift_archive(archive, profile, &config).map_err(projection_error)?;
 
             let dataset = into_handle(PurrdfDataset::new(outcome.dataset));
             let ledger = into_handle(PurrdfBuffer::from(

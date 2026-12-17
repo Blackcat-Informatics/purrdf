@@ -68,7 +68,7 @@ use purrdf_shacl_conformance as shacl_corpora;
 
 use std::collections::BTreeMap;
 
-use shacl_corpora::report_grading::run_validate_case;
+use shacl_corpora::report_grading::run_validate_case_observed;
 use shacl_corpora::{
     W3C_PROPOSED_UNINCLUDED, W3C_SUBSET_CASES, W3C_SUITE_COMMIT, W3C_TOTAL_CASES, w3c_cases,
     w3c_proposed_cases,
@@ -105,6 +105,15 @@ const SPEC_CONTRADICTED: &[(&str, &str)] = &[];
 const SPEC_CONTRADICTED_COUNT: usize = 0;
 
 /// The law the vendored W3C entries are graded under: the Recommendation they test.
+/// The pySHACL commit the vendored DASH tests of `vectors/shacl/af` come from.
+const DASH_COMMIT: &str = "5b46638cadde2e32efaed0ee53fc2545d5c0a179";
+/// The `af/` entries this repository authors, whatever else the directory holds.
+const AF_FIRST_PARTY: [&str; 3] = [
+    "node-by-expression-001",
+    "node-expr-shnex-001",
+    "node-expr-shnex-002",
+];
+
 /// The first-party `af/` seam exercises SHACL-AF, which the Recommendation does not
 /// define, and keeps the compatibility law.
 const LAW: purrdf_shapes::ShaclProfile = purrdf_shapes::ShaclProfile::REC_20170720;
@@ -128,6 +137,12 @@ struct Graded {
     section: String,
     first_party: bool,
     result: Result<(), String>,
+    /// What the engine did, independent of the grade.
+    observed: &'static str,
+    /// The file that declares the entry.
+    file: std::path::PathBuf,
+    /// The dated law the entry is graded under.
+    profile: &'static str,
 }
 
 /// Every discovered case, graded exactly once per harness binary.
@@ -144,11 +159,17 @@ fn graded() -> &'static [Graded] {
         std::panic::set_hook(Box::new(|_| {}));
         let graded = tests
             .iter()
-            .map(|tc| Graded {
-                id: tc.id.clone(),
-                section: tc.section.clone(),
-                first_party: tc.first_party,
-                result: run_validate_case(tc),
+            .map(|tc| {
+                let (result, observed) = run_validate_case_observed(tc);
+                Graded {
+                    id: tc.id.clone(),
+                    section: tc.section.clone(),
+                    first_party: tc.first_party,
+                    result,
+                    observed,
+                    file: tc.shapes_path.clone(),
+                    profile: tc.profile.id(),
+                }
             })
             .collect();
         std::panic::set_hook(default_hook);
@@ -256,6 +277,63 @@ fn scope_line() -> String {
         .scoreboard_line(SCOPE_LABEL, SCOPE_FAILED_LABEL)
 }
 
+// ── Case records ──────────────────────────────────────────────────────────────
+
+/// The matrix row both approved slices reconcile with.
+const ROW: &str = "SHACL Core + SHACL-SPARQL";
+
+/// The vendored W3C entries, the first-party `af/` seam and the proposed
+/// entries no manifest includes, each its own slice: the first two make up the
+/// row, the third is reported beside it.
+fn emit_case_records(graded: &[Graded]) {
+    use purrdf_testkit::cases::{self, CaseRecord, RowUnit, SliceRecord, Source};
+    let engine = env!("CARGO_PKG_VERSION");
+    let xfail: BTreeMap<&str, &str> = XFAIL.iter().copied().collect();
+    let spec: BTreeMap<&str, &str> = SPEC_CONTRADICTED.iter().copied().collect();
+    for (slice, unit) in [
+        ("shacl10/w3c", RowUnit::Case),
+        ("shacl10/af", RowUnit::Case),
+    ] {
+        SliceRecord::rust(
+            slice,
+            ROW,
+            "sht:Validate entry",
+            "manifest section",
+            unit,
+            engine,
+        )
+        .emit();
+    }
+    for g in graded {
+        let (slice, origin, revision) = if g.first_party {
+            if AF_FIRST_PARTY.iter().any(|stem| g.id.ends_with(stem)) {
+                ("shacl10/af", "first-party SHACL-AF seam", "first-party")
+            } else {
+                ("shacl10/af", "RDFLib/pySHACL DASH tests", DASH_COMMIT)
+            }
+        } else {
+            ("shacl10/w3c", "W3C data-shapes", W3C_SUITE_COMMIT)
+        };
+        let source = Source {
+            origin,
+            root: "vectors/shacl",
+            revision,
+            profile: g.profile,
+        };
+        let (grade, reason) = w3c_earl::record_grade(
+            &g.result,
+            xfail.get(g.id.as_str()).copied(),
+            spec.get(g.id.as_str()).copied(),
+        );
+        CaseRecord::new(slice, &source, &cases::pin(&g.file), g.id.clone())
+            .kind("sht:Validate")
+            .group(g.section.clone())
+            .observed(g.observed)
+            .graded(grade, reason)
+            .emit();
+    }
+}
+
 // ── The harness ───────────────────────────────────────────────────────────────
 
 #[test]
@@ -276,6 +354,7 @@ fn w3c_shacl_conformance() {
         XFAIL.len()
     );
     println!("  {}", scope_line());
+    emit_case_records(tests);
 
     assert!(
         board.errors.is_empty(),
@@ -313,8 +392,36 @@ fn w3c_shacl_proposed_unincluded_files() {
     assert_eq!(cases.len(), W3C_PROPOSED_UNINCLUDED.len());
     let mut errors: Vec<String> = Vec::new();
     let mut passed = 0usize;
+    let slice = "shacl10/proposed";
+    purrdf_testkit::cases::SliceRecord::rust(
+        slice,
+        ROW,
+        "sht:Validate entry",
+        "manifest section",
+        purrdf_testkit::cases::RowUnit::Apart,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
     for tc in &cases {
-        match run_validate_case(tc) {
+        let (result, observed) = run_validate_case_observed(tc);
+        let (grade, reason) = w3c_earl::record_grade(&result, None, None);
+        purrdf_testkit::cases::CaseRecord::new(
+            slice,
+            &purrdf_testkit::cases::Source {
+                origin: "W3C data-shapes (sht:proposed, not included)",
+                root: "vectors/shacl",
+                revision: W3C_SUITE_COMMIT,
+                profile: tc.profile.id(),
+            },
+            &purrdf_testkit::cases::pin(&tc.shapes_path),
+            tc.id.clone(),
+        )
+        .kind("sht:Validate")
+        .group(tc.section.clone())
+        .observed(observed)
+        .graded(grade, reason)
+        .emit();
+        match result {
             Ok(()) => passed += 1,
             Err(e) => errors.push(format!("FAIL [{id}] (proposed): {e}", id = tc.id)),
         }

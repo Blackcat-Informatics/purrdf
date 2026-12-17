@@ -110,7 +110,8 @@ pub enum KindSpec {
 }
 
 /// A named group of fields read and written together by element.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, crate::Model)]
+#[model(crate = crate)]
 pub struct RecordSpec {
     /// The stable record identifier.
     pub id: u32,
@@ -121,7 +122,8 @@ pub struct RecordSpec {
 }
 
 /// The admitted codes of enum fields.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, crate::Model)]
+#[model(crate = crate)]
 pub struct DictionarySpec {
     /// The stable dictionary identifier.
     pub id: u32,
@@ -132,7 +134,8 @@ pub struct DictionarySpec {
 }
 
 /// One admitted enum code.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, crate::Model)]
+#[model(crate = crate)]
 pub struct EntrySpec {
     /// The stored code.
     pub code: u64,
@@ -178,7 +181,8 @@ pub struct PlacementSpec {
 }
 
 /// A reserved bit range.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, crate::Model)]
+#[model(crate = crate)]
 pub struct RegionSpec {
     /// The first reserved bit.
     pub bit_offset: u64,

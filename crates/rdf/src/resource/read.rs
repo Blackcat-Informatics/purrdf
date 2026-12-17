@@ -17,7 +17,7 @@ use super::{
 /// A read of the declared fields in one already selected graph.
 pub struct ResourceReader<'a, D: DatasetView> {
     view: &'a D,
-    mapping: &'a Mapping<'a>,
+    pub(super) mapping: &'a Mapping<'a>,
     subject: D::Id,
     class_assertion: (D::Id, D::Id),
     graph: GraphMatch<D::Id>,
@@ -25,6 +25,7 @@ pub struct ResourceReader<'a, D: DatasetView> {
     graph_value: &'a purrdf_core::GraphSelector,
     predicates: Vec<Option<D::Id>>,
     taken: Vec<bool>,
+    originals: Option<Vec<OriginalField>>,
     lists: Vec<ListSpine>,
     list_predicates: [Option<D::Id>; 2],
     cell_ids: Vec<D::Id>,
@@ -32,7 +33,7 @@ pub struct ResourceReader<'a, D: DatasetView> {
 
 purrdf_hash::debug_non_exhaustive!(['a, D: DatasetView] ResourceReader<'a, D> { subject, graph });
 
-type SelectedField<'a, Id> = (Field<'a>, Option<Id>);
+type SelectedField<'a, Id> = (usize, Field<'a>, Option<Id>);
 
 struct CountedObjects<Id> {
     first: Option<Id>,
@@ -71,7 +72,7 @@ fn read_inner<D: DatasetView, T: ResourceModel>(
     Ok(Some(ReadResource { value, statements }))
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct OriginalField {
     pub(super) objects: Vec<TermValue>,
     pub(super) cells: Vec<ListCell>,
@@ -91,26 +92,16 @@ pub(super) fn read_for_edit<D: DatasetView, T: ResourceModel>(
         let Some(mut reader) = open_reader(view, mapping, reference)? else {
             return Ok(None);
         };
+        let mut fields = Vec::new();
+        Memory::new(&mut Resident).reserve(&mut fields, mapping.fields().len())?;
+        fields.resize_with(mapping.fields().len(), OriginalField::default);
+        reader.originals = Some(fields);
         let value = T::read(&mut reader)?;
         reader.finish()?;
-        let mut fields = Vec::new();
-        for (index, field) in mapping.fields().iter().enumerate() {
-            let cells = reader
-                .lists
-                .iter_mut()
-                .find(|spine| spine.field == field.name)
-                .map_or_else(Vec::new, |spine| std::mem::take(&mut spine.cells));
-            let mut objects = Vec::new();
-            for id in reader.objects(reader.predicates[index]) {
-                Resident::push(&mut objects, term(view, id)?)?;
-            }
-            super::edit::sort_terms(&mut objects)?;
-            Resident::push(&mut fields, OriginalField { objects, cells })?;
-        }
-        Ok(Some(EditRead {
-            value,
-            original: fields,
-        }))
+        let original = reader
+            .originals
+            .ok_or(Fault::Mapping("missing edit state"))?;
+        Ok(Some(EditRead { value, original }))
     })
     .map_err(ReadError::Dataset)?
 }
@@ -145,6 +136,8 @@ fn open_reader<'a, D: DatasetView, T>(
     }
     let mut predicates = Vec::new();
     let mut taken = Vec::new();
+    Memory::new(&mut Resident).reserve(&mut predicates, mapping.fields().len())?;
+    Memory::new(&mut Resident).reserve(&mut taken, mapping.fields().len())?;
     for field in mapping.fields() {
         Resident::push(&mut predicates, lookup(view, field.predicate)?)?;
         Resident::push(&mut taken, false)?;
@@ -159,6 +152,7 @@ fn open_reader<'a, D: DatasetView, T>(
         graph_value: reference.graph(),
         predicates,
         taken,
+        originals: None,
         lists: Vec::new(),
         list_predicates: [None; 2],
         cell_ids: Vec::new(),
@@ -166,8 +160,7 @@ fn open_reader<'a, D: DatasetView, T>(
 }
 
 fn lookup<D: DatasetView>(view: &D, iri: &str) -> Result<Option<D::Id>, ReadError<D::ReadError>> {
-    view.term_id_by_value(&TermValue::Iri(text(iri)?))
-        .map_err(ReadError::Dataset)
+    view.find_iri(iri, ReadError::Dataset)
 }
 
 fn exists<D: DatasetView>(
@@ -216,7 +209,7 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
         &mut self,
         name: &'static str,
     ) -> Result<V, ReadError<D::ReadError>> {
-        let (field, predicate) = self.field(name, Cardinality::Scalar)?;
+        let (index, field, predicate) = self.field(name, Cardinality::Scalar)?;
         let CountedObjects { first, count } = self.count_objects(predicate)?;
         let id = first.filter(|_| count == 1).ok_or_else(|| {
             self.field_fault(
@@ -227,7 +220,7 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
                 },
             )
         })?;
-        self.value(&field, id)
+        self.value(index, &field, id)
     }
 
     /// Read zero or one value.
@@ -238,7 +231,7 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
         &mut self,
         name: &'static str,
     ) -> Result<Option<V>, ReadError<D::ReadError>> {
-        let (field, predicate) = self.field(name, Cardinality::Optional)?;
+        let (index, field, predicate) = self.field(name, Cardinality::Optional)?;
         let CountedObjects { first, count } = self.count_objects(predicate)?;
         if count > 1 {
             return Err(self.field_fault(
@@ -249,7 +242,7 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
                 },
             ));
         }
-        first.map(|id| self.value(&field, id)).transpose()
+        first.map(|id| self.value(index, &field, id)).transpose()
     }
 
     /// Read an unordered set, returned in native term order.
@@ -260,16 +253,17 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
         &mut self,
         name: &'static str,
     ) -> Result<Vec<V>, ReadError<D::ReadError>> {
-        let (field, predicate) = self.field(name, Cardinality::Set)?;
+        let (index, field, predicate) = self.field(name, Cardinality::Set)?;
         let mut terms = Vec::new();
         for id in self.objects(predicate) {
             Resident::push(&mut terms, term(self.view, id)?)?;
         }
         self.view.checked_read(|_| ()).map_err(ReadError::Dataset)?;
-        terms.sort_unstable();
-        terms.dedup();
+        super::edit::sort_terms(&mut terms)?;
         let mut values = Vec::new();
+        Memory::new(&mut Resident).reserve(&mut values, terms.len())?;
         for term in terms {
+            self.capture(index, &term)?;
             let value = V::from_term(term, field.value, self.graph())
                 .map_err(|error| self.field_fault(&field, FieldFault::Value(error)))?;
             Resident::push(&mut values, value)?;
@@ -286,7 +280,7 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
         &mut self,
         name: &'static str,
     ) -> Result<Vec<V>, ReadError<D::ReadError>> {
-        let (field, predicate) = self.field(name, Cardinality::List)?;
+        let (index, field, predicate) = self.field(name, Cardinality::List)?;
         let CountedObjects { first, count } = self.count_objects(predicate)?;
         let head = first.filter(|_| count == 1).ok_or_else(|| {
             self.field_fault(
@@ -334,6 +328,11 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
             Resident::push(&mut self.cell_ids, cell)?;
         }
         self.view.checked_read(|_| ()).map_err(ReadError::Dataset)?;
+        if let Some(originals) = &mut self.originals {
+            originals[index].cells = cells;
+            Resident::push(&mut originals[index].objects, term(self.view, head)?)?;
+            return Ok(values);
+        }
         let spine = ListSpine {
             field: field.name,
             predicate: text(field.predicate)?,
@@ -359,7 +358,7 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
         if std::mem::replace(&mut self.taken[index], true) {
             return Err(self.field_fault(field, FieldFault::Binding));
         }
-        Ok((*field, self.predicates[index]))
+        Ok((index, *field, self.predicates[index]))
     }
 
     fn objects(&self, predicate: Option<D::Id>) -> impl Iterator<Item = D::Id> + '_ {
@@ -386,12 +385,22 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
             .map_err(ReadError::Dataset)?
     }
 
+    fn capture(&mut self, index: usize, term: &TermValue) -> Result<(), Fault> {
+        if let Some(originals) = &mut self.originals {
+            Resident::push(&mut originals[index].objects, term.try_clone()?)?;
+        }
+        Ok(())
+    }
+
     fn value<V: ResourceTerm>(
-        &self,
+        &mut self,
+        index: usize,
         field: &Field<'_>,
         id: D::Id,
     ) -> Result<V, ReadError<D::ReadError>> {
-        self.convert(field, term(self.view, id)?)
+        let value = term(self.view, id)?;
+        self.capture(index, &value)?;
+        self.convert(field, value)
     }
 
     fn convert<V: ResourceTerm>(

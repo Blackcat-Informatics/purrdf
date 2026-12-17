@@ -150,9 +150,9 @@ enum Part {
 #[test]
 fn namespace_prefixes_and_attribute_order_do_not_change_the_mixed_model() {
     #[derive(Model)]
-    struct DerivedDocument {
-        plain: String,
-        qualified: String,
+    struct DerivedDocument<'a> {
+        plain: Cow<'a, str>,
+        qualified: &'a str,
         body: Vec<Part>,
     }
 
@@ -192,7 +192,9 @@ fn namespace_prefixes_and_attribute_order_do_not_change_the_mixed_model() {
         decode::<Document<Vec<Part>>>(&codec, &output, BYTES).unwrap(),
         doc
     );
-    let derived: DerivedDocument = decode(&codec, PREFIXED, BYTES).unwrap();
+    let derived: DerivedDocument<'_> = decode(&codec, PREFIXED, BYTES).unwrap();
+    assert!(matches!(derived.plain, Cow::Owned(_)));
+    assert_eq!(derived.qualified, "qualified");
     let mut again = Vec::new();
     encode(&codec, &derived, &mut again).unwrap();
     assert_eq!(again, output);

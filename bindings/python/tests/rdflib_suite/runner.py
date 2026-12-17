@@ -120,7 +120,7 @@ def main() -> int:
         f"--rootdir={_VENDOR_DIR}",
         f"--confcutdir={_VENDOR_DIR}",
         "--continue-on-collection-errors",
-        "-q",
+        "-q", "-rfExXsp",
         *files,
     ]
     exit_code = pytest.main(args, plugins=[plugin])

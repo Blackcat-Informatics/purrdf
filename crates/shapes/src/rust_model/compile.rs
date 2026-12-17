@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use std::fmt;
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 use purrdf_core::{FastMap, FastSet, GraphSelector, RdfDataset};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
@@ -35,6 +38,8 @@ pub enum Representation {
     Float,
     /// Canonical double-precision XSD float.
     Double,
+    /// Canonical XSD hex or base64 binary as one byte string.
+    Binary,
     /// Native reference to the single declared class in the selected graph.
     Reference,
 }
@@ -67,6 +72,7 @@ pub struct RustModels<'a> {
     names: FastMap<String, String>,
     fields: FastMap<String, Vec<ModelField>>,
     shapes: &'a Shapes,
+    prepared: OnceLock<crate::engine::PreparedShapes>,
 }
 
 impl<'a> RustModels<'a> {
@@ -100,10 +106,13 @@ impl<'a> RustModels<'a> {
     /// violations are returned in the report.
     pub fn validate(
         &self,
-        data: &RdfDataset,
+        data: &Arc<RdfDataset>,
         graph: &GraphSelector,
     ) -> Result<ValidationReport, RustModelError> {
-        validate_resource_graph(data, graph, self.shapes)
+        let prepared = self
+            .prepared
+            .get_or_init(|| crate::engine::PreparedShapes::new(Arc::new(self.shapes.clone())));
+        validate_resource_graph(data, graph, prepared)
     }
 }
 
@@ -279,6 +288,11 @@ fn value<'a>(
             "u128"
         }
         Some(Representation::Float) if datatype == XsdDatatype::Float => "f32",
+        Some(Representation::Binary)
+            if matches!(datatype, XsdDatatype::HexBinary | XsdDatatype::Base64Binary) =>
+        {
+            "::purrdf::model::Bytes"
+        }
         Some(Representation::Double) if datatype == XsdDatatype::Double => "f64",
         _ => return Err("the Rust scalar does not match the declared datatype"),
     };
@@ -359,7 +373,6 @@ struct Field<'a> {
     name: String,
     predicate: &'a str,
     cardinality: &'static str,
-    method: &'static str,
     wrapper: &'static str,
     value: Value<'a>,
 }
@@ -480,10 +493,10 @@ pub fn compile_rust_models<'a>(
                 continue;
             }
             let value = value(property, declarations, preference, &names).map_err(error)?;
-            let (cardinality, method, wrapper) = match (lower, upper) {
-                (1, 1) => ("Scalar", "scalar", ""),
-                (0, 1) => ("Optional", "optional", "Option"),
-                _ => ("Set", "set", "Vec"),
+            let (cardinality, wrapper) = match (lower, upper) {
+                (1, 1) => ("Scalar", ""),
+                (0, 1) => ("Optional", "Option"),
+                _ => ("Set", "Vec"),
             };
             let name = symbol("field_", predicate, &mut names_used)?;
             model_fields.push(ModelField {
@@ -494,7 +507,6 @@ pub fn compile_rust_models<'a>(
                 name,
                 predicate,
                 cardinality,
-                method,
                 wrapper,
                 value,
             });
@@ -513,6 +525,7 @@ pub fn compile_rust_models<'a>(
         names,
         fields,
         shapes: request.shapes(),
+        prepared: OnceLock::new(),
     })
 }
 
@@ -523,9 +536,9 @@ fn rendered(arguments: fmt::Arguments<'_>) -> Result<String, StorageError> {
 fn push(out: &mut String, arguments: fmt::Arguments<'_>) -> Result<(), StorageError> {
     let mut resident = Resident;
     let mut memory = Memory::resume(&mut resident, out.capacity());
-    let text = memory.format(&arguments)?;
-    memory.push_str(out, &text)?;
-    memory.release_string(text)
+    let mut result = Ok(());
+    memory.append_text(out, |sink| result = sink.write_fmt(arguments))?;
+    result.map_err(|_| StorageError::FormattingFailed)
 }
 
 fn emit_type(
@@ -536,7 +549,9 @@ fn emit_type(
 ) -> Result<(), StorageError> {
     push(
         out,
-        format_args!("/// RDF resource mapped to {class:?}.\npub struct {name} {{\n"),
+        format_args!(
+            "/// RDF resource mapped to {class:?}.\n#[derive(::purrdf::model::Model)]\n#[model(crate = ::purrdf::model, resource = ::purrdf::resource)]\npub struct {name} {{\n"
+        ),
     )?;
     for field in fields {
         let Field {
@@ -546,24 +561,22 @@ fn emit_type(
             value,
             ..
         } = field;
-        let ty = match value {
-            Value::Native => Memory::new(&mut Resident).string("::purrdf::TermValue")?,
-            Value::Literal(_, rust) => {
-                rendered(format_args!("::purrdf::resource::ModelLiteral<{rust}>"))?
-            }
-            Value::Reference(_, rust) => {
-                rendered(format_args!("::purrdf::resource::ResourceRef<{rust}>"))?
-            }
+        let (kind, argument, close) = match value {
+            Value::Native => ("NativeTerm", "", ""),
+            Value::Literal(_, rust) => ("ModelLiteral<", *rust, ">"),
+            Value::Reference(_, rust) => ("ResourceRef<", *rust, ">"),
+        };
+        let (open, end) = if wrapper.is_empty() {
+            ("", "")
+        } else {
+            ("<", ">")
         };
         push(
             out,
-            format_args!("    /// Native predicate {predicate:?}.\n"),
+            format_args!(
+                "    /// Native predicate {predicate:?}.\n    pub {name}: {wrapper}{open}::purrdf::resource::{kind}{argument}{close}{end},\n"
+            ),
         )?;
-        if wrapper.is_empty() {
-            push(out, format_args!("    pub {name}: {ty},\n"))?;
-        } else {
-            push(out, format_args!("    pub {name}: {wrapper}<{ty}>,\n"))?;
-        }
     }
     push(
         out,
@@ -600,46 +613,10 @@ fn emit_type(
             )?,
         }
     }
-    let reader_arg = if fields.is_empty() {
-        "_reader"
-    } else {
-        "reader"
-    };
-    let writer_arg = if fields.is_empty() {
-        "_writer"
-    } else {
-        "writer"
-    };
     push(
         out,
         format_args!(
-            "        ];\n        ::purrdf::resource::Mapping::new({class:?}, FIELDS)\n    }}\n}}\nimpl ::purrdf::resource::ResourceModel for {name} {{\n    fn read<D: ::purrdf::DatasetView>({reader_arg}: &mut ::purrdf::resource::ResourceReader<'_, D>) -> Result<Self, ::purrdf::resource::ReadError<D::ReadError>> {{\n        Ok(Self {{\n"
+            "        ];\n        ::purrdf::resource::Mapping::new({class:?}, FIELDS)\n    }}\n}}\n"
         ),
-    )?;
-    for Field { name, method, .. } in fields {
-        push(
-            out,
-            format_args!("            {name}: reader.{method}({name:?})?,\n"),
-        )?;
-    }
-    push(
-        out,
-        format_args!(
-            "        }})\n    }}\n    fn write(&self, {writer_arg}: &mut ::purrdf::resource::ResourceWriter<'_>) -> Result<(), ::purrdf::resource::Fault> {{\n"
-        ),
-    )?;
-    for Field { name, method, .. } in fields {
-        if *method == "optional" {
-            push(
-                out,
-                format_args!("        writer.{method}({name:?}, self.{name}.as_ref())?;\n"),
-            )?;
-        } else {
-            push(
-                out,
-                format_args!("        writer.{method}({name:?}, &self.{name})?;\n"),
-            )?;
-        }
-    }
-    push(out, format_args!("        Ok(())\n    }}\n}}\n"))
+    )
 }

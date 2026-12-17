@@ -15,7 +15,7 @@
 //! so worker threads are included. The counting allocator lives in its own
 //! binary because it adds work to every allocation the instruction counts would
 //! otherwise include. Output lines are
-//! `allocs <quads> <row id> allocations=<n> requested_bytes=<n> retained_bytes=<n> witness=<count>`.
+//! `allocs <quads> <row id> allocations=<n> requested_bytes=<n> retained_bytes=<n> peak_bytes=<n> witness=<count>`.
 
 use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 
@@ -53,10 +53,11 @@ fn main() {
                 );
             }
             println!(
-                "allocs {quads} {id} allocations={} requested_bytes={} retained_bytes={} witness={}",
+                "allocs {quads} {id} allocations={} requested_bytes={} retained_bytes={} peak_bytes={} witness={}",
                 measured.allocations,
                 measured.requested_bytes,
                 measured.retained_bytes,
+                measured.peak_working_bytes,
                 expected.count
             );
         }

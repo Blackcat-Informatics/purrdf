@@ -198,13 +198,13 @@ impl OboGraphsConfig {
     }
 }
 
-purrdf_lex::json_record!(OboGraphsVocabulary as "struct OboGraphsVocabulary" {
+purrdf_model::json_record!(OboGraphsVocabulary as "struct OboGraphsVocabulary" {
     "rdf" => rdf: required,
     "owl" => owl: required,
     "metadata" => metadata: required,
 });
 
-purrdf_lex::json_record!(impl FromJson for OboGraphsConfig as "struct OboGraphsConfig" {
+purrdf_model::json_record!(impl FromJson for OboGraphsConfig as "struct OboGraphsConfig" {
     "graph_id" => graph_id: required::<String>,
     "vocabulary" => vocabulary: required,
     "limits" => limits: required,

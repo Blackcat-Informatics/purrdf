@@ -28,6 +28,7 @@
 mod corpus;
 
 use purrdf_core::FastMap;
+use purrdf_testkit::cases::{CaseRecord, Grade, RowUnit, SliceRecord, Source};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -55,6 +56,9 @@ const SKIP_TRAITS: &[&str] = &[];
 /// Genuine engine gaps: entries expected to produce the WRONG verdict, each
 /// with a reason. A passing xfail fails the harness.
 const XFAIL: &[(&str, &str)] = &[];
+
+/// The slice of the shexTest validation manifest.
+const SLICE: &str = "shex/validation";
 
 // ── vocabulary ──────────────────────────────────────────────────────────────
 
@@ -302,11 +306,16 @@ fn read_sem_acts(url: &str) -> Result<Vec<SemAct>, String> {
 /// Validate one entry with the shexTest-shaped options: the Test extension is
 /// registered, any `sht:semActs` fire as start actions, and any
 /// `sht:shapeExterns` schema resolves the entry's `EXTERNAL` shapes.
+///
+/// When the exact and the plain AST paths return different verdicts the entry
+/// was loaded and validated, so `observed` records the disagreement rather
+/// than a load refusal.
 fn validate_entry(
     entry: &Entry,
     schema: &ExactSchema,
     data: &RdfDataset,
     associations: &[(TermValue, ShapeSelector)],
+    observed: &mut Observed,
 ) -> Result<ResultShapeMap, String> {
     let extern_acts = match &entry.sem_acts_url {
         Some(url) => read_sem_acts(url)?,
@@ -333,6 +342,7 @@ fn validate_entry(
     let plain =
         validate_with(schema.schema(), data, associations, &options).expect("validation finishes");
     if exact != plain {
+        *observed = Observed::PathsDisagree;
         return Err(format!(
             "the exact and the plain AST paths disagree: {exact:?} vs {plain:?}"
         ));
@@ -372,7 +382,11 @@ fn json_node_to_value(node: &str) -> TermValue {
 
 /// Run a `sht:map`-driven entry: validate every association in the map JSON
 /// and compare each verdict to the results JSON.
-fn run_shape_map_entry(entry: &Entry, caches: &mut Caches) -> Result<(), String> {
+fn run_shape_map_entry(
+    entry: &Entry,
+    caches: &mut Caches,
+    observed: &mut Observed,
+) -> Result<(), String> {
     let schema = caches.schema(&entry.schema_url)?;
     let data = caches.dataset(&entry.data_url)?;
     let map_url = entry.map_url.as_deref().expect("map url");
@@ -388,7 +402,13 @@ fn run_shape_map_entry(entry: &Entry, caches: &mut Caches) -> Result<(), String>
             ShapeSelector::Label(shape.to_owned()),
         ));
     }
-    let outcome = validate_entry(entry, &schema, &data, &associations)?;
+    let outcome = validate_entry(entry, &schema, &data, &associations, observed)?;
+    *observed = verdict_of(
+        outcome
+            .entries
+            .iter()
+            .map(|entry| entry.status == ConformanceStatus::Conformant),
+    );
 
     let result_url = entry
         .result_url
@@ -429,8 +449,65 @@ fn run_shape_map_entry(entry: &Entry, caches: &mut Caches) -> Result<(), String>
     Ok(())
 }
 
+/// What the engine did with one manifest entry, independent of its grade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Observed {
+    /// The entry carries a trait the engine does not implement and was not run.
+    Skipped,
+    /// The schema, data or map could not be loaded, so no verdict exists.
+    RefusedLoad,
+    /// Every association conformed.
+    Conformant,
+    /// Every association failed to conform.
+    Nonconformant,
+    /// Some associations conformed and some did not.
+    Mixed,
+    /// The entry validated no association.
+    Empty,
+    /// The exact and the plain AST validation paths returned different
+    /// verdicts, so the entry has no single verdict.
+    PathsDisagree,
+}
+
+impl Observed {
+    /// The observed-outcome token of the case record.
+    const fn token(self) -> &'static str {
+        match self {
+            Self::Skipped => "skipped",
+            Self::RefusedLoad => "refused:load",
+            Self::Conformant => "conformant",
+            Self::Nonconformant => "nonconformant",
+            Self::Mixed => "mixed",
+            Self::Empty => "empty",
+            Self::PathsDisagree => "paths-disagree",
+        }
+    }
+}
+
+/// The observed outcome of a set of association verdicts.
+fn verdict_of(verdicts: impl Iterator<Item = bool>) -> Observed {
+    let (mut conformant, mut nonconformant) = (false, false);
+    for verdict in verdicts {
+        if verdict {
+            conformant = true;
+        } else {
+            nonconformant = true;
+        }
+    }
+    match (conformant, nonconformant) {
+        (true, false) => Observed::Conformant,
+        (false, true) => Observed::Nonconformant,
+        (true, true) => Observed::Mixed,
+        (false, false) => Observed::Empty,
+    }
+}
+
 /// Run a focus/shape entry; `Ok(())` when the verdict matches expectation.
-fn run_focus_entry(entry: &Entry, caches: &mut Caches) -> Result<(), String> {
+fn run_focus_entry(
+    entry: &Entry,
+    caches: &mut Caches,
+    observed: &mut Observed,
+) -> Result<(), String> {
     let schema = caches.schema(&entry.schema_url)?;
     let data = caches.dataset(&entry.data_url)?;
     let focus = entry.focus.clone().ok_or("entry without sht:focus")?;
@@ -438,8 +515,13 @@ fn run_focus_entry(entry: &Entry, caches: &mut Caches) -> Result<(), String> {
         .shape
         .clone()
         .map_or(ShapeSelector::Start, ShapeSelector::Label);
-    let outcome = validate_entry(entry, &schema, &data, &[(focus, selector)])?;
+    let outcome = validate_entry(entry, &schema, &data, &[(focus, selector)], observed)?;
     let conformant = outcome.all_conformant();
+    *observed = if conformant {
+        Observed::Conformant
+    } else {
+        Observed::Nonconformant
+    };
     if conformant == entry.expect_conformant {
         Ok(())
     } else if entry.expect_conformant {
@@ -470,22 +552,69 @@ fn validation_conformance() {
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let mut trait_totals: BTreeMap<String, (usize, usize)> = BTreeMap::new();
 
+    SliceRecord::rust(
+        SLICE,
+        "ShEx 2.1 validation",
+        "manifest entry",
+        "manifest",
+        RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    let manifest_pin =
+        purrdf_testkit::cases::pin(&corpus::shex_test().join("validation/manifest.ttl"));
+    let source = Source {
+        origin: "shexTest",
+        root: "vectors/shexTest",
+        revision: "v2.1.0",
+        profile: "shex-2.1",
+    };
     for id in ids {
         let entry = read_entry(&manifest, id);
+        let record = CaseRecord::new(SLICE, &source, &manifest_pin, entry.name.clone())
+            .kind(if entry.expect_conformant {
+                "sht:ValidationTest"
+            } else {
+                "sht:ValidationFailure"
+            })
+            .group("validation");
         if let Some(skip) = entry
             .traits
             .iter()
             .find(|t| SKIP_TRAITS.contains(&t.as_str()))
         {
+            record
+                .observed(Observed::Skipped.token())
+                .graded(Grade::Skipped, format!("trait {skip} is not implemented"))
+                .emit();
             *skipped.entry(skip.clone()).or_default() += 1;
             continue;
         }
+        // What the engine did: a refusal until a verdict exists.
+        let mut engine_verdict = Observed::RefusedLoad;
         let outcome = if entry.map_url.is_some() {
-            run_shape_map_entry(&entry, &mut caches)
+            run_shape_map_entry(&entry, &mut caches, &mut engine_verdict)
         } else {
-            run_focus_entry(&entry, &mut caches)
+            run_focus_entry(&entry, &mut caches, &mut engine_verdict)
         };
         let ok = outcome.is_ok();
+        let ledgered = xfail.get(entry.name.as_str()).copied();
+        let observed = engine_verdict.token();
+        match (ok, ledgered) {
+            (true, None) => record.observed(observed).emit(),
+            (false, Some(why)) => record.observed(observed).graded(Grade::Xfail, why).emit(),
+            (true, Some(_)) => record.observed(observed).graded(Grade::Xpass, "").emit(),
+            (false, None) => record
+                .observed(observed)
+                .graded(
+                    Grade::Fail,
+                    outcome
+                        .as_ref()
+                        .err()
+                        .map_or("", |e| e.lines().next().unwrap_or_default()),
+                )
+                .emit(),
+        }
         for t in &entry.traits {
             let slot = trait_totals.entry(t.clone()).or_default();
             slot.0 += 1;
@@ -516,7 +645,9 @@ fn validation_conformance() {
         board,
         "  entries {ENTRY_COUNT} | attempted {attempted} | pass {passed} | xfail {} | fail {} | skipped {skipped_total}",
         xfailed.len(),
-        unexpected.len(),
+        // A stale XFAIL entry (one that now passes) is graded XPASS, which
+        // the inventory reconciles as a failure; the printed count agrees.
+        unexpected.len() + stale_xfails.len(),
     );
     for (trait_name, count) in &skipped {
         let _ = writeln!(board, "  skip[{trait_name}] = {count}");

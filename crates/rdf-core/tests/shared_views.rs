@@ -600,6 +600,24 @@ fn mutable_freeze_obeys_caller_limits_and_preserves_the_effective_rdf() {
         let refused = mutable.freeze_with_limits(limits).unwrap_err();
         assert_eq!(refused.code, "view-retention-limit");
         assert!(refused.message.contains(name), "{refused:?}");
+        let cause = purrdf_testkit::error_capture::Capture::read(&refused)
+            .child("attachments")
+            .child("native_cause");
+        use purrdf_hash::error::ErrorValue;
+        assert!(matches!(cause.field("dimension"), ErrorValue::Text(value) if value == name));
+        match (cause.field("actual"), cause.field("limit")) {
+            (ErrorValue::ByteCount(actual), ErrorValue::ByteCount(limit))
+                if name.ends_with("bytes") =>
+            {
+                assert_eq!(actual, limit + 1);
+            }
+            (ErrorValue::Unsigned(actual), ErrorValue::Unsigned(limit))
+                if !name.ends_with("bytes") =>
+            {
+                assert_eq!(actual, limit + 1);
+            }
+            _ => panic!("wrong retention operands for {name}"),
+        }
         assert_eq!(mutable.work_stats(), before, "{name}: refused publication");
         let compacted = mutable.freeze_with_limits(exact).unwrap();
         assert_eq!(surface(&compacted), surface(&snapshot));
@@ -839,6 +857,33 @@ fn admission_limits_cover_sources_payload_rows_terms_and_derived_graph_text() {
     ] {
         assert!(CompositeDatasetView::new(vec![source.clone()], limits).is_err());
     }
+    let name = TermValue::iri("http://example.org/graph");
+    let compact = |max_auxiliary_bytes| {
+        CompositeSource::from_compact_graph(
+            &source,
+            Some(&name),
+            ViewLimits {
+                max_auxiliary_bytes,
+                ..ViewLimits::default()
+            },
+        )
+    };
+    assert_eq!(compact(0).unwrap_err().code, "view-retention-limit");
+    let limits = ViewLimits::default();
+    let view = CompositeDatasetView::from_shared_sources(
+        vec![compact(limits.max_auxiliary_bytes).unwrap()],
+        limits,
+    )
+    .unwrap();
+    let shared = CompositeDatasetView::from_shared_sources(
+        vec![
+            CompositeSource::new(source.clone())
+                .with_graph_placement(GraphPlacement::Selected(Some(name))),
+        ],
+        limits,
+    )
+    .unwrap();
+    assert_eq!(surface(&view), surface(&shared));
     let large_graph = TermValue::iri(format!("http://example.org/{}", "g".repeat(8192)));
     for limits in [
         ViewLimits {

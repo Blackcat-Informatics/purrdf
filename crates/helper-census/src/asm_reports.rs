@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::process::ExitCode;
 
-use purrdf_lex::json::{self, Value, record::Record};
+use purrdf_lex::json::{self, Value};
 
 #[derive(Clone)]
 struct Request {
@@ -18,7 +18,7 @@ struct Request {
     configurations: Vec<String>,
     sites: Vec<String>,
 }
-purrdf_lex::json_record!(Request as "assembly aggregation request" {
+purrdf_model::json_record!(Request as "assembly aggregation request" {
     "directory" => directory: required,
     "schema" => schema: required,
     "source" => source: required,
@@ -34,7 +34,7 @@ struct Identity {
     manifest: String,
     compiler: String,
 }
-purrdf_lex::json_record!(Identity as "assembly measurement identity" {
+purrdf_model::json_record!(Identity as "assembly measurement identity" {
     "schema" => schema: required,
     "source" => source: required,
     "manifest" => manifest: required,
@@ -83,8 +83,10 @@ fn merge(request: &Request, receipt: &str, reports: Vec<(String, Value)>) -> Res
     }
     let mut merged = BTreeMap::new();
     for (path, report) in reports {
-        let mut record =
-            Record::new(&report, "assembly report").map_err(|error| format!("{path}: {error}"))?;
+        let index =
+            purrdf_model::json::index(&report, "assembly report", &["identity", "status", "cells"])
+                .map_err(|error| format!("{path}: {error}"))?;
+        let mut record = index.reader().map_err(|error| format!("{path}: {error}"))?;
         let identity: Identity = record
             .required("identity")
             .map_err(|error| format!("{path}: {error}"))?;

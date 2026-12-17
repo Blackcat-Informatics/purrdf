@@ -20,6 +20,12 @@ struct LabeledCount(Label, #[model(default)] u16);
 #[test]
 fn native_yaml_round_trips_derived_positional_models() {
     let yaml = Yaml::default();
+    let names: [Cow<'_, str>; 3] = yaml.decode(r#"["a", 'b', "c\n"]"#).unwrap();
+    assert!(matches!(
+        names,
+        [Cow::Borrowed("a"), Cow::Borrowed("b"), Cow::Owned(_)]
+    ));
+    assert_eq!(names[2], "c\n");
     let expected = LabeledCount(Label("example".to_owned()), 17);
     assert_eq!(
         yaml.decode::<LabeledCount>("[example, 17]\n").unwrap(),
@@ -507,4 +513,16 @@ fn adapter_scratch_cannot_escape_native_allocation_admission() {
     assert_eq!(output, b"");
     assert_eq!(yaml.encode(&Wrapped(1), &mut output).unwrap().documents, 1);
     assert_eq!(output, b"---\n7\n");
+}
+
+/// A quoted scalar that fits the document budget must fit including its delimiters.
+#[test]
+fn verbatim_strings_fit_the_complete_spelling_budget() {
+    let mut yaml = Yaml::default();
+    yaml.write.max_allocation_bytes = 110_000;
+    let values = ["a".repeat(10_000), "b".repeat(30_015)];
+    let mut output = Vec::new();
+    yaml.encode(&values, &mut output).unwrap();
+    let restored: [String; 2] = yaml.decode(std::str::from_utf8(&output).unwrap()).unwrap();
+    assert_eq!(restored, values);
 }

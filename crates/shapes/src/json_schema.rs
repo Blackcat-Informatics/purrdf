@@ -1405,7 +1405,7 @@ impl<'a> SchemaCompileRequest<'a> {
     /// [`SchemaCompileError::CoverageMemoryLimit`] when the request states a
     /// memory limit the relation exceeds.
     pub fn coverage_report(&self) -> Result<SchemaCoverageReport, SchemaCompileError> {
-        Ok(crate::schema_surface::build(self)?.report)
+        Ok(crate::schema_surface::reports(self, CoverageForm::Dense)?.report)
     }
 
     /// Derive the coverage manifest in sparse form: a default decision per
@@ -1425,7 +1425,7 @@ impl<'a> SchemaCompileRequest<'a> {
     /// [`SchemaCompileError::CoverageMemoryLimit`] when the relation exceeds
     /// the stated memory limit.
     pub fn sparse_coverage_report(&self) -> Result<SchemaSparseCoverageReport, SchemaCompileError> {
-        let surface = crate::schema_surface::build_form(self, CoverageForm::Sparse)?;
+        let surface = crate::schema_surface::reports(self, CoverageForm::Sparse)?;
         // INVARIANT: a build in the sparse form always fills the sparse report.
         Ok(surface
             .sparse
@@ -1448,7 +1448,7 @@ impl<'a> SchemaCompileRequest<'a> {
     pub fn class_expression_report(
         &self,
     ) -> Result<SchemaClassExpressionReport, SchemaCompileError> {
-        Ok(crate::schema_surface::build_form(self, CoverageForm::Relation)?.class_expressions)
+        Ok(crate::schema_surface::reports(self, CoverageForm::Relation)?.class_expressions)
     }
 }
 
@@ -1876,7 +1876,7 @@ pub fn compile_schema_with_class_expressions(
     control: &mut purrdf_core::CanonicalizationControl<'_>,
 ) -> Result<(SchemaCompilation, SchemaClassExpressionReport), SchemaCompileError> {
     let key = request.compilation_key(control)?;
-    let surface = crate::schema_surface::build_form(request, CoverageForm::Dense)?;
+    let surface = crate::schema_surface::build(request)?;
     let compiled = compile_from_surface(request, &surface)?;
     Ok((
         SchemaCompilation {

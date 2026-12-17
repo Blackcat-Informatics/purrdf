@@ -27,6 +27,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use purrdf_core::xsd_regex;
+use purrdf_testkit::cases::{CaseRecord, Grade, RowUnit, SliceRecord, Source};
 
 const CORPUS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/corpus/xsd-regex");
 
@@ -275,6 +276,15 @@ fn run(case: &Case) -> Result<(), String> {
     }
 }
 
+/// What the engine does with the case, whatever the case expects.
+fn observe(case: &Case) -> &'static str {
+    match xsd_regex::compile(&case.pattern, &case.flags) {
+        Err(_) => "refused:compile",
+        Ok(re) if re.is_match(&case.subject) => "matched",
+        Ok(_) => "unmatched",
+    }
+}
+
 #[test]
 fn xsd_regex_corpus_is_green() {
     let files = corpus_files();
@@ -285,9 +295,47 @@ fn xsd_regex_corpus_is_green() {
 
     let total = cases.len();
     let mut failures: Vec<String> = Vec::new();
+    SliceRecord::rust(
+        "xsd-regex/first-party",
+        "XSD/XPath regExp (first-party corpus)",
+        "corpus line",
+        "corpus file",
+        RowUnit::Case,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .emit();
+    let source = Source {
+        origin: "first-party, XSD Part 2 G and F&O 3.1 5.6",
+        root: "crates/rdf-core/corpus/xsd-regex",
+        revision: "first-party",
+        profile: "xsd-regexp",
+    };
     for case in &cases {
-        if let Err(message) = run(case) {
-            failures.push(message);
+        let outcome = run(case);
+        let kind = match &case.expectation {
+            Expectation::Match => "match",
+            Expectation::NoMatch => "nomatch",
+            Expectation::Error(_) => "error",
+        };
+        let observed = observe(case);
+        let pin = purrdf_testkit::cases::pin(&Path::new(CORPUS_DIR).join(&case.file));
+        let record = CaseRecord::new(
+            "xsd-regex/first-party",
+            &source,
+            &pin,
+            format!("{}:{}", case.file, case.line),
+        )
+        .kind(kind)
+        .group(case.file.clone());
+        match outcome {
+            Ok(()) => record.observed(observed).emit(),
+            Err(message) => {
+                record
+                    .observed(observed)
+                    .graded(Grade::Fail, message.lines().next().unwrap_or_default())
+                    .emit();
+                failures.push(message);
+            }
         }
     }
     let passed = total - failures.len();

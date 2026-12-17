@@ -15,6 +15,7 @@
 
 mod codec;
 mod cost;
+mod edit;
 mod model;
 mod parse;
 mod profile;
