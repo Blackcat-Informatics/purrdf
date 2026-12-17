@@ -1154,6 +1154,11 @@ pub enum SchemaCompileError {
     /// The destination of a streamed document refused a write. The destination
     /// then holds an incomplete document, which the caller discards.
     Sink(purrdf_hash::error::IoFailure),
+    /// A document envelope has no definitions object to stream into.
+    EnvelopeLayout {
+        /// The document whose envelope lacks one.
+        document: &'static str,
+    },
     /// Two distinct ontology resources map to the same emitted key.
     DefinitionCollision {
         /// Colliding `$defs` key.
@@ -1194,6 +1199,7 @@ impl purrdf_hash::error::StructuredError for SchemaCompileError {
         },
         Namespace { iri, reason } => "schema-compile-namespace" { "iri" => Iri(iri), "reason" => Text(reason) },
         Sink(cause) => "schema-compile-sink" { "cause" => Cause(cause) },
+        EnvelopeLayout { document } => "schema-compile-envelope-layout" { "document" => Code(document) },
         DefinitionCollision { key, first, second } => "schema-compile-definition-collision" {
             "key" => Text(key), "first" => Text(first), "second" => Text(second)
         },
@@ -1248,6 +1254,9 @@ impl std::fmt::Display for SchemaCompileError {
                 write!(f, "cannot project ontology resource {iri}: {reason}")
             }
             Self::Sink(cause) => write!(f, "cannot write the streamed schema: {cause}"),
+            Self::EnvelopeLayout { document } => {
+                write!(f, "the {document} envelope has no definitions object")
+            }
             Self::DefinitionCollision { key, first, second } => write!(
                 f,
                 "distinct ontology resources {first} and {second} share schema definition key {key:?}"
@@ -1963,8 +1972,11 @@ impl SchemaCompileRequest<'_> {
     ///
     /// # Errors
     ///
-    /// As [`compile_schema`], without the emission estimate and without the
-    /// request's memory limit, which the emission that follows enforces.
+    /// As [`compile_schema`], without the emission estimate: the request's
+    /// memory limit bounds the relation here, and
+    /// [`SchemaRelationSurface::compile`] adds the estimate of the schema it
+    /// holds. [`SchemaRelationSurface::stream`] holds no schema and adds no
+    /// estimate.
     pub fn assemble_relation(
         &self,
         control: &mut purrdf_core::CanonicalizationControl<'_>,
@@ -1995,6 +2007,31 @@ impl SchemaRelationSurface<'_, '_> {
     pub fn compile(&self) -> Result<CompiledSchema, SchemaCompileError> {
         compile_from_surface(self.request, &self.surface)
     }
+
+    /// Materialize one document and the losses, holding the whole document as
+    /// one string: the figure to compare a streamed document against within
+    /// the same output format.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::compile`].
+    pub fn compile_document(
+        &self,
+        document: SchemaDocument,
+    ) -> Result<MaterializedDocument, SchemaCompileError> {
+        let (defs, losses) = materialize_definitions(self.request, &self.surface)?;
+        let text = render_document(defs, self.request.namespaces(), document)?;
+        Ok(MaterializedDocument { text, losses })
+    }
+}
+
+/// One materialized document and the losses recorded while emitting it.
+#[derive(Debug, Clone)]
+pub struct MaterializedDocument {
+    /// The document, pretty-printed with a trailing newline.
+    pub text: String,
+    /// Every dropped, un-mappable construct, as [`CompiledSchema::losses`].
+    pub losses: LossLedger,
 }
 
 /// The bytes of a JSON value held as a tree: one [`Value`] per node, each key
@@ -2185,15 +2222,15 @@ fn surface_projection<'a>(
     })
 }
 
-fn compile_from_surface(
+/// Emit every definition of the request into a map, after the memory limit
+/// admits the relation and, for an ontology-complete compilation, an estimate
+/// of the schema emitted from it.
+fn materialize_definitions(
     request: &SchemaCompileRequest<'_>,
     surface: &SchemaSurface,
-) -> Result<CompiledSchema, SchemaCompileError> {
+) -> Result<(Map<String, Value>, LossLedger), SchemaCompileError> {
     let projection = surface_projection(request);
     if let Some(limit) = request.coverage_memory_limit() {
-        // The relation fit the limit before it was built; its bytes and, for
-        // an ontology-complete compilation, an estimate of the schema emitted
-        // from it are compared with the limit before the schema is emitted.
         let emission_bytes = match request.mode() {
             SchemaSurfaceMode::ShapedOnly => 0,
             SchemaSurfaceMode::OntologyComplete => {
@@ -2202,22 +2239,31 @@ fn compile_from_surface(
         };
         surface.relation.enforce(limit, emission_bytes)?;
     }
-    match request.mode() {
-        SchemaSurfaceMode::ShapedOnly => {
-            compile_with_value_vocab(request.shapes(), request.namespaces(), projection.as_ref())
-        }
-        SchemaSurfaceMode::OntologyComplete => {
-            let mut defs: Map<String, Value> = Map::new();
-            let losses = emit_surface(
-                request.shapes(),
-                request.namespaces(),
-                projection.as_ref(),
-                surface,
-                &mut defs,
-            )?;
-            render_documents(defs, request.namespaces(), losses)
-        }
-    }
+    let mut defs: Map<String, Value> = Map::new();
+    let losses = match request.mode() {
+        SchemaSurfaceMode::ShapedOnly => emit_shaped(
+            request.shapes(),
+            request.namespaces(),
+            projection.as_ref(),
+            &mut defs,
+        )?,
+        SchemaSurfaceMode::OntologyComplete => emit_surface(
+            request.shapes(),
+            request.namespaces(),
+            projection.as_ref(),
+            surface,
+            &mut defs,
+        )?,
+    };
+    Ok((defs, losses))
+}
+
+fn compile_from_surface(
+    request: &SchemaCompileRequest<'_>,
+    surface: &SchemaSurface,
+) -> Result<CompiledSchema, SchemaCompileError> {
+    let (defs, losses) = materialize_definitions(request, surface)?;
+    render_documents(defs, request.namespaces(), losses)
 }
 
 /// Compile a parsed [`Shapes`] graph, optionally projecting *value vocabularies*
@@ -2334,6 +2380,22 @@ fn emit_surface<D: Definitions>(
     ctx.record_entries(node_expression_deactivation_losses(shapes));
     emit_definitions(shapes, ns, &vocab_enums, Some(surface), &mut ctx, defs)?;
     Ok(ctx.ledger)
+}
+
+/// Serialize the definitions as one document.
+fn render_document(
+    defs: Map<String, Value>,
+    ns: &Namespaces,
+    document: SchemaDocument,
+) -> Result<String, SchemaCompileError> {
+    match document {
+        SchemaDocument::JsonSchema => {
+            let mut schema = root_schema(ns);
+            schema["$defs"] = crate::json_model::object(defs);
+            Ok(to_pretty(&schema))
+        }
+        SchemaDocument::OpenApi => Ok(to_pretty(&openapi_doc(defs)?)),
+    }
 }
 
 /// Serialize the definitions once in each dialect. Move the tree out of the

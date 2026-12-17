@@ -145,12 +145,13 @@ fn a_refusing_sink_is_reported_and_a_sink_with_room_is_not() {
     assert_eq!(done.bytes, text.len() as u64);
 }
 
-/// The memory limit of a request bounds the relation alone for a streamed
-/// document, since the schema is never held: a limit under the relation is
-/// refused, and the limit the materialized path refuses for its emission
-/// estimate is admitted.
+/// The memory limit of a request bounds the relation when it is assembled, so
+/// a streamed document, which holds no schema, is refused only below the
+/// relation: the limit at the relation's own size is admitted, and the same
+/// limit refuses the materialized compilation, whose emission estimate does
+/// not fit.
 #[test]
-fn the_memory_limit_of_a_streamed_document_bounds_the_relation_only() {
+fn a_streamed_document_is_admitted_at_the_relation_size_that_refuses_materializing() {
     let fixture = Corpus::scaled(8).fixture();
     let refused = stream_schema_relation(
         &fixture.request().with_coverage_memory_limit(1 << 10),
@@ -159,24 +160,106 @@ fn the_memory_limit_of_a_streamed_document_bounds_the_relation_only() {
         &mut Vec::new(),
     )
     .expect_err("a one KiB limit is under the relation");
-    assert!(matches!(
-        refused,
-        SchemaCompileError::CoverageMemoryLimit {
-            emission_bytes: 0,
-            ..
-        }
-    ));
-    let relation = match refused {
-        SchemaCompileError::CoverageMemoryLimit { required, .. } => required,
-        other => panic!("{other:?}"),
+    let SchemaCompileError::CoverageMemoryLimit {
+        required,
+        emission_bytes: 0,
+        ..
+    } = refused
+    else {
+        panic!("expected the relation refusal, found {refused:?}");
     };
+    let at_relation = fixture.request().with_coverage_memory_limit(required);
     stream_schema_relation(
-        &fixture.request().with_coverage_memory_limit(relation),
+        &at_relation,
         &mut control(),
         SchemaDocument::OpenApi,
         &mut Vec::new(),
     )
-    .expect("the relation's own size is admitted");
+    .expect("the relation's own size is admitted for a streamed document");
+    let materialized = compile_schema_relation(&at_relation, &mut control())
+        .expect_err("the same limit leaves no room for the materialized schema");
+    assert!(matches!(
+        materialized,
+        SchemaCompileError::CoverageMemoryLimit { emission_bytes, .. } if emission_bytes > 0
+    ));
+}
+
+/// A request that selects the shaped surface and projects a value vocabulary
+/// streams the same documents the materialized compilation builds, with the
+/// vocabulary's enumeration definition and the reference to it.
+#[test]
+fn a_shaped_request_with_a_value_vocabulary_streams_its_enumeration() {
+    const TURTLE: &str = r#"
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        @prefix v: <https://example.org/vocab/> .
+        @prefix m: <https://example.org/marker/> .
+        v:Stability a m:AbstractIndividualType .
+        v:stable a v:Stability ; rdfs:label "Stable" ; rdfs:comment "A stable term." .
+        v:deprecated a v:Stability .
+        v:ThingShape a sh:NodeShape ;
+            sh:targetClass v:Thing ;
+            sh:property [ sh:path v:stability ; sh:class v:Stability ; sh:minCount 1 ] .
+    "#;
+    let dataset =
+        purrdf_rdf::parse_dataset(TURTLE.as_bytes(), "text/turtle", None).expect("Turtle");
+    let shapes = purrdf_shapes::shapes::from_dataset(&dataset).expect("shapes");
+    let namespaces = purrdf_shapes::json_schema::Namespaces::new(
+        "v",
+        &[("v".to_owned(), "https://example.org/vocab/".to_owned())],
+    )
+    .expect("namespaces");
+    let vocab = purrdf_shapes::json_schema::ValueVocab::new(
+        "https://example.org/marker/AbstractIndividualType",
+    );
+    let projection = purrdf_shapes::json_schema::ValueVocabProjection {
+        vocab: &vocab,
+        ontology: dataset.as_ref(),
+    };
+    let request = SchemaCompileRequest::from_value_vocab_projection(
+        &shapes,
+        &namespaces,
+        &projection,
+        purrdf_shapes::json_schema::SchemaSurfaceMode::ShapedOnly,
+    );
+    let built = compile_schema_relation(&request, &mut control()).expect("materialized");
+    assert!(
+        built.compiled.schema_json.contains("\"StabilityEnum\""),
+        "the fixture projects the enumeration"
+    );
+    let relation = request.assemble_relation(&mut control()).expect("assembly");
+    for (document, expected) in [
+        (SchemaDocument::JsonSchema, &built.compiled.schema_json),
+        (SchemaDocument::OpenApi, &built.compiled.openapi_json),
+    ] {
+        let mut sink = Vec::new();
+        let done = relation.stream(document, &mut sink).expect("streamed");
+        assert_eq!(done.losses.entries(), built.compiled.losses.entries());
+        assert_eq!(
+            json::read(&String::from_utf8(sink).expect("UTF-8")).expect("streamed JSON"),
+            json::read(expected).expect("materialized JSON")
+        );
+    }
+}
+
+/// One format materialized alone is that format of the two-document
+/// compilation, so the single-format comparison against a streamed document
+/// compares the same text.
+#[test]
+fn one_materialized_document_is_its_half_of_the_compilation() {
+    let fixture = Corpus::scaled(64).fixture();
+    let request = fixture.request();
+    let relation = request.assemble_relation(&mut control()).expect("assembly");
+    let both = relation.compile().expect("both documents");
+    let json_schema = relation
+        .compile_document(SchemaDocument::JsonSchema)
+        .expect("JSON Schema alone");
+    let openapi = relation
+        .compile_document(SchemaDocument::OpenApi)
+        .expect("OpenAPI alone");
+    assert_eq!(json_schema.text, both.schema_json);
+    assert_eq!(openapi.text, both.openapi_json);
+    assert_eq!(json_schema.losses.entries(), both.losses.entries());
 }
 
 /// Writing a document a definition at a time holds less than building it: the

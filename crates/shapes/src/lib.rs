@@ -107,7 +107,7 @@ pub use imports::{
     resolve_shapes_imports,
 };
 pub use json_schema::{
-    NamespaceContext, NamespaceError, Namespaces, SchemaClassExpressionAxiom,
+    MaterializedDocument, NamespaceContext, NamespaceError, Namespaces, SchemaClassExpressionAxiom,
     SchemaClassExpressionCoverage, SchemaClassExpressionReport, SchemaClassPropertyCoverage,
     SchemaCompilation, SchemaCompilationInput, SchemaCompilationKey, SchemaCompileError,
     SchemaCompileRequest, SchemaCoverageClass, SchemaCoverageDecision, SchemaCoveragePrecision,

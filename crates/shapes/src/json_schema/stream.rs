@@ -32,11 +32,14 @@ impl SchemaDocument {
             Self::JsonSchema => (to_pretty(&root_schema(ns)), "\"$defs\": {}", 2),
             Self::OpenApi => (to_pretty(&openapi_doc(Map::new())?), "\"schemas\": {}", 3),
         };
-        // The marker is rendered from the empty definitions object each
-        // document is built with, and occurs once.
-        let (before, after) = text
-            .split_once(marker)
-            .expect("the document is rendered with an empty definitions object");
+        let Some((before, after)) = text.split_once(marker) else {
+            return Err(SchemaCompileError::EnvelopeLayout {
+                document: match self {
+                    Self::JsonSchema => "JSON Schema",
+                    Self::OpenApi => "OpenAPI",
+                },
+            });
+        };
         Ok(Layout {
             head: format!("{before}{}", &marker[..marker.len() - 1]),
             tail: format!("}}{after}"),
@@ -161,17 +164,21 @@ impl SchemaRelationSurface<'_, '_> {
     /// unordered, so the document is the same schema, with the same class
     /// shapes, field cardinalities, references and losses; each shared field
     /// definition is written once and referenced by every class that uses it.
-    /// The memory the emission holds beyond the relation is one definition, the
-    /// keys of the definitions written, and the losses.
+    /// A class definition is dropped as soon as it is written. The emission
+    /// holds, until the document ends, the keys of the definitions written, the
+    /// losses, the shared field and catalog definition bodies (each written once,
+    /// at the end, because the classes that use them are still being emitted), the
+    /// value-vocabulary enumerations, and the `Node` definition, whose size grows
+    /// with the number of classes.
     ///
     /// The request's
     /// [`coverage_memory_limit`](SchemaCompileRequest::coverage_memory_limit)
-    /// bounds the relation alone, since the schema is not held.
+    /// bounds the relation, enforced when it is assembled; the schema is not
+    /// held, so no estimate of it is added.
     ///
     /// # Errors
     ///
-    /// [`SchemaCompileError::CoverageMemoryLimit`] when the relation exceeds the
-    /// limit, [`SchemaCompileError::Sink`] when the sink refuses a write,
+    /// [`SchemaCompileError::Sink`] when the sink refuses a write,
     /// [`SchemaCompileError::DefinitionCollision`] when two definitions share a
     /// key, and the errors of [`compile_schema`](super::compile_schema)
     /// otherwise. After an error the sink holds an incomplete document, which
@@ -182,9 +189,6 @@ impl SchemaRelationSurface<'_, '_> {
         sink: &mut W,
     ) -> Result<SchemaStreamCompilation, SchemaCompileError> {
         let request = self.request;
-        if let Some(limit) = request.coverage_memory_limit() {
-            self.surface.relation.enforce(limit, 0)?;
-        }
         let ns = request.namespaces();
         let mut defs = StreamDefinitions {
             out: sink,

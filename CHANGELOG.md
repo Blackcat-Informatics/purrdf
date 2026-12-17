@@ -10,6 +10,17 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ### Added
 
+- `purrdf_shapes::json_schema::SchemaCompileRequest::assemble_relation` builds the
+  surface relation of an ontology-aware schema request once, as a
+  `SchemaRelationSurface`. `SchemaRelationSurface::stream` writes the JSON Schema or
+  the OpenAPI document (`SchemaDocument`) to an `io::Write` sink one definition at a
+  time, so the peak memory of an emission no longer grows with the size of the
+  document; `stream_schema_relation` assembles and streams in one call. The streamed
+  document is the same schema as the materialized one, with its definitions in
+  production order rather than key order. `compile` and `compile_document` materialize
+  both documents or one. `SchemaCompileError` gains the `Sink` and `EnvelopeLayout`
+  variants; the enum is `#[non_exhaustive]`, so the additions do not break a matching
+  caller.
 - A registry 3 reader of `purrdf-gts` applies the nesting bound of 1024 to
   the wire and to decoded payloads. An item at depth `d` has `d - 1`
   enclosing items, and the first item at depth 1025 is refused at its first
