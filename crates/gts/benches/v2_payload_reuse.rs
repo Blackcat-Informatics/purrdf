@@ -165,13 +165,12 @@ fn reuse_writer(bench: &mut Bench) {
         let retained = written.retained.unwrap_or_default();
         let layout = config.reuse.and_then(PayloadReuse::filter_layout);
         println!(
-            "variant={} stored_bytes={} compressor_input_bytes={} offered={} lookups={} lookups_avoided={} reused={} reused_bytes={} collisions={} not_indexed={} filter_false_positives={} measured_false_positive_rate={:.4} expected_false_positive_rate={:.4} filter_hashes={} retained_index_bytes={} retained_filter_bytes={} write_{write_cost} read_{read_cost}",
+            "variant={} stored_bytes={} compressor_input_bytes={} offered={} lookups={} reused={} reused_bytes={} collisions={} not_indexed={} filter_false_positives={} measured_false_positive_rate={:.4} expected_false_positive_rate={:.4} filter_hashes={} retained_index_bytes={} retained_filter_bytes={} write_{write_cost} read_{read_cost}",
             config.label,
             written.bytes.len(),
             compressed_input(config, &records, written.counters),
             counters.offered,
             counters.lookups,
-            counters.offered - counters.lookups,
             counters.reused,
             counters.reused_bytes,
             counters.collisions,

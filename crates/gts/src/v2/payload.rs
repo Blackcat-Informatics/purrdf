@@ -622,19 +622,28 @@ pub(super) fn nesting_refusal<'a>(
     }
 }
 
-/// Whether the grammar of the frame type fails on a typed finding decided
-/// before the byte at `point` of the payload.
 /// Whether no root item of `bytes` holds an item at depth `limit + 1`.
 pub(super) fn within_nesting(bytes: &[u8], limit: usize) -> bool {
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        match Item::first_with_depth(rest, limit) {
-            Ok(Some(item)) => rest = &rest[item.bytes().len()..],
-            Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => return false,
-            Ok(None) | Err(_) => return true,
+    nesting_refusal_at(bytes, limit).is_none()
+}
+
+/// The offset in `bytes` of the first item at depth `limit + 1`, where a
+/// bounded reader refuses for nesting depth, or `None` when no root item
+/// holds one.
+pub(super) fn nesting_refusal_at(bytes: &[u8], limit: usize) -> Option<usize> {
+    let mut consumed = 0;
+    while consumed < bytes.len() {
+        match Item::first_with_depth(&bytes[consumed..], limit) {
+            Ok(Some(item)) => consumed += item.bytes().len(),
+            Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => {
+                return Some(
+                    consumed.saturating_add(usize::try_from(error.offset()).unwrap_or(usize::MAX)),
+                );
+            }
+            Ok(None) | Err(_) => return None,
         }
     }
-    true
+    None
 }
 
 fn typed_failure_before(

@@ -437,18 +437,28 @@ fn enumeration_values_above_the_registry_are_refused_only_at_registry_three() {
     }
 }
 
-/// Protects P1 section 3.1: a registry three frame type is unregistered
-/// below registry three and a code the registry does not assign is
+/// Protects P1 section 3.1 and P2-57: a registry three frame type is a
+/// forbidden combination below registry three and a code the registry does not assign is
 /// unregistered at registry three.
 #[test]
 fn frame_type_codes_follow_the_declared_registry() {
     let mut frame = summary();
     assert_eq!(judge(&frame.file(3)), CLEAN);
+    // P2-57: a type the reader knows from registry three is a forbidden
+    // combination in a segment of registry one or two.
+    for registry in [1, 2] {
+        assert_eq!(
+            judge(&frame.file(registry)).envelope,
+            Some(MalformedReason::ForbiddenCombination),
+            "code 22 in a registry {registry} segment"
+        );
+    }
+    frame.code = 27;
     assert_eq!(
         judge(&frame.file(2)).envelope,
-        Some(MalformedReason::UnregisteredValue)
+        Some(MalformedReason::UnregisteredValue),
+        "a code no registry this reader implements assigns stays unregistered"
     );
-    frame.code = 27;
     assert_eq!(
         judge(&frame.file(3)).envelope,
         Some(MalformedReason::UnregisteredValue)
@@ -976,9 +986,8 @@ fn a_descriptor_violation_is_reported_at_its_offset_in_the_frame() {
 /// test as a reader of registry version 1 does, in the whole read and in the
 /// forward read: the type-specific rules of a type above version 1 (flags,
 /// plain storage, the empty signature list), the content of the codes 17 and
-/// 18, a content no registry types, a storage tag a later version assigns and
-/// the link as version 1 computes it never fail an item and stay findings of
-/// the frame, while a frame that breaks a version 1 envelope rule or content
+/// 18, a content no registry types and the link as version 1 computes it
+/// never fail an item and stay findings of the frame, while a frame that breaks a version 1 envelope rule or content
 /// shape fails the test.
 #[test]
 fn the_framing_test_judges_envelope_rules_as_registry_version_one() {
@@ -1018,11 +1027,11 @@ fn the_framing_test_judges_envelope_rules_as_registry_version_one() {
             "{name}: forward read"
         );
     }
-    // The test judges no rule of a type above version 1 and no storage tag a
-    // later version assigns, whatever the registry of the segment: the content
-    // of the codes 17 and 18 and of a summary that no registry types is a
-    // closed value, a stored reference is an unknown tag, and the link is the
-    // one a reader of version 1 computes.
+    // The test judges no rule of a type above version 1, whatever the registry
+    // of the segment: the content of the codes 17 and 18 and of a summary that
+    // no registry types is a closed value, and the link is the one a reader of
+    // version 1 computes. The storage tags a later registry assigns are judged
+    // in the test of the value of a later registry.
     for (name, frame) in [
         (
             "keys code with another content",

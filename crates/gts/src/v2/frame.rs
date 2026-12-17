@@ -111,7 +111,12 @@ impl FrameType {
         known: Option<Self>,
         registry: NonZeroU64,
     ) -> Option<MalformedReason> {
-        if code == 0 || (known.is_none() && registry.get() <= REGISTRY_VERSION) {
+        // P2-57: a type that a later version this reader implements assigns is
+        // a forbidden combination in a segment that declares an earlier one.
+        let later = known.is_none() && registry.get() < 3 && matches!(code, 19..=26);
+        if later {
+            Some(MalformedReason::ForbiddenCombination)
+        } else if code == 0 || (known.is_none() && registry.get() <= REGISTRY_VERSION) {
             Some(MalformedReason::UnregisteredValue)
         } else if registry.get() == 1 && matches!(known, Some(Self::Keys | Self::Sealed)) {
             Some(MalformedReason::ForbiddenCombination)

@@ -309,7 +309,7 @@ is charged against `bytes`, so neither changes which payloads are indexed.
 and the filter as `filter_bytes`; the whole retained cost is their sum.
 
 `with_filter(budget)` adds a cache-blocked Bloom filter consulted before each
-index probe. Each payload sets its bits inside one 64-byte block, so a test
+lookup of a repeat. Each payload sets its bits inside one 64-byte block, so a test
 reads one cache line. The filter takes the smallest power-of-two block count
 whose best hash count meets `FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry
 bound, capped by the budget and the byte bound; `filter_layout` reports the
@@ -336,7 +336,8 @@ profile; write times are the central estimate over 100 samples:
 Reuse sends 448,274 bytes through the compressor in place of 2,400,467. The
 filter, capped at 64 KiB with five hashes, plans an expected false-positive
 rate of 2.31% at its entry bound of 65,536. It answered all 5,231 unique
-payloads without a probe, with no false positive, but did not shorten the
+payloads without the lookup of a repeat, with no false positive (the
+probes that guard indexing each written frame are still counted), but did not shorten the
 write on this mostly repeated input.
 
 Reading costs more allocation: the reader keeps direct payload

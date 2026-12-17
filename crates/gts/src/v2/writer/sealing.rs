@@ -164,7 +164,7 @@ enum Declaration {
     Emitted(u64),
 }
 
-/// Registry 2 writer sharing the P1 frame, P5 prefix and P6 signing engine.
+/// Writer of a registry 2 or 3 segment, sharing the P1 frame, P5 prefix and P6 signing engine.
 pub struct RecipientWriter<'keys, W> {
     writer: SegmentWriter<W>,
     keys: FastMap<[u8; 32], Entry<'keys>>,
@@ -175,8 +175,18 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
     /// # Errors
     /// Returns the sink's header failure.
     pub fn new(sink: W) -> Result<Self, io::Error> {
+        Self::open(sink, 2)
+    }
+    /// Write the minimal registry 3 header, the only segment in which a sealed
+    /// snapshot can be written.
+    /// # Errors
+    /// Returns the sink's header failure.
+    pub fn new_registry_three(sink: W) -> Result<Self, io::Error> {
+        Self::open(sink, 3)
+    }
+    fn open(sink: W, registry: u64) -> Result<Self, io::Error> {
         Ok(Self {
-            writer: SegmentWriter::open_registry(sink, 2, None, None, None, None)?,
+            writer: SegmentWriter::open_registry(sink, registry, None, None, None, None)?,
             keys: FastMap::default(),
             next: 0,
         })

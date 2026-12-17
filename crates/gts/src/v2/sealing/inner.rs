@@ -169,15 +169,18 @@ impl<'a> OpenedInner<'a> {
         if let Some(kind) = kind {
             kind.read_content(&mut f)?;
         } else if let Err(error) = f.closed_value() {
-            // P1 section 6.3a: a value deeper than the bound is refused for
-            // its depth before a typed failure that lies deeper still.
-            return Err(
-                if payload::within_nesting(&plain[start..], super::super::NESTING_LIMIT - 1) {
-                    error.into()
-                } else {
+            // P1 section 6.3a: the refusal that lies first in wire order wins,
+            // so a typed failure at a shallower item precedes a depth refusal
+            // that follows it.
+            let depth_at =
+                payload::nesting_refusal_at(&plain[start..], super::super::NESTING_LIMIT - 1)
+                    .map(|at| start + at);
+            return Err(match depth_at {
+                Some(at) if at <= error.offset => {
                     ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth)
-                },
-            );
+                }
+                _ => error.into(),
+            });
         }
         let content = &plain[start..f.offset()];
         let length_at = f.offset();
@@ -472,7 +475,7 @@ mod tests {
 
     /// P1 section 6.3a: a content of an unknown inner type that stands deeper
     /// than the bound is refused for its depth, not for a wrong type that lies
-    /// deeper still. The neighbour, a shallow content with the same wrong
+    /// deeper still; a wrong type that comes first in wire order wins. The neighbour, a shallow content with the same wrong
     /// type, keeps its typed failure.
     #[test]
     fn an_over_deep_unknown_inner_value_is_refused_for_its_depth() {
@@ -497,6 +500,17 @@ mod tests {
         assert_eq!(
             reason(open(&shallow, 4).unwrap_err()).0,
             MalformedReason::WrongType
+        );
+        // A typed failure at a shallow item precedes a depth refusal that
+        // follows it in wire order.
+        let mut shallow_first = vec![0x82, 0xf9, 0, 0];
+        shallow_first.extend(vec![0x81; super::super::super::NESTING_LIMIT + 1]);
+        shallow_first.push(0);
+        let shallow_first = plain(12, &shallow_first, &[0x80], PLAIN);
+        assert_eq!(
+            reason(open(&shallow_first, 4).unwrap_err()).0,
+            MalformedReason::WrongType,
+            "the float comes before the over-deep array"
         );
     }
 
