@@ -283,11 +283,13 @@ The passive observed-defect controls use the unchanged
 `P1/marks-observed-judged-by-nothing.count-1.bin`,
 `P1/marks-observed-judged-by-nothing.count-7.bin` and
 `P1/marks-observed-on-scope.bin` cases from the same pin.
-The structural closing index fixtures `P7/idx-structural-index.json`,
-`P7/idx-structural-index.index.bin`, `P7/idx-structural-index.structural.bin`,
-`P7/idx-structural-index.v1-header.bin` and `P7/admission.json` are byte copies
-from the [revision d2f278cc](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/vectors/v2/P7),
-checked against its `vectors/v2/SHA256SUMS`. The frame follows
+The structural closing index fixtures `P7/idx-structural-index.index.bin`,
+`P7/idx-structural-index.structural.bin` and `P7/idx-structural-index.v1-header.bin`
+are byte copies from the [revision d2f278cc](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/vectors/v2/P7),
+and are identical at [revision 49b83964](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P7).
+The JSON fixtures `P7/idx-structural-index.json` and `P7/admission.json` are byte
+copies from the [revision 49b83964](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P7);
+revision d2f278cc holds different bytes for both. The frame follows
 [P5 section 4.1a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P5.md#41a-the-structural_index-frame).
 The certification admission cases `P11/admission.json` and the matching
 `P11/INDEX.md` are byte copies from the same revision, checked against the same
