@@ -164,25 +164,18 @@ enum Declaration {
     Emitted(u64),
 }
 
-/// Writer of a registry 2 or 3 segment, sharing the P1 frame, P5 prefix and P6 signing engine.
+/// Writer of a registry 3 segment, sharing the P1 frame, P5 prefix and P6 signing engine.
 pub struct RecipientWriter<'keys, W> {
     writer: SegmentWriter<W>,
     keys: FastMap<[u8; 32], Entry<'keys>>,
     next: u64,
 }
 impl<'keys, W: Write> RecipientWriter<'keys, W> {
-    /// Write the minimal registry 2 header.
+    /// Write the minimal registry 3 header.
     /// # Errors
     /// Returns the sink's header failure.
     pub fn new(sink: W) -> Result<Self, io::Error> {
-        Self::open(sink, 2)
-    }
-    /// Write the minimal registry 3 header, the only segment in which a sealed
-    /// snapshot can be written.
-    /// # Errors
-    /// Returns the sink's header failure.
-    pub fn new_registry_three(sink: W) -> Result<Self, io::Error> {
-        Self::open(sink, 3)
+        Self::open(sink, crate::v2::REGISTRY_VERSION)
     }
     fn open(sink: W, registry: u64) -> Result<Self, io::Error> {
         Ok(Self {
@@ -656,6 +649,9 @@ impl<W: Write> super::rdf::RdfFrameSink for PrivateRdf<'_, '_, W> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod frozen;
 
 #[cfg(test)]
 mod nesting;

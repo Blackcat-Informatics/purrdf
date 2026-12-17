@@ -185,7 +185,7 @@ fn a_sealed_snapshot_reads_folded_and_contributes_nothing() {
         payload: &pair,
     };
     // The registry 2 writer refuses it.
-    let mut older = RecipientWriter::new(Vec::new()).unwrap();
+    let mut older = RecipientWriter::open(Vec::new(), 2).unwrap();
     older
         .add_audience(Audience {
             id: ID,
@@ -198,8 +198,8 @@ fn a_sealed_snapshot_reads_folded_and_contributes_nothing() {
         older.add_sealed(&ID, inner, || Ok(0)),
         Err(SealedWriteError::Registry)
     ));
-    // The public registry 3 constructor writes one.
-    let mut writer = RecipientWriter::new_registry_three(Vec::new()).unwrap();
+    // The public constructor opens registry 3, so it writes one.
+    let mut writer = RecipientWriter::new(Vec::new()).unwrap();
     writer
         .add_audience(Audience {
             id: ID,

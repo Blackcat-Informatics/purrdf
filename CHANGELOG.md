@@ -46,8 +46,8 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   the code, a compressed inner snapshot is refused before decompression, and
   an admitted one is folded and contributes nothing. `InnerKind::Snapshot`
   names it and `RecipientWriter::add_sealed` seals it in a registry 3
-  segment only (`SealedWriteError::Registry` otherwise); a registry 3 segment
-  is opened with `RecipientWriter::new_registry_three`.
+  segment only (`SealedWriteError::Registry` otherwise); `RecipientWriter::new`
+  opens a registry 3 segment.
   `RecipientWriter::add_sealed` refuses an item at depth 1025 in the content
   record or the payload with `SealedWriteError::Nesting`.
 - `purrdf_gts::v2::forward::walk_structure` lists the segments and frames of a
