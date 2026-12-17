@@ -169,8 +169,12 @@ use crate::shapes::{
 };
 use crate::term::{NamedNode, Term};
 
+mod definitions;
+use definitions::{Definitions, emit_definitions, shape_class_keys};
 mod shared_fields;
 use shared_fields::SharedFields;
+mod stream;
+pub use stream::{SchemaDocument, SchemaStreamCompilation, stream_schema_relation};
 mod namespace_error;
 pub use namespace_error::{NamespaceContext, NamespaceError};
 mod numeric_order;
@@ -1147,6 +1151,9 @@ pub enum SchemaCompileError {
         /// Explanation of the keying/admission violation.
         reason: String,
     },
+    /// The destination of a streamed document refused a write. The destination
+    /// then holds an incomplete document, which the caller discards.
+    Sink(purrdf_hash::error::IoFailure),
     /// Two distinct ontology resources map to the same emitted key.
     DefinitionCollision {
         /// Colliding `$defs` key.
@@ -1186,6 +1193,7 @@ impl purrdf_hash::error::StructuredError for SchemaCompileError {
             "subject" => Text(subject), "reason" => Text(reason)
         },
         Namespace { iri, reason } => "schema-compile-namespace" { "iri" => Iri(iri), "reason" => Text(reason) },
+        Sink(cause) => "schema-compile-sink" { "cause" => Cause(cause) },
         DefinitionCollision { key, first, second } => "schema-compile-definition-collision" {
             "key" => Text(key), "first" => Text(first), "second" => Text(second)
         },
@@ -1239,6 +1247,7 @@ impl std::fmt::Display for SchemaCompileError {
             Self::Namespace { iri, reason } => {
                 write!(f, "cannot project ontology resource {iri}: {reason}")
             }
+            Self::Sink(cause) => write!(f, "cannot write the streamed schema: {cause}"),
             Self::DefinitionCollision { key, first, second } => write!(
                 f,
                 "distinct ontology resources {first} and {second} share schema definition key {key:?}"
@@ -1252,6 +1261,7 @@ impl std::error::Error for SchemaCompileError {
         match self {
             Self::Materialization(error) => Some(error),
             Self::Canonicalization { cause, .. } => Some(cause),
+            Self::Sink(cause) => Some(cause),
             _ => None,
         }
     }
@@ -1759,15 +1769,15 @@ impl<'ns> Ctx<'ns> {
         tool_arguments::emitted_json!(self; { "$ref": reference })
     }
 
-    fn append_catalog_defs(
+    fn append_catalog_defs<D: Definitions>(
         &mut self,
-        defs: &mut Map<String, Value>,
+        defs: &mut D,
     ) -> Result<(), SchemaCompileError> {
         if let Some(error) = self.pattern_error.take() {
             return Err(error);
         }
         for (key, (body, target)) in std::mem::take(&mut self.catalog_defs) {
-            if defs.contains_key(&key) {
+            if defs.contains(&key) {
                 return Err(SchemaCompileError::DefinitionCollision {
                     key,
                     first: "existing schema definition".to_owned(),
@@ -1775,7 +1785,7 @@ impl<'ns> Ctx<'ns> {
                 });
             }
             if tool_arguments::resident(self, 0, 1) {
-                defs.insert(key, body);
+                defs.define(key, body)?;
             }
         }
         Ok(())
@@ -2104,14 +2114,21 @@ fn surface_emission_bytes(
     Ok(total.required())
 }
 
+/// The value-vocabulary projection a request asks for, if any.
+fn surface_projection<'a>(
+    request: &'a SchemaCompileRequest<'_>,
+) -> Option<ValueVocabProjection<'a>> {
+    request.value_vocab().map(|vocab| ValueVocabProjection {
+        vocab,
+        ontology: request.ontology(),
+    })
+}
+
 fn compile_from_surface(
     request: &SchemaCompileRequest<'_>,
     surface: &SchemaSurface,
 ) -> Result<CompiledSchema, SchemaCompileError> {
-    let projection = request.value_vocab().map(|vocab| ValueVocabProjection {
-        vocab,
-        ontology: request.ontology(),
-    });
+    let projection = surface_projection(request);
     if let Some(limit) = request.coverage_memory_limit() {
         // The relation fit the limit before it was built; its bytes and, for
         // an ontology-complete compilation, an estimate of the schema emitted
@@ -2128,12 +2145,17 @@ fn compile_from_surface(
         SchemaSurfaceMode::ShapedOnly => {
             compile_with_value_vocab(request.shapes(), request.namespaces(), projection.as_ref())
         }
-        SchemaSurfaceMode::OntologyComplete => compile_with_surface(
-            request.shapes(),
-            request.namespaces(),
-            projection.as_ref(),
-            surface,
-        ),
+        SchemaSurfaceMode::OntologyComplete => {
+            let mut defs: Map<String, Value> = Map::new();
+            let losses = emit_surface(
+                request.shapes(),
+                request.namespaces(),
+                projection.as_ref(),
+                surface,
+                &mut defs,
+            )?;
+            render_documents(defs, request.namespaces(), losses)
+        }
     }
 }
 
@@ -2160,53 +2182,40 @@ pub fn compile_with_value_vocab(
     ns: &Namespaces,
     projection: Option<&ValueVocabProjection<'_>>,
 ) -> Result<CompiledSchema, SchemaCompileError> {
-    // Keying invariant (fail-closed): every primary-namespace `$def`
-    // is keyed by the class LOCAL NAME and the `@type` discriminator is
-    // `<primary_prefix>:<LocalName>`. That is sound ONLY while every target
+    let mut defs: Map<String, Value> = Map::new();
+    let losses = emit_shaped(shapes, ns, projection, &mut defs)?;
+    render_documents(defs, ns, losses)
+}
+
+/// Emit the definitions of the active SHACL target classes into `defs` and
+/// return the losses the emission recorded.
+fn emit_shaped<D: Definitions>(
+    shapes: &Shapes,
+    ns: &Namespaces,
+    projection: Option<&ValueVocabProjection<'_>>,
+    defs: &mut D,
+) -> Result<LossLedger, SchemaCompileError> {
+    // Keying invariant (fail-closed): every primary-namespace `$def` is keyed
+    // by the class local name and the `@type` discriminator is
+    // `<primary_prefix>:<LocalName>`. That is sound only while every target
     // class is in a declared namespace and no two distinct class IRIs share a
-    // key. Local-name keys are deliberate — a colon-bearing compact IRI is not
-    // a valid OpenAPI `components/schemas` key (`^[a-zA-Z0-9._-]+$`) — so this
-    // guard protects the precondition rather than widening the keys. A target
-    // class from an undeclared namespace or a colliding key HARD-fails the
-    // build here instead of silently mis-discriminating or clobbering a `$def`.
+    // key. Local-name keys are deliberate: a colon-bearing compact IRI is not
+    // a valid OpenAPI `components/schemas` key (`^[a-zA-Z0-9._-]+$`).
     validate_target_class_keys(shapes, ns)?;
 
     // Value-vocabulary enum `$defs` (projection-only): class IRI → (enum key,
-    // `$def` body). Empty when `projection` is `None`. Enum keys are guarded for
-    // collisions against each other and the class `$def` keys before use.
+    // `$def` body). Empty when `projection` is `None`.
     let (vocab_enums, vocab_losses) = value_vocab_enum_defs(shapes, ns, projection)?;
     validate_value_vocab_enum_keys(shapes, ns, &vocab_enums)?;
 
-    // PASS 1: compute the set of `def_key`s that WILL receive a `$def`, using
-    // the EXACT same iteration AND the EXACT same key function (`ns.def_key`)
-    // as the `$defs` map built below (every `Target::Class(..)` AND every
-    // `Target::ImplicitClass(..)` of every non-deactivated node shape — both
-    // mint a class `$def`). Keying this set by bare local name instead would
-    // conflate a primary class with any non-primary class sharing its local
-    // name (e.g. `gmeow:Distribution` vs `math:Distribution` both reducing to
-    // `"Distribution"`), making one twin's presence mask the other's absence
-    // from `$defs` — a dangling `$ref`. This lets the per-property emitter
-    // decide whether a `sh:class C` ref can resolve before the `$defs` map is
-    // fully built, so it never writes a dangling `$ref`.
-    let mut emitted_defs: BTreeSet<String> = BTreeSet::new();
-    for shape in &shapes.node_shapes {
-        if shape.deactivated {
-            continue;
-        }
-        for target in &shape.targets {
-            if let Some(iri) = class_def_target_iri(target) {
-                emitted_defs.insert(ns.def_key(iri));
-            }
-        }
-    }
-    // The value-vocabulary enum `$defs` are always emitted, so a `$ref` to one
-    // (the referencing-property path) never dangles.
+    // The keys that will receive a `$def`, by the key function the emission
+    // uses, so a `sh:class` reference never dangles and a primary class and a
+    // non-primary class sharing a local name stay distinct. The enum `$defs`
+    // are always emitted.
+    let mut emitted_defs = shape_class_keys(shapes, ns);
     for (key, _def) in vocab_enums.values() {
         emitted_defs.insert(key.clone());
     }
-
-    // The referencing-property lookups: `sh:class` → enum key (class IRI keyed),
-    // and predicate `rdfs:range` → enum key (predicate IRI keyed).
     let value_vocab_enums: BTreeMap<String, String> = vocab_enums
         .iter()
         .map(|(class_iri, (key, _def))| (class_iri.clone(), key.clone()))
@@ -2215,149 +2224,22 @@ pub fn compile_with_value_vocab(
 
     let mut ctx = Ctx::new(emitted_defs, value_vocab_enums, predicate_ranges, ns);
     ctx.model = Some(Arc::clone(&shapes.owner));
-    // Enum enumeration losses (empty vocab, blank-node member) recorded first,
-    // deterministically, ahead of the per-shape losses.
+    // Enum enumeration losses are recorded first, ahead of the per-shape losses.
     ctx.record_entries(vocab_losses);
     ctx.record_entries(node_expression_deactivation_losses(shapes));
-
-    // Build $defs: one entry per `sh:targetClass` of every active node shape,
-    // keyed by the class local name; the body is the shape compiled as an object
-    // schema.  Multiple target classes on one shape reuse the same body.
-    let mut defs: Map<String, Value> = Map::new();
-    for shape in &shapes.node_shapes {
-        if shape.deactivated {
-            continue;
-        }
-        let body = compile_object_schema(shape, &mut ctx);
-        for target in &shape.targets {
-            match target {
-                Target::Class(c) => {
-                    let name = ns.def_key(c.as_str());
-                    // First writer wins for a given class name; bodies are identical
-                    // per shape so this only matters if two shapes target the same
-                    // class (last one would otherwise clobber). Keep deterministic by
-                    // not overwriting an existing identical-by-construction entry.
-                    defs.entry(name).or_insert_with(|| body.clone());
-                }
-                Target::ImplicitClass(t) => {
-                    // The shape node IS the class (an implicit class target: the
-                    // shape is also an `rdfs:Class`, or a `sh:ShapeClass`, with no
-                    // explicit sh:targetClass) — genuinely representable as a `$def` keyed by
-                    // the class itself, exactly like `Target::Class`. Not lossy, so
-                    // no loss is recorded for it.
-                    let name = ns.def_key(implicit_class_iri(t));
-                    defs.entry(name).or_insert_with(|| body.clone());
-                }
-                Target::Sparql { .. } => {
-                    // SHACL-AF `sh:target`/`sh:SPARQLTarget` selects focus nodes via
-                    // an arbitrary SPARQL SELECT — there is no closed-world JSON
-                    // Schema equivalent (it is not a class extension, so no `$def`
-                    // can be keyed for it). This USED to be a silent exclusion (no
-                    // `$def`, no loss); every SPARQL-targeted shape now records the
-                    // drop instead of vanishing quietly.
-                    ctx.record(
-                        "sh:SPARQLTarget",
-                        &shape.id,
-                        "SHACL-AF SPARQL target (sh:target/sh:SPARQLTarget) selects focus \
-                         nodes via an arbitrary SPARQL query with no closed-world JSON \
-                         Schema equivalent; the shape's SPARQL-selected instances are not \
-                         enforced by the emitted schema",
-                        &[],
-                    );
-                }
-                Target::Node(_) => {
-                    // sh:targetNode selects specific focus nodes, not a class
-                    // extension — no closed-world JSON Schema `$def` can be keyed
-                    // for it. Record the drop instead of vanishing quietly.
-                    ctx.record(
-                        "sh:targetNode",
-                        &shape.id,
-                        "A shape targeted only via sh:targetNode selects specific focus \
-                         nodes, not a class extension; it has no closed-world JSON Schema \
-                         $def and its constraints are not enforced by the emitted schema.",
-                        &[],
-                    );
-                }
-                Target::SubjectsOf(_) => {
-                    // sh:targetSubjectsOf selects focus nodes by a predicate's
-                    // subject position, not a class extension — same non-representability
-                    // as sh:targetNode.
-                    ctx.record(
-                        "sh:targetSubjectsOf",
-                        &shape.id,
-                        "A shape targeted only via sh:targetSubjectsOf selects focus nodes \
-                         by a predicate's subject position, not a class extension; no \
-                         closed-world JSON Schema $def can be keyed and its constraints are \
-                         not enforced.",
-                        &[],
-                    );
-                }
-                Target::ObjectsOf(_) => {
-                    // sh:targetObjectsOf selects focus nodes by a predicate's object
-                    // position, not a class extension — same non-representability as
-                    // sh:targetNode.
-                    ctx.record(
-                        "sh:targetObjectsOf",
-                        &shape.id,
-                        "A shape targeted only via sh:targetObjectsOf selects focus nodes \
-                         by a predicate's object position, not a class extension; no \
-                         closed-world JSON Schema $def can be keyed and its constraints are \
-                         not enforced.",
-                        &[],
-                    );
-                }
-                Target::NodeExpression(_) => {
-                    // A structured sh:targetNode selects the output of a node
-                    // expression — no class extension, so no `$def` can be keyed.
-                    ctx.record("sh:targetNode", &shape.id, NODE_EXPRESSION_TARGET_NOTE, &[]);
-                }
-                Target::Where(_) => {
-                    // sh:targetWhere selects the nodes that conform to a shape —
-                    // a definition, not a class extension a `$def` could key.
-                    ctx.record("sh:targetWhere", &shape.id, WHERE_TARGET_NOTE, &[]);
-                }
-            }
-        }
-    }
-
-    // The shared statement-metadata fragment.
-    defs.insert("Annotation".to_owned(), annotation_def());
-
-    let class_names: Vec<String> = defs
-        .keys()
-        .filter(|k| *k != "Annotation")
-        .cloned()
-        .collect();
-    // `class_names` is already sorted because `defs` is a BTree-ordered Map iter.
-
-    // The `@type`-discriminated `Node` schema (closed-world enforcement):
-    // a node typed `<primary>:Foo` MUST satisfy `#/$defs/Foo`. Inserted AFTER
-    // `class_names` is snapshotted so `Node` itself is never treated as a class
-    // branch.
-    defs.insert("Node".to_owned(), node_def(&class_names, ns));
-
-    // Value-vocabulary enum `$defs` are inserted AFTER the `class_names` snapshot
-    // (mirroring `Node`) so they are never treated as `@type` class branches, yet
-    // still flow into both surfaces (JSON Schema `$defs` + OpenAPI
-    // `components/schemas`) via the shared `defs` map.
-    for (key, def) in vocab_enums.values() {
-        defs.insert(key.clone(), def.clone());
-    }
-    debug_assert!(
-        !ctx.literal_def_used,
-        "only the ontology surface reads OWL values"
-    );
-
-    ctx.append_catalog_defs(&mut defs)?;
-    render_documents(defs, ns, ctx.ledger)
+    emit_definitions(shapes, ns, &vocab_enums, None, &mut ctx, defs)?;
+    Ok(ctx.ledger)
 }
 
-fn compile_with_surface(
+/// Emit the definitions of an ontology-complete surface into `defs` and
+/// return the losses the emission recorded.
+fn emit_surface<D: Definitions>(
     shapes: &Shapes,
     ns: &Namespaces,
     projection: Option<&ValueVocabProjection<'_>>,
     surface: &SchemaSurface,
-) -> Result<CompiledSchema, SchemaCompileError> {
+    defs: &mut D,
+) -> Result<LossLedger, SchemaCompileError> {
     let (vocab_enums, vocab_losses) = value_vocab_enum_defs(shapes, ns, projection)?;
     validate_surface_keys(surface, ns, &vocab_enums)?;
 
@@ -2389,136 +2271,8 @@ fn compile_with_surface(
         .clone_from(&surface.datatype_definitions);
     ctx.record_entries(vocab_losses);
     ctx.record_entries(node_expression_deactivation_losses(shapes));
-
-    let mut defs: Map<String, Value> = Map::new();
-    for shape in &shapes.node_shapes {
-        if shape.deactivated {
-            continue;
-        }
-        let body = compile_object_schema(shape, &mut ctx);
-        for target in &shape.targets {
-            match target {
-                Target::Class(class) => {
-                    let class_iri = class.as_str();
-                    let name = ns.def_key(class_iri);
-                    defs.entry(name).or_insert_with(|| {
-                        augment_object_schema(
-                            body.clone(),
-                            surface.classes.get(class_iri),
-                            class_iri,
-                            &mut ctx,
-                        )
-                    });
-                }
-                Target::ImplicitClass(term) => {
-                    let class_iri = implicit_class_iri(term);
-                    let name = ns.def_key(class_iri);
-                    defs.entry(name).or_insert_with(|| {
-                        augment_object_schema(
-                            body.clone(),
-                            surface.classes.get(class_iri),
-                            class_iri,
-                            &mut ctx,
-                        )
-                    });
-                }
-                Target::Sparql { .. } => ctx.record(
-                    "sh:SPARQLTarget",
-                    &shape.id,
-                    "SHACL-AF SPARQL target (sh:target/sh:SPARQLTarget) selects focus \
-                     nodes via an arbitrary SPARQL query with no closed-world JSON \
-                     Schema equivalent; the shape's SPARQL-selected instances are not \
-                     enforced by the emitted schema",
-                    &[],
-                ),
-                Target::Node(_) => ctx.record(
-                    "sh:targetNode",
-                    &shape.id,
-                    "A shape targeted only via sh:targetNode selects specific focus \
-                     nodes, not a class extension; it has no closed-world JSON Schema \
-                     $def and its constraints are not enforced by the emitted schema.",
-                    &[],
-                ),
-                Target::SubjectsOf(_) => ctx.record(
-                    "sh:targetSubjectsOf",
-                    &shape.id,
-                    "A shape targeted only via sh:targetSubjectsOf selects focus nodes \
-                     by a predicate's subject position, not a class extension; no \
-                     closed-world JSON Schema $def can be keyed and its constraints are \
-                     not enforced.",
-                    &[],
-                ),
-                Target::ObjectsOf(_) => ctx.record(
-                    "sh:targetObjectsOf",
-                    &shape.id,
-                    "A shape targeted only via sh:targetObjectsOf selects focus nodes \
-                     by a predicate's object position, not a class extension; no \
-                     closed-world JSON Schema $def can be keyed and its constraints are \
-                     not enforced.",
-                    &[],
-                ),
-                Target::NodeExpression(_) => {
-                    ctx.record("sh:targetNode", &shape.id, NODE_EXPRESSION_TARGET_NOTE, &[]);
-                }
-                Target::Where(_) => ctx.record("sh:targetWhere", &shape.id, WHERE_TARGET_NOTE, &[]),
-            }
-        }
-    }
-
-    for (class_iri, class) in &surface.classes {
-        let key = ns.def_key(class_iri);
-        if class.synthesized_open {
-            defs.entry(key)
-                .or_insert_with(|| open_surface_class_schema(class, class_iri, &mut ctx));
-        } else {
-            debug_assert!(
-                defs.contains_key(&key),
-                "every non-synthesized surface class has an active SHACL target"
-            );
-        }
-    }
-
-    // A subclass of `owl:Nothing` has no instance, whatever else it states.
-    for (class_iri, class) in &surface.classes {
-        if class.unsatisfiable {
-            defs.insert(ns.def_key(class_iri), json!(false));
-        }
-    }
-
-    defs.insert("Annotation".to_owned(), annotation_def());
-    let class_names: Vec<String> = defs
-        .keys()
-        .filter(|key| *key != "Annotation")
-        .cloned()
-        .collect();
-    defs.insert("Node".to_owned(), node_def(&class_names, ns));
-    for (key, definition) in vocab_enums.values() {
-        defs.insert(key.clone(), definition.clone());
-    }
-    // Restriction and disjunction fragments, inserted after the `Node`
-    // discriminator is built so that none is mistaken for a class.
-    for ((owner, property), fragment) in &surface.fragments {
-        if !surface.classes.contains_key(owner) {
-            continue;
-        }
-        if let Some(schema) = fragment_schema(
-            owner,
-            property.as_deref(),
-            fragment,
-            &surface.property_templates,
-            &mut ctx,
-        ) {
-            defs.insert(fragment_key(ns, owner, property.as_deref()), schema);
-        }
-    }
-    // The shared well-typed-literal definition, inserted after the `Node`
-    // discriminator is built so that it is never mistaken for a class.
-    if ctx.literal_def_used {
-        defs.insert(LITERAL_DEF_KEY.to_owned(), checked_literal_def(ns));
-    }
-
-    ctx.append_catalog_defs(&mut defs)?;
-    render_documents(defs, ns, ctx.ledger)
+    emit_definitions(shapes, ns, &vocab_enums, Some(surface), &mut ctx, defs)?;
+    Ok(ctx.ledger)
 }
 
 /// Serialize the definitions once in each dialect. Move the tree out of the

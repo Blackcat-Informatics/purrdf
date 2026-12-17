@@ -217,6 +217,30 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   | `compile_schema` | 1,960,538 | 212,556,823 | 42,632,346 | 81,574,002 |
   | `compile_schema_relation` | 1,816,735 | 201,968,954 | 33,554,496 | 72,496,152 |
 
+  Bounded emission. `stream_schema_relation` writes the JSON Schema or the OpenAPI document
+  to a caller's `io::Write` one definition at a time and builds the relation alone, so the
+  peak is the relation plus one definition, the keys of the definitions written (to refuse a
+  repeated key) and the loss ledger, and does not grow with the size of the document. Shared
+  field definitions stay shared: each is written once and every class references it. The
+  document holds the same schema as the materialized one (same length, same members, same
+  losses, same key) with its definitions in the order they are produced, not in key order,
+  because a definition is written when it is complete and the later definitions (shared
+  fields, catalog definitions, the literal definition) are known only after the classes are
+  emitted. The request's memory limit bounds the relation alone for a streamed document. A
+  failed emission leaves an incomplete document in the sink, which the caller discards.
+  Whole-process counts for one run at one eighth of the generated ontology, to a sink that
+  keeps nothing, on the host and build above:
+
+  | Operation | Allocations | Requested bytes | Retained bytes | Peak bytes |
+  |---|---:|---:|---:|---:|
+  | `compile_schema_relation` (both documents held) | 1,817,047 | 201,985,684 | 33,554,496 | 72,411,543 |
+  | `stream_schema_relation`, JSON Schema | 1,756,809 | 158,552,380 | 64 | 15,202,980 |
+  | `stream_schema_relation`, OpenAPI | 1,829,275 | 166,724,354 | 64 | 15,203,076 |
+
+  Both streamed documents have the byte length of their materialized counterparts
+  (10,532,143 and 11,698,260). The relation is built in both rows, so the peak difference is
+  the emission alone. Run the bench with `-- 8` as above.
+
   The dense relation requires 30,680,930 bytes and the emission estimate
   adds 70,596,294 bytes. At the combined limit of 101,277,224 bytes,
   compilation succeeds at the same peak as an unlimited request. A one MiB

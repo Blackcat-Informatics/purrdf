@@ -111,12 +111,12 @@ pub use json_schema::{
     SchemaClassExpressionCoverage, SchemaClassExpressionReport, SchemaClassPropertyCoverage,
     SchemaCompilation, SchemaCompilationInput, SchemaCompilationKey, SchemaCompileError,
     SchemaCompileRequest, SchemaCoverageClass, SchemaCoverageDecision, SchemaCoveragePrecision,
-    SchemaCoverageProvenance, SchemaCoverageReport, SchemaCoverageStatus,
+    SchemaCoverageProvenance, SchemaCoverageReport, SchemaCoverageStatus, SchemaDocument,
     SchemaExpressionComponent, SchemaExpressionOutcome, SchemaPropertyCoverage, SchemaProvenanceId,
     SchemaRelationCompilation, SchemaSparseClassCoverage, SchemaSparseCoverageReport,
-    SchemaSparsePropertyCoverage, SchemaSurfaceMode, ValueVocab, ValueVocabProjection,
-    compile_schema, compile_schema_relation, compile_schema_with_class_expressions,
-    compile_with_value_vocab,
+    SchemaSparsePropertyCoverage, SchemaStreamCompilation, SchemaSurfaceMode, ValueVocab,
+    ValueVocabProjection, compile_schema, compile_schema_relation,
+    compile_schema_with_class_expressions, compile_with_value_vocab, stream_schema_relation,
 };
 pub use linkml::{
     LinkmlConfig, LinkmlDocument, LinkmlError, LinkmlPackage, LinkmlSlotDiagnostic,
