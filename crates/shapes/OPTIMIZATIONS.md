@@ -232,7 +232,7 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   `stream` then emit from it, so a consumer that needs both documents assembles once.
 
   Run `cargo bench --locked -p purrdf-shapes --bench schema_emission_phases --no-run`, then
-  the produced binary as `schema_emission_phases <divisor> <phase>`, phase `assemble`,
+  the produced binary as `schema_emission_phases <input> <phase>`, phase `counts`, `assemble`,
   `materialize`, `json_schema` or `openapi`. Each phase is its own process, because a peak
   resident set cannot be reset. The scope columns are the shared harness
   (`WholeProcessWindow`), opened around the phase alone: for an emission, after the fixture
@@ -257,9 +257,28 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   At full generated scale the documents are 537,077,064 bytes together (248,136,244 JSON
   Schema, 288,940,820 OpenAPI). The streamed emission peaks at 7 to 8 MB regardless of
   document size and leaves the process at the relation's resident set; materializing adds
-  1.78 GB of scope peak and 1.73 GB of peak resident set. These are measurements of a generated
-  ontology of the scale of a large OWL 2 DL projection, not of any consumer's ontology. The
-  consumer's 20 GiB ceiling is not measured here.
+  1.78 GB of scope peak and 1.73 GB of peak resident set.
+
+  The same phases on a producer's recovered schema input, given to the bench as a directory
+  holding the OWL projection, the SHACL shape files and the namespace table. The sparse
+  coverage report of that input counts 2,892 properties, 5,786 eligible classes (16,733,112
+  eligible pairs), 15,241 explicit rows, 6,884 provenance records and 10,087,738 admitted
+  unshaped fields. Same host and build as above:
+
+  | Phase | Allocations | Requested bytes | Scope peak bytes | Process peak RSS (KiB) |
+  |---|---:|---:|---:|---:|
+  | assemble relation | 32,516,807 | 5,156,123,818 | 4,387,992,483 | 4,731,380 |
+  | materialize both documents | 147,915,411 | 15,500,806,504 | 7,884,321,609 | 12,608,756 |
+  | stream JSON Schema | 127,843,749 | 11,462,096,204 | 26,810,842 | 4,742,340 |
+  | stream OpenAPI | 148,142,176 | 12,351,352,574 | 27,207,994 | 4,746,520 |
+
+  The documents are 995,375,902 bytes of JSON Schema and 1,191,003,729 bytes of OpenAPI,
+  2,186,379,631 together. Materializing both documents peaks at 12.02 GiB of resident set.
+  Streaming either document peaks at 4.53 GiB, the assembled relation plus 27 MB, so a
+  consumer that emits both holds the relation once and stays at that figure; the
+  materialized path adds 7.9 GB of scope peak on top of it. A pipeline stage under a shared
+  memory ceiling of 20 GiB (20,971,520 KiB) uses 22.6 percent of it at the streamed peak.
+  The other stages of that pipeline are not measured here.
 
   The dense relation requires 30,680,930 bytes and the emission estimate
   adds 70,596,294 bytes. At the combined limit of 101,277,224 bytes,

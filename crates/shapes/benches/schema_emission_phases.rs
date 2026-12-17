@@ -8,8 +8,12 @@
 //! measured apart, one phase per process, on the generated ontology of
 //! `tests/support/coverage_corpus.rs`.
 //!
-//! Usage: `schema_emission_phases <divisor> <phase>` where `phase` is
-//! `assemble` (the relation alone), `materialize` (both documents held, built
+//! Usage: `schema_emission_phases <input> <phase>` where `input` is the scale
+//! divisor of the generated ontology, or a directory holding a recovered
+//! producer input (`generated/owl/gmeow-dl.ttl`, the shape files
+//! `load_shapes` reads and `schema-ns.tsv`, one `prefix<TAB>namespace` row per
+//! line, the first row naming the primary prefix), and `phase` is `counts`
+//! (the sparse coverage counts), `assemble` (the relation alone), `materialize` (both documents held, built
 //! from an assembled relation), `json_schema` or `openapi` (one document
 //! streamed to a sink that keeps nothing, from an assembled relation).
 //!
@@ -25,7 +29,10 @@
 use std::hint::black_box;
 
 use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
-use purrdf_shapes::json_schema::SchemaDocument;
+use purrdf_shapes::json_schema::{
+    Namespaces, SchemaCompileRequest, SchemaCoverageStatus, SchemaDocument, SchemaSurfaceMode,
+};
+use std::path::Path;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -48,28 +55,115 @@ fn status_kib(field: &str) -> u64 {
         .unwrap_or(0)
 }
 
+/// The eligible classes and the unshaped fields a sparse coverage report
+/// admits: the count of class and property pairs the relation holds.
+fn counts(request: &SchemaCompileRequest<'_>) {
+    let report = request
+        .sparse_coverage_report()
+        .expect("sparse coverage report");
+    let classes: std::collections::BTreeSet<&str> = report
+        .classes()
+        .iter()
+        .map(|class| class.class_iri.as_str())
+        .collect();
+    let unshaped: usize = report
+        .properties()
+        .iter()
+        .map(|property| {
+            let defaulted = if property
+                .default
+                .is_some_and(|decision| decision.status == SchemaCoverageStatus::IncludedUnshaped)
+            {
+                classes.len()
+                    - property
+                        .classes
+                        .iter()
+                        .filter(|row| classes.contains(row.class_iri.as_str()))
+                        .count()
+            } else {
+                0
+            };
+            defaulted
+                + property
+                    .classes
+                    .iter()
+                    .filter(|row| row.decision.status == SchemaCoverageStatus::IncludedUnshaped)
+                    .count()
+        })
+        .sum();
+    println!(
+        "[schema_emission_phases] counts: properties={} eligible_classes={} \
+         eligible_pairs={} explicit_rows={} provenance_records={} unshaped_fields={unshaped}",
+        report.properties().len(),
+        classes.len(),
+        report.properties().len() * classes.len(),
+        report
+            .properties()
+            .iter()
+            .map(|row| row.classes.len())
+            .sum::<usize>(),
+        report.provenance_records().len(),
+    );
+}
+
 fn main() {
     let mut arguments = std::env::args().skip(1);
-    let divisor: usize = arguments
+    let input = arguments
         .next()
-        .and_then(|argument| argument.parse().ok())
-        .filter(|divisor| *divisor > 0)
-        .expect("first argument: the scale divisor");
+        .expect("first argument: a scale divisor or a recovered input directory");
     let phase = arguments
         .next()
-        .expect("second argument: assemble, materialize, json_schema or openapi");
-    let corpus = Corpus::scaled(divisor);
-    let source = corpus.fixture();
-    let request = source.request();
+        .expect("second argument: counts, assemble, materialize, json_schema or openapi");
+    // The inputs outlive the request that borrows them.
+    let generated;
+    let recovered;
+    let request = if let Ok(divisor) = input.parse::<usize>() {
+        assert!(divisor > 0, "the scale divisor is positive");
+        let corpus = Corpus::scaled(divisor);
+        println!(
+            "[schema_emission_phases] phase={phase} classes={} properties={} cells={}",
+            corpus.classes,
+            corpus.properties,
+            corpus.cells()
+        );
+        generated = corpus.fixture();
+        generated.request()
+    } else {
+        let root = Path::new(&input);
+        let (_, shapes) = purrdf_shapes::shape_union::load_shapes(root).expect("load shapes");
+        let owl = std::fs::read(root.join("generated/owl/gmeow-dl.ttl")).expect("read OWL");
+        let ontology = purrdf_rdf::parse_dataset(&owl, "text/turtle", None).expect("parse OWL");
+        let prefixes: Vec<(String, String)> = std::fs::read_to_string(root.join("schema-ns.tsv"))
+            .expect("read namespaces")
+            .lines()
+            .map(|row| {
+                let (prefix, iri) = row.split_once('\t').expect("prefix and namespace");
+                (prefix.to_owned(), iri.to_owned())
+            })
+            .collect();
+        let primary = prefixes.first().expect("a primary prefix").0.clone();
+        let namespaces = Namespaces::new(&primary, &prefixes).expect("namespaces");
+        println!("[schema_emission_phases] phase={phase} input={input}");
+        recovered = (shapes, ontology, namespaces);
+        SchemaCompileRequest::new(
+            &recovered.0,
+            &recovered.2,
+            &recovered.1,
+            SchemaSurfaceMode::OntologyComplete,
+        )
+    };
     let mut control =
         purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None);
-    println!(
-        "[schema_emission_phases] phase={phase} classes={} properties={} cells={}",
-        corpus.classes,
-        corpus.properties,
-        corpus.cells()
-    );
     let fixture_hwm_kib = status_kib("VmHWM:");
+
+    if phase == "counts" {
+        counts(&request);
+        println!(
+            "[schema_emission_phases] process: fixture_vmhwm_kib={fixture_hwm_kib} vmhwm_kib={}",
+            status_kib("VmHWM:")
+        );
+        return;
+    }
 
     if phase == "assemble" {
         let window = WholeProcessWindow::open();
