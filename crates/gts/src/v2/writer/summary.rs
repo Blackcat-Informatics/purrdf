@@ -181,16 +181,23 @@ impl<W: Write> SegmentWriter<W> {
     /// directly, and has no fold contribution. Intervals of one segment are
     /// disjoint and increasing, and cover only frames before the summary. The
     /// writer judges the summary with the admission a reader applies to the
-    /// same bytes, so it writes nothing a reader refuses. A summary discloses
-    /// its bounds and permits tests of guessed terms; the caller covers only
-    /// clear data. The comparison of the claims with the rows they cover is
-    /// the caller's: the writer does not read the rows.
+    /// same bytes, so it appends no summary frame that a reader refuses. A
+    /// summary discloses its bounds and permits tests of guessed terms.
+    ///
+    /// A segment of this writer holds only clear frames: the sealed frames of
+    /// a private segment come from [`RecipientWriter`](super::RecipientWriter),
+    /// which declares registry version two and so cannot take a summary. The
+    /// caller still decides which clear frames to cover. The comparison of the
+    /// claims with the rows they cover is the caller's: the writer does not
+    /// read the rows.
     ///
     /// # Errors
     /// Returns [`SegmentWriteError::SummaryRegistry`] for a segment below
     /// registry version three, [`SegmentWriteError::Summary`] for a summary a
     /// reader refuses at admission and a sink or allocation error otherwise.
-    /// A refused summary writes nothing and leaves the writer usable.
+    /// A pending term table is written before the summary is judged, because
+    /// the predicate must name an earlier IRI; a refused summary writes no
+    /// summary frame and leaves the writer usable.
     pub fn add_summary(&mut self, summary: &SegmentSummary) -> Result<Digest, SegmentWriteError> {
         if !self.references {
             return Err(SegmentWriteError::SummaryRegistry);
