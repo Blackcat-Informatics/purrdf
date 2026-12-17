@@ -2743,6 +2743,52 @@ impl ShaclFailure for ShaclProductRefusal {
     }
 }
 
+impl purrdf_hash::error::StructuredError for ShaclImportError {
+    purrdf_hash::error_visit! {
+        @record self { native, kind, iris, message } => "shacl-import" {
+            "native" => Cause(&self.native),
+            "kind" => Text(&self.kind),
+            "iris" => List(self.iris.iter().map(|iri| purrdf_hash::error::ErrorValue::Iri(iri))),
+            "message" => Message(&self.message),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ShaclProductRefusal {
+    purrdf_hash::error_visit! {
+        @record self { dimension, code, message, native } => "shacl-product" {
+            "dimension" => Value(self.dimension.as_deref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                purrdf_hash::error::ErrorValue::Code,
+            )),
+            "code" => Value(self.code.as_deref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                purrdf_hash::error::ErrorValue::Code,
+            )),
+            "message" => Message(&self.message),
+            "native" => Value(self.native.as_deref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                |cause| purrdf_hash::error::ErrorValue::Cause(cause),
+            )),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ShaclRefusal {
+    purrdf_hash::error_visit! {
+        Product(cause) => "shacl-refusal-product" { "cause" => Cause(cause) },
+        Import(cause) => "shacl-refusal-import" { "cause" => Cause(cause) },
+        Execution(original, message) => "shacl-refusal-execution" {
+            "original" => Cause(&**original),
+            "message" => Message(message),
+        },
+        Canonical(original, message) => "shacl-refusal-canonical" {
+            "original" => Cause(&**original),
+            "message" => Message(message),
+        },
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

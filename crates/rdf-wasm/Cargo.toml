@@ -67,6 +67,8 @@ purrdf-validate = { workspace = true }
 purrdf-shapes = { workspace = true }
 # The workspace's one JSON reader and writer: option documents a JS caller
 # passes as text, and the JSON strings this surface returns.
+# The borrowed error inspection protocol the host-boundary failures implement.
+purrdf-hash = { workspace = true }
 purrdf-lex = { workspace = true }
 # EXACT pin (in the workspace table): the `wasm-bindgen` CLI that generates the JS
 # bindings must match the library version byte-for-byte or it refuses to run.

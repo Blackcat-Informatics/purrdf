@@ -5026,6 +5026,15 @@ impl QueryEngine {
 #[cfg(all(test, target_arch = "wasm32"))]
 pub use tests::{__purrdf_test_exchange_terminal, __purrdf_test_open_exchange};
 
+impl purrdf_hash::error::StructuredError for OptionsError {
+    purrdf_hash::error_visit! {
+        @record self { message, type_error } => "options" {
+            "message" => Message(&self.message),
+            "type_error" => Boolean(self.type_error),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use purrdf_core::SparqlEngine as _;
@@ -9420,5 +9429,33 @@ _:e shnex:filterShape [ sh:pattern "^(a)\\1$" ] ; shnex:nodes [ shnex:var "focus
         );
         assert_eq!(status, RunStatus::Outcome);
         job.finish();
+    }
+}
+
+#[cfg(test)]
+mod structured_inspection {
+    use super::OptionsError;
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+
+    /// A host option refusal keeps its caller-facing message tagged as a message
+    /// and its error class as a Boolean, not as prose.
+    #[test]
+    fn an_options_refusal_reports_its_message_and_error_class() {
+        for type_error in [true, false] {
+            let refusal = OptionsError {
+                message: "bad option".to_owned(),
+                type_error,
+            };
+            let capture = Capture::read(&refusal);
+            assert_eq!(capture.code, "options");
+            assert!(matches!(
+                capture.field("message"),
+                ErrorValue::Message("bad option")
+            ));
+            assert!(
+                matches!(capture.field("type_error"), ErrorValue::Boolean(flag) if flag == type_error)
+            );
+        }
     }
 }

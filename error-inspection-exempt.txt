@@ -4,6 +4,3 @@
 # Shipping types that implement Error and do not yet implement StructuredError,
 # one package::Type per line. `helper-census --error-inspection` refuses an entry
 # whose type is inspected or no longer an error, so the list only shrinks.
-purrdf-args::ArgError
-purrdf-args::UsageError
-purrdf-capi::PurrdfError

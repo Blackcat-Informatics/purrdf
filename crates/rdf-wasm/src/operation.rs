@@ -1321,6 +1321,44 @@ impl OperationInput<'_> {
     }
 }
 
+impl purrdf_hash::error::StructuredError for JobErrorKind {
+    purrdf_hash::error_visit! {
+        Error => "job-error" {},
+        Cancelled => "job-cancelled" {},
+        Deadline => "job-deadline" {},
+        Fault => "job-fault" {},
+        NotAcceptable => "job-not-acceptable" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for JobError {
+    purrdf_hash::error_visit! {
+        @record self {
+            execution_receipt, canonicalization_json, native_canonical_cause,
+            retained_native_diagnostic, kind, diagnostic, text, presentation
+        } => "job" {
+            "kind" => Record(&self.kind),
+            "diagnostic" => Cause(&*self.diagnostic),
+            "retained_native_diagnostic" => Value(self.retained_native_diagnostic.as_deref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                |cause| purrdf_hash::error::ErrorValue::Cause(cause),
+            )),
+            "native_canonical_cause" => Value(self.native_canonical_cause.as_deref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                |cause| purrdf_hash::error::ErrorValue::Cause(cause),
+            )),
+            "execution_receipt" => Value(self.execution_receipt.as_deref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                purrdf_hash::error::ErrorValue::Text,
+            )),
+            "canonicalization_json" => Value(self.canonicalization_json.as_deref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                purrdf_hash::error::ErrorValue::Text,
+            )),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
