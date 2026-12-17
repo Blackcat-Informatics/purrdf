@@ -30,9 +30,11 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   `DetectionCapacity::nesting_depth` and
   `ReadLimits::second_generation_nesting_depth` default to 1024, are read as
   at most 1024, and count the deepest item depth, a scalar leaf included.
-  The reader declares registry version 3. For the frame types 22 to 26 it
-  checks the content record shape; types 23 and 24 also have local checks of
-  their content, while types 22, 25 and 26 are not admitted further. A content
+  The reader declares registry version 3, and writers emit registry 3. For the
+  frame types 22 to 26 it checks the content record shape; types 23 and 24
+  also have local checks of their content. The reader-side checks of the
+  summary (22), string-index (25) and source-index (26) frames are not yet
+  enforced: those frames are checked for their content record shape only. A content
   value that the registry does not assign is a value violation that leaves
   the frame linked, and in a segment of a later registry makes the frame a
   frame of unknown type. It is a finding of the frame's content step, made
@@ -44,7 +46,8 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   the code, a compressed inner snapshot is refused before decompression, and
   an admitted one is folded and contributes nothing. `InnerKind::Snapshot`
   names it and `RecipientWriter::add_sealed` seals it in a registry 3
-  segment only (`SealedWriteError::Registry` otherwise).
+  segment only (`SealedWriteError::Registry` otherwise); a registry 3 segment
+  is opened with `RecipientWriter::new_registry_three`.
   `RecipientWriter::add_sealed` refuses an item at depth 1025 in the content
   record or the payload with `SealedWriteError::Nesting`.
 - `purrdf_gts::v2::forward::walk_structure` lists the segments and frames of a
