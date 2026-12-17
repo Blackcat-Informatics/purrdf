@@ -4,11 +4,14 @@
 //! The roll-set catalogue: one record per sealed member of a roll set.
 //!
 //! A catalogue is an append-only sequence of records. Each record is a `u32`
-//! little-endian payload length followed by the payload: the identity as a
-//! `u16` length and its UTF-8 bytes, then the ordinal, the receipt bounds, the
-//! event bounds, the record count and the digest of the sealed unit, with every
-//! integer little-endian. The reader returns the members in append order and
-//! reports a torn final record as [`RollSetError::Truncated`].
+//! little-endian payload length followed by the payload: the identity as a `u16`
+//! length and its UTF-8 bytes, then the ordinal, the receipt bounds, a presence
+//! byte with the event bounds (zero words when absent), the record count and the
+//! digest of the sealed unit, with every integer little-endian. The reader
+//! returns the members in append order. A final record that ends early is not an
+//! error: the members before it are kept and its offset is reported by
+//! [`ReadCatalogue::torn_tail`]. A caller that appends to such a catalogue
+//! truncates it to that offset first.
 //!
 //! A member's catalogue entry is recomputed from the sealed unit itself with
 //! [`summarize_unit`]: the bounds and the record count are the minimum, maximum
@@ -28,8 +31,10 @@ use crate::wire::blake3_256;
 const PREFIX_BYTES: usize = 4;
 /// Bytes of the identity length field inside a record.
 const IDENTITY_LENGTH_BYTES: usize = 2;
-/// Bytes of the fixed fields that follow the identity inside a record.
-const FIXED_BYTES: usize = 8 * 6 + DIGEST_LENGTH;
+/// Bytes of the fixed fields that follow the identity inside a record: the
+/// ordinal, the receipt bounds, the event presence byte, the event bounds (zero
+/// when absent), the record count and the digest.
+const FIXED_BYTES: usize = 8 * 6 + 1 + DIGEST_LENGTH;
 
 /// Why a catalogue value, record or write is refused.
 #[derive(Debug)]
@@ -53,11 +58,6 @@ pub enum RollSetError {
     NoRecords,
     /// A member with this identity is already in the catalogue.
     Duplicate(MemberIdentity),
-    /// The catalogue ends inside the record that starts at `offset`.
-    Truncated {
-        /// Byte offset of the torn record.
-        offset: usize,
-    },
     /// The record that starts at `offset` does not follow the record grammar.
     Malformed {
         /// Byte offset of the malformed record.
@@ -108,8 +108,6 @@ pub enum RollSetError {
     MixedEventBounds,
     /// The page record counts add up beyond `u64::MAX`.
     RecordCountOverflow,
-    /// The unit has event bounds absent, so a member with event bounds cannot be recorded.
-    NoEventBounds,
 }
 
 /// A field of a page that the catalogue entry is computed from.
@@ -161,9 +159,6 @@ impl fmt::Display for RollSetError {
                     identity.as_str()
                 )
             }
-            Self::Truncated { offset } => {
-                write!(f, "the catalogue ends inside the record at byte {offset}")
-            }
             Self::Malformed { offset } => {
                 write!(
                     f,
@@ -208,7 +203,6 @@ impl fmt::Display for RollSetError {
                 f.write_str("some pages of the unit state event bounds and others do not")
             }
             Self::RecordCountOverflow => f.write_str("the page record counts overflow"),
-            Self::NoEventBounds => f.write_str("the sealed unit states no event bounds"),
         }
     }
 }
@@ -294,13 +288,14 @@ pub struct RollSetMember {
     identity: MemberIdentity,
     ordinal: u64,
     receipt: Bounds,
-    events: Bounds,
+    events: Option<Bounds>,
     records: NonZeroU64,
     digest: [u8; DIGEST_LENGTH],
 }
 
 impl RollSetMember {
-    /// Records a sealed member.
+    /// Records a sealed member. `events` is `None` when the sealed unit states no
+    /// event times; such a member is selected by its receipt bounds only.
     ///
     /// # Errors
     /// Returns [`RollSetError::NoRecords`] when `records` is zero.
@@ -308,7 +303,7 @@ impl RollSetMember {
         identity: MemberIdentity,
         ordinal: u64,
         receipt: Bounds,
-        events: Bounds,
+        events: Option<Bounds>,
         records: u64,
         digest: [u8; DIGEST_LENGTH],
     ) -> Result<Self, RollSetError> {
@@ -341,9 +336,10 @@ impl RollSetMember {
         self.receipt
     }
 
-    /// The first and last event times of the member, kept apart from its receipt bounds.
+    /// The first and last event times of the member, kept apart from its receipt
+    /// bounds, or `None` when the sealed unit states no event times.
     #[must_use]
-    pub const fn events(&self) -> Bounds {
+    pub const fn events(&self) -> Option<Bounds> {
         self.events
     }
 
@@ -374,8 +370,14 @@ impl RollSetMember {
         out.extend_from_slice(&self.ordinal.to_le_bytes());
         out.extend_from_slice(&self.receipt.first.to_le_bytes());
         out.extend_from_slice(&self.receipt.last.to_le_bytes());
-        out.extend_from_slice(&self.events.first.to_le_bytes());
-        out.extend_from_slice(&self.events.last.to_le_bytes());
+        let (present, events) = self
+            .events
+            .map_or((0_u8, Bounds { first: 0, last: 0 }), |events| {
+                (1_u8, events)
+            });
+        out.push(present);
+        out.extend_from_slice(&events.first.to_le_bytes());
+        out.extend_from_slice(&events.last.to_le_bytes());
         out.extend_from_slice(&self.records.get().to_le_bytes());
         out.extend_from_slice(&self.digest);
     }
@@ -391,7 +393,9 @@ pub struct RollSetWriter<W: Write> {
 
 impl<W: Write> RollSetWriter<W> {
     /// Starts appending to a catalogue whose members are `existing`, in the
-    /// order they were read from it.
+    /// order they were read from it. The sink must already end on a record
+    /// boundary: a catalogue read with a torn tail is truncated to its torn offset
+    /// first.
     pub fn new(sink: W, existing: &[RollSetMember]) -> Self {
         Self {
             sink,
@@ -433,27 +437,57 @@ impl<W: Write> RollSetWriter<W> {
     }
 }
 
-/// Reads every member of a catalogue, in append order.
+/// The members of a catalogue read in append order, and where its bytes stop
+/// being a complete record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadCatalogue {
+    members: Vec<RollSetMember>,
+    torn_tail: Option<usize>,
+}
+
+impl ReadCatalogue {
+    /// The complete members, in append order.
+    #[must_use]
+    pub fn members(&self) -> &[RollSetMember] {
+        &self.members
+    }
+
+    /// The byte offset of a final record that ends early, or `None` when the
+    /// catalogue ends on a record boundary. The caller truncates the catalogue to
+    /// this offset before it appends to it.
+    #[must_use]
+    pub const fn torn_tail(&self) -> Option<usize> {
+        self.torn_tail
+    }
+}
+
+/// Reads the complete members of a catalogue, in append order.
 ///
 /// # Errors
-/// Returns [`RollSetError::Truncated`] for a final record that ends early,
-/// [`RollSetError::Malformed`] for a record outside the grammar, and
-/// [`RollSetError::Duplicate`] for a repeated identity.
-pub fn read_members(bytes: &[u8]) -> Result<Vec<RollSetMember>, RollSetError> {
+/// Returns [`RollSetError::Malformed`] for a complete record outside the grammar
+/// and [`RollSetError::Duplicate`] for a repeated identity. A final record that
+/// ends early is not an error; it is reported by [`ReadCatalogue::torn_tail`].
+pub fn read_members(bytes: &[u8]) -> Result<ReadCatalogue, RollSetError> {
     let mut members = Vec::new();
     let mut identities = BTreeSet::new();
     let mut offset = 0;
     while offset < bytes.len() {
         let rest = &bytes[offset..];
         let Some(prefix) = rest.get(..PREFIX_BYTES) else {
-            return Err(RollSetError::Truncated { offset });
+            return Ok(ReadCatalogue {
+                members,
+                torn_tail: Some(offset),
+            });
         };
         let payload_len = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
         let Some(payload) = rest
             .get(PREFIX_BYTES..)
             .and_then(|after| after.get(..usize::try_from(payload_len).ok()?))
         else {
-            return Err(RollSetError::Truncated { offset });
+            return Ok(ReadCatalogue {
+                members,
+                torn_tail: Some(offset),
+            });
         };
         let member = decode(payload).ok_or(RollSetError::Malformed { offset })?;
         if !identities.insert(member.identity.clone()) {
@@ -462,7 +496,10 @@ pub fn read_members(bytes: &[u8]) -> Result<Vec<RollSetMember>, RollSetError> {
         members.push(member);
         offset += PREFIX_BYTES + payload.len();
     }
-    Ok(members)
+    Ok(ReadCatalogue {
+        members,
+        torn_tail: None,
+    })
 }
 
 fn decode(payload: &[u8]) -> Option<RollSetMember> {
@@ -479,9 +516,20 @@ fn decode(payload: &[u8]) -> Option<RollSetMember> {
         Some(u64::from_le_bytes(fixed.get(at..at + 8)?.try_into().ok()?))
     };
     let receipt = Bounds::new(word(8)?, word(16)?).ok()?;
-    let events = Bounds::new(word(24)?, word(32)?).ok()?;
-    let digest: [u8; DIGEST_LENGTH] = fixed.get(48..48 + DIGEST_LENGTH)?.try_into().ok()?;
-    RollSetMember::new(identity, word(0)?, receipt, events, word(40)?, digest).ok()
+    // The presence byte at 24 selects the event bounds at 25 and 33. An absent
+    // interval is written as zero words, so a record has one encoding.
+    let events = match *fixed.get(24)? {
+        0 => {
+            if word(25)? != 0 || word(33)? != 0 {
+                return None;
+            }
+            None
+        }
+        1 => Some(Bounds::new(word(25)?, word(33)?).ok()?),
+        _ => return None,
+    };
+    let digest: [u8; DIGEST_LENGTH] = fixed.get(49..49 + DIGEST_LENGTH)?.try_into().ok()?;
+    RollSetMember::new(identity, word(0)?, receipt, events, word(41)?, digest).ok()
 }
 
 /// The members whose receipt bounds overlap `query`, in the order given.
@@ -492,12 +540,15 @@ pub fn select_by_receipt(
     members.iter().filter(move |m| m.receipt.overlaps(query))
 }
 
-/// The members whose event bounds overlap `query`, in the order given.
+/// The members whose event bounds overlap `query`, in the order given. A member
+/// with no event bounds is never selected by this function.
 pub fn select_by_events(
     members: &[RollSetMember],
     query: Bounds,
 ) -> impl Iterator<Item = &RollSetMember> {
-    members.iter().filter(move |m| m.events.overlaps(query))
+    members
+        .iter()
+        .filter(move |m| m.events.is_some_and(|events| events.overlaps(query)))
 }
 
 /// The predicates and time unit that read page bounds out of a sealed unit.
@@ -617,25 +668,18 @@ impl UnitSummary {
     }
 
     /// The catalogue member for this unit, at the identity and ordinal of the
-    /// root the unit is found under.
-    ///
-    /// # Errors
-    /// Returns [`RollSetError::NoEventBounds`] when the unit has no event bounds,
-    /// because a member keeps both intervals.
-    pub fn into_member(
-        self,
-        identity: MemberIdentity,
-        ordinal: u64,
-    ) -> Result<RollSetMember, RollSetError> {
-        let events = self.events.ok_or(RollSetError::NoEventBounds)?;
-        RollSetMember::new(
+    /// root the unit is found under. The member carries the event bounds the unit
+    /// states, or none when it states none.
+    #[must_use]
+    pub fn into_member(self, identity: MemberIdentity, ordinal: u64) -> RollSetMember {
+        RollSetMember {
             identity,
             ordinal,
-            self.receipt,
-            events,
-            self.records.get(),
-            self.digest,
-        )
+            receipt: self.receipt,
+            events: self.events,
+            records: self.records,
+            digest: self.digest,
+        }
     }
 }
 
@@ -821,7 +865,7 @@ mod tests {
             MemberIdentity::new(name).unwrap(),
             ordinal,
             Bounds::new(receipt.0, receipt.1).unwrap(),
-            Bounds::new(events.0, events.1).unwrap(),
+            Some(Bounds::new(events.0, events.1).unwrap()),
             3,
             [ordinal as u8; DIGEST_LENGTH],
         )
@@ -845,11 +889,18 @@ mod tests {
         let bounds = Bounds::new(1, 2).unwrap();
         let identity = MemberIdentity::new("unit").unwrap();
         assert!(matches!(
-            RollSetMember::new(identity.clone(), 0, bounds, bounds, 0, [0; DIGEST_LENGTH]),
+            RollSetMember::new(
+                identity.clone(),
+                0,
+                bounds,
+                Some(bounds),
+                0,
+                [0; DIGEST_LENGTH]
+            ),
             Err(RollSetError::NoRecords)
         ));
         assert_eq!(
-            RollSetMember::new(identity, 0, bounds, bounds, 1, [0; DIGEST_LENGTH])
+            RollSetMember::new(identity, 0, bounds, Some(bounds), 1, [0; DIGEST_LENGTH])
                 .unwrap()
                 .records()
                 .get(),
@@ -867,16 +918,29 @@ mod tests {
         assert_eq!(MemberIdentity::new("x").unwrap().as_str(), "x");
     }
 
-    /// Members written and read back come out in append order, with every field intact.
+    /// Members written and read back come out in append order, with every field
+    /// intact, including a member that states no event bounds.
     #[test]
     fn members_round_trip_in_append_order() {
         let first = member("alpha", 1, (10, 20), (9, 19));
         let second = member("beta", 2, (21, 30), (21, 30));
+        let receipt_only = RollSetMember::new(
+            MemberIdentity::new("gamma").unwrap(),
+            3,
+            Bounds::new(31, 40).unwrap(),
+            None,
+            2,
+            [3; DIGEST_LENGTH],
+        )
+        .unwrap();
         let mut writer = RollSetWriter::new(Vec::new(), &[]);
         writer.append(&first).unwrap();
         writer.append(&second).unwrap();
+        writer.append(&receipt_only).unwrap();
         let bytes = writer.into_inner();
-        assert_eq!(read_members(&bytes).unwrap(), [first, second]);
+        let read = read_members(&bytes).unwrap();
+        assert_eq!(read.members(), [first, second, receipt_only]);
+        assert_eq!(read.torn_tail(), None);
     }
 
     /// A member whose identity is already recorded is refused before any byte is
@@ -948,10 +1012,11 @@ mod tests {
         assert_eq!(sound.into_inner(), expected);
     }
 
-    /// A catalogue ending inside its final record is an explicit truncation at
-    /// that record, whether the cut falls inside its payload or its length prefix.
+    /// A catalogue ending inside its final record keeps the complete members before
+    /// it and reports the torn record's offset, whether the cut falls inside its
+    /// payload or its length prefix. A cut on a record boundary reports no tear.
     #[test]
-    fn a_truncated_final_record_is_reported_not_dropped() {
+    fn a_torn_final_record_keeps_the_members_before_it() {
         let mut writer = RollSetWriter::new(Vec::new(), &[]);
         writer
             .append(&member("alpha", 1, (10, 20), (9, 19)))
@@ -965,15 +1030,14 @@ mod tests {
             .append(&member("beta", 2, (21, 30), (21, 30)))
             .unwrap();
         let bytes = writer.into_inner();
-        assert!(matches!(
-            read_members(&bytes[..bytes.len() - 1]),
-            Err(RollSetError::Truncated { offset }) if offset == first_end
-        ));
-        assert!(matches!(
-            read_members(&bytes[..first_end + 2]),
-            Err(RollSetError::Truncated { offset }) if offset == first_end
-        ));
-        assert_eq!(read_members(&bytes[..first_end]).unwrap().len(), 1);
+        for cut in [bytes.len() - 1, first_end + 2] {
+            let read = read_members(&bytes[..cut]).unwrap();
+            assert_eq!(read.members().len(), 1);
+            assert_eq!(read.torn_tail(), Some(first_end));
+        }
+        let boundary = read_members(&bytes[..first_end]).unwrap();
+        assert_eq!(boundary.members().len(), 1);
+        assert_eq!(boundary.torn_tail(), None);
     }
 
     /// A query selects every member whose bounds share a time with it, including
@@ -1030,27 +1094,69 @@ mod tests {
         assert_eq!(summary.receipt(), Bounds::new(7, 9).unwrap());
         assert_eq!(summary.events(), Some(Bounds::new(5, 9).unwrap()));
         assert_eq!(summary.digest(), &blake3_256(EVENT_UNIT));
-        let member = summary
-            .into_member(MemberIdentity::new("unit-a").unwrap(), 3)
-            .unwrap();
+        let member = summary.into_member(MemberIdentity::new("unit-a").unwrap(), 3);
         assert_eq!(member.ordinal(), 3);
-        assert_eq!(member.events(), Bounds::new(5, 9).unwrap());
+        assert_eq!(member.events(), Some(Bounds::new(5, 9).unwrap()));
     }
 
-    /// A unit whose pages carry no event bounds has none, and cannot become a
-    /// member that must record them; naming no event predicates ignores the
+    /// A unit whose pages carry no event bounds becomes a member with none. It
+    /// round-trips through the catalogue, is selected by its receipt bounds, and is
+    /// never selected by its event bounds. Naming no event predicates ignores the
     /// bounds a unit does carry.
     #[test]
-    fn absent_event_bounds_stay_absent() {
+    fn a_unit_without_event_bounds_is_a_member_selected_by_receipt_only() {
         let live = summarize(LIVE_UNIT, true).unwrap();
         assert_eq!(live.records().get(), 5);
         assert_eq!(live.receipt(), Bounds::new(1, 2).unwrap());
         assert_eq!(live.events(), None);
-        assert!(matches!(
-            live.into_member(MemberIdentity::new("unit-b").unwrap(), 0),
-            Err(RollSetError::NoEventBounds)
-        ));
+        let member = live.into_member(MemberIdentity::new("unit-b").unwrap(), 0);
+        assert_eq!(member.events(), None);
+        let mut writer = RollSetWriter::new(Vec::new(), &[]);
+        writer.append(&member).unwrap();
+        let bytes = writer.into_inner();
+        let read = read_members(&bytes).unwrap();
+        assert_eq!(read.members(), std::slice::from_ref(&member));
+        let universe = Bounds::new(0, u64::MAX).unwrap();
+        assert!(select_by_events(read.members(), universe).next().is_none());
+        assert_eq!(select_by_receipt(read.members(), universe).count(), 1);
         assert_eq!(summarize(EVENT_UNIT, false).unwrap().events(), None);
+    }
+
+    /// The presence byte of an event interval is zero or one, and an absent
+    /// interval is zero words. A record with any other presence byte, or with
+    /// nonzero words under an absent interval, is malformed; the same member with
+    /// its canonical encoding reads.
+    #[test]
+    fn an_absent_event_interval_has_one_encoding() {
+        let receipt_only = RollSetMember::new(
+            MemberIdentity::new("gamma").unwrap(),
+            3,
+            Bounds::new(31, 40).unwrap(),
+            None,
+            2,
+            [3; DIGEST_LENGTH],
+        )
+        .unwrap();
+        let mut writer = RollSetWriter::new(Vec::new(), &[]);
+        writer.append(&receipt_only).unwrap();
+        let bytes = writer.into_inner();
+        assert_eq!(
+            read_members(&bytes).unwrap().members(),
+            std::slice::from_ref(&receipt_only)
+        );
+        let presence = PREFIX_BYTES + IDENTITY_LENGTH_BYTES + "gamma".len() + 8 + 16;
+        let mut bad_presence = bytes.clone();
+        bad_presence[presence] = 2;
+        assert!(matches!(
+            read_members(&bad_presence),
+            Err(RollSetError::Malformed { offset: 0 })
+        ));
+        let mut nonzero_absent = bytes;
+        nonzero_absent[presence + 1] = 1;
+        assert!(matches!(
+            read_members(&nonzero_absent),
+            Err(RollSetError::Malformed { offset: 0 })
+        ));
     }
 
     /// Compaction to canonical form with a closing index keeps the pages, so
