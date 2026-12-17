@@ -22,7 +22,7 @@ fn corpus() -> (std::path::PathBuf, Vec<Value>) {
         .join("../gts/tests/fixtures/v2/proposals/snapshot-projection-fidelity");
     let entries =
         purrdf_lex::json::read(&std::fs::read_to_string(base.join("cases.json")).unwrap()).unwrap();
-    let cases = entries["cases"].as_array().unwrap().to_vec();
+    let cases = entries["cases"].as_array().unwrap().clone();
     (base, cases)
 }
 

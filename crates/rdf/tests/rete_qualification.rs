@@ -18,6 +18,7 @@
 //! `docs/RETE_INTERCHANGE.md`. `PURRDF_RETE_WORK` names a directory the case
 //! writes the dump, the `.rete` file, the request logs and `report.txt` into.
 
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -103,6 +104,13 @@ impl Drop for Host {
     }
 }
 
+/// Appends formatted text to a report string; writing to a `String` cannot fail.
+macro_rules! put {
+    ($out:expr, $($arg:tt)*) => {
+        write!($out, $($arg)*).expect("writing to a String cannot fail")
+    };
+}
+
 fn serve(mut stream: TcpStream, file: &[u8], etag: &str, honour: bool, log: &Mutex<Vec<Seen>>) {
     let mut head = Vec::new();
     let mut byte = [0_u8; 1];
@@ -155,7 +163,7 @@ fn serve(mut stream: TcpStream, file: &[u8], etag: &str, honour: bool, log: &Mut
         if honour { "bytes" } else { "none" }
     );
     if let Some(content_range) = content_range {
-        response.push_str(&format!("Content-Range: {content_range}\r\n"));
+        put!(response, "Content-Range: {content_range}\r\n");
     }
     response.push_str("\r\n");
     let sent = if method == "HEAD" { 0 } else { body.len() };
@@ -336,7 +344,7 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
     // The audience may read the default graph and `g1`; `g2` is a private neighbour.
     let selection = GraphSelection::include(
         true,
-        ["https://example.org/g1".to_owned()].into_iter().collect(),
+        std::iter::once("https://example.org/g1".to_owned()).collect(),
     )
     .unwrap();
     let dump = export_rete_dump(
@@ -419,7 +427,7 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
     let mut report = String::new();
     for (mode, whole) in [("ranged", "0"), ("small file fetched whole", "8")] {
         let host = Host::start(rete.clone(), true);
-        report.push_str(&format!("== {mode} (RETE_HTTP_WHOLE_MB={whole})\n"));
+        put!(report, "== {mode} (RETE_HTTP_WHOLE_MB={whole})\n");
         for (name, query, same_as_published) in queries {
             let run = rete_query(&cli, &work, &host, whole, query);
             let rows = run.rows.clone().unwrap_or_else(|failure| {
@@ -429,7 +437,7 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
                 assert_eq!(rows, purrdf_query(&oracle, query), "{name}");
             }
             match *name {
-                "empty" => assert!(rows.is_empty()),
+                "empty" => assert!(rows.is_empty(), "the empty query returned rows"),
                 "private neighbour" => {
                     assert!(rows.is_empty(), "the reader found the private neighbour");
                     assert!(
@@ -441,20 +449,26 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
                 _ => {}
             }
             let bytes: usize = run.seen.iter().map(|seen| seen.body).sum();
-            report.push_str(&format!(
+            put!(
+                report,
                 "{name}: {} row(s); {} request(s), {bytes} body byte(s) of {} file byte(s)\n",
                 rows.len(),
                 run.seen.len(),
                 rete.len()
-            ));
+            );
             for seen in &run.seen {
-                report.push_str(&format!(
+                put!(
+                    report,
                     "  {} range={:?} conditional={:?} -> {} ({} bytes)\n",
-                    seen.method, seen.range, seen.conditional, seen.status, seen.body
-                ));
+                    seen.method,
+                    seen.range,
+                    seen.conditional,
+                    seen.status,
+                    seen.body
+                );
             }
             for line in run.stderr.lines() {
-                report.push_str(&format!("  stderr: {line}\n"));
+                put!(report, "  stderr: {line}\n");
             }
             if *whole == *"0" {
                 assert!(
@@ -467,19 +481,23 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
 
     // A host that ignores `Range`: the reader must answer correctly or fail,
     // never answer with fewer rows.
-    let host = Host::start(rete.clone(), false);
+    let host = Host::start(rete, false);
     report.push_str("== a host that ignores Range\n");
     for (name, query, same_as_published) in queries {
         let run = rete_query(&cli, &work, &host, "0", query);
-        report.push_str(&format!("{name}: {:?}\n", run.rows.as_ref().map(Vec::len)));
+        put!(report, "{name}: {:?}\n", run.rows.as_ref().map(Vec::len));
         for seen in &run.seen {
-            report.push_str(&format!(
+            put!(
+                report,
                 "  {} range={:?} -> {} ({} bytes)\n",
-                seen.method, seen.range, seen.status, seen.body
-            ));
+                seen.method,
+                seen.range,
+                seen.status,
+                seen.body
+            );
         }
         for line in run.stderr.lines() {
-            report.push_str(&format!("  stderr: {line}\n"));
+            put!(report, "  stderr: {line}\n");
         }
         match run.rows {
             Ok(rows) if *same_as_published => {
@@ -497,9 +515,14 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
     // one request carries it whole. A larger chain of statements, built by the
     // same reader, shows what a selective query fetches and what a host that
     // ignores `Range` does to it.
-    let chain: String = (0..60_000)
-        .map(|n| format!("<https://example.org/n{n}> <https://example.org/next> <https://example.org/n{}> .\n", n + 1))
-        .collect();
+    let mut chain = String::new();
+    for n in 0..60_000 {
+        put!(
+            chain,
+            "<https://example.org/n{n}> <https://example.org/next> <https://example.org/n{}> .\n",
+            n + 1
+        );
+    }
     let chain_dump = work.join("chain.nq");
     std::fs::write(&chain_dump, &chain).unwrap();
     let chain_path = work.join("chain.rete");
@@ -523,31 +546,42 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
         bytes < chain_rete.len(),
         "a selective read does not fetch the file"
     );
-    report.push_str(&format!(
+    put!(
+        report,
         "== a {}-byte file, one lookup\n{} request(s), {bytes} body byte(s)\n",
         chain_rete.len(),
         run.seen.len()
-    ));
+    );
     for seen in &run.seen {
-        report.push_str(&format!(
+        put!(
+            report,
             "  {} range={:?} conditional={:?} -> {} ({} bytes)\n",
-            seen.method, seen.range, seen.conditional, seen.status, seen.body
-        ));
+            seen.method,
+            seen.range,
+            seen.conditional,
+            seen.status,
+            seen.body
+        );
     }
     let host = Host::start(chain_rete, false);
     let run = rete_query(&cli, &work, &host, "0", lookup);
-    report.push_str(&format!(
+    put!(
+        report,
         "== the same lookup on a host that ignores Range: {:?}\n",
         run.rows
-    ));
+    );
     for seen in &run.seen {
-        report.push_str(&format!(
+        put!(
+            report,
             "  {} range={:?} -> {} ({} bytes)\n",
-            seen.method, seen.range, seen.status, seen.body
-        ));
+            seen.method,
+            seen.range,
+            seen.status,
+            seen.body
+        );
     }
     for line in run.stderr.lines() {
-        report.push_str(&format!("  stderr: {line}\n"));
+        put!(report, "  stderr: {line}\n");
     }
     match &run.rows {
         Ok(rows) => assert_eq!(
