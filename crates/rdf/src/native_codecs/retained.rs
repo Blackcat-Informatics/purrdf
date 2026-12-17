@@ -482,3 +482,15 @@ impl DatasetView for BorrowedDataset<'_> {
             .map_err(BorrowedReadError::from)
     }
 }
+
+impl<A: Admission, C: Progress> purrdf_hash::error::StructuredError for ParseRefusal<'_, A, C>
+where
+    C::Error: purrdf_hash::error::StructuredError,
+{
+    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        use purrdf_hash::error::ErrorValue;
+        visitor.variant("parse-refusal");
+        visitor.value(Some("cause"), ErrorValue::Cause(self.cause()));
+        visitor.value(Some("input"), ErrorValue::Bytes(self.input()));
+    }
+}
