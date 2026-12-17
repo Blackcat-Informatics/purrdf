@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The work budget of a whole read: its two credits, the stage tags that name
+//! The work budget of a read: its two credits, the stage tags that name
 //! a debit, and the `read_stopped` result of a read that ends at a failed
 //! debit or at the caller's signal.
 //!
@@ -14,10 +14,16 @@
 //! cancellation.
 
 use core::fmt;
+use std::collections::TryReserveError;
+use std::sync::Arc;
 
 use purrdf_core::StopSignal;
 
-use crate::v2::DIGEST_LENGTH;
+use crate::FastMap;
+use crate::v2::SignatureStatus;
+
+use crate::v2::sealing::{SealingInputs, SegmentKey};
+use crate::v2::{DIGEST_LENGTH, SignatureInputs};
 
 /// The two credits of a read, each an unsigned 64-bit integer.
 ///
@@ -223,15 +229,390 @@ pub(crate) fn observe(
     }
 }
 
+/// One charged operation of a forward read, named by the source record it
+/// works on and the cryptographic inputs it works with, so that the same
+/// operation on the same record is charged once however often a prefix of the
+/// stream is read again.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Operation {
+    stage: u8,
+    at: u64,
+    context: [u8; DIGEST_LENGTH],
+    subject: [u8; DIGEST_LENGTH],
+    index: u64,
+}
+
+/// What a charged operation produced, kept so that the same operation is not
+/// evaluated again.
+#[derive(Clone, Debug)]
+pub(crate) enum Outcome {
+    /// Charged, with no outcome kept.
+    Charged,
+    /// The status of a signature verification, or none when the record
+    /// was not verified.
+    Signature(Option<SignatureStatus>),
+    /// The segment key of a recipient wrap.
+    Unwrapped(Option<SegmentKey>),
+    /// The authenticated plaintext of a sealed opening.
+    Opened(Arc<Plaintext>),
+    /// The refusal of a sealed opening that failed authentication.
+    Refused(Refusal),
+}
+
+/// The authenticated plaintext of a sealed frame, held while a pending loss
+/// can still replay the frame. Its storage is admitted before it is kept, it
+/// is wiped when it is dropped, and it does not print.
+pub(crate) struct Plaintext(Vec<u8>);
+
+impl Plaintext {
+    /// Copy `bytes`.
+    ///
+    /// # Errors
+    /// The allocation refusal of the copy.
+    pub(crate) fn copy_of(bytes: &[u8]) -> Result<Self, TryReserveError> {
+        crate::v2::fields::copy_bytes(bytes).map(Self)
+    }
+
+    /// The plaintext.
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for Plaintext {
+    fn drop(&mut self) {
+        purrdf_hash::wipe_secret(self.0.as_mut_slice());
+    }
+}
+
+impl fmt::Debug for Plaintext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Plaintext({} bytes)", self.0.len())
+    }
+}
+
+/// Why a sealed opening failed authentication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The AEAD tag did not verify.
+    Aead,
+    /// The synthetic value disagrees.
+    Commitment,
+}
+
+/// The operations a forward read has charged and the outcome of each
+/// evaluation. The live credit writes through to the shared table; a copy
+/// of the credit writes to its own overlay, which the live credit takes back
+/// when it continues from the copy.
+#[derive(Debug, Default)]
+pub(crate) struct Ledger {
+    shared: Arc<FastMap<Operation, Outcome>>,
+    overlay: FastMap<Operation, Outcome>,
+    direct: bool,
+}
+
+impl Clone for Ledger {
+    fn clone(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+            overlay: self.overlay.clone(),
+            direct: false,
+        }
+    }
+}
+
+impl Ledger {
+    fn get(&self, operation: &Operation) -> Option<&Outcome> {
+        self.overlay
+            .get(operation)
+            .or_else(|| self.shared.get(operation))
+    }
+
+    fn put(&mut self, operation: Operation, outcome: Outcome) -> Result<(), TryReserveError> {
+        let table = if self.direct {
+            Arc::make_mut(&mut self.shared)
+        } else {
+            &mut self.overlay
+        };
+        table.try_reserve(1)?;
+        table.insert(operation, outcome);
+        Ok(())
+    }
+}
+
+/// What a copy of a credit spent: its remaining value and the operations it
+/// charged.
+#[derive(Debug)]
+pub(crate) struct Spent {
+    remaining: u64,
+    evaluations: u64,
+    operations: Vec<(Operation, Outcome)>,
+}
+
 /// The remaining value of one credit during a read, and the caller's signal.
+#[derive(Clone, Debug)]
 pub(crate) struct Credit<'a> {
     remaining: u64,
     stop: Option<&'a dyn StopSignal>,
+    ledger: Option<Ledger>,
+    at: u64,
+    evaluations: u64,
 }
 
 impl<'a> Credit<'a> {
     pub(crate) const fn new(remaining: u64, stop: Option<&'a dyn StopSignal>) -> Self {
-        Self { remaining, stop }
+        Self {
+            remaining,
+            stop,
+            ledger: None,
+            at: 0,
+            evaluations: 0,
+        }
+    }
+
+    /// Keep a ledger of the operations this credit charges: the live credit
+    /// of a forward read, which writes through to it.
+    pub(crate) fn keep_ledger(&mut self) {
+        self.ledger = Some(Ledger {
+            direct: true,
+            ..Ledger::default()
+        });
+    }
+
+    /// Drop every operation and outcome the ledger holds: the read has no
+    /// held frame and no pending loss, so no later boundary can reach one.
+    pub(crate) fn release_ledger(&mut self) {
+        if let Some(ledger) = &mut self.ledger {
+            if !ledger.shared.is_empty() {
+                ledger.shared = Arc::default();
+            }
+            ledger.overlay = FastMap::default();
+        }
+    }
+
+    /// The number of operations the ledger holds.
+    #[cfg(test)]
+    pub(crate) fn ledger_len(&self) -> usize {
+        self.ledger
+            .as_ref()
+            .map_or(0, |ledger| ledger.shared.len() + ledger.overlay.len())
+    }
+
+    /// Name the source offset of the record the next operations work on.
+    pub(crate) const fn locate(&mut self, at: u64) {
+        self.at = at;
+    }
+
+    fn operation(
+        &self,
+        stage: StageTag,
+        context: &[u8; DIGEST_LENGTH],
+        subject: &[u8; DIGEST_LENGTH],
+        index: u64,
+    ) -> Operation {
+        Operation {
+            stage: stage as u8,
+            at: self.at,
+            context: *context,
+            subject: *subject,
+            index,
+        }
+    }
+
+    /// Debit one operation unless the ledger shows it already charged at the
+    /// located record with the same inputs.
+    ///
+    /// # Errors
+    /// As [`Self::debit`], or an allocation refusal of the ledger.
+    pub(crate) fn debit_operation(
+        &mut self,
+        (stage, context, subject, index): (
+            StageTag,
+            &[u8; DIGEST_LENGTH],
+            &[u8; DIGEST_LENGTH],
+            u64,
+        ),
+        units: u128,
+    ) -> Result<(), crate::v2::ReadFailure> {
+        let operation = self.operation(stage, context, subject, index);
+        if self
+            .ledger
+            .as_ref()
+            .is_some_and(|ledger| ledger.get(&operation).is_some())
+        {
+            return Ok(());
+        }
+        self.debit(units, stage)
+            .map_err(crate::v2::ReadFailure::Stopped)?;
+        if let Some(ledger) = &mut self.ledger {
+            ledger.put(operation, Outcome::Charged)?;
+        }
+        Ok(())
+    }
+
+    /// The verification outcome the ledger holds for a record, when it was
+    /// charged and checked already.
+    pub(crate) fn verified(
+        &self,
+        context: &[u8; DIGEST_LENGTH],
+        subject: &[u8; DIGEST_LENGTH],
+        index: u64,
+    ) -> Option<SignatureStatus> {
+        let operation = self.operation(StageTag::SignatureVerification, context, subject, index);
+        match self.ledger.as_ref()?.get(&operation)? {
+            Outcome::Signature(status) => *status,
+            _ => None,
+        }
+    }
+
+    /// Keep the outcome of a verification charged at the located record.
+    ///
+    /// # Errors
+    /// An allocation refusal of the ledger.
+    pub(crate) fn keep_verified(
+        &mut self,
+        (context, subject, index): (&[u8; DIGEST_LENGTH], &[u8; DIGEST_LENGTH], u64),
+        status: SignatureStatus,
+    ) -> Result<(), TryReserveError> {
+        let operation = self.operation(StageTag::SignatureVerification, context, subject, index);
+        match &mut self.ledger {
+            Some(ledger) => {
+                self.evaluations += 1;
+                ledger.put(operation, Outcome::Signature(Some(status)))
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The number of cached evaluations (signature verifications, key
+    /// unwraps and sealed openings) this read performed.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the budget tests count evaluations")
+    )]
+    pub(crate) const fn evaluations(&self) -> u64 {
+        self.evaluations
+    }
+
+    /// The outcome the ledger holds for the operation at the located record.
+    fn outcome(
+        &self,
+        stage: StageTag,
+        context: &[u8; DIGEST_LENGTH],
+        subject: &[u8; DIGEST_LENGTH],
+        index: u64,
+    ) -> Option<&Outcome> {
+        let operation = self.operation(stage, context, subject, index);
+        self.ledger.as_ref()?.get(&operation)
+    }
+
+    /// Keep what an evaluation of an operation produced, for a copy of the
+    /// credit: the live credit does not keep a plaintext or a key, because
+    /// only a projection replays an operation. The evaluation is counted
+    /// either way.
+    fn keep_outcome(
+        &mut self,
+        (stage, context, subject, index): (
+            StageTag,
+            &[u8; DIGEST_LENGTH],
+            &[u8; DIGEST_LENGTH],
+            u64,
+        ),
+        outcome: Outcome,
+    ) -> Result<(), TryReserveError> {
+        self.evaluations += 1;
+        let operation = self.operation(stage, context, subject, index);
+        match &mut self.ledger {
+            Some(ledger) if !ledger.direct => ledger.put(operation, outcome),
+            _ => Ok(()),
+        }
+    }
+
+    /// The outcome of the sealed opening charged at the located record, when
+    /// a copy of the credit evaluated it already.
+    pub(crate) fn opened(
+        &self,
+        context: &[u8; DIGEST_LENGTH],
+        subject: &[u8; DIGEST_LENGTH],
+        ordinal: u64,
+    ) -> Option<&Outcome> {
+        self.outcome(StageTag::SealedOpening, context, subject, ordinal)
+            .filter(|outcome| matches!(outcome, Outcome::Opened(_) | Outcome::Refused(_)))
+    }
+
+    /// Keep the outcome of a sealed opening.
+    ///
+    /// # Errors
+    /// An allocation refusal of the ledger.
+    pub(crate) fn keep_opened(
+        &mut self,
+        (context, subject, ordinal): (&[u8; DIGEST_LENGTH], &[u8; DIGEST_LENGTH], u64),
+        outcome: Outcome,
+    ) -> Result<(), TryReserveError> {
+        self.keep_outcome(
+            (StageTag::SealedOpening, context, subject, ordinal),
+            outcome,
+        )
+    }
+
+    /// The key a recipient wrap produced at the located record, or `None`
+    /// when no copy of the credit unwrapped it yet. The inner `None` is a wrap
+    /// that did not open.
+    pub(crate) fn unwrapped(
+        &self,
+        context: &[u8; DIGEST_LENGTH],
+        subject: &[u8; DIGEST_LENGTH],
+        entry: u64,
+    ) -> Option<&Option<SegmentKey>> {
+        match self.outcome(StageTag::SealedKeyResolution, context, subject, entry)? {
+            Outcome::Unwrapped(key) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// Keep the result of unwrapping a recipient wrap.
+    ///
+    /// # Errors
+    /// An allocation refusal of the ledger.
+    pub(crate) fn keep_unwrapped(
+        &mut self,
+        (context, subject, entry): (&[u8; DIGEST_LENGTH], &[u8; DIGEST_LENGTH], u64),
+        key: Option<SegmentKey>,
+    ) -> Result<(), TryReserveError> {
+        self.keep_outcome(
+            (StageTag::SealedKeyResolution, context, subject, entry),
+            Outcome::Unwrapped(key),
+        )
+    }
+
+    /// What this credit spent since the copy it was made from.
+    pub(crate) fn spent(&self) -> Result<Spent, TryReserveError> {
+        let mut operations = Vec::new();
+        if let Some(ledger) = &self.ledger {
+            operations.try_reserve_exact(ledger.overlay.len())?;
+            operations.extend(ledger.overlay.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        Ok(Spent {
+            remaining: self.remaining,
+            evaluations: self.evaluations,
+            operations,
+        })
+    }
+
+    /// Continue from what a copy of this credit spent: its remaining value
+    /// and the operations it charged.
+    ///
+    /// # Errors
+    /// An allocation refusal of the ledger.
+    pub(crate) fn absorb(&mut self, spent: Spent) -> Result<(), TryReserveError> {
+        self.remaining = spent.remaining;
+        self.evaluations = spent.evaluations;
+        if let Some(ledger) = &mut self.ledger {
+            for (operation, outcome) in spent.operations {
+                ledger.put(operation, outcome)?;
+            }
+        }
+        Ok(())
     }
 
     /// Observe the caller's signal at a stage boundary of `stage`.
@@ -281,5 +662,80 @@ impl<'a> Credit<'a> {
             count => u128::from((count as u64 - 1).ilog2() + 1),
         };
         self.debit(rounds * sum, stage)
+    }
+
+    /// Debit the caller key-input schedule: the stage boundary of tag 9, then
+    /// the lists of the signature inputs and, when given, of the sealing
+    /// inputs, in that order. Every access makes these debits before it reads
+    /// a byte of the file.
+    ///
+    /// # Errors
+    /// As [`Self::debit`], at the observed signal or the first failed debit.
+    pub(crate) fn debit_key_inputs(
+        &mut self,
+        signatures: &SignatureInputs<'_>,
+        sealing: Option<&SealingInputs>,
+    ) -> Result<(), ReadStop> {
+        self.observe(StageTag::KeyInputValidation)?;
+        signatures.debit_key_inputs(self)?;
+        if let Some(sealing) = sealing {
+            sealing.debit_key_inputs(self)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: [u8; DIGEST_LENGTH] = [1; DIGEST_LENGTH];
+    const ID: [u8; DIGEST_LENGTH] = [2; DIGEST_LENGTH];
+
+    /// The amounts a copy of the live credit spent on a recovery segment stay
+    /// spent and stay in the ledger when the copy is dropped after the live
+    /// credit took them back, and the same operation is neither charged nor
+    /// evaluated again by a later copy.
+    #[test]
+    fn a_discarded_copy_keeps_what_it_spent_in_the_live_credit_and_ledger() {
+        let mut live = Credit::new(1000, None);
+        live.keep_ledger();
+        live.locate(40);
+        {
+            let mut copy = live.clone();
+            copy.debit_operation((StageTag::SealedOpening, &KEY, &ID, 3), 100)
+                .unwrap();
+            copy.keep_opened(
+                (&KEY, &ID, 3),
+                Outcome::Opened(Arc::new(Plaintext::copy_of(b"plain").unwrap())),
+            )
+            .unwrap();
+            live.absorb(copy.spent().unwrap()).unwrap();
+        }
+        assert_eq!(live.remaining(), 900, "the dropped copy's debit stays");
+        assert_eq!(live.evaluations(), 1);
+        assert!(
+            live.opened(&KEY, &ID, 3).is_some(),
+            "the ledger still holds the outcome"
+        );
+        let mut again = live.clone();
+        again
+            .debit_operation((StageTag::SealedOpening, &KEY, &ID, 3), 100)
+            .unwrap();
+        assert_eq!(again.remaining(), 900, "the operation is not charged again");
+        assert!(matches!(
+            again.opened(&KEY, &ID, 3),
+            Some(Outcome::Opened(plain)) if plain.as_slice() == b"plain"
+        ));
+        let mut elsewhere = live.clone();
+        elsewhere.locate(41);
+        elsewhere
+            .debit_operation((StageTag::SealedOpening, &KEY, &ID, 3), 100)
+            .unwrap();
+        assert_eq!(
+            elsewhere.remaining(),
+            800,
+            "the same operation at another record is a different operation"
+        );
     }
 }

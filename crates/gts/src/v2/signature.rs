@@ -174,24 +174,41 @@ impl<'a> SignatureInputs<'a> {
         let count = fields.array()?;
         let mut checks = Vec::new();
         let mut authenticates = false;
-        for _ in 0..count {
+        for record in 0..count {
             let signature = SignatureRecord::read(&mut fields, scope.registry)?;
             let status = match Self::select(&self.held, &signature) {
                 Selection::Settled(status) => status,
                 Selection::Verify(key) => {
-                    // The debit of one verification follows the algorithm,
-                    // key-held, key-consistent and length steps and precedes
-                    // the verification itself: `64 + ceil(32 / 8)`.
-                    if let Some(credit) = credit.as_deref_mut() {
-                        credit
-                            .debit(
-                                64 + (DIGEST_LENGTH as u128).div_ceil(8),
-                                StageTag::SignatureVerification,
-                            )
-                            .map_err(ReadFailure::Stopped)?;
+                    // A record already charged and checked at this source
+                    // record for this subject keeps its outcome and is not
+                    // charged or checked again.
+                    let kept = credit
+                        .as_deref()
+                        .and_then(|credit| credit.verified(scope.header, scope.identifier, record));
+                    if let Some(status) = kept {
+                        status
+                    } else {
+                        // The debit of one verification follows the
+                        // algorithm, key-held, key-consistent and length
+                        // steps and precedes the verification itself:
+                        // `64 + ceil(32 / 8)`.
+                        if let Some(credit) = credit.as_deref_mut() {
+                            credit
+                                .debit(
+                                    64 + (DIGEST_LENGTH as u128).div_ceil(8),
+                                    StageTag::SignatureVerification,
+                                )
+                                .map_err(ReadFailure::Stopped)?;
+                        }
+                        let status =
+                            Self::verify_key(key, &signature, scope.header, scope.identifier)
+                                .map_err(ReadFailure::Signature)?;
+                        if let Some(credit) = credit.as_deref_mut() {
+                            credit
+                                .keep_verified((scope.header, scope.identifier, record), status)?;
+                        }
+                        status
                     }
-                    Self::verify_key(key, &signature, scope.header, scope.identifier)
-                        .map_err(ReadFailure::Signature)?
                 }
             };
             let covered = status == SignatureStatus::Valid && scope.link_holds;
@@ -439,6 +456,25 @@ impl CoverageCount {
     }
 }
 
+/// The counts of a frame whose signature records are checked, applied by
+/// [`AuthenticationProgress::count`].
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Counted {
+    identifier: Digest,
+    link_holds: bool,
+    index: bool,
+    /// Whether the verification trusted a key, and whether the frame is an
+    /// eligible commit.
+    trusted: Option<bool>,
+}
+
+impl Counted {
+    /// Whether a trusted key verified a record of the frame.
+    pub(super) const fn trusted(&self) -> bool {
+        self.trusted.is_some()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct AuthenticationProgress {
     /// Last counted non-index head; the live verifier can advance through a closing index.
@@ -460,28 +496,74 @@ impl AuthenticationProgress {
         }
     }
 
+    /// Count the frame in its run and check its signature records, debiting
+    /// each verification from `credit` before it runs.
+    ///
+    /// # Errors
+    /// A malformed record, a verifier failure, a host storage refusal, or the
+    /// stop of a failed debit or an observed signal.
     pub(super) fn record_frame(
+        &mut self,
+        inputs: &SignatureInputs<'_>,
+        fields: Option<Fields<'_>>,
+        scope: SignatureScope<'_>,
+        kind: Option<super::FrameType>,
+        credit: &mut Credit<'_>,
+    ) -> Result<(Vec<SignatureCheck>, bool), ReadFailure> {
+        let (checks, counted) = self.check_frame(inputs, fields, scope, kind, credit)?;
+        let trusted = counted.trusted();
+        self.count(counted);
+        Ok((checks, trusted))
+    }
+
+    /// Check the signature records of a frame, debiting each verification
+    /// from `credit` before it runs, and place the frame in its run. The
+    /// counts of the frame wait for [`Self::count`], which the caller applies
+    /// in the frame's turn.
+    ///
+    /// # Errors
+    /// A malformed record, a verifier failure, a host storage refusal, or the
+    /// stop of a failed debit or an observed signal.
+    pub(super) fn check_frame(
         &mut self,
         inputs: &SignatureInputs<'_>,
         fields: Option<Fields<'_>>,
         mut scope: SignatureScope<'_>,
         kind: Option<super::FrameType>,
-    ) -> Result<(Vec<SignatureCheck>, bool), ReadFailure> {
+        credit: &mut Credit<'_>,
+    ) -> Result<(Vec<SignatureCheck>, Counted), ReadFailure> {
         if !scope.link_holds {
-            self.begin_run(scope.ordinary + 1);
+            self.run_start = scope.ordinary + 1;
         }
-        if kind != Some(super::FrameType::Index) {
-            self.count_frame(*scope.identifier, scope.link_holds);
-        }
+        let mut counted = Counted {
+            identifier: *scope.identifier,
+            link_holds: scope.link_holds,
+            index: kind.is_some_and(super::FrameType::is_closing_index),
+            trusted: None,
+        };
+        let commit = kind == Some(super::FrameType::Commit) && scope.eligible;
         let Some(fields) = fields else {
-            return Ok((Vec::new(), false));
+            return Ok((Vec::new(), counted));
         };
         scope.run_start = self.run_start;
-        let (checks, trusted) = inputs.check_records(fields, &scope, None)?;
-        if trusted {
-            self.authenticate(kind == Some(super::FrameType::Commit) && scope.eligible);
+        let (checks, trusted) = inputs.check_records(fields, &scope, Some(credit))?;
+        counted.trusted = trusted.then_some(commit);
+        Ok((checks, counted))
+    }
+
+    /// Count a checked frame in its run: the counts of a frame apply after
+    /// every earlier frame has folded.
+    pub(super) const fn count(&mut self, counted: Counted) {
+        if !counted.link_holds {
+            self.ordinary.begin_run();
+            self.suppression.begin_run();
         }
-        Ok((checks, trusted))
+        if !counted.index {
+            self.count_frame(counted.identifier, counted.link_holds);
+        }
+        if let Some(commit) = counted.trusted {
+            self.authenticate(commit);
+        }
     }
 
     pub(super) const fn begin_run(&mut self, first: u64) {
@@ -555,9 +637,19 @@ pub(super) struct SignatureRecord<'a> {
 
 impl<'a> SignatureRecord<'a> {
     pub(super) fn read(fields: &mut Fields<'a>, registry: NonZeroU64) -> Result<Self, WireError> {
+        Self::read_as(fields, registry, REGISTRY_VERSION)
+    }
+
+    /// Read a record as a reader of version `reader` judges it in a segment
+    /// of `registry`.
+    pub(super) fn read_as(
+        fields: &mut Fields<'a>,
+        registry: NonZeroU64,
+        reader: u64,
+    ) -> Result<Self, WireError> {
         fields.record(3)?;
         let offset = fields.offset();
-        let algorithm = signature_algorithm(fields.uint()?, registry, offset)?;
+        let algorithm = signature_algorithm_as(fields.uint()?, registry, offset, reader)?;
         Ok(Self {
             algorithm,
             key_id: fields.fixed_bytes()?,
@@ -571,7 +663,19 @@ pub(super) fn signature_algorithm(
     registry: NonZeroU64,
     offset: usize,
 ) -> Result<u64, WireError> {
-    if algorithm < COMPOSITE || (algorithm > COMPOSITE && registry.get() <= REGISTRY_VERSION) {
+    signature_algorithm_as(algorithm, registry, offset, REGISTRY_VERSION)
+}
+
+/// The algorithm judged by a reader of version `reader` in a segment of
+/// `registry`: below the composite it is never registered, and above it only
+/// a segment above the reader leaves it to the table of 3.3.
+pub(super) fn signature_algorithm_as(
+    algorithm: u64,
+    registry: NonZeroU64,
+    offset: usize,
+    reader: u64,
+) -> Result<u64, WireError> {
+    if algorithm < COMPOSITE || (algorithm > COMPOSITE && registry.get() <= reader) {
         return Err(WireError::new(MalformedReason::UnregisteredValue, offset));
     }
     Ok(algorithm)

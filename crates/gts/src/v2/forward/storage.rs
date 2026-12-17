@@ -151,7 +151,7 @@ impl Storage<'_> {
     ) -> Result<(), TryReserveError> {
         self.lengths.push(length)?;
         self.advance(None, &mut emit);
-        if kind == Some(FrameType::Index) {
+        if kind.is_some_and(FrameType::is_closing_index) {
             self.last_index = Some(offset);
         }
         Ok(())

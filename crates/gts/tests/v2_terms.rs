@@ -9,6 +9,8 @@ use purrdf_gts::v2::{
     TypedValue,
 };
 
+const REGISTRY: core::num::NonZeroU64 = core::num::NonZeroU64::MIN.saturating_add(1);
+
 fn terms_frames(bytes: &[u8], count: usize) -> (SegmentVerifier, Vec<SegmentFrame<'_>>) {
     let opener = Item::first(bytes).unwrap().unwrap();
     let header = Header::decode(opener).unwrap();
@@ -326,7 +328,7 @@ fn relink(bytes: &mut [u8], predecessor: &[u8; 32]) {
         .unwrap()
         .unwrap();
     let identifier = frame
-        .check_link(predecessor, None)
+        .check_link(predecessor, None, REGISTRY)
         .computed_identifier
         .unwrap();
     let end = bytes.len() - frame.field(FrameField::Signatures).len();

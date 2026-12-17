@@ -61,6 +61,7 @@ impl Retained {
             | FrameType::External
             | FrameType::Commit
             | FrameType::Index
+            | FrameType::StructuralIndex
             | FrameType::Parity => Ok(()),
             _ => Err(SegmentWriteError::UncoveredContent { frame_type }),
         }

@@ -21,13 +21,15 @@ pub use structural_item::{StructuralItem, structural_prefix};
 /// The resource bounds of one decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// The most arrays, maps and tags open at once.
+    /// The deepest item admitted. The items of the top level stand at depth
+    /// one and each open array, map or tag adds one, so the first item that
+    /// would stand at depth `max_depth + 1` is refused at its first byte.
     pub max_depth: usize,
 }
 
 impl Limits {
-    /// 256 open arrays, maps and tags.
-    pub const DEFAULT: Self = Self { max_depth: 256 };
+    /// Items down to depth 257: 256 open containers around a scalar leaf.
+    pub const DEFAULT: Self = Self { max_depth: 257 };
 }
 
 impl Default for Limits {
@@ -46,8 +48,7 @@ pub enum DecodeErrorKind {
     Malformed(&'static str),
     /// A text string is not UTF-8.
     InvalidUtf8,
-    /// More arrays, maps and tags are open at once than
-    /// [`Limits::max_depth`] allows.
+    /// An item would stand deeper than [`Limits::max_depth`] allows.
     Depth {
         /// The cap that was exceeded.
         limit: usize,
@@ -168,7 +169,7 @@ fn display_error(
         DecodeErrorKind::Malformed(rule) => write!(f, "not well-formed: {rule}"),
         DecodeErrorKind::InvalidUtf8 => f.write_str("a text string is not UTF-8"),
         DecodeErrorKind::Depth { limit } => {
-            write!(f, "more than {limit} nested arrays, maps and tags")
+            write!(f, "an item deeper than {limit} levels")
         }
         DecodeErrorKind::TooLong => f.write_str("a length exceeds the address space"),
         DecodeErrorKind::NotDeterministic(rule) => {
@@ -859,6 +860,16 @@ fn decode_item_to<S: Source, B: DecodeString<S>>(
             }
             continue;
         }
+        // An item at depth `max_depth + 1` is refused at its first byte,
+        // whatever its type and whatever its head holds.
+        if open.len() >= limits.max_depth {
+            return Err(WalkError::new(
+                DecodeErrorKind::Depth {
+                    limit: limits.max_depth,
+                },
+                at,
+            ));
+        }
         let argument = argument(source, initial, at, deterministic)?;
         let depth = open.len();
         let scalar =
@@ -873,14 +884,6 @@ fn decode_item_to<S: Source, B: DecodeString<S>>(
                 source.offset(),
             ),
             (2 | 3, length) => output.string(source, major, length, deterministic, at, depth)?,
-            (4..=6, _) if open.len() >= limits.max_depth => {
-                return Err(WalkError::new(
-                    DecodeErrorKind::Depth {
-                        limit: limits.max_depth,
-                    },
-                    at,
-                ));
-            }
             (4 | 5, None) if deterministic => {
                 return Err(WalkError::new(
                     DecodeErrorKind::NotDeterministic("a length must be definite"),

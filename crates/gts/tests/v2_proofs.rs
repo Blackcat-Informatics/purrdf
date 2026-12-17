@@ -9,6 +9,8 @@ use purrdf_gts::v2::proof::{self, Assertion, Commitment, Failure, Finding, Malfo
 use purrdf_hash::hex;
 use purrdf_lex::{cbor::head, json};
 
+const REGISTRY: core::num::NonZeroU64 = core::num::NonZeroU64::MIN.saturating_add(1);
+
 fn number(record: &json::Value, key: &str) -> u64 {
     record[key].as_u64().unwrap()
 }
@@ -531,7 +533,7 @@ fn a_broken_ordinary_frame_without_an_identifier_disqualifies_the_source() {
         .frame()
         .unwrap()
         .unwrap()
-        .check_link(&opener, None);
+        .check_link(&opener, None, REGISTRY);
     assert_eq!(
         (link.state, link.effective_identifier),
         (LinkState::Broken, None)

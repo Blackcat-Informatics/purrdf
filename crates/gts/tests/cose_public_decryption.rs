@@ -250,9 +250,11 @@ fn protected_header_labels_types_and_critical_references_have_admitted_neighbour
 #[test]
 fn protected_header_authoring_and_opening_share_the_decoder_depth_boundary() {
     let key = [94; 32];
+    // The map holding the nested arrays and the null leaf are two items of
+    // the depth.
     for depth in [
+        cbor::Limits::DEFAULT.max_depth - 2,
         cbor::Limits::DEFAULT.max_depth - 1,
-        cbor::Limits::DEFAULT.max_depth,
     ] {
         let mut nested = Value::Null;
         for _ in 0..depth {
@@ -265,7 +267,7 @@ fn protected_header_authoring_and_opening_share_the_decoder_depth_boundary() {
             &[95; 12],
             &[(Value::from("nested"), nested)],
         );
-        if depth == cbor::Limits::DEFAULT.max_depth {
+        if depth == cbor::Limits::DEFAULT.max_depth - 1 {
             assert_eq!(sealed, Err(Encrypt0Error::Malformed));
         } else {
             let opened = decrypt0_with_protected(&sealed.unwrap(), |_| Some(key)).unwrap();

@@ -26,10 +26,12 @@ pub enum FrameFold {
 }
 
 /// Fold, verification, and findings of one observed frame.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FrameFoldResult {
     pub(in crate::v2) class: crate::v2::link::FrameClass,
+    /// Whether the frame type names a closing index under its segment's registry.
+    pub(in crate::v2) closing_index: bool,
     pub(super) authenticated: u64,
     pub(super) skipped_rebuilds: Vec<Option<u64>>,
     /// Segment ordinal, counted from the first segment the stream reads; see
@@ -146,6 +148,9 @@ pub enum PayloadVerdict {
     DecodedLength,
     /// The decoded digest differs from its declaration.
     PayloadDigest,
+    /// A `stored_reference` names no eligible, verified direct frame earlier
+    /// in its segment.
+    ReferenceTarget,
 }
 
 impl PayloadVerdict {
@@ -153,9 +158,9 @@ impl PayloadVerdict {
         use crate::v2::{PayloadOutcome, PayloadUnchecked};
         match self {
             Self::Verified => PayloadOutcome::Verified,
-            Self::Unchecked(
-                PayloadRefusal::UnknownCodec(_) | PayloadRefusal::UnknownStorage(_),
-            ) => PayloadOutcome::Unchecked(PayloadUnchecked::UnknownCodec),
+            Self::Unchecked(refusal) if refusal.is_unknown_codec() => {
+                PayloadOutcome::Unchecked(PayloadUnchecked::UnknownCodec)
+            }
             Self::Unchecked(_) => PayloadOutcome::Unchecked(PayloadUnchecked::ExceedsCapacity),
             _ => PayloadOutcome::Damaged,
         }
@@ -168,6 +173,7 @@ impl PayloadVerdict {
             PayloadDamage::TrailingCompressedBytes => Self::TrailingCompressedBytes,
             PayloadDamage::DecodedLength => Self::DecodedLength,
             PayloadDamage::PayloadDigest => Self::PayloadDigest,
+            PayloadDamage::ReferenceTarget => Self::ReferenceTarget,
         }
     }
 
@@ -218,7 +224,7 @@ impl ContentFinding {
         })
     }
 
-    pub(super) const fn reason(self) -> OpaqueReason {
+    pub(in crate::v2) const fn reason(self) -> OpaqueReason {
         match self {
             Self::Malformed(_) => OpaqueReason::Malformed,
             Self::Unknown {
@@ -272,6 +278,7 @@ impl FrameFoldResult {
         skipped_rebuilds.extend_from_slice(&self.skipped_rebuilds);
         Ok(Self {
             class: self.class,
+            closing_index: self.closing_index,
             authenticated: self.authenticated,
             segment: self.segment,
             position: self.position,
@@ -285,7 +292,7 @@ impl FrameFoldResult {
             skipped_rebuilds,
         })
     }
-    const fn key(&self) -> (u64, u64) {
+    pub(in crate::v2) const fn key(&self) -> (u64, u64) {
         (self.segment, self.position)
     }
 }
@@ -679,7 +686,7 @@ impl FrameFold {
     ) -> Self {
         Self::wire_checks(
             wire.kind,
-            wire.unknown_type,
+            wire.unknown(matches!(payload, ParityPayload::Verified)),
             (!envelope.transparent()).then_some(wire.link.state),
             malformed,
             payload,
@@ -717,11 +724,10 @@ impl FrameFold {
             return Self::Opaque(Reason::UnsupportedCritical);
         }
         if let ParityPayload::Unchecked(refusal) = payload {
-            return Self::Opaque(match refusal {
-                PayloadRefusal::UnknownStorage(_) | PayloadRefusal::UnknownCodec(_) => {
-                    Reason::UnknownCodec
-                }
-                _ => Reason::ExceedsCapacity,
+            return Self::Opaque(if refusal.is_unknown_codec() {
+                Reason::UnknownCodec
+            } else {
+                Reason::ExceedsCapacity
             });
         }
         if unknown_type.is_some() || parity_unknown {
@@ -732,8 +738,14 @@ impl FrameFold {
             Some(
                 FrameType::Commit
                     | FrameType::Index
+                    | FrameType::StructuralIndex
                     | FrameType::Snapshot
                     | FrameType::Certification
+                    | FrameType::Summary
+                    | FrameType::StatePage
+                    | FrameType::Executable
+                    | FrameType::StringIndex
+                    | FrameType::SourceIndex
             )
         ) {
             Self::NotContent
