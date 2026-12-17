@@ -19,9 +19,12 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   `v2::select_summaries` (Python `select_gts_summaries`, WebAssembly
   `selectGtsSummaries`) returns the frames a scan may skip for one range,
   term or blank-node test, and a full scan for any summary that is unverified,
-  untrusted or contradicted. Comparison of the index contents themselves
-  (reasons 104 and 105) and the end-of-stream comparison of the forward
-  reader are not yet produced. The writer now writes a frame code of 24 or
+  untrusted or contradicted. A `string_index` is compared with the unit
+  occurrence it names in the whole read, the forward read and frames decided
+  at the end of the input: a false binding or a key the filter lacks is the
+  finding `string_index` (reason 104), and `FrameFindings::index_claim`
+  carries the forward outcome. The comparison of `source_index` contents
+  (reason 105) is not yet produced. The writer now writes a frame code of 24 or
   more as the two bytes `0x18` and the code.
 
 - A registry 3 reader of `purrdf-gts` applies the nesting bound of 1024 to

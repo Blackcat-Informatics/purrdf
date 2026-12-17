@@ -427,6 +427,7 @@ retained results and SELECT cursors.
 - Ship a tamper-evident, append-only archive: build it with `writer::Writer`, read it back with `reader::read` and check it with `verify::verify_file`. You supply the terms or frames and any signing key.
 - Convert a tar stream into a verified container with `from_tar::from_tar_bytes`. You supply the tar bytes and a `FromTarOptions`.
 - Prove a frame belongs to a log using `mmr::prove_file` and `mmr::verify_proof`, which carry a Merkle-mountain-range proof. You supply the file bytes and the frame id.
+- Skip row frames a scan cannot need: `v2::select_summaries` reads a registry 3 file once and returns, for a range, term or blank-node test, the interval each admitted segment summary covers and whether a trusted signature lets a scan skip it. You supply the file, the held and trusted keys and the test; a summary that is unverified, untrusted or contradicted by its frames yields a full scan.
 
 **Pairs with.** [`purrdf-ed25519`](#purrdf-ed25519) for the signatures; [`purrdf-zstd`](#purrdf-zstd) and [`purrdf-deflate`](#purrdf-deflate) for frame compression; [`purrdf-rdf`](#purrdf-rdf) for the adapters that move datasets in and out.
 
