@@ -228,18 +228,38 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   fields, catalog definitions, the literal definition) are known only after the classes are
   emitted. The request's memory limit bounds the relation alone for a streamed document. A
   failed emission leaves an incomplete document in the sink, which the caller discards.
-  Whole-process counts for one run at one eighth of the generated ontology, to a sink that
-  keeps nothing, on the host and build above:
+  `SchemaCompileRequest::assemble_relation` builds the relation once; its `compile` and
+  `stream` then emit from it, so a consumer that needs both documents assembles once.
 
-  | Operation | Allocations | Requested bytes | Retained bytes | Peak bytes |
-  |---|---:|---:|---:|---:|
-  | `compile_schema_relation` (both documents held) | 1,817,047 | 201,985,684 | 33,554,496 | 72,411,543 |
-  | `stream_schema_relation`, JSON Schema | 1,756,809 | 158,552,380 | 64 | 15,202,980 |
-  | `stream_schema_relation`, OpenAPI | 1,829,275 | 166,724,354 | 64 | 15,203,076 |
+  Run `cargo bench --locked -p purrdf-shapes --bench schema_emission_phases --no-run`, then
+  the produced binary as `schema_emission_phases <divisor> <phase>`, phase `assemble`,
+  `materialize`, `json_schema` or `openapi`. Each phase is its own process, because a peak
+  resident set cannot be reset. The scope columns are the shared harness
+  (`WholeProcessWindow`), opened around the phase alone: for an emission, after the fixture
+  is parsed and the relation assembled. `VmHWM` is the process's peak resident set, which
+  includes the parsed fixture and the assembled relation; the relation is held by every
+  emission row. The materialized row builds both documents together, as
+  `compile_schema_relation` does. One run on Linux 7.3.8 x86_64 (32 hardware threads),
+  rustc nightly `5df8c02af`, bench profile, generated ontology of
+  `tests/support/coverage_corpus.rs`:
 
-  Both streamed documents have the byte length of their materialized counterparts
-  (10,532,143 and 11,698,260). The relation is built in both rows, so the peak difference is
-  the emission alone. Run the bench with `-- 8` as above.
+  | Scale | Phase | Allocations | Requested bytes | Scope peak bytes | Process peak RSS (KiB) |
+  |---|---|---:|---:|---:|---:|
+  | 1/8 (266 classes, 26,866 cells) | assemble relation | 313,513 | 34,964,722 | 15,209,652 | 32,164 |
+  | 1/8 | materialize both documents | 1,503,539 | 167,024,658 | 60,781,629 | 90,468 |
+  | 1/8 | stream JSON Schema | 1,443,306 | 123,594,394 | 891,447 | 33,312 |
+  | 1/8 | stream OpenAPI | 1,515,772 | 131,766,272 | 1,077,889 | 33,476 |
+  | 1 (2,132 classes, 1,735,448 cells) | assemble relation | 6,108,606 | 868,177,183 | 699,710,551 | 775,228 |
+  | 1 | materialize both documents | 35,312,373 | 3,790,579,044 | 1,782,685,371 | 2,468,212 |
+  | 1 | stream JSON Schema | 31,732,741 | 2,647,271,943 | 6,940,678 | 778,748 |
+  | 1 | stream OpenAPI | 35,420,595 | 2,814,688,106 | 8,217,620 | 779,564 |
+
+  At full generated scale the documents are 537,077,064 bytes together (248,136,244 JSON
+  Schema, 288,940,820 OpenAPI). The streamed emission peaks at 7 to 8 MB regardless of
+  document size and leaves the process at the relation's resident set; materializing adds
+  1.78 GB of scope peak and 1.73 GB of peak resident set. These are measurements of a generated
+  ontology of the scale of a large OWL 2 DL projection, not of any consumer's ontology. The
+  consumer's 20 GiB ceiling is not measured here.
 
   The dense relation requires 30,680,930 bytes and the emission estimate
   adds 70,596,294 bytes. At the combined limit of 101,277,224 bytes,

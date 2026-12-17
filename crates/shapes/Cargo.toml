@@ -197,6 +197,13 @@ name = "schema_surface_alloc"
 harness = false
 
 [[bench]]
+# Relation assembly, materialized emission and each streamed document of the
+# ontology-complete schema, one phase per process, with peak resident set.
+# Report-only; `make bench` lane only — excluded from `make check`.
+name = "schema_emission_phases"
+harness = false
+
+[[bench]]
 # The JSON-LD instance projection with and without RDF lists (the list index is
 # built only where some `rdf:rest` is `rdf:nil`). Report-only; `make bench` lane.
 name = "instance_projection"

@@ -186,9 +186,9 @@ pub use purrdf_shapes::json_schema::{
     SchemaCoverageClass, SchemaCoverageDecision, SchemaCoveragePrecision, SchemaCoverageProvenance,
     SchemaCoverageReport, SchemaCoverageStatus, SchemaDocument, SchemaExpressionComponent,
     SchemaExpressionOutcome, SchemaPropertyCoverage, SchemaProvenanceId, SchemaRelationCompilation,
-    SchemaSparseClassCoverage, SchemaSparseCoverageReport, SchemaSparsePropertyCoverage,
-    SchemaStreamCompilation, SchemaSurfaceMode, compile_schema, compile_schema_relation,
-    compile_schema_with_class_expressions, stream_schema_relation,
+    SchemaRelationSurface, SchemaSparseClassCoverage, SchemaSparseCoverageReport,
+    SchemaSparsePropertyCoverage, SchemaStreamCompilation, SchemaSurfaceMode, compile_schema,
+    compile_schema_relation, compile_schema_with_class_expressions, stream_schema_relation,
 };
 pub use purrdf_slice::SliceVocab;
 

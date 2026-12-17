@@ -204,3 +204,31 @@ fn streaming_a_document_to_a_discarding_sink_peaks_below_materializing_it() {
         );
     }
 }
+
+/// One assembled relation emits every form, as the consumer that needs both
+/// documents uses it: the materialized compilation and both streamed
+/// documents come from the same assembly, and each is the schema
+/// `compile_schema_relation` builds in one call.
+#[test]
+fn one_assembled_relation_emits_the_materialized_and_both_streamed_documents() {
+    let fixture = Corpus::scaled(64).fixture();
+    let request = fixture.request();
+    let whole = compile_schema_relation(&request, &mut control()).expect("one call");
+    let relation = request.assemble_relation(&mut control()).expect("assembly");
+    assert_eq!(relation.key(), &whole.key);
+    let compiled = relation.compile().expect("materialized from assembly");
+    assert_eq!(compiled.schema_json, whole.compiled.schema_json);
+    assert_eq!(compiled.openapi_json, whole.compiled.openapi_json);
+    for (document, expected) in [
+        (SchemaDocument::JsonSchema, &whole.compiled.schema_json),
+        (SchemaDocument::OpenApi, &whole.compiled.openapi_json),
+    ] {
+        let mut sink = Vec::new();
+        relation.stream(document, &mut sink).expect("streamed");
+        let text = String::from_utf8(sink).expect("UTF-8");
+        assert_eq!(
+            json::read(&text).expect("streamed JSON"),
+            json::read(expected).expect("materialized JSON")
+        );
+    }
+}

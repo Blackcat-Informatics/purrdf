@@ -1930,10 +1930,71 @@ pub fn compile_schema_relation(
     request: &SchemaCompileRequest<'_>,
     control: &mut purrdf_core::CanonicalizationControl<'_>,
 ) -> Result<SchemaRelationCompilation, SchemaCompileError> {
-    let key = request.compilation_key(control)?;
-    let surface = crate::schema_surface::build_form(request, CoverageForm::Relation)?;
-    let compiled = compile_from_surface(request, &surface)?;
-    Ok(SchemaRelationCompilation { compiled, key })
+    let relation = request.assemble_relation(control)?;
+    let compiled = relation.compile()?;
+    Ok(SchemaRelationCompilation {
+        compiled,
+        key: relation.key,
+    })
+}
+
+/// The surface relation of one request, assembled once, from which either
+/// document can be emitted: materialized with [`Self::compile`] or written to
+/// a sink with [`Self::stream`]. Assembly is the cost that grows with the
+/// eligible class/property pairs; each emission adds its own cost on top, so a
+/// consumer that needs both documents assembles once and emits twice.
+pub struct SchemaRelationSurface<'request, 'data> {
+    request: &'request SchemaCompileRequest<'data>,
+    surface: SchemaSurface,
+    key: SchemaCompilationKey,
+}
+
+impl std::fmt::Debug for SchemaRelationSurface<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SchemaRelationSurface")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SchemaCompileRequest<'_> {
+    /// Assemble the surface relation of this request alone, building no
+    /// per-cell coverage rows and emitting no document.
+    ///
+    /// # Errors
+    ///
+    /// As [`compile_schema`], without the emission estimate and without the
+    /// request's memory limit, which the emission that follows enforces.
+    pub fn assemble_relation(
+        &self,
+        control: &mut purrdf_core::CanonicalizationControl<'_>,
+    ) -> Result<SchemaRelationSurface<'_, '_>, SchemaCompileError> {
+        let key = self.compilation_key(control)?;
+        let surface = crate::schema_surface::build_form(self, CoverageForm::Relation)?;
+        Ok(SchemaRelationSurface {
+            request: self,
+            surface,
+            key,
+        })
+    }
+}
+
+impl SchemaRelationSurface<'_, '_> {
+    /// Exact identity of every compilation input and policy constant.
+    #[must_use]
+    pub const fn key(&self) -> &SchemaCompilationKey {
+        &self.key
+    }
+
+    /// Materialize both documents and the losses, as
+    /// [`compile_schema_relation`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`compile_schema_relation`], after assembly.
+    pub fn compile(&self) -> Result<CompiledSchema, SchemaCompileError> {
+        compile_from_surface(self.request, &self.surface)
+    }
 }
 
 /// The bytes of a JSON value held as a tree: one [`Value`] per node, each key

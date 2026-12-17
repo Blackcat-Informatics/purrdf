@@ -5,8 +5,8 @@
 //! at a time, without holding the document's definitions.
 
 use super::{
-    CoverageForm, Definitions, Map, Namespaces, SchemaCompilationKey, SchemaCompileError,
-    SchemaCompileRequest, SchemaSurfaceMode, Value, ValueVocabProjection, emit_shaped,
+    Definitions, Map, Namespaces, SchemaCompilationKey, SchemaCompileError, SchemaCompileRequest,
+    SchemaRelationSurface, SchemaSurfaceMode, Value, ValueVocabProjection, emit_shaped,
     emit_surface, openapi_doc, rewrite_openapi_references, root_schema, surface_projection,
     to_pretty,
 };
@@ -150,69 +150,87 @@ pub struct SchemaStreamCompilation {
     pub bytes: u64,
 }
 
-/// Write one document of an explicit schema request to `sink`, one definition
-/// at a time, building the coverage relation alone.
-///
-/// The document is the one [`compile_schema_relation`](super::compile_schema_relation)
-/// compiles, with its definitions in the order they are produced rather than
-/// in key order: the definitions of the shapes' classes in shape order, then
-/// the classes only the ontology names in key order, then `Annotation`,
-/// `Node`, the value-vocabulary enumerations, the restriction fragments, the
-/// shared literal definition and the shared field and catalog definitions.
-/// JSON objects are unordered, so the document is the same schema, with the
-/// same class shapes, field cardinalities, references and losses; each shared
-/// field definition is written once and referenced by every class that uses
-/// it. The memory the emission holds beyond the relation is one definition,
-/// the keys of the definitions written, and the losses.
-///
-/// The request's [`coverage_memory_limit`](SchemaCompileRequest::coverage_memory_limit)
-/// bounds the relation alone, since the schema is not held.
+impl SchemaRelationSurface<'_, '_> {
+    /// Write one document to `sink`, one definition at a time. The document is
+    /// the one [`Self::compile`] materializes, with its definitions in the
+    /// order they are produced rather than in key order: the definitions of
+    /// the shapes' classes in shape order, then the classes only the ontology
+    /// names in key order, then `Annotation`, `Node`, the value-vocabulary
+    /// enumerations, the restriction fragments, the shared literal definition
+    /// and the shared field and catalog definitions. JSON objects are
+    /// unordered, so the document is the same schema, with the same class
+    /// shapes, field cardinalities, references and losses; each shared field
+    /// definition is written once and referenced by every class that uses it.
+    /// The memory the emission holds beyond the relation is one definition, the
+    /// keys of the definitions written, and the losses.
+    ///
+    /// The request's
+    /// [`coverage_memory_limit`](SchemaCompileRequest::coverage_memory_limit)
+    /// bounds the relation alone, since the schema is not held.
+    ///
+    /// # Errors
+    ///
+    /// [`SchemaCompileError::CoverageMemoryLimit`] when the relation exceeds the
+    /// limit, [`SchemaCompileError::Sink`] when the sink refuses a write,
+    /// [`SchemaCompileError::DefinitionCollision`] when two definitions share a
+    /// key, and the errors of [`compile_schema`](super::compile_schema)
+    /// otherwise. After an error the sink holds an incomplete document, which
+    /// the caller discards.
+    pub fn stream<W: Write>(
+        &self,
+        document: SchemaDocument,
+        sink: &mut W,
+    ) -> Result<SchemaStreamCompilation, SchemaCompileError> {
+        let request = self.request;
+        if let Some(limit) = request.coverage_memory_limit() {
+            self.surface.relation.enforce(limit, 0)?;
+        }
+        let ns = request.namespaces();
+        let mut defs = StreamDefinitions {
+            out: sink,
+            document,
+            layout: document.layout(ns)?,
+            keys: BTreeSet::new(),
+            scratch: String::new(),
+            bytes: 0,
+        };
+        defs.start()?;
+        let projection: Option<ValueVocabProjection<'_>> = surface_projection(request);
+        let losses = match request.mode() {
+            SchemaSurfaceMode::ShapedOnly => {
+                emit_shaped(request.shapes(), ns, projection.as_ref(), &mut defs)?
+            }
+            SchemaSurfaceMode::OntologyComplete => emit_surface(
+                request.shapes(),
+                ns,
+                projection.as_ref(),
+                &self.surface,
+                &mut defs,
+            )?,
+        };
+        defs.finish()?;
+        Ok(SchemaStreamCompilation {
+            losses,
+            key: self.key.clone(),
+            bytes: defs.bytes,
+        })
+    }
+}
+
+/// Assemble the relation of `request` and write one document of it to `sink`:
+/// [`SchemaCompileRequest::assemble_relation`] then
+/// [`SchemaRelationSurface::stream`]. A consumer that needs both documents
+/// assembles once and streams twice.
 ///
 /// # Errors
 ///
-/// As [`compile_schema_relation`](super::compile_schema_relation) without the
-/// emission estimate, [`SchemaCompileError::Sink`] when the sink refuses a
-/// write, and [`SchemaCompileError::DefinitionCollision`] when two definitions
-/// share a key. After an error the sink holds an incomplete document, which the
-/// caller discards.
+/// As [`SchemaCompileRequest::assemble_relation`] and
+/// [`SchemaRelationSurface::stream`].
 pub fn stream_schema_relation<W: Write>(
     request: &SchemaCompileRequest<'_>,
     control: &mut purrdf_core::CanonicalizationControl<'_>,
     document: SchemaDocument,
     sink: &mut W,
 ) -> Result<SchemaStreamCompilation, SchemaCompileError> {
-    let key = request.compilation_key(control)?;
-    let surface = crate::schema_surface::build_form(request, CoverageForm::Relation)?;
-    if let Some(limit) = request.coverage_memory_limit() {
-        surface.relation.enforce(limit, 0)?;
-    }
-    let ns = request.namespaces();
-    let mut defs = StreamDefinitions {
-        out: sink,
-        document,
-        layout: document.layout(ns)?,
-        keys: BTreeSet::new(),
-        scratch: String::new(),
-        bytes: 0,
-    };
-    defs.start()?;
-    let projection: Option<ValueVocabProjection<'_>> = surface_projection(request);
-    let losses = match request.mode() {
-        SchemaSurfaceMode::ShapedOnly => {
-            emit_shaped(request.shapes(), ns, projection.as_ref(), &mut defs)?
-        }
-        SchemaSurfaceMode::OntologyComplete => emit_surface(
-            request.shapes(),
-            ns,
-            projection.as_ref(),
-            &surface,
-            &mut defs,
-        )?,
-    };
-    defs.finish()?;
-    Ok(SchemaStreamCompilation {
-        losses,
-        key,
-        bytes: defs.bytes,
-    })
+    request.assemble_relation(control)?.stream(document, sink)
 }
