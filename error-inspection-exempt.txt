@@ -9,17 +9,4 @@ purrdf-args::UsageError
 purrdf-capi::PurrdfError
 purrdf-cli::CliError
 purrdf-cli::Failure
-purrdf-cli::GtsTransportInputLimit
-purrdf-datalog::FrozenError
-purrdf-entail::ParseRuleIdError
-purrdf-gts::CompressionLevelError
-purrdf-gts::ConversionError
-purrdf-gts::Failure
-purrdf-gts::MapFailure
-purrdf-markdown::DecodeError
-purrdf-rdf::NonFiniteNumber
 purrdf-rdf::ParseRefusal
-purrdf-retrieval::EmbeddingError
-purrdf-retrieval::FallibleSearchError
-purrdf-slice::UnknownLegacyModality
-purrdf-zstd::ParameterError

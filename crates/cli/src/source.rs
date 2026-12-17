@@ -1467,6 +1467,14 @@ pub(crate) fn serialize_input_to_nquads(
     run_over_input(path, format, base, input_options, NQuadsOp, canonical)
 }
 
+impl purrdf_hash::error::StructuredError for GtsTransportInputLimit {
+    purrdf_hash::error_visit! {
+        @record self { maximum } => "gts-transport-input-limit" {
+            "maximum" => ByteCount(self.maximum as u128),
+        }
+    }
+}
+
 #[cfg(test)]
 mod retrieval_tests {
     use super::{display_path, file_retrieval_iri, retrieval_base_iri};

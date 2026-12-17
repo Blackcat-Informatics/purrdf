@@ -523,3 +523,39 @@ fn check(parameter: CParameter, value: Option<u32>) -> Result<(), ParameterError
     }
     Ok(())
 }
+
+impl purrdf_hash::error::StructuredError for CParameter {
+    purrdf_hash::error_visit! {
+        WindowLog => "zstd-parameter-window-log" {},
+        HashLog => "zstd-parameter-hash-log" {},
+        ChainLog => "zstd-parameter-chain-log" {},
+        SearchLog => "zstd-parameter-search-log" {},
+        MinMatch => "zstd-parameter-min-match" {},
+        TargetLength => "zstd-parameter-target-length" {},
+        Strategy => "zstd-parameter-strategy" {},
+        EnableLongDistanceMatching => "zstd-parameter-enable-long-distance-matching" {},
+        LdmHashLog => "zstd-parameter-ldm-hash-log" {},
+        LdmMinMatch => "zstd-parameter-ldm-min-match" {},
+        LdmBucketSizeLog => "zstd-parameter-ldm-bucket-size-log" {},
+        LdmHashRateLog => "zstd-parameter-ldm-hash-rate-log" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for Bounds {
+    purrdf_hash::error_visit! {
+        @record self { lower_bound, upper_bound } => "zstd-parameter-bounds" {
+            "lower_bound" => Signed(i128::from(self.lower_bound)),
+            "upper_bound" => Signed(i128::from(self.upper_bound)),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ParameterError {
+    purrdf_hash::error_visit! {
+        OutOfBounds { parameter, value, bounds } => "zstd-parameter-out-of-bounds" {
+            "parameter" => Record(parameter),
+            "value" => Signed(i128::from(*value)),
+            "bounds" => Record(bounds),
+        },
+    }
+}

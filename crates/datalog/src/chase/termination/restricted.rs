@@ -724,6 +724,13 @@ fn refused(error: &EvalError<FrozenError>, meter: &mut Meter<'_>) -> Termination
     }
 }
 
+impl purrdf_hash::error::StructuredError for FrozenError {
+    purrdf_hash::error_visit! {
+        ForeignTerm => "frozen-foreign-term" {},
+        LexicalAccess => "frozen-lexical-access" {},
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
