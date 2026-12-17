@@ -63,6 +63,7 @@ mod py_geo;
 mod py_gts;
 mod py_gts_dataset;
 mod py_gts_export;
+mod py_gts_summary;
 mod py_gts_view;
 mod py_jsonld;
 mod py_native_fields;

@@ -103,7 +103,7 @@ pub use sparse::{
 };
 pub use summary::{
     MembershipFilter, SummaryClaim, SummaryEvidence, SummaryPlan, SummaryTest, TermKey,
-    TermKeyForm, UnitFilter, UnitFilterError, unit_keys,
+    TermKeyForm, UnitFilter, UnitFilterError, select_summaries, unit_keys,
 };
 pub use terms::{
     ContentError, DecodedTerms, FormedBudget, LiteralForm, TermDefinition, TermOrder,

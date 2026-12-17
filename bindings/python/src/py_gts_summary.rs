@@ -1,0 +1,241 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Selection of the frames a GTS segment summary covers (`select_gts_summaries`).
+//!
+//! The function adapts its arguments to `purrdf_gts::v2::select_summaries` and
+//! its plans to dictionaries. It adds no semantics: every refusal that is a
+//! full scan in the engine is a full-scan plan here.
+
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict};
+
+use purrdf_gts::v2::{
+    HeldKey, ReadCapacity, SignatureInputs, SummaryBound, SummaryPlan, SummaryTest, TermKey,
+    TermKeyForm, select_summaries,
+};
+
+fn digest(bytes: &[u8], what: &str) -> PyResult<[u8; 32]> {
+    <[u8; 32]>::try_from(bytes)
+        .map_err(|_| PyValueError::new_err(format!("{what} must be 32 bytes")))
+}
+
+/// A test the caller states, owning the text and bytes a borrowed
+/// [`SummaryTest`] needs.
+enum Spec {
+    Range {
+        predicate: String,
+        low: SummaryBound,
+        high: SummaryBound,
+    },
+    Iri(String),
+    Literal {
+        lexical: String,
+        form: TermKeyForm,
+        annotation: String,
+    },
+    Triple([[u8; 32]; 3]),
+    Blank {
+        segment: u64,
+        label: Vec<u8>,
+    },
+}
+
+impl Spec {
+    fn test(&self) -> SummaryTest<'_> {
+        match self {
+            Self::Range {
+                predicate,
+                low,
+                high,
+            } => SummaryTest::Range {
+                predicate,
+                low: *low,
+                high: *high,
+            },
+            Self::Iri(text) => SummaryTest::Term(TermKey::Iri(text)),
+            Self::Literal {
+                lexical,
+                form,
+                annotation,
+            } => SummaryTest::Term(TermKey::Literal {
+                lexical,
+                form: *form,
+                annotation,
+            }),
+            Self::Triple(parts) => SummaryTest::Term(TermKey::Triple(*parts)),
+            Self::Blank { segment, label } => SummaryTest::Blank {
+                segment: *segment,
+                label,
+            },
+        }
+    }
+}
+
+fn bound(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<SummaryBound> {
+    Ok(match kind {
+        "boolean" => SummaryBound::Boolean(value.extract()?),
+        "unsigned" => SummaryBound::Unsigned(value.extract()?),
+        "integer" => SummaryBound::Integer(value.extract()?),
+        "time" => {
+            let (seconds, nanoseconds): (i64, u32) = value.extract()?;
+            SummaryBound::Time {
+                seconds,
+                nanoseconds,
+            }
+        }
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown bound kind {other:?}: use boolean, unsigned, integer or time"
+            )));
+        }
+    })
+}
+
+fn spec(test: &Bound<'_, PyAny>) -> PyResult<Spec> {
+    let (head, rest): (String, Vec<Bound<'_, PyAny>>) = {
+        let items: Vec<Bound<'_, PyAny>> = test.extract()?;
+        let mut items = items.into_iter();
+        let head = items
+            .next()
+            .ok_or_else(|| PyValueError::new_err("a summary test is not empty"))?
+            .extract()?;
+        (head, items.collect())
+    };
+    let arity = |count: usize| {
+        if rest.len() == count {
+            Ok(())
+        } else {
+            Err(PyValueError::new_err(format!(
+                "a {head:?} test has {count} fields after its name"
+            )))
+        }
+    };
+    Ok(match head.as_str() {
+        "range" => {
+            arity(4)?;
+            let kind: String = rest[1].extract()?;
+            Spec::Range {
+                predicate: rest[0].extract()?,
+                low: bound(&kind, &rest[2])?,
+                high: bound(&kind, &rest[3])?,
+            }
+        }
+        "iri" => {
+            arity(1)?;
+            Spec::Iri(rest[0].extract()?)
+        }
+        "literal" => {
+            arity(3)?;
+            let form: String = rest[1].extract()?;
+            Spec::Literal {
+                lexical: rest[0].extract()?,
+                form: match form.as_str() {
+                    "typed" => TermKeyForm::Typed,
+                    "language" => TermKeyForm::Language,
+                    "language-ltr" => TermKeyForm::LanguageLtr,
+                    "language-rtl" => TermKeyForm::LanguageRtl,
+                    other => {
+                        return Err(PyValueError::new_err(format!(
+                            "unknown literal form {other:?}"
+                        )));
+                    }
+                },
+                annotation: rest[2].extract()?,
+            }
+        }
+        "triple" => {
+            arity(3)?;
+            let part = |value: &Bound<'_, PyAny>| -> PyResult<[u8; 32]> {
+                digest(&value.extract::<Vec<u8>>()?, "a triple component digest")
+            };
+            Spec::Triple([part(&rest[0])?, part(&rest[1])?, part(&rest[2])?])
+        }
+        "blank" => {
+            arity(2)?;
+            Spec::Blank {
+                segment: rest[0].extract()?,
+                label: rest[1].extract()?,
+            }
+        }
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown summary test {other:?}: use range, iri, literal, triple or blank"
+            )));
+        }
+    })
+}
+
+fn plan_dict<'py>(py: Python<'py>, plan: &SummaryPlan) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("exclude", plan.exclude)?;
+    out.set_item("first_frame", plan.first_frame)?;
+    out.set_item("frame_count", plan.frame_count)?;
+    out.set_item("kind", plan.kind)?;
+    out.set_item(
+        "summary_id",
+        plan.summary_id.map(|id| PyBytes::new(py, &id)),
+    )?;
+    out.set_item("signer", plan.signer.map(|id| PyBytes::new(py, &id)))?;
+    Ok(out)
+}
+
+/// Select the covered frames of every admitted segment summary of `data`
+/// for `test`, in file order.
+///
+/// `test` is one of `("range", predicate, kind, low, high)` with `kind` one
+/// of `"boolean"`, `"unsigned"`, `"integer"` or `"time"` (a time bound is
+/// `(seconds, nanoseconds)`), `("iri", text)`, `("literal", lexical, form,
+/// annotation)`, `("triple", subject_digest, predicate_digest,
+/// object_digest)` or `("blank", segment, label)`. `held_keys` are
+/// `(key_id, algorithm, public_key)` and `trusted_keys` key identifiers; an
+/// exclusion needs a trusted key. Each plan states `exclude`, `first_frame`,
+/// `frame_count`, `kind`, `summary_id` and `signer`; a test that does not
+/// apply to a summary gives the full-scan plan. A read refusal raises
+/// `ValueError`.
+#[pyfunction]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "pyo3 extracts each argument by value"
+)]
+#[pyo3(signature = (data, test, *, held_keys=Vec::new(), trusted_keys=Vec::new()))]
+fn select_gts_summaries<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyBytes>,
+    test: &Bound<'py, PyAny>,
+    held_keys: Vec<(Vec<u8>, u64, Vec<u8>)>,
+    trusted_keys: Vec<Vec<u8>>,
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let spec = spec(test)?;
+    let held = held_keys
+        .iter()
+        .map(|(key_id, algorithm, public_key)| {
+            Ok(HeldKey {
+                key_id: digest(key_id, "a held key identifier")?,
+                algorithm: *algorithm,
+                public_key,
+            })
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let trusted = trusted_keys
+        .iter()
+        .map(|key| digest(key, "a trusted key identifier"))
+        .collect::<PyResult<Vec<_>>>()?;
+    let inputs = SignatureInputs::new(trusted, held);
+    let raw = data.as_bytes();
+    let plans = py
+        .detach(|| {
+            select_summaries(raw, ReadCapacity::default(), &inputs, &spec.test())
+                .map_err(|error| error.offset)
+        })
+        .map_err(|offset| {
+            PyValueError::new_err(format!("the GTS read refused the file at byte {offset}"))
+        })?;
+    plans.iter().map(|plan| plan_dict(py, plan)).collect()
+}
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(select_gts_summaries, m)?)?;
+    Ok(())
+}

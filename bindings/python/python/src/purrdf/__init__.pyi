@@ -1281,6 +1281,27 @@ _NamedGraphRow = tuple[bytes, RdfFormat, str | None, str | None]
 # source bytes' relative IRI references resolve against. Absent means "no base in
 # scope" — never a fabricated one — so a relative reference raises `ValueError`
 # carrying `iri-relative-no-base`, and an in-document base still wins.
+def select_gts_summaries(
+    data: bytes,
+    test: tuple[object, ...],
+    *,
+    held_keys: list[tuple[bytes, int, bytes]] = ...,
+    trusted_keys: list[bytes] = ...,
+) -> list[dict[str, object]]:
+    """Select the frames each admitted segment summary of ``data`` covers.
+
+    ``test`` is ``("range", predicate, kind, low, high)`` with ``kind`` one of
+    ``"boolean"``, ``"unsigned"``, ``"integer"`` or ``"time"`` (a time bound is
+    ``(seconds, nanoseconds)``), ``("iri", text)``,
+    ``("literal", lexical, form, annotation)``, ``("triple", subject_digest,
+    predicate_digest, object_digest)`` or ``("blank", segment, label)``. An
+    exclusion needs a key in ``trusted_keys`` whose material is in
+    ``held_keys``. Each plan has ``exclude``, ``first_frame``,
+    ``frame_count``, ``kind``, ``summary_id`` and ``signer``; a test that does
+    not apply gives ``exclude`` false, zero frames and absent identifiers.
+    A refused read raises ``ValueError``.
+    """
+
 def gts_from_quads(
     data: bytes,
     *,

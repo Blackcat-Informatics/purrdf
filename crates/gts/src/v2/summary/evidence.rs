@@ -369,3 +369,40 @@ impl crate::v2::RdfGraph<'_> {
             })
     }
 }
+
+/// Select the covered frames of every admitted summary of `bytes` for `test`
+/// (P7-78a), in file order.
+///
+/// One read of the exact bytes establishes the evidence, with the keys and
+/// trust of `signatures` and the charges of the whole read. The result holds
+/// one plan per admitted summary, a [`SummaryPlan::FULL_SCAN`] where the test
+/// does not apply to it, and is empty for a file with no admitted summary or
+/// of an earlier generation.
+///
+/// # Errors
+/// Returns the read's refusal, with its byte position.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve native failure data without allocating on the refusal path"
+)]
+pub fn select_summaries(
+    bytes: &[u8],
+    capacity: crate::v2::ReadCapacity,
+    signatures: &crate::v2::SignatureInputs<'_>,
+    test: &SummaryTest<'_>,
+) -> Result<Vec<SummaryPlan>, crate::v2::ReadError> {
+    let crate::v2::ReadGraph::Second(graph) =
+        crate::v2::read_with_signature_inputs(bytes, capacity, signatures)?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut plans = Vec::new();
+    for summary in &graph.summaries {
+        plans.try_reserve(1).map_err(|error| crate::v2::ReadError {
+            offset: 0,
+            failure: error.into(),
+        })?;
+        plans.push(summary.select(&graph.signatures, test));
+    }
+    Ok(plans)
+}

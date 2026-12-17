@@ -35,7 +35,7 @@ use super::{MalformedReason, REGISTRY_VERSION, WireError};
 
 pub use compare::SummaryClaim;
 pub(super) use compare::{Fact, Store, compare};
-pub use evidence::{SummaryEvidence, SummaryPlan, SummaryTest};
+pub use evidence::{SummaryEvidence, SummaryPlan, SummaryTest, select_summaries};
 pub use filter::{MembershipFilter, TermKey, TermKeyForm};
 pub(super) use source_index::check as check_source_index;
 pub(super) use string_index::check as check_string_index;

@@ -3882,3 +3882,49 @@ export function xsdValueCompare(
   rightLexical: string,
   rightDatatype: string,
 ): -1 | 0 | 1 | undefined;
+
+/**
+ * The plan of one admitted GTS segment summary for one test: the covered
+ * ordinary frames, and whether a scan may skip their row bodies.
+ */
+export class GtsSummaryPlan {
+  free(): void;
+  /** Whether the covered row frames are excluded from the scan. */
+  readonly exclude: boolean;
+  /** The first covered ordinary frame. */
+  readonly firstFrame: bigint;
+  /** The number of covered ordinary frames. */
+  readonly frameCount: bigint;
+  /** 1 for a value range, 2 for a membership filter, 0 for a full scan. */
+  readonly kind: bigint;
+  /** The effective identifier of the summary, when the plan has one. */
+  readonly summaryId: Uint8Array | undefined;
+  /** The key identifier that authorizes the exclusion, when it does. */
+  readonly signer: Uint8Array | undefined;
+}
+
+/**
+ * Select the covered frames of every admitted segment summary of `bytes` for
+ * one test, in file order. `test` is `range`, `iri`, `literal`, `triple` or
+ * `blank`; the other arguments carry that test's operands and are ignored
+ * when it does not use them. Held keys are three parallel columns (32-byte
+ * identifiers concatenated, one algorithm code each, public keys
+ * concatenated and split by their lengths); an exclusion needs a trusted key.
+ * A refused read throws.
+ */
+export function selectGtsSummaries(
+  bytes: Uint8Array,
+  test: "range" | "iri" | "literal" | "triple" | "blank",
+  text: string,
+  annotation: string,
+  form: string,
+  low: string,
+  high: string,
+  octets: Uint8Array,
+  segment: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsSummaryPlan[];

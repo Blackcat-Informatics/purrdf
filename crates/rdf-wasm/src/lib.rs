@@ -100,7 +100,9 @@ mod dataset;
 pub mod entail;
 mod factory;
 mod fixed_state;
+mod gts_summary;
 pub use fixed_state::FixedState;
+pub use gts_summary::{GtsSummaryPlan, select_gts_summaries};
 pub mod geo;
 #[doc(hidden)]
 pub mod host;
