@@ -11,8 +11,6 @@
 //! with the neighbouring valid value that must still read. The cases are
 //! general semantics and run natively.
 
-use core::num::NonZeroU64;
-
 use purrdf_gts::v2::forward::{Event, FrameFold, Stream};
 use purrdf_gts::v2::{
     FrameRecordFinding, Header, Item, LinkState, MalformedReason, RdfGraph, ReadCapacity,
@@ -21,7 +19,6 @@ use purrdf_gts::v2::{
 use purrdf_lex::cbor::{self, Value, head};
 
 const HEADER: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-const CHECK_REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(3);
 
 const SUMMARY: u64 = 22;
 const STATE_PAGE: u64 = 23;
@@ -76,19 +73,18 @@ impl Frame {
             &purrdf_hash::blake3::derive_key("gts2 payload", &covered),
         )
         .unwrap();
+        let identity_end = bytes.len();
         bytes.extend_from_slice(&self.storage);
         head::write_bytes(&mut bytes, &self.payload).unwrap();
         head::write_bytes(&mut bytes, &[0; 32]).unwrap();
         bytes.extend_from_slice(&self.signatures);
-        let computed = Item::first(&bytes)
-            .unwrap()
-            .unwrap()
-            .frame()
-            .unwrap()
-            .unwrap()
-            .check_link(&identifier, None, CHECK_REGISTRY)
-            .computed_identifier
-            .unwrap();
+        // The identity is hashed as P1 section 5.1 states it, so that a frame
+        // whose content no registry types still carries its identifier.
+        let mut hasher = purrdf_hash::blake3::Hasher::new_derive_key("gts2 frame");
+        hasher.update(&[0x87, 0x58, 0x20]);
+        hasher.update(&identifier);
+        hasher.update(&bytes[2..identity_end]);
+        let computed = *hasher.finalize().as_bytes();
         let end = bytes.len() - self.signatures.len();
         bytes[end - 32..end].copy_from_slice(&computed);
         opener.extend(bytes);
@@ -977,10 +973,13 @@ fn a_descriptor_violation_is_reported_at_its_offset_in_the_frame() {
 }
 
 /// Protects P1 section 6.7, test 3 and P1-100: every reader judges the framing
-/// test as a reader of registry version 1 does, so the type-specific rules of
-/// a type above version 1 (flags, plain storage, the empty signature list)
-/// never fail an item and stay findings of the frame, while a frame that
-/// breaks a version 1 envelope rule fails the test in its own segment.
+/// test as a reader of registry version 1 does, in the whole read and in the
+/// forward read: the type-specific rules of a type above version 1 (flags,
+/// plain storage, the empty signature list), the content of the codes 17 and
+/// 18, a content no registry types, a storage tag a later version assigns and
+/// the link as version 1 computes it never fail an item and stay findings of
+/// the frame, while a frame that breaks a version 1 envelope rule or content
+/// shape fails the test.
 #[test]
 fn the_framing_test_judges_envelope_rules_as_registry_version_one() {
     let mut flags = summary();
@@ -1011,7 +1010,56 @@ fn the_framing_test_judges_envelope_rules_as_registry_version_one() {
             Some(MalformedReason::ForbiddenCombination),
             "{name}: the type's own finding stays"
         );
+        // The forward read judges framing as the whole read does: the frame
+        // keeps its place and folds opaque, and no loss opens around it.
+        assert!(standing(&frame.file(3)).opaque, "{name}: whole read");
+        assert!(
+            matches!(forward_fold(&frame.file(3)), FrameFold::Opaque(_)),
+            "{name}: forward read"
+        );
     }
+    // The test judges no rule of a type above version 1 and no storage tag a
+    // later version assigns, whatever the registry of the segment: the content
+    // of the codes 17 and 18 and of a summary that no registry types is a
+    // closed value, a stored reference is an unknown tag, and the link is the
+    // one a reader of version 1 computes.
+    for (name, frame) in [
+        (
+            "keys code with another content",
+            Frame::new(17, array(vec![uint(0)]), vec![0x80]),
+        ),
+        (
+            "sealed code with another content",
+            Frame::new(18, array(vec![uint(0)]), vec![0x80]),
+        ),
+        (
+            "summary with a content no registry types",
+            Frame::new(SUMMARY, array(vec![uint(0)]), vec![0x80]),
+        ),
+        ("storage tag 3 in a registry 1 segment", {
+            let mut frame = summary();
+            frame.storage = vec![0x82, 3, 0];
+            frame
+        }),
+    ] {
+        for registry in [1, 2, 3, 4] {
+            assert!(
+                passes_framing(&frame.file(registry)),
+                "{name}: registry {registry} breaks no field rule of version 1"
+            );
+        }
+    }
+    // The neighbour that must still fail: a type of version 1 whose content
+    // is shaped otherwise than its grammar.
+    let commit = |content| Frame::new(14, content, vec![0x80]);
+    assert!(
+        passes_framing(&commit(array(vec![uint(1), digest()])).file(3)),
+        "a version 1 content of its shape passes the test"
+    );
+    assert!(
+        !passes_framing(&commit(array(vec![uint(0)])).file(3)),
+        "a version 1 content shape fails the test"
+    );
     // A version 1 type whose `critical` flag disagrees with its registry
     // column fails the test, in a segment of registry version 1 and in a later
     // one.

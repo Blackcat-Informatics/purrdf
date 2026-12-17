@@ -234,11 +234,12 @@ fn every_frozen_reference_case_reads_as_specified() {
     let mut judged_cases = 0;
     for case in cases() {
         if case.registry != 3 {
-            // A stated, checked difference. The frozen version-2 record is a
-            // registry-2 reader that does not know storage tag 3, so it leaves
-            // the payload unchecked as an unknown codec. This reader also
-            // states registry 2 but knows the tag, which P1-40b permits, and
-            // verifies the same payload.
+            // The frozen version-2 record states the verdict of a reader that
+            // implements registry version 2 and does not know storage tag 3:
+            // it leaves the payload unchecked as an unknown codec. This crate
+            // has one reader, which implements registry version 3, so that
+            // verdict cannot be executed here. The check below runs the same
+            // bytes through this reader and shows that it verifies them.
             assert_eq!(case.label, "version-2");
             assert_eq!(
                 (

@@ -85,6 +85,20 @@ impl ContentShape {
         Self::fields(FrameType::from_code(frame_type), offset)
     }
 
+    /// The grammar of a frame's content as a reader of registry version one
+    /// types it: the types 1 to 16 have their own, and any other type holds a
+    /// closed value.
+    pub(in crate::v2) const fn version_one(frame_type: u64, offset: usize) -> Self {
+        Self::fields(
+            if frame_type <= 16 {
+                FrameType::from_code(frame_type)
+            } else {
+                None
+            },
+            offset,
+        )
+    }
+
     /// The grammar of a type the segment's registry resolved, such as a
     /// registry three `structural_index`, which [`Self::new`] cannot name.
     pub(in crate::v2) const fn of_kind(kind: FrameType, offset: usize) -> Self {

@@ -40,6 +40,9 @@ pub struct LinkCheck {
     pub identity_error: Option<WireError>,
     /// A wire grammar violation in the stored identifier field.
     pub identifier_error: Option<WireError>,
+    /// The link state as a reader of registry version one computes it, which
+    /// the framing test judges.
+    pub(super) framing_state: LinkState,
 }
 
 /// P1 ordinary positions and the counted subset of P6 and P7.
@@ -93,35 +96,27 @@ impl FrameEnvelope<'_> {
         registry: NonZeroU64,
     ) -> LinkCheck {
         let identity_shape = self.check_identity_shape(registry);
-        let computed = identity_shape
-            .is_ok()
-            .then(|| self.compute_identifier(predecessor))
-            .flatten();
         let identifier = self.read_field(FrameField::Identifier).fixed_bytes();
         let stored = identifier
             .as_ref()
             .ok()
             .map(|bytes| **bytes)
             .or_else(|| self.stored_identifier());
+        let (state, computed) = self.link_state(
+            predecessor,
+            witness,
+            stored,
+            identity_shape.is_ok(),
+            |frame| frame.check_identity_shape(registry).is_ok(),
+        );
+        let (framing_state, _) = self.link_state(
+            predecessor,
+            witness,
+            stored,
+            self.check_framing_identity().is_ok(),
+            |frame| frame.check_framing_identity().is_ok(),
+        );
         let transparent = self.transparent();
-
-        let state = if stored.is_some() && stored == computed {
-            LinkState::Linked
-        } else if !transparent
-            && stored.is_some()
-            && witness
-                .zip(computed.as_ref())
-                .is_some_and(|(next, computed)| {
-                    next.check_identity_shape(registry).is_ok()
-                        && next
-                            .compute_identifier(computed)
-                            .is_some_and(|identifier| next.stored_identifier() == Some(identifier))
-                })
-        {
-            LinkState::Healed
-        } else {
-            LinkState::Broken
-        };
         let effective = if transparent {
             None
         } else if state == LinkState::Healed {
@@ -136,7 +131,43 @@ impl FrameEnvelope<'_> {
             effective_identifier: effective,
             identity_error: identity_shape.err(),
             identifier_error: identifier.err(),
+            framing_state,
         }
+    }
+
+    /// The link state and the computed identifier of this frame, where
+    /// `shaped` says that its identity fields are well typed and
+    /// `witness_shaped` judges the same of the following frame.
+    fn link_state(
+        &self,
+        predecessor: &Digest,
+        witness: Option<&Self>,
+        stored: Option<Digest>,
+        shaped: bool,
+        witness_shaped: impl Fn(&Self) -> bool,
+    ) -> (LinkState, Option<Digest>) {
+        let computed = shaped
+            .then(|| self.compute_identifier(predecessor))
+            .flatten();
+        let transparent = self.transparent();
+        let state = if stored.is_some() && stored == computed {
+            LinkState::Linked
+        } else if !transparent
+            && stored.is_some()
+            && witness
+                .zip(computed.as_ref())
+                .is_some_and(|(next, computed)| {
+                    witness_shaped(next)
+                        && next
+                            .compute_identifier(computed)
+                            .is_some_and(|identifier| next.stored_identifier() == Some(identifier))
+                })
+        {
+            LinkState::Healed
+        } else {
+            LinkState::Broken
+        };
+        (state, computed)
     }
 
     fn compute_identifier(&self, predecessor: &Digest) -> Option<Digest> {

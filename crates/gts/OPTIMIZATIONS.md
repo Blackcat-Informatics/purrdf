@@ -31,8 +31,11 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   failed item has been seen. Adjacent failed items that hold no marker
   candidate therefore cost their own bytes plus one lookahead, not one
   lookahead each; a failed item that holds a candidate still scans up to the
-  lookahead for its decision. Every decision is made at the same input
-  position, so events and results are unchanged.
+  lookahead for its decision. The charge for the held items of a loss reads
+  the opaque items of the held bytes once: a later loss continues the run of
+  opaque items its predecessor read instead of reading them again. Every
+  decision is made at the same input position, so events and results are
+  unchanged.
 
 ## Opt-in
 

@@ -294,6 +294,8 @@ pub(super) struct ElidedContent {
     /// which a segment of registry three or later applies in place of
     /// `shape`, with the first enumeration value the registry does not assign.
     pub(super) registered: Result<Option<ValueRefusal>, WireError>,
+    /// The content shape as a reader of registry version one judges it.
+    pub(super) framing: Result<(), WireError>,
     pub(super) empty_record: bool,
     pub(super) parity: Option<ParityClaim>,
     pub(super) identities: [Option<([u8; DIGEST_LENGTH], [u8; DIGEST_LENGTH])>; 2],
@@ -359,9 +361,18 @@ impl FrameWire<'_> {
     }
 
     pub(super) const fn passes_framing(&self) -> bool {
-        self.framing_error.is_none()
-            && !self.parity_envelope_damaged
-            && !matches!(self.link.state, LinkState::Broken)
+        !self.framing_damaged() && !self.framing_link_broken()
+    }
+
+    /// A field rule of the envelope or a damaged parity envelope fails the
+    /// framing test, whatever the link.
+    pub(super) const fn framing_damaged(&self) -> bool {
+        self.framing_error.is_some() || self.parity_envelope_damaged
+    }
+
+    /// The link is `broken` as a reader of registry version one computes it.
+    pub(super) const fn framing_link_broken(&self) -> bool {
+        matches!(self.link.framing_state, LinkState::Broken)
     }
 }
 
@@ -678,12 +689,8 @@ impl<'a> FrameEnvelope<'a> {
             _ => None,
         };
         let malformed = envelope_error;
-        let framing_error = self.framing_error(
-            frame_type,
-            (critical, transparent),
-            &link,
-            payload.grammar_error().or(signature_error),
-        );
+        let framing_error =
+            self.framing_error(frame_type, (critical, transparent), &link, signature_error);
         let later_unknown = match (later_value, frame_type, critical) {
             (Some(_), Ok(code), Ok(critical)) if malformed.is_none() => Some(if critical {
                 UnknownFrameType::Critical(code)
@@ -712,15 +719,16 @@ impl<'a> FrameEnvelope<'a> {
 
     /// The field rules of the envelope as a reader of registry version 1
     /// knows them (P1 section 6.7, test 3): a frame type above version 1 has
-    /// only the fields every frame has, so its flags, storage, signature list
-    /// and content shape are judged after the payload and never fail the
-    /// framing test.
+    /// only the fields every frame has, so its flags and the shape of its
+    /// content as a closed value are all that is judged of it. The storage,
+    /// the signature list and the identifier are judged as version 1 judges
+    /// them, whatever the registry of the segment.
     fn framing_error(
         &self,
         frame_type: Result<u64, WireError>,
         flags: (Result<bool, WireError>, Result<bool, WireError>),
         link: &LinkCheck,
-        grammar: Option<WireError>,
+        signature_error: Option<WireError>,
     ) -> Option<WireError> {
         let code = match frame_type {
             Ok(code) => code,
@@ -755,13 +763,31 @@ impl<'a> FrameEnvelope<'a> {
                 self.start(FrameField::Transparent),
             ));
         }
-        let identity = if known.is_some() {
-            link.identity_error
+        self.check_framing_identity()
+            .err()
+            .or_else(|| self.framing_payload_wire().grammar_error())
+            .or(signature_error)
+            .or(link.identifier_error)
+    }
+
+    /// The identity fields as a reader of registry version one types them:
+    /// the content of a frame type above version one is a closed value.
+    pub(super) fn check_framing_identity(&self) -> Result<(), WireError> {
+        let frame_type = self.read_field(FrameField::FrameType).uint()?;
+        self.read_field(FrameField::Critical).boolean()?;
+        self.read_field(FrameField::Transparent).boolean()?;
+        if let Some(content) = self.content_elision() {
+            content.framing?;
         } else {
-            // The content of a type above version 1 is a closed value.
-            self.check_identity_shape(NonZeroU64::MIN).err()
-        };
-        identity.or(grammar).or(link.identifier_error)
+            let fields = self.read_field(FrameField::Content);
+            let mut shape = ContentShape::version_one(frame_type, fields.offset());
+            shape.feed(fields.remaining())?;
+            shape.finish()?;
+        }
+        self.read_field(FrameField::DecodedLength).uint()?;
+        self.read_field(FrameField::PayloadDigest)
+            .fixed_bytes::<DIGEST_LENGTH>()?;
+        Ok(())
     }
 
     fn check_outer_fields(

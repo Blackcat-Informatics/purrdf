@@ -288,6 +288,7 @@ pub struct Stream<'keys> {
     feed_failed: bool,
     lost: Option<Box<LostRun>>,
     complete_loss: Option<CompleteLoss>,
+    opaque_walk: Option<OpaqueWalk>,
     last_scanned_end: u64,
     previous: Option<KeptItem>,
     legacy: Option<LegacyInput>,
@@ -513,6 +514,19 @@ struct CompleteLoss {
     /// The boundary whose prefix result the live credit has been charged
     /// for.
     charged_boundary: Option<u64>,
+    /// The held items are opaque, so the charging observation leaves them
+    /// unwalked. Set only while that observation runs.
+    held_opaque: bool,
+}
+
+/// A run of complete opaque items from `from` through `through`, each read
+/// once. A recovery that begins after the first item continues the run
+/// instead of reading the shared lookahead again.
+#[derive(Clone, Copy, Debug)]
+struct OpaqueWalk {
+    from: u64,
+    first_length: u64,
+    through: u64,
 }
 
 #[derive(Debug)]
@@ -1397,6 +1411,15 @@ fn recovery_damage(bytes: &[u8], offset: u64, length: u64) -> Result<Option<Tail
     }
 }
 
+/// Whether no registry reads the item as anything but opaque: it is neither a
+/// frame nor an opener, and it carries no signature work.
+fn opaque_item(item: Item<'_>) -> bool {
+    matches!(
+        item.classify(NonZeroU64::MAX),
+        Ok(ItemKind::Unknown(_)) | Err(_)
+    )
+}
+
 fn observed_item(bytes: &[u8]) -> Result<(Option<Item<'_>>, bool), ReadFailure> {
     match Item::first(bytes) {
         Ok(item) => Ok((item, false)),
@@ -1672,6 +1695,7 @@ impl<'keys> Stream<'keys> {
             feed_failed: false,
             lost: None,
             complete_loss: None,
+            opaque_walk: None,
             last_scanned_end: 0,
             previous: None,
             legacy: None,
@@ -2182,7 +2206,7 @@ impl<'keys> Stream<'keys> {
         };
         let mut next_ordinal = self.next_ordinal;
         point.left_out = self.left_out;
-        let held = (!loss.run.needs_witness())
+        let held = (!loss.run.needs_witness() && !loss.held_opaque)
             .then(|| loss.held.whole())
             .flatten();
         let first = held.unwrap_or_default();
@@ -2827,6 +2851,7 @@ impl<'keys> Stream<'keys> {
                     previous_heals: false,
                     witness_span: None,
                     charged_boundary: None,
+                    held_opaque: false,
                 };
                 self.apply_complete_recovery(loss, start, at, recovered, emit)?;
                 Ok(true)
@@ -3127,11 +3152,15 @@ impl<'keys> Stream<'keys> {
         // The prefix result at the boundary the continued run stands at is
         // paid for before the decision delivers an item of it.
         self.charge_loss_boundary()?;
+        // Proof: this function returned early above unless `complete_loss`
+        // was `Some`, and `charge_loss_boundary` only borrows the loss.
         let loss = self
             .complete_loss
             .as_ref()
             .expect("the continued run is holding input");
         if loss.run.decision(false) != RunDecision::Waiting {
+            // Proof: the borrow above found the loss, and nothing between it
+            // and this take clears it.
             let loss = self
                 .complete_loss
                 .take()
@@ -3668,9 +3697,7 @@ impl<'keys> Stream<'keys> {
                 .current
                 .unwrap_or_else(|| envelope.check_link(predecessor, None, segment.registry));
             let wire = envelope.check_wire_with_link(link, segment.registry);
-            if wire.malformed.is_some()
-                || wire.parity_envelope_damaged
-                || (wire.link.state == LinkState::Broken && !Chain::can_hold(wire.link))
+            if wire.framing_damaged() || (wire.framing_link_broken() && !Chain::can_hold(wire.link))
             {
                 let stored = capture.stored_check(segment.registry);
                 let targets = segment.direct.before(segment.chain.next_ordinary());
@@ -3833,9 +3860,86 @@ impl<'keys> Stream<'keys> {
             return Ok(());
         }
         loss.charged_boundary = Some(boundary);
+        let held = (!loss.run.needs_witness())
+            .then(|| loss.held.whole())
+            .flatten();
+        let Some(held) = held else {
+            return self.charge_observation(false);
+        };
+        // Items that no registry reads as a frame or an opener add no charge
+        // to a loss: the lookahead that the previous loss read is not read
+        // again, and only bytes after it are.
+        let start = loss.held.start();
+        let mut run = match self.opaque_walk {
+            Some(run) if run.from == start => Some(run),
+            Some(run) if run.from + run.first_length == start && start <= run.through => {
+                Some(OpaqueWalk {
+                    from: start,
+                    first_length: 0,
+                    through: run.through,
+                })
+            }
+            _ => None,
+        };
+        let mut offset = run.map_or(start, |run| run.through);
+        let mut opaque = true;
+        let mut steps = 0;
+        // Held bytes that a run already read are not read again, and the run
+        // may reach beyond the bytes held so far.
+        if let Some(read) = offset
+            .checked_sub(start)
+            .and_then(|read| usize::try_from(read).ok())
+            .filter(|&read| read < held.len())
+        {
+            let mut rest = &held[read..];
+            while let (Some(item), _) = observed_item(rest)? {
+                if !opaque_item(item) {
+                    opaque = false;
+                    break;
+                }
+                let length = item.bytes().len();
+                steps += length as u64;
+                offset += length as u64;
+                rest = &rest[length..];
+            }
+        }
+        self.opaque_walk = opaque.then(|| {
+            let mut run = run.take().unwrap_or(OpaqueWalk {
+                from: start,
+                first_length: 0,
+                through: start,
+            });
+            run.through = offset;
+            if run.first_length == 0 && offset > start {
+                run.first_length = Item::first(held)
+                    .ok()
+                    .flatten()
+                    .map_or(0, |item| item.bytes().len() as u64);
+            }
+            run
+        });
+        self.count_recovery_steps(steps);
+        self.charge_observation(opaque)
+    }
+
+    fn charge_observation(&mut self, held_opaque: bool) -> Result<(), ReadFailure> {
+        if let Some(loss) = &mut self.complete_loss {
+            loss.held_opaque = held_opaque;
+        }
+        let walked = self
+            .complete_loss
+            .as_ref()
+            .map_or(0, |loss| loss.held.bytes().len() as u64);
+        if !held_opaque {
+            self.count_recovery_steps(walked);
+        }
         let mut discard = |_: EndEvent| {};
         let mut output = EndOutput::at_point(false, &mut discard);
-        self.observe_point_with(&mut output)?;
+        let observed = self.observe_point_with(&mut output);
+        if let Some(loss) = &mut self.complete_loss {
+            loss.held_opaque = false;
+        }
+        observed?;
         if let Some(spent) = output.spent.take() {
             self.context.work.resume(spent)?;
         }
@@ -3855,6 +3959,7 @@ impl<'keys> Stream<'keys> {
             previous_heals,
             witness_span: None,
             charged_boundary: None,
+            held_opaque: false,
         }
     }
 
@@ -3880,11 +3985,15 @@ impl<'keys> Stream<'keys> {
         // The prefix result at this boundary is paid for before the decision
         // delivers an item of it.
         self.charge_loss_boundary()?;
+        // Proof: the same function borrowed the loss mutably above with its
+        // own `expect`, and `charge_loss_boundary` only borrows it.
         let loss = self
             .complete_loss
             .as_ref()
             .expect("the complete run is holding input");
         if loss.run.decision(false) != RunDecision::Waiting {
+            // Proof: the borrow above found the loss, and nothing between it
+            // and this take clears it.
             let loss = self
                 .complete_loss
                 .take()

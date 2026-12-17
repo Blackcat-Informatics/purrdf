@@ -112,14 +112,9 @@ enum Header {
 }
 
 /// Compare a read record with its frozen form, which a registry three reader
-/// with the shared work budget wrote. Four differences are stated and checked
-/// rather than compared:
-///
-/// * the frozen profile capability list is empty, while this reader lists
-///   the profiles whose checks it performs;
-/// * the fold state of a structural index frame: P7 "FOLD" makes it
-///   `not_content`, as this reader writes, while the frozen record states
-///   `folded`.
+/// with the shared work budget wrote. One difference is stated and checked
+/// rather than compared: the frozen profile capability list is empty, while
+/// this reader lists the profiles whose checks it performs.
 ///
 /// The reader claim, the encoded capacity record and every other byte after
 /// it are equal.
@@ -160,23 +155,6 @@ fn assert_capacity_record_matches(record: &[u8], frozen: &[u8], header: Header, 
     );
     let rest = &record[ours + capacity.len()..];
     let frozen_rest = &frozen[theirs + capacity.len()..];
-    let mut rest = rest.to_vec();
-    if matches!(header, Header::Read { .. }) {
-        // A verified, linked, unsigned structural index frame and its fold.
-        let frame = [0x82, 2, 21, 1, 0x81, 1, 0x81, 1, 0x80, 0x81];
-        let folds: Vec<usize> = rest
-            .windows(frame.len() + 1)
-            .enumerate()
-            .filter(|(_, window)| window[..frame.len()] == frame)
-            .map(|(at, _)| at + frame.len())
-            .collect();
-        let structural = usize::from(label.ends_with("-structural"));
-        assert_eq!(folds.len(), structural, "{label}: structural index frames");
-        for at in folds {
-            assert_eq!(rest[at], 2, "{label}: not_content");
-            rest[at] = 1;
-        }
-    }
     assert_eq!(rest, frozen_rest, "{label}: after the capacity");
 }
 

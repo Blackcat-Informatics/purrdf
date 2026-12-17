@@ -7,7 +7,7 @@ use crate::v2::{
     FrameType, MalformedReason, PayloadBudget, PayloadRefusal, PayloadState, ReadFailure,
     SegmentCheckError, WireError,
 };
-use crate::v2::{fields::Fields, frame::ContentShape, payload};
+use crate::v2::{REGISTRY_VERSION, fields::Fields, frame::ContentShape, payload};
 use purrdf_lex::cbor::head;
 use std::{borrow::Cow, io::Write, num::NonZeroU64};
 
@@ -162,7 +162,7 @@ impl<'a> OpenedInner<'a> {
         if kind.is_none() && code == InnerKind::Snapshot as u64 && registry.get() < 3 {
             return Err(WireError::new(MalformedReason::ForbiddenCombination, kind_at).into());
         }
-        if kind.is_none() && (code == 0 || registry.get() <= 2) {
+        if kind.is_none() && (code == 0 || registry.get() <= REGISTRY_VERSION) {
             return Err(WireError::new(MalformedReason::UnregisteredValue, kind_at).into());
         }
         let start = f.offset();
@@ -276,13 +276,20 @@ fn read_storage(fields: &mut Fields<'_>, registry: NonZeroU64) -> Result<InnerSt
         2 if count == 2 => {
             let at = fields.offset();
             let code = fields.positive(MalformedReason::UnregisteredValue)?.get();
-            if code != payload::ZSTD && registry.get() <= 2 {
+            if code != payload::ZSTD && registry.get() <= REGISTRY_VERSION {
                 return Err(WireError::new(MalformedReason::UnregisteredValue, at));
             }
             Ok(InnerStorage::Compressed(code))
         }
+        // Registry three assigns tag 3 to the outer storage only; the reader
+        // that implements the declared version recognizes it here and
+        // forbids it.
+        3 if registry.get() <= REGISTRY_VERSION => Err(WireError::new(
+            MalformedReason::ForbiddenCombination,
+            tag_at,
+        )),
         1 | 2 => Err(wrong_length),
-        tag if tag != 0 && registry.get() > 2 => {
+        tag if tag != 0 && registry.get() > REGISTRY_VERSION => {
             for _ in 1..count {
                 fields.closed_value()?;
             }
@@ -328,31 +335,46 @@ mod tests {
         ));
         for storage in [&[0x82, 2, 19][..], &[0x82, 17, 0x80][..]] {
             assert!(matches!(
-                open(storage, 2, 1),
+                open(storage, 3, 1),
                 Err(ReadFailure::Wire(WireError {
                     reason: MalformedReason::UnregisteredValue,
                     ..
                 }))
             ));
             assert!(matches!(
-                open(storage, 3, 0),
+                open(storage, 4, 0),
                 Err(ReadFailure::PayloadRefusal(PayloadRefusal::TotalDecoded(1)))
             ));
         }
+        // Tag 3 belongs to the outer storage: the reader that implements the
+        // declared version forbids it, and a later version keeps its value.
         assert!(matches!(
-            open(&[0x82, 2, 19], 3, 1),
+            open(&[0x82, 3, 0], 3, 1),
+            Err(ReadFailure::Wire(WireError {
+                reason: MalformedReason::ForbiddenCombination,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            open(&[0x82, 3, 0], 4, 1),
+            Err(ReadFailure::PayloadRefusal(PayloadRefusal::UnknownStorage(
+                3
+            )))
+        ));
+        assert!(matches!(
+            open(&[0x82, 2, 19], 4, 1),
             Err(ReadFailure::PayloadRefusal(PayloadRefusal::UnknownCodec(
                 19
             )))
         ));
         assert!(matches!(
-            open(&[0x82, 17, 0x80], 3, 1),
+            open(&[0x82, 17, 0x80], 4, 1),
             Err(ReadFailure::PayloadRefusal(PayloadRefusal::UnknownStorage(
                 17
             )))
         ));
         assert!(matches!(
-            open(&[0x82, 17, 0xf6], 3, 0),
+            open(&[0x82, 17, 0xf6], 4, 0),
             Err(ReadFailure::Wire(WireError {
                 reason: MalformedReason::WrongType,
                 ..

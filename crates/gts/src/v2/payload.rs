@@ -336,7 +336,7 @@ impl PayloadWire<'_> {
 impl<'a> FrameEnvelope<'a> {
     pub(super) fn check_range_storage(&self, registry: NonZeroU64) -> Result<(), WireError> {
         let mut fields = self.read_field(FrameField::Storage);
-        let storage = read_storage(&mut fields, registry, None)?;
+        let storage = read_storage(&mut fields, registry, None, false)?;
         fields.finish()?;
         if self.read_field(FrameField::DecodedLength).uint() == Ok(0)
             && matches!(storage, Storage::Compressed { .. })
@@ -350,7 +350,14 @@ impl<'a> FrameEnvelope<'a> {
     }
 
     pub(super) fn payload_wire(&self, registry: NonZeroU64) -> PayloadWire<'a> {
-        self.payload_wire_with(registry, self.stored_body())
+        self.payload_wire_with(registry, self.stored_body(), false)
+    }
+
+    /// The payload fields as a reader of registry version one judges them
+    /// for the framing test: every storage tag above 2 is an unknown tag of
+    /// closed values, and no rule of a later version applies.
+    pub(super) fn framing_payload_wire(&self) -> PayloadWire<'a> {
+        self.payload_wire_with(NonZeroU64::MIN, self.stored_body(), true)
     }
 
     pub(super) fn stored_payload_length(&self) -> Option<u64> {
@@ -384,6 +391,7 @@ impl<'a> FrameEnvelope<'a> {
         &self,
         registry: NonZeroU64,
         payload: Result<StoredBody<'a>, WireError>,
+        framing: bool,
     ) -> PayloadWire<'a> {
         let length = self.read_field(FrameField::DecodedLength).uint();
         let digest = self
@@ -393,6 +401,7 @@ impl<'a> FrameEnvelope<'a> {
             &mut self.read_field(FrameField::Storage),
             registry,
             self.storage_shape(),
+            framing,
         );
         let forbidden_at =
             |field| WireError::new(MalformedReason::ForbiddenCombination, self.start(field));
@@ -675,6 +684,7 @@ fn read_storage<'a>(
     fields: &mut Fields<'a>,
     registry: NonZeroU64,
     closed: Option<Result<(), WireError>>,
+    framing: bool,
 ) -> Result<Storage<'a>, WireError> {
     let offset = fields.offset();
     let count = fields.array()?;
@@ -690,7 +700,7 @@ fn read_storage<'a>(
             check: fields.fixed_bytes()?,
         }),
         1 | 2 => Err(wrong_length),
-        3 => {
+        3 if !framing => {
             if count != 2 {
                 return Err(wrong_length);
             }
@@ -704,7 +714,7 @@ fn read_storage<'a>(
             }
             Ok(Storage::Reference(position))
         }
-        tag if tag != 0 && registry.get() > REGISTRY_VERSION => {
+        tag if tag != 0 && (framing || registry.get() > REGISTRY_VERSION) => {
             if let Some(closed) = closed {
                 closed?;
             } else {
@@ -782,7 +792,7 @@ pub(super) fn compressed_check_field(
 ) -> Option<(NonZeroU64, [u8; STORED_CHECK_LENGTH])> {
     let mut fields = Fields::new(bytes);
     if let Ok(Storage::Compressed { codec, check }) =
-        read_storage(&mut fields, NonZeroU64::MAX, None)
+        read_storage(&mut fields, NonZeroU64::MAX, None, false)
         && fields.finish().is_ok()
     {
         Some((codec, *check))

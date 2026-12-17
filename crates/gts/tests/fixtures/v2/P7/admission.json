@@ -1,8 +1,9 @@
 {
   "name": "admission",
   "status": "derived from the text",
-  "section": "P1 section 2.1a, P5 sections 4 and 6, P7 sections 3 and 8, P8-28",
-  "note": "Use registry 3. Compare the index_claim subsequence at position 6, with matching payload values, after the frame arrival. Repeat bytewise and whole-prefix feeds. For edits rebuild dependent framing and commitments. Compare only the named judgments.",
+  "section": "P1 section 2.1a, P5 sections 4 and 6, P6 section 1, P7 sections 1, 3 and 8, P8-28, P8-33 and P8-66",
+  "note": "Use registry 3 unless overridden. For full and structural compare the index_claim subsequence at position 6, with matching payload values, after the frame arrival. Repeat bytewise and whole-prefix feeds. For edits rebuild dependent framing and commitments. Compare only the named judgments.",
+  "whole_read_defaults": "For cases naming input_file and mode whole, take the registry 3 record in conformance__claim.json with the indicated reader_registry_version. Use absent marks, empty key, trust, sealing and profile inputs unless specified. segment_key names the id and test_key in segment_keys of the indicated materials file. Apply a replacement byte at its zero-based offset without other edits.",
   "cases": [
     {"label":"full","input_file":"idx-structural-index.index.bin","mode":"forward","claims":[[7,0,6,2,6,[1]],[7,0,6,3,6,[1]],[7,0,6,4,6,[1]],[7,0,6,6,6,[1]],[7,0,6,7,6,[1]]]},
     {"label":"structural","input_file":"idx-structural-index.structural.bin","mode":"forward","claims":[[7,0,6,2,6,[1]],[7,0,6,3,6,[1]],[7,0,6,7,6,[1]]],"labelling_debits":0},
@@ -16,6 +17,14 @@
     {"label":"secure-positions","ordinary":["blob","structural_index","commit","index"],"committed_frames":3,"committed_counted_positions":[0,2]},
     {"label":"fresh-run","predecessor":"readable","dedicated":["P10 QD-3","P10 QSA-1 complete segment","P11 carrier","P12 working"],"header_hex":"8701020301810181018101","lineage_finding":"lineage_begins","run_segments":1},
     {"label":"ordinary-append","predecessor":"readable without lineage","operation":"checked append","lineage":"present","ordinal":1},
-    {"label":"embedded-authority","predecessor":"readable with lineage ordinal 5","operation":"checked append with an embedded role 3 frame","lineage":"present","ordinal":6}
+    {"label":"embedded-authority","predecessor":"readable with lineage ordinal 5","operation":"checked append with an embedded role 3 frame","lineage":"present","ordinal":6},
+    {"label":"signature-below-floor","input_file":"../P2/registry__zero__signature_algorithm.bin","mode":"whole","reader_registry_version":1,"replace_byte":{"offset":130,"from":0,"to":1},"segment_finding":"unsupported_registry_version","position":1,"finding":"malformed_value","reason":"unregistered_value","signature_results":[]},
+    {"label":"snapshot-keyless","input_file":"../P8/snapshot-recipient/publication.bin","mode":"whole","reader_registry_version":3,"position":2,"finding":"segment_key_not_held","count":3,"opaque_reason":"missing_key","unopened_sealed":3},
+    {"label":"snapshot-open","input_file":"../P8/snapshot-recipient/publication.bin","mode":"whole","reader_registry_version":3,"materials":"../P8/snapshot-recipient/materials.json","segment_key":"R","positions":[2,3,4],"fold_states":["folded","folded","folded"],"unopened_sealed":0},
+    {"label":"snapshot-earlier-reader","input_file":"../P8/snapshot-recipient/publication.bin","mode":"whole","reader_registry_version":2,"materials":"../P8/snapshot-recipient/materials.json","segment_key":"R","segment_finding":"unsupported_registry_version","position":2,"finding":"unsupported_critical","subject":[2,18],"stopped_positions":[3,4],"unopened_sealed":3},
+    {"label":"snapshot-compressed","operation":"P8 section 7.2 step 8 after successful authentication","reader_registry_version":3,"header_registry_version":3,"inner_type":11,"inner_content":[],"inner_storage":[2,1],"grammar":"valid","padding":"valid","finding":"malformed_value","reason":"forbidden_combination","opaque_reason":"malformed","decompressions":0},
+    {"label":"snapshot-before-introduction","operation":"P8 section 7.2 step 8 after successful authentication","reader_registry_version":3,"header_registry_version":2,"inner_type":11,"finding":"malformed_value","reason":"forbidden_combination","opaque_reason":"malformed"},
+    {"label":"sealed-reference","operation":"P8 section 7.2 step 8 after successful authentication","reader_registry_version":3,"header_registry_version":3,"inner_type":11,"inner_content":[],"inner_storage_tag":3,"finding":"malformed_value","reason":"forbidden_combination","opaque_reason":"malformed","reference_lookups":0},
+    {"label":"snapshot-damaged-before-unknown","operation":"P8 section 7.2 step 9 after successful authentication and valid padding","reader_registry_version":2,"header_registry_version":3,"inner_type":11,"inner_content":[],"inner_storage":[1],"decoded_length_matches":true,"payload_digest_matches":false,"finding":"damaged_frame","reason":"payload_digest","opaque_reason":"damaged","unsupported_critical":false}
   ]
 }
