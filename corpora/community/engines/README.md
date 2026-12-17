@@ -93,10 +93,12 @@ Results and other subjects are ordered by their blank-free content and then by
 their canonical blank labels, computed with each link attached; blank nodes are
 numbered by first occurrence in that order. The difference of a result bag is the
 stated mismatch and the canonical N-Quads of the produced rows in the encoding the
-comparison uses. A refusal or a crash keeps its stated mismatch. Canonical labels
-do not depend on the labels an engine minted or the order it answered in, so a
-digest of the difference is the same for any two answers that differ only in those,
-where a digest of the raw reply would not be.
+comparison uses. A refusal or a crash keeps its stated mismatch.
+Every blank node of a report, including one that occurs only inside a triple term,
+has a canonical label, and the lister refuses a report in which one has none. Two
+answers that differ only in the labels an engine minted or in the order it wrote
+them list the same in the cases the listing tests cover: a shared blank node in a
+bag, results that share a nested blank node, and a blank node inside triple terms.
 
 The identity in `run.json` holds the digests of `pins.json`, the lock, both
 archives, the adapter that ran for each engine and the two shim sources. The runner

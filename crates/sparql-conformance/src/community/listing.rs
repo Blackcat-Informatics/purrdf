@@ -8,9 +8,11 @@
 //! uses ([`crate::compare::canonical_solutions`]). A report is ordered by its
 //! canonical blank labels ([`purrdf_core::try_canonicalize`]) and its terms are
 //! spelled by `purrdf_core::write_term_value` after their blank labels, those
-//! nested in triple terms included, are renamed. Canonical labels are
-//! isomorphism-invariant, so two answers that differ only in blank labels or order
-//! list identically.
+//! nested in triple terms included, are renamed. Every blank node of the report,
+//! including one that occurs only inside a triple term, receives a canonical
+//! label, and a node the canonicalization does not label is an error. Canonical
+//! labels are isomorphism-invariant, so two reports that differ only in blank
+//! labels or order list identically; the tests name the cases proved.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -120,7 +122,7 @@ fn describe_source(dataset: &RdfDataset, label: &str) -> String {
 /// Subjects are ordered by their triples with blank nodes hidden, a linked blank
 /// node shown as the source node it stands for, then by the canonical label of the
 /// subject in the report with each link attached to its blank node. Two subjects
-/// that still tie are automorphic, so either order gives the same listing.
+/// that still tie have the same canonical label, so they are indistinguishable to it.
 ///
 /// # Errors
 /// Returns a storage refusal or a canonicalization limit.
@@ -234,8 +236,15 @@ fn canonical_labels(
     let mut intern = |builder: &mut RdfDatasetBuilder, id: TermId| {
         let value = report.term_value(id);
         let interned = TermFactory::intern_value(builder, &value)?;
-        if let TermValue::Blank { label, .. } = &value {
-            blanks.insert(label.clone(), interned);
+        // Every blank node of the term, those inside triple terms included.
+        let mut identities = Vec::new();
+        let _ = value.visit_blank_identities(|label, scope| {
+            identities.push((label.to_owned(), scope));
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+        for (label, scope) in identities {
+            let node = builder.intern_blank(&label, scope)?;
+            blanks.insert(label, node);
         }
         Ok::<_, GradeError>(interned)
     };
@@ -258,10 +267,19 @@ fn canonical_labels(
     let dataset = builder.freeze()?;
     let canonical =
         purrdf_core::try_canonicalize(&dataset, control).map_err(GradeError::Canonicalization)?;
-    Ok(blanks
+    blanks
         .into_iter()
-        .filter_map(|(label, id)| canonical.label(&id).map(|text| (label, text.to_owned())))
-        .collect())
+        .map(|(label, id)| {
+            canonical
+                .label(&id)
+                .map(|text| (label.clone(), text.to_owned()))
+                .ok_or_else(|| {
+                    GradeError::Malformed(format!(
+                        "the canonicalization issued no label for the report's blank node {label}"
+                    ))
+                })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -340,6 +358,35 @@ mod tests {
             results[0], results[1]
         ));
         assert_ne!(forward, unshared);
+    }
+
+    /// A blank node that occurs only inside triple terms is labelled canonically:
+    /// the same report written in two orders lists identically, and a report
+    /// whose nested blank node is not shared across results does not.
+    #[test]
+    fn a_blank_node_only_inside_triple_terms_lists_the_same_in_any_order() {
+        let a = format!(
+            "_:a <http://www.w3.org/ns/shacl#focusNode> <http://example.org/1> .\n\
+             _:a {VALUE} <<( _:s <http://example.org/p> <http://example.org/o> )>> .\n\
+             _:a {VALUE} <<( _:t <http://example.org/p> <http://example.org/o> )>> .\n"
+        );
+        let a_reversed = format!(
+            "_:a <http://www.w3.org/ns/shacl#focusNode> <http://example.org/1> .\n\
+             _:a {VALUE} <<( _:t <http://example.org/p> <http://example.org/o> )>> .\n\
+             _:a {VALUE} <<( _:s <http://example.org/p> <http://example.org/o> )>> .\n"
+        );
+        let b = |nested: &str| {
+            format!(
+                "_:b <http://www.w3.org/ns/shacl#focusNode> <http://example.org/2> .\n\
+                 _:b {VALUE} <<( _:{nested} <http://example.org/p> <http://example.org/o> )>> .\n"
+            )
+        };
+        let root = format!("_:r {RESULT} _:a .\n_:r {RESULT} _:b .\n");
+        let shared = listing(&format!("{root}{a}{}", b("s")));
+        assert_eq!(shared, listing(&format!("{root}{a_reversed}{}", b("s"))));
+        assert_eq!(shared, listing(&format!("{}{}{a}", b("s"), root)));
+        let unshared = listing(&format!("{root}{a}{}", b("u")));
+        assert_ne!(shared, unshared);
     }
 
     /// A bag lists the same whatever order its rows arrive in and whatever labels
