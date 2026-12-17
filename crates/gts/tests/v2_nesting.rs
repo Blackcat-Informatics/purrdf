@@ -452,3 +452,53 @@ fn a_depth_refusal_in_the_lookahead_of_a_loss_is_a_nesting_finding() {
         "the item at the bound is read"
     );
 }
+
+/// The first item of a file is delimited under the format's nesting limit by
+/// the convenience reader exactly as by the bounded reader: an item one level
+/// past the limit is refused as a detection depth at the same offset by both,
+/// and an item exactly at the limit is not refused for its depth by either.
+#[test]
+fn the_convenience_reader_bounds_the_first_item_as_the_bounded_reader_does() {
+    use purrdf_gts::v2::{ReadFailure, ReadLimits, read_with_limits};
+    let mut too_deep = vec![0x81; 1025];
+    too_deep.push(0x1c);
+    let whole = purrdf_gts::v2::read(&too_deep, ReadCapacity::default()).unwrap_err();
+    let bounded = read_with_limits(&too_deep, ReadLimits::default()).unwrap_err();
+    assert_eq!(whole.offset, 1024);
+    assert_eq!(bounded.offset, 1024);
+    let (
+        ReadFailure::DetectionDepth {
+            required: whole_required,
+            limit: whole_limit,
+            ..
+        },
+        ReadFailure::DetectionDepth {
+            required: bounded_required,
+            limit: bounded_limit,
+            ..
+        },
+    ) = (&whole.failure, &bounded.failure)
+    else {
+        panic!("both readers refuse the depth: {whole:?} and {bounded:?}");
+    };
+    assert_eq!(
+        (whole_required, whole_limit),
+        (bounded_required, bounded_limit)
+    );
+    assert_eq!((*whole_required, *whole_limit), (1025, 1024));
+
+    let mut at_limit = vec![0x81; 1023];
+    at_limit.push(0x00);
+    for refusal in [
+        purrdf_gts::v2::read(&at_limit, ReadCapacity::default()).err(),
+        read_with_limits(&at_limit, ReadLimits::default()).err(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        assert!(
+            !matches!(refusal.failure, ReadFailure::DetectionDepth { .. }),
+            "an item at the limit is not refused for its depth: {refusal:?}"
+        );
+    }
+}

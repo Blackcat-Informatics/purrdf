@@ -859,7 +859,7 @@ mod tests {
         let mut stops = 0;
         let mut completes = false;
         for credit in 0..4096u64 {
-            let (stop, positions, _, _) = forward(&healed, credit);
+            let (stop, positions, identifiers, folds) = forward(&healed, credit);
             assert_eq!(stop, whole(&healed, credit), "credit {credit}");
             if stop.is_some() {
                 stops += 1;
@@ -867,6 +867,20 @@ mod tests {
                     !positions.contains(&held),
                     "credit {credit} delivered the held frame before the stop"
                 );
+                assert!(
+                    !positions.contains(&(held + 1)),
+                    "credit {credit} delivered a frame event at the healing position"
+                );
+                for position in [held, held + 1] {
+                    assert!(
+                        identifiers.iter().all(|(at, _)| *at != position),
+                        "credit {credit} delivered an identifier at {position} before the stop"
+                    );
+                    assert!(
+                        folds.iter().all(|(at, _)| *at != position),
+                        "credit {credit} delivered a fold at {position} before the stop"
+                    );
+                }
             } else {
                 completes = true;
             }

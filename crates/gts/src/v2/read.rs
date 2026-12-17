@@ -796,7 +796,7 @@ pub fn read_with_signature_inputs<'a>(
     charge_key_inputs(&mut graph_limits, signatures, None, &mut evidence)?;
     let credit = graph_limits.work.cryptographic_units;
     require_next_item(bytes, capacity)?;
-    let opener = match delimit(bytes, 0) {
+    let opener = match delimit_bounded_opener(bytes) {
         Ok(Some(item)) => item,
         Ok(None) => {
             return Err(ReadError {
@@ -805,6 +805,9 @@ pub fn read_with_signature_inputs<'a>(
             });
         }
         Err(error) => {
+            if !matches!(error.failure, ReadFailure::Framing(_)) {
+                return Err(error);
+            }
             let mut result = GraphReader::new(
                 bytes,
                 capacity,
@@ -1575,6 +1578,25 @@ fn detect_opener<'a>(
             }
         }
     }
+}
+
+/// Delimit the first item under the format's nesting limit, refusing a deeper
+/// one with the same depth refusal and offset as the bounded reader.
+fn delimit_bounded_opener(bytes: &[u8]) -> Result<Option<Item<'_>>, ReadError> {
+    Item::first_with_depth(bytes, super::NESTING_LIMIT).map_err(|error| match error.kind() {
+        DecodeErrorKind::Depth { limit } => ReadError {
+            offset: usize::try_from(error.offset()).unwrap_or(usize::MAX),
+            failure: ReadFailure::DetectionDepth {
+                required: limit.saturating_add(1),
+                limit,
+                cause: error,
+            },
+        },
+        _ => ReadError {
+            offset: 0,
+            failure: ReadFailure::Framing(error),
+        },
+    })
 }
 
 fn delimit(bytes: &[u8], offset: usize) -> Result<Option<Item<'_>>, ReadError> {
