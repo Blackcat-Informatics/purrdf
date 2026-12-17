@@ -266,7 +266,10 @@ impl SegmentInput<'_> {
                         position,
                         &Observed {
                             envelope: &frame,
-                            malformed: false,
+                            malformed: frame
+                                .check_wire_with_link(link, self.registry)
+                                .malformed
+                                .is_some(),
                             link: link.state,
                             payload: ObservedPayload::of(&payload),
                         },

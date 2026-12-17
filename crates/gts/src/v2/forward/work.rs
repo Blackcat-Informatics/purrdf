@@ -145,8 +145,12 @@ impl<'keys> ForwardWork<'keys> {
             &scope,
             Some(&mut self.cryptographic),
         ) {
-            Err(stop @ ReadFailure::Stopped(_)) => Err(stop),
-            _ => Ok(()),
+            Ok(_) => Ok(()),
+            // A record that breaks the wire grammar is the frame decision's
+            // finding; every other failure, including a refused allocation or a
+            // stopped credit, is the read's own.
+            Err(ReadFailure::Wire(_)) => Ok(()),
+            Err(failure) => Err(failure),
         }
     }
 }

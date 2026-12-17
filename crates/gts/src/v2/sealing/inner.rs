@@ -183,6 +183,13 @@ impl<'a> OpenedInner<'a> {
             });
         }
         let content = &plain[start..f.offset()];
+        // P1 section 6.3a: the authenticated inner record is the root, so the
+        // content of a type this reader does not know stands one level lower.
+        // The depth is judged before the fields that follow it, so a later
+        // field error cannot replace the nesting refusal.
+        if kind.is_none() && !payload::within_nesting(content, super::super::NESTING_LIMIT - 1) {
+            return Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth));
+        }
         let length_at = f.offset();
         let length = f.uint()?;
         let digest = f.fixed_bytes()?;
@@ -203,11 +210,6 @@ impl<'a> OpenedInner<'a> {
         // to find out.
         if kind == Some(InnerKind::Snapshot) && !matches!(storage, InnerStorage::Plain) {
             return Err(WireError::new(MalformedReason::ForbiddenCombination, storage_at).into());
-        }
-        // P1 section 6.3a: the authenticated inner record is the root, so the
-        // content of a type this reader does not know stands one level lower.
-        if kind.is_none() && !payload::within_nesting(content, super::super::NESTING_LIMIT - 1) {
-            return Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth));
         }
         budget
             .charge_inner(length)
@@ -434,6 +436,39 @@ mod tests {
         ));
         assert!(matches!(
             open(&[0x82, 17, 0xf6], 4, 0),
+            Err(ReadFailure::Wire(WireError {
+                reason: MalformedReason::WrongType,
+                ..
+            }))
+        ));
+    }
+
+    /// The content of an unknown inner type is judged for depth before the
+    /// fields after it. A chain that is too deep is refused even when the
+    /// length that follows it is not an integer; a neighbour within the bound
+    /// keeps the ordinary length error.
+    #[test]
+    fn unknown_inner_content_depth_is_judged_before_later_fields() {
+        let open = |arrays: usize| {
+            let mut plain = vec![0x86, 12];
+            plain.extend(vec![0x81; arrays]);
+            plain.push(0);
+            plain.extend_from_slice(&[0x61, 0x78]);
+            plain.resize(super::super::cipher::padded_size(plain.len()).unwrap(), 0);
+            OpenedInner::decode(
+                &plain,
+                NonZeroU64::new(4).unwrap(),
+                &mut PayloadBudget::new(ReadCapacity::default().payload),
+                |_| {},
+            )
+            .map(|inner| inner.payload.into_owned())
+        };
+        assert!(matches!(
+            open(1023),
+            Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth))
+        ));
+        assert!(matches!(
+            open(1021),
             Err(ReadFailure::Wire(WireError {
                 reason: MalformedReason::WrongType,
                 ..
