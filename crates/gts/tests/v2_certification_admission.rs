@@ -1087,3 +1087,55 @@ fn a_healed_carrier_is_placed_by_the_same_budget_as_a_linked_one() {
         assert_eq!(placement(file, first + 2), Some(true));
     }
 }
+
+/// The carrier record that the result of a forward read holds after feeding
+/// `file` whole and observing its end.
+fn carrier_at_end(file: &[u8], offset: usize) -> Option<purrdf_gts::v2::forward::FrameFoldResult> {
+    use purrdf_gts::v2::forward::{FrameFoldChange, ResultCursor, Stream};
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(file, |_| {}).unwrap();
+    let mut held = None;
+    stream
+        .result_delta(true, &mut ResultCursor::default(), |change| {
+            if let FrameFoldChange::Set(record) = change
+                && record.offset == (offset + HEADER.len()) as u64
+            {
+                held = Some(record.clone());
+            }
+        })
+        .unwrap();
+    held
+}
+
+/// Protects the end projection of a pending recovery: an item after the
+/// commit that the live reader has not yet judged, an item that is no frame
+/// or a frame of an unknown type, replaces the carrier's record with its
+/// placement finding as the live reader does when it judges the item. The
+/// neighbours that are no complete item after the commit, an undelimitable
+/// byte and the unchanged input, project no replacement.
+#[test]
+fn an_end_projection_judges_the_carrier_placement_of_the_items_it_holds() {
+    let (offset, original) = archival();
+    for (name, item) in [
+        ("an item that is no frame", &[0x00][..]),
+        ("a frame of an unknown type", &[0x82, 0x0c, 0x80][..]),
+    ] {
+        let mut file = original.clone();
+        file.extend_from_slice(item);
+        let record = carrier_at_end(&file, offset).expect("the carrier is delivered");
+        assert!(carries_placement_finding(&record), "{name} is contrary");
+    }
+    let mut undelimitable = original.clone();
+    undelimitable.push(0xff);
+    for (name, file) in [
+        ("an undelimitable byte", &undelimitable),
+        ("no item", &original),
+    ] {
+        assert!(
+            !carrier_at_end(file, offset)
+                .as_ref()
+                .is_some_and(carries_placement_finding),
+            "{name} is not an item"
+        );
+    }
+}
