@@ -13,7 +13,8 @@ use purrdf_lex::{
 use crate::FastMap;
 use crate::v2::fields::{Fields, push};
 use crate::v2::frame::check_content_shape;
-use crate::v2::read::blob::Pack;
+use crate::v2::read::blob::{Pack, RecipeDeclaration, UnitDeclaration};
+use crate::v2::rows::RowHeader;
 use crate::v2::stored_reference::{self, OneTarget};
 use crate::v2::{
     ContentError, DIGEST_LENGTH, FoldError, FrameField, FrameType, Header, Item, ItemKind,
@@ -89,6 +90,56 @@ impl From<WireError> for Stop {
 }
 
 purrdf_lex::variant_from! { Stop { Reserve(TryReserveError) } }
+
+/// The frame-local content judgement the whole reader applies to a direct
+/// frame of an eligible kind: its content record and, where the kind has
+/// one, its payload grammar. A refused value is a stop, never a pass.
+fn judge_target_content(
+    kind: FrameType,
+    frame: &LocalFrame,
+    registry: NonZeroU64,
+) -> Result<(), Stop> {
+    let mut content = frame.content();
+    let payload = frame.payload();
+    match kind {
+        FrameType::Chunk | FrameType::Blob => {
+            UnitDeclaration::read(&mut content, kind == FrameType::Blob)?;
+        }
+        FrameType::Recipe | FrameType::Value => {
+            RecipeDeclaration::read(&mut content, kind == FrameType::Recipe)?;
+        }
+        FrameType::Pack => {
+            Pack::from_frame(content, payload, registry).map_err(Stop::content)?;
+        }
+        FrameType::Terms => {
+            if let Some(error) = crate::v2::terms::first_payload_fault(payload, registry) {
+                return Err(Stop::content_error(error));
+            }
+        }
+        FrameType::Quads
+        | FrameType::ReifierBindings
+        | FrameType::Annotations
+        | FrameType::EmptyGraphs => {
+            if let Some(header) = RowHeader::read_verified(kind, content, registry) {
+                header
+                    .and_then(|header| header.decode(payload))
+                    .map_err(Stop::content_error)?;
+            }
+        }
+        FrameType::Bindings | FrameType::Suppress => {
+            content.record(1)?;
+            let count = content.uint()?;
+            if kind == FrameType::Bindings {
+                crate::v2::references::decode_bindings(payload, count, registry).map(drop)
+            } else {
+                crate::v2::references::decode_suppressions(payload, count, registry).map(drop)
+            }
+            .map_err(Stop::content_error)?;
+        }
+        _ => return Err(Stop::Unknown(RangeReason::Payload)),
+    }
+    Ok(())
+}
 
 impl Stop {
     fn content(error: ReadFailure) -> Self {
@@ -589,13 +640,10 @@ where
             .filter(|target| target.kind == covered.kind)
             .ok_or(Stop::Unknown(RangeReason::Payload))?;
         let fetched = self.fetch_as(placed, target, true)?;
-        if target.kind == FrameType::Pack {
-            // The target is read as a direct pack: its content record must
-            // agree with its members.
-            let frame = fetched.frame(&placed.verified);
-            Pack::from_frame(frame.content(), frame.payload(), placed.registry)
-                .map_err(Stop::content)?;
-        }
+        // The target is read as a direct frame: the whole reader's content
+        // judgement of its kind applies before its bytes are used.
+        let frame = fetched.frame(&placed.verified);
+        judge_target_content(target.kind, frame, placed.registry)?;
         Ok(fetched)
     }
 
