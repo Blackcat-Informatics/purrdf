@@ -230,12 +230,12 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   schema as the materialized one (same length, same members, same losses, same key) with its
   definitions in the order they are produced, not in key order, because a definition is
   written when it is complete and the later definitions are known only after the classes are
-  emitted. The request's memory limit bounds the relation, enforced when it is assembled; the
-  schema is not held, so no estimate of it is added for a streamed document. A failed emission
-  leaves an incomplete document in the sink, which the caller discards.
+  emitted. The request's memory limit bounds the relation, enforced when it is assembled;
+  the schema is not held, so no estimate of it is added for a streamed document. A failed
+  emission leaves an incomplete document in the sink, which the caller discards.
   `SchemaCompileRequest::assemble_relation` builds the relation once; its `compile`,
-  `compile_document` and `stream` then emit from it, so a consumer that needs both documents
-  assembles once.
+  `compile_document` and `stream` then emit from it, so a consumer that needs both
+  documents assembles once.
 
   Run `cargo bench --locked -p purrdf-shapes --bench schema_emission_phases --no-run`, then
   the produced binary as `schema_emission_phases <input> <phase> [<ontology> <namespaces>]`.
