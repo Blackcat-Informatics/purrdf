@@ -1444,6 +1444,7 @@ struct Segment {
     profile_parity: Option<ParityCadence>,
     carrier: crate::v2::certification::admission::Carrier,
     summaries: crate::v2::summary::Intervals,
+    summary_store: crate::v2::summary::Store,
     direct: DirectPayloads<'static>,
 }
 
@@ -4656,6 +4657,7 @@ impl<'keys> Stream<'keys> {
             profile_parity: stream.then(ParityCadence::default),
             carrier: crate::v2::certification::admission::Carrier::default(),
             summaries: crate::v2::summary::Intervals::default(),
+            summary_store: crate::v2::summary::Store::default(),
             direct: DirectPayloads::new(registry, 0),
         };
         self.segment = Some(try_boxed(segment)?);

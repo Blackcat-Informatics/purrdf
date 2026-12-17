@@ -44,6 +44,13 @@ pub(in crate::v2) struct Fact {
 }
 
 impl Fact {
+    /// A frame the reader holds nothing of.
+    pub(in crate::v2) const UNKNOWN: Self = Self {
+        rows: false,
+        folded: false,
+        opaque_source: true,
+    };
+
     pub(in crate::v2) fn of(kind: Option<FrameType>, unknown: bool, folded: bool) -> Self {
         Self {
             rows: matches!(
@@ -69,11 +76,22 @@ pub(in crate::v2) struct Store {
 }
 
 impl Store {
-    /// Record one ordinary frame, in position order.
+    /// The ordinary position the next frame takes.
+    pub(in crate::v2) fn len(&self) -> u64 {
+        self.facts.len() as u64
+    }
+
+    /// Record the ordinary frame at `position`. A position no frame was
+    /// recorded for stands for a frame whose rows are unknown.
     pub(in crate::v2) fn frame(
         &mut self,
+        position: u64,
         fact: Fact,
     ) -> Result<(), std::collections::TryReserveError> {
+        let at = usize::try_from(position).unwrap_or(usize::MAX);
+        while self.facts.len() < at {
+            crate::v2::fields::push(&mut self.facts, Fact::UNKNOWN)?;
+        }
         crate::v2::fields::push(&mut self.facts, fact)
     }
 
@@ -95,6 +113,13 @@ impl Store {
 pub(in crate::v2) struct Outcome {
     pub(in crate::v2) range: Option<SummaryClaim>,
     pub(in crate::v2) membership: Option<SummaryClaim>,
+}
+
+impl Outcome {
+    /// The range and membership outcomes, in kind order.
+    pub(in crate::v2) const fn claims(self) -> [Option<SummaryClaim>; 2] {
+        [self.range, self.membership]
+    }
 }
 
 /// Compare every entry of `entries` over the interval `[first, first + count)`.

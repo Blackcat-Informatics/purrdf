@@ -194,6 +194,15 @@ pub struct SummaryPlan {
 }
 
 impl SummaryPlan {
+    /// Whether the scan skips the row frame at ordinary position `position`:
+    /// an exclusion that covers it.
+    #[must_use]
+    pub const fn skips(&self, position: u64) -> bool {
+        self.exclude
+            && position >= self.first_frame
+            && position - self.first_frame < self.frame_count
+    }
+
     /// The plan of a full scan.
     pub const FULL_SCAN: Self = Self {
         exclude: false,
@@ -342,5 +351,21 @@ impl SummaryEvidence {
     #[must_use]
     pub const fn position(&self) -> u64 {
         self.position
+    }
+}
+
+impl crate::v2::RdfGraph<'_> {
+    /// Select the covered frames of the summary whose effective identifier is
+    /// `summary_id` for `test` (P7-78a), with the signature results of this
+    /// read. An identifier no admitted summary of this read has, such as one
+    /// from an earlier read of other bytes, gives [`SummaryPlan::FULL_SCAN`].
+    #[must_use]
+    pub fn select_summary(&self, summary_id: &[u8; 32], test: &SummaryTest<'_>) -> SummaryPlan {
+        self.summaries
+            .iter()
+            .find(|summary| summary.identifier.as_ref() == Some(summary_id))
+            .map_or(SummaryPlan::FULL_SCAN, |summary| {
+                summary.select(&self.signatures, test)
+            })
     }
 }

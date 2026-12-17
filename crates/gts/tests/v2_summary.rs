@@ -17,7 +17,9 @@ use purrdf_gts::v2::{
     SourceIndex, SourceIndexFamily, StringIndex, SummaryBound, SummaryClaim, SummaryLaw, TermKey,
     TermKeyForm, UnitFilter, ValueRange, read,
 };
+use purrdf_gts::v2::{SummaryPlan, SummaryTest, read_with_signature_inputs};
 use purrdf_lex::cbor::{self, Value, head};
+use purrdf_lex::json;
 use purrdf_xsd::datatype::XSD_NON_NEGATIVE_INTEGER;
 
 const FROZEN: &[u8] = include_bytes!("fixtures/v2/P5/segment-summary.true.bin");
@@ -1126,6 +1128,326 @@ fn the_comparison_verifies_contradicts_or_leaves_unverified() {
         (Some(Unverified), Some(Unverified), vec![])
     );
     for file in [FROZEN, FALSE_RANGE, FALSE_MEMBERSHIP] {
-        assert_eq!(whole(file).opaque, false);
+        assert!(!whole(file).opaque);
+    }
+}
+
+const SIGNED: &[u8] = include_bytes!("fixtures/v2/P5/segment-summary.signed.bin");
+
+/// The plan the frozen vector states, as a plan.
+fn plan_of(value: &json::Value) -> SummaryPlan {
+    let list = value.as_array().unwrap();
+    let identifier = |value: &json::Value| match value.as_array().unwrap().as_slice() {
+        [tag, digest] if tag.as_u64() == Some(2) => {
+            Some(purrdf_hash::hex::decode_32(digest.as_str().unwrap()).unwrap())
+        }
+        [tag] if tag.as_u64() == Some(1) => None,
+        other => panic!("not an option: {other:?}"),
+    };
+    SummaryPlan {
+        exclude: list[0].as_bool().unwrap(),
+        first_frame: list[1].as_u64().unwrap(),
+        frame_count: list[2].as_u64().unwrap(),
+        kind: list[3].as_u64().unwrap(),
+        summary_id: identifier(&list[4]),
+        signer: identifier(&list[5]),
+    }
+}
+
+/// Protects P7-78a on the frozen vector: a selection reuses the signature
+/// results of the read. The unsigned file, an untrusted key and a touching
+/// interval give the interval and no exclusion; a trusted signature with a
+/// disjoint interval or an absent term excludes and names the signer; a
+/// present term excludes nothing.
+#[test]
+fn selection_follows_the_frozen_plans() {
+    let vector = json::read(include_str!("fixtures/v2/P5/segment-summary.json")).unwrap();
+    let mut run = 0;
+    for case in vector["cases"].as_array().unwrap() {
+        let Some(selection) = case.get("selection") else {
+            continue;
+        };
+        let file = match case["input_file"].as_str().unwrap() {
+            "segment-summary.true.bin" => FROZEN,
+            "segment-summary.signed.bin" => SIGNED,
+            other => panic!("unlisted input {other}"),
+        };
+        let read_inputs = &case["read"];
+        let held: Vec<([u8; 32], u64, Vec<u8>)> = read_inputs
+            .get("held_keys")
+            .and_then(json::Value::as_array)
+            .map_or_default(|keys| {
+                keys.iter()
+                    .map(|key| {
+                        let key = key.as_array().unwrap();
+                        (
+                            purrdf_hash::hex::decode_32(key[0].as_str().unwrap()).unwrap(),
+                            key[1].as_u64().unwrap(),
+                            purrdf_hash::hex::decode(key[2].as_str().unwrap()).unwrap(),
+                        )
+                    })
+                    .collect()
+            });
+        let trusted = read_inputs
+            .get("trusted_keys")
+            .and_then(json::Value::as_array)
+            .map_or_default(|keys| {
+                keys.iter()
+                    .map(|key| purrdf_hash::hex::decode_32(key.as_str().unwrap()).unwrap())
+                    .collect()
+            });
+        let inputs = purrdf_gts::v2::SignatureInputs::new(
+            trusted,
+            held.iter()
+                .map(|(key_id, algorithm, public_key)| purrdf_gts::v2::HeldKey {
+                    key_id: *key_id,
+                    algorithm: *algorithm,
+                    public_key,
+                })
+                .collect(),
+        );
+        let ReadGraph::Second(graph) =
+            read_with_signature_inputs(file, ReadCapacity::default(), &inputs).unwrap()
+        else {
+            panic!("a generation 2 file")
+        };
+        let [evidence] = graph.summaries.as_slice() else {
+            panic!("one admitted summary")
+        };
+        let test = selection["test"].as_array().unwrap();
+        let label = case["label"].as_str().unwrap();
+        let plan = match selection["kind"].as_u64().unwrap() {
+            1 => {
+                let bound = |value: &json::Value| {
+                    let value = value.as_array().unwrap();
+                    assert_eq!(value[0].as_u64(), Some(2));
+                    SummaryBound::Unsigned(value[1].as_u64().unwrap())
+                };
+                evidence.select(
+                    &graph.signatures,
+                    &SummaryTest::Range {
+                        predicate: test[0].as_str().unwrap(),
+                        low: bound(&test[1]),
+                        high: bound(&test[2]),
+                    },
+                )
+            }
+            _ => {
+                assert_eq!(test[0].as_u64(), Some(1));
+                evidence.select(
+                    &graph.signatures,
+                    &SummaryTest::Term(TermKey::Iri(test[1].as_str().unwrap())),
+                )
+            }
+        };
+        assert_eq!(plan, plan_of(&case["result"]["plan"]), "{label}");
+        run += 1;
+    }
+    assert_eq!(run, 6, "the vector's six selections");
+}
+
+const HELD_KEY: &str = "961bae3296f3734a1304f13b5ff19ae21d546f71288bc9bbcbadf71b98db6300";
+
+/// The signed file read with its key trusted, or with no key at all, using
+/// the key the frozen vector names.
+fn signed_graph(trusted: bool) -> purrdf_gts::v2::RdfGraph<'static> {
+    let vector = json::read(include_str!("fixtures/v2/P5/segment-summary.json")).unwrap();
+    let case = vector["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["label"].as_str() == Some("attested"))
+        .unwrap();
+    let key = &case["read"]["held_keys"].as_array().unwrap()[0];
+    let public = purrdf_hash::hex::decode(key[2].as_str().unwrap()).unwrap();
+    let key_id = purrdf_hash::hex::decode_32(HELD_KEY).unwrap();
+    let inputs = purrdf_gts::v2::SignatureInputs::new(
+        if trusted { vec![key_id] } else { vec![] },
+        vec![purrdf_gts::v2::HeldKey {
+            key_id,
+            algorithm: 2,
+            public_key: &public,
+        }],
+    );
+    let ReadGraph::Second(graph) =
+        read_with_signature_inputs(SIGNED, ReadCapacity::default(), &inputs).unwrap()
+    else {
+        panic!("a generation 2 file")
+    };
+    graph
+}
+
+fn urn_p(low: SummaryBound, high: SummaryBound) -> SummaryTest<'static> {
+    SummaryTest::Range {
+        predicate: "urn:p",
+        low,
+        high,
+    }
+}
+
+/// Protects P7-78a: a test that is malformed, of an unsupported or
+/// incomparable kind, about another predicate, about a blank node of another
+/// segment, or against an identifier the read does not hold is a full scan,
+/// each beside the neighbouring test that excludes or returns the interval.
+#[test]
+fn inapplicable_inputs_stay_on_a_full_scan() {
+    let graph = signed_graph(true);
+    let id = graph.summaries[0].identifier().unwrap();
+    let exclude = graph.select_summary(
+        &id,
+        &urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9)),
+    );
+    assert!(exclude.exclude);
+    assert_eq!(
+        (exclude.first_frame, exclude.frame_count, exclude.kind),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        exclude.signer,
+        Some(purrdf_hash::hex::decode_32(HELD_KEY).unwrap())
+    );
+    for test in [
+        // A pair of two kinds does not compare.
+        urn_p(SummaryBound::Unsigned(8), SummaryBound::Integer(9)),
+        // An integer test against an unsigned range is another datatype.
+        urn_p(SummaryBound::Integer(8), SummaryBound::Integer(9)),
+        urn_p(SummaryBound::Boolean(false), SummaryBound::Boolean(true)),
+        // The endpoints are not ordered.
+        urn_p(SummaryBound::Unsigned(9), SummaryBound::Unsigned(8)),
+        SummaryTest::Range {
+            predicate: "urn:other",
+            low: SummaryBound::Unsigned(8),
+            high: SummaryBound::Unsigned(9),
+        },
+        SummaryTest::Blank {
+            segment: graph.summaries[0].segment() + 1,
+            label: b"b",
+        },
+    ] {
+        assert_eq!(graph.select_summary(&id, &test), SummaryPlan::FULL_SCAN);
+    }
+    // The blank node of this segment is a membership test of the summary.
+    let own = graph.select_summary(
+        &id,
+        &SummaryTest::Blank {
+            segment: graph.summaries[0].segment(),
+            label: b"b",
+        },
+    );
+    assert_eq!((own.kind, own.first_frame, own.frame_count), (2, 1, 1));
+    // An identifier of other bytes is stale.
+    assert_eq!(
+        graph.select_summary(
+            &[0; 32],
+            &urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9)),
+        ),
+        SummaryPlan::FULL_SCAN
+    );
+}
+
+/// Protects P7-78a: a summary the comparison contradicted is never used, and
+/// the neighbouring true summary is.
+#[test]
+fn a_contradicted_summary_selects_nothing() {
+    let test = urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9));
+    for (file, expected) in [(FROZEN, true), (FALSE_RANGE, false)] {
+        let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
+            panic!("a generation 2 file")
+        };
+        let id = graph.summaries[0].identifier().unwrap();
+        let plan = graph.select_summary(&id, &test);
+        assert_eq!(plan != SummaryPlan::FULL_SCAN, expected);
+        assert!(!plan.exclude, "an unsigned summary excludes nothing");
+    }
+}
+
+/// The row bodies a scan fetches, by whether the plan skips them.
+fn fetched_row_bodies(graph: &purrdf_gts::v2::RdfGraph<'_>, plan: &SummaryPlan) -> (u64, u64) {
+    let (mut covered, mut other) = (0, 0);
+    for wire in &graph.frame_wire {
+        // Item positions count the opener; row frames are types 2 through 5.
+        let Some(code @ 2..=5) = wire.frame_type else {
+            continue;
+        };
+        let _ = code;
+        let ordinary = wire.position as u64 - 1;
+        let (first, count) = graph.summaries[0].interval();
+        if plan.skips(ordinary) {
+            continue;
+        }
+        if (first..first + count).contains(&ordinary) {
+            covered += 1;
+        } else {
+            other += 1;
+        }
+    }
+    (covered, other)
+}
+
+/// Protects P7-78a and P7 section 3.9a: with a trusted signature a verified
+/// exclusion skips every covered row frame, so a scan fetches zero covered
+/// row bodies and still fetches the rest; without the trust the same scan
+/// fetches the covered ones. The answers do not change: the matching quads
+/// are the same under both reads, and none lies in the excluded interval.
+#[test]
+fn a_verified_exclusion_fetches_no_covered_row_body() {
+    let test = urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9));
+    let trusted = signed_graph(true);
+    let untrusted = signed_graph(false);
+    let id = trusted.summaries[0].identifier().unwrap();
+    let excluded = trusted.select_summary(&id, &test);
+    let kept = untrusted.select_summary(&id, &test);
+    assert!(excluded.exclude && !kept.exclude);
+    let (covered, other) = fetched_row_bodies(&trusted, &excluded);
+    let (kept_covered, kept_other) = fetched_row_bodies(&untrusted, &kept);
+    assert_eq!(covered, 0);
+    assert!(kept_covered > 0, "the covered frames hold row bodies");
+    assert_eq!(other, kept_other);
+    let answer = |graph: &purrdf_gts::v2::RdfGraph<'_>| {
+        graph
+            .rdf
+            .lines()
+            .filter(|line| {
+                let purrdf_gts::v2::Line::Quad([_, predicate, object], _) = line else {
+                    return false;
+                };
+                matches!(graph.rdf.term(*predicate), Some(purrdf_gts::v2::Term::Iri(text)) if text == "urn:p")
+                    && graph.rdf.values().iter().any(|(term, value)| {
+                        term == object
+                            && matches!(value, purrdf_gts::v2::LiteralValue::Unsigned(8..=9))
+                    })
+            })
+            .count()
+    };
+    assert_eq!(answer(&trusted), answer(&untrusted));
+    assert_eq!(answer(&trusted), 0, "the intervals are disjoint");
+    assert_eq!(trusted.rdf.lines().count(), untrusted.rdf.lines().count());
+}
+
+/// The comparison outcomes the forward read gives the one summary of a file.
+fn forward_claims(file: &[u8]) -> [Option<SummaryClaim>; 2] {
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut claims = Vec::new();
+    stream
+        .feed(file, |event| {
+            if let Event::Fold(frame) = event
+                && frame.frame_type == Some(SUMMARY)
+            {
+                claims.push(frame.findings.summary_claims);
+            }
+        })
+        .unwrap();
+    assert_eq!(claims.len(), 1, "one summary folds");
+    claims[0]
+}
+
+/// Protects P5-23c under the forward read: the comparison gives the outcomes
+/// the whole read gives on the frozen vectors, so a false range and a false
+/// filter are contradicted and a damaged covered row is left unverified.
+#[test]
+fn the_forward_read_compares_as_the_whole_read_does() {
+    for file in [FROZEN, FALSE_RANGE, FALSE_MEMBERSHIP, UNVERIFIED] {
+        let (range, membership, _) = compared(file);
+        assert_eq!(forward_claims(file), [range, membership]);
     }
 }

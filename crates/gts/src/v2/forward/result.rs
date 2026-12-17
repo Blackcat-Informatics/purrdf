@@ -73,6 +73,9 @@ pub struct FrameFindings {
     pub content: Option<ContentFinding>,
     /// Mismatches of checked prefix claims in claim order.
     pub index_mismatches: [Option<PrefixClaim>; 3],
+    /// The comparison outcomes of a summary's value range and membership
+    /// entries with the rows they cover, when the summary was compared.
+    pub summary_claims: [Option<crate::v2::SummaryClaim>; 2],
     // A table can be damaged, report both shard mismatches, and report
     // stale or unexplained placement evidence.
     /// Parity findings in check order.

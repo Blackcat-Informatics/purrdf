@@ -64,6 +64,9 @@ pub(super) struct Content<'a> {
     registry: NonZeroU64,
     dictionary: Dictionary<'a>,
     rows: Rows,
+    /// The rows of the last row frame when every row folded, with the scope
+    /// each resolved in, for the comparison of a summary.
+    retained: Option<(Vec<crate::v2::Row>, crate::v2::rdf::RowScope)>,
 }
 
 impl Content<'_> {
@@ -73,6 +76,7 @@ impl Content<'_> {
             registry,
             dictionary: Dictionary::new(segment),
             rows: Rows::default(),
+            retained: None,
         }
     }
 
@@ -82,7 +86,20 @@ impl Content<'_> {
             registry: self.registry,
             dictionary: self.dictionary.suffix(),
             rows: self.rows,
+            retained: None,
         }
+    }
+
+    /// Take the rows the last row frame retained for a summary comparison.
+    pub(super) fn take_rows(&mut self) -> Option<(Vec<crate::v2::Row>, crate::v2::rdf::RowScope)> {
+        self.retained.take()
+    }
+
+    /// The dictionary and fold a summary comparison resolves rows in.
+    pub(super) fn comparison_context(
+        &self,
+    ) -> (&crate::v2::rdf::SegmentDictionary, &crate::v2::RdfFold) {
+        (self.dictionary.terms(), &self.dictionary.fold)
     }
 
     pub(super) fn mark_doubt(&mut self) {
@@ -182,7 +199,8 @@ impl Content<'_> {
                     return Err(ReadFailure::Content(cause));
                 }
             };
-            let (order, rows) = self.rows.observe(
+            let scope = self.dictionary.terms().row_scope();
+            let (order, rows, decoded) = self.rows.observe(
                 kind,
                 row_header,
                 bytes,
@@ -200,6 +218,9 @@ impl Content<'_> {
             )?;
             checks.order_violated = order;
             checks.rows = rows;
+            self.retained = (self.registry >= crate::v2::snapshot::transport::REGISTRY
+                && rows == RowFindings::default())
+            .then_some((decoded, scope));
             return Ok(checks);
         }
         match kind {

@@ -120,7 +120,7 @@ impl Rows {
         payload: &[u8],
         dictionary: &'a mut Dictionary<'_>,
         deliver: Option<impl FnMut(u64, RowValue<'a>, ArrivalStatus)>,
-    ) -> Result<(bool, RowFindings), ReadFailure> {
+    ) -> Result<(bool, RowFindings, Vec<Row>), ReadFailure> {
         let previous = slot(kind).and_then(|slot| self.last[slot].take());
         let mut decoded = header.decode(payload).map_err(ReadFailure::Content)?;
         dictionary
@@ -140,7 +140,7 @@ impl Rows {
             }
             self.last[slot] = decoded.rows.last().map(|row| row.order_key());
         }
-        Ok((decoded.declared_order_violated, findings))
+        Ok((decoded.declared_order_violated, findings, decoded.rows))
     }
 }
 

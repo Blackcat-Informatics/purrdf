@@ -3761,19 +3761,24 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             // A recognized parity frame remains not_content despite wire damage.
             let usable = kind == Some(FrameType::Parity) || (covered && link != LinkState::Broken);
             self.graph.ordinary_folds[wire] = Some(usable && self.graph.left_out == left_out);
-            if covered {
-                segment
-                    .summary_store
-                    .frame(super::summary::Fact::of(
-                        kind,
-                        kind.is_none(),
-                        usable && self.graph.left_out == left_out,
-                    ))
-                    .map_err(|error| ReadError {
-                        offset,
-                        failure: error.into(),
-                    })?;
-            }
+            // A frame the reader cannot vouch for stands for unknown rows.
+            let fact = if covered {
+                super::summary::Fact::of(
+                    kind,
+                    kind.is_none(),
+                    usable && self.graph.left_out == left_out,
+                )
+            } else {
+                super::summary::Fact::UNKNOWN
+            };
+            let at = segment.summary_store.len();
+            segment
+                .summary_store
+                .frame(at, fact)
+                .map_err(|error| ReadError {
+                    offset,
+                    failure: error.into(),
+                })?;
             if self.graph.left_out != left_out || link == LinkState::Broken {
                 segment.state_run = None;
             }

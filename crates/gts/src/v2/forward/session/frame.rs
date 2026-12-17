@@ -329,6 +329,28 @@ impl Stream<'_> {
 }
 
 impl Segment {
+    /// Compare an admitted summary with the rows it covers (P5-23c). A
+    /// summary of an interval or entries that no longer parse is not
+    /// compared.
+    fn compare_summary(
+        &self,
+        content: crate::v2::fields::Fields<'_>,
+        payload: &[u8],
+        position: u64,
+    ) -> Option<[Option<crate::v2::SummaryClaim>; 2]> {
+        let interval = crate::v2::summary::interval(content)?;
+        let entries = crate::v2::summary::entries(payload, self.registry).ok()?;
+        let (dictionary, fold) = self.content.comparison_context();
+        let outcome = crate::v2::summary::compare(
+            &self.summary_store,
+            &entries,
+            interval,
+            position,
+            (dictionary, fold, self.registry),
+        );
+        Some(outcome.claims())
+    }
+
     /// Charge the decoded length of a held sealed frame's inner frame to the
     /// read's payload budget before the payload of the frame decided with it
     /// at one item boundary, as the whole read charges them. The fold decodes
@@ -920,6 +942,16 @@ impl Segment {
             fold = FrameFold::Opaque(finding.reason());
         }
         if fold == FrameFold::NotContent
+            && kind == Some(FrameType::Summary)
+            && link.state != LinkState::Broken
+            && checked.malformed.is_none()
+            && let Some(payload) = inner
+            && let Some(claims) =
+                self.compare_summary(envelope.read_field(FrameField::Content), payload, ordinary)
+        {
+            findings.summary_claims = claims;
+        }
+        if fold == FrameFold::NotContent
             && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind
             && (kind == FrameType::StatePage || inner.is_some())
             && link.state != LinkState::Broken
@@ -1007,6 +1039,11 @@ impl Segment {
             };
             match result {
                 Ok(checks) => {
+                    if let Some((rows, scope)) = self.content.take_rows() {
+                        self.summary_store
+                            .retain_rows(ordinary, rows, scope)
+                            .map_err(ReadFailure::from)?;
+                    }
                     if suppression {
                         self.authentication.count_folded_suppression(authenticates);
                     }
@@ -1034,6 +1071,15 @@ impl Segment {
         }
         if kind == Some(FrameType::Sealed) {
             emit(event(verdict.outcome()));
+        }
+        if self.registry >= crate::v2::snapshot::transport::REGISTRY {
+            let usable = fold == FrameFold::Folded && link.state != LinkState::Broken;
+            self.summary_store
+                .frame(
+                    ordinary,
+                    crate::v2::summary::Fact::of(kind, kind.is_none(), usable),
+                )
+                .map_err(ReadFailure::from)?;
         }
         let result = FrameFoldResult {
             class,
