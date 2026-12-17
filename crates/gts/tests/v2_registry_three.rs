@@ -211,18 +211,6 @@ fn forward_fold(file: &[u8]) -> FrameFold {
     folds[0]
 }
 
-fn uint(value: u64) -> Value {
-    Value::from(value)
-}
-
-fn text(value: &str) -> Value {
-    Value::from(value)
-}
-
-fn array(values: Vec<Value>) -> Value {
-    Value::Array(values)
-}
-
 fn digest() -> Value {
     Value::Bytes(vec![7; 32])
 }
@@ -233,19 +221,22 @@ fn pin() -> Value {
 }
 
 fn pin_of(algorithm: u64) -> Value {
-    array(vec![array(vec![uint(algorithm), digest()]), uint(5)])
+    Value::Array(vec![
+        Value::Array(vec![Value::from(algorithm), digest()]),
+        Value::from(5),
+    ])
 }
 
 fn page(revision: u64, bank: u64, coordinate: u64, slot: u64, payload: usize) -> Frame {
     Frame::new(
         STATE_PAGE,
-        array(vec![
-            uint(revision),
+        Value::Array(vec![
+            Value::from(revision),
             digest(),
             pin(),
-            uint(bank),
-            uint(coordinate),
-            uint(slot),
+            Value::from(bank),
+            Value::from(coordinate),
+            Value::from(slot),
         ]),
         vec![0; payload],
     )
@@ -258,13 +249,13 @@ fn valid_page() -> Frame {
 fn string_index(scheme: u64, law: u64) -> Frame {
     Frame::new(
         STRING_INDEX,
-        array(vec![
-            uint(0),
-            array(vec![uint(1)]),
-            array(vec![uint(1), digest()]),
-            uint(4),
-            uint(scheme),
-            uint(law),
+        Value::Array(vec![
+            Value::from(0),
+            Value::Array(vec![Value::from(1)]),
+            Value::Array(vec![Value::from(1), digest()]),
+            Value::from(4),
+            Value::from(scheme),
+            Value::from(law),
         ]),
         vec![0x80],
     )
@@ -273,27 +264,40 @@ fn string_index(scheme: u64, law: u64) -> Frame {
 fn source_index(family: u64, revision: u64, law: u64) -> Frame {
     Frame::new(
         SOURCE_INDEX,
-        array(vec![
-            uint(family),
-            uint(revision),
-            uint(law),
-            uint(0),
-            uint(1),
+        Value::Array(vec![
+            Value::from(family),
+            Value::from(revision),
+            Value::from(law),
+            Value::from(0),
+            Value::from(1),
         ]),
         vec![0x80],
     )
 }
 
 fn summary() -> Frame {
-    Frame::new(SUMMARY, array(vec![uint(0), uint(1)]), vec![0x80])
+    Frame::new(
+        SUMMARY,
+        Value::Array(vec![Value::from(0), Value::from(1)]),
+        vec![0x80],
+    )
 }
 
 fn parameter(label: &str, kind: &str, width: u64) -> Value {
-    array(vec![text(label), text(kind), text("one"), uint(width)])
+    Value::Array(vec![
+        Value::from(label),
+        Value::from(kind),
+        Value::from("one"),
+        Value::from(width),
+    ])
 }
 
 fn grant(id: u64, first: u64, count: u64) -> Value {
-    array(vec![uint(id), uint(first), uint(count)])
+    Value::Array(vec![
+        Value::from(id),
+        Value::from(first),
+        Value::from(count),
+    ])
 }
 
 struct Descriptor {
@@ -319,26 +323,37 @@ impl Descriptor {
 
     /// The descriptor with `algorithm` in its first executable pin.
     fn frame_with(&self, revision: u64, algorithm: u64) -> Frame {
-        let record = array(vec![
-            text("https://example.org/operation"),
-            array(vec![text("https://example.org/code"), pin()]),
-            text("entry"),
-            text("wasm-core-1"),
-            uint(self.abi),
-            array(vec![text("https://example.org/definition"), pin()]),
+        let record = Value::Array(vec![
+            Value::from("https://example.org/operation"),
+            Value::Array(vec![Value::from("https://example.org/code"), pin()]),
+            Value::from("entry"),
+            Value::from("wasm-core-1"),
+            Value::from(self.abi),
+            Value::Array(vec![Value::from("https://example.org/definition"), pin()]),
             pin_of(algorithm),
             pin(),
-            array(self.inputs.clone()),
-            array(vec![parameter("out", "object", 32)]),
-            array(self.imports.iter().map(|label| text(label)).collect()),
-            array(self.reads.clone()),
-            array(vec![]),
-            array(vec![text("effect")]),
-            array(vec![uint(1), uint(2), uint(3), uint(4), uint(5)]),
+            Value::Array(self.inputs.clone()),
+            Value::Array(vec![parameter("out", "object", 32)]),
+            Value::Array(
+                self.imports
+                    .iter()
+                    .map(|label| Value::from(*label))
+                    .collect(),
+            ),
+            Value::Array(self.reads.clone()),
+            Value::Array(vec![]),
+            Value::Array(vec![Value::from("effect")]),
+            Value::Array(vec![
+                Value::from(1),
+                Value::from(2),
+                Value::from(3),
+                Value::from(4),
+                Value::from(5),
+            ]),
         ]);
         Frame::new(
             EXECUTABLE,
-            array(vec![uint(revision)]),
+            Value::Array(vec![Value::from(revision)]),
             cbor::encode(&record),
         )
     }
@@ -847,26 +862,26 @@ fn a_pin_algorithm_is_an_enumeration_of_its_own() {
     let state_page = |algorithm: u64| {
         Frame::new(
             STATE_PAGE,
-            array(vec![
-                uint(2),
+            Value::Array(vec![
+                Value::from(2),
                 digest(),
                 pin_of(algorithm),
-                uint(0),
-                uint(0),
-                uint(9),
+                Value::from(0),
+                Value::from(0),
+                Value::from(9),
             ]),
             vec![0; 9],
         )
     };
     let named = |algorithm: u64| {
         let mut frame = string_index(1, 1);
-        frame.content = array(vec![
-            uint(0),
-            array(vec![uint(1)]),
-            array(vec![uint(algorithm), digest()]),
-            uint(4),
-            uint(1),
-            uint(1),
+        frame.content = Value::Array(vec![
+            Value::from(0),
+            Value::Array(vec![Value::from(1)]),
+            Value::Array(vec![Value::from(algorithm), digest()]),
+            Value::from(4),
+            Value::from(1),
+            Value::from(1),
         ]);
         frame
     };
@@ -934,7 +949,7 @@ fn snapshot_payload(prefix: [u8; 2], arrays: usize) -> Vec<u8> {
 fn a_snapshot_pair_is_judged_before_the_depth_refusal() {
     use purrdf_gts::v2::{PayloadRefusal, ReadFailure};
     let outcome = |payload: Vec<u8>| {
-        let file = Frame::new(19, array(vec![]), payload).file(3);
+        let file = Frame::new(19, Value::Array(vec![]), payload).file(3);
         let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
             panic!("a generation 2 file")
         };
@@ -1035,15 +1050,15 @@ fn the_framing_test_judges_envelope_rules_as_registry_version_one() {
     for (name, frame) in [
         (
             "keys code with another content",
-            Frame::new(17, array(vec![uint(0)]), vec![0x80]),
+            Frame::new(17, Value::Array(vec![Value::from(0)]), vec![0x80]),
         ),
         (
             "sealed code with another content",
-            Frame::new(18, array(vec![uint(0)]), vec![0x80]),
+            Frame::new(18, Value::Array(vec![Value::from(0)]), vec![0x80]),
         ),
         (
             "summary with a content no registry types",
-            Frame::new(SUMMARY, array(vec![uint(0)]), vec![0x80]),
+            Frame::new(SUMMARY, Value::Array(vec![Value::from(0)]), vec![0x80]),
         ),
     ] {
         for registry in [1, 2, 3, 4] {
@@ -1057,17 +1072,17 @@ fn the_framing_test_judges_envelope_rules_as_registry_version_one() {
     // is shaped otherwise than its grammar.
     let commit = |content| Frame::new(14, content, vec![0x80]);
     assert!(
-        passes_framing(&commit(array(vec![uint(1), digest()])).file(3)),
+        passes_framing(&commit(Value::Array(vec![Value::from(1), digest()])).file(3)),
         "a version 1 content of its shape passes the test"
     );
     assert!(
-        !passes_framing(&commit(array(vec![uint(0)])).file(3)),
+        !passes_framing(&commit(Value::Array(vec![Value::from(0)])).file(3)),
         "a version 1 content shape fails the test"
     );
     // A version 1 type whose `critical` flag disagrees with its registry
     // column fails the test, in a segment of registry version 1 and in a later
     // one.
-    let bindings = Frame::new(6, array(vec![uint(0)]), vec![0x80]);
+    let bindings = Frame::new(6, Value::Array(vec![Value::from(0)]), vec![0x80]);
     for registry in [1, 3] {
         assert!(
             !passes_framing(&bindings.file(registry)),

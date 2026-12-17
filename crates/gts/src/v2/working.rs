@@ -67,11 +67,7 @@ pub(super) enum Working {
     Later(usize),
 }
 
-impl From<WireError> for Working {
-    fn from(error: WireError) -> Self {
-        Self::Malformed(error)
-    }
-}
+purrdf_lex::variant_from!(Working { Malformed(WireError) });
 
 /// Judge the content record of a `state_page` against the decoded length
 /// of its frame (P12-4).

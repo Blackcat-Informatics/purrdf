@@ -4,10 +4,11 @@
 //! The nesting bound of a registry three reader: the frozen wire and payload
 //! vectors, read whole, answer byte for byte as frozen.
 
+#[path = "support/frozen_limits.rs"]
+mod frozen_limits;
+use frozen_limits::frozen_limits;
 use purrdf_gts::v2::forward::{PointChange, ResultCursor, Stream, Tail};
-use purrdf_gts::v2::{
-    Item, ReadCapacity, ReadLimits, ReadWork, SignatureInputs, read_second_only_with_file_outcome,
-};
+use purrdf_gts::v2::{Item, ReadCapacity, SignatureInputs, read_second_only_with_file_outcome};
 
 const WIRE: &str = include_str!("fixtures/v2/P1/nesting-wire.json");
 const PAYLOAD: &str = include_str!("fixtures/v2/P1/nesting-payload.json");
@@ -18,15 +19,6 @@ fn input(name: &str) -> Vec<u8> {
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap()
-}
-
-fn frozen_limits() -> ReadLimits {
-    let mut limits = ReadLimits::default();
-    limits.work = ReadWork {
-        labelling_units: u64::MAX,
-        cryptographic_units: u64::MAX,
-    };
-    limits
 }
 
 fn item_at(record: &[u8], at: usize) -> &[u8] {
@@ -95,10 +87,6 @@ fn the_payload_nesting_bound_reads_as_frozen() {
 /// file as its place.
 const NESTING_FINDING: [u8; 10] = [0x87, 0x14, 0x82, 0x02, 0x18, 0x64, 0x81, 0x01, 0x81, 0x01];
 
-fn contains(record: &[u8], needle: &[u8]) -> bool {
-    record.windows(needle.len()).any(|window| window == needle)
-}
-
 /// The forward stream ends the read at the first item at depth 1025 exactly
 /// where the whole read does, with the same refused byte and the same end of
 /// the readable bytes, whatever the size of the chunks it is fed, and reads
@@ -145,7 +133,10 @@ fn the_forward_nesting_bound_refuses_where_the_whole_read_refuses() {
                     tail = value;
                 }
             }
-            if contains(&frozen, &NESTING_FINDING) {
+            if frozen
+                .windows(NESTING_FINDING.len())
+                .any(|window| window == NESTING_FINDING)
+            {
                 let Some(Tail::NestingDepth {
                     offset,
                     boundary,
@@ -168,7 +159,10 @@ fn the_forward_nesting_bound_refuses_where_the_whole_read_refuses() {
                 );
             }
         }
-        if contains(&frozen, &NESTING_FINDING) {
+        if frozen
+            .windows(NESTING_FINDING.len())
+            .any(|window| window == NESTING_FINDING)
+        {
             refused += 1;
         } else {
             accepted += 1;

@@ -5,10 +5,13 @@
 //! forward vectors, and the indexed writer's structural close.
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+#[path = "support/frozen_limits.rs"]
+mod frozen_limits;
+use frozen_limits::frozen_limits;
 use purrdf_gts::v2::forward::{ArrivalStatus, Event, Stream};
 use purrdf_gts::v2::{
-    FrameType, Item, RangeQuery, RangeTarget, ReadCapacity, ReadGraph, ReadLimits, ReadWork,
-    SegmentWriter, read, read_range_with_limits,
+    FrameType, Item, RangeQuery, RangeTarget, ReadCapacity, ReadGraph, ReadLimits, SegmentWriter,
+    read, read_range_with_limits,
 };
 
 const ADMISSION: &str = include_str!("fixtures/v2/P7/admission.json");
@@ -31,15 +34,6 @@ fn input(name: &str) -> &'static [u8] {
 
 /// The limits of the frozen reads: the default capacities with both work
 /// credits unlimited, as the frozen records state them.
-fn frozen_limits() -> ReadLimits {
-    let mut limits = ReadLimits::default();
-    limits.work = ReadWork {
-        labelling_units: u64::MAX,
-        cryptographic_units: u64::MAX,
-    };
-    limits
-}
-
 fn sparse_record(bytes: &[u8], query: RangeQuery<'_>) -> Vec<u8> {
     let length = bytes.len() as u64;
     let answer = read_range_with_limits(length, query, frozen_limits(), |offset, into| {
