@@ -58,6 +58,67 @@ pub(in crate::v2) enum Source {
     Blobs(Vec<(u64, [u8; DIGEST_LENGTH])>),
 }
 
+/// Resolve a binding or suppression leaf against the dictionary as it stands.
+pub(in crate::v2) fn resolve_leaf(
+    dictionary: &SegmentDictionary,
+    leaf: crate::v2::references::Leaf<'_>,
+) -> Resolved {
+    use crate::v2::references::LeafNode;
+    let mut nodes = leaf.nodes();
+    let (first, second) = (nodes.next(), nodes.next());
+    match (first, second) {
+        (Some(LeafNode::Term(id)), None) => dictionary
+            .readable_term(id)
+            .map_or(Resolved::Unkeyable, Resolved::Term),
+        _ if leaf
+            .nodes()
+            .any(|node| matches!(node, LeafNode::Blank { .. })) =>
+        {
+            Resolved::Residual
+        }
+        _ => Resolved::Unkeyable,
+    }
+}
+
+/// The retained source of a clear bindings or suppression payload, or `None`
+/// when it does not decode.
+pub(in crate::v2) fn reference_source(
+    kind: FrameType,
+    payload: &[u8],
+    registry: NonZeroU64,
+    dictionary: &SegmentDictionary,
+) -> Option<Source> {
+    use crate::v2::references::{decode_bindings, decode_suppressions};
+    let count = Fields::new(payload).array().ok()?;
+    match kind {
+        FrameType::Bindings => {
+            let entries = decode_bindings(payload, count, registry).ok()?;
+            let mut resolved = Vec::new();
+            resolved.try_reserve_exact(entries.len()).ok()?;
+            for entry in entries {
+                resolved.push(Binding {
+                    term: resolve_leaf(dictionary, entry.term),
+                    referent: entry.referent,
+                });
+            }
+            Some(Source::Bindings(resolved))
+        }
+        FrameType::Suppress => {
+            let entries = decode_suppressions(payload, count, registry).ok()?;
+            let mut resolved = Vec::new();
+            resolved.try_reserve_exact(entries.len()).ok()?;
+            for entry in entries {
+                let Ok(entry) = entry.try_map(|leaf| {
+                    Ok::<_, core::convert::Infallible>(resolve_leaf(dictionary, leaf))
+                });
+                resolved.push(entry);
+            }
+            Some(Source::Suppressions(resolved))
+        }
+        _ => None,
+    }
+}
+
 /// The key of a tuple: SHA-256 of its deterministic encoding.
 struct Tuple(Sha256);
 

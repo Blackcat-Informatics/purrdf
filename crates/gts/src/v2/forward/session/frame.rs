@@ -349,6 +349,24 @@ impl Segment {
     /// Compare an admitted summary with the rows it covers (P5-23c). A
     /// summary of an interval or entries that no longer parse is not
     /// compared.
+    fn compare_source_index(
+        &self,
+        content: crate::v2::fields::Fields<'_>,
+        payload: &[u8],
+        position: u64,
+    ) -> Option<crate::v2::SummaryClaim> {
+        let (family, interval) = crate::v2::summary::source_claim(content)?;
+        let (dictionary, fold) = self.content.comparison_context();
+        Some(crate::v2::summary::compare_source_index(
+            &self.summary_store,
+            family,
+            interval,
+            payload,
+            position,
+            (dictionary, fold, self.registry),
+        ))
+    }
+
     fn compare_summary(
         &self,
         content: crate::v2::fields::Fields<'_>,
@@ -978,6 +996,18 @@ impl Segment {
             );
         }
         if fold == FrameFold::NotContent
+            && kind == Some(FrameType::SourceIndex)
+            && link.state != LinkState::Broken
+            && checked.malformed.is_none()
+            && let Some(payload) = inner
+        {
+            findings.index_claim = self.compare_source_index(
+                envelope.read_field(FrameField::Content),
+                payload,
+                ordinary,
+            );
+        }
+        if fold == FrameFold::NotContent
             && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind
             && (kind == FrameType::StatePage || inner.is_some())
             && link.state != LinkState::Broken
@@ -1068,6 +1098,11 @@ impl Segment {
                     if let Some((rows, scope)) = self.content.take_rows() {
                         self.summary_store
                             .retain_rows(ordinary, rows, scope)
+                            .map_err(ReadFailure::from)?;
+                    }
+                    if let Some(source) = self.content.take_source() {
+                        self.summary_store
+                            .retain_source(ordinary, source)
                             .map_err(ReadFailure::from)?;
                     }
                     if let Some(units) = self.content.take_units() {

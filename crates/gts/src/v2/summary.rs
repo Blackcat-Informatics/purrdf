@@ -40,7 +40,9 @@ pub(super) use compare::{
 };
 pub use evidence::{SummaryEvidence, SummaryPlan, SummaryTest, select_summaries};
 pub use filter::{MembershipFilter, TermKey, TermKeyForm};
-pub(super) use source_compare::{Resolved, Source, claim as source_claim, compare_source_index};
+pub(super) use source_compare::{
+    Source, claim as source_claim, compare_source_index, reference_source,
+};
 pub(super) use source_index::check as check_source_index;
 pub(super) use string_index::check as check_string_index;
 pub use unit_filter::{UnitFilter, UnitFilterError, unit_keys};

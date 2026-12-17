@@ -855,6 +855,11 @@ impl EndChain<'_> {
                 .retain_rows(ordinary, rows, scope)
                 .map_err(ReadFailure::from)?;
         }
+        if let Some(source) = self.content.take_source() {
+            self.summary_store
+                .retain_source(ordinary, source)
+                .map_err(ReadFailure::from)?;
+        }
         if let Some(units) = self.content.take_units() {
             self.summary_store
                 .retain_unit_frame(ordinary, units.packed, &units.members)
@@ -1333,6 +1338,21 @@ impl EndChain<'_> {
                         (dictionary, store, self.registry),
                     ) {
                         findings.summary_claims = claims;
+                    }
+                }
+                Some(FrameType::SourceIndex) => {
+                    if let Some((family, interval)) =
+                        crate::v2::summary::source_claim(envelope.read_field(FrameField::Content))
+                    {
+                        let (dictionary, store) = self.content.comparison_context();
+                        findings.index_claim = Some(crate::v2::summary::compare_source_index(
+                            &self.summary_store,
+                            family,
+                            interval,
+                            payload,
+                            ordinary,
+                            (dictionary, store, self.registry),
+                        ));
                     }
                 }
                 Some(FrameType::StringIndex) => {

@@ -4162,7 +4162,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     segment,
                 );
                 if observed.is_ok() {
-                    self.retain_reference_source(kind, &bytes, position, segment)?;
+                    Self::retain_reference_source(kind, &bytes, position, segment)?;
                 }
                 match observed {
                     Ok(()) if kind == FrameType::Suppress => {
@@ -4411,73 +4411,19 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     /// Keep the resolved entries of a clear bindings or suppression frame for
     /// the comparison of a later `source_index`.
     fn retain_reference_source(
-        &self,
         kind: FrameType,
         payload: &[u8],
         position: u64,
         segment: &mut Segment<'_>,
     ) -> Result<(), ReadFailure> {
-        use super::references::{Binding, Leaf, LeafNode, decode_bindings};
-        use super::summary::{Resolved, Source};
         if segment.registry.get() < super::snapshot::transport::REGISTRY.get() {
             return Ok(());
         }
-        let Ok(count) = Fields::new(payload).array() else {
-            return Ok(());
-        };
-        let dictionary = &segment.dictionary;
-        // A leaf that is one local term resolves now. A leaf with a foreign
-        // blank pair takes the residual key; any other leaf cannot be keyed
-        // and leaves the frame unverified.
-        let resolve = |leaf: Leaf<'_>| {
-            let mut nodes = leaf.nodes();
-            let (first, second) = (nodes.next(), nodes.next());
-            match (first, second) {
-                (Some(LeafNode::Term(id)), None) => dictionary
-                    .readable_term(id)
-                    .map_or(Resolved::Unkeyable, Resolved::Term),
-                _ if leaf
-                    .nodes()
-                    .any(|node| matches!(node, LeafNode::Blank { .. })) =>
-                {
-                    Resolved::Residual
-                }
-                _ => Resolved::Unkeyable,
-            }
-        };
-        let source = match kind {
-            FrameType::Bindings => {
-                let Ok(entries) = decode_bindings(payload, count, segment.registry) else {
-                    return Ok(());
-                };
-                Source::Bindings(
-                    entries
-                        .iter()
-                        .map(|entry| Binding {
-                            term: resolve(entry.term),
-                            referent: entry.referent,
-                        })
-                        .collect(),
-                )
-            }
-            FrameType::Suppress => {
-                let Ok(entries) =
-                    super::references::decode_suppressions(payload, count, segment.registry)
-                else {
-                    return Ok(());
-                };
-                let mut resolved = Vec::new();
-                resolved.try_reserve_exact(entries.len())?;
-                for entry in entries {
-                    let Ok(entry) =
-                        entry.try_map(|leaf| Ok::<_, core::convert::Infallible>(resolve(leaf)));
-                    resolved.push(entry);
-                }
-                Source::Suppressions(resolved)
-            }
-            _ => return Ok(()),
-        };
-        segment.summary_store.retain_source(position, source)?;
+        if let Some(source) =
+            super::summary::reference_source(kind, payload, segment.registry, &segment.dictionary)
+        {
+            segment.summary_store.retain_source(position, source)?;
+        }
         Ok(())
     }
 

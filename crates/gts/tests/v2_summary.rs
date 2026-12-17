@@ -1533,11 +1533,19 @@ fn a_string_index_is_compared_with_the_unit_it_names() {
 
 /// The offset of the first frame of type `code`.
 fn offset_of_frame(file: &[u8], code: u64) -> usize {
+    offset_of_nth_frame(file, code, 0)
+}
+
+/// The offset of the `skip + 1`th frame of type `code`.
+fn offset_of_nth_frame(file: &[u8], code: u64, mut skip: usize) -> usize {
     let mut at = Item::first(file).unwrap().unwrap().bytes().len();
     while let Some(item) = Item::first(&file[at..]).unwrap() {
         let frame = item.frame().unwrap().unwrap();
         if frame.field(FrameField::FrameType) == [0x18, code as u8] {
-            return at;
+            if skip == 0 {
+                return at;
+            }
+            skip -= 1;
         }
         at += item.bytes().len();
     }
@@ -1645,4 +1653,91 @@ fn each_source_index_family_is_derived_and_compared() {
         claims.contains(&(17, true)) && claims.contains(&(18, true)),
         "{claims:?}"
     );
+}
+
+/// The claim the forward read gives each source index of a file, by position.
+fn source_claims_forward(file: &[u8]) -> Vec<(u64, Option<SummaryClaim>)> {
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut claims = Vec::new();
+    stream
+        .feed(file, |event| {
+            if let Event::Fold(frame) = event
+                && frame.frame_type == Some(26)
+            {
+                claims.push((frame.position, frame.findings.index_claim));
+            }
+        })
+        .unwrap();
+    claims
+}
+
+/// Protects P5-23h under the forward read: it compares each family as the
+/// whole read does, so the matching file verifies every family and the file
+/// that omits a posting contradicts every family.
+#[test]
+fn the_forward_read_compares_each_source_index_family() {
+    let matching = source_claims_forward(SOURCE_ALL);
+    assert_eq!(matching.len(), 6);
+    assert!(
+        matching
+            .iter()
+            .all(|(_, claim)| *claim == Some(SummaryClaim::Verified)),
+        "{matching:?}"
+    );
+    let omitted = source_claims_forward(SOURCE_OMITTED);
+    assert_eq!(omitted.len(), 6);
+    assert!(
+        omitted
+            .iter()
+            .all(|(_, claim)| *claim == Some(SummaryClaim::Contradicted)),
+        "{omitted:?}"
+    );
+}
+
+/// Protects P5-23h at the end of the input: the typed value index, decided
+/// there after a damaged item, reads its terms from the live segment's
+/// dictionary, which the suffix read does not hold, so the comparison stays
+/// unverified; it never contradicts a matching index and never verifies a
+/// false one.
+#[test]
+fn a_source_index_decided_at_the_end_of_the_input_is_never_misjudged() {
+    for (file, matching) in [(SOURCE_ALL, true), (SOURCE_OMITTED, false)] {
+        let mut file = file.to_vec();
+        let before = offset_of_nth_frame(&file, 26, 5);
+        file.splice(before..before, [0x00]);
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut on_arrival = 0;
+        stream
+            .feed(&file, |event| {
+                if let Event::Fold(frame) = event
+                    && frame.frame_type == Some(26)
+                {
+                    on_arrival += 1;
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            on_arrival, 5,
+            "the damaged item holds the last frame to the end"
+        );
+        let mut ended = Vec::new();
+        stream
+            .result_delta(true, &mut ResultCursor::default(), |change| {
+                if let FrameFoldChange::Set(frame) = change
+                    && frame.frame_type == Some(26)
+                {
+                    ended.push(frame.findings.index_claim);
+                }
+            })
+            .unwrap();
+        let [claim] = ended.as_slice() else {
+            panic!("one source index is decided at the end: {ended:?}")
+        };
+        let wrong = if matching {
+            SummaryClaim::Contradicted
+        } else {
+            SummaryClaim::Verified
+        };
+        assert_ne!(*claim, Some(wrong));
+    }
 }

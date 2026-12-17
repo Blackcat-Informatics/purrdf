@@ -23,8 +23,12 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   occurrence it names in the whole read, the forward read and frames decided
   at the end of the input: a false binding or a key the filter lacks is the
   finding `string_index` (reason 104), and `FrameFindings::index_claim`
-  carries the forward outcome. The comparison of `source_index` contents
-  (reason 105) is not yet produced. The writer now writes a frame code of 24 or
+  carries the forward outcome. A `source_index` is compared family by family
+  with the keys derived from the records it covers: a key the records do not
+  yield, or a derived key the index omits, is the finding `source_index`
+  (reason 105). Contents that depend on a by-reference term stay unverified.
+  In a frame decided at the end of the input the typed-value family stays
+  unverified. The writer now writes a frame code of 24 or
   more as the two bytes `0x18` and the code.
 
 - A registry 3 reader of `purrdf-gts` applies the nesting bound of 1024 to

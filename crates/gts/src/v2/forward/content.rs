@@ -70,6 +70,9 @@ pub(super) struct Content<'a> {
     /// The unit occurrences of the last unit frame, with the bytes of each
     /// verified one, for the comparison of a string index.
     units: Option<RetainedUnits>,
+    /// The source records of the last clear terms, bindings, suppression or
+    /// blob frame, for the comparison of a `source_index`.
+    source: Option<crate::v2::summary::Source>,
 }
 
 /// The occurrences of one unit frame as the forward read saw them.
@@ -90,6 +93,7 @@ impl Content<'_> {
             rows: Rows::default(),
             retained: None,
             units: None,
+            source: None,
         }
     }
 
@@ -101,12 +105,18 @@ impl Content<'_> {
             rows: self.rows,
             retained: None,
             units: None,
+            source: None,
         }
     }
 
     /// Take the rows the last row frame retained for a summary comparison.
     pub(super) fn take_rows(&mut self) -> Option<(Vec<crate::v2::Row>, crate::v2::rdf::RowScope)> {
         self.retained.take()
+    }
+
+    /// Take the source records the last frame retained.
+    pub(super) fn take_source(&mut self) -> Option<crate::v2::summary::Source> {
+        self.source.take()
     }
 
     /// Take the unit occurrences the last unit frame retained.
@@ -276,6 +286,14 @@ impl Content<'_> {
                         .observe(values, &reservation, Some(decoded))
                         .map_err(ReadFailure::Fold)?,
                 );
+                if self.registry >= crate::v2::snapshot::transport::REGISTRY
+                    && let (Ok(first), Ok(count)) = (
+                        u64::try_from(reservation.start),
+                        u64::try_from(reservation.end - reservation.start),
+                    )
+                {
+                    self.source = Some(crate::v2::summary::Source::Terms { first, count });
+                }
                 if arrivals {
                     for at in reservation.start..reservation.end {
                         let id = at as u64;
@@ -317,6 +335,7 @@ impl Content<'_> {
                         Value::Binding(binding),
                     );
                 }
+                self.retain_reference_source(kind, bytes);
             }
             FrameType::Suppress => {
                 let mut content = content;
@@ -343,6 +362,7 @@ impl Content<'_> {
                         Value::Entry(entry),
                     );
                 }
+                self.retain_reference_source(kind, bytes);
             }
             FrameType::Chunk
             | FrameType::Blob
@@ -351,6 +371,7 @@ impl Content<'_> {
             | FrameType::Pack
             | FrameType::External => {
                 let packed = kind == FrameType::Pack;
+                let mut blob_names = Vec::new();
                 let mut retained = (self.registry >= crate::v2::snapshot::transport::REGISTRY
                     && matches!(kind, FrameType::Chunk | FrameType::Blob | FrameType::Pack))
                 .then(|| RetainedUnits {
@@ -364,6 +385,14 @@ impl Content<'_> {
                         }
                         if let Some(retained) = &mut retained {
                             retained.observe(index, &record);
+                        }
+                        if let Record::Declaration {
+                            kind: FrameType::Blob | FrameType::Recipe | FrameType::External,
+                            name,
+                            ..
+                        } = &record
+                        {
+                            blob_names.push((index, name.digest));
                         }
                         let (category, source) = match record {
                             Record::Declaration {
@@ -394,6 +423,11 @@ impl Content<'_> {
                         Ok(())
                     })?;
                 self.units = retained;
+                if self.registry >= crate::v2::snapshot::transport::REGISTRY
+                    && !blob_names.is_empty()
+                {
+                    self.source = Some(crate::v2::summary::Source::Blobs(blob_names));
+                }
             }
             FrameType::Commit
             | FrameType::Index
@@ -409,6 +443,17 @@ impl Content<'_> {
             _ => return Err(ReadFailure::Frame(kind)),
         }
         Ok(checks)
+    }
+
+    fn retain_reference_source(&mut self, kind: FrameType, bytes: &[u8]) {
+        if self.registry >= crate::v2::snapshot::transport::REGISTRY {
+            self.source = crate::v2::summary::reference_source(
+                kind,
+                bytes,
+                self.registry,
+                self.dictionary.terms(),
+            );
+        }
     }
 
     fn local_terms(&self) -> LocalTerms<'_> {
