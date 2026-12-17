@@ -177,6 +177,9 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
     pub fn new(sink: W) -> Result<Self, io::Error> {
         Self::open(sink, crate::v2::REGISTRY_VERSION)
     }
+    /// Open a segment of `registry`. The public constructor passes the declared
+    /// registry. The registry 2 opening is reached only from unit tests, where
+    /// it reproduces the frozen registry 2 vector.
     fn open(sink: W, registry: u64) -> Result<Self, io::Error> {
         Ok(Self {
             writer: SegmentWriter::open_registry(sink, registry, None, None, None, None)?,

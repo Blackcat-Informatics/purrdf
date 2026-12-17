@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! The frozen sealing vector, which a registry 2 writer produces: the public
-//! constructor writes registry 3, so only this module opens registry 2.
+//! constructor writes registry 3, so only unit tests open registry 2. This
+//! module reproduces the frozen registry 2 vector.
 
 use super::{Audience, RecipientWriter, SealedWriteError};
 use crate::v2::{
