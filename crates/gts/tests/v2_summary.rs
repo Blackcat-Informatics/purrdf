@@ -1454,10 +1454,14 @@ fn the_forward_read_compares_as_the_whole_read_does() {
 
 const TEXT: &[u8] = b"the quick brown fox jumps over the lazy dog";
 
-/// The findings on the last string index of a segment with the blob `TEXT`
-/// at position 0 and one index over it, whose binding and filter the
-/// arguments set.
-fn string_index_findings(length: u64, filter_of: &[u8], target: u64) -> Vec<FrameRecordFinding> {
+/// The whole read's findings and the forward read's claim for the one string
+/// index of a segment with the blob `TEXT` at position 0 and a commit at
+/// position 1, whose binding and filter the arguments set.
+fn string_index_judged(
+    length: u64,
+    filter_of: &[u8],
+    target: u64,
+) -> (Vec<FrameRecordFinding>, Option<SummaryClaim>) {
     let mut writer = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
     let name = writer.add_blob(TEXT, None).unwrap();
     writer.add_commit().unwrap();
@@ -1480,24 +1484,47 @@ fn string_index_findings(length: u64, filter_of: &[u8], target: u64) -> Vec<Fram
         .iter()
         .find(|wire| wire.frame_type == Some(STRING_INDEX))
         .unwrap();
-    graph
+    let findings = graph
         .frame_content_findings(wire.segment, wire.position)
         .unwrap()
-        .collect()
+        .collect();
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut claims = Vec::new();
+    stream
+        .feed(&file, |event| {
+            if let Event::Fold(frame) = event
+                && frame.frame_type == Some(STRING_INDEX)
+            {
+                claims.push(frame.findings.index_claim);
+            }
+        })
+        .unwrap();
+    let [claim] = claims.as_slice() else {
+        panic!("one string index folds")
+    };
+    (findings, *claim)
 }
 
-/// Protects P5-23f at R19: a string index whose filter lacks a key of the
-/// unit it names, or whose binding is false, is one `string_index` finding;
-/// the neighbouring index built from the unit and bound to it has none.
+/// Protects P5-23f at R19 in both reads: a string index whose filter lacks a
+/// key of the unit it names, or whose binding is false, is one `string_index`
+/// finding (contradicted forward); the neighbouring index built from the unit
+/// and bound to it has none (verified forward).
 #[test]
 fn a_string_index_is_compared_with_the_unit_it_names() {
     let length = TEXT.len() as u64;
-    assert_eq!(string_index_findings(length, TEXT, 0), vec![]);
-    let lacking = string_index_findings(length, b"unrelated bytes entirely 0123456789", 0);
-    assert_eq!(lacking, vec![FrameRecordFinding::StringIndex]);
-    let wrong_length = string_index_findings(length + 1, TEXT, 0);
-    assert_eq!(wrong_length, vec![FrameRecordFinding::StringIndex]);
+    assert_eq!(
+        string_index_judged(length, TEXT, 0),
+        (vec![], Some(SummaryClaim::Verified))
+    );
+    let refused = (
+        vec![FrameRecordFinding::StringIndex],
+        Some(SummaryClaim::Contradicted),
+    );
+    assert_eq!(
+        string_index_judged(length, b"unrelated bytes entirely 0123456789", 0),
+        refused
+    );
+    assert_eq!(string_index_judged(length + 1, TEXT, 0), refused);
     // The commit at position 1 is no unit occurrence.
-    let ineligible = string_index_findings(length, TEXT, 1);
-    assert_eq!(ineligible, vec![FrameRecordFinding::StringIndex]);
+    assert_eq!(string_index_judged(length, TEXT, 1), refused);
 }

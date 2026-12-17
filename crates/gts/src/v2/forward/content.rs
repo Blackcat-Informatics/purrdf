@@ -67,6 +67,18 @@ pub(super) struct Content<'a> {
     /// The rows of the last row frame when every row folded, with the scope
     /// each resolved in, for the comparison of a summary.
     retained: Option<(Vec<crate::v2::Row>, crate::v2::rdf::RowScope)>,
+    /// The unit occurrences of the last unit frame, with the bytes of each
+    /// verified one, for the comparison of a string index.
+    units: Option<RetainedUnits>,
+}
+
+/// The occurrences of one unit frame as the forward read saw them.
+#[derive(Debug)]
+pub(super) struct RetainedUnits {
+    pub(super) packed: bool,
+    /// One entry per member of a pack, or the one entry of a blob or chunk:
+    /// its occurrence and the verified bytes.
+    pub(super) members: Vec<(crate::v2::summary::Occurrence, Vec<u8>)>,
 }
 
 impl Content<'_> {
@@ -77,6 +89,7 @@ impl Content<'_> {
             dictionary: Dictionary::new(segment),
             rows: Rows::default(),
             retained: None,
+            units: None,
         }
     }
 
@@ -87,12 +100,18 @@ impl Content<'_> {
             dictionary: self.dictionary.suffix(),
             rows: self.rows,
             retained: None,
+            units: None,
         }
     }
 
     /// Take the rows the last row frame retained for a summary comparison.
     pub(super) fn take_rows(&mut self) -> Option<(Vec<crate::v2::Row>, crate::v2::rdf::RowScope)> {
         self.retained.take()
+    }
+
+    /// Take the unit occurrences the last unit frame retained.
+    pub(super) fn take_units(&mut self) -> Option<RetainedUnits> {
+        self.units.take()
     }
 
     /// The dictionary and fold a summary comparison resolves rows in.
@@ -332,10 +351,19 @@ impl Content<'_> {
             | FrameType::Pack
             | FrameType::External => {
                 let packed = kind == FrameType::Pack;
+                let mut retained = (self.registry >= crate::v2::snapshot::transport::REGISTRY
+                    && matches!(kind, FrameType::Chunk | FrameType::Blob | FrameType::Pack))
+                .then(|| RetainedUnits {
+                    packed,
+                    members: Vec::new(),
+                });
                 checks.unit_mismatches =
                     blobs::inspect(kind, content, bytes, self.registry, |index, record| {
                         if matches!(record, Record::Unit { .. } | Record::UnitMismatch(_)) {
                             checks.unit_count += 1;
+                        }
+                        if let Some(retained) = &mut retained {
+                            retained.observe(index, &record);
                         }
                         let (category, source) = match record {
                             Record::Declaration {
@@ -365,6 +393,7 @@ impl Content<'_> {
                         );
                         Ok(())
                     })?;
+                self.units = retained;
             }
             FrameType::Commit
             | FrameType::Index
@@ -412,6 +441,49 @@ fn entry_status(admission: &EntryAdmission<bool>, findings: &mut RowFindings) ->
         EntryAdmission::ForwardReference => {
             findings.forward_reference = true;
             ArrivalStatus::Dropped
+        }
+    }
+}
+
+impl RetainedUnits {
+    /// Note the record delivered for member `index`. A refused allocation
+    /// leaves the member unavailable, which the comparison leaves
+    /// unverified.
+    fn observe(&mut self, index: u64, record: &Record<'_>) {
+        use crate::v2::summary::Occurrence;
+        let at = usize::try_from(index).unwrap_or(usize::MAX);
+        let entry = match record {
+            Record::Unit { name, bytes } => {
+                let mut body = Vec::new();
+                if body.try_reserve_exact(bytes.len()).is_ok() {
+                    body.extend_from_slice(bytes);
+                    (
+                        Occurrence::Verified {
+                            digest: name.digest,
+                            length: name.length,
+                        },
+                        body,
+                    )
+                } else {
+                    (Occurrence::Unavailable, Vec::new())
+                }
+            }
+            Record::UnitMismatch(_) => (Occurrence::Unavailable, Vec::new()),
+            Record::Declaration { kind, .. }
+                if self.packed && matches!(kind, FrameType::Recipe | FrameType::Value) =>
+            {
+                (Occurrence::Ineligible, Vec::new())
+            }
+            Record::Declaration { .. } => return,
+        };
+        while self.members.len() < at {
+            if self.members.try_reserve(1).is_err() {
+                return;
+            }
+            self.members.push((Occurrence::Unavailable, Vec::new()));
+        }
+        if self.members.len() == at && self.members.try_reserve(1).is_ok() {
+            self.members.push(entry);
         }
     }
 }

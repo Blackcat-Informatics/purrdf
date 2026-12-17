@@ -76,6 +76,9 @@ pub struct FrameFindings {
     /// The comparison outcomes of a summary's value range and membership
     /// entries with the rows they cover, when the summary was compared.
     pub summary_claims: [Option<crate::v2::SummaryClaim>; 2],
+    /// The comparison outcome of a `string_index` or `source_index` claim with
+    /// the sources it names, when the frame was compared.
+    pub index_claim: Option<crate::v2::SummaryClaim>,
     // A table can be damaged, report both shard mismatches, and report
     // stale or unexplained placement evidence.
     /// Parity findings in check order.

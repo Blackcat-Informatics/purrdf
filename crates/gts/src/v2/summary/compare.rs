@@ -78,6 +78,9 @@ pub(in crate::v2) struct Store {
     facts: Vec<Fact>,
     rows: FastMap<u64, (Vec<Row>, RowScope)>,
     units: FastMap<u64, Units>,
+    /// The bytes of each verified occurrence, by `(position, member)`, kept
+    /// by a reader that does not retain its input.
+    bodies: FastMap<(u64, u64), Vec<u8>>,
 }
 
 impl Store {
@@ -185,6 +188,23 @@ impl Store {
         self.units.try_reserve(1)?;
         self.units.insert(position, units);
         Ok(())
+    }
+
+    /// Keep the bytes of a verified occurrence; a refused allocation leaves
+    /// the occurrence unavailable to compare.
+    pub(in crate::v2) fn retain_body(&mut self, position: u64, member: u64, bytes: &[u8]) {
+        let mut body = Vec::new();
+        if body.try_reserve_exact(bytes.len()).is_ok() && self.bodies.try_reserve(1).is_ok() {
+            body.extend_from_slice(bytes);
+            self.bodies.insert((position, member), body);
+        }
+    }
+
+    /// The retained bytes of the occurrence a claim names.
+    pub(in crate::v2) fn body(&self, claim: &UnitClaim<'_>) -> Option<&[u8]> {
+        self.bodies
+            .get(&(claim.target, claim.member.unwrap_or(0)))
+            .map(Vec::as_slice)
     }
 
     /// Resolve the occurrence a claim at ordinary position `index` names.
