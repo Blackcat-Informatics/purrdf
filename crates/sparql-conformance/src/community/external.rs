@@ -296,10 +296,12 @@ impl Corpus {
             "complete query bag equals the reviewed expectation",
         );
         if observation.kind == OutcomeKind::Mismatch {
+            let rows =
+                super::listing::rows_listing(&produced.variables, &produced.rows, ordered, control)
+                    .map_err(|error| error.to_string())?;
             *detail = Some(format!(
-                "{}\nproduced rows:\n{}",
-                normalize_blank_labels(&observation.message),
-                super::listing::rows_listing(&produced.variables, &produced.rows, ordered)
+                "{}\nproduced rows, canonical:\n{rows}",
+                normalize_blank_labels(&observation.message)
             ));
         }
         Ok(observation)
@@ -382,7 +384,7 @@ impl Corpus {
             if matches!(graded, Err(GradeError::Mismatch(_))) {
                 *detail = Some(format!(
                     "mismatch\n{}",
-                    report_difference(case, &shapes_dataset, &produced)?
+                    report_difference(case, &shapes_dataset, &produced, control)?
                 ));
             }
             graded

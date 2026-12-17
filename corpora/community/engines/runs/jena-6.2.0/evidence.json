@@ -188,7 +188,7 @@
   {
     "case": "http://example.org/community/sparql/interactions/manifest.ttl#bnode-string-memo",
     "profile": "sparql11-query-over-rdf12",
-    "digest": "51424b1eef4e51e3e6c1adfd5b2a51ee81d58d7c0f91bd327b6998be0792b5c0",
-    "difference": "solution bag: 2 expected rows, 2 actual rows\nproduced rows:\n?x=\"a\" ?first=_:b1 ?again=_:b2 ?fresh=_:b3\n?x=\"b\" ?first=_:b4 ?again=_:b5 ?fresh=_:b6"
+    "digest": "82b8c9bc61497c1ed0de4615f682d4ed827a841e9db245b182f865848b7ca20d",
+    "difference": "solution bag: 2 expected rows, 2 actual rows\nproduced rows, canonical:\n_:3 <urn:purrdf:conformance:var:x> \"b\" .\n_:3 <urn:purrdf:conformance:var:again> _:2 .\n_:3 <urn:purrdf:conformance:var:first> _:1 .\n_:3 <urn:purrdf:conformance:var:fresh> _:0 .\n_:7 <urn:purrdf:conformance:var:x> \"a\" .\n_:7 <urn:purrdf:conformance:var:again> _:6 .\n_:7 <urn:purrdf:conformance:var:first> _:5 .\n_:7 <urn:purrdf:conformance:var:fresh> _:4 .\n"
   }
 ]

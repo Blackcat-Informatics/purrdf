@@ -198,7 +198,7 @@
       "cases": [
         {
           "case": "http://example.org/community/sparql/interactions/manifest.ttl#bnode-string-memo",
-          "difference": "51424b1eef4e51e3e6c1adfd5b2a51ee81d58d7c0f91bd327b6998be0792b5c0"
+          "difference": "82b8c9bc61497c1ed0de4615f682d4ed827a841e9db245b182f865848b7ca20d"
         }
       ],
       "rationale": "BNODE with a simple literal returns the same blank node for calls with the same literal within one solution mapping and distinct blank nodes for different literals. Jena returns different blank nodes for the two calls with the same literal in one row, so the result bag has a different blank-node identity pattern from the reviewed one."

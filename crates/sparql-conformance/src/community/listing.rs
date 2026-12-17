@@ -2,17 +2,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! Listings of a produced report or result bag that do not depend on the blank
-//! labels a producer minted or the order it answered in, so the digest of a
-//! difference is the same on every run of the same engine.
+//! labels a producer minted or the order it answered in.
 //!
-//! Every term is spelled by `purrdf_core::write_term_value` after its blank labels,
-//! those nested in triple terms included, are renamed.
+//! A result bag is listed as the canonical N-Quads of the encoding its comparison
+//! uses ([`crate::compare::canonical_solutions`]). A report is ordered by its
+//! canonical blank labels ([`purrdf_core::try_canonicalize`]) and its terms are
+//! spelled by `purrdf_core::write_term_value` after their blank labels, those
+//! nested in triple terms included, are renamed. Canonical labels are
+//! isomorphism-invariant, so two answers that differ only in blank labels or order
+//! list identically.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use purrdf_conformance_kit::GradeError;
 use purrdf_conformance_kit::report::{BlankCorrespondence, SourceRole};
-use purrdf_core::{RdfDataset, TermBox, TermId, TermValue};
-use purrdf_iri::vocab::sh;
+use purrdf_core::{RdfDataset, RdfDatasetBuilder, TermBox, TermFactory, TermId, TermValue};
+use purrdf_iri::vocab::{rdf, sh};
 
 use super::normalize_blank_labels;
 
@@ -63,48 +68,23 @@ fn hidden(term: &TermValue) -> String {
     spell(term, &mut |_| "x".to_owned())
 }
 
-/// The rows of a produced result bag, one per line, with blank nodes numbered by
-/// first occurrence. An unordered bag is sorted by its blank-free spelling, then by
-/// the row's spelling with its own blank nodes numbered within the row, so the
-/// listing does not depend on the order the engine answered in.
+/// The rows of a produced result bag as the canonical N-Quads of the encoding
+/// its comparison uses: one blank node per row and one quad per bound cell, plus
+/// the row position when `ordered`.
+///
+/// # Errors
+/// Returns the encoding's refusal of a malformed bag or a canonicalization limit.
 pub(super) fn rows_listing(
     variables: &[String],
     rows: &[Vec<Option<TermValue>>],
     ordered: bool,
-) -> String {
-    let spell_row = |row: &[Option<TermValue>], rename: &mut dyn FnMut(&str) -> String| {
-        variables
-            .iter()
-            .zip(row)
-            .map(|(variable, value)| {
-                value.as_ref().map_or_else(
-                    || format!("?{variable}=-"),
-                    |value| format!("?{variable}={}", spell(value, rename)),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let mut keyed: Vec<(String, String, &[Option<TermValue>])> = rows
-        .iter()
-        .map(|row| {
-            let mut own = Blanks::default();
-            (
-                spell_row(row, &mut |_| "x".to_owned()),
-                spell_row(row, &mut |label| own.label(label)),
-                row.as_slice(),
-            )
-        })
-        .collect();
-    if !ordered {
-        keyed.sort_by(|left, right| (&left.0, &left.1).cmp(&(&right.0, &right.1)));
-    }
-    let mut blanks = Blanks::default();
-    keyed
-        .iter()
-        .map(|(_, _, row)| spell_row(row, &mut |label| blanks.label(label)))
-        .collect::<Vec<_>>()
-        .join("\n")
+    control: &mut purrdf_core::CanonicalizationControl<'_>,
+) -> Result<String, crate::compare::CompareError> {
+    Ok(
+        crate::compare::canonical_solutions(variables, rows, ordered, control)?
+            .nquads()
+            .to_owned(),
+    )
 }
 
 /// What a source blank node is, by its blank-free neighbours: the predicate and
@@ -138,14 +118,19 @@ fn describe_source(dataset: &RdfDataset, label: &str) -> String {
 /// link to a source with what that source node is.
 ///
 /// Subjects are ordered by their triples with blank nodes hidden, a linked blank
-/// node shown as the source node it stands for, then by their triples with blank
-/// nodes numbered within the subject alone.
+/// node shown as the source node it stands for, then by the canonical label of the
+/// subject in the report with each link attached to its blank node. Two subjects
+/// that still tie are automorphic, so either order gives the same listing.
+///
+/// # Errors
+/// Returns a storage refusal or a canonicalization limit.
 pub(super) fn report_listing(
     report: &RdfDataset,
     links: &[BlankCorrespondence],
     data: &RdfDataset,
     shapes: &RdfDataset,
-) -> Vec<String> {
+    control: &mut purrdf_core::CanonicalizationControl<'_>,
+) -> Result<Vec<String>, GradeError> {
     let linked: BTreeMap<&str, String> = links
         .iter()
         .map(|link| {
@@ -165,6 +150,12 @@ pub(super) fn report_listing(
         }
         value => hidden(&value),
     };
+    let canonical_labels = canonical_labels(report, &linked, control)?;
+    let canonical = |term: TermId| {
+        spell(&report.term_value(term), &mut |label| {
+            canonical_labels.get(label).cloned().unwrap_or_default()
+        })
+    };
     let mut by_subject: BTreeMap<TermId, Vec<(String, TermId, TermId)>> = BTreeMap::new();
     let mut results = BTreeSet::new();
     for quad in report.quads() {
@@ -180,23 +171,14 @@ pub(super) fn report_listing(
     let mut ordered: Vec<(bool, String, String, TermId)> = by_subject
         .iter_mut()
         .map(|(subject, triples)| {
-            triples.sort_by(|left, right| left.0.cmp(&right.0));
+            triples.sort_by_cached_key(|(key, predicate, object)| {
+                (key.clone(), canonical(*predicate), canonical(*object))
+            });
             let key = std::iter::once(anonymous(*subject))
                 .chain(triples.iter().map(|triple| triple.0.clone()))
                 .collect::<Vec<_>>()
                 .join("\n");
-            let mut own = Blanks::default();
-            let mut rename = |label: &str| own.label(label);
-            let local = std::iter::once(spell(&report.term_value(*subject), &mut rename))
-                .chain(triples.iter().map(|(_, predicate, object)| {
-                    format!(
-                        "{} {}",
-                        spell(&report.term_value(*predicate), &mut rename),
-                        spell(&report.term_value(*object), &mut rename)
-                    )
-                }))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let local = canonical(*subject);
             (results.contains(subject), key, local, *subject)
         })
         .collect();
@@ -236,7 +218,50 @@ pub(super) fn report_listing(
             linked[link.report.label.as_str()]
         ));
     }
-    lines
+    Ok(lines)
+}
+
+/// The canonical label of every blank node of `report`, by its label in `report`,
+/// computed over the report with each linked blank node given an `rdf:value` of
+/// what it stands for, so nodes that differ only in their links are told apart.
+fn canonical_labels(
+    report: &RdfDataset,
+    linked: &BTreeMap<&str, String>,
+    control: &mut purrdf_core::CanonicalizationControl<'_>,
+) -> Result<BTreeMap<String, String>, GradeError> {
+    let mut builder = RdfDatasetBuilder::new();
+    let mut blanks = BTreeMap::new();
+    let mut intern = |builder: &mut RdfDatasetBuilder, id: TermId| {
+        let value = report.term_value(id);
+        let interned = TermFactory::intern_value(builder, &value)?;
+        if let TermValue::Blank { label, .. } = &value {
+            blanks.insert(label.clone(), interned);
+        }
+        Ok::<_, GradeError>(interned)
+    };
+    for quad in report.quads() {
+        let (s, p, o) = (
+            intern(&mut builder, quad.s)?,
+            intern(&mut builder, quad.p)?,
+            intern(&mut builder, quad.o)?,
+        );
+        builder.push_quad(s, p, o, None)?;
+    }
+    let value = builder.intern_iri(rdf::VALUE)?;
+    for (label, what) in linked {
+        if let Some(&node) = blanks.get(*label) {
+            let what =
+                TermFactory::intern_value(&mut builder, &TermValue::simple_literal(what.as_str()))?;
+            builder.push_quad(node, value, what, None)?;
+        }
+    }
+    let dataset = builder.freeze()?;
+    let canonical =
+        purrdf_core::try_canonicalize(&dataset, control).map_err(GradeError::Canonicalization)?;
+    Ok(blanks
+        .into_iter()
+        .filter_map(|(label, id)| canonical.label(&id).map(|text| (label, text.to_owned())))
+        .collect())
 }
 
 #[cfg(test)]
@@ -244,18 +269,23 @@ mod tests {
     use super::{report_listing, rows_listing};
     use purrdf_core::TermValue;
 
+    fn control() -> purrdf_core::CanonicalizationControl<'static> {
+        purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None)
+    }
+
     fn listing(report: &str) -> Vec<String> {
         let parse = |text: &str| {
             purrdf::parse_dataset(text.as_bytes(), "application/n-triples", None)
                 .expect("n-triples")
         };
         let empty = parse("");
-        report_listing(&parse(report), &[], &empty, &empty)
+        report_listing(&parse(report), &[], &empty, &empty, &mut control()).expect("listing")
     }
 
     const RESULT: &str = "<http://www.w3.org/ns/shacl#result>";
     const MESSAGE: &str = "<http://www.w3.org/ns/shacl#resultMessage>";
     const VALUE: &str = "<http://www.w3.org/ns/shacl#value>";
+    const DETAIL: &str = "<http://www.w3.org/ns/shacl#detail>";
 
     /// Two reports that differ only in a literal's base direction list differently,
     /// and relabelling the producer's blank nodes changes nothing.
@@ -289,25 +319,56 @@ mod tests {
         );
     }
 
-    /// Rows that differ only in which blank nodes they share list differently; rows
-    /// that differ only in the producer's labels or order list the same.
+    /// Results that tie on everything but how they share a nested blank node list
+    /// the same whatever order the producer wrote them in.
     #[test]
-    fn rows_differ_by_shared_blank_nodes_not_by_labels() {
-        let variables = ["a".to_owned(), "b".to_owned()];
-        let rows = |pairs: &[(&str, &str)]| {
-            pairs
+    fn tied_results_list_the_same_in_any_order() {
+        let results = [
+            format!("_:r {RESULT} _:a .\n_:a {DETAIL} _:p .\n"),
+            format!("_:r {RESULT} _:b .\n_:b {DETAIL} _:q .\n"),
+            format!("_:r {RESULT} _:c .\n_:c {DETAIL} _:p .\n"),
+        ];
+        let forward = listing(&results.concat());
+        let backward = listing(
+            &[&results[2], &results[0], &results[1]]
+                .map(String::as_str)
+                .concat(),
+        );
+        assert_eq!(forward, backward);
+        let unshared = listing(&format!(
+            "{}{}_:r {RESULT} _:c .\n_:c {DETAIL} _:s .\n",
+            results[0], results[1]
+        ));
+        assert_ne!(forward, unshared);
+    }
+
+    /// A bag lists the same whatever order its rows arrive in and whatever labels
+    /// they carry; a bag whose rows share blank nodes differently does not.
+    #[test]
+    fn rows_differ_by_shared_blank_nodes_not_by_order_or_labels() {
+        let one = ["v".to_owned()];
+        let bag = |labels: &[&str]| {
+            let rows: Vec<_> = labels
+                .iter()
+                .map(|label| vec![Some(TermValue::blank(*label))])
+                .collect();
+            rows_listing(&one, &rows, false, &mut control()).expect("listing")
+        };
+        assert_eq!(bag(&["p", "q", "p"]), bag(&["p", "p", "q"]));
+        assert_eq!(bag(&["p", "q", "p"]), bag(&["s", "s", "t"]));
+        assert_ne!(bag(&["p", "q", "p"]), bag(&["p", "q", "r"]));
+
+        let two = ["a".to_owned(), "b".to_owned()];
+        let pairs = |pairs: &[(&str, &str)]| {
+            let rows: Vec<_> = pairs
                 .iter()
                 .map(|(a, b)| vec![Some(TermValue::blank(*a)), Some(TermValue::blank(*b))])
-                .collect::<Vec<_>>()
+                .collect();
+            rows_listing(&two, &rows, false, &mut control()).expect("listing")
         };
-        let shared = rows_listing(&variables, &rows(&[("p", "p"), ("q", "r")]), false);
-        assert_eq!(
-            shared,
-            rows_listing(&variables, &rows(&[("s", "t"), ("u", "u")]), false)
-        );
         assert_ne!(
-            shared,
-            rows_listing(&variables, &rows(&[("p", "q"), ("r", "s")]), false)
+            pairs(&[("p", "p"), ("q", "r")]),
+            pairs(&[("p", "q"), ("r", "s")])
         );
     }
 }

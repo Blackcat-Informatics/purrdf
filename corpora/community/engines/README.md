@@ -87,13 +87,16 @@ either engine treats them.
 | `run.json` | the engine, the corpus catalog digest and the identity of what ran |
 
 The difference of a report is the lines only one side holds: the triples of each
-result, listed under the result's position in blank-free order, every blank node
-numbered by first occurrence, and each link from a blank node of the report to the
-source node it stands for, described by that node's named neighbours. The difference
-of a result bag is the stated mismatch and the produced rows, blank nodes numbered
-by first occurrence. A refusal or a crash keeps its stated mismatch.
-Engine blank labels are random, so a digest of the raw reply would differ between
-runs, and the difference does not.
+result, listed under the result's position, and each link from a blank node of the
+report to the source node it stands for, described by that node's named neighbours.
+Results and other subjects are ordered by their blank-free content and then by
+their canonical blank labels, computed with each link attached; blank nodes are
+numbered by first occurrence in that order. The difference of a result bag is the
+stated mismatch and the canonical N-Quads of the produced rows in the encoding the
+comparison uses. A refusal or a crash keeps its stated mismatch. Canonical labels
+do not depend on the labels an engine minted or the order it answered in, so a
+digest of the difference is the same for any two answers that differ only in those,
+where a digest of the raw reply would not be.
 
 The identity in `run.json` holds the digests of `pins.json`, the lock, both
 archives, the adapter that ran for each engine and the two shim sources. The runner

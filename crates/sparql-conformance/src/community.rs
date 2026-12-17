@@ -1301,6 +1301,7 @@ fn report_difference(
     case: &Case<'_>,
     shapes: &RdfDataset,
     produced: &ProducedReport<'_>,
+    control: &mut purrdf_core::CanonicalizationControl<'_>,
 ) -> Result<String, GradeError> {
     let manifest_dataset = &case.document.dataset;
     let reader = Reader {
@@ -1324,13 +1325,20 @@ fn report_difference(
             },
         ],
     )?;
-    let expected = listing::report_listing(&expected, &expected_links, manifest_dataset, shapes);
+    let expected = listing::report_listing(
+        &expected,
+        &expected_links,
+        manifest_dataset,
+        shapes,
+        control,
+    )?;
     let actual = listing::report_listing(
         produced.dataset,
         &produced.links,
         produced.data,
         produced.shapes,
-    );
+        control,
+    )?;
     let count = |lines: &[String]| {
         let mut counts = BTreeMap::new();
         for line in lines {
