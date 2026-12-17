@@ -153,9 +153,17 @@ pub(super) fn report_listing(
         value => hidden(&value),
     };
     let canonical_labels = canonical_labels(report, &linked, control)?;
+    // A blank node without a canonical label is recorded here and refused below,
+    // once the lookup returns; the label it was spelled with is never used.
+    let unlabelled = std::cell::RefCell::new(None::<String>);
     let canonical = |term: TermId| {
         spell(&report.term_value(term), &mut |label| {
-            canonical_labels.get(label).cloned().unwrap_or_default()
+            canonical_labels.get(label).cloned().unwrap_or_else(|| {
+                unlabelled
+                    .borrow_mut()
+                    .get_or_insert_with(|| label.to_owned());
+                label.to_owned()
+            })
         })
     };
     let mut by_subject: BTreeMap<TermId, Vec<(String, TermId, TermId)>> = BTreeMap::new();
@@ -185,6 +193,11 @@ pub(super) fn report_listing(
         })
         .collect();
     ordered.sort_by(|left, right| (left.0, &left.1, &left.2).cmp(&(right.0, &right.1, &right.2)));
+    if let Some(label) = unlabelled.into_inner() {
+        return Err(GradeError::Malformed(format!(
+            "the canonicalization issued no label for the report's blank node {label}"
+        )));
+    }
     let mut blanks = Blanks::default();
     // Number every blank subject in subject order first, so a result's number
     // follows its position and not the order its subject was first quoted.
