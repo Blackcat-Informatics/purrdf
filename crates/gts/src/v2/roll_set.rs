@@ -63,8 +63,11 @@ pub enum RollSetError {
         /// Byte offset of the malformed record.
         offset: usize,
     },
-    /// The sink refused a write.
+    /// The sink refused a write or a flush.
     Io(io::Error),
+    /// An earlier append failed, so the sink may hold part of a record and the
+    /// writer refuses every further append.
+    WriterFailed,
     /// A page predicate is empty: the vocabulary is the caller's and has no default.
     EmptyPredicate(PageField),
     /// The tick length is zero nanoseconds.
@@ -168,6 +171,9 @@ impl fmt::Display for RollSetError {
                 )
             }
             Self::Io(error) => write!(f, "the catalogue sink refused a write: {error}"),
+            Self::WriterFailed => f.write_str(
+                "an earlier append failed and the sink may hold part of a record; the writer refuses further appends",
+            ),
             Self::EmptyPredicate(field) => {
                 write!(f, "the predicate for the page {} is empty", field.name())
             }
@@ -380,6 +386,7 @@ impl RollSetMember {
 pub struct RollSetWriter<W: Write> {
     sink: W,
     identities: BTreeSet<MemberIdentity>,
+    failed: bool,
 }
 
 impl<W: Write> RollSetWriter<W> {
@@ -389,6 +396,7 @@ impl<W: Write> RollSetWriter<W> {
         Self {
             sink,
             identities: existing.iter().map(|m| m.identity.clone()).collect(),
+            failed: false,
         }
     }
 
@@ -396,15 +404,25 @@ impl<W: Write> RollSetWriter<W> {
     ///
     /// # Errors
     /// Returns [`RollSetError::Duplicate`] when the identity is already recorded,
-    /// and [`RollSetError::Io`] when the sink refuses the write or the flush.
+    /// [`RollSetError::Io`] when the sink refuses the write or the flush, and
+    /// [`RollSetError::WriterFailed`] for every append after such a failure. The
+    /// sink may then hold part of a record, so the caller recovers it with
+    /// [`Self::into_inner`] and reconciles its contents before it creates another
+    /// writer.
     pub fn append(&mut self, member: &RollSetMember) -> Result<(), RollSetError> {
+        if self.failed {
+            return Err(RollSetError::WriterFailed);
+        }
         if self.identities.contains(&member.identity) {
             return Err(RollSetError::Duplicate(member.identity.clone()));
         }
         let mut bytes = Vec::new();
         member.encode(&mut bytes);
-        self.sink.write_all(&bytes).map_err(RollSetError::Io)?;
-        self.sink.flush().map_err(RollSetError::Io)?;
+        let written = self.sink.write_all(&bytes).and_then(|()| self.sink.flush());
+        if let Err(error) = written {
+            self.failed = true;
+            return Err(RollSetError::Io(error));
+        }
         self.identities.insert(member.identity.clone());
         Ok(())
     }
@@ -723,12 +741,29 @@ fn collect_pages(
     rdf: &RdfFold,
     vocabulary: &PageVocabulary,
 ) -> Result<Vec<(TermId, PageFields)>, RollSetError> {
+    // A page is a subject that states the receipt-start predicate. Only those
+    // subjects are validated, so a non-page never fails the summary.
+    let mut starts: FastMap<TermId, ()> = FastMap::default();
+    for line in rdf.lines() {
+        let Line::Quad([subject, predicate, _], _) = line else {
+            continue;
+        };
+        let Some(Term::Iri(predicate)) = rdf.term(predicate) else {
+            continue;
+        };
+        if vocabulary.field_of(predicate) == Some(PageField::ReceiptFrom) {
+            starts.insert(subject, ());
+        }
+    }
     let mut index: FastMap<TermId, usize> = FastMap::default();
     let mut pages: Vec<(TermId, PageFields)> = Vec::new();
     for line in rdf.lines() {
         let Line::Quad([subject, predicate, object], _) = line else {
             continue;
         };
+        if !starts.contains_key(&subject) {
+            continue;
+        }
         let Some(Term::Iri(predicate)) = rdf.term(predicate) else {
             continue;
         };
@@ -759,8 +794,6 @@ fn collect_pages(
             });
         }
     }
-    // A subject that states only other fields is not a page.
-    pages.retain(|(_, fields)| fields.values[PageField::ReceiptFrom as usize].is_some());
     Ok(pages)
 }
 
@@ -857,6 +890,62 @@ mod tests {
             Err(RollSetError::Duplicate(_))
         ));
         assert_eq!(writer.into_inner(), Vec::<u8>::new());
+    }
+
+    /// A sink that fails its flush after the bytes of a record reached it.
+    struct FlushFailsOnce {
+        bytes: Vec<u8>,
+        pending: bool,
+    }
+
+    impl Write for FlushFailsOnce {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if std::mem::take(&mut self.pending) {
+                Err(io::Error::other("flush refused"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    /// A failed flush leaves the record in the sink, so the writer refuses every
+    /// later append rather than writing the same identity again. A sound writer
+    /// beside it still appends once and still rejects the duplicate.
+    #[test]
+    fn a_failed_flush_poisons_its_writer_and_a_sound_writer_still_appends() {
+        let first = member("alpha", 1, (10, 20), (9, 19));
+        let mut failing = RollSetWriter::new(
+            FlushFailsOnce {
+                bytes: Vec::new(),
+                pending: true,
+            },
+            &[],
+        );
+        assert!(matches!(failing.append(&first), Err(RollSetError::Io(_))));
+        assert!(matches!(
+            failing.append(&first),
+            Err(RollSetError::WriterFailed)
+        ));
+        assert!(matches!(
+            failing.append(&member("beta", 2, (21, 30), (21, 30))),
+            Err(RollSetError::WriterFailed)
+        ));
+        let mut expected = Vec::new();
+        first.encode(&mut expected);
+        assert_eq!(failing.into_inner().bytes, expected);
+
+        let mut sound = RollSetWriter::new(Vec::new(), &[]);
+        sound.append(&first).unwrap();
+        assert!(matches!(
+            sound.append(&first),
+            Err(RollSetError::Duplicate(_))
+        ));
+        assert_eq!(sound.into_inner(), expected);
     }
 
     /// A catalogue ending inside its final record is an explicit truncation at
