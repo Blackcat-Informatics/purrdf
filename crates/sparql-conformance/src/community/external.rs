@@ -21,7 +21,7 @@ use purrdf_lex::json::Value;
 use super::{
     Case, Corpus, Execution, ProducedReport, Selection, blank_labels, compare_produced,
     expected_observation, malformed, normalize_blank_labels, observation_of, read,
-    report_difference, rows_listing,
+    report_difference,
 };
 use crate::engines::{Adapter, Declared, Endpoint};
 use crate::run;
@@ -299,7 +299,7 @@ impl Corpus {
             *detail = Some(format!(
                 "{}\nproduced rows:\n{}",
                 normalize_blank_labels(&observation.message),
-                rows_listing(&produced.variables, &produced.rows, ordered)
+                super::listing::rows_listing(&produced.variables, &produced.rows, ordered)
             ));
         }
         Ok(observation)

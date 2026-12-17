@@ -397,9 +397,18 @@ _:{id} <http://www.w3.org/ns/shacl#sourceConstraintComponent> <http://www.w3.org
         first_evidence.expect("a mismatch keeps its difference"),
         second_evidence.expect("a mismatch keeps its difference"),
     );
-    // The difference names the source link that is wrong.
+    // The difference names the source link that is wrong: the focus that should
+    // stand for recordB's node stands for recordA's, which has a value.
+    let link_line = |side: &str, record: &str| {
+        first_evidence.difference.lines().any(|line| {
+            line.starts_with(&format!("{side} only x1: link _:b"))
+                && line.ends_with(&format!(
+                    "reached from <http://example.org/{record}> by <http://example.org/focus>"
+                ))
+        })
+    };
     assert!(
-        first_evidence.difference.contains("link "),
+        link_line("expected", "recordB") && link_line("produced", "recordA"),
         "{}",
         first_evidence.difference
     );

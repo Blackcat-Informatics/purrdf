@@ -11,91 +11,91 @@
       "cases": [
         {
           "case": "http://example.org/community/aggregate-subquery-blank-violating",
-          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
         },
         {
           "case": "http://example.org/community/aggregate-subquery-iri-violating",
-          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
         },
         {
           "case": "http://example.org/community/anchored-optional-blank-violating",
-          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
         },
         {
           "case": "http://example.org/community/anchored-optional-iri-violating",
-          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
         },
         {
           "case": "http://example.org/community/empty-left-optional-blank-violating",
-          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
         },
         {
           "case": "http://example.org/community/empty-left-optional-iri-violating",
-          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
         },
         {
           "case": "http://example.org/community/exists-absence-blank-violating",
-          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
         },
         {
           "case": "http://example.org/community/exists-absence-iri-violating",
-          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
         },
         {
           "case": "http://example.org/community/nested-not-exists-blank-violating",
-          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
         },
         {
           "case": "http://example.org/community/nested-not-exists-iri-violating",
-          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
         },
         {
           "case": "http://example.org/community/nested-optional-blank-violating",
-          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
         },
         {
           "case": "http://example.org/community/nested-optional-iri-violating",
-          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
         },
         {
           "case": "http://example.org/community/not-exists-blank-violating",
-          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
         },
         {
           "case": "http://example.org/community/not-exists-iri-violating",
-          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
         },
         {
           "case": "http://example.org/community/path-absence-blank-violating",
-          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
         },
         {
           "case": "http://example.org/community/path-absence-iri-violating",
-          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
         },
         {
           "case": "http://example.org/community/predicate-focus-blank",
-          "difference": "1b4e40e3c7a0a2b9dac34dee092d678c7591a8cb8fc210af3b53eb9a6e61e148"
+          "difference": "53bdf349b3ab414409244936d705d01b0fe096ae1dc12c21711f6c184ef2a86e"
         },
         {
           "case": "http://example.org/community/predicate-focus-iri",
-          "difference": "2f7ce0ad99fd1a957e12344ff6708c051d1d5a5b9dddc16e898c32fdcbb284c1"
+          "difference": "d14398a0fb163d88e3124b855b3288dbdf3d2eace770b60ad5abf7506278c908"
         },
         {
           "case": "http://example.org/community/projected-subquery-blank-violating",
-          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
         },
         {
           "case": "http://example.org/community/projected-subquery-iri-violating",
-          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
         },
         {
           "case": "http://example.org/community/union-absence-blank-violating",
-          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
         },
         {
           "case": "http://example.org/community/union-absence-iri-violating",
-          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
         }
       ],
       "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The recorded difference lists no focus node, value, severity, source shape, constraint component or blank-node link, so these are equal, including in the eleven blank-node cases, where each focus and value blank node is linked to the same source node as in the reviewed report. The conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The recorded difference also lists an extra sh:resultMessage; the comparison ignores a message the reviewed report does not state, so that line does not decide the result."
@@ -108,7 +108,7 @@
       "cases": [
         {
           "case": "http://example.org/community/select-validator-parameter-violating",
-          "difference": "4f3fe6add428f5d212389a126ba97f82d4dc4063f58f7ff1cce2673606f8014b"
+          "difference": "f2594816ce5981faa24a3cc6415395c58a77aa1ea947a184a5caba853dbcb2f4"
         }
       ],
       "rationale": "The constraint is a SELECT validator of a SPARQL-based constraint component, so the shape has no sh:sparql value. The result mapping of section 6.3 is identical to the mapping for SPARQL-based constraints, which defines sh:sourceConstraint only as the value of sh:sparql. Jena nevertheless emits the shape as sh:sourceConstraint, which no clause licenses. Every other compared property equals the reviewed report."
@@ -121,7 +121,7 @@
       "cases": [
         {
           "case": "http://example.org/community/solution-message-priority",
-          "difference": "d183af5e1c853d86fa91add4e10870ad09c643428a815eff81588723d5f2a19b"
+          "difference": "3eaaf1a55030d1ac88b2401c14b5293fd0eebb93bbcca3c3217e886fa5dd304d"
         }
       ],
       "rationale": "The single solution binds message to the row message. The mapping takes the binding for message before the declared sh:message. Jena reports the declared message instead, and also emits the shape as sh:sourceConstraint rather than the value of sh:sparql."
@@ -198,7 +198,7 @@
       "cases": [
         {
           "case": "http://example.org/community/sparql/interactions/manifest.ttl#bnode-string-memo",
-          "difference": "e5f5db143cb057351e5959745a7c708445f4fe43e93f03fb9deef5b1c9a484bb"
+          "difference": "51424b1eef4e51e3e6c1adfd5b2a51ee81d58d7c0f91bd327b6998be0792b5c0"
         }
       ],
       "rationale": "BNODE with a simple literal returns the same blank node for calls with the same literal within one solution mapping and distinct blank nodes for different literals. Jena returns different blank nodes for the two calls with the same literal in one row, so the result bag has a different blank-node identity pattern from the reviewed one."
@@ -211,11 +211,11 @@
       "cases": [
         {
           "case": "http://example.org/community/union-absence-blank-conforming",
-          "difference": "7bc4f5a467080c63bec3bae366c0296ee197c2a7b1b53ec9cd5f866ab2b0a142"
+          "difference": "5b029653c477da4f8e2c9a6e0f29582950dd6dfe00d0c8438ea1e3de2abd4937"
         },
         {
           "case": "http://example.org/community/union-absence-blank-violating",
-          "difference": "8c7b65b6bd42e3ac9a0cfaa7c3e202c751091104ce5cf143ec960736e69e6762"
+          "difference": "e2f9f5c6449350199946f143de0e8c219aff97b9dfbda2c4225f24aba3f929c8"
         },
         {
           "case": "http://example.org/community/union-absence-iri-conforming",
@@ -249,7 +249,7 @@
       "cases": [
         {
           "case": "http://example.org/community/solution-message-priority",
-          "difference": "d09c1f97a934a290e44d0cfd05a567e64246300af3fa1b30110bcb84f7655fa7"
+          "difference": "0c76fce9fe27cf9bfccd36ea52eb68cb597cfd212458d5c8faead1be7d10ebb9"
         }
       ],
       "rationale": "The single solution binds message to the row message, which the mapping takes before the declared sh:message. pySHACL reports the declared message. Every other compared property equals the reviewed report."
