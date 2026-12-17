@@ -11,94 +11,94 @@
       "cases": [
         {
           "case": "http://example.org/community/aggregate-subquery-blank-violating",
-          "difference": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
         },
         {
           "case": "http://example.org/community/aggregate-subquery-iri-violating",
-          "difference": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
         },
         {
           "case": "http://example.org/community/anchored-optional-blank-violating",
-          "difference": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
         },
         {
           "case": "http://example.org/community/anchored-optional-iri-violating",
-          "difference": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
         },
         {
           "case": "http://example.org/community/empty-left-optional-blank-violating",
-          "difference": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
         },
         {
           "case": "http://example.org/community/empty-left-optional-iri-violating",
-          "difference": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
         },
         {
           "case": "http://example.org/community/exists-absence-blank-violating",
-          "difference": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
         },
         {
           "case": "http://example.org/community/exists-absence-iri-violating",
-          "difference": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
         },
         {
           "case": "http://example.org/community/nested-not-exists-blank-violating",
-          "difference": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
         },
         {
           "case": "http://example.org/community/nested-not-exists-iri-violating",
-          "difference": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
         },
         {
           "case": "http://example.org/community/nested-optional-blank-violating",
-          "difference": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
         },
         {
           "case": "http://example.org/community/nested-optional-iri-violating",
-          "difference": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
         },
         {
           "case": "http://example.org/community/not-exists-blank-violating",
-          "difference": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
         },
         {
           "case": "http://example.org/community/not-exists-iri-violating",
-          "difference": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
         },
         {
           "case": "http://example.org/community/path-absence-blank-violating",
-          "difference": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
         },
         {
           "case": "http://example.org/community/path-absence-iri-violating",
-          "difference": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
         },
         {
           "case": "http://example.org/community/predicate-focus-blank",
-          "difference": "6ad78fea757ed903fc5c1ff5334d051ce331eb5e9261abfb63e766689cf81a00"
+          "difference": "1b4e40e3c7a0a2b9dac34dee092d678c7591a8cb8fc210af3b53eb9a6e61e148"
         },
         {
           "case": "http://example.org/community/predicate-focus-iri",
-          "difference": "d5f1ccb21c4165abd23b80c82a997666ed79e00286dcdfc5ceb8e3051946314b"
+          "difference": "2f7ce0ad99fd1a957e12344ff6708c051d1d5a5b9dddc16e898c32fdcbb284c1"
         },
         {
           "case": "http://example.org/community/projected-subquery-blank-violating",
-          "difference": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
         },
         {
           "case": "http://example.org/community/projected-subquery-iri-violating",
-          "difference": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
         },
         {
           "case": "http://example.org/community/union-absence-blank-violating",
-          "difference": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+          "difference": "b7b61c6bae2b20d111c20dc4bb0782d271eb5c7f02323204609deb04ff7c8a9e"
         },
         {
           "case": "http://example.org/community/union-absence-iri-violating",
-          "difference": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+          "difference": "973ec5d68a49473bad70fb5f768758d77128c3dcae99ab703eefebd8b1128a5d"
         }
       ],
-      "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+      "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The recorded difference lists no focus node, value, severity, source shape, constraint component or blank-node link, so these are equal, including in the eleven blank-node cases, where each focus and value blank node is linked to the same source node as in the reviewed report. The conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The recorded difference also lists an extra sh:resultMessage; the comparison ignores a message the reviewed report does not state, so that line does not decide the result."
     },
     {
       "engine": "jena-6.2.0",
@@ -108,7 +108,7 @@
       "cases": [
         {
           "case": "http://example.org/community/select-validator-parameter-violating",
-          "difference": "bd0ff1cccf0e8a786c062d85720884ae49d28eaa71a7fd30597ec177ae66046a"
+          "difference": "4f3fe6add428f5d212389a126ba97f82d4dc4063f58f7ff1cce2673606f8014b"
         }
       ],
       "rationale": "The constraint is a SELECT validator of a SPARQL-based constraint component, so the shape has no sh:sparql value. The result mapping of section 6.3 is identical to the mapping for SPARQL-based constraints, which defines sh:sourceConstraint only as the value of sh:sparql. Jena nevertheless emits the shape as sh:sourceConstraint, which no clause licenses. Every other compared property equals the reviewed report."
@@ -121,7 +121,7 @@
       "cases": [
         {
           "case": "http://example.org/community/solution-message-priority",
-          "difference": "eb988c706c98407263987aa9d2468ed10b27ce2f106545422b0f18f2a30e8132"
+          "difference": "d183af5e1c853d86fa91add4e10870ad09c643428a815eff81588723d5f2a19b"
         }
       ],
       "rationale": "The single solution binds message to the row message. The mapping takes the binding for message before the declared sh:message. Jena reports the declared message instead, and also emits the shape as sh:sourceConstraint rather than the value of sh:sparql."
@@ -198,7 +198,7 @@
       "cases": [
         {
           "case": "http://example.org/community/sparql/interactions/manifest.ttl#bnode-string-memo",
-          "difference": "5a8b4c6030e267ac16ea7420e26f1b4887d55b3c4bb5c9fe956bcb46a53066ec"
+          "difference": "e5f5db143cb057351e5959745a7c708445f4fe43e93f03fb9deef5b1c9a484bb"
         }
       ],
       "rationale": "BNODE with a simple literal returns the same blank node for calls with the same literal within one solution mapping and distinct blank nodes for different literals. Jena returns different blank nodes for the two calls with the same literal in one row, so the result bag has a different blank-node identity pattern from the reviewed one."
@@ -211,22 +211,22 @@
       "cases": [
         {
           "case": "http://example.org/community/union-absence-blank-conforming",
-          "difference": "2e18ff54e21821fbada1f274721a3a96ee02543bb3452e615704364e10b4475c"
+          "difference": "7bc4f5a467080c63bec3bae366c0296ee197c2a7b1b53ec9cd5f866ab2b0a142"
         },
         {
           "case": "http://example.org/community/union-absence-blank-violating",
-          "difference": "63eac5416ef0b53bf39131bbb5561571bd8938d798b554f0b7b65187b08798ff"
+          "difference": "8c7b65b6bd42e3ac9a0cfaa7c3e202c751091104ce5cf143ec960736e69e6762"
         },
         {
           "case": "http://example.org/community/union-absence-iri-conforming",
-          "difference": "8485242d903507352ce7e62c45eff272f6385442708268ebee4b8a372426ede5"
+          "difference": "991433d90173d7debea9e9b6192240fc2e001311f38bb43e00e47e6237143c0b"
         },
         {
           "case": "http://example.org/community/union-absence-iri-violating",
-          "difference": "8c0664208d25e0da62a8fe7f0cf5a844bdf7c9c6b773f26ad00e59155743e0e2"
+          "difference": "3710f95e5f01ed08689e781a8a45de79e104c01f8807f81673f9458f3582792d"
         }
       ],
-      "rationale": "The pre-binding definition inserts the focus node as a join at every basic graph pattern and property path of each UNION arm. pySHACL gives a wrong result set in both directions: the violating data yields an extra result for a focus node that has the property, and the conforming control reports all three focus nodes. The engine's initial-binding substitution does not apply the values insertion inside UNION arms."
+      "rationale": "The pre-binding definition inserts the focus node as a join at every basic graph pattern and property path of each UNION arm. pySHACL gives a wrong result set in both directions: the violating data yields an extra result for a focus node that has the property, and the conforming control reports all three focus nodes. The engine's initial-binding substitution does not apply the values insertion inside UNION arms. In the two blank-node cases the produced report graph also holds the data graph's triples about the focus nodes, which the reviewed report does not."
     },
     {
       "engine": "pyshacl-0.40.1",
@@ -249,7 +249,7 @@
       "cases": [
         {
           "case": "http://example.org/community/solution-message-priority",
-          "difference": "e6d0f16772bbb85589b3c784b6ad18f026ea3d6d507afc28fbbe26960fa97f87"
+          "difference": "d09c1f97a934a290e44d0cfd05a567e64246300af3fa1b30110bcb84f7655fa7"
         }
       ],
       "rationale": "The single solution binds message to the row message, which the mapping takes before the declared sh:message. pySHACL reports the declared message. Every other compared property equals the reviewed report."

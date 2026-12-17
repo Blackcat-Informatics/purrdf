@@ -102,9 +102,26 @@ fn cases(entry: &Value) -> Result<Vec<(String, String)>, EngineError> {
 }
 
 impl Triage {
-    /// The engines the ledger holds entries for.
-    pub fn engines(&self) -> impl Iterator<Item = &str> {
-        self.entries.iter().map(|entry| entry.engine.as_str())
+    /// Refuse a ledger that holds entries for an engine the run does not include.
+    ///
+    /// # Errors
+    /// Names the first ledger engine that is not among `engines`.
+    pub fn require_runs<'a>(
+        &self,
+        engines: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), EngineError> {
+        let known: Vec<&str> = engines.into_iter().collect();
+        match self
+            .entries
+            .iter()
+            .find(|entry| !known.contains(&entry.engine.as_str()))
+        {
+            Some(entry) => Err(EngineError::Triage(format!(
+                "the triage ledger names {}, which has no run",
+                entry.engine
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Read the ledger.

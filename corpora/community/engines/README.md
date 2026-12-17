@@ -86,8 +86,12 @@ either engine treats them.
 | `scoreboard.txt` | executions passed, failed and unsupported per profile |
 | `run.json` | the engine, the corpus catalog digest and the identity of what ran |
 
-The difference is the report's predicate and object pairs that only one side holds,
-with blank labels normalized, or the stated mismatch for a refusal or a result bag.
+The difference of a report is the lines only one side holds: the triples of each
+result, listed under the result's position in blank-free order, every blank node
+numbered by first occurrence, and each link from a blank node of the report to the
+source node it stands for, described by that node's named neighbours. The difference
+of a result bag is the stated mismatch and the produced rows, blank nodes numbered
+by first occurrence. A refusal or a crash keeps its stated mismatch.
 Engine blank labels are random, so a digest of the raw reply would differ between
 runs, and the difference does not.
 
@@ -98,9 +102,9 @@ acquisition recorded. The Python adapter is copied into the engine directory, so
 edit to the source in this repository after acquisition does not change what runs.
 A reused engine directory is verified on every run.
 
-The runs were taken against the corpus as committed with them, and a corpus change
-makes them stale. The test `every_recorded_run_is_triaged` ties each recorded run to
-the ledger.
+The test `every_recorded_run_is_triaged` ties each recorded run to the ledger, to
+the digest of the corpus catalog it was taken against, and to the committed pins,
+lock and shims, so a run that no longer matches them fails.
 
 ## Triage
 

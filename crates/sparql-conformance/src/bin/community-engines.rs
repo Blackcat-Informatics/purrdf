@@ -131,14 +131,9 @@ fn run(corpus: &Path, engine_directory: &Path, triage: &Path, output: &Path) -> 
         .verify(engine_directory)
         .map_err(|error| error.to_string())?;
     let triage = Triage::parse(&read(triage)?).map_err(|error| error.to_string())?;
-    if let Some(unknown) = triage
-        .engines()
-        .find(|name| !engines.engines.iter().any(|engine| engine.name == *name))
-    {
-        return Err(format!(
-            "the triage ledger names {unknown}, which has no run"
-        ));
-    }
+    triage
+        .require_runs(engines.engines.iter().map(|engine| engine.name.as_str()))
+        .map_err(|error| error.to_string())?;
     let identity = json::read_slice(
         &read(&engine_directory.join("identity.json"))?,
         json::Limits::DEFAULT,

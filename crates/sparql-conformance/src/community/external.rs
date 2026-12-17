@@ -21,7 +21,7 @@ use purrdf_lex::json::Value;
 use super::{
     Case, Corpus, Execution, ProducedReport, Selection, blank_labels, compare_produced,
     expected_observation, malformed, normalize_blank_labels, observation_of, read,
-    report_difference,
+    report_difference, rows_listing,
 };
 use crate::engines::{Adapter, Declared, Endpoint};
 use crate::run;
@@ -231,7 +231,7 @@ impl Corpus {
             message,
         };
         Ok(match kind {
-            "query-result" => self.observe_query_reply(case, reply, control)?,
+            "query-result" => self.observe_query_reply(case, reply, control, detail)?,
             "report" => self.observe_report_reply(case, selection, reply, control, detail)?,
             "inferences" => {
                 let delta = reply.get("result").and_then(Value::as_str).unwrap_or("");
@@ -263,6 +263,7 @@ impl Corpus {
         case: &Case<'_>,
         reply: &Value,
         control: &mut purrdf_core::CanonicalizationControl<'_>,
+        detail: &mut Option<String>,
     ) -> Result<Observation, String> {
         let spec = self.query_case(case)?;
         let crate::manifest::ExpectedResult::Srj(expected_path) = &spec.expected else {
@@ -282,17 +283,26 @@ impl Corpus {
                 });
             }
         };
-        Ok(observation_of(
+        let ordered = run::query_eval_is_ordered(&text);
+        let observation = observation_of(
             bag::compare_solutions(
                 &expected.variables,
                 &expected.rows,
                 &produced.variables,
                 &produced.rows,
-                run::query_eval_is_ordered(&text),
+                ordered,
                 control,
             ),
             "complete query bag equals the reviewed expectation",
-        ))
+        );
+        if observation.kind == OutcomeKind::Mismatch {
+            *detail = Some(format!(
+                "{}\nproduced rows:\n{}",
+                normalize_blank_labels(&observation.message),
+                rows_listing(&produced.variables, &produced.rows, ordered)
+            ));
+        }
+        Ok(observation)
     }
 
     fn observe_report_reply(
@@ -370,7 +380,10 @@ impl Corpus {
             };
             let graded = compare_produced(case, *law, &shapes_dataset, &produced, control);
             if matches!(graded, Err(GradeError::Mismatch(_))) {
-                *detail = Some(format!("mismatch\n{}", report_difference(case, &produced)?));
+                *detail = Some(format!(
+                    "mismatch\n{}",
+                    report_difference(case, &shapes_dataset, &produced)?
+                ));
             }
             graded
         })();

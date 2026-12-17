@@ -12,9 +12,9 @@ use std::path::PathBuf;
 use purrdf_conformance_kit::outcome::{OutcomeKind, Record};
 use purrdf_lex::json::record::FromJson;
 use purrdf_lex::json::{self, Value};
-use purrdf_sparql_conformance::community::Corpus;
+use purrdf_sparql_conformance::community::{Corpus, Evidence};
 use purrdf_sparql_conformance::engines::{
-    self, Adapter, Endpoint, EngineError, Pins, Reply, Triage, sha256_file,
+    self, Adapter, Endpoint, Engine, EngineError, Engines, Pins, Reply, Triage, sha256_file,
 };
 
 fn engines_root() -> PathBuf {
@@ -58,6 +58,10 @@ fn kind_reply(kind: &str, reason: Option<&str>) -> Value {
 }
 
 fn execute(adapter: &Canned, id: &str, profile: &str) -> Record {
+    execute_with_evidence(adapter, id, profile).0
+}
+
+fn execute_with_evidence(adapter: &Canned, id: &str, profile: &str) -> (Record, Option<Evidence>) {
     let corpus = corpus();
     let cases = corpus.cases().expect("cases");
     let case = cases
@@ -69,7 +73,7 @@ fn execute(adapter: &Canned, id: &str, profile: &str) -> Record {
     let execution = corpus
         .execute_external(case, profile, adapter, &mut control)
         .expect("the execution completes");
-    execution.0.records[0].clone()
+    (execution.0.records[0].clone(), execution.1)
 }
 
 /// The pinned lock is the file that ships, so an install cannot silently follow
@@ -192,8 +196,8 @@ fn http(address: &str, request: &str) -> String {
     reply
 }
 
-/// A declared SERVICE endpoint is answered from its own document; any other IRI is
-/// refused, so an engine cannot reach the network.
+/// A declared SERVICE endpoint is answered from its own document; any other IRI that
+/// reaches the endpoint is refused.
 #[test]
 fn the_endpoint_answers_declared_services_and_refuses_the_rest() {
     let document = purrdf::parse_dataset(
@@ -316,8 +320,8 @@ _:{id} <http://www.w3.org/ns/shacl#sourceConstraintComponent> <http://www.w3.org
     };
     let (b, c, a) = (label("recordB"), label("recordC"), label("recordA"));
     let report = format!("{report}{}{}", result("x0", &b), result("x1", &c));
-    let reply = |links: [(String, String); 2]| {
-        let (report, data, shapes) = (report.clone(), data.clone(), shapes.clone());
+    let reply_with = |report: String, links: [(String, String); 2]| {
+        let (data, shapes) = (data.clone(), shapes.clone());
         Canned {
             declared: &["shacl-20170720"],
             reply: Box::new(move |_| {
@@ -346,6 +350,7 @@ _:{id} <http://www.w3.org/ns/shacl#sourceConstraintComponent> <http://www.w3.org
             }),
         }
     };
+    let reply = |links: [(String, String); 2]| reply_with(report.clone(), links);
     let id = "empty-left-optional-blank-violating";
     let record = execute(
         &reply([(b.clone(), b.clone()), (c.clone(), c.clone())]),
@@ -353,13 +358,124 @@ _:{id} <http://www.w3.org/ns/shacl#sourceConstraintComponent> <http://www.w3.org
         "shacl-20170720",
     );
     assert!(record.passed, "{:?}", record.observed);
-    // The neighbour: a focus linked to the source node that does have a value.
-    let wrong = execute(
-        &reply([(b.clone(), a), (c.clone(), c.clone())]),
+    // A result triple that differs is named under the result that holds it.
+    let (_, other) = execute_with_evidence(
+        &reply_with(
+            report.replace("<http://example.org/Shape>", "<http://example.org/Other>"),
+            [(b.clone(), b.clone()), (c.clone(), c.clone())],
+        ),
         id,
         "shacl-20170720",
     );
-    assert!(!wrong.passed, "{:?}", wrong.observed);
+    let other = other.expect("a mismatch keeps its difference").difference;
+    assert!(
+        other.contains("produced only x1: result 0: <http://www.w3.org/ns/shacl#sourceShape> <http://example.org/Other>"),
+        "{other}"
+    );
+    // Two neighbours that are wrong in different ways: a focus linked to the source
+    // node that does have a value, and a different focus linked to it.
+    let (first, first_evidence) = execute_with_evidence(
+        &reply([(b.clone(), a.clone()), (c.clone(), c.clone())]),
+        id,
+        "shacl-20170720",
+    );
+    assert_eq!(
+        first.observed.kind,
+        OutcomeKind::Mismatch,
+        "{:?}",
+        first.observed
+    );
+    let (second, second_evidence) =
+        execute_with_evidence(&reply([(b.clone(), b), (c, a)]), id, "shacl-20170720");
+    assert_eq!(
+        second.observed.kind,
+        OutcomeKind::Mismatch,
+        "{:?}",
+        second.observed
+    );
+    let (first_evidence, second_evidence) = (
+        first_evidence.expect("a mismatch keeps its difference"),
+        second_evidence.expect("a mismatch keeps its difference"),
+    );
+    // The difference names the source link that is wrong.
+    assert!(
+        first_evidence.difference.contains("link "),
+        "{}",
+        first_evidence.difference
+    );
+    assert_ne!(first_evidence.digest, second_evidence.digest);
+    // A ledger that recorded the first failure refuses the second.
+    let ledger = Triage::parse(
+        format!(
+            r#"{{"contractVersion":1,"entries":[{{"engine":"e","profile":"shacl-20170720",
+            "classification":"engine-defect","clause":"https://www.w3.org/TR/x/#y","rationale":"why",
+            "cases":[{{"case":"{}","difference":"{}"}}]}}]}}"#,
+            first.case, first_evidence.digest
+        )
+        .as_bytes(),
+    )
+    .expect("ledger");
+    let observed = |digest: &str| engines::Disagreement {
+        engine: "e".to_owned(),
+        case: first.case.clone(),
+        profile: "shacl-20170720".to_owned(),
+        difference: digest.to_owned(),
+    };
+    assert!(
+        ledger
+            .assign("e", &[observed(&first_evidence.digest)])
+            .is_ok()
+    );
+    assert!(
+        ledger
+            .assign("e", &[observed(&second_evidence.digest)])
+            .is_err()
+    );
+}
+
+/// An engine directory is refused when an adapter is not the one recorded, and
+/// accepted when it is.
+#[test]
+fn an_adapter_that_is_not_the_recorded_one_is_refused() {
+    let directory = purrdf_testkit::temp_dir!("engine-identity-").expect("directory");
+    let adapter = directory.path().join("adapter.py");
+    std::fs::write(&adapter, "print('a')\n").expect("adapter");
+    let engines = Engines {
+        engines: vec![Engine {
+            name: "e".to_owned(),
+            label: "E".to_owned(),
+            program: PathBuf::from("python3"),
+            args: vec![],
+            adapter: adapter.clone(),
+            profiles: vec![],
+            timeout_seconds: 1,
+        }],
+    };
+    let recorded = sha256_file(&adapter).expect("digest");
+    std::fs::write(
+        directory.path().join("identity.json"),
+        format!(r#"{{"adapters":{{"e":"{recorded}"}}}}"#),
+    )
+    .expect("identity");
+    assert!(engines.verify(directory.path()).is_ok());
+    std::fs::write(&adapter, "print('changed')\n").expect("edit");
+    assert!(matches!(
+        engines.verify(directory.path()),
+        Err(EngineError::Digest { .. })
+    ));
+}
+
+/// A ledger entry for an engine that is not in the run is refused; a ledger whose
+/// engines all ran is accepted.
+#[test]
+fn a_triage_engine_with_no_run_is_refused() {
+    let ledger = Triage::parse(
+        br#"{"contractVersion":1,"entries":[{"engine":"e","profile":"p","classification":"engine-defect",
+        "clause":"https://www.w3.org/TR/x/#y","rationale":"why","cases":[{"case":"c","difference":"d"}]}]}"#,
+    )
+    .expect("ledger");
+    assert!(ledger.require_runs(["e", "other"]).is_ok());
+    assert!(ledger.require_runs(["other"]).is_err());
 }
 
 /// Every committed engine run is fully triaged and its evidence is whole: the
@@ -454,7 +570,16 @@ fn every_recorded_run_is_triaged() {
         );
 
         let run = read(directory.join("run.json"));
+        assert_eq!(
+            text(&run, "corpusCatalogSha256"),
+            sha256_file(&root.join("../catalog.json")).expect("catalog digest"),
+            "{name}: the run was taken against the committed corpus"
+        );
         let identity = run.get("identity").expect("identity");
+        assert_eq!(
+            text(identity, "jenaArchiveSha256"),
+            pins.jena.archive.sha256
+        );
         assert_eq!(text(identity, "pinsSha256"), hex_sha256(&pins_bytes));
         assert_eq!(
             text(identity, "requirementsSha256"),
@@ -469,6 +594,12 @@ fn every_recorded_run_is_triaged() {
                 "{name}: {file} is the shim the run used"
             );
         }
+        // The adapter that ran for pySHACL is the committed shim copied unchanged.
+        let adapters = identity.get("adapters").expect("adapters");
+        assert_eq!(
+            text(adapters, "pyshacl-0.40.1"),
+            text(shims, "pyshacl_adapter.py")
+        );
         runs += 1;
     }
     assert_eq!(runs, 2, "the pySHACL and Jena runs are both recorded");

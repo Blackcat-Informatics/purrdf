@@ -8,7 +8,8 @@
 The request is one JSON object on stdin and carries execution inputs only, never an
 expected result. The response is one JSON object on stdout. Comparison, capability
 decisions and EARL belong to the Rust runner. SERVICE requests reach the declared
-loopback endpoint through the standard `http_proxy` environment variable.
+loopback endpoint through the proxy environment variables the runner sets:
+`http_proxy`, `HTTP_PROXY`, `https_proxy`, `HTTPS_PROXY`, `all_proxy` and `ALL_PROXY`.
 """
 
 from __future__ import annotations

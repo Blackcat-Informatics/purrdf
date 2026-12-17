@@ -7,9 +7,9 @@
 //! endpoint, and the Jena adapter selects it as the default proxy, so an HTTP
 //! client that honours those settings sends a SERVICE request here in absolute
 //! form. A declared endpoint IRI is answered from that endpoint's independently
-//! parsed document; any other request is refused with a 403. The guarantee is
-//! that routing, not a network sandbox: an engine that ignored proxy settings
-//! could still open a socket of its own, and neither pinned engine does.
+//! parsed document; any other request that reaches the endpoint is refused with a
+//! 403. The guarantee is that routing, not a network sandbox: an engine that
+//! ignores its proxy settings is not stopped.
 
 use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Write};

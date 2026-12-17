@@ -1294,49 +1294,252 @@ pub(crate) fn normalize_blank_labels(text: &str) -> String {
     normalized
 }
 
-/// The triples of a report whose object is not a blank node, as a multiset of
-/// predicate and object spellings with blank labels normalized.
-fn report_signature(dataset: &RdfDataset) -> BTreeMap<String, usize> {
-    let mut signature = BTreeMap::new();
-    for quad in dataset.quads() {
-        let object = dataset.term_value(quad.o);
-        if matches!(object, TermValue::Blank { .. }) {
-            continue;
-        }
-        let line = normalize_blank_labels(&format!("{:?} {object:?}", dataset.term_value(quad.p)));
-        *signature.entry(line).or_insert(0) += 1;
+/// Blank nodes numbered by first occurrence, so a listing does not depend on the
+/// labels a producer minted.
+#[derive(Default)]
+struct Blanks(BTreeMap<String, usize>);
+
+impl Blanks {
+    fn name(&mut self, label: &str) -> String {
+        let next = self.0.len() + 1;
+        format!("_:b{}", *self.0.entry(label.to_owned()).or_insert(next))
     }
-    signature
+}
+
+/// A term's spelling with each blank node named by `name`.
+fn show(term: &TermValue, name: &mut dyn FnMut(&str) -> String) -> String {
+    match term {
+        TermValue::Blank { label, .. } => name(label),
+        TermValue::Iri(iri) => format!("<{iri}>"),
+        TermValue::Literal {
+            lexical_form,
+            datatype,
+            language,
+            ..
+        } => {
+            // A message can quote a source blank node by the producer's own label.
+            let lexical = normalize_blank_labels(lexical_form);
+            language.as_ref().map_or_else(
+                || format!("{lexical:?}^^<{datatype}>"),
+                |language| format!("{lexical:?}@{language}"),
+            )
+        }
+        TermValue::Triple { .. } => format!("{term:?}"),
+    }
+}
+
+/// The rows of a produced result bag, one per line, with blank nodes numbered by
+/// first occurrence. An unordered bag is sorted by its blank-free spelling first,
+/// so the listing does not depend on the order the engine answered in.
+pub(crate) fn rows_listing(
+    variables: &[String],
+    rows: &[Vec<Option<TermValue>>],
+    ordered: bool,
+) -> String {
+    let spell = |row: &Vec<Option<TermValue>>, name: &mut dyn FnMut(&str) -> String| {
+        variables
+            .iter()
+            .zip(row)
+            .map(|(variable, value)| {
+                value.as_ref().map_or_else(
+                    || format!("?{variable}=-"),
+                    |value| format!("?{variable}={}", show(value, name)),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut keyed: Vec<(String, &Vec<Option<TermValue>>)> = rows
+        .iter()
+        .map(|row| (spell(row, &mut |_| "_".to_owned()), row))
+        .collect();
+    if !ordered {
+        keyed.sort_by(|left, right| left.0.cmp(&right.0));
+    }
+    let mut blanks = Blanks::default();
+    keyed
+        .iter()
+        .map(|(_, row)| spell(row, &mut |label| blanks.name(label)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What a source blank node is, by its blank-free neighbours: the predicate and
+/// object of each triple it starts and the subject and predicate of each triple
+/// that reaches it from a named node.
+fn describe_source(dataset: &RdfDataset, label: &str) -> String {
+    let is = |id: TermId| matches!(dataset.term_value(id), TermValue::Blank { label: found, .. } if found == label);
+    let mut parts = Vec::new();
+    for quad in dataset.quads() {
+        if is(quad.s) && !matches!(dataset.term_value(quad.o), TermValue::Blank { .. }) {
+            parts.push(format!(
+                "has {} {}",
+                show(&dataset.term_value(quad.p), &mut |_| "_".to_owned()),
+                show(&dataset.term_value(quad.o), &mut |_| "_".to_owned())
+            ));
+        }
+        if is(quad.o) && !matches!(dataset.term_value(quad.s), TermValue::Blank { .. }) {
+            parts.push(format!(
+                "reached from {} by {}",
+                show(&dataset.term_value(quad.s), &mut |_| "_".to_owned()),
+                show(&dataset.term_value(quad.p), &mut |_| "_".to_owned())
+            ));
+        }
+    }
+    parts.sort();
+    parts.join("; ")
+}
+
+/// A report as comparable lines: the triples of each result under the result's
+/// position in blank-free order, every blank node numbered by first occurrence,
+/// and each blank-node link to a source with what that source node is.
+fn report_listing(
+    report: &RdfDataset,
+    links: &[BlankCorrespondence],
+    data: &RdfDataset,
+    shapes: &RdfDataset,
+) -> Vec<String> {
+    // What each linked report blank node stands for, so two results that differ
+    // only in their blank nodes still have a fixed order.
+    let linked: BTreeMap<&str, String> = links
+        .iter()
+        .map(|link| {
+            let (role, source) = match link.source_role {
+                SourceRole::DataGraph => ("data", describe_source(data, &link.source.label)),
+                SourceRole::ShapesGraph => ("shapes", describe_source(shapes, &link.source.label)),
+            };
+            (
+                link.report.label.as_str(),
+                format!("the {role} node that {source}"),
+            )
+        })
+        .collect();
+    let anonymous = |term: TermId| {
+        show(&report.term_value(term), &mut |label| {
+            linked
+                .get(label)
+                .map_or_else(|| "_".to_owned(), |what| format!("_[{what}]"))
+        })
+    };
+    let anonymous_subject = anonymous;
+    let mut by_subject: BTreeMap<TermId, Vec<(String, TermId, TermId)>> = BTreeMap::new();
+    let mut results = BTreeSet::new();
+    for quad in report.quads() {
+        if matches!(report.term_value(quad.p), TermValue::Iri(iri) if iri == sh::RESULT) {
+            results.insert(quad.o);
+        }
+        by_subject.entry(quad.s).or_default().push((
+            format!("{} {}", anonymous(quad.p), anonymous(quad.o)),
+            quad.p,
+            quad.o,
+        ));
+    }
+    let mut ordered: Vec<(bool, String, TermId)> = by_subject
+        .iter_mut()
+        .map(|(subject, triples)| {
+            triples.sort_by(|left, right| left.0.cmp(&right.0));
+            let key = std::iter::once(anonymous_subject(*subject))
+                .chain(triples.iter().map(|triple| triple.0.clone()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (results.contains(subject), key, *subject)
+        })
+        .collect();
+    ordered.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+    let mut blanks = Blanks::default();
+    let mut lines = Vec::new();
+    let mut position = 0;
+    for (is_result, _, subject) in &ordered {
+        let owner = if *is_result {
+            position += 1;
+            format!("result {}", position - 1)
+        } else {
+            show(&report.term_value(*subject), &mut |label| {
+                blanks.name(label)
+            })
+        };
+        for (_, predicate, object) in &by_subject[subject] {
+            lines.push(format!(
+                "{owner}: {} {}",
+                show(&report.term_value(*predicate), &mut |_| "_".to_owned()),
+                show(&report.term_value(*object), &mut |label| blanks.name(label))
+            ));
+        }
+    }
+    for link in links {
+        lines.push(format!(
+            "link {} is {}",
+            blanks.name(&link.report.label),
+            linked[link.report.label.as_str()]
+        ));
+    }
+    lines
 }
 
 /// How a produced report differs from the case's reviewed expected report: the
-/// predicate/object pairs present in only one of them, with their counts.
-fn report_difference(case: &Case<'_>, produced: &ProducedReport<'_>) -> Result<String, GradeError> {
+/// lines present in only one of the two listings, with their counts.
+fn report_difference(
+    case: &Case<'_>,
+    shapes: &RdfDataset,
+    produced: &ProducedReport<'_>,
+) -> Result<String, GradeError> {
     let manifest_dataset = &case.document.dataset;
     let reader = Reader {
         dataset: manifest_dataset,
         graph: GraphMatch::Default,
     };
     let root = report_root_in(manifest_dataset, reader.one(case.entry, mf::RESULT)?)?;
-    let expected = report_signature(&*report::extract_report(manifest_dataset, root)?);
-    let actual = report_signature(produced.dataset);
+    let expected = report::extract_report(manifest_dataset, root)?;
+    let expected_links = report::expected_source_correspondence(
+        &expected,
+        &[
+            SourceContext {
+                dataset: manifest_dataset,
+                role: SourceRole::DataGraph,
+                domain: DATA_SOURCE,
+            },
+            SourceContext {
+                dataset: shapes,
+                role: SourceRole::ShapesGraph,
+                domain: SHAPES_SOURCE,
+            },
+        ],
+    )?;
+    let expected = report_listing(&expected, &expected_links, manifest_dataset, shapes);
+    let actual = report_listing(
+        produced.dataset,
+        &produced.links,
+        produced.data,
+        produced.shapes,
+    );
+    let count = |lines: &[String]| {
+        let mut counts = BTreeMap::new();
+        for line in lines {
+            *counts.entry(line.clone()).or_insert(0_usize) += 1;
+        }
+        counts
+    };
+    let (want, got) = (count(&expected), count(&actual));
     let mut lines = Vec::new();
-    for key in expected
+    for key in want
         .keys()
-        .chain(actual.keys().filter(|key| !expected.contains_key(*key)))
+        .chain(got.keys().filter(|key| !want.contains_key(*key)))
     {
-        let (want, got) = (
-            expected.get(key).copied().unwrap_or(0),
-            actual.get(key).copied().unwrap_or(0),
+        let (wanted, found) = (
+            want.get(key).copied().unwrap_or(0),
+            got.get(key).copied().unwrap_or(0),
         );
-        if want > got {
-            lines.push(format!("expected only x{}: {key}", want - got));
-        } else if got > want {
-            lines.push(format!("produced only x{}: {key}", got - want));
+        if wanted > found {
+            lines.push(format!("expected only x{}: {key}", wanted - found));
+        } else if found > wanted {
+            lines.push(format!("produced only x{}: {key}", found - wanted));
         }
     }
     if lines.is_empty() {
-        lines.push("the same predicate/object pairs; the blank-node structure differs".to_owned());
+        lines.push(
+            "the report listings and source links are equal; the difference lies outside them"
+                .to_owned(),
+        );
     }
     Ok(lines.join("\n"))
 }

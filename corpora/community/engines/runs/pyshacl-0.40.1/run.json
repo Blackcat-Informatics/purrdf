@@ -9,11 +9,11 @@
     "requirementsSha256": "640d0f88d19e46c6c272af87ce22904bdc0105913b71c7ec119e8d950c6446c9",
     "adapters": {
       "jena-6.2.0": "b45ee27ccfaa69bf49551c02e2a206ffc9ecfaa57240353a1f7fc107f40b52e0",
-      "pyshacl-0.40.1": "9bd4d660439650301cae82de14a37d05343074d92280cca753865bb209e8e4f7"
+      "pyshacl-0.40.1": "1189b406f65e3c1b8468658a86c33be421d32ae32955a28988b67387f8c31871"
     },
     "shimSources": {
       "JenaAdapter.java": "c70ba64848a9781009aa0fdaf47ed6a58d4b6dd904d56c896152424afaf1a282",
-      "pyshacl_adapter.py": "9bd4d660439650301cae82de14a37d05343074d92280cca753865bb209e8e4f7"
+      "pyshacl_adapter.py": "1189b406f65e3c1b8468658a86c33be421d32ae32955a28988b67387f8c31871"
     }
   }
 }
