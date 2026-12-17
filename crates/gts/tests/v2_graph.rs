@@ -27,6 +27,8 @@ mod log_records;
 mod registry;
 use log_records::log_records;
 
+const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
+
 fn second(bytes: &[u8]) -> RdfGraph<'_> {
     second_at_capacity(bytes, ReadCapacity::default())
 }
@@ -42,7 +44,7 @@ fn relink_frame(bytes: &mut [u8], predecessor: &[u8; 32]) -> [u8; 32] {
     let item = Item::first(bytes).unwrap().unwrap();
     let frame = item.frame().unwrap().unwrap();
     let identifier = frame
-        .check_link(predecessor, None)
+        .check_link(predecessor, None, REGISTRY)
         .computed_identifier
         .unwrap();
     let end = item.bytes().len() - frame.field(FrameField::Signatures).len();
@@ -304,7 +306,7 @@ fn assert_stream_profile_wire(wire: &[u8], access: u64, overlong: bool) {
         panic!("expected one segment");
     };
     let segment = segment.as_array().unwrap();
-    assert_eq!(record[1], Value::from(2_u64));
+    assert_eq!(record[1], Value::from(3_u64));
     assert_eq!(segment[5], Value::Array(vec![2_u64.into(), 1_u64.into()]));
     assert_eq!(segment[7], Value::Array(vec![2_u64.into(), 3_u64.into()]));
     assert_eq!(record[3].as_array().unwrap()[10], Value::from(access));
@@ -2212,8 +2214,10 @@ fn a_future_critical_type_stops_the_fold_without_counting_as_unopened() {
     let start = opener.bytes().len();
     let following = start + Item::first(&bytes[start..]).unwrap().unwrap().bytes().len();
     assert_eq!(&bytes[start..start + 3], &[0x8b, 2, FrameType::Blob as u8]);
-    bytes[start + 2] = 23;
-    bytes[start + 3] = 0xf5;
+    // Type 27 is the first code no registry assigns; it needs a two-byte head.
+    bytes.splice(start + 2..start + 3, [0x18, 27]);
+    bytes[start + 4] = 0xf5;
+    let following = following + 1;
     let previous = relink_frame(&mut bytes[start..], &header);
     relink_frame(&mut bytes[following..], &previous);
 
@@ -2232,7 +2236,7 @@ fn a_future_critical_type_stops_the_fold_without_counting_as_unopened() {
             .any(|error| error.offset == start
                 && matches!(
                     error.failure,
-                    ReadFailure::UnknownFrame(UnknownFrameType::Critical(23))
+                    ReadFailure::UnknownFrame(UnknownFrameType::Critical(27))
                 ))
     );
     assert_eq!(graph.stopped_frames, [following]);
@@ -2927,7 +2931,7 @@ fn whole_file_result_body_matches_the_minimal_committed_segment() {
         })
         .unwrap();
     let prefix = concat!(
-        "8702028682010582020882030282040582050b8206118b1a040000001a040000001b0000010000000000",
+        "8702038682010582020882030282040582050b8206118b1a040000001a040000001b0000010000000000",
         "1b00000100000000001a040000001b0000001000000000",
         "1a040000001b00000020000000001b00000020000000001b0000002000000000018101828080"
     );
@@ -4125,7 +4129,7 @@ fn a_parity_candidate_resumes_across_a_lost_item_and_repairs_its_bytes() {
     assert_eq!(graph.repaired.as_deref(), Some(intact.as_slice()));
 
     let mut limits = ReadLimits::default();
-    limits.second_generation_nesting_depth = 3;
+    limits.second_generation_nesting_depth = 4;
     let ReadGraph::Second(graph) = read_with_limits(&damaged, limits).unwrap() else {
         panic!("the bounded reader admits the parity candidate at its structural depth");
     };
@@ -4135,8 +4139,8 @@ fn a_parity_candidate_resumes_across_a_lost_item_and_repairs_its_bytes() {
     assert!(matches!(
         error.failure,
         ReadFailure::ItemDepth {
-            required: 3,
-            limit: 2,
+            required: 4,
+            limit: 3,
             ..
         }
     ));
@@ -4148,7 +4152,7 @@ fn a_parity_candidate_resumes_across_a_lost_item_and_repairs_its_bytes() {
     let mut with_decoy = damaged[..=index_offset].to_vec();
     with_decoy.extend_from_slice(&decoy);
     with_decoy.extend_from_slice(&damaged[index_offset + 1..]);
-    limits.second_generation_nesting_depth = 3;
+    limits.second_generation_nesting_depth = 4;
     let ReadGraph::Second(graph) = read_with_limits(&with_decoy, limits).unwrap() else {
         panic!("a non-parity decoy must not preempt the later parity candidate");
     };
@@ -4314,7 +4318,7 @@ fn recovery_accepts_whichever_valid_candidate_is_earlier() {
     assert_eq!(opener.offset, index + 1);
 
     let mut limits = ReadLimits::default();
-    limits.second_generation_nesting_depth = 3;
+    limits.second_generation_nesting_depth = 4;
     let ReadGraph::Second(graph) = read_with_limits(&resync_first, limits).unwrap() else {
         panic!("the bounded reader admits the later resync opener at its structural depth");
     };
@@ -4324,8 +4328,8 @@ fn recovery_accepts_whichever_valid_candidate_is_earlier() {
     assert!(matches!(
         error.failure,
         ReadFailure::ItemDepth {
-            required: 3,
-            limit: 2,
+            required: 4,
+            limit: 3,
             ..
         }
     ));
@@ -4664,7 +4668,7 @@ fn generation_detection_bounds_opener_bytes_work_and_depth() {
     ));
 
     let nested_arrays = 4;
-    let exact_depth = nested_arrays + 1;
+    let exact_depth = nested_arrays + 2;
     let mut deep_opener = vec![0xa2, 0x61, b'a'];
     deep_opener.extend(std::iter::repeat_n(0x81, nested_arrays));
     deep_opener.extend_from_slice(&[0x00, 0x61, b'v', 0x01]);
@@ -4703,30 +4707,30 @@ fn generation_detection_bounds_opener_bytes_work_and_depth() {
     ));
 
     let recovered = include_bytes!("fixtures/v2/P1/resync-first-byte-foreign.whole.bin");
-    limits.detection.nesting_depth = 2;
+    limits.detection.nesting_depth = 3;
     assert!(matches!(
         read_with_limits(recovered, limits).unwrap(),
         ReadGraph::Second(_)
     ));
-    limits.detection.nesting_depth = 1;
+    limits.detection.nesting_depth = 2;
     let error = read_with_limits(recovered, limits).unwrap_err();
     assert!(matches!(
         error.failure,
         ReadFailure::DetectionDepth {
-            required: 2,
-            limit: 1,
+            required: 3,
+            limit: 2,
             ..
         }
     ));
 
-    limits.detection.nesting_depth = 2;
-    limits.second_generation_nesting_depth = 1;
+    limits.detection.nesting_depth = 3;
+    limits.second_generation_nesting_depth = 2;
     let error = read_with_limits(recovered, limits).unwrap_err();
     assert!(matches!(
         error.failure,
         ReadFailure::ItemDepth {
-            required: 2,
-            limit: 1,
+            required: 3,
+            limit: 2,
             ..
         }
     ));
@@ -4748,7 +4752,7 @@ fn bounded_recovery_and_body_framing_apply_their_nesting_limits() {
     damaged[opener_len..opener_len + held_len].copy_from_slice(&deep_held);
 
     let mut limits = ReadLimits::default();
-    limits.detection.nesting_depth = held_depth;
+    limits.detection.nesting_depth = held_depth + 1;
     assert!(matches!(
         read_with_limits(source, limits).unwrap(),
         ReadGraph::Second(_)
@@ -4767,7 +4771,7 @@ fn bounded_recovery_and_body_framing_apply_their_nesting_limits() {
     assert!(matches!(
         &error.failure,
         ReadFailure::DetectionDepth { required, limit, .. }
-            if *required == held_depth && *limit == held_depth - 1
+            if *required == held_depth + 1 && *limit == held_depth
     ));
 
     let mut body = include_bytes!("fixtures/v2/P1/header-minimal.bin").to_vec();
@@ -4775,7 +4779,7 @@ fn bounded_recovery_and_body_framing_apply_their_nesting_limits() {
     body.extend(std::iter::repeat_n(0x81, body_depth));
     body.push(0);
     limits = ReadLimits::default();
-    limits.second_generation_nesting_depth = body_depth;
+    limits.second_generation_nesting_depth = body_depth + 1;
     assert!(matches!(
         read_with_limits(&body, limits).unwrap(),
         ReadGraph::Second(_)
@@ -4785,21 +4789,16 @@ fn bounded_recovery_and_body_framing_apply_their_nesting_limits() {
     assert!(matches!(
         &error.failure,
         ReadFailure::ItemDepth { required, limit, .. }
-            if *required == body_depth && *limit == body_depth - 1
+            if *required == body_depth + 1 && *limit == body_depth
     ));
     let cause = std::error::Error::source(&error)
         .and_then(|source| source.downcast_ref::<StructuralError>())
         .expect("the native item depth refusal remains inspectable");
-    assert_eq!(
-        cause.kind(),
-        DecodeErrorKind::Depth {
-            limit: body_depth - 1
-        }
-    );
+    assert_eq!(cause.kind(), DecodeErrorKind::Depth { limit: body_depth });
 
     let opener = include_bytes!("fixtures/v2/P1/header-minimal.bin");
     limits = ReadLimits::default();
-    limits.second_generation_nesting_depth = 2;
+    limits.second_generation_nesting_depth = 3;
     assert!(matches!(
         read_with_limits(opener, limits).unwrap(),
         ReadGraph::Second(_)
@@ -4809,8 +4808,8 @@ fn bounded_recovery_and_body_framing_apply_their_nesting_limits() {
     assert!(matches!(
         error.failure,
         ReadFailure::ItemDepth {
-            required: 2,
-            limit: 1,
+            required: 3,
+            limit: 2,
             ..
         }
     ));
@@ -4940,7 +4939,7 @@ fn unopened_read_result_records_the_used_capabilities_and_inputs() {
     let mut bytes = Vec::new();
     result.write_read_result(&mut bytes).unwrap();
     let expected = concat!(
-        "8702028682010582020882030282040582050b8206118b0102031903e8040506070809",
+        "8702038682010582020882030282040582050b8206118b0102031903e8040506070809",
         "01810182815820",
         "1010101010101010101010101010101010101010101010101010101010101010",
         "81835820",
@@ -5597,7 +5596,7 @@ fn a_later_commit_exempts_rows_from_the_broken_link_rule() {
         .unwrap()
         .unwrap();
     let identifier = changed
-        .check_link(predecessor, None)
+        .check_link(predecessor, None, REGISTRY)
         .computed_identifier
         .unwrap();
     let identifier_end = wrong_payload.len() - 1;

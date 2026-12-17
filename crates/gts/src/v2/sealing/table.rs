@@ -3,7 +3,7 @@
 
 //! Segment-local P8 key table and lazy recipient resolution.
 
-use super::{SealingInputs, SegmentKey, WrappedKey};
+use super::{SealingInputs, SegmentKey, WrapError, WrappedKey};
 use crate::v2::fields::{Fields, copy_bytes, push};
 use crate::v2::read::Credit;
 use crate::v2::{MalformedReason, ReadFailure, StageTag, WireError};
@@ -356,12 +356,26 @@ impl<'a> KeyTable<'a> {
                 let Some(key) = inputs.recipients.get(&wrap.recipient) else {
                     continue;
                 };
-                if let Some(credit) = credit.as_deref_mut() {
-                    credit
-                        .debit(UNWRAP_UNITS, StageTag::SealedKeyResolution)
-                        .map_err(ReadFailure::Stopped)?;
-                }
-                match key.unwrap_key(opener, &entry.id, &wrap.packet) {
+                let unwrapped = match credit.as_deref_mut() {
+                    Some(credit) => {
+                        credit.debit_operation(
+                            (StageTag::SealedKeyResolution, opener, &entry.id, wrap.entry),
+                            UNWRAP_UNITS,
+                        )?;
+                        if let Some(kept) = credit.unwrapped(opener, &entry.id, wrap.entry) {
+                            kept.clone().ok_or(WrapError)
+                        } else {
+                            let result = key.unwrap_key(opener, &entry.id, &wrap.packet);
+                            credit.keep_unwrapped(
+                                (opener, &entry.id, wrap.entry),
+                                result.as_ref().ok().cloned(),
+                            )?;
+                            result
+                        }
+                    }
+                    None => key.unwrap_key(opener, &entry.id, &wrap.packet),
+                };
+                match unwrapped {
                     Ok(candidate) => {
                         if let Some(existing) = &entry.key {
                             conflict |= existing.raw != candidate.raw;

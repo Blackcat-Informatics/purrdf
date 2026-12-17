@@ -176,6 +176,7 @@ pub fn append_cosigned_commit_with_mode<'a>(
 struct Prefix {
     opener: Digest,
     head: Digest,
+    registry: NonZeroU64,
     range: Range,
 }
 
@@ -193,6 +194,7 @@ impl Prefix {
         Ok(Self {
             opener,
             head: opener,
+            registry: version,
             range: Range::new(&opener),
         })
     }
@@ -236,8 +238,9 @@ fn walk_prefix(bytes: &[u8]) -> Result<Prefix, CoSignError> {
             _ => {
                 if let (Ok(prefix), Some(frame)) = (&mut prefix, &current.frame) {
                     let witness = next.as_ref().and_then(|item| item.frame.as_ref());
-                    if let Some(identifier) =
-                        frame.check_link(&prefix.head, witness).effective_identifier
+                    if let Some(identifier) = frame
+                        .check_link(&prefix.head, witness, prefix.registry)
+                        .effective_identifier
                     {
                         prefix
                             .range

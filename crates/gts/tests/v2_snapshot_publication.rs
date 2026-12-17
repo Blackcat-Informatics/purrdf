@@ -900,8 +900,8 @@ fn registry_controls_the_native_type_and_critical_flag() {
             Some(FrameType::Snapshot),
             Some(MalformedReason::ForbiddenCombination),
         ),
-        (2, false, None, Some(MalformedReason::UnregisteredValue)),
-        (2, true, None, Some(MalformedReason::UnregisteredValue)),
+        (2, false, None, Some(MalformedReason::ForbiddenCombination)),
+        (2, true, None, Some(MalformedReason::ForbiddenCombination)),
     ] {
         let mut bytes = item.bytes().to_vec();
         bytes[3] = if critical { 0xf5 } else { 0xf4 };

@@ -3,6 +3,9 @@
 
 # P11 certification vectors
 
+[admission](admission.json) separates P7 structural findings from explicit
+verification. A named negative case uses the edits of `negative.json`.
+
 [manifest.json](manifest.json) describes four complete generation 2 files. The aligned file
 contains one ML-DSA-87 certification and an empty on-wire CRL list. Supply the DER CRL named
 by `aligned_crls` from the caller. The three archival files exercise genesis, renewal after an

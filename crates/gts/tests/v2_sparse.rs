@@ -217,7 +217,7 @@ fn assert_sparse_record(answer: &RangeAnswer<'_>, frozen_fields: &str) {
     answer.write_answer(&mut record).unwrap();
     // The fixtures declare reader registry one. Check this reader's
     // registry separately and compare every other field byte for byte.
-    assert_eq!(&record[..2], &[0x87, 2]);
+    assert_eq!(&record[..2], &[0x87, 3]);
     assert_eq!(
         &record[2..],
         purrdf_hash::hex::decode(frozen_fields).unwrap()
