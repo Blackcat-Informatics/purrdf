@@ -101,10 +101,12 @@ fn closes_segment(
     if items_left == 0 {
         return (tail.is_empty() && declared_end).then_some(false);
     }
-    let first = |bytes| match depth {
-        Some(limit) => Item::first_with_depth(bytes, limit),
-        None => Item::first(bytes),
-    };
+    // No scan here stands deeper than the format admits, whatever bound the
+    // reader supplies.
+    let limit = depth.map_or(crate::v2::NESTING_LIMIT, |depth| {
+        depth.min(crate::v2::NESTING_LIMIT)
+    });
+    let first = |bytes| Item::first_with_depth(bytes, limit);
     // A depth refusal withholds the judgement, as a torn item does.
     let commit = match first(tail) {
         Ok(Some(item)) => item,
