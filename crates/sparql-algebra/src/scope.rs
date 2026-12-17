@@ -710,3 +710,64 @@ where
     pending.release_admitted(memory)?;
     Ok(found)
 }
+
+impl purrdf_hash::error::StructuredError for ScopeHazard {
+    purrdf_hash::error_visit! {
+        HiddenObservation => "scope-hazard-hidden-observation" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ObserverRole {
+    purrdf_hash::error_visit! {
+        Projection => "observer-projection" {},
+        GroupKey => "observer-group-key" {},
+        AggregateOutput => "observer-aggregate-output" {},
+        BindTarget => "observer-bind-target" {},
+        UnfoldElement => "observer-unfold-element" {},
+        UnfoldCompanion => "observer-unfold-companion" {},
+        ExpressionRead => "observer-expression-read" {},
+        BoundTest => "observer-bound-test" {},
+        TemplateSubject => "observer-template-subject" {},
+        TemplatePredicate => "observer-template-predicate" {},
+        TemplateObject => "observer-template-object" {},
+        TemplateGraph => "observer-template-graph" {},
+        DescribeTarget => "observer-describe-target" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ScopeRegion {
+    purrdf_hash::error_visit! {
+        Pattern => "scope-region-pattern" {},
+        Template => "scope-region-template" {},
+        Description => "scope-region-description" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ScopeSite {
+    purrdf_hash::error_visit! {
+        @record self { region, item, node, slot } => "scope-site" {
+            "region" => Record(&self.region),
+            "item" => Unsigned(self.item as u128),
+            "node" => Unsigned(self.node as u128),
+            "slot" => Unsigned(self.slot as u128),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ScopeError {
+    purrdf_hash::error_visit! {
+        @record self { hazard, role, site, identity } => "scope" {
+            "hazard" => Record(&self.hazard),
+            "role" => Record(&self.role),
+            "site" => Record(&self.site),
+            "identity" => Text(self.identity.as_str()),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ScopeValidationError {
+    purrdf_hash::error_visit! {
+        Scope(cause) => "scope-validation-scope" { "cause" => Cause(cause) },
+        Storage(cause) => "scope-validation-storage" { "cause" => Cause(cause) },
+    }
+}

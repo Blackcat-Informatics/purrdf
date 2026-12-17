@@ -22,15 +22,4 @@ purrdf-rdf::ParseRefusal
 purrdf-retrieval::EmbeddingError
 purrdf-retrieval::FallibleSearchError
 purrdf-slice::UnknownLegacyModality
-purrdf-sparql-algebra::CarrierError
-purrdf-sparql-algebra::ScopeError
-purrdf-sparql-algebra::ScopeValidationError
-purrdf-sparql-algebra::ValidationError
-purrdf-sparql-eval::CallReadRefusal
-purrdf-sparql-eval::EvaluationFailure
-purrdf-sparql-eval::HostSourceInstalled
-purrdf-sparql-eval::HostSourceMissing
-purrdf-validate::CoordinateInputError
-purrdf-validate::GovernorPartsError
-purrdf-validate::UnknownXPathRegex
 purrdf-zstd::ParameterError

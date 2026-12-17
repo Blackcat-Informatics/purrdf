@@ -2882,6 +2882,13 @@ pub(crate) fn function_keyword(f: &Function) -> Option<&'static str> {
     })
 }
 
+impl purrdf_hash::error::StructuredError for CarrierError {
+    purrdf_hash::error_visit! {
+        Parse(cause) => "carrier-parse" { "cause" => Cause(cause) },
+        Storage(cause) => "carrier-storage" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

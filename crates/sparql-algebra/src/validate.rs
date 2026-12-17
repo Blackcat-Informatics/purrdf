@@ -896,6 +896,14 @@ fn check_path<S: Admission + ?Sized>(
     Ok(())
 }
 
+impl purrdf_hash::error::StructuredError for ValidationError {
+    purrdf_hash::error_visit! {
+        Invalid(message) => "algebra-invalid" { "message" => Text(message) },
+        Scope(cause) => "algebra-scope" { "cause" => Cause(cause) },
+        Storage(cause) => "algebra-storage" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::SparqlParser;

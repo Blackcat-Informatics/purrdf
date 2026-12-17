@@ -8286,6 +8286,14 @@ fn resolve_governed_with_prefix<D: DatasetView + Sync, R>(
     ))
 }
 
+impl purrdf_hash::error::StructuredError for EvaluationFailure {
+    purrdf_hash::error_visit! {
+        Diagnostic(cause) => "evaluation-failure-diagnostic" { "cause" => Cause(cause) },
+        RetainedDiagnostic(cause) => "evaluation-failure-retained-diagnostic" { "cause" => Cause(cause) },
+        Evaluation(cause) => "evaluation-failure-evaluation" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 // The compatibility tests still name both `ShaclPrebinding` values.
 #[allow(deprecated)]
