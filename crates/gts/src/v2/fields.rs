@@ -294,9 +294,22 @@ impl<'a> Fields<'a> {
         registry: NonZeroU64,
         known: u64,
     ) -> Result<NonZeroU64, WireError> {
+        self.registry_value_as(registry, known, REGISTRY_VERSION)
+    }
+
+    /// A value of a registry the reader of version `reader` implements, in a
+    /// segment of `registry` (P1 2.7): a value other than `known` is
+    /// unregistered where the segment is not above the reader, and is left to
+    /// the table of 3.3 where it is.
+    pub(super) fn registry_value_as(
+        &mut self,
+        registry: NonZeroU64,
+        known: u64,
+        reader: u64,
+    ) -> Result<NonZeroU64, WireError> {
         let offset = self.offset();
         let value = self.positive(MalformedReason::UnregisteredValue)?;
-        if registry.get() <= REGISTRY_VERSION && value.get() != known {
+        if registry.get() <= reader && value.get() != known {
             return Err(WireError::new(MalformedReason::UnregisteredValue, offset));
         }
         Ok(value)

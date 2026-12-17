@@ -17,7 +17,7 @@ use super::stored_reference::{NoTargets, ReferenceTargets};
 use super::{
     CommitClaim, DIGEST_LENGTH, FRAME_FIELDS, LinkCheck, LinkState, MalformedReason, PayloadBudget,
     PayloadCheck, PayloadResourceError, PayloadState, REGISTRY_VERSION, ReadFailure, StoredState,
-    WireError,
+    VERSION_ONE, WireError,
 };
 
 /// Frame types of GTS registry version 1.
@@ -690,7 +690,7 @@ impl<'a> FrameEnvelope<'a> {
         };
         let malformed = envelope_error;
         let framing_error =
-            self.framing_error(frame_type, (critical, transparent), &link, signature_error);
+            self.framing_error(frame_type, (critical, transparent), &link, registry);
         let later_unknown = match (later_value, frame_type, critical) {
             (Some(_), Ok(code), Ok(critical)) if malformed.is_none() => Some(if critical {
                 UnknownFrameType::Critical(code)
@@ -728,7 +728,7 @@ impl<'a> FrameEnvelope<'a> {
         frame_type: Result<u64, WireError>,
         flags: (Result<bool, WireError>, Result<bool, WireError>),
         link: &LinkCheck,
-        signature_error: Option<WireError>,
+        registry: NonZeroU64,
     ) -> Option<WireError> {
         let code = match frame_type {
             Ok(code) => code,
@@ -765,8 +765,8 @@ impl<'a> FrameEnvelope<'a> {
         }
         self.check_framing_identity()
             .err()
-            .or_else(|| self.framing_payload_wire().grammar_error())
-            .or(signature_error)
+            .or_else(|| self.framing_payload_wire(registry).grammar_error())
+            .or_else(|| self.check_signatures_as(registry, VERSION_ONE).err())
             .or(link.identifier_error)
     }
 
@@ -873,8 +873,18 @@ impl<'a> FrameEnvelope<'a> {
     }
 
     pub(super) fn check_signatures(&self, registry: NonZeroU64) -> Result<(), WireError> {
+        self.check_signatures_as(registry, REGISTRY_VERSION)
+    }
+
+    /// The signature list as a reader of version `reader` judges it in a
+    /// segment of `registry`.
+    pub(super) fn check_signatures_as(
+        &self,
+        registry: NonZeroU64,
+        reader: u64,
+    ) -> Result<(), WireError> {
         if let Some(signatures) = self.elision.and_then(|fields| fields.signatures.as_ref()) {
-            return if registry.get() <= REGISTRY_VERSION {
+            return if registry.get() <= reader {
                 signatures.known_registry
             } else {
                 signatures.later_registry
@@ -884,6 +894,7 @@ impl<'a> FrameEnvelope<'a> {
             self.field(FrameField::Signatures),
             self.start(FrameField::Signatures),
             registry,
+            reader,
         )
     }
 
@@ -969,14 +980,19 @@ pub(super) fn check_type_length(
 // P6 section 1 fixes this value independently of reader capacity and registry.
 const SIGNATURE_ORDER_PREFIX: usize = 3373;
 
-fn check_signature_list(bytes: &[u8], base: usize, registry: NonZeroU64) -> Result<(), WireError> {
+fn check_signature_list(
+    bytes: &[u8],
+    base: usize,
+    registry: NonZeroU64,
+    reader: u64,
+) -> Result<(), WireError> {
     let mut fields = Fields::at(bytes, base);
     let count = fields.array()?;
     let mut previous = None;
     for _ in 0..count {
         let start = fields.offset();
         let record = fields.remaining();
-        let signature = SignatureRecord::read(&mut fields, registry)?;
+        let signature = SignatureRecord::read_as(&mut fields, registry, reader)?;
         let size = record.len() - fields.remaining().len();
         let key = &record[..size - signature.value.len().saturating_sub(SIGNATURE_ORDER_PREFIX)];
         if previous.is_some_and(|previous| previous >= key) {

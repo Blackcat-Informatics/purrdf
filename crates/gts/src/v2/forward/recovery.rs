@@ -4,10 +4,12 @@
 use std::collections::{TryReserveError, VecDeque};
 
 use purrdf_hash::blake3::RecordHasher;
-use purrdf_lex::cbor::{DecodeErrorKind, StructuralAdvance, StructuralError, StructuralFramer};
+use purrdf_lex::cbor::{
+    BoundedStructuralFramer, DecodeErrorKind, StructuralAdvance, StructuralError, StructuralFramer,
+};
 
 use crate::v2::header::{ResyncMarker, forward_place, forward_tail};
-use crate::v2::{PayloadBudget, RESYNC_MAX_BYTES};
+use crate::v2::{NESTING_LIMIT, PayloadBudget, RESYNC_MAX_BYTES};
 
 const PREFIX_FIELDS: u8 = 5;
 const ALL_FIELDS: u8 = 8;
@@ -124,7 +126,7 @@ pub(super) struct CompleteRun {
     initial_items: u64,
     first: bool,
     witness_end: Option<u64>,
-    cursor: Option<StructuralFramer>,
+    cursor: Option<BoundedStructuralFramer>,
 }
 
 impl CompleteRun {
@@ -138,7 +140,7 @@ impl CompleteRun {
             initial_items: remaining_items,
             first: true,
             witness_end: None,
-            cursor: Some(StructuralFramer::new(failed_end)),
+            cursor: Some(BoundedStructuralFramer::new(failed_end, NESTING_LIMIT)),
         }
     }
 
@@ -159,7 +161,7 @@ impl CompleteRun {
             return None;
         }
         let bytes = held.get(usize::try_from(start.checked_sub(held_start)?).ok()?..)?;
-        let mut cursor = StructuralFramer::new(start);
+        let mut cursor = BoundedStructuralFramer::new(start, NESTING_LIMIT);
         match cursor.advance(bytes) {
             Ok(StructuralAdvance::Complete(_)) if cursor.offset() <= self.position => {
                 Some(cursor.offset())
@@ -241,7 +243,7 @@ impl CompleteRun {
     pub(super) fn hold_witness(&mut self, end: u64, delimitable: bool) {
         debug_assert!(self.first && self.position == self.failed_end && end > self.position);
         self.position = end;
-        self.cursor = delimitable.then(|| StructuralFramer::new(end));
+        self.cursor = delimitable.then(|| BoundedStructuralFramer::new(end, NESTING_LIMIT));
         if delimitable {
             self.following_start = end;
             self.witness_end = Some(end);

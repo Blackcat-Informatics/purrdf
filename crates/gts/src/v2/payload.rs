@@ -14,7 +14,8 @@ use super::fields::Fields;
 use super::item::Item;
 use super::stored_reference::{self, NoTargets, ReferenceTargets, TargetLookup};
 use super::{
-    DIGEST_LENGTH, FrameEnvelope, FrameField, MalformedReason, REGISTRY_VERSION, WireError,
+    DIGEST_LENGTH, FrameEnvelope, FrameField, MalformedReason, REGISTRY_VERSION, VERSION_ONE,
+    WireError,
 };
 
 pub(super) const STORED_CHECK_LENGTH: usize = 16;
@@ -356,8 +357,8 @@ impl<'a> FrameEnvelope<'a> {
     /// The payload fields as a reader of registry version one judges them
     /// for the framing test: every storage tag above 2 is an unknown tag of
     /// closed values, and no rule of a later version applies.
-    pub(super) fn framing_payload_wire(&self) -> PayloadWire<'a> {
-        self.payload_wire_with(NonZeroU64::MIN, self.stored_body(), true)
+    pub(super) fn framing_payload_wire(&self, registry: NonZeroU64) -> PayloadWire<'a> {
+        self.payload_wire_with(registry, self.stored_body(), true)
     }
 
     pub(super) fn stored_payload_length(&self) -> Option<u64> {
@@ -686,6 +687,11 @@ fn read_storage<'a>(
     closed: Option<Result<(), WireError>>,
     framing: bool,
 ) -> Result<Storage<'a>, WireError> {
+    let reader = if framing {
+        VERSION_ONE
+    } else {
+        REGISTRY_VERSION
+    };
     let offset = fields.offset();
     let count = fields.array()?;
     let wrong_length = WireError::new(MalformedReason::WrongLength, offset);
@@ -696,7 +702,7 @@ fn read_storage<'a>(
     match fields.uint()? {
         1 if count == 1 => Ok(Storage::Plain),
         2 if count == 3 => Ok(Storage::Compressed {
-            codec: fields.registry_value(registry, ZSTD)?,
+            codec: fields.registry_value_as(registry, ZSTD, reader)?,
             check: fields.fixed_bytes()?,
         }),
         1 | 2 => Err(wrong_length),
@@ -714,7 +720,7 @@ fn read_storage<'a>(
             }
             Ok(Storage::Reference(position))
         }
-        tag if tag != 0 && (framing || registry.get() > REGISTRY_VERSION) => {
+        tag if tag != 0 && registry.get() > reader => {
             if let Some(closed) = closed {
                 closed?;
             } else {

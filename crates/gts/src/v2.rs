@@ -153,6 +153,9 @@ const FRAME_KIND: u64 = 2;
 const FRAME_FIELDS: usize = 11;
 const RESYNC_KIND: u64 = 5;
 const REGISTRY_VERSION: u64 = 3;
+/// The registry version every reader holds, which the framing test judges
+/// by (P1 6.7).
+const VERSION_ONE: u64 = 1;
 /// The deepest item a reader of registry three or later decodes: an item at
 /// depth `NESTING_LIMIT + 1` in any root is refused for its depth (P1 §6.3a).
 const NESTING_LIMIT: usize = 1024;

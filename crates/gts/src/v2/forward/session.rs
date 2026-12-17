@@ -875,13 +875,34 @@ impl EndChain<'_> {
         }
     }
 
+    /// Judge a certification awaiting its commit against the next complete
+    /// item of the segment that is not a frame: an opaque item or a storage
+    /// item. Delivers the replacement record and returns the omissions that
+    /// adds, as the live reader does.
+    fn judge_item(&mut self, output: &mut EndOutput<'_>) -> u64 {
+        self.carrier.item(false).map_or(0, |record| {
+            (output.deliver)(EndEvent::Replaced(record));
+            1
+        })
+    }
+
+    /// Judge a certification that never received its commit when the segment
+    /// ends at an opener.
+    fn judge_segment_end(&mut self, output: &mut EndOutput<'_>) -> u64 {
+        self.carrier.segment_end().map_or(0, |record| {
+            (output.deliver)(EndEvent::Replaced(record));
+            1
+        })
+    }
+
     fn opaque(
         &mut self,
         extent: EndExtent<'_>,
         closing: bool,
         classification: Result<u64, MalformedReason>,
         output: &mut EndOutput<'_>,
-    ) -> Result<(), ReadFailure> {
+    ) -> Result<u64, ReadFailure> {
+        let judged = self.judge_item(output);
         self.storage
             .frame(extent.offset, extent.length, None, |finding| {
                 output.storage(finding);
@@ -905,7 +926,7 @@ impl EndChain<'_> {
         if !closing {
             self.file_end.observe_uncommitted();
         }
-        Ok(())
+        Ok(judged)
     }
 
     fn settle_pending(
@@ -1421,10 +1442,12 @@ fn opaque_item(item: Item<'_>) -> bool {
 }
 
 fn observed_item(bytes: &[u8]) -> Result<(Option<Item<'_>>, bool), ReadFailure> {
-    match Item::first(bytes) {
+    match Item::first_with_depth(bytes, crate::v2::NESTING_LIMIT) {
         Ok(item) => Ok((item, false)),
         Err(cause) => match cause.kind() {
-            DecodeErrorKind::Truncated => Ok((None, false)),
+            // An item deeper than the bound ends the walk of the held items
+            // at its first byte; the stream's stop records it.
+            DecodeErrorKind::Truncated | DecodeErrorKind::Depth { .. } => Ok((None, false)),
             DecodeErrorKind::Malformed(_) => Ok((None, true)),
             _ => Err(ReadFailure::Framing(cause)),
         },
@@ -2254,7 +2277,8 @@ impl<'keys> Stream<'keys> {
                         EndExtent::kept(&item.prefix, self.span_in_flight),
                     )?;
                 } else if let Some(state) = item.elided_opener() {
-                    if let Some(previous) = scope.take() {
+                    if let Some(mut previous) = scope.take() {
+                        point.left_out += previous.judge_segment_end(&mut budget.output);
                         previous.project_progress(&mut budget.output, None);
                         budget
                             .output
@@ -2280,6 +2304,7 @@ impl<'keys> Stream<'keys> {
                     .and_then(|s| item.storage_claim(s.registry).map(|claim| (s, claim)))
                 {
                     let prefix = &item.prefix;
+                    point.left_out += scope.judge_item(&mut budget.output);
                     scope.storage.hint(
                         prefix.start(),
                         prefix.end() - prefix.start(),
@@ -2290,7 +2315,7 @@ impl<'keys> Stream<'keys> {
                 } else if let Some(scope) = &mut scope {
                     let extent = EndExtent::kept(&item.prefix, self.span_in_flight);
                     let classification = Item::classify_prefix(item.prefix.bytes(), scope.registry);
-                    scope.opaque(
+                    point.left_out += scope.opaque(
                         extent,
                         Item::prefix_names_closing_hint(item.prefix.bytes()),
                         opaque_classification(classification)?,
@@ -2424,7 +2449,7 @@ impl<'keys> Stream<'keys> {
             }
             return Ok(0);
         }
-        let prior_omitted = if let Some(scope) = scope.as_mut() {
+        let mut prior_omitted = if let Some(scope) = scope.as_mut() {
             scope.seals.before(
                 scope.registry,
                 None,
@@ -2442,6 +2467,7 @@ impl<'keys> Stream<'keys> {
             Ok(ItemKind::Resync) => Header::decode_resync(item),
             Ok(kind @ (ItemKind::Offsets | ItemKind::Locator | ItemKind::SnapshotLocator)) => {
                 if let Some(scope) = scope {
+                    prior_omitted += scope.judge_item(&mut budget.output);
                     scope
                         .storage
                         .item(extent.offset, item, kind, &mut |f| budget.output.storage(f))?;
@@ -2451,7 +2477,7 @@ impl<'keys> Stream<'keys> {
             }
             classification => {
                 if let Some(scope) = scope {
-                    scope.opaque(
+                    prior_omitted += scope.opaque(
                         extent,
                         item.names_closing_hint(),
                         opaque_classification(classification)?,
@@ -2461,7 +2487,8 @@ impl<'keys> Stream<'keys> {
                 return Ok(prior_omitted + u64::from(*next_ordinal != 0));
             }
         };
-        if let Some(previous) = scope.as_ref() {
+        if let Some(previous) = scope.as_mut() {
+            prior_omitted += previous.judge_segment_end(&mut budget.output);
             previous.project_progress(&mut budget.output, None);
             budget
                 .output
@@ -3291,7 +3318,7 @@ impl<'keys> Stream<'keys> {
                 InputStep::Lost(_, error)
                     if matches!(error.kind(), DecodeErrorKind::Depth { .. }) =>
                 {
-                    self.stop_at_nesting(&error);
+                    self.stop_at_nesting(&error, self.input.prefix.start());
                     return Ok(&bytes[bytes.len()..]);
                 }
                 InputStep::Lost(consumed, _) => {
@@ -3319,11 +3346,11 @@ impl<'keys> Stream<'keys> {
     }
 
     /// End the read at the first item deeper than the nesting bound.
-    fn stop_at_nesting(&mut self, error: &purrdf_lex::cbor::StructuralError) {
+    fn stop_at_nesting(&mut self, error: &purrdf_lex::cbor::StructuralError, boundary: u64) {
         if self.stop.is_none() {
             self.stop = Some(Tail::NestingDepth {
                 offset: error.offset(),
-                boundary: self.input.prefix.start(),
+                boundary,
                 count: crate::v2::NESTING_LIMIT as u64 + 1,
             });
         }
@@ -3979,7 +4006,17 @@ impl<'keys> Stream<'keys> {
             .complete_loss
             .as_mut()
             .expect("the complete run is holding input");
-        let consumed = loss.run.advance(bytes).map_err(ReadFailure::Framing)?;
+        let consumed = match loss.run.advance(bytes) {
+            Ok(consumed) => consumed,
+            Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => {
+                // The first item at depth `NESTING_LIMIT + 1` ends the read at
+                // its first byte, in a loss as in the live walk.
+                let boundary = loss.run.last_complete_boundary();
+                self.stop_at_nesting(&error, boundary);
+                return Ok(&bytes[bytes.len()..]);
+            }
+            Err(error) => return Err(ReadFailure::Framing(error)),
+        };
         loss.held.append(&bytes[..consumed])?;
         self.count_recovery_steps(consumed as u64);
         // The prefix result at this boundary is paid for before the decision
@@ -4070,7 +4107,7 @@ impl<'keys> Stream<'keys> {
                 return Err(ReadFailure::Framing(cause));
             }
             InputStep::Lost(_, cause) if matches!(cause.kind(), DecodeErrorKind::Depth { .. }) => {
-                self.stop_at_nesting(&cause);
+                self.stop_at_nesting(&cause, self.input.prefix.start());
                 return Ok(&bytes[bytes.len()..]);
             }
             InputStep::Lost(consumed, _) => (consumed, false),

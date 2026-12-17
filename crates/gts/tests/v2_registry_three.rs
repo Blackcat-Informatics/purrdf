@@ -13,8 +13,8 @@
 
 use purrdf_gts::v2::forward::{Event, FrameFold, Stream};
 use purrdf_gts::v2::{
-    FrameRecordFinding, Header, Item, LinkState, MalformedReason, RdfGraph, ReadCapacity,
-    ReadGraph, UnknownFrameType, read,
+    FrameRecordFinding, Header, Item, LinkState, MalformedReason, PayloadRefusal, RdfGraph,
+    ReadCapacity, ReadFailure, ReadGraph, UnknownFrameType, read,
 };
 use purrdf_lex::cbor::{self, Value, head};
 
@@ -1036,11 +1036,6 @@ fn the_framing_test_judges_envelope_rules_as_registry_version_one() {
             "summary with a content no registry types",
             Frame::new(SUMMARY, array(vec![uint(0)]), vec![0x80]),
         ),
-        ("storage tag 3 in a registry 1 segment", {
-            let mut frame = summary();
-            frame.storage = vec![0x82, 3, 0];
-            frame
-        }),
     ] {
         for registry in [1, 2, 3, 4] {
             assert!(
@@ -1070,4 +1065,92 @@ fn the_framing_test_judges_envelope_rules_as_registry_version_one() {
             "registry {registry}: a version 1 envelope rule"
         );
     }
+}
+
+/// The stored compressed storage of a frame whose codec is `codec`.
+fn compressed(codec: u8) -> Vec<u8> {
+    let mut storage = vec![0x83, 2, codec];
+    head::write_bytes(&mut storage, &[0; 16]).unwrap();
+    storage
+}
+
+/// The one signature record of a frame of algorithm `algorithm`.
+fn signed_by(algorithm: u8) -> Vec<u8> {
+    let mut list = vec![0x81, 0x83, algorithm];
+    head::write_bytes(&mut list, &[7; 32]).unwrap();
+    head::write_bytes(&mut list, &[9; 64]).unwrap();
+    list
+}
+
+/// Protects P1 section 6.7 and 2.7: the framing test judges a storage tag,
+/// codec or signature algorithm as a reader of registry version 1 does in the
+/// segment's own registry, so a value of a later registry in a later segment
+/// is a value the reader leaves to the table of 3.3, never a framing failure
+/// that starts a resync scan; the same value in a registry 1 segment is
+/// unregistered and fails. The whole and the forward read of a registry 4
+/// segment hold the frame in place, with no resynchronization.
+#[test]
+fn a_value_of_a_later_registry_in_a_later_segment_does_not_fail_the_framing_test() {
+    let with = |edit: &dyn Fn(&mut Frame)| {
+        let mut frame = summary();
+        edit(&mut frame);
+        frame
+    };
+    let codec_two = with(&|frame| frame.storage = compressed(2));
+    let algorithm_three = with(&|frame| frame.signatures = signed_by(3));
+    let tag_three = with(&|frame| frame.storage = vec![0x82, 3, 0]);
+    for (name, frame) in [
+        ("codec 2", &codec_two),
+        ("signature algorithm 3", &algorithm_three),
+        ("storage tag 3", &tag_three),
+    ] {
+        for registry in [2, 3, 4] {
+            assert!(
+                passes_framing(&frame.file(registry)),
+                "{name}: registry {registry} segment, a reader of version 1 passes it"
+            );
+        }
+        // The refusal: the same value in a segment that a reader of version 1
+        // implements is unregistered.
+        assert!(
+            !passes_framing(&frame.file(1)),
+            "{name}: registry 1 segment fails the test"
+        );
+    }
+    // The neighbour of codec 2 and algorithm 3: the values registry 1 assigns.
+    let assigned = with(&|frame| {
+        frame.storage = compressed(1);
+        frame.signatures = signed_by(2);
+    });
+    assert!(passes_framing(&assigned.file(1)), "registry 1 values pass");
+    // Below the composite, no segment registers the algorithm.
+    let below = with(&|frame| frame.signatures = signed_by(1));
+    for registry in [1, 4] {
+        assert!(
+            !passes_framing(&below.file(registry)),
+            "an algorithm below the composite fails in registry {registry}"
+        );
+    }
+    // A registry 4 segment with a codec 2 frame reads clean in both readers.
+    let file = codec_two.file(4);
+    let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file")
+    };
+    // The frame passes framing, so only its payload is refused: this reader
+    // does not implement codec 2, and no failure is a broken link.
+    assert!(
+        graph.frame_failures.iter().all(|error| matches!(
+            error.failure,
+            ReadFailure::PayloadRefusal(PayloadRefusal::UnknownCodec(2))
+        )),
+        "only the unimplemented codec is refused: {:?}",
+        graph.frame_failures
+    );
+    assert!(
+        graph.resynchronizations.is_empty() && graph.recovery_refusal.is_none(),
+        "no resynchronization scan runs"
+    );
+    // `forward_fold` requires exactly one fold event: the frame is delivered
+    // in place and no loss holds it.
+    let _ = forward_fold(&file);
 }

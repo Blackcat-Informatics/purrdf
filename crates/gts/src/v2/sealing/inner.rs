@@ -168,8 +168,16 @@ impl<'a> OpenedInner<'a> {
         let start = f.offset();
         if let Some(kind) = kind {
             kind.read_content(&mut f)?;
-        } else {
-            f.closed_value()?;
+        } else if let Err(error) = f.closed_value() {
+            // P1 section 6.3a: a value deeper than the bound is refused for
+            // its depth before a typed failure that lies deeper still.
+            return Err(
+                if payload::within_nesting(&plain[start..], super::super::NESTING_LIMIT - 1) {
+                    error.into()
+                } else {
+                    ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth)
+                },
+            );
         }
         let content = &plain[start..f.offset()];
         let length_at = f.offset();
@@ -231,6 +239,9 @@ impl<'a> OpenedInner<'a> {
         };
         let payload = match data {
             PayloadState::Verified(data) => {
+                // The resolved type is reported before step ten can refuse
+                // the payload.
+                resolved(kind);
                 // P8-66, step 10: the pair, role and closed body of a snapshot.
                 if kind == Some(InnerKind::Snapshot) {
                     crate::v2::snapshot::transport::payload_role(&data).map_err(|error| {
@@ -245,7 +256,6 @@ impl<'a> OpenedInner<'a> {
             PayloadState::Damaged(cause) => return Err(ReadFailure::PayloadDamage(cause)),
             PayloadState::Unchecked(cause) => return Err(ReadFailure::PayloadRefusal(cause)),
         };
-        resolved(kind);
         let kind = kind.ok_or(ReadFailure::UnknownFrame(
             crate::v2::UnknownFrameType::Critical(18),
         ))?;
@@ -428,6 +438,93 @@ mod tests {
             ReadFailure::Wire(error) => (error.reason, error.offset),
             other => panic!("a wire failure, not {other:?}"),
         }
+    }
+
+    /// P8-32: in a segment of a registry the reader implements, an inner type
+    /// that the registry does not assign is unregistered; in a later segment
+    /// it is an unknown critical inner type. The neighbour is an
+    /// assigned inner type, which reads in the same segment.
+    #[test]
+    fn an_unassigned_inner_type_is_refused_only_where_the_reader_implements_the_registry() {
+        const PLAIN: &[u8] = &[0x81, 1];
+        let unassigned = plain(12, &[0x80], &[0x80], PLAIN);
+        assert_eq!(
+            reason(open(&unassigned, 3).unwrap_err()),
+            (MalformedReason::UnregisteredValue, 1),
+            "code 12 in a registry 3 segment"
+        );
+        assert!(
+            matches!(
+                open(&unassigned, 4),
+                Err(ReadFailure::UnknownFrame(
+                    crate::v2::UnknownFrameType::Critical(18)
+                ))
+            ),
+            "code 12 in a later segment is an unknown critical type, not an unregistered value"
+        );
+        let assigned = plain(InnerKind::EmptyGraphs as u8, &[0x81, 0], &[0x80], PLAIN);
+        assert_eq!(
+            open(&assigned, 3).unwrap(),
+            [0x80],
+            "an assigned type reads"
+        );
+    }
+
+    /// P1 section 6.3a: a content of an unknown inner type that stands deeper
+    /// than the bound is refused for its depth, not for a wrong type that lies
+    /// deeper still. The neighbour, a shallow content with the same wrong
+    /// type, keeps its typed failure.
+    #[test]
+    fn an_over_deep_unknown_inner_value_is_refused_for_its_depth() {
+        const PLAIN: &[u8] = &[0x81, 1];
+        let float = [0xf9, 0, 0];
+        let nested = |depth: usize| {
+            let mut content = vec![0x81; depth];
+            content.extend(float);
+            content
+        };
+        let deep = plain(
+            12,
+            &nested(super::super::super::NESTING_LIMIT + 1),
+            &[0x80],
+            PLAIN,
+        );
+        assert!(matches!(
+            open(&deep, 4),
+            Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth))
+        ));
+        let shallow = plain(12, &nested(3), &[0x80], PLAIN);
+        assert_eq!(
+            reason(open(&shallow, 4).unwrap_err()).0,
+            MalformedReason::WrongType
+        );
+    }
+
+    /// P8-66: the resolved type of a sealed snapshot is reported before step
+    /// ten refuses its payload, so the refusal is attributed to the snapshot.
+    #[test]
+    fn a_sealed_snapshot_is_resolved_before_its_payload_role_is_judged() {
+        const PLAIN: &[u8] = &[0x81, 1];
+        let resolved_by = |payload: &[u8]| {
+            let plain = plain(11, &[0x80], payload, PLAIN);
+            let mut resolved = None;
+            let result = OpenedInner::decode(
+                &plain,
+                NonZeroU64::new(3).unwrap(),
+                &mut PayloadBudget::new(ReadCapacity::default().payload),
+                |kind| resolved = Some(kind),
+            );
+            (resolved, result.map(|inner| inner.payload.into_owned()))
+        };
+        let (resolved, result) = resolved_by(&[0x82, 9, 0x40]);
+        assert_eq!(resolved, Some(Some(InnerKind::Snapshot)));
+        assert_eq!(
+            reason(result.unwrap_err()).0,
+            MalformedReason::UnregisteredValue
+        );
+        let (resolved, result) = resolved_by(&[0x82, 1, 0x40]);
+        assert_eq!(resolved, Some(Some(InnerKind::Snapshot)));
+        assert_eq!(result.unwrap(), [0x82, 1, 0x40]);
     }
 
     /// The sealed snapshot of P8-66: empty content, stored plain, one pair

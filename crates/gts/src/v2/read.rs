@@ -2441,6 +2441,20 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     items.complete_end = offset;
                 }
                 Ok(None) => break,
+                // The first item at depth `limit + 1` ends the held run at its
+                // first byte; the read decides it as an item of the segment
+                // when it reaches it (P1 section 6.3a).
+                Err(
+                    error @ ReadError {
+                        failure: ReadFailure::ItemDepth { limit, .. },
+                        ..
+                    },
+                ) if limit >= super::NESTING_LIMIT => {
+                    if full_input {
+                        items.next = Some(Err(error));
+                    }
+                    break;
+                }
                 Err(error) => {
                     let ReadFailure::Framing(cause) = &error.failure else {
                         return Err(error);
@@ -4195,6 +4209,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         segment.registry,
                         self.source_failure.is_none(),
                         self.item_limit.saturating_sub(items_through),
+                        self.item_nesting_depth,
                     ),
                 ) {
                     Ok(()) => {}

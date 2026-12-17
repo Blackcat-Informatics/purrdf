@@ -389,3 +389,72 @@ fn the_forward_payload_bound_folds_as_the_whole_read_folds() {
     }
     assert_eq!(refused, 2, "the plain and the compressed 1025 vectors");
 }
+
+/// A segment whose one frame has a broken link, so framing is lost there,
+/// followed by `held`: the item that the lookahead of the loss reads.
+fn lost_frame_then(held: &[u8]) -> Vec<u8> {
+    let mut writer = purrdf_gts::v2::SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"payload", None).unwrap();
+    let mut bytes = writer.into_inner();
+    // The identifier field starts after the eight bytes that precede it.
+    bytes[11 + 8] ^= 0xff;
+    bytes.extend_from_slice(held);
+    bytes
+}
+
+/// An item of `depth` nested arrays around a zero.
+fn nested(depth: usize) -> Vec<u8> {
+    let mut item = vec![0x81; depth - 1];
+    item.push(0);
+    item
+}
+
+/// Protects P1 section 6.3a in recovery: an item deeper than the bound that
+/// a lost frame's lookahead reads ends the read as a nesting finding, in the
+/// whole read (the refusal names the item's first byte) and in the forward
+/// read (the tail records the depth), not as an error that discards the
+/// read. The neighbour, an item at the bound in the same place, is read.
+#[test]
+fn a_depth_refusal_in_the_lookahead_of_a_loss_is_a_nesting_finding() {
+    let deep = lost_frame_then(&nested(1025));
+    let at_bound = lost_frame_then(&nested(1024));
+    let whole = |bytes: &[u8]| match purrdf_gts::v2::read(bytes, ReadCapacity::default()) {
+        Ok(purrdf_gts::v2::ReadGraph::Second(graph)) => Some(graph.item_refusal),
+        other => panic!("a generation 2 read, not {:?}", other.err()),
+    };
+    assert!(
+        whole(&deep)
+            .flatten()
+            .is_some_and(|refusal| refusal.nesting),
+        "the item at depth 1025 is refused for its depth"
+    );
+    assert!(
+        whole(&at_bound).flatten().is_none(),
+        "the item at depth 1024 is not"
+    );
+    let forward_tail = |bytes: &[u8]| {
+        let mut stream = Stream::new(ReadCapacity::default());
+        stream.feed(bytes, |_| {}).unwrap();
+        let mut cursor = ResultCursor::default();
+        let changes = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+        let mut tail = None;
+        for change in changes.iter() {
+            if let PointChange::Tail(value) = change {
+                tail = value;
+            }
+        }
+        tail
+    };
+    assert!(
+        matches!(
+            forward_tail(&deep),
+            Some(Tail::NestingDepth { count: 1025, .. })
+        ),
+        "the forward read records the depth: {:?}",
+        forward_tail(&deep)
+    );
+    assert!(
+        !matches!(forward_tail(&at_bound), Some(Tail::NestingDepth { .. })),
+        "the item at the bound is read"
+    );
+}
