@@ -316,6 +316,9 @@ pub(super) struct FrameWire<'a> {
     pub(super) link: LinkCheck,
     pub(super) payload: PayloadWire<'a>,
     pub(super) malformed: Option<WireError>,
+    /// The envelope rules of the framing test, which every reader judges as a
+    /// reader of registry version 1 does (P1 section 6.7, test 3).
+    framing_error: Option<WireError>,
     pub(super) parity_envelope_damaged: bool,
     pub(super) signatures_valid: bool,
 }
@@ -356,7 +359,7 @@ impl FrameWire<'_> {
     }
 
     pub(super) const fn passes_framing(&self) -> bool {
-        self.malformed.is_none()
+        self.framing_error.is_none()
             && !self.parity_envelope_damaged
             && !matches!(self.link.state, LinkState::Broken)
     }
@@ -675,6 +678,12 @@ impl<'a> FrameEnvelope<'a> {
             _ => None,
         };
         let malformed = envelope_error;
+        let framing_error = self.framing_error(
+            frame_type,
+            (critical, transparent),
+            &link,
+            payload.grammar_error().or(signature_error),
+        );
         let later_unknown = match (later_value, frame_type, critical) {
             (Some(_), Ok(code), Ok(critical)) if malformed.is_none() => Some(if critical {
                 UnknownFrameType::Critical(code)
@@ -695,9 +704,64 @@ impl<'a> FrameEnvelope<'a> {
             link,
             payload,
             malformed,
+            framing_error,
             parity_envelope_damaged,
             signatures_valid: signature_error.is_none(),
         }
+    }
+
+    /// The field rules of the envelope as a reader of registry version 1
+    /// knows them (P1 section 6.7, test 3): a frame type above version 1 has
+    /// only the fields every frame has, so its flags, storage, signature list
+    /// and content shape are judged after the payload and never fail the
+    /// framing test.
+    fn framing_error(
+        &self,
+        frame_type: Result<u64, WireError>,
+        flags: (Result<bool, WireError>, Result<bool, WireError>),
+        link: &LinkCheck,
+        grammar: Option<WireError>,
+    ) -> Option<WireError> {
+        let code = match frame_type {
+            Ok(code) => code,
+            Err(error) => return Some(error),
+        };
+        // Registry version 1 assigns the types 1 to 16.
+        let known = FrameType::from_code(code).filter(|_| code <= 16);
+        if code == 0 {
+            return Some(WireError::new(
+                MalformedReason::UnregisteredValue,
+                self.start(FrameField::FrameType),
+            ));
+        }
+        let (critical, transparent) = flags;
+        let critical = match critical {
+            Ok(critical) => critical,
+            Err(error) => return Some(error),
+        };
+        if known.is_some_and(|kind| kind.critical() != critical) {
+            return Some(WireError::new(
+                MalformedReason::ForbiddenCombination,
+                self.start(FrameField::Critical),
+            ));
+        }
+        let transparent = match transparent {
+            Ok(transparent) => transparent,
+            Err(error) => return Some(error),
+        };
+        if known.is_some_and(|kind| kind.transparent() != transparent) {
+            return Some(WireError::new(
+                MalformedReason::ForbiddenCombination,
+                self.start(FrameField::Transparent),
+            ));
+        }
+        let identity = if known.is_some() {
+            link.identity_error
+        } else {
+            // The content of a type above version 1 is a closed value.
+            self.check_identity_shape(NonZeroU64::MIN).err()
+        };
+        identity.or(grammar).or(link.identifier_error)
     }
 
     fn check_outer_fields(

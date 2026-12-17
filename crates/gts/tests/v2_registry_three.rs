@@ -975,3 +975,51 @@ fn a_descriptor_violation_is_reported_at_its_offset_in_the_frame() {
     let expected = file.windows(3).position(|w| w == [0, 0x58, 0x20]).unwrap();
     assert_eq!(offsets[0] + HEADER.len(), expected);
 }
+
+/// Protects P1 section 6.7, test 3 and P1-100: every reader judges the framing
+/// test as a reader of registry version 1 does, so the type-specific rules of
+/// a type above version 1 (flags, plain storage, the empty signature list)
+/// never fail an item and stay findings of the frame, while a frame that
+/// breaks a version 1 envelope rule fails the test in its own segment.
+#[test]
+fn the_framing_test_judges_envelope_rules_as_registry_version_one() {
+    let mut flags = summary();
+    flags.transparent = true;
+    let mut compressed = string_index(1, 1);
+    let mut stored = vec![0x83, 2, 1];
+    head::write_bytes(&mut stored, &[0; 16]).unwrap();
+    compressed.storage = stored;
+    let mut signed = valid_page();
+    let mut list = vec![0x81, 0x83, 2];
+    head::write_bytes(&mut list, &[7; 32]).unwrap();
+    head::write_bytes(&mut list, &[9; 64]).unwrap();
+    signed.signatures = list;
+    for (name, frame) in [
+        ("summary flags", flags),
+        ("string_index storage", compressed),
+        ("state_page signatures", signed),
+    ] {
+        for registry in [3, 4] {
+            let file = frame.file(registry);
+            assert!(
+                passes_framing(&file),
+                "{name}: a type above version 1 breaks no field rule of the test"
+            );
+        }
+        assert_eq!(
+            judge(&frame.file(3)).envelope,
+            Some(MalformedReason::ForbiddenCombination),
+            "{name}: the type's own finding stays"
+        );
+    }
+    // A version 1 type whose `critical` flag disagrees with its registry
+    // column fails the test, in a segment of registry version 1 and in a later
+    // one.
+    let bindings = Frame::new(6, array(vec![uint(0)]), vec![0x80]);
+    for registry in [1, 3] {
+        assert!(
+            !passes_framing(&bindings.file(registry)),
+            "registry {registry}: a version 1 envelope rule"
+        );
+    }
+}
