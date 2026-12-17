@@ -1511,3 +1511,51 @@ fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
         [] as [(usize, purrdf_gts::v2::LineageFinding); 0]
     );
 }
+
+/// Protects P1 section 6.3a at the writer: a supplied dedicated segment with an
+/// item deeper than the format admits is refused before any byte is written,
+/// and the archive's own segment, which is within the bound, is admitted.
+#[test]
+fn a_dedicated_segment_deeper_than_the_format_admits_is_refused_before_writing() {
+    use purrdf_gts::v2::{CheckedAppendError, DedicatedAppend, append_dedicated_checked};
+    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
+    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
+    let offset = archive
+        .windows(MINIMAL.len())
+        .rposition(|window| window == MINIMAL)
+        .unwrap();
+    let (prefix, carrier) = archive.split_at(offset);
+    let keys = SignatureInputs::default();
+    let limits = ReadLimits::default();
+    let mut deep = MINIMAL.to_vec();
+    deep.extend(std::iter::repeat_n(0x81, 1024));
+    deep.push(0);
+    let refused = append_dedicated_checked(
+        prefix.to_vec(),
+        prefix.to_vec(),
+        None,
+        limits,
+        &keys,
+        None,
+        &deep,
+        |_: &mut Vec<u8>, _: &[u8]| panic!("a refused segment writes no byte"),
+    );
+    assert!(matches!(refused, Err(CheckedAppendError::Structural(_))));
+    let write = |file: &mut Vec<u8>, bytes: &[u8]| {
+        file.write_all(bytes)?;
+        Ok(file.len() as u64)
+    };
+    assert!(matches!(
+        append_dedicated_checked(
+            prefix.to_vec(),
+            prefix.to_vec(),
+            None,
+            limits,
+            &keys,
+            None,
+            carrier,
+            write,
+        ),
+        Ok(DedicatedAppend::Appended { .. })
+    ));
+}

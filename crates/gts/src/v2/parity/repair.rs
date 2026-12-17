@@ -467,4 +467,123 @@ mod tests {
                 .is_some()
         );
     }
+
+    /// P5 section 7.2 and P1 section 3.1a: a reference in a repair run verifies
+    /// against its direct target, and a target whose envelope is ill-formed is
+    /// `damaged`. With the target's empty signatures head changed to `a0`, the
+    /// run of the whole segment fails at the reference, where the intact file
+    /// checks. The producer's recorded `malformed` flag is what makes the
+    /// reference fail.
+    #[test]
+    fn a_reference_to_an_ill_formed_target_fails_the_run_that_holds_it() {
+        use crate::v2::LinkState;
+        let intact =
+            include_bytes!("../../../tests/fixtures/v2/P1/payload-reference.reference.bin");
+        let first = Item::first(intact).unwrap().unwrap();
+        let header = Header::decode(first).unwrap();
+        let opener = header.identifier().unwrap();
+        let registry = header.registry_version();
+        // Each frame after the opener: its extent, the identifier before it and
+        // the count of ordinary frames before it, as the reader chains them.
+        let mut frames = Vec::new();
+        let mut head = opener;
+        let mut position = 0_u64;
+        let mut at = first.bytes().len();
+        while at < intact.len() {
+            let item = Item::first(&intact[at..]).unwrap().unwrap();
+            let end = at + item.bytes().len();
+            frames.push((at, end, head, position));
+            let link = item
+                .frame()
+                .unwrap()
+                .unwrap()
+                .check_link(&head, None, registry);
+            if let Some(identifier) = link.effective_identifier {
+                head = identifier;
+                position += 1;
+            }
+            at = end;
+        }
+        // One run from frame `t` to the end of the segment. The walk records
+        // each frame it checks, so a reference later in the run resolves
+        // against the frame's recorded state, including its malformed flag.
+        let run_from = |working: &[u8], t: usize| {
+            let (start, _, head, position) = frames[t];
+            let items = [
+                OriginalItem {
+                    bytes: 0..first.bytes().len(),
+                    ordinary: None,
+                },
+                OriginalItem {
+                    bytes: start..intact.len(),
+                    ordinary: None,
+                },
+            ];
+            let input = SegmentInput {
+                original: intact,
+                items: &items,
+                opener,
+                registry,
+                nesting_depth: None,
+                direct: &NO_PAYLOADS,
+            };
+            let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
+            input.walk(
+                working,
+                &mut budget,
+                (start, 1, position),
+                head,
+                &SettledTargets::default(),
+            )
+        };
+
+        // The whole segment is one run, so every reference resolves in it.
+        let outcome = run_from(intact, 0);
+        assert!(
+            matches!(outcome, Ok((end, RunResult::Advanced(_, count)))
+                if end == intact.len() && count == frames.len() as u64),
+            "the intact segment must check, got {}",
+            describe(&outcome)
+        );
+
+        let mut refused = Vec::new();
+        for (t, &(start, end, head, _)) in frames.iter().enumerate() {
+            if intact[end - 1] != 0x80 {
+                continue;
+            }
+            let mut working = intact.to_vec();
+            working[end - 1] = 0xa0;
+            let frame = Item::first(&working[start..]).unwrap().unwrap();
+            let frame = frame.frame().unwrap().unwrap();
+            let link = frame.check_link(&head, None, registry);
+            if link.state != LinkState::Linked
+                || frame
+                    .check_wire_with_link(link, registry)
+                    .malformed
+                    .is_none()
+            {
+                continue;
+            }
+            // The refusal lands at a reference after the target's own extent.
+            if let Ok((at, RunResult::Failed)) = run_from(&working, 0)
+                && at > end
+            {
+                refused.push(t);
+            }
+        }
+        assert_eq!(
+            refused.len(),
+            1,
+            "exactly one ill-formed target is referenced: {refused:?}"
+        );
+    }
+
+    fn describe(outcome: &Result<(usize, RunResult), ReadFailure>) -> String {
+        match outcome {
+            Ok((end, RunResult::Failed)) => format!("failed at {end}"),
+            Ok((end, RunResult::PreservedHead)) => format!("preserved head at {end}"),
+            Ok((end, RunResult::Advanced(_, count))) => format!("advanced {count} at {end}"),
+            Err(error) => format!("error {error:?}"),
+        }
+    }
 }

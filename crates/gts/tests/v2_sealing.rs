@@ -222,6 +222,20 @@ fn sealing_preserves_the_inner_grammar_and_key_reservation_causes() {
         })
     ));
     assert!(rejected.source().unwrap().is::<WireError>());
+    // A record whose content is deeper than the format admits is refused before a
+    // use of the key is reserved; the shallow record above reaches its reservation.
+    let mut deep = vec![0x81; 1024];
+    deep.push(0x00);
+    let over_deep = InnerFrame {
+        content: &deep,
+        ..valid
+    };
+    assert!(matches!(
+        key.seal_frame(address, over_deep, || {
+            panic!("an over-deep record reserves no use")
+        }),
+        Err(SealError::Nesting)
+    ));
 }
 
 /// Each paired vector has one keys frame and one sealed frame. The P7 result

@@ -101,10 +101,12 @@ fn closes_segment(
     if items_left == 0 {
         return (tail.is_empty() && declared_end).then_some(false);
     }
-    let first = |bytes| match depth {
-        Some(limit) => Item::first_with_depth(bytes, limit),
-        None => Item::first(bytes),
-    };
+    // No scan here stands deeper than the format admits, whatever bound the
+    // reader supplies.
+    let limit = depth.map_or(crate::v2::NESTING_LIMIT, |depth| {
+        depth.min(crate::v2::NESTING_LIMIT)
+    });
+    let first = |bytes| Item::first_with_depth(bytes, limit);
     // A depth refusal withholds the judgement, as a torn item does.
     let commit = match first(tail) {
         Ok(Some(item)) => item,
@@ -464,7 +466,19 @@ mod tests {
         let mut deep = vec![0x81; 40];
         deep.push(0);
         assert_eq!(state(&deep, 8, Some(32)), None, "deeper than the bound");
-        assert_eq!(state(&deep, 8, None), Some(false), "no bound");
+        // Past the format's nesting limit, a reader that imposes no bound of
+        // its own still withholds the judgement: 1024 arrays put the leaf at
+        // depth 1025. The neighbour of 1023 arrays stands within the limit.
+        let mut beyond = vec![0x81; 1024];
+        beyond.push(0);
+        assert_eq!(
+            state(&beyond, 8, None),
+            None,
+            "deeper than the format admits"
+        );
+        let mut within = vec![0x81; 1023];
+        within.push(0);
+        assert_eq!(state(&within, 8, None), Some(false), "within the format");
         let shallow = [0x81, 0];
         assert_eq!(
             state(&shallow, 8, Some(32)),

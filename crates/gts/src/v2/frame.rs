@@ -171,7 +171,7 @@ impl FrameType {
     /// Whether a frame type code names a closing index under `registry`.
     ///
     /// Code 21 names a `structural_index` only from registry three; below it
-    /// the code is unregistered and the frame is an ordinary counted frame.
+    /// the frame is refused as a forbidden combination (see `registry_error`).
     #[must_use]
     pub const fn code_is_closing_index(code: u64, registry: NonZeroU64) -> bool {
         matches!(Self::from_registry(code, registry), Some(kind) if kind.is_closing_index())

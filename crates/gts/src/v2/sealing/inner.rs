@@ -94,6 +94,15 @@ pub struct InnerFrame<'a> {
     pub payload: &'a [u8],
 }
 impl InnerFrame<'_> {
+    /// Whether the content and the payload stand within the nesting bound a
+    /// sealed inner record admits (P1 section 6.3a): the content one level
+    /// below the authenticated root, the payload a root of its own.
+    pub(in crate::v2) fn within_nesting(&self) -> bool {
+        let limit = crate::v2::NESTING_LIMIT;
+        payload::within_nesting(self.content, limit - 1)
+            && payload::within_nesting(self.payload, limit)
+    }
+
     pub(in crate::v2) fn encoded_size(
         content_length: usize,
         payload_length: usize,
@@ -467,13 +476,15 @@ mod tests {
             open(1023),
             Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth))
         ));
-        assert!(matches!(
-            open(1021),
-            Err(ReadFailure::Wire(WireError {
-                reason: MalformedReason::WrongType,
-                ..
-            }))
-        ));
+        for arrays in [1022, 1021] {
+            assert!(matches!(
+                open(arrays),
+                Err(ReadFailure::Wire(WireError {
+                    reason: MalformedReason::WrongType,
+                    ..
+                }))
+            ));
+        }
     }
 
     #[test]

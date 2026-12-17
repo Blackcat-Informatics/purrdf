@@ -100,12 +100,14 @@ fn a_sealed_frame_with_an_item_at_depth_1025_is_refused_by_the_writer() {
 #[test]
 fn a_sealed_inner_payload_is_measured_after_the_cipher_accepts_it() {
     let key = key();
-    // The sealing step is below the writer's own refusal, which has its own test.
+    // No writer seals an over-deep record: the writer and the sealing step
+    // refuse it. The reader's refusal of such a frame is tested by sealing it
+    // through the test-only path that skips that check.
     let sealed_state = |file: &[u8]| -> (Vec<u64>, bool) {
         let (content, payload) = record(file);
         let mut writer = writer(&key);
         writer
-            .seal_record(
+            .seal_record_by(
                 &ID,
                 InnerFrame {
                     kind: InnerKind::Bindings,
@@ -113,6 +115,9 @@ fn a_sealed_inner_payload_is_measured_after_the_cipher_accepts_it() {
                     payload: &payload,
                 },
                 || Ok(0),
+                |key, address, inner, reserve| {
+                    key.seal_frame_beyond_nesting(address, inner, reserve)
+                },
             )
             .unwrap();
         let wire = writer.into_inner();
