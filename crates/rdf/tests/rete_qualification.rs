@@ -1,0 +1,560 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Qualification of the rete export against the unmodified upstream reader.
+//!
+//! The case runs the pinned upstream command-line reader against a `.rete` file
+//! that it builds from the dump of an exported dataset and fetches over HTTP
+//! from an empty cache, and compares its answers with PurRDF's answers over
+//! the published dataset. It needs the upstream binary, so it is ignored in an
+//! ordinary run:
+//!
+//! ```text
+//! PURRDF_RETE_CLI=/path/to/rete PURRDF_RETE_WORK=/path/to/empty/dir \
+//!     cargo test -p purrdf-rdf --test rete_qualification -- --ignored
+//! ```
+//!
+//! `PURRDF_RETE_CLI` names a build of the revision recorded in
+//! `docs/RETE_INTERCHANGE.md`. `PURRDF_RETE_WORK` names a directory the case
+//! writes the dump, the `.rete` file, the request logs and `report.txt` into.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+use purrdf_core::{RdfDataset, SparqlResult, TermValue};
+use purrdf_gts::v2::snapshot::ProjectionVariant;
+use purrdf_gts::v2::{ReadCapacity, ReadGraph, read};
+use purrdf_lex::json::record::ToJson;
+use purrdf_lex::json::{self, Value};
+use purrdf_rdf::gts::{dataset_from_gts_v2_fold, dataset_from_gts_v2_snapshot};
+use purrdf_rdf::projections::GraphSelection;
+use purrdf_rdf::rete_export::{
+    ReteBinding, ReteExportRequest, ReteLossClass, ReteLossPolicy, export_rete_dump,
+};
+use purrdf_sparql_eval::{NativeSparqlEngine, QueryOptions};
+
+const PREFIX: &str = "PREFIX e: <https://example.org/>\n";
+const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
+const PATH: &str = "/published/graph.rete";
+
+/// A request the host saw.
+#[derive(Clone, Debug)]
+struct Seen {
+    method: String,
+    range: Option<String>,
+    conditional: Vec<String>,
+    status: u16,
+    body: usize,
+}
+
+/// A range host: serves one file at [`PATH`] with a validator and, unless it
+/// ignores ranges, answers a `Range` request with `206`.
+struct Host {
+    address: String,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Host {
+    fn start(file: Vec<u8>, honour_ranges: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (log, flag) = (seen.clone(), stop.clone());
+        let etag = format!(
+            "\"{}\"",
+            purrdf_hash::hex::encode(purrdf_hash::blake3::hash(&file).as_bytes())
+        );
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(stream) = stream else { continue };
+                serve(stream, &file, &etag, honour_ranges, &log);
+            }
+        });
+        Self {
+            address,
+            seen,
+            stop,
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}{PATH}", self.address)
+    }
+
+    fn take(&self) -> Vec<Seen> {
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(&self.address);
+    }
+}
+
+fn serve(mut stream: TcpStream, file: &[u8], etag: &str, honour: bool, log: &Mutex<Vec<Seen>>) {
+    let mut head = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if stream.read_exact(&mut byte).is_err() {
+            return;
+        }
+        head.push(byte[0]);
+    }
+    let text = String::from_utf8_lossy(&head).into_owned();
+    let mut lines = text.split("\r\n");
+    let mut request = lines.next().unwrap().split(' ');
+    let (method, path) = (request.next().unwrap(), request.next().unwrap());
+    let mut range = None;
+    let mut conditional = Vec::new();
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        match name.to_ascii_lowercase().as_str() {
+            "range" => range = Some(value.trim().to_owned()),
+            "if-range" | "if-match" | "if-none-match" | "if-modified-since" => {
+                conditional.push(format!("{}: {}", name.to_ascii_lowercase(), value.trim()));
+            }
+            _ => {}
+        }
+    }
+    let (status, body, content_range) = if path != PATH {
+        (404, &file[..0], None)
+    } else if let (true, Some(spec)) = (honour, range.as_deref()) {
+        let (first, last) = spec
+            .strip_prefix("bytes=")
+            .and_then(|spec| spec.split_once('-'))
+            .unwrap();
+        let first: usize = first.parse().unwrap();
+        let last = last
+            .parse::<usize>()
+            .map_or(file.len() - 1, |last| last.min(file.len() - 1));
+        (
+            206,
+            &file[first..=last],
+            Some(format!("bytes {first}-{last}/{}", file.len())),
+        )
+    } else {
+        (200, file, None)
+    };
+    let mut response = format!(
+        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nETag: {etag}\r\nAccept-Ranges: {}\r\nConnection: close\r\n",
+        body.len(),
+        if honour { "bytes" } else { "none" }
+    );
+    if let Some(content_range) = content_range {
+        response.push_str(&format!("Content-Range: {content_range}\r\n"));
+    }
+    response.push_str("\r\n");
+    let sent = if method == "HEAD" { 0 } else { body.len() };
+    let _ = stream.write_all(response.as_bytes());
+    if method != "HEAD" {
+        let _ = stream.write_all(body);
+    }
+    log.lock().unwrap().push(Seen {
+        method: method.to_owned(),
+        range,
+        conditional,
+        status,
+        body: sent,
+    });
+}
+
+/// The normal form both sides are compared in: an IRI as `<iri>`, a literal as
+/// its lexical form and datatype or language.
+fn from_value(value: &TermValue, query: &str) -> String {
+    match value {
+        TermValue::Iri(iri) => format!("<{iri}>"),
+        TermValue::Literal {
+            lexical_form,
+            datatype,
+            language: None,
+            ..
+        } => format!("\"{lexical_form}\"^^<{datatype}>"),
+        TermValue::Literal {
+            lexical_form,
+            language: Some(tag),
+            ..
+        } => format!("\"{lexical_form}\"@{tag}"),
+        other => {
+            panic!("{query}: a comparison query projects no blank node or triple term: {other:?}")
+        }
+    }
+}
+
+fn from_json(binding: &Value) -> String {
+    let value = binding["value"].as_str().unwrap();
+    match binding["type"].as_str().unwrap() {
+        "uri" => format!("<{value}>"),
+        "literal" | "typed-literal" => match binding.get("xml:lang") {
+            Some(tag) => format!("\"{value}\"@{}", tag.as_str().unwrap()),
+            None => format!(
+                "\"{value}\"^^<{}>",
+                binding
+                    .get("datatype")
+                    .map_or(XSD_STRING, |datatype| datatype.as_str().unwrap())
+            ),
+        },
+        other => panic!("a comparison query projects no `{other}`"),
+    }
+}
+
+/// What the unmodified reader answered, and what it cost.
+struct Run {
+    rows: Result<Vec<Vec<String>>, String>,
+    stderr: String,
+    seen: Vec<Seen>,
+}
+
+fn rete_query(cli: &Path, work: &Path, host: &Host, whole_mb: &str, query: &str) -> Run {
+    let cache = work.join("empty-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    assert_eq!(
+        std::fs::read_dir(&cache).unwrap().count(),
+        0,
+        "the cache is empty"
+    );
+    let output = Command::new(cli)
+        .args([
+            "sparql-url",
+            &host.url(),
+            &format!("{PREFIX}{query}"),
+            "--json",
+        ])
+        .env("HOME", &cache)
+        .env("XDG_CACHE_HOME", &cache)
+        .env("RETE_HTTP_WHOLE_MB", whole_mb)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let seen = host.take();
+    let rows = if output.status.success() {
+        let document = json::read(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
+        let variables: Vec<String> = document["head"]["vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap().to_owned())
+            .collect();
+        let mut rows: Vec<Vec<String>> = document["results"]["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                variables
+                    .iter()
+                    .map(|name| from_json(&row[name.as_str()]))
+                    .collect()
+            })
+            .collect();
+        rows.sort();
+        Ok(rows)
+    } else {
+        Err(format!("exit {:?}", output.status.code()))
+    };
+    Run { rows, stderr, seen }
+}
+
+fn purrdf_query(dataset: &Arc<RdfDataset>, query: &str) -> Vec<Vec<String>> {
+    let engine = NativeSparqlEngine::new();
+    let query = format!("{PREFIX}{query}");
+    let plan = engine.prepare_query(&query, None).unwrap();
+    let SparqlResult::Solutions { rows, .. } = engine
+        .query_prepared(dataset, &plan, &[], &QueryOptions::EMPTY)
+        .unwrap()
+    else {
+        panic!("SELECT returns solutions")
+    };
+    let mut rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| from_value(cell.as_ref().unwrap(), &query))
+                .collect()
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+fn env_path(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(name).unwrap_or_else(|| {
+        panic!("{name} is not set: the qualification needs the pinned upstream reader and a work directory")
+    }))
+}
+
+#[test]
+#[ignore = "needs the pinned upstream reader named by PURRDF_RETE_CLI and a directory named by PURRDF_RETE_WORK"]
+fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graphs() {
+    let cli = env_path("PURRDF_RETE_CLI");
+    let work = env_path("PURRDF_RETE_WORK");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../gts/tests/fixtures/v2/proposals/snapshot-projection-fidelity");
+    let cases = json::read(&std::fs::read_to_string(base.join("cases.json")).unwrap()).unwrap();
+    let case = cases["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| {
+            case["input_file"]
+                .as_str()
+                .unwrap()
+                .ends_with("blank-nodes/source.bin")
+        })
+        .unwrap();
+    let input = std::fs::read(base.join(case["input_file"].as_str().unwrap())).unwrap();
+    let ReadGraph::Second(graph) = read(&input, ReadCapacity::default()).unwrap() else {
+        panic!("expected GTS v2")
+    };
+    let capacity = &case["capacity"];
+    let projection = graph
+        .snapshot_projection(
+            purrdf_hash::hex::decode_32(case["state"].as_str().unwrap()).unwrap(),
+            ProjectionVariant::Visible,
+            Limit::new(capacity["labelling_units"].as_u64().unwrap()),
+            &mut LabellingCapacity::new(
+                capacity["labelled_lines"].as_u64().unwrap(),
+                capacity["labelled_bytes_per_read"].as_u64().unwrap(),
+            ),
+        )
+        .unwrap();
+    let published = dataset_from_gts_v2_snapshot(&projection).unwrap();
+    let oracle = dataset_from_gts_v2_fold(published.import()).unwrap();
+
+    // The audience may read the default graph and `g1`; `g2` is a private neighbour.
+    let selection = GraphSelection::include(
+        true,
+        ["https://example.org/g1".to_owned()].into_iter().collect(),
+    )
+    .unwrap();
+    let dump = export_rete_dump(
+        &published,
+        &ReteExportRequest {
+            selection,
+            policy: ReteLossPolicy::projecting([ReteLossClass::EmptyNamedGraph]),
+            binding: ReteBinding {
+                gts_digest: *projection.dataset_digest(),
+                audience: "reader".to_owned(),
+            },
+            max_dump_bytes: 1 << 20,
+        },
+    )
+    .unwrap();
+    let dump_path = work.join("dump.nq");
+    let rete_path = work.join("graph.rete");
+    std::fs::write(&dump_path, dump.nquads()).unwrap();
+    let built = Command::new(&cli)
+        .arg("build")
+        .arg(&dump_path)
+        .arg("-o")
+        .arg(&rete_path)
+        .output()
+        .unwrap();
+    std::fs::write(work.join("build.log"), &built.stderr).unwrap();
+    assert!(built.status.success(), "rete build failed");
+    let rete = std::fs::read(&rete_path).unwrap();
+    for private in [&b"example.org/g2"[..], b"example.org/d"] {
+        assert!(
+            !rete.windows(private.len()).any(|window| window == private),
+            "the private neighbour reached the .rete bytes"
+        );
+    }
+    std::fs::write(
+        work.join("metadata.json"),
+        json::write_compact(&dump.metadata(&rete).to_json()),
+    )
+    .unwrap();
+
+    // Each query, with the published answer it must give over the selected graphs.
+    let queries: &[(&str, &str, bool)] = &[
+        (
+            "named graph",
+            "SELECT ?o WHERE { GRAPH e:g1 { ?s e:p2 ?o } }",
+            true,
+        ),
+        (
+            "default graph",
+            "SELECT ?o WHERE { ?x e:p1 ?o . FILTER(isIRI(?o)) }",
+            true,
+        ),
+        (
+            "multi-pattern",
+            "SELECT ?y WHERE { e:a e:p1 ?x . ?x e:p1 ?y }",
+            true,
+        ),
+        (
+            "triple term",
+            "SELECT ?a WHERE { ?a e:p3 <<( e:b e:p1 e:c )>> }",
+            true,
+        ),
+        (
+            "count of triple terms",
+            "SELECT (COUNT(*) AS ?n) WHERE { e:a e:p3 ?t }",
+            true,
+        ),
+        ("empty", "SELECT ?s WHERE { ?s e:absent ?o }", true),
+        (
+            "graphs",
+            "SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }",
+            false,
+        ),
+        (
+            "private neighbour",
+            "SELECT ?o WHERE { GRAPH e:g2 { ?s e:p2 ?o } FILTER(isIRI(?o)) }",
+            false,
+        ),
+    ];
+    let mut report = String::new();
+    for (mode, whole) in [("ranged", "0"), ("small file fetched whole", "8")] {
+        let host = Host::start(rete.clone(), true);
+        report.push_str(&format!("== {mode} (RETE_HTTP_WHOLE_MB={whole})\n"));
+        for (name, query, same_as_published) in queries {
+            let run = rete_query(&cli, &work, &host, whole, query);
+            let rows = run.rows.clone().unwrap_or_else(|failure| {
+                panic!("{name}: the reader failed: {failure}\n{}", run.stderr)
+            });
+            if *same_as_published {
+                assert_eq!(rows, purrdf_query(&oracle, query), "{name}");
+            }
+            match *name {
+                "empty" => assert!(rows.is_empty()),
+                "private neighbour" => {
+                    assert!(rows.is_empty(), "the reader found the private neighbour");
+                    assert!(
+                        !purrdf_query(&oracle, query).is_empty(),
+                        "the published dataset holds the neighbour the reader must not"
+                    );
+                }
+                "graphs" => assert_eq!(rows, [["<https://example.org/g1>".to_owned()]]),
+                _ => {}
+            }
+            let bytes: usize = run.seen.iter().map(|seen| seen.body).sum();
+            report.push_str(&format!(
+                "{name}: {} row(s); {} request(s), {bytes} body byte(s) of {} file byte(s)\n",
+                rows.len(),
+                run.seen.len(),
+                rete.len()
+            ));
+            for seen in &run.seen {
+                report.push_str(&format!(
+                    "  {} range={:?} conditional={:?} -> {} ({} bytes)\n",
+                    seen.method, seen.range, seen.conditional, seen.status, seen.body
+                ));
+            }
+            for line in run.stderr.lines() {
+                report.push_str(&format!("  stderr: {line}\n"));
+            }
+            if *whole == *"0" {
+                assert!(
+                    run.seen.iter().any(|seen| seen.status == 206),
+                    "{name}: a ranged read gets a partial response"
+                );
+            }
+        }
+    }
+
+    // A host that ignores `Range`: the reader must answer correctly or fail,
+    // never answer with fewer rows.
+    let host = Host::start(rete.clone(), false);
+    report.push_str("== a host that ignores Range\n");
+    for (name, query, same_as_published) in queries {
+        let run = rete_query(&cli, &work, &host, "0", query);
+        report.push_str(&format!("{name}: {:?}\n", run.rows.as_ref().map(Vec::len)));
+        for seen in &run.seen {
+            report.push_str(&format!(
+                "  {} range={:?} -> {} ({} bytes)\n",
+                seen.method, seen.range, seen.status, seen.body
+            ));
+        }
+        for line in run.stderr.lines() {
+            report.push_str(&format!("  stderr: {line}\n"));
+        }
+        match run.rows {
+            Ok(rows) if *same_as_published => {
+                assert_eq!(rows, purrdf_query(&oracle, query), "{name}");
+            }
+            Ok(_) => {}
+            Err(_) => assert!(
+                !run.stderr.trim().is_empty(),
+                "{name}: a failed read says why"
+            ),
+        }
+    }
+
+    // The published dataset above is smaller than the reader's first range, so
+    // one request carries it whole. A larger chain of statements, built by the
+    // same reader, shows what a selective query fetches and what a host that
+    // ignores `Range` does to it.
+    let chain: String = (0..60_000)
+        .map(|n| format!("<https://example.org/n{n}> <https://example.org/next> <https://example.org/n{}> .\n", n + 1))
+        .collect();
+    let chain_dump = work.join("chain.nq");
+    std::fs::write(&chain_dump, &chain).unwrap();
+    let chain_path = work.join("chain.rete");
+    let built = Command::new(&cli)
+        .arg("build")
+        .arg(&chain_dump)
+        .arg("-o")
+        .arg(&chain_path)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "rete build of the chain failed");
+    let chain_rete = std::fs::read(&chain_path).unwrap();
+    let lookup = "SELECT ?o WHERE { e:n31337 e:next ?o }";
+    let expected = [["<https://example.org/n31338>".to_owned()]];
+    let host = Host::start(chain_rete.clone(), true);
+    let run = rete_query(&cli, &work, &host, "0", lookup);
+    assert_eq!(run.rows.as_ref().unwrap(), &expected);
+    let bytes: usize = run.seen.iter().map(|seen| seen.body).sum();
+    assert!(!run.seen.is_empty(), "the reader reads the file over HTTP");
+    assert!(
+        bytes < chain_rete.len(),
+        "a selective read does not fetch the file"
+    );
+    report.push_str(&format!(
+        "== a {}-byte file, one lookup\n{} request(s), {bytes} body byte(s)\n",
+        chain_rete.len(),
+        run.seen.len()
+    ));
+    for seen in &run.seen {
+        report.push_str(&format!(
+            "  {} range={:?} conditional={:?} -> {} ({} bytes)\n",
+            seen.method, seen.range, seen.conditional, seen.status, seen.body
+        ));
+    }
+    let host = Host::start(chain_rete, false);
+    let run = rete_query(&cli, &work, &host, "0", lookup);
+    report.push_str(&format!(
+        "== the same lookup on a host that ignores Range: {:?}\n",
+        run.rows
+    ));
+    for seen in &run.seen {
+        report.push_str(&format!(
+            "  {} range={:?} -> {} ({} bytes)\n",
+            seen.method, seen.range, seen.status, seen.body
+        ));
+    }
+    for line in run.stderr.lines() {
+        report.push_str(&format!("  stderr: {line}\n"));
+    }
+    match &run.rows {
+        Ok(rows) => assert_eq!(
+            rows, &expected,
+            "an answer from a host without ranges is the right one"
+        ),
+        Err(_) => assert!(!run.stderr.trim().is_empty(), "a failed read says why"),
+    }
+    std::fs::write(work.join("report.txt"), report).unwrap();
+}

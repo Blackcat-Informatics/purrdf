@@ -10,6 +10,13 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ### Added
 
+- `purrdf_rdf::rete_export` exports a published, audience-filtered snapshot
+  dataset and an explicit graph selection as the RDF 1.2 N-Quads dump from
+  which the upstream `rete` builder makes a `.rete` file. It refuses a
+  lossless request the dump cannot spell, takes a loss policy and reports what
+  a projection dropped, and states publication metadata that binds the GTS
+  digest, audience, mapping version and output digest. The qualified reader
+  and the observed behaviour are in `docs/RETE_INTERCHANGE.md`.
 - `purrdf_gts::v2::forward::walk_structure` lists the segments and frames of a
   generation 2 file from frame heads and identifiers, seeking over payloads,
   including segments an append writer opens with a resync opener. It verifies

@@ -819,3 +819,13 @@ lists each such difference with its reason and fails when a listed vector starts
 to agree or an unlisted one disagrees. The 68 `sigalg-*` vectors state a
 protected-header grammar that version 1 of the GTS specification does not
 contain; they are outside the conformance statement. `basic.json` agrees.
+
+## Rete interchange
+
+The rete export and its qualification (`crates/rdf/src/rete_export.rs`,
+`crates/rdf/tests/rete_qualification.rs`, `docs/RETE_INTERCHANGE.md`) follow
+the public specification and command documentation of `caviri/rete` at tag
+`v0.8.1` (`docs/SPEC.md`, `docs/cli.md`, `docs/hosting.md`) and the behaviour
+of the `rete` command built unmodified from that commit. No upstream source
+was copied. The export writes the RDF 1.2 N-Triples and N-Quads term syntax
+through `purrdf_lex::term_syntax`.
