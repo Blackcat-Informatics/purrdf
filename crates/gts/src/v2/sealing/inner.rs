@@ -467,13 +467,15 @@ mod tests {
             open(1023),
             Err(ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth))
         ));
-        assert!(matches!(
-            open(1021),
-            Err(ReadFailure::Wire(WireError {
-                reason: MalformedReason::WrongType,
-                ..
-            }))
-        ));
+        for arrays in [1022, 1021] {
+            assert!(matches!(
+                open(arrays),
+                Err(ReadFailure::Wire(WireError {
+                    reason: MalformedReason::WrongType,
+                    ..
+                }))
+            ));
+        }
     }
 
     #[test]
