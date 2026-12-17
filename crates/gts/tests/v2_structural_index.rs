@@ -624,8 +624,7 @@ fn whole_read_admission_rows_at_the_current_registry_version() {
     .unwrap();
     let publication = include_bytes!("fixtures/v2/P8/snapshot-recipient/publication.bin");
     let hex32 = |value: &purrdf_lex::json::Value| -> [u8; 32] {
-        let text = value.as_str().unwrap();
-        core::array::from_fn(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        purrdf_hash::hex::decode_32(value.as_str().unwrap()).unwrap()
     };
     let mut ran = Vec::new();
     let mut earlier = Vec::new();

@@ -467,4 +467,92 @@ mod tests {
                 .is_some()
         );
     }
+
+    /// P5 section 7.2, step 5.3: the bytes of the envelope's `signatures` list
+    /// are confirmed by the shard digest alone, so a repaired ordinary frame
+    /// whose signatures list is ill-formed still checks its run. The producer
+    /// records such a frame as malformed, and a later reference to it is
+    /// refused (P1 section 3.1a, step 1). The input is the vendored frame with
+    /// its empty signatures head `80` changed to a map head `a0`: the length
+    /// and the identity and payload bytes are unchanged.
+    #[test]
+    fn a_repaired_frame_with_an_ill_formed_signatures_list_checks_its_run() {
+        use crate::v2::LinkState;
+        let intact = include_bytes!("../../../tests/fixtures/v2/P1/parity-signature.bin");
+        let first = Item::first(intact).unwrap().unwrap();
+        let header = Header::decode(first).unwrap();
+        let opener = header.identifier().unwrap();
+        let registry = header.registry_version();
+        let mut items = vec![OriginalItem {
+            bytes: 0..first.bytes().len(),
+            ordinary: None,
+        }];
+        let mut head = opener;
+        let mut position = 0;
+        let mut at = first.bytes().len();
+        while items.len() < 3 {
+            let item = Item::first(&intact[at..]).unwrap().unwrap();
+            let end = at + item.bytes().len();
+            let ordinary = item
+                .frame()
+                .unwrap()
+                .unwrap()
+                .check_link(&head, None, registry)
+                .effective_identifier;
+            if let Some(identifier) = ordinary {
+                head = identifier;
+                position += 1;
+            }
+            items.push(OriginalItem {
+                bytes: at..end,
+                ordinary,
+            });
+            at = end;
+        }
+        let start = at;
+        let item = Item::first(&intact[start..]).unwrap().unwrap();
+        let end = start + item.bytes().len();
+        let signatures = item.bytes().len() - 1;
+        assert_eq!(intact[start + signatures], 0x80, "an empty signatures list");
+
+        let mut working = intact.to_vec();
+        working[start + signatures] = 0xa0;
+        let mutated = Item::first(&working[start..]).unwrap().unwrap();
+        assert_eq!(mutated.bytes().len(), item.bytes().len());
+        let frame = mutated.frame().unwrap().unwrap();
+        let link = frame.check_link(&head, None, registry);
+        assert_eq!(link.state, LinkState::Linked);
+        assert!(
+            frame
+                .check_wire_with_link(link, registry)
+                .malformed
+                .is_some(),
+            "the signatures list is ill-formed"
+        );
+        items.push(OriginalItem {
+            bytes: start..end,
+            ordinary: link.effective_identifier,
+        });
+        let input = SegmentInput {
+            original: intact,
+            items: &items,
+            opener,
+            registry,
+            nesting_depth: None,
+            direct: &NO_PAYLOADS,
+        };
+        let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
+        let outcome = input.walk(
+            &working,
+            &mut budget,
+            (start, items.len() - 1, position),
+            head,
+            &SettledTargets::default(),
+        );
+        match outcome {
+            Ok((walked, RunResult::Advanced(_, 1))) => assert_eq!(walked, end),
+            Ok((walked, _)) => panic!("the run did not check, stopping at {walked}"),
+            Err(error) => panic!("walk error: {error:?}"),
+        }
+    }
 }

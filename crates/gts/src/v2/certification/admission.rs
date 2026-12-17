@@ -466,7 +466,19 @@ mod tests {
         let mut deep = vec![0x81; 40];
         deep.push(0);
         assert_eq!(state(&deep, 8, Some(32)), None, "deeper than the bound");
-        assert_eq!(state(&deep, 8, None), Some(false), "no bound");
+        // Past the format's nesting limit, a reader that imposes no bound of
+        // its own still withholds the judgement: 1024 arrays put the leaf at
+        // depth 1025. The neighbour of 1023 arrays stands within the limit.
+        let mut beyond = vec![0x81; 1024];
+        beyond.push(0);
+        assert_eq!(
+            state(&beyond, 8, None),
+            None,
+            "deeper than the format admits"
+        );
+        let mut within = vec![0x81; 1023];
+        within.push(0);
+        assert_eq!(state(&within, 8, None), Some(false), "within the format");
         let shallow = [0x81, 0];
         assert_eq!(
             state(&shallow, 8, Some(32)),

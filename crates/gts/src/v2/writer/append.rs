@@ -299,8 +299,9 @@ pub enum DedicatedAppend<W> {
 /// the minimal header followed by at least one item, and
 /// [`CheckedAppendError::DedicatedIncomplete`] when an item after that header
 /// is incomplete or malformed, and [`CheckedAppendError::DedicatedSegments`]
-/// when one is another header or a resync opener; none writes. A read or allocation error
-/// leaves the sink untouched. A write that does not end at the observed end
+/// when one is another header or a resync opener; none writes. An item deeper
+/// than the format admits returns [`CheckedAppendError::Structural`] before any
+/// byte is written. A read or allocation error leaves the sink untouched. A write that does not end at the observed end
 /// plus the segment length returns a write error carrying a
 /// [`super::DisplacedAppend`] with the reported end.
 #[expect(

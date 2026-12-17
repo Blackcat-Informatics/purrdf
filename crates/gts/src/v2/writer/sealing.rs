@@ -536,6 +536,26 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         inner: InnerFrame<'_>,
         reserve: impl FnOnce() -> io::Result<u64>,
     ) -> Result<[u8; 32], SealedWriteError> {
+        self.seal_record_by(id, inner, reserve, SegmentKey::seal_frame)
+    }
+
+    /// Writes one sealed frame whose inner record `seal` encrypts.
+    fn seal_record_by<R, S>(
+        &mut self,
+        id: &[u8; 32],
+        inner: InnerFrame<'_>,
+        reserve: R,
+        seal: S,
+    ) -> Result<[u8; 32], SealedWriteError>
+    where
+        R: FnOnce() -> io::Result<u64>,
+        S: FnOnce(
+            &SegmentKey,
+            SealAddress<'_>,
+            InnerFrame<'_>,
+            R,
+        ) -> Result<crate::v2::sealing::SealedPayload, SealError>,
+    {
         self.writer.append_head()?;
         let entry = self.keys.get_mut(id).ok_or(SealedWriteError::Key)?;
         let (index, fresh) = match entry.declaration {
@@ -547,7 +567,8 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
             return Err(SegmentWriteError::RangeFull(crate::v2::RangeFull).into());
         }
         let ordinal = count - 1 + u64::from(fresh);
-        let sealed = entry.key.seal_frame(
+        let sealed = seal(
+            &entry.key,
             SealAddress {
                 opener: &self.writer.opener,
                 key_id: id,

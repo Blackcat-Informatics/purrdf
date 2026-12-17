@@ -86,7 +86,9 @@ impl SegmentKey {
     /// Encode and seal an inner frame under its assigned public address.
     /// The reservation supplies the next global use of this key across holders.
     /// # Errors
-    /// Returns record encoding, context, length, reservation or encryption failures.
+    /// Returns [`SealError::Nesting`] when the clear inner record stands deeper
+    /// than the format admits, before a key use is reserved; otherwise returns
+    /// record encoding, context, length, reservation or encryption failures.
     pub fn seal_frame(
         &self,
         address: SealAddress<'_>,
@@ -97,6 +99,27 @@ impl SegmentKey {
         if !inner.within_nesting() {
             return Err(SealError::Nesting);
         }
+        self.seal_within_format(address, inner, reserve)
+    }
+
+    /// Seals an inner frame without the nesting check. Only the reader's
+    /// refusal of an over-deep sealed payload is tested through it.
+    #[cfg(test)]
+    pub(crate) fn seal_frame_beyond_nesting(
+        &self,
+        address: SealAddress<'_>,
+        inner: super::InnerFrame<'_>,
+        reserve: impl FnOnce() -> io::Result<u64>,
+    ) -> Result<SealedPayload, SealError> {
+        self.seal_within_format(address, inner, reserve)
+    }
+
+    fn seal_within_format(
+        &self,
+        address: SealAddress<'_>,
+        inner: super::InnerFrame<'_>,
+        reserve: impl FnOnce() -> io::Result<u64>,
+    ) -> Result<SealedPayload, SealError> {
         let mut storage = [0; 160];
         let ad = address.encode(&mut storage)?;
         let payload_length = inner.payload.len();
