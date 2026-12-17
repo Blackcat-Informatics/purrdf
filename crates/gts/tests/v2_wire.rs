@@ -11,6 +11,8 @@ use purrdf_gts::v2::{
 };
 use purrdf_lex::cbor::DecodeErrorKind;
 
+const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
+
 const MINIMAL: &[u8] = include_bytes!("fixtures/v2/P1/header-minimal.bin");
 const LINK_OK: &[u8] = include_bytes!("fixtures/v2/P1/link-ok.bin");
 const RESYNC_CHAIN: &[u8] = include_bytes!("fixtures/v2/P1/resync-chain.with-frames.bin");
@@ -123,7 +125,11 @@ fn framing_test_checks_shape_before_content_values_or_codecs() {
             item.passes_framing_test(Some((header.registry_version(), &head)), None)
                 .unwrap()
         );
-        let link = item.frame().unwrap().unwrap().check_link(&head, None);
+        let link = item
+            .frame()
+            .unwrap()
+            .unwrap()
+            .check_link(&head, None, REGISTRY);
         head = link.effective_identifier.unwrap();
         tail = &tail[item.bytes().len()..];
     }
@@ -368,7 +374,8 @@ fn frame_links_follow_the_effective_predecessor_and_only_the_next_item() {
             let witness = Item::first(tail)
                 .unwrap()
                 .and_then(|next| next.frame().unwrap());
-            let link = frame.map(|frame| frame.check_link(&predecessor, witness.as_ref()));
+            let link =
+                frame.map(|frame| frame.check_link(&predecessor, witness.as_ref(), REGISTRY));
             assert_eq!(link.map(|link| link.state), expected);
             if let Some(effective) = link.and_then(|link| link.effective_identifier) {
                 predecessor = effective;
@@ -391,11 +398,12 @@ fn nonminimal_stored_identifier_retains_its_bytes_for_linking() {
     nonminimal.extend_from_slice(&[0x59, 0x00, 0x20]);
     nonminimal.extend_from_slice(&identifier[2..]);
     nonminimal.extend_from_slice(signatures);
-    let link = first(&nonminimal)
-        .frame()
-        .unwrap()
-        .unwrap()
-        .check_link(&predecessor, None);
+    let link =
+        first(&nonminimal)
+            .frame()
+            .unwrap()
+            .unwrap()
+            .check_link(&predecessor, None, REGISTRY);
     assert_eq!(link.state, LinkState::Linked);
     assert_eq!(link.stored_identifier, link.effective_identifier);
     let error = link.identifier_error.unwrap();

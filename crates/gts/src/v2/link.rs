@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use core::num::NonZeroU64;
+
 use purrdf_hash::blake3::{Hasher, Streaming};
 use purrdf_lex::cbor::{Limits, borrowed_prefix, head};
 
@@ -38,6 +40,9 @@ pub struct LinkCheck {
     pub identity_error: Option<WireError>,
     /// A wire grammar violation in the stored identifier field.
     pub identifier_error: Option<WireError>,
+    /// The link state as a reader of registry version one computes it, which
+    /// the framing test judges.
+    pub(super) framing_state: LinkState,
 }
 
 /// P1 ordinary positions and the counted subset of P6 and P7.
@@ -56,12 +61,17 @@ impl FrameClass {
 }
 
 impl LinkCheck {
-    pub(super) const fn frame_class(&self, transparent: bool, kind: Option<u64>) -> FrameClass {
+    pub(super) const fn frame_class(
+        &self,
+        transparent: bool,
+        kind: Option<u64>,
+        registry: NonZeroU64,
+    ) -> FrameClass {
         if transparent {
             FrameClass::Transparent
         } else if self.effective_identifier.is_none() {
             FrameClass::NoIdentifier
-        } else if matches!(kind, Some(code) if code == FrameType::Index as u64) {
+        } else if matches!(kind, Some(code) if FrameType::code_is_closing_index(code, registry)) {
             FrameClass::Index
         } else {
             FrameClass::Counted
@@ -70,43 +80,43 @@ impl LinkCheck {
 }
 
 impl FrameEnvelope<'_> {
-    /// Verify the identifier against the supplied predecessor under P1 §5.
+    /// Verify the identifier against the supplied predecessor under P1 §5,
+    /// judging the content under the grammar `registry` assigns its type: a
+    /// structural index of registry three or later carries its own grammar,
+    /// and an ill-typed frame has no computed identifier.
     ///
     /// Supply a witness only when the immediately following item is a frame
     /// whose framing is final. An opaque item, discarded frame, or damaged
     /// region between items prevents healing.
     #[must_use]
-    pub fn check_link(&self, predecessor: &Digest, witness: Option<&Self>) -> LinkCheck {
-        let identity_shape = self.check_identity_shape();
-        let computed = identity_shape
-            .is_ok()
-            .then(|| self.compute_identifier(predecessor))
-            .flatten();
+    pub fn check_link(
+        &self,
+        predecessor: &Digest,
+        witness: Option<&Self>,
+        registry: NonZeroU64,
+    ) -> LinkCheck {
+        let identity_shape = self.check_identity_shape(registry);
         let identifier = self.read_field(FrameField::Identifier).fixed_bytes();
         let stored = identifier
             .as_ref()
             .ok()
             .map(|bytes| **bytes)
             .or_else(|| self.stored_identifier());
+        let (state, computed) = self.link_state(
+            predecessor,
+            witness,
+            stored,
+            identity_shape.is_ok(),
+            |frame| frame.check_identity_shape(registry).is_ok(),
+        );
+        let (framing_state, _) = self.link_state(
+            predecessor,
+            witness,
+            stored,
+            self.check_framing_identity().is_ok(),
+            |frame| frame.check_framing_identity().is_ok(),
+        );
         let transparent = self.transparent();
-
-        let state = if stored.is_some() && stored == computed {
-            LinkState::Linked
-        } else if !transparent
-            && stored.is_some()
-            && witness
-                .zip(computed.as_ref())
-                .is_some_and(|(next, computed)| {
-                    next.check_identity_shape().is_ok()
-                        && next
-                            .compute_identifier(computed)
-                            .is_some_and(|identifier| next.stored_identifier() == Some(identifier))
-                })
-        {
-            LinkState::Healed
-        } else {
-            LinkState::Broken
-        };
         let effective = if transparent {
             None
         } else if state == LinkState::Healed {
@@ -121,7 +131,43 @@ impl FrameEnvelope<'_> {
             effective_identifier: effective,
             identity_error: identity_shape.err(),
             identifier_error: identifier.err(),
+            framing_state,
         }
+    }
+
+    /// The link state and the computed identifier of this frame, where
+    /// `shaped` says that its identity fields are well typed and
+    /// `witness_shaped` judges the same of the following frame.
+    fn link_state(
+        &self,
+        predecessor: &Digest,
+        witness: Option<&Self>,
+        stored: Option<Digest>,
+        shaped: bool,
+        witness_shaped: impl Fn(&Self) -> bool,
+    ) -> (LinkState, Option<Digest>) {
+        let computed = shaped
+            .then(|| self.compute_identifier(predecessor))
+            .flatten();
+        let transparent = self.transparent();
+        let state = if stored.is_some() && stored == computed {
+            LinkState::Linked
+        } else if !transparent
+            && stored.is_some()
+            && witness
+                .zip(computed.as_ref())
+                .is_some_and(|(next, computed)| {
+                    witness_shaped(next)
+                        && next
+                            .compute_identifier(computed)
+                            .is_some_and(|identifier| next.stored_identifier() == Some(identifier))
+                })
+        {
+            LinkState::Healed
+        } else {
+            LinkState::Broken
+        };
+        (state, computed)
     }
 
     fn compute_identifier(&self, predecessor: &Digest) -> Option<Digest> {
@@ -156,8 +202,9 @@ pub(super) fn permissive_identifier(mut field: &[u8]) -> Option<Digest> {
     }
 
     // The structural envelope already delimited this byte string. Its
-    // children are definite chunks with no container nesting.
-    let (item, _) = borrowed_prefix(field, Limits { max_depth: 0 }).ok()?;
+    // children are definite chunks, so the string and its chunks are the
+    // only depth.
+    let (item, _) = borrowed_prefix(field, Limits { max_depth: 2 }).ok()?;
     let mut digest = [0; DIGEST_LENGTH];
     let mut remaining = &mut digest[..];
     for chunk in item.byte_chunks()? {

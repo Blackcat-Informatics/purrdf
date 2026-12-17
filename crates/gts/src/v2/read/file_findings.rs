@@ -170,6 +170,7 @@ pub(in crate::v2) enum FileReportFinding {
         offset: u64,
         length: u64,
         count: u64,
+        nesting: bool,
     },
     RecoveryCapacity {
         offset: u64,
@@ -194,6 +195,7 @@ impl From<FileFinding> for FileReportFinding {
                 offset: refusal.offset as u64,
                 length: refusal.length as u64,
                 count: refusal.limit.saturating_add(1),
+                nesting: refusal.nesting,
             },
             FileFinding::ReadFailed(failure) => Self::ReadFailed(failure.offset, failure.length),
             FileFinding::RecoveryCapacity {
@@ -224,6 +226,13 @@ impl From<crate::v2::forward::Tail> for FileReportFinding {
                 offset,
                 length,
                 count,
+                nesting: false,
+            },
+            Tail::NestingDepth { offset, count, .. } => Self::ItemCount {
+                offset,
+                length: 1,
+                count,
+                nesting: true,
             },
         }
     }
@@ -244,7 +253,14 @@ impl FileReportFinding {
                 offset,
                 length,
                 count,
-            } => (20, Some(87), Some(offset), Some(length), Some(count)),
+                nesting,
+            } => (
+                20,
+                Some(if nesting { 100 } else { 87 }),
+                Some(offset),
+                Some(length),
+                Some(count),
+            ),
             Self::RecoveryCapacity {
                 offset,
                 length,

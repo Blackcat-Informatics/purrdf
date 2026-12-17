@@ -4,6 +4,8 @@
 use super::fixture_v2::{FrameField, FrameType, Header, Item, Range};
 use purrdf_lex::cbor::{self, Value, head};
 
+const REGISTRY: core::num::NonZeroU64 = core::num::NonZeroU64::MIN.saturating_add(1);
+
 /// Rebase a single uncompressed test segment onto a future registry, preserving the
 /// shape of its unknown values and the prefix claims of its commits and indexes.
 pub(super) fn future_segment(original: &[u8]) -> Vec<u8> {
@@ -59,7 +61,7 @@ pub(super) fn future_segment(original: &[u8]) -> Vec<u8> {
             .frame()
             .unwrap()
             .unwrap()
-            .check_link(&previous, None);
+            .check_link(&previous, None, REGISTRY);
         if let Some(id) = next.computed_identifier {
             let end = span(frame.field(FrameField::Identifier)).end;
             part[end - 32..end].copy_from_slice(&id);

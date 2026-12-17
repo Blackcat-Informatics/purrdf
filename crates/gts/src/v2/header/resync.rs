@@ -682,7 +682,7 @@ mod tests {
         assert!(decoy.scan(0..1, &mut budget).unwrap().is_none());
         assert!(decoy.take_depth_refusal().is_none());
 
-        let mut scanner = ResyncScan::with_depth(source, 2);
+        let mut scanner = ResyncScan::with_depth(source, 3);
         assert!(scanner.scan(0..3, &mut budget).unwrap().is_some());
     }
 

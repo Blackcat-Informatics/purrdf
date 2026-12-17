@@ -634,7 +634,17 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
             };
             return head_bytes(path, &mut self.arena, major, argument);
         }
-        self.check_depth(path)?;
+        // The tag is an item and its byte string is one more level.
+        if self.depth + 1 >= self.maximum_depth {
+            return Err(ModelError::detailed(
+                path,
+                "CBOR value within the nesting limit",
+                crate::Detail::Depth {
+                    limit: self.maximum_depth,
+                    attempted: self.depth as u128 + 2,
+                },
+            ));
+        }
         let tag = if negative {
             NEGATIVE_BIGNUM
         } else {
@@ -721,6 +731,7 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
     }
 
     fn scalar(&mut self, path: &ModelPath<'_>, value: Scalar<'_>) -> Result<(), ModelError> {
+        self.check_depth(path)?;
         let start = self.arena.len();
         match value {
             Scalar::Bool(value) => {
@@ -733,7 +744,6 @@ impl<S: Sink + ?Sized> Definite<'_, S> {
             }
             Scalar::Unit => head_bytes(path, &mut self.arena, head::SIMPLE, 22)?,
             Scalar::None => {
-                self.check_depth(path)?;
                 head_bytes(path, &mut self.arena, head::ARRAY, 0)?;
             }
             Scalar::Unsigned(value) => self.integer(path, false, value)?,
