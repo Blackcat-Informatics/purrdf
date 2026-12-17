@@ -10,6 +10,20 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ### Added
 
+- `purrdf-gts` judges a registry 3 segment summary against the frames it
+  covers: a range or membership summary that contradicts its frames is the
+  finding `summary_range` (reason 101) or `summary_membership` (reason 102),
+  in the whole read and in the forward stream. `string_index` and
+  `source_index` frames are admitted at their wire grammar and written by
+  `SegmentWriter::add_string_index` and `add_source_index`. A new
+  `v2::select_summaries` (Python `select_gts_summaries`, WebAssembly
+  `selectGtsSummaries`) returns the frames a scan may skip for one range,
+  term or blank-node test, and a full scan for any summary that is unverified,
+  untrusted or contradicted. Comparison of the index contents themselves
+  (reasons 104 and 105) and the end-of-stream comparison of the forward
+  reader are not yet produced. The writer now writes a frame code of 24 or
+  more as the two bytes `0x18` and the code.
+
 - A registry 3 reader of `purrdf-gts` applies the nesting bound of 1024 to
   the wire and to decoded payloads. An item at depth `d` has `d - 1`
   enclosing items, and the first item at depth 1025 is refused at its first

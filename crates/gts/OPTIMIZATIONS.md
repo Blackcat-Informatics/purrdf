@@ -33,6 +33,19 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   lookahead each; a failed item that holds a candidate still scans up to the
   lookahead for its decision. Every decision is made at the same input
   position, so events and results are unchanged.
+- **Summary comparison from retained facts.** A registry 3 whole read keeps
+  one fact per ordinary frame of a segment (the row kind counts and whether
+  the frame is folded or opaque) and, for each frame, its decoded rows. A
+  segment summary is judged against those facts when it is read, so the input
+  is never read a second time. The cost is the retained rows of one segment,
+  released with the segment; a registry earlier than 3 retains nothing.
+- **Unit filters built once.** A unit's membership filter is built by peeling
+  from the keys of the unit with a fixed seed and integer-only geometry, so
+  the same unit gives the same filter bytes on every target.
+- **Summary selection skips row bodies.** `select_summaries` reads the file
+  once and returns, for each admitted summary, the interval a scan may skip.
+  A plan excludes an interval only when the summary is verified, trusted and
+  not contradicted; otherwise it is a full scan, which is always correct.
 
 ## Opt-in
 
