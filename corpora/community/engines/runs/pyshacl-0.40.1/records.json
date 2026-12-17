@@ -830,7 +830,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:8c0664208d25e0da62a8fe7f0cf5a844bdf7c9c6b773f26ad00e59155743e0e2"
+    ]
   },
   {
     "case": "http://example.org/community/union-absence-iri-violating",
@@ -864,7 +866,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:8485242d903507352ce7e62c45eff272f6385442708268ebee4b8a372426ede5"
+    ]
   },
   {
     "case": "http://example.org/community/union-absence-iri-conforming",
@@ -898,7 +902,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:63eac5416ef0b53bf39131bbb5561571bd8938d798b554f0b7b65187b08798ff"
+    ]
   },
   {
     "case": "http://example.org/community/union-absence-blank-violating",
@@ -932,7 +938,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:2e18ff54e21821fbada1f274721a3a96ee02543bb3452e615704364e10b4475c"
+    ]
   },
   {
     "case": "http://example.org/community/union-absence-blank-conforming",
@@ -1782,7 +1790,9 @@
       "message": "the engine produced a report where the profile requires a refusal"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+    ]
   },
   {
     "case": "http://example.org/community/solution-declared-failure",
@@ -1816,7 +1826,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:e6d0f16772bbb85589b3c784b6ad18f026ea3d6d507afc28fbbe26960fa97f87"
+    ]
   },
   {
     "case": "http://example.org/community/solution-message-priority",
@@ -2190,7 +2202,9 @@
       "message": "crash HTTPError HTTP Error 500: Internal Server Error [SERVICE requests: POST http://example.org/service/a -> 200; POST http://example.org/service/a -> 500 error native-sparql-query-parse: SPARQL syntax error at byte 1466: expected a literal, found Some(BlankNodeLabel(\"same\"))]"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:d9f11f67d66ebc088da04ddb986da79c6c09a2ab44a7681a129e7c3a1359be3c"
+    ]
   },
   {
     "case": "http://example.org/community/sparql/service/manifest.ttl#service-all-unbound-duplicates",

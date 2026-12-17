@@ -136,7 +136,7 @@ fn digest_text(path: &Path) -> Result<Value, EngineError> {
 ///
 /// The directory receives each archive, its verified extraction, a Python
 /// environment installed from the hash lock, the compiled Java shim, an
-/// `identity.json` recording the digests and tool versions actually used, and the
+/// `identity.json` recording the digests of what was fetched and of the adapters that run, and the
 /// `engines.json` description a run reads. `pin_directory` holds `pins.json`, the
 /// lock and the shims.
 ///
@@ -249,10 +249,6 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
             path_text(&shim)?,
         ],
     )?;
-    let java_version = Command::new(jdk_root.join("bin/java"))
-        .arg("-version")
-        .output()
-        .map_err(|error| EngineError::io("start the pinned java", error))?;
 
     // pySHACL, RDFLib and OWL-RL from the hash lock only.
     let python_dir = destination.join("pyshacl");
@@ -283,9 +279,11 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
             path_text(&lock)?,
         ],
     )?;
-    let installed = run("uv", &["pip", "freeze", "--python", path_text(&python)?])?;
-    let python_version = run(path_text(&python)?, &["--version"])?;
-
+    // The Python adapter runs from a copy inside the arena, so the digest recorded
+    // below is the digest of the file that runs.
+    let python_shim = python_dir.join("pyshacl_adapter.py");
+    std::fs::copy(pin_directory.join(PYTHON_SHIM), &python_shim)
+        .map_err(|error| EngineError::io("copy the Python adapter into the arena", error))?;
     let engines = Engines {
         engines: vec![
             Engine {
@@ -300,6 +298,7 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
                     format!("{}:{classpath}", path_text(&classes)?),
                     "JenaAdapter".to_owned(),
                 ],
+                adapter: classes.join("JenaAdapter.class"),
                 profiles: profiles(),
                 timeout_seconds: 120,
             },
@@ -307,15 +306,18 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
                 name: "pyshacl-0.40.1".to_owned(),
                 label: pins.python.engine.clone(),
                 program: python,
-                args: vec![
-                    "-I".to_owned(),
-                    path_text(&pin_directory.join(PYTHON_SHIM))?.to_owned(),
-                ],
+                args: vec!["-I".to_owned(), path_text(&python_shim)?.to_owned()],
+                adapter: python_shim.clone(),
                 profiles: profiles(),
                 timeout_seconds: 120,
             },
         ],
     };
+    let adapters = engines
+        .engines
+        .iter()
+        .map(|engine| Ok((engine.name.clone(), digest_text(&engine.adapter)?)))
+        .collect::<Result<Vec<_>, EngineError>>()?;
     let identity = Value::object([
         ("pinsSha256", digest_text(&pins_path)?),
         (
@@ -323,21 +325,17 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
             Value::from(jena.archive.sha256.as_str()),
         ),
         ("jdkArchiveSha256", Value::from(pins.jdk.sha256.as_str())),
-        ("jenaSigner", Value::from(jena.signer.as_str())),
+        ("requirementsSha256", Value::from(lock_digest.as_str())),
+        ("adapters", Value::object(adapters)),
         (
-            "requirementsSha256",
-            Value::from(lock_digest_text(&lock)?.as_str()),
-        ),
-        (
-            "javaVersion",
-            Value::from(String::from_utf8_lossy(&java_version.stderr).trim()),
-        ),
-        ("pythonVersion", Value::from(python_version.trim())),
-        ("installedPython", Value::from(installed.trim())),
-        ("javaShimSha256", digest_text(&shim)?),
-        (
-            "pythonShimSha256",
-            digest_text(&pin_directory.join(PYTHON_SHIM))?,
+            "shimSources",
+            Value::object([
+                ("JenaAdapter.java", digest_text(&shim)?),
+                (
+                    "pyshacl_adapter.py",
+                    digest_text(&pin_directory.join(PYTHON_SHIM))?,
+                ),
+            ]),
         ),
     ]);
     write(
@@ -352,10 +350,6 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
         )])),
     )?;
     Ok(engines)
-}
-
-fn lock_digest_text(lock: &Path) -> Result<String, EngineError> {
-    sha256_file(lock)
 }
 
 fn profiles() -> Vec<String> {

@@ -3,10 +3,13 @@
 
 //! The loopback SPARQL endpoint a SERVICE request reaches.
 //!
-//! An engine is pointed at it as its HTTP proxy, so a SERVICE request for a
-//! declared endpoint IRI arrives here in absolute form and is answered from that
-//! endpoint's independently parsed document. A request for any other IRI is
-//! refused with a 403, so no engine can reach the network.
+//! The runner sets every proxy environment variable of the engine process to this
+//! endpoint, and the Jena adapter selects it as the default proxy, so an HTTP
+//! client that honours those settings sends a SERVICE request here in absolute
+//! form. A declared endpoint IRI is answered from that endpoint's independently
+//! parsed document; any other request is refused with a 403. The guarantee is
+//! that routing, not a network sandbox: an engine that ignored proxy settings
+//! could still open a socket of its own, and neither pinned engine does.
 
 use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Write};

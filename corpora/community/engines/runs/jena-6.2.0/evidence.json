@@ -1,0 +1,194 @@
+[
+  {
+    "case": "http://example.org/community/empty-left-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe",
+    "difference": "mismatch\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for _:b returns _:b\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe",
+    "difference": "mismatch\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for _:b returns _:b\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/nested-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/nested-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe",
+    "difference": "mismatch\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for _:b returns _:b\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/not-exists-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/not-exists-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe",
+    "difference": "mismatch\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for _:b returns _:b\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe",
+    "difference": "mismatch\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for _:b returns _:b\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/exists-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/exists-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe",
+    "difference": "mismatch\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for _:b returns _:b\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe",
+    "difference": "mismatch\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for _:b returns _:b\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/path-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/path-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe",
+    "difference": "mismatch\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for _:b returns _:b\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe",
+    "difference": "mismatch\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for _:b returns _:b\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe",
+    "difference": "mismatch\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for _:b returns _:b\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/select-validator-parameter-violating",
+    "profile": "shacl-20170720",
+    "digest": "bd0ff1cccf0e8a786c062d85720884ae49d28eaa71a7fd30597ec177ae66046a",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nproduced only x2: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-iri",
+    "profile": "shacl-20170720",
+    "digest": "d5f1ccb21c4165abd23b80c82a997666ed79e00286dcdfc5ceb8e3051946314b",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for <http://example.org/q> returns <http://example.org/q>\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x1: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-blank",
+    "profile": "shacl-20170720",
+    "digest": "6ad78fea757ed903fc5c1ff5334d051ce331eb5e9261abfb63e766689cf81a00",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"SPARQL SELECT constraint for _:b returns _:b\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x1: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/admission-local-values-rec",
+    "profile": "shacl-20170720",
+    "digest": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb",
+    "difference": "Mismatch: the engine produced a report where the profile requires a refusal"
+  },
+  {
+    "case": "http://example.org/community/admission-hidden-prebound-subquery-rec",
+    "profile": "shacl-20170720",
+    "digest": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb",
+    "difference": "Mismatch: the engine produced a report where the profile requires a refusal"
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-values-rec",
+    "profile": "shacl-20170720",
+    "digest": "5f04498ec3db0c77be6edf656077d163996ad8ec4223c88147c2fa617a8b2528",
+    "difference": "Crash: crash org.apache.jena.sparql.syntax.syntaxtransform.QueryScopeException Can not use ?this in this query"
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-as-rec",
+    "profile": "shacl-20170720",
+    "digest": "5f04498ec3db0c77be6edf656077d163996ad8ec4223c88147c2fa617a8b2528",
+    "difference": "Crash: crash org.apache.jena.sparql.syntax.syntaxtransform.QueryScopeException Can not use ?this in this query"
+  },
+  {
+    "case": "http://example.org/community/admission-minus-rec",
+    "profile": "shacl-20170720",
+    "digest": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb",
+    "difference": "Mismatch: the engine produced a report where the profile requires a refusal"
+  },
+  {
+    "case": "http://example.org/community/admission-service-rec",
+    "profile": "shacl-20170720",
+    "digest": "7e35af69e17b1f9528bfbfda29a6b32b8a7e0cd873e1942c33e8251f7d030bb1",
+    "difference": "Crash: crash org.apache.jena.sparql.engine.http.QueryExceptionHTTP 403 - Forbidden [SERVICE requests: GET http://example.org/service -> 403 undeclared]"
+  },
+  {
+    "case": "http://example.org/community/solution-declared-failure",
+    "profile": "shacl-20170720",
+    "digest": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb",
+    "difference": "Mismatch: the engine produced a report where the profile requires a refusal"
+  },
+  {
+    "case": "http://example.org/community/solution-message-priority",
+    "profile": "shacl-20170720",
+    "digest": "eb988c706c98407263987aa9d2468ed10b27ce2f106545422b0f18f2a30e8132",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"declared message\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"row message\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x1: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#bnode-string-memo",
+    "profile": "sparql11-query-over-rdf12",
+    "digest": "5a8b4c6030e267ac16ea7420e26f1b4887d55b3c4bb5c9fe956bcb46a53066ec",
+    "difference": "Mismatch: solution bag: 2 expected rows, 2 actual rows"
+  }
+]

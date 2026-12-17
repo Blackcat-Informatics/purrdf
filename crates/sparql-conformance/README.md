@@ -37,6 +37,8 @@ declaring `mf:LaxCardinality` admit the reduced multiplicity of REDUCED results.
 | `compare` | Compare SELECT/ASK/CONSTRUCT outputs — and grade the diagnostic of a case whose `mf:result` is a `.err` file, which expects the run to be refused. |
 | `rs_resultset` | Read the older corpus's Turtle and RDF/XML SELECT/ASK result sets, including explicit row indices and entirely unbound rows. |
 | `service` | Resolve federated SERVICE cases through in-memory data sources. |
+| `community` | Grade the community corpus's SPARQL and SHACL cases against the reviewed expectations, on the native routes and on an external engine's replies. |
+| `engines` | Pin, acquire and invoke independent engines (Jena, pySHACL) as separate processes, serve their SERVICE requests from a loopback proxy and triage their disagreements. The `community-engines` binary runs it; `make community-engines` is the report-only lane. |
 | `xfail` | Record expected failures as hard-accounted registry entries. |
 
 ## Checks
@@ -45,4 +47,8 @@ declaring `mf:LaxCardinality` admit the reduced multiplicity of REDUCED results.
 cargo test --locked -p purrdf-sparql-conformance
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p purrdf-sparql-conformance
 make conformance
+cargo test --locked -p purrdf-sparql-conformance --test community_conformance --test community_engines
 ```
+
+The `community_engines` test needs no engine installed: it grades canned engine replies, the
+SERVICE endpoint and the committed runs against the triage ledger.

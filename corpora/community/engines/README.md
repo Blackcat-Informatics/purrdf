@@ -57,9 +57,11 @@ the runner, which grades with the same report, bag and blank-node-bijection
 graders as the native routes.
 
 SERVICE requests reach a loopback endpoint through the engine's ordinary HTTP
-proxy settings. The endpoint answers a declared endpoint IRI from that endpoint's
-independently parsed document and refuses every other IRI with a 403, so no engine
-can reach the network.
+proxy settings: the runner sets every proxy variable (`http_proxy`, `https_proxy`
+and `all_proxy` in both cases) to the endpoint and removes `no_proxy`. The endpoint
+answers a declared endpoint IRI from that endpoint's independently parsed document
+and refuses every other IRI with a 403. This is proxy routing, not a network
+sandbox: an engine that ignores its proxy settings is not stopped by the runner.
 
 An engine declares the profiles it implements. A profile it does not declare is
 recorded as unsupported and counted apart from passes and failures. Both engines
@@ -67,17 +69,34 @@ implement the Recommendation of 20 July 2017 and no dated draft, so every
 execution under the 18 September 2026 draft is unsupported for both. Jena has no
 SHACL-AF rules operation, so the two rule cases are unsupported for Jena.
 
+Seven of the 79 cases (the six `admission-*-draft` cases and `quoted-focus-optional`)
+exist only under the 18 September 2026 draft. Neither engine is sent any of them;
+their executions are recorded as unsupported, so the lane says nothing about how
+either engine treats them.
+
 ## Results
 
 [runs](runs) holds one directory per engine:
 
 | File | Content |
 |---|---|
-| `records.json` | one graded record per execution: expected and observed outcome and reason |
+| `records.json` | one graded record per execution: expected and observed outcome and reason; a failure carries the digest of its normalized difference as its artifact |
+| `evidence.json` | the normalized difference behind each digest, with its case and profile |
 | `earl.nt` | the same verdicts as EARL assertions, one subject per profile and surface |
 | `scoreboard.txt` | executions passed, failed and unsupported per profile |
-| `disagreements.json` | each disagreement with its triage |
-| `run.json` | the engine, the corpus catalog digest and the acquisition identity |
+| `run.json` | the engine, the corpus catalog digest and the identity of what ran |
+
+The difference is the report's predicate and object pairs that only one side holds,
+with blank labels normalized, or the stated mismatch for a refusal or a result bag.
+Engine blank labels are random, so a digest of the raw reply would differ between
+runs, and the difference does not.
+
+The identity in `run.json` holds the digests of `pins.json`, the lock, both
+archives, the adapter that ran for each engine and the two shim sources. The runner
+refuses to start when an adapter in the engine directory is not the one the
+acquisition recorded. The Python adapter is copied into the engine directory, so an
+edit to the source in this repository after acquisition does not change what runs.
+A reused engine directory is verified on every run.
 
 The runs were taken against the corpus as committed with them, and a corpus change
 makes them stale. The test `every_recorded_run_is_triaged` ties each recorded run to
@@ -87,14 +106,16 @@ the ledger.
 
 [triage.json](triage.json) holds one entry per decision. An entry names the engine,
 the profile, the cases it covers, a classification, the specification clause that
-decides it and the rationale:
+decides it and the rationale. Each case carries the digest of the difference the
+run observed:
 
 - `purrdf-defect`: PurRDF departs from the clause.
 - `engine-defect`: the engine departs from the clause.
 - `specification-allowed`: the clause permits both behaviours.
 
 The runner refuses a run in which a disagreement has no entry, a case has two
-entries, or an entry names a case that did not disagree. A disagreement is any
+entries, an entry names a case that did not disagree, an entry's digest is not the
+difference observed, or the ledger holds an engine that has no run. A disagreement is any
 supported execution whose observed outcome is not the reviewed expected outcome.
 PurRDF passes every execution of the corpus under its own routes, so each
 disagreement here is a difference between an engine and the reviewed expectation.

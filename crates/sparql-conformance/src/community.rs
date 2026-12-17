@@ -41,6 +41,8 @@ use purrdf_validate::CompleteValidationStatus;
 mod external;
 mod query;
 
+pub use external::Evidence;
+
 /// The stable base every corpus artifact IRI is minted under: the corpus root's
 /// relative path appended to it. Copying the corpus keeps every identity.
 pub const BASE: &str = "http://example.org/community/";
@@ -1276,6 +1278,67 @@ fn compare_produced(
         policy,
         control,
     )
+}
+
+/// Replace every blank-node label in `text` with a fixed token, so a difference
+/// does not depend on the labels a producer happened to mint.
+pub(crate) fn normalize_blank_labels(text: &str) -> String {
+    let mut normalized = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("_:") {
+        normalized.push_str(&rest[..start]);
+        normalized.push_str("_:b");
+        rest = rest[start + 2..].trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    }
+    normalized.push_str(rest);
+    normalized
+}
+
+/// The triples of a report whose object is not a blank node, as a multiset of
+/// predicate and object spellings with blank labels normalized.
+fn report_signature(dataset: &RdfDataset) -> BTreeMap<String, usize> {
+    let mut signature = BTreeMap::new();
+    for quad in dataset.quads() {
+        let object = dataset.term_value(quad.o);
+        if matches!(object, TermValue::Blank { .. }) {
+            continue;
+        }
+        let line = normalize_blank_labels(&format!("{:?} {object:?}", dataset.term_value(quad.p)));
+        *signature.entry(line).or_insert(0) += 1;
+    }
+    signature
+}
+
+/// How a produced report differs from the case's reviewed expected report: the
+/// predicate/object pairs present in only one of them, with their counts.
+fn report_difference(case: &Case<'_>, produced: &ProducedReport<'_>) -> Result<String, GradeError> {
+    let manifest_dataset = &case.document.dataset;
+    let reader = Reader {
+        dataset: manifest_dataset,
+        graph: GraphMatch::Default,
+    };
+    let root = report_root_in(manifest_dataset, reader.one(case.entry, mf::RESULT)?)?;
+    let expected = report_signature(&*report::extract_report(manifest_dataset, root)?);
+    let actual = report_signature(produced.dataset);
+    let mut lines = Vec::new();
+    for key in expected
+        .keys()
+        .chain(actual.keys().filter(|key| !expected.contains_key(*key)))
+    {
+        let (want, got) = (
+            expected.get(key).copied().unwrap_or(0),
+            actual.get(key).copied().unwrap_or(0),
+        );
+        if want > got {
+            lines.push(format!("expected only x{}: {key}", want - got));
+        } else if got > want {
+            lines.push(format!("produced only x{}: {key}", got - want));
+        }
+    }
+    if lines.is_empty() {
+        lines.push("the same predicate/object pairs; the blank-node structure differs".to_owned());
+    }
+    Ok(lines.join("\n"))
 }
 
 /// A default-graph dataset of the manifest's inline expected triples.

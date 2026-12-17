@@ -9,7 +9,19 @@ use std::process::{Command, Stdio};
 
 use purrdf_lex::json::{self, Value};
 
-use super::EngineError;
+use super::{EngineError, sha256_file};
+
+/// Every environment variable an engine's HTTP stack may read to choose a proxy.
+/// The runner sets all of them to its endpoint, or removes all of them when a
+/// request names none, so an inherited setting never routes a request elsewhere.
+const PROXY_VARIABLES: [&str; 6] = [
+    "http_proxy",
+    "HTTP_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+];
 
 /// How a request gets answered. The production implementation is [`Engine`]; a
 /// grader test supplies a recorded reply instead.
@@ -44,6 +56,8 @@ pub struct Engine {
     pub program: PathBuf,
     /// Arguments that select the adapter.
     pub args: Vec<String>,
+    /// The file whose digest identifies the adapter that runs.
+    pub adapter: PathBuf,
     /// The catalog profiles the engine declares it implements.
     pub profiles: Vec<String>,
     /// Wall-clock limit for one request.
@@ -90,6 +104,10 @@ impl Engine {
             ),
             ("args", Value::array(self.args.iter().map(String::as_str))),
             (
+                "adapter",
+                Value::from(self.adapter.to_string_lossy().as_ref()),
+            ),
+            (
                 "profiles",
                 Value::array(self.profiles.iter().map(String::as_str)),
             ),
@@ -103,6 +121,7 @@ impl Engine {
             label: string(value, "label")?,
             program: PathBuf::from(string(value, "program")?),
             args: strings(value, "args")?,
+            adapter: PathBuf::from(string(value, "adapter")?),
             profiles: strings(value, "profiles")?,
             timeout_seconds: value
                 .get("timeoutSeconds")
@@ -138,6 +157,37 @@ impl Engines {
         }
         Ok(Self { engines })
     }
+
+    /// Refuse an arena whose adapters are not the ones its acquisition recorded.
+    ///
+    /// # Errors
+    /// Refuses a missing identity, an adapter with no recorded digest and an
+    /// adapter file whose digest differs from the recorded one.
+    pub fn verify(&self, directory: &Path) -> Result<(), EngineError> {
+        let path = directory.join("identity.json");
+        let bytes = std::fs::read(&path)
+            .map_err(|error| EngineError::io(format!("read {}", path.display()), error))?;
+        let identity = json::read_slice(&bytes, json::Limits::DEFAULT)
+            .map_err(|error| EngineError::Pins(error.to_string()))?;
+        for engine in &self.engines {
+            let recorded = identity
+                .get("adapters")
+                .and_then(|adapters| adapters.get(&engine.name))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    EngineError::Pins(format!("no adapter digest is recorded for {}", engine.name))
+                })?;
+            let actual = sha256_file(&engine.adapter)?;
+            if actual != recorded {
+                return Err(EngineError::Digest {
+                    artifact: format!("the {} adapter", engine.name),
+                    expected: recorded.to_owned(),
+                    actual,
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Adapter for Engine {
@@ -163,9 +213,16 @@ impl Adapter for Engine {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(proxy) = request.get("proxy").and_then(Value::as_str) {
-            let url = format!("http://{proxy}");
-            command.env("http_proxy", &url).env("HTTP_PROXY", &url);
+        match request.get("proxy").and_then(Value::as_str) {
+            Some(proxy) => {
+                let url = format!("http://{proxy}");
+                command.envs(PROXY_VARIABLES.iter().map(|name| (name, url.as_str())));
+            }
+            None => {
+                for name in PROXY_VARIABLES {
+                    command.env_remove(name);
+                }
+            }
         }
         let mut child = command
             .spawn()

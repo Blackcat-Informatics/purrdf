@@ -69,7 +69,7 @@ fn execute(adapter: &Canned, id: &str, profile: &str) -> Record {
     let execution = corpus
         .execute_external(case, profile, adapter, &mut control)
         .expect("the execution completes");
-    execution.records[0].clone()
+    execution.0.records[0].clone()
 }
 
 /// The pinned lock is the file that ships, so an install cannot silently follow
@@ -225,32 +225,165 @@ fn the_endpoint_answers_declared_services_and_refuses_the_rest() {
     assert_eq!(audit.len(), 2);
 }
 
-/// The ledger neither misses a disagreement nor keeps a case that no longer
-/// disagrees.
+/// The ledger neither misses a disagreement, keeps a case that no longer
+/// disagrees, covers one twice, nor accepts a failure that changed its shape.
 #[test]
 fn the_ledger_must_account_exactly_for_the_disagreements() {
-    let ledger = Triage::parse(
-        br#"{"contractVersion":1,"entries":[{"engine":"e","profile":"p","classification":"engine-defect",
-        "clause":"https://www.w3.org/TR/x/#y","rationale":"why","cases":["c1"]}]}"#,
-    )
-    .expect("ledger");
-    let found = |case: &str| engines::Disagreement {
+    let entry = |cases: &str| {
+        format!(
+            r#"{{"contractVersion":1,"entries":[{{"engine":"e","profile":"p","classification":"engine-defect",
+            "clause":"https://www.w3.org/TR/x/#y","rationale":"why","cases":[{cases}]}}]}}"#
+        )
+    };
+    let ledger =
+        Triage::parse(entry(r#"{"case":"c1","difference":"d1"}"#).as_bytes()).expect("ledger");
+    let found = |case: &str, difference: &str| engines::Disagreement {
         engine: "e".to_owned(),
         case: case.to_owned(),
         profile: "p".to_owned(),
+        difference: difference.to_owned(),
     };
-    assert!(ledger.assign("e", &[found("c1")]).is_ok());
-    assert!(ledger.assign("e", &[found("c1"), found("c2")]).is_err());
+    assert!(ledger.assign("e", &[found("c1", "d1")]).is_ok());
+    assert!(
+        ledger
+            .assign("e", &[found("c1", "d1"), found("c2", "d2")])
+            .is_err()
+    );
     assert!(ledger.assign("e", &[]).is_err());
+    // The failure still exists but is no longer the one that was triaged.
+    assert!(ledger.assign("e", &[found("c1", "other")]).is_err());
+    let twice = Triage::parse(
+        entry(r#"{"case":"c1","difference":"d1"},{"case":"c1","difference":"d1"}"#).as_bytes(),
+    )
+    .expect("ledger");
+    assert!(twice.assign("e", &[found("c1", "d1")]).is_err());
+    assert!(Triage::parse(entry("").as_bytes()).is_err());
 }
 
-/// Every committed engine run is fully triaged: the disagreements its records
-/// show are exactly the ledger's entries for that engine.
+/// A blank-node focus is graded through the correspondence between the report and
+/// the source graphs: the right links pass and a link to the wrong source node does not.
+#[test]
+fn a_report_is_graded_through_its_blank_node_correspondence() {
+    let report = "\
+_:r <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/shacl#ValidationReport> .\n\
+_:r <http://www.w3.org/ns/shacl#conforms> \"false\"^^<http://www.w3.org/2001/XMLSchema#boolean> .\n";
+    let result = |id: &str, label: &str| {
+        format!(
+            "_:r <http://www.w3.org/ns/shacl#result> _:{id} .\n\
+_:{id} <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/shacl#ValidationResult> .\n\
+_:{id} <http://www.w3.org/ns/shacl#focusNode> _:{label} .\n\
+_:{id} <http://www.w3.org/ns/shacl#value> _:{label} .\n\
+_:{id} <http://www.w3.org/ns/shacl#resultSeverity> <http://www.w3.org/ns/shacl#Violation> .\n\
+_:{id} <http://www.w3.org/ns/shacl#sourceShape> <http://example.org/Shape> .\n\
+_:{id} <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint> .\n\
+_:{id} <http://www.w3.org/ns/shacl#sourceConstraintComponent> <http://www.w3.org/ns/shacl#SPARQLConstraintComponent> .\n"
+        )
+    };
+    let directory = "shacl/empty-left-optional-blank-violating";
+    let carrier = |file: &str| {
+        let path = purrdf_testkit::paths::workspace_root!()
+            .join("corpora/community")
+            .join(directory)
+            .join(file);
+        let dataset = purrdf::parse_dataset(
+            &std::fs::read(path).expect("the case file"),
+            "text/turtle",
+            Some(&format!(
+                "{}{directory}/{file}",
+                purrdf_sparql_conformance::community::BASE
+            )),
+        )
+        .expect("the case file parses");
+        String::from_utf8(
+            purrdf::serialize_dataset(
+                dataset.as_ref(),
+                "application/n-triples",
+                purrdf::SerializeGraph::Dataset,
+            )
+            .expect("serialize"),
+        )
+        .expect("utf-8")
+    };
+    let (data, shapes) = (carrier("manifest.ttl"), carrier("shapes.ttl"));
+    // The blank node each record anchor points at, as the serializer labelled it.
+    let label = |anchor: &str| {
+        let prefix = format!("<http://example.org/{anchor}> <http://example.org/focus> _:");
+        let line = data
+            .lines()
+            .find(|line| line.starts_with(&prefix))
+            .expect("the anchor is in the data");
+        line[prefix.len()..].trim_end_matches(" .").to_owned()
+    };
+    let (b, c, a) = (label("recordB"), label("recordC"), label("recordA"));
+    let report = format!("{report}{}{}", result("x0", &b), result("x1", &c));
+    let reply = |links: [(String, String); 2]| {
+        let (report, data, shapes) = (report.clone(), data.clone(), shapes.clone());
+        Canned {
+            declared: &["shacl-20170720"],
+            reply: Box::new(move |_| {
+                let link = |(from, to): (String, String)| {
+                    Value::object([
+                        ("report_label", Value::from(from.as_str())),
+                        ("source_role", Value::from("data")),
+                        ("source_label", Value::from(to.as_str())),
+                    ])
+                };
+                Value::object([
+                    ("kind", Value::from("report")),
+                    (
+                        "payload",
+                        Value::object([
+                            ("report", Value::from(report.as_str())),
+                            ("data", Value::from(data.as_str())),
+                            ("shapes", Value::from(shapes.as_str())),
+                            (
+                                "correspondence",
+                                Value::array(links.iter().cloned().map(link)),
+                            ),
+                        ]),
+                    ),
+                ])
+            }),
+        }
+    };
+    let id = "empty-left-optional-blank-violating";
+    let record = execute(
+        &reply([(b.clone(), b.clone()), (c.clone(), c.clone())]),
+        id,
+        "shacl-20170720",
+    );
+    assert!(record.passed, "{:?}", record.observed);
+    // The neighbour: a focus linked to the source node that does have a value.
+    let wrong = execute(
+        &reply([(b.clone(), a), (c.clone(), c.clone())]),
+        id,
+        "shacl-20170720",
+    );
+    assert!(!wrong.passed, "{:?}", wrong.observed);
+}
+
+/// Every committed engine run is fully triaged and its evidence is whole: the
+/// disagreements its records show are exactly the ledger's entries for that
+/// engine, each record's artifact is the digest of the difference kept in the
+/// evidence, the scoreboard totals the records, and the run names the shims,
+/// pins and lock that are committed.
 #[test]
 fn every_recorded_run_is_triaged() {
     let root = engines_root();
+    let pins_bytes = std::fs::read(root.join("pins.json")).expect("pins");
+    let pins = Pins::parse(&pins_bytes).expect("pins parse");
     let ledger = Triage::parse(&std::fs::read(root.join("triage.json")).expect("triage"))
         .expect("the ledger parses");
+    let read = |path: PathBuf| {
+        json::read_slice(&std::fs::read(path).expect("file"), json::Limits::DEFAULT).expect("json")
+    };
+    let text = |value: &Value, name: &str| {
+        value
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("`{name}` is absent"))
+            .to_owned()
+    };
     let mut runs = 0;
     for entry in std::fs::read_dir(root.join("runs")).expect("runs") {
         let directory = entry.expect("entry").path();
@@ -259,11 +392,7 @@ fn every_recorded_run_is_triaged() {
             .expect("name")
             .to_string_lossy()
             .into_owned();
-        let document = json::read_slice(
-            &std::fs::read(directory.join("records.json")).expect("records"),
-            json::Limits::DEFAULT,
-        )
-        .expect("records json");
+        let document = read(directory.join("records.json"));
         let records: Vec<Record> = document
             .as_array()
             .expect("an array of records")
@@ -275,7 +404,76 @@ fn every_recorded_run_is_triaged() {
         ledger
             .assign(&name, &found)
             .expect("the ledger accounts for the run");
+
+        let evidence = read(directory.join("evidence.json"));
+        let evidence = evidence.as_array().expect("an array of evidence");
+        assert_eq!(
+            evidence.len(),
+            found.len(),
+            "{name}: one difference per disagreement"
+        );
+        for item in evidence {
+            let difference = text(item, "difference");
+            let digest = hex_sha256(difference.as_bytes());
+            assert_eq!(
+                text(item, "digest"),
+                digest,
+                "{name}: the digest names the difference"
+            );
+            let (case, profile) = (text(item, "case"), text(item, "profile"));
+            assert!(
+                records.iter().any(|record| record.case == case
+                    && record.profile == profile
+                    && record.artifacts.contains(&format!("sha256:{digest}"))),
+                "{name}: {case} under {profile} has no record carrying that difference"
+            );
+        }
+
+        let scoreboard =
+            std::fs::read_to_string(directory.join("scoreboard.txt")).expect("scoreboard");
+        let count = |passed: bool, unsupported: bool| {
+            records
+                .iter()
+                .filter(|record| {
+                    (record.observed.kind == OutcomeKind::Unsupported) == unsupported
+                        && (unsupported || record.passed == passed)
+                })
+                .count()
+        };
+        let total = format!(
+            "executions 130 passed {} failed {} unsupported {}",
+            count(true, false),
+            count(false, false),
+            count(false, true)
+        );
+        assert!(
+            scoreboard
+                .lines()
+                .any(|line| line.contains(" TOTAL: ") && line.contains(&total)),
+            "{name}: the scoreboard totals the records as `{total}`"
+        );
+
+        let run = read(directory.join("run.json"));
+        let identity = run.get("identity").expect("identity");
+        assert_eq!(text(identity, "pinsSha256"), hex_sha256(&pins_bytes));
+        assert_eq!(
+            text(identity, "requirementsSha256"),
+            pins.python.requirements_sha256
+        );
+        assert_eq!(text(identity, "jdkArchiveSha256"), pins.jdk.sha256);
+        let shims = identity.get("shimSources").expect("shimSources");
+        for file in ["JenaAdapter.java", "pyshacl_adapter.py"] {
+            assert_eq!(
+                text(shims, file),
+                sha256_file(&root.join("shims").join(file)).expect("shim digest"),
+                "{name}: {file} is the shim the run used"
+            );
+        }
         runs += 1;
     }
     assert_eq!(runs, 2, "the pySHACL and Jena runs are both recorded");
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    purrdf_hash::hex::encode(&purrdf_hash::sha2::Sha256::digest(bytes))
 }

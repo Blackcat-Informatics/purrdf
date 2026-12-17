@@ -20,10 +20,26 @@ use purrdf_lex::json::Value;
 
 use super::{
     Case, Corpus, Execution, ProducedReport, Selection, blank_labels, compare_produced,
-    expected_observation, malformed, observation_of, read,
+    expected_observation, malformed, normalize_blank_labels, observation_of, read,
+    report_difference,
 };
 use crate::engines::{Adapter, Declared, Endpoint};
 use crate::run;
+
+/// The normalized difference the grader found for one disagreement. The triage
+/// ledger matches on its digest, and the committed run keeps the text so the
+/// digest can be checked and read.
+#[derive(Debug, Clone)]
+pub struct Evidence {
+    /// Case IRI.
+    pub case: String,
+    /// Catalog profile.
+    pub profile: String,
+    /// The SHA-256 of [`Self::difference`], also carried by the record.
+    pub digest: String,
+    /// The normalized difference from the reviewed expectation.
+    pub difference: String,
+}
 
 fn text(value: &str) -> Value {
     Value::from(value)
@@ -122,10 +138,11 @@ impl Corpus {
         profile: &str,
         adapter: &dyn Adapter,
         control: &mut purrdf_core::CanonicalizationControl<'_>,
-    ) -> Result<Execution, String> {
+    ) -> Result<(Execution, Option<Evidence>), String> {
         let selection = self.select(profile)?;
         let expected = expected_observation(case.case);
         let surface = format!("engine/{}", adapter.name());
+        let mut evidence = None;
         let observed = if !adapter.supports(profile) {
             Observation {
                 kind: OutcomeKind::Unsupported,
@@ -141,7 +158,9 @@ impl Corpus {
             let reply = adapter.invoke(&request);
             let audit = endpoint.finish().map_err(|error| error.to_string())?;
             let reply = reply.map_err(|error| error.to_string())?;
-            let mut observed = self.observe_reply(case, &selection, &reply.value, control)?;
+            let mut detail = None;
+            let mut observed =
+                self.observe_reply(case, &selection, &reply.value, control, &mut detail)?;
             if observed.kind != OutcomeKind::Compared && !audit.is_empty() {
                 let _ = write!(
                     observed.message,
@@ -149,10 +168,34 @@ impl Corpus {
                     audit.join("; ")
                 );
             }
+            if observed.kind != OutcomeKind::Unsupported
+                && outcome::grade(&expected, &observed).is_err()
+            {
+                let difference = detail.unwrap_or_else(|| {
+                    format!(
+                        "{:?}: {}",
+                        observed.kind,
+                        normalize_blank_labels(&observed.message)
+                    )
+                });
+                evidence = Some(difference);
+            }
             observed
         };
         let passed = outcome::grade(&expected, &observed).is_ok();
-        Ok(Execution {
+        let evidence = evidence.map(|difference| Evidence {
+            case: case.iri().to_owned(),
+            profile: profile.to_owned(),
+            digest: purrdf_hash::hex::encode(&purrdf_hash::sha2::Sha256::digest(
+                difference.as_bytes(),
+            )),
+            difference,
+        });
+        let artifacts = evidence
+            .iter()
+            .map(|evidence| format!("sha256:{}", evidence.digest))
+            .collect();
+        let execution = Execution {
             kind: case.case.kind.clone(),
             case: case.iri().to_owned(),
             profile: profile.to_owned(),
@@ -163,9 +206,10 @@ impl Corpus {
                 expected,
                 observed,
                 passed,
-                artifacts: Vec::new(),
+                artifacts,
             }],
-        })
+        };
+        Ok((execution, evidence))
     }
 
     fn observe_reply(
@@ -174,6 +218,7 @@ impl Corpus {
         selection: &Selection,
         reply: &Value,
         control: &mut purrdf_core::CanonicalizationControl<'_>,
+        detail: &mut Option<String>,
     ) -> Result<Observation, String> {
         let kind = reply.get("kind").and_then(Value::as_str).unwrap_or("");
         let message = || {
@@ -187,7 +232,7 @@ impl Corpus {
         };
         Ok(match kind {
             "query-result" => self.observe_query_reply(case, reply, control)?,
-            "report" => self.observe_report_reply(case, selection, reply, control)?,
+            "report" => self.observe_report_reply(case, selection, reply, control, detail)?,
             "inferences" => {
                 let delta = reply.get("result").and_then(Value::as_str).unwrap_or("");
                 let parsed = purrdf::parse_dataset(delta.as_bytes(), "application/n-triples", None)
@@ -256,6 +301,7 @@ impl Corpus {
         selection: &Selection,
         reply: &Value,
         control: &mut purrdf_core::CanonicalizationControl<'_>,
+        detail: &mut Option<String>,
     ) -> Result<Observation, String> {
         let Selection::Supported(law) = selection else {
             return Err("a report reply needs a dated SHACL law".to_owned());
@@ -316,18 +362,17 @@ impl Corpus {
                     })
                 })
                 .collect::<Result<Vec<_>, GradeError>>()?;
-            compare_produced(
-                case,
-                *law,
-                &shapes_dataset,
-                &ProducedReport {
-                    dataset: &report,
-                    data: &data,
-                    shapes: &shapes,
-                    links,
-                },
-                control,
-            )
+            let produced = ProducedReport {
+                dataset: &report,
+                data: &data,
+                shapes: &shapes,
+                links,
+            };
+            let graded = compare_produced(case, *law, &shapes_dataset, &produced, control);
+            if matches!(graded, Err(GradeError::Mismatch(_))) {
+                *detail = Some(format!("mismatch\n{}", report_difference(case, &produced)?));
+            }
+            graded
         })();
         Ok(observation_of(
             graded,
@@ -343,18 +388,25 @@ impl Corpus {
         &self,
         adapter: &dyn Adapter,
         control: &mut purrdf_core::CanonicalizationControl<'_>,
-    ) -> Result<(super::Totals, Vec<Execution>), String> {
+    ) -> Result<(super::Totals, Vec<Execution>, Vec<Evidence>), String> {
         let cases = self.cases()?;
         let mut executions = Vec::new();
+        let mut evidence = Vec::new();
         for case in &cases {
             for profile in case
                 .case
                 .selected_profiles()
                 .map_err(|error| error.to_string())?
             {
-                executions.push(self.execute_external(case, profile, adapter, control)?);
+                let (execution, found) = self.execute_external(case, profile, adapter, control)?;
+                executions.push(execution);
+                evidence.extend(found);
             }
         }
-        Ok((super::Totals::of(cases.len(), &executions), executions))
+        Ok((
+            super::Totals::of(cases.len(), &executions),
+            executions,
+            evidence,
+        ))
     }
 }

@@ -1,5 +1,7 @@
 {
   "contractVersion": 1,
+  "copyright": "2026 Blackcat Informatics Inc.",
+  "license": "MIT OR Apache-2.0 OR MulanPSL-2.0",
   "platform": "linux-x86_64",
   "jena": {
     "version": "6.2.0",

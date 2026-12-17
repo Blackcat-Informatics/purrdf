@@ -1,0 +1,44 @@
+[
+  {
+    "case": "http://example.org/community/union-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "8c0664208d25e0da62a8fe7f0cf5a844bdf7c9c6b773f26ad00e59155743e0e2",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/1999/02/22-rdf-syntax-ns#type\") Iri(\"http://www.w3.org/ns/shacl#ValidationResult\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#focusNode\") Iri(\"http://example.org/a\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultSeverity\") Iri(\"http://www.w3.org/ns/shacl#Violation\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#sourceConstraintComponent\") Iri(\"http://www.w3.org/ns/shacl#SPARQLConstraintComponent\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#sourceShape\") Iri(\"http://example.org/Shape\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#value\") Iri(\"http://example.org/a\")"
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-conforming",
+    "profile": "shacl-20170720",
+    "digest": "8485242d903507352ce7e62c45eff272f6385442708268ebee4b8a372426ede5",
+    "difference": "mismatch\nproduced only x3: Iri(\"http://www.w3.org/1999/02/22-rdf-syntax-ns#type\") Iri(\"http://www.w3.org/ns/shacl#ValidationResult\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#conforms\") Literal { lexical_form: \"false\", datatype: \"http://www.w3.org/2001/XMLSchema#boolean\", language: None, direction: None }\nexpected only x1: Iri(\"http://www.w3.org/ns/shacl#conforms\") Literal { lexical_form: \"true\", datatype: \"http://www.w3.org/2001/XMLSchema#boolean\", language: None, direction: None }\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#focusNode\") Iri(\"http://example.org/a\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#focusNode\") Iri(\"http://example.org/b\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#focusNode\") Iri(\"http://example.org/c\")\nproduced only x3: Iri(\"http://www.w3.org/ns/shacl#resultSeverity\") Iri(\"http://www.w3.org/ns/shacl#Violation\")\nproduced only x3: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x3: Iri(\"http://www.w3.org/ns/shacl#sourceConstraintComponent\") Iri(\"http://www.w3.org/ns/shacl#SPARQLConstraintComponent\")\nproduced only x3: Iri(\"http://www.w3.org/ns/shacl#sourceShape\") Iri(\"http://example.org/Shape\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#value\") Iri(\"http://example.org/a\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#value\") Iri(\"http://example.org/b\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#value\") Iri(\"http://example.org/c\")"
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "63eac5416ef0b53bf39131bbb5561571bd8938d798b554f0b7b65187b08798ff",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://example.org/p\") Iri(\"http://example.org/v\")\nproduced only x3: Iri(\"http://www.w3.org/1999/02/22-rdf-syntax-ns#type\") Iri(\"http://example.org/C\")\nproduced only x1: Iri(\"http://www.w3.org/1999/02/22-rdf-syntax-ns#type\") Iri(\"http://www.w3.org/ns/shacl#ValidationResult\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultSeverity\") Iri(\"http://www.w3.org/ns/shacl#Violation\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#sourceConstraintComponent\") Iri(\"http://www.w3.org/ns/shacl#SPARQLConstraintComponent\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#sourceShape\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-conforming",
+    "profile": "shacl-20170720",
+    "digest": "2e18ff54e21821fbada1f274721a3a96ee02543bb3452e615704364e10b4475c",
+    "difference": "mismatch\nproduced only x3: Iri(\"http://example.org/p\") Iri(\"http://example.org/v\")\nproduced only x3: Iri(\"http://www.w3.org/1999/02/22-rdf-syntax-ns#type\") Iri(\"http://example.org/C\")\nproduced only x3: Iri(\"http://www.w3.org/1999/02/22-rdf-syntax-ns#type\") Iri(\"http://www.w3.org/ns/shacl#ValidationResult\")\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#conforms\") Literal { lexical_form: \"false\", datatype: \"http://www.w3.org/2001/XMLSchema#boolean\", language: None, direction: None }\nexpected only x1: Iri(\"http://www.w3.org/ns/shacl#conforms\") Literal { lexical_form: \"true\", datatype: \"http://www.w3.org/2001/XMLSchema#boolean\", language: None, direction: None }\nproduced only x3: Iri(\"http://www.w3.org/ns/shacl#resultSeverity\") Iri(\"http://www.w3.org/ns/shacl#Violation\")\nproduced only x3: Iri(\"http://www.w3.org/ns/shacl#sourceConstraint\") Iri(\"http://example.org/Constraint\")\nproduced only x3: Iri(\"http://www.w3.org/ns/shacl#sourceConstraintComponent\") Iri(\"http://www.w3.org/ns/shacl#SPARQLConstraintComponent\")\nproduced only x3: Iri(\"http://www.w3.org/ns/shacl#sourceShape\") Iri(\"http://example.org/Shape\")"
+  },
+  {
+    "case": "http://example.org/community/solution-declared-failure",
+    "profile": "shacl-20170720",
+    "digest": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb",
+    "difference": "Mismatch: the engine produced a report where the profile requires a refusal"
+  },
+  {
+    "case": "http://example.org/community/solution-message-priority",
+    "profile": "shacl-20170720",
+    "digest": "e6d0f16772bbb85589b3c784b6ad18f026ea3d6d507afc28fbbe26960fa97f87",
+    "difference": "mismatch\nproduced only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"declared message\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }\nexpected only x1: Iri(\"http://www.w3.org/ns/shacl#resultMessage\") Literal { lexical_form: \"row message\", datatype: \"http://www.w3.org/2001/XMLSchema#string\", language: None, direction: None }"
+  },
+  {
+    "case": "http://example.org/community/sparql/service/manifest.ttl#service-responses-distinct",
+    "profile": "sparql11-query-over-rdf12",
+    "digest": "d9f11f67d66ebc088da04ddb986da79c6c09a2ab44a7681a129e7c3a1359be3c",
+    "difference": "Crash: crash HTTPError HTTP Error 500: Internal Server Error [SERVICE requests: POST http://example.org/service/a -> 200; POST http://example.org/service/a -> 500 error native-sparql-query-parse: SPARQL syntax error at byte 1466: expected a literal, found Some(BlankNodeLabel(\"same\"))]"
+  }
+]

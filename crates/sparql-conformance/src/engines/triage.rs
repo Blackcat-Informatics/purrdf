@@ -54,6 +54,8 @@ pub struct Disagreement {
     pub case: String,
     /// Catalog profile.
     pub profile: String,
+    /// The SHA-256 of the normalized difference the run observed.
+    pub difference: String,
 }
 
 /// One ledger entry: a decision covering every named case under one profile.
@@ -61,7 +63,7 @@ pub struct Disagreement {
 pub struct Entry {
     engine: String,
     profile: String,
-    cases: Vec<String>,
+    cases: Vec<(String, String)>,
     /// The decision.
     pub classification: Classification,
     /// The specification clause that decides it.
@@ -85,7 +87,26 @@ fn text(value: &Value, name: &str) -> Result<String, EngineError> {
         .ok_or_else(|| EngineError::Triage(format!("entry field `{name}` is absent or empty")))
 }
 
+fn cases(entry: &Value) -> Result<Vec<(String, String)>, EngineError> {
+    let cases = entry
+        .get("cases")
+        .and_then(Value::as_array)
+        .ok_or_else(|| EngineError::Triage("entry `cases` is absent".to_owned()))?
+        .iter()
+        .map(|case| Ok((text(case, "case")?, text(case, "difference")?)))
+        .collect::<Result<Vec<_>, EngineError>>()?;
+    if cases.is_empty() {
+        return Err(EngineError::Triage("an entry covers no case".to_owned()));
+    }
+    Ok(cases)
+}
+
 impl Triage {
+    /// The engines the ledger holds entries for.
+    pub fn engines(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.engine.as_str())
+    }
+
     /// Read the ledger.
     ///
     /// # Errors
@@ -110,17 +131,7 @@ impl Triage {
                 Ok(Entry {
                     engine: text(entry, "engine")?,
                     profile: text(entry, "profile")?,
-                    cases: entry
-                        .get("cases")
-                        .and_then(Value::as_array)
-                        .ok_or_else(|| EngineError::Triage("entry `cases` is absent".to_owned()))?
-                        .iter()
-                        .map(|case| {
-                            case.as_str().map(str::to_owned).ok_or_else(|| {
-                                EngineError::Triage("a case is not a string".to_owned())
-                            })
-                        })
-                        .collect::<Result<_, _>>()?,
+                    cases: cases(entry)?,
                     classification: Classification::parse(&token).ok_or_else(|| {
                         EngineError::Triage(format!("unknown classification `{token}`"))
                     })?,
@@ -134,10 +145,13 @@ impl Triage {
 
     /// Match every disagreement of one run to exactly one entry.
     ///
+    /// An entry names each case with the digest of the normalized difference the
+    /// run observed, so a failure that changes no longer matches its rationale.
+    ///
     /// # Errors
-    /// Refuses a disagreement with no entry, a disagreement covered twice, and an
-    /// entry naming a case that did not disagree, so the ledger can neither miss
-    /// a failure nor keep a fixed one.
+    /// Refuses a disagreement with no entry, a disagreement covered twice, an
+    /// entry naming a case that did not disagree, and an entry whose recorded
+    /// difference is not the one observed.
     pub fn assign<'a>(
         &'a self,
         engine: &str,
@@ -145,19 +159,23 @@ impl Triage {
     ) -> Result<BTreeMap<Disagreement, &'a Entry>, EngineError> {
         let mut assigned = BTreeMap::new();
         for entry in self.entries.iter().filter(|entry| entry.engine == engine) {
-            for case in &entry.cases {
-                let key = Disagreement {
-                    engine: engine.to_owned(),
-                    case: case.clone(),
-                    profile: entry.profile.clone(),
-                };
-                if !disagreements.contains(&key) {
+            for (case, difference) in &entry.cases {
+                let Some(found) = disagreements
+                    .iter()
+                    .find(|found| found.case == *case && found.profile == entry.profile)
+                else {
                     return Err(EngineError::Triage(format!(
                         "{engine}: {case} under {} did not disagree, so no entry may name it",
                         entry.profile
                     )));
+                };
+                if found.difference != *difference {
+                    return Err(EngineError::Triage(format!(
+                        "{engine}: {case} under {} now differs as {} where the entry recorded {difference}",
+                        entry.profile, found.difference
+                    )));
                 }
-                if assigned.insert(key, entry).is_some() {
+                if assigned.insert(found.clone(), entry).is_some() {
                     return Err(EngineError::Triage(format!(
                         "{engine}: {case} under {} is triaged twice",
                         entry.profile
@@ -168,7 +186,12 @@ impl Triage {
         let missing: Vec<String> = disagreements
             .iter()
             .filter(|disagreement| !assigned.contains_key(*disagreement))
-            .map(|missing| format!("{} under {}", missing.case, missing.profile))
+            .map(|missing| {
+                format!(
+                    "{} under {} ({})",
+                    missing.case, missing.profile, missing.difference
+                )
+            })
             .collect();
         if !missing.is_empty() {
             return Err(EngineError::Triage(format!(
@@ -193,6 +216,12 @@ pub fn disagreements(engine: &str, records: &[Record]) -> Vec<Disagreement> {
             engine: engine.to_owned(),
             case: record.case.clone(),
             profile: record.profile.clone(),
+            difference: record
+                .artifacts
+                .iter()
+                .find_map(|artifact| artifact.strip_prefix("sha256:"))
+                .unwrap_or_default()
+                .to_owned(),
         })
         .collect()
 }

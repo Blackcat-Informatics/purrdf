@@ -14,7 +14,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+    ]
   },
   {
     "case": "http://example.org/community/empty-left-optional-iri-violating",
@@ -82,7 +84,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+    ]
   },
   {
     "case": "http://example.org/community/empty-left-optional-blank-violating",
@@ -150,7 +154,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+    ]
   },
   {
     "case": "http://example.org/community/anchored-optional-iri-violating",
@@ -218,7 +224,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+    ]
   },
   {
     "case": "http://example.org/community/anchored-optional-blank-violating",
@@ -286,7 +294,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+    ]
   },
   {
     "case": "http://example.org/community/nested-optional-iri-violating",
@@ -354,7 +364,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+    ]
   },
   {
     "case": "http://example.org/community/nested-optional-blank-violating",
@@ -422,7 +434,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+    ]
   },
   {
     "case": "http://example.org/community/not-exists-iri-violating",
@@ -490,7 +504,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+    ]
   },
   {
     "case": "http://example.org/community/not-exists-blank-violating",
@@ -558,7 +574,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+    ]
   },
   {
     "case": "http://example.org/community/nested-not-exists-iri-violating",
@@ -626,7 +644,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+    ]
   },
   {
     "case": "http://example.org/community/nested-not-exists-blank-violating",
@@ -694,7 +714,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+    ]
   },
   {
     "case": "http://example.org/community/exists-absence-iri-violating",
@@ -762,7 +784,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+    ]
   },
   {
     "case": "http://example.org/community/exists-absence-blank-violating",
@@ -830,7 +854,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+    ]
   },
   {
     "case": "http://example.org/community/union-absence-iri-violating",
@@ -898,7 +924,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+    ]
   },
   {
     "case": "http://example.org/community/union-absence-blank-violating",
@@ -966,7 +994,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+    ]
   },
   {
     "case": "http://example.org/community/path-absence-iri-violating",
@@ -1034,7 +1064,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+    ]
   },
   {
     "case": "http://example.org/community/path-absence-blank-violating",
@@ -1102,7 +1134,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+    ]
   },
   {
     "case": "http://example.org/community/projected-subquery-iri-violating",
@@ -1170,7 +1204,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+    ]
   },
   {
     "case": "http://example.org/community/projected-subquery-blank-violating",
@@ -1238,7 +1274,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5586fc6d8f6defb7f36f48fe4be58b4549f883b70508ef349af9aeddb92e4ef1"
+    ]
   },
   {
     "case": "http://example.org/community/aggregate-subquery-iri-violating",
@@ -1306,7 +1344,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:e3540d6b21e742857b225036101065d9c3e9ce53a10b8a7f73dac7f57b610afe"
+    ]
   },
   {
     "case": "http://example.org/community/aggregate-subquery-blank-violating",
@@ -1442,7 +1482,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:bd0ff1cccf0e8a786c062d85720884ae49d28eaa71a7fd30597ec177ae66046a"
+    ]
   },
   {
     "case": "http://example.org/community/select-validator-parameter-violating",
@@ -1510,7 +1552,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:d5f1ccb21c4165abd23b80c82a997666ed79e00286dcdfc5ceb8e3051946314b"
+    ]
   },
   {
     "case": "http://example.org/community/predicate-focus-iri",
@@ -1544,7 +1588,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:6ad78fea757ed903fc5c1ff5334d051ce331eb5e9261abfb63e766689cf81a00"
+    ]
   },
   {
     "case": "http://example.org/community/predicate-focus-blank",
@@ -1578,7 +1624,9 @@
       "message": "the engine produced a report where the profile requires a refusal"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+    ]
   },
   {
     "case": "http://example.org/community/admission-local-values-draft",
@@ -1612,7 +1660,9 @@
       "message": "the engine produced a report where the profile requires a refusal"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+    ]
   },
   {
     "case": "http://example.org/community/admission-hidden-prebound-subquery-draft",
@@ -1646,7 +1696,9 @@
       "message": "crash org.apache.jena.sparql.syntax.syntaxtransform.QueryScopeException Can not use ?this in this query"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5f04498ec3db0c77be6edf656077d163996ad8ec4223c88147c2fa617a8b2528"
+    ]
   },
   {
     "case": "http://example.org/community/admission-prebound-values-draft",
@@ -1680,7 +1732,9 @@
       "message": "crash org.apache.jena.sparql.syntax.syntaxtransform.QueryScopeException Can not use ?this in this query"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5f04498ec3db0c77be6edf656077d163996ad8ec4223c88147c2fa617a8b2528"
+    ]
   },
   {
     "case": "http://example.org/community/admission-prebound-as-draft",
@@ -1714,7 +1768,9 @@
       "message": "the engine produced a report where the profile requires a refusal"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+    ]
   },
   {
     "case": "http://example.org/community/admission-minus-draft",
@@ -1748,7 +1804,9 @@
       "message": "crash org.apache.jena.sparql.engine.http.QueryExceptionHTTP 403 - Forbidden [SERVICE requests: GET http://example.org/service -> 403 undeclared]"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:7e35af69e17b1f9528bfbfda29a6b32b8a7e0cd873e1942c33e8251f7d030bb1"
+    ]
   },
   {
     "case": "http://example.org/community/admission-service-draft",
@@ -1782,7 +1840,9 @@
       "message": "the engine produced a report where the profile requires a refusal"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+    ]
   },
   {
     "case": "http://example.org/community/solution-declared-failure",
@@ -1816,7 +1876,9 @@
       "message": "complete projected report graphs differ under every admitted optional-field correspondence"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:eb988c706c98407263987aa9d2468ed10b27ce2f106545422b0f18f2a30e8132"
+    ]
   },
   {
     "case": "http://example.org/community/solution-message-priority",
@@ -2088,7 +2150,9 @@
       "message": "solution bag: 2 expected rows, 2 actual rows"
     },
     "passed": false,
-    "artifacts": []
+    "artifacts": [
+      "sha256:5a8b4c6030e267ac16ea7420e26f1b4887d55b3c4bb5c9fe956bcb46a53066ec"
+    ]
   },
   {
     "case": "http://example.org/community/sparql/interactions/manifest.ttl#global-blank-cycle",
