@@ -170,7 +170,7 @@ use crate::shapes::{
 use crate::term::{NamedNode, Term};
 
 mod definitions;
-use definitions::{Definitions, emit_definitions, shape_class_keys};
+use definitions::{Definitions, emit_definitions, repeated_key, shape_class_keys};
 mod shared_fields;
 use shared_fields::SharedFields;
 mod stream;

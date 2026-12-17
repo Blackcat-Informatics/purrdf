@@ -28,12 +28,27 @@ pub(super) trait Definitions {
     fn define(&mut self, key: String, body: Value) -> Result<(), SchemaCompileError>;
 }
 
+/// The refusal of a second definition under a key. Keys are validated before
+/// emission (class and fragment keys, reserved keys, the reserved shared-field
+/// keys and the catalog keys), so no emission reaches it; both sinks refuse the
+/// same way, rather than one overwriting what the other rejects.
+pub(super) fn repeated_key(key: String) -> SchemaCompileError {
+    SchemaCompileError::DefinitionCollision {
+        key,
+        first: "the definition already emitted under this key".to_owned(),
+        second: "the definition being added under this key".to_owned(),
+    }
+}
+
 impl Definitions for Map<String, Value> {
     fn contains(&self, key: &str) -> bool {
         self.contains_key(key)
     }
 
     fn define(&mut self, key: String, body: Value) -> Result<(), SchemaCompileError> {
+        if self.contains_key(&key) {
+            return Err(repeated_key(key));
+        }
         self.insert(key, body);
         Ok(())
     }
@@ -233,4 +248,26 @@ pub(super) fn shape_class_keys(shapes: &Shapes, ns: &Namespaces) -> BTreeSet<Str
         .filter_map(class_def_target_iri)
         .map(|iri| ns.def_key(iri))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The materialized sink refuses a second definition under a key and keeps
+    /// the first, as the streamed sink does; a distinct key is still accepted.
+    #[test]
+    fn the_map_sink_refuses_a_repeated_key_and_accepts_a_distinct_one() {
+        let mut defs: Map<String, Value> = Map::new();
+        defs.define("A".to_owned(), json!(1)).expect("first");
+        let refused = defs
+            .define("A".to_owned(), json!(2))
+            .expect_err("repeated key");
+        assert!(matches!(
+            refused,
+            SchemaCompileError::DefinitionCollision { key, .. } if key == "A"
+        ));
+        assert_eq!(defs["A"], json!(1));
+        defs.define("B".to_owned(), json!(3)).expect("distinct key");
+    }
 }

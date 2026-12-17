@@ -6,19 +6,19 @@
 
 //! Relation assembly and each emission of the ontology-complete schema,
 //! measured apart, one phase per process, on the generated ontology of
-//! `tests/support/coverage_corpus.rs`.
+//! `tests/support/coverage_corpus.rs` or on a recovered input the caller names.
 //!
-//! Usage: `schema_emission_phases <input> <phase> [<ontology> <namespaces>]`
-//! where `input` is the scale divisor of the generated ontology, or a
-//! directory of SHACL shape files that `load_shapes` reads, in which case
-//! `ontology` is the OWL projection (Turtle) and `namespaces` a table of
-//! `prefix<TAB>namespace` rows, the first naming the primary prefix; and
-//! `phase` is `counts`
-//! (the sparse coverage counts), `assemble` (the relation alone), `materialize` (both documents held, built
-//! from an assembled relation), `materialize_json_schema` or
-//! `materialize_openapi` (one document held as one string), `json_schema` or
-//! `openapi` (one document streamed to a sink that keeps nothing, from an
-//! assembled relation).
+//! Usage: `schema_emission_phases <input> <phase> [<ontology> <namespaces>]`.
+//!
+//! * `input` is the scale divisor of the generated ontology, or a directory of
+//!   SHACL shape files that `load_shapes` reads. For a directory, `ontology` is
+//!   the OWL projection (Turtle) and `namespaces` a table of
+//!   `prefix<TAB>namespace` rows, the first naming the primary prefix.
+//! * `phase` is `counts` (the sparse coverage counts), `assemble` (the relation
+//!   alone), `materialize` (both documents held, built from an assembled
+//!   relation), `materialize_json_schema` or `materialize_openapi` (one
+//!   document held as one string), or `json_schema` or `openapi` (one document
+//!   streamed to a sink that keeps nothing, from an assembled relation).
 //!
 //! Each run prints the scope quantities of the shared harness for the measured
 //! phase alone (the window opens after the fixture is parsed and, for an

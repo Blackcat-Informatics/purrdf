@@ -7,8 +7,8 @@
 use super::{
     Definitions, Map, Namespaces, SchemaCompilationKey, SchemaCompileError, SchemaCompileRequest,
     SchemaRelationSurface, SchemaSurfaceMode, Value, ValueVocabProjection, emit_shaped,
-    emit_surface, openapi_doc, rewrite_openapi_references, root_schema, surface_projection,
-    to_pretty,
+    emit_surface, openapi_doc, repeated_key, rewrite_openapi_references, root_schema,
+    surface_projection, to_pretty,
 };
 use purrdf_core::LossLedger;
 use std::collections::BTreeSet;
@@ -102,11 +102,7 @@ impl<W: Write> Definitions for StreamDefinitions<'_, W> {
 
     fn define(&mut self, key: String, mut body: Value) -> Result<(), SchemaCompileError> {
         if self.keys.contains(&key) {
-            return Err(SchemaCompileError::DefinitionCollision {
-                first: "an earlier definition".to_owned(),
-                second: "a later definition".to_owned(),
-                key,
-            });
+            return Err(repeated_key(key));
         }
         if self.document == SchemaDocument::OpenApi {
             let mut resident = purrdf_lex::allocation::Resident;

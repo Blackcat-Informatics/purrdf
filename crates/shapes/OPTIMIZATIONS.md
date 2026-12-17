@@ -219,8 +219,9 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
 
   Bounded emission. `stream_schema_relation` writes the JSON Schema or the OpenAPI document
   to a caller's `io::Write` one definition at a time. A class definition is dropped as soon
-  as it is written, so the peak does not grow with the size of the document. What the
-  emission holds until the document ends is the relation, the keys of the definitions
+  as it is written, so the peak grows with the class count and the shared definitions, not
+  with the number of class and property pairs written. What the emission holds beyond the
+  relation and the class being written, until the document ends, is the relation, the keys of the definitions
   written (to refuse a repeated key), the loss ledger, the value-vocabulary enumerations,
   the shared field and catalog definition bodies (written once, at the end, because the
   classes that use them are still being emitted) and the `Node` definition, which grows
@@ -285,8 +286,8 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   (JSON Schema) and 6.8 GB (OpenAPI) materialized. Streaming either document peaks at
   4.52 GiB of resident set, the assembled relation plus 27 MB, so a consumer that emits
   both holds the relation once and stays at that figure; materializing both documents
-  reaches 11.25 GiB in this run (12.02 GiB in an earlier run: the resident set of a
-  materializing run varies with allocator state, the scope peak does not). A pipeline
+  reaches 11.25 GiB; the resident set of a materializing run varies with allocator state
+  from run to run, while its scope peak does not. A pipeline
   stage under a shared ceiling of 20 GiB (20,971,520 KiB) uses 22.6 percent of it at the
   streamed peak; the other stages of that pipeline are not measured here.
 

@@ -180,7 +180,7 @@ pub mod columnar {
 // A consumer parameterizes an emitter without reaching into a sub-crate.
 pub use purrdf_rdf::native_codecs::jsonld::StatementMetadataVocab;
 pub use purrdf_shapes::json_schema::{
-    Namespaces, SchemaClassExpressionAxiom, SchemaClassExpressionCoverage,
+    MaterializedDocument, Namespaces, SchemaClassExpressionAxiom, SchemaClassExpressionCoverage,
     SchemaClassExpressionReport, SchemaClassPropertyCoverage, SchemaCompilation,
     SchemaCompilationInput, SchemaCompilationKey, SchemaCompileError, SchemaCompileRequest,
     SchemaCoverageClass, SchemaCoverageDecision, SchemaCoveragePrecision, SchemaCoverageProvenance,
