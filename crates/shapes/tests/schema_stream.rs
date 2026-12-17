@@ -319,10 +319,19 @@ fn emitting_from_an_assembly_leaves_it_as_a_fresh_one() {
     relation
         .stream(SchemaDocument::OpenApi, &mut openapi)
         .expect("OpenAPI");
+    let mut later_json_schema = Vec::new();
+    relation
+        .stream(SchemaDocument::JsonSchema, &mut later_json_schema)
+        .expect("JSON Schema after OpenAPI");
     let later = relation
         .compile_document(SchemaDocument::OpenApi)
         .expect("materialized after streaming");
     assert_eq!(later.text, fresh.compiled.openapi_json);
+    assert_eq!(
+        json::read(&String::from_utf8(later_json_schema).expect("UTF-8"))
+            .expect("later streamed JSON Schema"),
+        json::read(&fresh.compiled.schema_json).expect("fresh JSON Schema")
+    );
     assert_eq!(
         json::read(&String::from_utf8(json_schema).expect("UTF-8")).expect("streamed JSON Schema"),
         json::read(&fresh.compiled.schema_json).expect("fresh JSON Schema")
