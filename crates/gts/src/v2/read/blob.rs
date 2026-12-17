@@ -177,6 +177,31 @@ fn unit_occurrence(digest: Digest, length: u64, verified: bool) -> crate::v2::su
     }
 }
 
+/// The blob declarations of a clear unit frame by ordinal: the blob frame, the
+/// blob recipes and external declarations, and the blob members of a pack,
+/// each with the digest it names. `None` when the frame does not read.
+pub(in crate::v2) fn blob_declarations(
+    kind: FrameType,
+    content: Fields<'_>,
+    bytes: &[u8],
+    registry: NonZeroU64,
+) -> Option<Vec<(u64, Digest)>> {
+    let mut names = Vec::new();
+    forward::inspect(kind, content, bytes, registry, |index, record| {
+        if let forward::Record::Declaration {
+            kind: FrameType::Blob | FrameType::Recipe | FrameType::External,
+            name,
+            ..
+        } = record
+        {
+            push(&mut names, (index, name.digest))?;
+        }
+        Ok(())
+    })
+    .ok()?;
+    Some(names)
+}
+
 pub(super) struct RefusedStateRecipe {
     result: usize,
     missing: FastSet<Digest>,

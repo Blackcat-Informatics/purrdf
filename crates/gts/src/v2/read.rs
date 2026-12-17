@@ -4134,7 +4134,17 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 )?;
             }
             FrameType::Terms => {
+                let ids = checked.terms.as_ref().map(|terms| (terms.start, terms.end));
                 self.observe_terms_frame(&mut checked, offset, segment)?;
+                if segment.registry.get() >= super::snapshot::transport::REGISTRY.get()
+                    && let Some((start, end)) = ids
+                    && let (Ok(first), Ok(count)) =
+                        (u64::try_from(start), u64::try_from(end - start))
+                {
+                    segment
+                        .summary_store
+                        .retain_source(position, super::summary::Source::Terms { first, count })?;
+                }
             }
             FrameType::Quads
             | FrameType::ReifierBindings
@@ -4151,6 +4161,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     offset,
                     segment,
                 );
+                if observed.is_ok() {
+                    self.retain_reference_source(kind, &bytes, position, segment)?;
+                }
                 match observed {
                     Ok(()) if kind == FrameType::Suppress => {
                         segment
@@ -4175,6 +4188,17 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             | FrameType::External
             | FrameType::Pack => {
                 let bytes = verified_payload(checked.frame.payload.state)?;
+                let declarations = (segment.registry.get()
+                    >= super::snapshot::transport::REGISTRY.get())
+                .then(|| {
+                    blob::blob_declarations(
+                        kind,
+                        frame.read_field(FrameField::Content),
+                        &bytes,
+                        segment.registry,
+                    )
+                })
+                .flatten();
                 let result = self.observe_blob_frame(
                     kind,
                     frame.read_field(FrameField::Content),
@@ -4188,7 +4212,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         self.graph.left_out += 1;
                         self.graph.retain_content_failure(offset, failure)?;
                     }
-                    result => result?,
+                    result => {
+                        result?;
+                        if let Some(names) = declarations.filter(|names| !names.is_empty()) {
+                            segment
+                                .summary_store
+                                .retain_source(position, super::summary::Source::Blobs(names))?;
+                        }
+                    }
                 }
             }
             FrameType::Snapshot => {}
@@ -4201,7 +4232,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     segment.registry,
                     &mut segment.summaries,
                 ) {
-                    None if kind == FrameType::SourceIndex => {}
+                    None if kind == FrameType::SourceIndex => {
+                        self.compare_source_index(
+                            frame.read_field(FrameField::Content),
+                            &payload,
+                            (offset, position),
+                            segment,
+                        )?;
+                    }
                     None if kind == FrameType::StringIndex => self.compare_string_index(
                         frame.read_field(FrameField::Content),
                         &payload,
@@ -4366,6 +4404,106 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         {
             self.graph
                 .retain_content_failure(offset, ReadFailure::Definitions(findings))?;
+        }
+        Ok(())
+    }
+
+    /// Keep the resolved entries of a clear bindings or suppression frame for
+    /// the comparison of a later `source_index`.
+    fn retain_reference_source(
+        &self,
+        kind: FrameType,
+        payload: &[u8],
+        position: u64,
+        segment: &mut Segment<'_>,
+    ) -> Result<(), ReadFailure> {
+        use super::references::{Binding, Leaf, LeafNode, decode_bindings};
+        use super::summary::{Resolved, Source};
+        if segment.registry.get() < super::snapshot::transport::REGISTRY.get() {
+            return Ok(());
+        }
+        let Ok(count) = Fields::new(payload).array() else {
+            return Ok(());
+        };
+        let dictionary = &segment.dictionary;
+        // A leaf that is one local term resolves now. A leaf with a foreign
+        // blank pair takes the residual key; any other leaf cannot be keyed
+        // and leaves the frame unverified.
+        let resolve = |leaf: Leaf<'_>| {
+            let mut nodes = leaf.nodes();
+            let (first, second) = (nodes.next(), nodes.next());
+            match (first, second) {
+                (Some(LeafNode::Term(id)), None) => dictionary
+                    .readable_term(id)
+                    .map_or(Resolved::Unkeyable, Resolved::Term),
+                _ if leaf
+                    .nodes()
+                    .any(|node| matches!(node, LeafNode::Blank { .. })) =>
+                {
+                    Resolved::Residual
+                }
+                _ => Resolved::Unkeyable,
+            }
+        };
+        let source = match kind {
+            FrameType::Bindings => {
+                let Ok(entries) = decode_bindings(payload, count, segment.registry) else {
+                    return Ok(());
+                };
+                Source::Bindings(
+                    entries
+                        .iter()
+                        .map(|entry| Binding {
+                            term: resolve(entry.term),
+                            referent: entry.referent,
+                        })
+                        .collect(),
+                )
+            }
+            FrameType::Suppress => {
+                let Ok(entries) =
+                    super::references::decode_suppressions(payload, count, segment.registry)
+                else {
+                    return Ok(());
+                };
+                let mut resolved = Vec::new();
+                resolved.try_reserve_exact(entries.len())?;
+                for entry in entries {
+                    let Ok(entry) =
+                        entry.try_map(|leaf| Ok::<_, core::convert::Infallible>(resolve(leaf)));
+                    resolved.push(entry);
+                }
+                Source::Suppressions(resolved)
+            }
+            _ => return Ok(()),
+        };
+        segment.summary_store.retain_source(position, source)?;
+        Ok(())
+    }
+
+    /// The R19 comparison of an admitted `source_index` with the records of
+    /// the family and interval it covers.
+    fn compare_source_index(
+        &mut self,
+        content: Fields<'_>,
+        payload: &[u8],
+        (offset, position): (usize, u64),
+        segment: &Segment<'a>,
+    ) -> Result<(), ReadFailure> {
+        let Some((family, interval)) = super::summary::source_claim(content) else {
+            return Ok(());
+        };
+        let claim = super::summary::compare_source_index(
+            &segment.summary_store,
+            family,
+            interval,
+            payload,
+            position,
+            (&segment.dictionary, &self.graph.rdf, segment.registry),
+        );
+        if claim == super::summary::SummaryClaim::Contradicted {
+            self.graph
+                .record_content_finding(offset, FrameRecordFinding::SourceIndex)?;
         }
         Ok(())
     }

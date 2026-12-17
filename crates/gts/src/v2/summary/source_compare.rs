@@ -1,0 +1,613 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The R19 comparison of an admitted `source_index` with the clear records
+//! it covers (P5-23h).
+//!
+//! The comparison derives the complete set of `(key, position, ordinal)`
+//! postings of one family from the records the reader retained for the
+//! covered positions and tests it for equality with the postings the frame
+//! states. A record whose keys cannot be determined leaves the claim
+//! unverified.
+
+use core::num::NonZeroU64;
+use std::io;
+
+use purrdf_hash::sha2::Sha256;
+use purrdf_iri::vocab::rdf;
+use purrdf_lex::cbor::head;
+
+use super::compare::{Digests, Store, SummaryClaim, lines};
+use super::filter::TermKey;
+use super::source_index::TYPED_VALUE;
+use crate::FastMap;
+use crate::v2::fields::Fields;
+use crate::v2::rdf::{Line, LiteralValue, RdfFold, RowScope, SegmentDictionary, Term, TermId};
+use crate::v2::references::{Binding, Referent, Suppression};
+use crate::v2::{DIGEST_LENGTH, FrameType};
+
+const BINDING: u64 = 1;
+const STATEMENT: u64 = 2;
+const SUPPRESSION: u64 = 3;
+const ADJACENCY: u64 = 4;
+const DICTIONARY: u64 = 5;
+
+/// What a leaf of a binding or suppression entry resolved to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::v2) enum Resolved {
+    /// One local term, readable.
+    Term(TermId),
+    /// A foreign blank pair, or a triple leaf holding one: the occurrence
+    /// takes the residual key alone (P5-23g).
+    Residual,
+    /// A leaf whose key cannot be determined from what was retained.
+    Unkeyable,
+}
+
+/// What the reader retained of a clear frame that a source index can cover.
+#[derive(Debug)]
+pub(in crate::v2) enum Source {
+    /// A terms frame: the ids of its definitions, from `first`.
+    Terms { first: u64, count: u64 },
+    /// The bindings of a frame, each term resolved when it arrived, or `None`
+    /// when the leaf is not a single local term.
+    Bindings(Vec<Binding<Resolved>>),
+    /// The entries of a suppression frame, resolved the same way.
+    Suppressions(Vec<Suppression<Resolved>>),
+    /// The blob declarations of a frame, by ordinal: the digest each names.
+    Blobs(Vec<(u64, [u8; DIGEST_LENGTH])>),
+}
+
+/// The key of a tuple: SHA-256 of its deterministic encoding.
+struct Tuple(Sha256);
+
+impl io::Write for Tuple {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One element of a key tuple.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    Text(&'a str),
+    Bytes(&'a [u8]),
+    Uint(u64),
+    /// An already encoded value.
+    Encoded(&'a [u8]),
+}
+
+fn tuple_key(parts: &[Part<'_>]) -> [u8; 32] {
+    let mut sink = Tuple(Sha256::new());
+    // The sink never fails.
+    let _ = head::write_head(&mut sink, head::ARRAY, parts.len() as u64);
+    for part in parts {
+        let _ = match *part {
+            Part::Text(text) => head::write_text(&mut sink, text),
+            Part::Bytes(bytes) => head::write_bytes(&mut sink, bytes),
+            Part::Uint(value) => head::write_head(&mut sink, head::UNSIGNED, value),
+            Part::Encoded(bytes) => io::Write::write_all(&mut sink, bytes),
+        };
+    }
+    sink.0.finalize()
+}
+
+/// A posting: the key, the ordinary position and the ordinal in the frame.
+type Posting = (Vec<u8>, u64, u64);
+
+struct Derivation<'a, 'b> {
+    store: &'a Store<'b>,
+    dictionary: &'a SegmentDictionary,
+    fold: &'a RdfFold,
+    digests: Digests<'a>,
+    values: FastMap<TermId, &'a LiteralValue>,
+    postings: Vec<Posting>,
+    /// Whether the entry being encoded holds a residual leaf.
+    residual: bool,
+}
+
+impl Derivation<'_, '_> {
+    fn digest(&mut self, term: TermId) -> Option<[u8; 32]> {
+        self.digests.of(term)
+    }
+
+    fn push(&mut self, key: &[u8], position: u64, ordinal: u64) -> Option<()> {
+        self.postings.try_reserve(1).ok()?;
+        self.postings.push((key.to_vec(), position, ordinal));
+        Some(())
+    }
+
+    fn graph(&mut self, graph: Option<TermId>) -> Option<Vec<u8>> {
+        Some(match graph {
+            None => Vec::new(),
+            Some(graph) => self.digest(graph)?.to_vec(),
+        })
+    }
+
+    fn rows(&mut self, family: u64, position: u64) -> Option<()> {
+        let (rows, scope) = self.store.rows_at(position)?;
+        let scope: RowScope = *scope;
+        let lines = lines(&[(rows.as_slice(), scope)], self.dictionary)?;
+        for (ordinal, line) in lines.into_iter().enumerate() {
+            let ordinal = ordinal as u64;
+            match (family, line) {
+                (STATEMENT, Line::ReifierBinding([reifier, triple], graph)) => {
+                    let graph = self.graph(graph)?;
+                    let reifier = self.digest(reifier)?;
+                    let target = self.digest(triple)?;
+                    let Some(Term::Triple(components)) = self.fold.term(triple) else {
+                        return None;
+                    };
+                    let components = *components;
+                    self.push(
+                        &tuple_key(&[Part::Text("r"), Part::Bytes(&graph), Part::Bytes(&reifier)]),
+                        position,
+                        ordinal,
+                    )?;
+                    self.push(
+                        &tuple_key(&[Part::Text("target"), Part::Bytes(&target)]),
+                        position,
+                        ordinal,
+                    )?;
+                    for (index, component) in components.into_iter().enumerate() {
+                        let component = self.digest(component)?;
+                        self.push(
+                            &tuple_key(&[
+                                Part::Text("part"),
+                                Part::Uint(index as u64),
+                                Part::Bytes(&component),
+                            ]),
+                            position,
+                            ordinal,
+                        )?;
+                    }
+                }
+                (STATEMENT, Line::Annotation([reifier, p, o], _, graph)) => {
+                    let graph = self.graph(graph)?;
+                    let (reifier, p, o) = (self.digest(reifier)?, self.digest(p)?, self.digest(o)?);
+                    self.push(
+                        &tuple_key(&[Part::Text("r"), Part::Bytes(&graph), Part::Bytes(&reifier)]),
+                        position,
+                        ordinal,
+                    )?;
+                    self.push(
+                        &tuple_key(&[Part::Text("ap"), Part::Bytes(&p)]),
+                        position,
+                        ordinal,
+                    )?;
+                    self.push(
+                        &tuple_key(&[Part::Text("ao"), Part::Bytes(&o)]),
+                        position,
+                        ordinal,
+                    )?;
+                }
+                (ADJACENCY, Line::EmptyGraph(graph)) => {
+                    let graph = self.digest(graph)?;
+                    self.push(
+                        &tuple_key(&[Part::Text("empty"), Part::Bytes(&graph)]),
+                        position,
+                        ordinal,
+                    )?;
+                }
+                (ADJACENCY, line) => {
+                    let (subject, predicate, object, graph) = match line {
+                        Line::Quad([s, p, o], graph) => {
+                            (self.digest(s)?, self.digest(p)?, self.digest(o)?, graph)
+                        }
+                        Line::Annotation([r, p, o], _, graph) => {
+                            (self.digest(r)?, self.digest(p)?, self.digest(o)?, graph)
+                        }
+                        Line::ReifierBinding([r, t], graph) => (
+                            self.digest(r)?,
+                            TermKey::Iri(rdf::REIFIES).digest(),
+                            self.digest(t)?,
+                            graph,
+                        ),
+                        Line::EmptyGraph(_) => return None,
+                    };
+                    let graph = self.graph(graph)?;
+                    for (tag, other) in [("out", subject), ("in", object)] {
+                        self.push(
+                            &tuple_key(&[
+                                Part::Text(tag),
+                                Part::Bytes(&graph),
+                                Part::Bytes(&predicate),
+                                Part::Bytes(&other),
+                            ]),
+                            position,
+                            ordinal,
+                        )?;
+                    }
+                    self.push(
+                        &tuple_key(&[
+                            Part::Text("pred"),
+                            Part::Bytes(&graph),
+                            Part::Bytes(&predicate),
+                        ]),
+                        position,
+                        ordinal,
+                    )?;
+                }
+                _ => {}
+            }
+        }
+        Some(())
+    }
+
+    fn terms(&mut self, family: u64, position: u64, first: u64, count: u64) -> Option<()> {
+        for ordinal in 0..count {
+            let term = self.dictionary.readable_term(first.checked_add(ordinal)?)?;
+            match family {
+                DICTIONARY => {
+                    let digest = self.digest(term)?;
+                    self.push(
+                        &tuple_key(&[Part::Text("def"), Part::Bytes(&digest)]),
+                        position,
+                        ordinal,
+                    )?;
+                    if let Some(Term::Triple(components)) = self.fold.term(term) {
+                        for (index, component) in (*components).into_iter().enumerate() {
+                            let component = self.digest(component)?;
+                            self.push(
+                                &tuple_key(&[
+                                    Part::Text("part"),
+                                    Part::Uint(index as u64),
+                                    Part::Bytes(&component),
+                                ]),
+                                position,
+                                ordinal,
+                            )?;
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(value) = self.values.get(&term) {
+                        let key = ordered_key(value);
+                        self.push(&key, position, ordinal)?;
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn blobs(&mut self, position: u64, names: &[(u64, [u8; DIGEST_LENGTH])]) -> Option<()> {
+        for (ordinal, digest) in names {
+            let mut name = Vec::new();
+            crate::v2::references::write_blob_name(&mut name, digest).ok()?;
+            self.push(
+                &tuple_key(&[Part::Text("decl"), Part::Encoded(&name)]),
+                position,
+                *ordinal,
+            )?;
+        }
+        Some(())
+    }
+
+    fn referent(referent: &Referent) -> Vec<u8> {
+        let mut out = Vec::new();
+        // A vector never fails.
+        let _ = crate::v2::references::write_referent(&mut out, referent);
+        out
+    }
+
+    fn residual_key(family: u64) -> Vec<u8> {
+        if family == TYPED_VALUE {
+            vec![0; 17]
+        } else {
+            tuple_key(&[]).to_vec()
+        }
+    }
+
+    fn binding(&mut self, position: u64, bindings: &[Binding<Resolved>]) -> Option<()> {
+        for (ordinal, binding) in bindings.iter().enumerate() {
+            let ordinal = ordinal as u64;
+            match binding.term {
+                Resolved::Unkeyable => return None,
+                Resolved::Residual => {
+                    self.push(&Self::residual_key(BINDING), position, ordinal)?;
+                }
+                Resolved::Term(term) => {
+                    let term = self.digest(term)?;
+                    let referent = Self::referent(&binding.referent);
+                    self.push(
+                        &tuple_key(&[Part::Text("term"), Part::Bytes(&term)]),
+                        position,
+                        ordinal,
+                    )?;
+                    self.push(
+                        &tuple_key(&[Part::Text("ref"), Part::Encoded(&referent)]),
+                        position,
+                        ordinal,
+                    )?;
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn suppressions(&mut self, position: u64, entries: &[Suppression<Resolved>]) -> Option<()> {
+        for (ordinal, entry) in entries.iter().enumerate() {
+            self.residual = false;
+            let encoded = self.entry(entry)?;
+            let key = if self.residual {
+                Self::residual_key(SUPPRESSION)
+            } else {
+                tuple_key(&[Part::Text("hide"), Part::Encoded(&encoded)]).to_vec()
+            };
+            self.push(&key, position, ordinal as u64)?;
+        }
+        Some(())
+    }
+
+    /// The suppression entry with every local term leaf replaced by its
+    /// digest, as the wire record `[kind, fields]`.
+    fn entry(&mut self, entry: &Suppression<Resolved>) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let kind = |out: &mut Vec<u8>, tag: u64| {
+            head::write_head(out, head::ARRAY, 2).ok()?;
+            head::write_head(out, head::UNSIGNED, tag).ok()
+        };
+        let fields = |out: &mut Vec<u8>, count: u64| head::write_head(out, head::ARRAY, count).ok();
+        match entry {
+            Suppression::Term(term) | Suppression::Reifier(term) | Suppression::Graph(term) => {
+                let tag = match entry {
+                    Suppression::Term(_) => 1,
+                    Suppression::Reifier(_) => 3,
+                    _ => 4,
+                };
+                kind(&mut out, tag)?;
+                self.leaf(&mut out, *term)?;
+            }
+            Suppression::Quad(terms, graph) => {
+                kind(&mut out, 2)?;
+                fields(&mut out, 4)?;
+                for term in terms {
+                    self.leaf(&mut out, *term)?;
+                }
+                self.option(&mut out, *graph)?;
+            }
+            Suppression::Annotation(terms, graph) => {
+                kind(&mut out, 7)?;
+                fields(&mut out, 4)?;
+                for term in terms {
+                    self.leaf(&mut out, *term)?;
+                }
+                self.option(&mut out, *graph)?;
+            }
+            Suppression::ReifierBinding(terms, graph) => {
+                kind(&mut out, 6)?;
+                fields(&mut out, 3)?;
+                for term in terms {
+                    self.leaf(&mut out, *term)?;
+                }
+                self.option(&mut out, *graph)?;
+            }
+            Suppression::Blob(digest) => {
+                kind(&mut out, 5)?;
+                crate::v2::references::write_blob_name(&mut out, digest).ok()?;
+            }
+            Suppression::Binding(binding) => {
+                kind(&mut out, 8)?;
+                fields(&mut out, 2)?;
+                self.leaf(&mut out, binding.term)?;
+                out.extend_from_slice(&Self::referent(&binding.referent));
+            }
+        }
+        Some(out)
+    }
+
+    fn leaf(&mut self, out: &mut Vec<u8>, leaf: Resolved) -> Option<()> {
+        match leaf {
+            Resolved::Term(term) => {
+                let digest = self.digest(term)?;
+                head::write_bytes(out, &digest).ok()
+            }
+            Resolved::Residual => {
+                self.residual = true;
+                Some(())
+            }
+            Resolved::Unkeyable => None,
+        }
+    }
+
+    fn option(&mut self, out: &mut Vec<u8>, graph: Option<Resolved>) -> Option<()> {
+        match graph {
+            None => {
+                head::write_head(out, head::ARRAY, 1).ok()?;
+                head::write_head(out, head::UNSIGNED, 1).ok()
+            }
+            Some(term) => {
+                head::write_head(out, head::ARRAY, 2).ok()?;
+                head::write_head(out, head::UNSIGNED, 2).ok()?;
+                self.leaf(out, term)
+            }
+        }
+    }
+}
+
+/// The ordered key of a typed value: its value kind byte and a 16-byte body.
+fn ordered_key(value: &LiteralValue) -> Vec<u8> {
+    let mut key = Vec::with_capacity(17);
+    match value {
+        LiteralValue::Boolean(value) => {
+            key.push(1);
+            key.extend_from_slice(&u128::from(*value).to_be_bytes());
+        }
+        LiteralValue::Unsigned(value) => {
+            key.push(2);
+            key.extend_from_slice(&u128::from(*value).to_be_bytes());
+        }
+        LiteralValue::Integer(value) => {
+            key.push(3);
+            let shifted = value.wrapping_add(1_i128 << 64) as u128;
+            key.extend_from_slice(&shifted.to_be_bytes());
+        }
+        LiteralValue::Time(seconds, nanoseconds) => {
+            key.push(4);
+            let shifted = (i128::from(*seconds) + (1_i128 << 64)) as u128;
+            key.extend_from_slice(&shifted.to_be_bytes()[4..]);
+            key.extend_from_slice(&nanoseconds.to_be_bytes());
+        }
+        LiteralValue::Octets(bytes) => {
+            key.push(5);
+            let digest = Sha256::digest(bytes);
+            key.extend_from_slice(&digest[..16]);
+        }
+    }
+    key
+}
+
+/// The postings an admitted `source_index` payload states, sorted, or `None`
+/// when a group cannot be expanded.
+fn stated(payload: &[u8]) -> Option<Vec<Posting>> {
+    let mut fields = Fields::new(payload);
+    let count = fields.array().ok()?;
+    let mut postings: Vec<Posting> = Vec::new();
+    for _ in 0..count {
+        fields.record(5).ok()?;
+        let key = fields.bytes().ok()?.to_vec();
+        let position = fields.uint().ok()?;
+        let base = fields.uint().ok()?;
+        let mut push = |ordinal: u64| -> Option<()> {
+            postings.try_reserve(1).ok()?;
+            postings.push((key.clone(), position, ordinal));
+            Some(())
+        };
+        if fields.boolean().ok()? {
+            let bits = fields.bytes().ok()?;
+            for (index, byte) in bits.iter().enumerate() {
+                for bit in 0..8_u64 {
+                    if byte >> bit & 1 == 1 {
+                        push(base.checked_add(index as u64 * 8 + bit)?)?;
+                    }
+                }
+            }
+        } else {
+            let differences = fields.array().ok()?;
+            let mut ordinal = base;
+            push(ordinal)?;
+            for _ in 0..differences {
+                ordinal = ordinal.checked_add(fields.uint().ok()?)?;
+                push(ordinal)?;
+            }
+        }
+    }
+    postings.sort_unstable();
+    postings.dedup();
+    Some(postings)
+}
+
+/// The family and covered interval of an admitted `source_index` content
+/// record.
+pub(in crate::v2) fn claim(mut content: Fields<'_>) -> Option<(u64, (u64, u64))> {
+    content.record(5).ok()?;
+    let family = content.uint().ok()?;
+    content.uint().ok()?;
+    content.uint().ok()?;
+    let first = content.uint().ok()?;
+    let count = content.uint().ok()?;
+    Some((family, (first, first.checked_add(count)?)))
+}
+
+/// Compare the postings an admitted `source_index` states with those the
+/// retained records derive for its family and interval (P5-23h).
+pub(in crate::v2) fn compare_source_index(
+    store: &Store<'_>,
+    family: u64,
+    interval: (u64, u64),
+    payload: &[u8],
+    position: u64,
+    context: (&SegmentDictionary, &RdfFold, NonZeroU64),
+) -> SummaryClaim {
+    let (dictionary, fold, _) = context;
+    if store.opaque_before(position) {
+        return SummaryClaim::Unverified;
+    }
+    let Some(stated) = stated(payload) else {
+        return SummaryClaim::Unverified;
+    };
+    let mut derivation = Derivation {
+        store,
+        dictionary,
+        fold,
+        digests: Digests::new(fold),
+        values: fold
+            .values()
+            .iter()
+            .map(|(term, value)| (*term, value))
+            .collect(),
+        postings: Vec::new(),
+        residual: false,
+    };
+    for at in interval.0..interval.1 {
+        let Some(fact) = store.fact(at) else {
+            return SummaryClaim::Unverified;
+        };
+        let derived = match (fact.kind, store.source_at(at)) {
+            (Some(FrameType::Terms), Some(Source::Terms { first, count }))
+                if matches!(family, DICTIONARY | TYPED_VALUE) =>
+            {
+                derivation.terms(family, at, *first, *count)
+            }
+            (Some(FrameType::Bindings), Some(Source::Bindings(bindings))) if family == BINDING => {
+                derivation.binding(at, bindings)
+            }
+            (Some(FrameType::Suppress), Some(Source::Suppressions(entries)))
+                if family == SUPPRESSION =>
+            {
+                derivation.suppressions(at, entries)
+            }
+            (_, Some(Source::Blobs(names))) if family == BINDING => derivation.blobs(at, names),
+            (Some(FrameType::ReifierBindings | FrameType::Annotations), _)
+                if matches!(family, STATEMENT | ADJACENCY) =>
+            {
+                derivation.rows(family, at)
+            }
+            (Some(FrameType::Quads | FrameType::EmptyGraphs), _) if family == ADJACENCY => {
+                derivation.rows(family, at)
+            }
+            // A frame that no record of this family comes from.
+            (Some(kind), _) if contributes(kind, family) => None,
+            _ => Some(()),
+        };
+        if derived.is_none() || !fact.folded && contributes_any(fact.kind) {
+            return SummaryClaim::Unverified;
+        }
+    }
+    let mut derived = derivation.postings;
+    derived.sort_unstable();
+    derived.dedup();
+    if derived == stated {
+        SummaryClaim::Verified
+    } else {
+        SummaryClaim::Contradicted
+    }
+}
+
+/// Whether a frame of `kind` supplies records to `family`.
+fn contributes(kind: FrameType, family: u64) -> bool {
+    match kind {
+        FrameType::Terms => matches!(family, DICTIONARY | TYPED_VALUE),
+        FrameType::Bindings
+        | FrameType::Blob
+        | FrameType::Recipe
+        | FrameType::External
+        | FrameType::Pack => family == BINDING,
+        FrameType::Suppress => family == SUPPRESSION,
+        FrameType::ReifierBindings | FrameType::Annotations => {
+            matches!(family, STATEMENT | ADJACENCY)
+        }
+        FrameType::Quads | FrameType::EmptyGraphs => family == ADJACENCY,
+        _ => false,
+    }
+}
+
+fn contributes_any(kind: Option<FrameType>) -> bool {
+    kind.is_some_and(|kind| (1..=6).any(|family| contributes(kind, family)))
+}

@@ -1597,3 +1597,52 @@ fn a_string_index_decided_at_the_end_of_the_input_is_compared() {
     let (_, contradicted) = string_index_claim_at_end(b"unrelated bytes entirely 0123456789");
     assert_eq!(contradicted, Some(SummaryClaim::Contradicted));
 }
+
+const SOURCE_ALL: &[u8] = include_bytes!("fixtures/v2/P5/source-index.all.bin");
+const SOURCE_ERRORS: &[u8] = include_bytes!("fixtures/v2/P5/source-index.errors.bin");
+const SOURCE_OMITTED: &[u8] = include_bytes!("fixtures/v2/P5/source-index.omitted.bin");
+
+/// The source index claim findings of a whole read, by item position.
+fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
+    let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file")
+    };
+    graph
+        .frame_wire
+        .iter()
+        .filter(|wire| wire.frame_type == Some(26))
+        .map(|wire| {
+            let failed = graph
+                .frame_content_findings(wire.segment, wire.position)
+                .unwrap()
+                .any(|finding| finding == FrameRecordFinding::SourceIndex);
+            (wire.position, failed)
+        })
+        .collect()
+}
+
+/// Protects P5-23h at R19 for each of the six families: the frozen file whose
+/// indexes state exactly the postings of the covered records has no claim
+/// finding, and the frozen file whose indexes omit a posting has one per
+/// family.
+#[test]
+fn each_source_index_family_is_derived_and_compared() {
+    let matching = source_findings(SOURCE_ALL);
+    assert_eq!(matching.len(), 6);
+    assert!(matching.iter().all(|(_, failed)| !failed), "{matching:?}");
+    let omitted = source_findings(SOURCE_OMITTED);
+    assert_eq!(omitted.len(), 6);
+    assert!(omitted.iter().all(|(_, failed)| *failed), "{omitted:?}");
+    // Items 15 and 16 are a matching index and a malformed one; items 17 and
+    // 18 state postings the records do not support.
+    let errors = source_findings(SOURCE_ERRORS);
+    let claims: Vec<(usize, bool)> = errors
+        .into_iter()
+        .filter(|(position, _)| *position >= 15)
+        .collect();
+    assert!(claims.contains(&(15, false)), "{claims:?}");
+    assert!(
+        claims.contains(&(17, true)) && claims.contains(&(18, true)),
+        "{claims:?}"
+    );
+}

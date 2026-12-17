@@ -82,6 +82,8 @@ pub(in crate::v2) struct Store<'b> {
     facts: Vec<Fact>,
     rows: FastMap<u64, (Vec<Row>, RowScope)>,
     units: FastMap<u64, Units>,
+    /// The records of clear terms, bindings, suppression and blob frames.
+    sources: FastMap<u64, super::source_compare::Source>,
     /// The bytes of each verified occurrence, by `(position, member)`, kept
     /// by a reader that does not retain its input.
     bodies: FastMap<(u64, u64), Vec<u8>>,
@@ -105,7 +107,7 @@ impl<'b> Store<'b> {
         self.base_len() + self.facts.len() as u64
     }
 
-    fn fact(&self, position: u64) -> Option<Fact> {
+    pub(super) fn fact(&self, position: u64) -> Option<Fact> {
         if position < self.base_len() {
             return self.base.and_then(|base| base.fact(position));
         }
@@ -113,7 +115,7 @@ impl<'b> Store<'b> {
         self.facts.get(at).copied()
     }
 
-    fn rows_at(&self, position: u64) -> Option<&(Vec<Row>, RowScope)> {
+    pub(super) fn rows_at(&self, position: u64) -> Option<&(Vec<Row>, RowScope)> {
         self.rows
             .get(&position)
             .or_else(|| self.base.and_then(|base| base.rows_at(position)))
@@ -126,7 +128,7 @@ impl<'b> Store<'b> {
     }
 
     /// Whether a frame before `position` could hide terms or rows.
-    fn opaque_before(&self, position: u64) -> bool {
+    pub(super) fn opaque_before(&self, position: u64) -> bool {
         let own = usize::try_from(position.saturating_sub(self.base_len())).unwrap_or(usize::MAX);
         self.facts.iter().take(own).any(|fact| fact.opaque_source)
             || self
@@ -233,6 +235,23 @@ impl Store<'_> {
         self.units.try_reserve(1)?;
         self.units.insert(position, units);
         Ok(())
+    }
+
+    /// Keep the source records of the clear frame at `position`.
+    pub(in crate::v2) fn retain_source(
+        &mut self,
+        position: u64,
+        source: super::source_compare::Source,
+    ) -> Result<(), std::collections::TryReserveError> {
+        self.sources.try_reserve(1)?;
+        self.sources.insert(position, source);
+        Ok(())
+    }
+
+    pub(super) fn source_at(&self, position: u64) -> Option<&super::source_compare::Source> {
+        self.sources
+            .get(&position)
+            .or_else(|| self.base.and_then(|base| base.source_at(position)))
     }
 
     /// Keep the occurrences of the unit frame at `position`, and the bytes of
@@ -382,7 +401,10 @@ pub(in crate::v2) fn compare(
 }
 
 /// Resolve the rows of each frame, or `None` when a row is not readable.
-fn lines(frames: &[(&[Row], RowScope)], dictionary: &SegmentDictionary) -> Option<Vec<Line>> {
+pub(super) fn lines(
+    frames: &[(&[Row], RowScope)],
+    dictionary: &SegmentDictionary,
+) -> Option<Vec<Line>> {
     let mut lines = Vec::new();
     for (rows, scope) in frames {
         for &row in *rows {
@@ -489,20 +511,20 @@ pub(super) fn present(entry: &MembershipEntry<'_>, digest: &[u8; 32]) -> bool {
 }
 
 /// The digest `D` of each term, computed once per term (P5-23b).
-struct Digests<'a> {
+pub(super) struct Digests<'a> {
     fold: &'a RdfFold,
     known: FastMap<TermId, Option<[u8; 32]>>,
 }
 
 impl<'a> Digests<'a> {
-    fn new(fold: &'a RdfFold) -> Self {
+    pub(super) fn new(fold: &'a RdfFold) -> Self {
         Self {
             fold,
             known: FastMap::default(),
         }
     }
 
-    fn of(&mut self, term: TermId) -> Option<[u8; 32]> {
+    pub(super) fn of(&mut self, term: TermId) -> Option<[u8; 32]> {
         if let Some(known) = self.known.get(&term) {
             return *known;
         }
