@@ -1571,6 +1571,27 @@ impl<S: Admission + ?Sized> SerInterner<'_, '_, '_, '_, S> {
     }
 }
 
+impl purrdf_hash::error::StructuredError for ParseFailure {
+    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        use purrdf_hash::error::ErrorValue;
+        visitor.variant("parse-failure");
+        visitor.value(Some("diagnostic"), ErrorValue::Cause(&self.diagnostic));
+        visitor.value(
+            Some("document_base"),
+            self.document_base_iri()
+                .map_or(ErrorValue::Absent, ErrorValue::Iri),
+        );
+        visitor.begin_list(Some("document_prefixes"), self.document_prefixes.len());
+        for (label, iri) in &self.document_prefixes {
+            visitor.begin_record(None, "document-prefix");
+            visitor.value(Some("label"), ErrorValue::Text(label));
+            visitor.value(Some("iri"), ErrorValue::Iri(iri));
+            visitor.end_record();
+        }
+        visitor.end_list();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -980,3 +980,34 @@ fn read_record(
     }
     Ok(true)
 }
+
+impl purrdf_hash::error::StructuredError for Failure {
+    purrdf_hash::error_visit! {
+        Alias(cause) => "word-id-alias" { "cause" => Cause(cause) },
+        Prefix(cause) => "word-id-prefix" { "cause" => Cause(cause) },
+        Storage(cause) => "word-id-storage" { "cause" => Cause(cause) },
+        Record { record, offset, cause } => "word-id-record" {
+            "record" => Unsigned(*record as u128),
+            "offset" => ByteCount(u128::from(*offset)),
+            "cause" => Cause(&**cause),
+        },
+        Codec(cause) => "word-id-codec" { "cause" => Cause(cause) },
+        Hex(cause) => "word-id-hex" { "cause" => Cause(cause) },
+        Io(cause) => "word-id-io" { "cause" => Cause(cause) },
+        Length { actual, expected } => "word-id-length" {
+            "actual" => ByteCount(*actual as u128),
+            "expected" => ByteCount(*expected as u128),
+        },
+        RecordTooLong { record, offset } => "word-id-record-too-long" {
+            "record" => Unsigned(*record as u128),
+            "offset" => ByteCount(u128::from(*offset)),
+        },
+        Batch { refused, first } => "word-id-batch" {
+            "refused" => Unsigned(*refused as u128),
+            "first" => Cause(&**first),
+        },
+        Usage(message) => "word-id-usage" { "message" => Code(message) },
+        Invariant(message) => "word-id-invariant" { "message" => Code(message) },
+        Allocation(cause) => "word-id-allocation" { "cause" => Cause(cause) },
+    }
+}

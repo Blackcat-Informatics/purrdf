@@ -7,5 +7,3 @@
 purrdf-args::ArgError
 purrdf-args::UsageError
 purrdf-capi::PurrdfError
-purrdf-cli::CliError
-purrdf-cli::Failure
