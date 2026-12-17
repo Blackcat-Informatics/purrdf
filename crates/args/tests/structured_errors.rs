@@ -23,15 +23,12 @@ fn spec() -> Spec {
     }
 }
 
-fn argv(words: &[&str]) -> Vec<OsString> {
-    words.iter().map(OsString::from).collect()
-}
-
 /// An unknown option is reported with its spelling as text data and the usage
 /// text as a message; a declared option still parses.
 #[test]
 fn an_unknown_option_is_reported_with_its_spelling() {
-    let Err(Outcome::Usage(refusal)) = parse_spec(&argv(&["--nope"]), &META, &spec()) else {
+    let Err(Outcome::Usage(refusal)) = parse_spec(&["--nope"].map(OsString::from), &META, &spec())
+    else {
         panic!("an undeclared option must be refused");
     };
     let capture = Capture::read(&refusal);
@@ -41,13 +38,14 @@ fn an_unknown_option_is_reported_with_its_spelling() {
     assert_eq!(kind.code, "usage-unknown-argument");
     assert!(matches!(kind.field("argument"), ErrorValue::Text("--nope")));
 
-    assert!(parse_spec(&argv(&["--mode", "fast"]), &META, &spec()).is_ok());
+    assert!(parse_spec(&["--mode", "fast"].map(OsString::from), &META, &spec()).is_ok());
 }
 
 /// A missing value reports its option and an empty list of legal values.
 #[test]
 fn a_missing_value_reports_the_option_and_its_legal_values() {
-    let Err(Outcome::Usage(refusal)) = parse_spec(&argv(&["--mode"]), &META, &spec()) else {
+    let Err(Outcome::Usage(refusal)) = parse_spec(&["--mode"].map(OsString::from), &META, &spec())
+    else {
         panic!("a value option without a value must be refused");
     };
     let kind = Capture::read(&refusal).child("kind");
