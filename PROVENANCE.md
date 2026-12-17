@@ -819,3 +819,37 @@ lists each such difference with its reason and fails when a listed vector starts
 to agree or an unlisted one disagrees. The 68 `sigalg-*` vectors state a
 protected-header grammar that version 1 of the GTS specification does not
 contain; they are outside the conformance statement. `basic.json` agrees.
+
+## External embedding corpus (`glove-25-angular`)
+
+Vector-retrieval measurement on independent data uses the ANN-Benchmarks
+dataset `glove-25-angular`. It is fetched on demand to a path outside the
+repository and is never committed; only its pins are recorded here.
+
+| Field | Value |
+|---|---|
+| Source | `http://ann-benchmarks.com/glove-25-angular.hdf5`, 127,359,688 bytes |
+| Producer | ANN-Benchmarks, revision `2e081ad32c1eccab72dcb739ad886c310b90f715` (`ann_benchmarks/datasets.py`, function `glove`); the host object has ETag `"01faaa6b417718d616658a8c867c54ae-16"` and Last-Modified 2024-12-09 01:22:30 GMT |
+| Embeddings | GloVe Twitter 27B, 25 dimensions (`glove.twitter.27B.zip`, member `glove.twitter.27B.25d.txt`), Stanford NLP |
+| Licence | Embeddings: Public Domain Dedication and License v1.0 (`http://www.opendatacommons.org/licenses/pddl/1.0/`), as stated for the pre-trained word vectors on the GloVe project page. Producer code: MIT |
+| Metric | angular (cosine distance); the stored vectors are the raw GloVe values, not unit-normalized |
+| Precision | `float32` rows, 25 columns |
+| Split | `train` 1,183,514 rows; `test` 10,000 held-out queries, disjoint from `train` and in the same embedding space |
+| Ground truth | `neighbors` (10,000 x 100, `int32` row indexes into `train`) and `distances` (10,000 x 100, `float32`) computed by the producer by exhaustive search, independently of this repository |
+| Row identifiers | the zero-based row index into `train`; the dataset carries no tokens |
+| Fetched | 2026-12-17T19:06:02Z |
+
+Digests (SHA-256):
+
+| Object | Digest |
+|---|---|
+| whole HDF5 file | `51004cb0ae962159f0db507a51fec2b395de14b166f55976c89f16bd2f8b6391` |
+| `train` (little-endian raw) | `5879d463108e602b81f2fb431db209d4f6500d55103d8aac063a20978d2ab634` |
+| `test` (little-endian raw) | `35099372ca1f558233bda0f455996b0d8e7988215068fc5f4584ffd49082a08d` |
+| `neighbors` (little-endian raw) | `bf8f64eaa52fd9510d24fe760c0f9b45e0d6ebea742df956f2b9884600815ba2` |
+| `distances` (little-endian raw) | `2b4a1e04c1e99ab73d5695acbc5a0f3965a1fd018025951a99d334a57281039f` |
+
+The raw digests are of the bytes `h5dump -b LE -d /<name> -o <file>` writes.
+The licence statement was read from an archived copy of the GloVe project page
+and the producer repository's licence; only the technical question was sent to
+those hosts.
