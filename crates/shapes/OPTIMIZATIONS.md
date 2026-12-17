@@ -218,67 +218,77 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   | `compile_schema_relation` | 1,816,735 | 201,968,954 | 33,554,496 | 72,496,152 |
 
   Bounded emission. `stream_schema_relation` writes the JSON Schema or the OpenAPI document
-  to a caller's `io::Write` one definition at a time and builds the relation alone, so the
-  peak is the relation plus one definition, the keys of the definitions written (to refuse a
-  repeated key) and the loss ledger, and does not grow with the size of the document. Shared
-  field definitions stay shared: each is written once and every class references it. The
-  document holds the same schema as the materialized one (same length, same members, same
-  losses, same key) with its definitions in the order they are produced, not in key order,
-  because a definition is written when it is complete and the later definitions (shared
-  fields, catalog definitions, the literal definition) are known only after the classes are
-  emitted. The request's memory limit bounds the relation alone for a streamed document. A
-  failed emission leaves an incomplete document in the sink, which the caller discards.
-  `SchemaCompileRequest::assemble_relation` builds the relation once; its `compile` and
-  `stream` then emit from it, so a consumer that needs both documents assembles once.
+  to a caller's `io::Write` one definition at a time. A class definition is dropped as soon
+  as it is written, so the peak does not grow with the size of the document. What the
+  emission holds until the document ends is the relation, the keys of the definitions
+  written (to refuse a repeated key), the loss ledger, the value-vocabulary enumerations,
+  the shared field and catalog definition bodies (written once, at the end, because the
+  classes that use them are still being emitted) and the `Node` definition, which grows
+  with the number of classes. Shared field definitions stay shared: each is written once and
+  every class references it. The document holds the same schema as the materialized one
+  (same length, same members, same losses, same key) with its definitions in the order they
+  are produced, not in key order, because a definition is written when it is complete and
+  the later definitions are known only after the classes are emitted. The request's memory
+  limit bounds the relation, enforced when it is assembled; the schema is not held, so no
+  estimate of it is added for a streamed document. A failed emission leaves an incomplete
+  document in the sink, which the caller discards. `SchemaCompileRequest::assemble_relation`
+  builds the relation once; its `compile`, `compile_document` and `stream` then emit from
+  it, so a consumer that needs both documents assembles once.
 
   Run `cargo bench --locked -p purrdf-shapes --bench schema_emission_phases --no-run`, then
-  the produced binary as `schema_emission_phases <input> <phase>`, phase `counts`, `assemble`,
-  `materialize`, `json_schema` or `openapi`. Each phase is its own process, because a peak
-  resident set cannot be reset. The scope columns are the shared harness
+  the produced binary as `schema_emission_phases <input> <phase> [<ontology> <namespaces>]`.
+  The input is a scale divisor of the generated ontology, or a directory of SHACL shape
+  files with the OWL projection and a namespace table (`prefix<TAB>namespace` rows, the
+  first naming the primary prefix) as the next two arguments. The phase is `counts`,
+  `assemble`, `materialize` (both documents), `materialize_json_schema` or
+  `materialize_openapi` (one document held as one string), or `json_schema` or `openapi`
+  (one document streamed to a sink that keeps nothing). Each phase is its own process,
+  because a peak resident set cannot be reset. The scope columns are the shared harness
   (`WholeProcessWindow`), opened around the phase alone: for an emission, after the fixture
   is parsed and the relation assembled. `VmHWM` is the process's peak resident set, which
-  includes the parsed fixture and the assembled relation; the relation is held by every
-  emission row. The materialized row builds both documents together, as
-  `compile_schema_relation` does. One run on Linux 7.3.8 x86_64 (32 hardware threads),
-  rustc nightly `5df8c02af`, bench profile, generated ontology of
-  `tests/support/coverage_corpus.rs`:
+  includes the parsed fixture and the assembled relation, held by every emission row. A
+  streamed document is compared with the same format materialized alone. One run on Linux
+  7.3.8 x86_64 (32 hardware threads), rustc nightly `5df8c02af`, bench profile.
+
+  Generated ontology of `tests/support/coverage_corpus.rs`, one eighth of the classes and
+  properties (266 classes, 26,866 cells) and in full (2,132 classes, 1,735,448 cells; the
+  documents are 248,136,244 bytes of JSON Schema and 288,940,820 of OpenAPI):
 
   | Scale | Phase | Allocations | Requested bytes | Scope peak bytes | Process peak RSS (KiB) |
   |---|---|---:|---:|---:|---:|
-  | 1/8 (266 classes, 26,866 cells) | assemble relation | 313,513 | 34,964,722 | 15,209,652 | 32,164 |
+  | 1/8 | assemble relation | 313,513 | 34,964,722 | 15,209,652 | 32,164 |
   | 1/8 | materialize both documents | 1,503,539 | 167,024,658 | 60,781,629 | 90,468 |
   | 1/8 | stream JSON Schema | 1,443,306 | 123,594,394 | 891,447 | 33,312 |
   | 1/8 | stream OpenAPI | 1,515,772 | 131,766,272 | 1,077,889 | 33,476 |
-  | 1 (2,132 classes, 1,735,448 cells) | assemble relation | 6,108,606 | 868,177,183 | 699,710,551 | 775,228 |
-  | 1 | materialize both documents | 35,312,373 | 3,790,579,044 | 1,782,685,371 | 2,468,212 |
-  | 1 | stream JSON Schema | 31,732,741 | 2,647,271,943 | 6,940,678 | 778,748 |
-  | 1 | stream OpenAPI | 35,420,595 | 2,814,688,106 | 8,217,620 | 779,564 |
+  | 1 | assemble relation | 6,108,611 | 868,180,975 | 699,714,343 | 774,032 |
+  | 1 | materialize both documents | 35,312,373 | 3,790,579,044 | 1,782,685,371 | 2,467,164 |
+  | 1 | materialize JSON Schema | 31,646,235 | 2,599,548,101 | 1,091,520,940 | 1,869,592 |
+  | 1 | stream JSON Schema | 31,732,741 | 2,647,271,943 | 6,940,678 | 776,688 |
+  | 1 | materialize OpenAPI | 35,311,694 | 3,252,641,737 | 1,514,248,304 | 2,228,308 |
+  | 1 | stream OpenAPI | 35,420,595 | 2,814,688,106 | 8,217,620 | 777,816 |
 
-  At full generated scale the documents are 537,077,064 bytes together (248,136,244 JSON
-  Schema, 288,940,820 OpenAPI). The streamed emission peaks at 7 to 8 MB regardless of
-  document size and leaves the process at the relation's resident set; materializing adds
-  1.78 GB of scope peak and 1.73 GB of peak resident set.
-
-  The same phases on a producer's recovered schema input, given to the bench as a directory
-  holding the OWL projection, the SHACL shape files and the namespace table. The sparse
-  coverage report of that input counts 2,892 properties, 5,786 eligible classes (16,733,112
-  eligible pairs), 15,241 explicit rows, 6,884 provenance records and 10,087,738 admitted
-  unshaped fields. Same host and build as above:
+  A producer's recovered schema input: 2,892 properties, 5,786 eligible classes
+  (16,733,112 eligible pairs), 15,241 explicit rows, 6,884 provenance records and
+  10,087,738 admitted unshaped fields by the sparse coverage report. The documents are
+  995,375,902 bytes of JSON Schema and 1,191,003,729 bytes of OpenAPI:
 
   | Phase | Allocations | Requested bytes | Scope peak bytes | Process peak RSS (KiB) |
   |---|---:|---:|---:|---:|
-  | assemble relation | 32,516,807 | 5,156,123,818 | 4,387,992,483 | 4,731,380 |
-  | materialize both documents | 147,915,411 | 15,500,806,504 | 7,884,321,609 | 12,608,756 |
-  | stream JSON Schema | 127,843,749 | 11,462,096,204 | 26,810,842 | 4,742,340 |
-  | stream OpenAPI | 148,142,176 | 12,351,352,574 | 27,207,994 | 4,746,520 |
+  | assemble relation | 32,516,803 | 5,156,121,130 | 4,387,989,795 | 4,729,656 |
+  | materialize both documents | 147,915,411 | 15,500,806,504 | 7,884,321,609 | 11,793,988 |
+  | materialize JSON Schema | 127,674,249 | 10,565,774,787 | 5,098,338,980 | 9,956,244 |
+  | stream JSON Schema | 127,843,749 | 11,462,096,204 | 26,810,842 | 4,741,800 |
+  | materialize OpenAPI | 147,914,227 | 13,351,314,457 | 6,810,578,170 | 11,585,472 |
+  | stream OpenAPI | 148,142,176 | 12,351,352,574 | 27,207,994 | 4,744,884 |
 
-  The documents are 995,375,902 bytes of JSON Schema and 1,191,003,729 bytes of OpenAPI,
-  2,186,379,631 together. Materializing both documents peaks at 12.02 GiB of resident set.
-  Streaming either document peaks at 4.53 GiB, the assembled relation plus 27 MB, so a
-  consumer that emits both holds the relation once and stays at that figure; the
-  materialized path adds 7.9 GB of scope peak on top of it. A pipeline stage under a shared
-  memory ceiling of 20 GiB (20,971,520 KiB) uses 22.6 percent of it at the streamed peak.
-  The other stages of that pipeline are not measured here.
+  Within each format the streamed emission peaks at 27 MB of scope against 5.1 GB
+  (JSON Schema) and 6.8 GB (OpenAPI) materialized. Streaming either document peaks at
+  4.52 GiB of resident set, the assembled relation plus 27 MB, so a consumer that emits
+  both holds the relation once and stays at that figure; materializing both documents
+  reaches 11.25 GiB in this run (12.02 GiB in an earlier run: the resident set of a
+  materializing run varies with allocator state, the scope peak does not). A pipeline
+  stage under a shared ceiling of 20 GiB (20,971,520 KiB) uses 22.6 percent of it at the
+  streamed peak; the other stages of that pipeline are not measured here.
 
   The dense relation requires 30,680,930 bytes and the emission estimate
   adds 70,596,294 bytes. At the combined limit of 101,277,224 bytes,

@@ -8,14 +8,17 @@
 //! measured apart, one phase per process, on the generated ontology of
 //! `tests/support/coverage_corpus.rs`.
 //!
-//! Usage: `schema_emission_phases <input> <phase>` where `input` is the scale
-//! divisor of the generated ontology, or a directory holding a recovered
-//! producer input (`generated/owl/gmeow-dl.ttl`, the shape files
-//! `load_shapes` reads and `schema-ns.tsv`, one `prefix<TAB>namespace` row per
-//! line, the first row naming the primary prefix), and `phase` is `counts`
+//! Usage: `schema_emission_phases <input> <phase> [<ontology> <namespaces>]`
+//! where `input` is the scale divisor of the generated ontology, or a
+//! directory of SHACL shape files that `load_shapes` reads, in which case
+//! `ontology` is the OWL projection (Turtle) and `namespaces` a table of
+//! `prefix<TAB>namespace` rows, the first naming the primary prefix; and
+//! `phase` is `counts`
 //! (the sparse coverage counts), `assemble` (the relation alone), `materialize` (both documents held, built
-//! from an assembled relation), `json_schema` or `openapi` (one document
-//! streamed to a sink that keeps nothing, from an assembled relation).
+//! from an assembled relation), `materialize_json_schema` or
+//! `materialize_openapi` (one document held as one string), `json_schema` or
+//! `openapi` (one document streamed to a sink that keeps nothing, from an
+//! assembled relation).
 //!
 //! Each run prints the scope quantities of the shared harness for the measured
 //! phase alone (the window opens after the fixture is parsed and, for an
@@ -42,17 +45,18 @@ mod coverage_corpus;
 
 use coverage_corpus::Corpus;
 
-/// A `kB` field of `/proc/self/status`, `0` where the host has none.
+/// A `kB` field of `/proc/self/status`. A host without the field cannot
+/// produce the measurement, and the run stops rather than print a zero.
 fn status_kib(field: &str) -> u64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix(field)?.trim().strip_suffix("kB"))
-                .and_then(|value| value.trim().parse().ok())
-        })
-        .unwrap_or(0)
+    let status = std::fs::read_to_string("/proc/self/status")
+        .expect("/proc/self/status is readable: the resident set is read from it");
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix(field)?.trim().strip_suffix("kB"))
+        .unwrap_or_else(|| panic!("/proc/self/status has no {field} field"))
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("/proc/self/status {field} is not a number"))
 }
 
 /// The eligible classes and the unshaped fields a sparse coverage report
@@ -113,7 +117,7 @@ fn main() {
         .expect("first argument: a scale divisor or a recovered input directory");
     let phase = arguments
         .next()
-        .expect("second argument: counts, assemble, materialize, json_schema or openapi");
+        .expect("second argument: counts, assemble, materialize, materialize_json_schema, materialize_openapi, json_schema or openapi");
     // The inputs outlive the request that borrows them.
     let generated;
     let recovered;
@@ -131,9 +135,15 @@ fn main() {
     } else {
         let root = Path::new(&input);
         let (_, shapes) = purrdf_shapes::shape_union::load_shapes(root).expect("load shapes");
-        let owl = std::fs::read(root.join("generated/owl/gmeow-dl.ttl")).expect("read OWL");
+        let owl_path = arguments
+            .next()
+            .expect("third argument: the OWL projection file");
+        let namespaces_path = arguments
+            .next()
+            .expect("fourth argument: the namespace table file");
+        let owl = std::fs::read(&owl_path).expect("read OWL");
         let ontology = purrdf_rdf::parse_dataset(&owl, "text/turtle", None).expect("parse OWL");
-        let prefixes: Vec<(String, String)> = std::fs::read_to_string(root.join("schema-ns.tsv"))
+        let prefixes: Vec<(String, String)> = std::fs::read_to_string(&namespaces_path)
             .expect("read namespaces")
             .lines()
             .map(|row| {
@@ -200,6 +210,16 @@ fn main() {
             let bytes = compiled.schema_json.len() + compiled.openapi_json.len();
             black_box(&compiled);
             bytes as u64
+        }
+        "materialize_json_schema" | "materialize_openapi" => {
+            let document = if phase == "materialize_openapi" {
+                SchemaDocument::OpenApi
+            } else {
+                SchemaDocument::JsonSchema
+            };
+            let compiled = relation.compile_document(document).expect("materialize");
+            black_box(&compiled);
+            compiled.text.len() as u64
         }
         "json_schema" | "openapi" => {
             let document = if phase == "openapi" {
