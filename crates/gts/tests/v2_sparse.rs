@@ -215,9 +215,9 @@ fn sparse_unit_lookup_verifies_the_claimed_pack_member() {
 fn assert_sparse_record(answer: &RangeAnswer<'_>, frozen_fields: &str) {
     let mut record = Vec::new();
     answer.write_answer(&mut record).unwrap();
-    // The fixtures declare reader registry one. Check this reader's
-    // registry separately and compare every other field byte for byte.
-    assert_eq!(&record[..2], &[0x87, 2]);
+    // The fixtures declare an earlier reader registry. This reader answers
+    // under registry three; compare every other field byte for byte.
+    assert_eq!(&record[..2], &[0x87, 3]);
     assert_eq!(
         &record[2..],
         purrdf_hash::hex::decode(frozen_fields).unwrap()

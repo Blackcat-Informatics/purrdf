@@ -14,8 +14,8 @@ use purrdf_gts::v2::forward::{ContentFinding, Event, FrameFold, OpaqueReason, St
 use purrdf_gts::v2::{
     FrameField, FrameRecordFinding, Header, Item, MalformedReason, Membership, MembershipFilter,
     PostingGroup, ReadCapacity, ReadGraph, SegmentSummary, SegmentWriteError, SegmentWriter,
-    SourceIndex, SourceIndexFamily, StringIndex, SummaryBound, SummaryLaw, TermKey, TermKeyForm,
-    UnitFilter, ValueRange, read,
+    SourceIndex, SourceIndexFamily, StringIndex, SummaryBound, SummaryClaim, SummaryLaw, TermKey,
+    TermKeyForm, UnitFilter, ValueRange, read,
 };
 use purrdf_lex::cbor::{self, Value, head};
 use purrdf_xsd::datatype::XSD_NON_NEGATIVE_INTEGER;
@@ -1059,4 +1059,73 @@ fn a_written_source_index_is_admitted_by_both_reads() {
         source_reason(writer(0).add_source_index(&index(vec![group(1, vec![0])]))),
         Some(MalformedReason::OutOfRange)
     );
+}
+
+const FALSE_RANGE: &[u8] = include_bytes!("fixtures/v2/P5/segment-summary.false-range.bin");
+const FALSE_MEMBERSHIP: &[u8] =
+    include_bytes!("fixtures/v2/P5/segment-summary.false-membership.bin");
+const UNVERIFIED: &[u8] = include_bytes!("fixtures/v2/P5/segment-summary.unverified.bin");
+
+/// The comparison outcomes of the one summary of a whole read, and the
+/// finding codes recorded at the summary frame.
+fn compared(
+    file: &[u8],
+) -> (
+    Option<SummaryClaim>,
+    Option<SummaryClaim>,
+    Vec<FrameRecordFinding>,
+) {
+    let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file")
+    };
+    let [evidence] = graph.summaries.as_slice() else {
+        panic!("one admitted summary")
+    };
+    let wire = graph
+        .frame_wire
+        .iter()
+        .find(|wire| wire.frame_type == Some(SUMMARY))
+        .unwrap();
+    let findings = graph
+        .frame_content_findings(wire.segment, wire.position)
+        .unwrap()
+        .collect();
+    (
+        evidence.range_claim(),
+        evidence.membership_claim(),
+        findings,
+    )
+}
+
+/// Protects P5-23b and P5-23c on the frozen vectors: a true summary is
+/// verified in both claims, a false range and a false filter each give their
+/// one finding and no other, a damaged covered row leaves both unverified
+/// without a finding, and no outcome changes the fold of the summary.
+#[test]
+fn the_comparison_verifies_contradicts_or_leaves_unverified() {
+    use SummaryClaim::{Contradicted, Unverified, Verified};
+    assert_eq!(compared(FROZEN), (Some(Verified), Some(Verified), vec![]));
+    assert_eq!(
+        compared(FALSE_RANGE),
+        (
+            Some(Contradicted),
+            Some(Verified),
+            vec![FrameRecordFinding::SummaryRange]
+        )
+    );
+    assert_eq!(
+        compared(FALSE_MEMBERSHIP),
+        (
+            Some(Verified),
+            Some(Contradicted),
+            vec![FrameRecordFinding::SummaryMembership]
+        )
+    );
+    assert_eq!(
+        compared(UNVERIFIED),
+        (Some(Unverified), Some(Unverified), vec![])
+    );
+    for file in [FROZEN, FALSE_RANGE, FALSE_MEMBERSHIP] {
+        assert_eq!(whole(file).opaque, false);
+    }
 }
