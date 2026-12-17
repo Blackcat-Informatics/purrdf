@@ -468,91 +468,122 @@ mod tests {
         );
     }
 
-    /// P5 section 7.2, step 5.3: the bytes of the envelope's `signatures` list
-    /// are confirmed by the shard digest alone, so a repaired ordinary frame
-    /// whose signatures list is ill-formed still checks its run. The producer
-    /// records such a frame as malformed, and a later reference to it is
-    /// refused (P1 section 3.1a, step 1). The input is the vendored frame with
-    /// its empty signatures head `80` changed to a map head `a0`: the length
-    /// and the identity and payload bytes are unchanged.
+    /// P5 section 7.2 and P1 section 3.1a: a reference in a repair run verifies
+    /// against its direct target, and a target whose envelope is ill-formed is
+    /// `damaged`. With the target's empty signatures head changed to `a0`, the
+    /// run of the whole segment fails at the reference, where the intact file
+    /// checks. The producer's recorded `malformed` flag is what makes the
+    /// reference fail.
     #[test]
-    fn a_repaired_frame_with_an_ill_formed_signatures_list_checks_its_run() {
+    fn a_reference_to_an_ill_formed_target_fails_the_run_that_holds_it() {
         use crate::v2::LinkState;
-        let intact = include_bytes!("../../../tests/fixtures/v2/P1/parity-signature.bin");
+        let intact =
+            include_bytes!("../../../tests/fixtures/v2/P1/payload-reference.reference.bin");
         let first = Item::first(intact).unwrap().unwrap();
         let header = Header::decode(first).unwrap();
         let opener = header.identifier().unwrap();
         let registry = header.registry_version();
-        let mut items = vec![OriginalItem {
-            bytes: 0..first.bytes().len(),
-            ordinary: None,
-        }];
+        // Each frame after the opener: its extent, the identifier before it and
+        // the count of ordinary frames before it, as the reader chains them.
+        let mut frames = Vec::new();
         let mut head = opener;
-        let mut position = 0;
+        let mut position = 0_u64;
         let mut at = first.bytes().len();
-        while items.len() < 3 {
+        while at < intact.len() {
             let item = Item::first(&intact[at..]).unwrap().unwrap();
             let end = at + item.bytes().len();
-            let ordinary = item
+            frames.push((at, end, head, position));
+            let link = item
                 .frame()
                 .unwrap()
                 .unwrap()
-                .check_link(&head, None, registry)
-                .effective_identifier;
-            if let Some(identifier) = ordinary {
+                .check_link(&head, None, registry);
+            if let Some(identifier) = link.effective_identifier {
                 head = identifier;
                 position += 1;
             }
-            items.push(OriginalItem {
-                bytes: at..end,
-                ordinary,
-            });
             at = end;
         }
-        let start = at;
-        let item = Item::first(&intact[start..]).unwrap().unwrap();
-        let end = start + item.bytes().len();
-        let signatures = item.bytes().len() - 1;
-        assert_eq!(intact[start + signatures], 0x80, "an empty signatures list");
-
-        let mut working = intact.to_vec();
-        working[start + signatures] = 0xa0;
-        let mutated = Item::first(&working[start..]).unwrap().unwrap();
-        assert_eq!(mutated.bytes().len(), item.bytes().len());
-        let frame = mutated.frame().unwrap().unwrap();
-        let link = frame.check_link(&head, None, registry);
-        assert_eq!(link.state, LinkState::Linked);
-        assert!(
-            frame
-                .check_wire_with_link(link, registry)
-                .malformed
-                .is_some(),
-            "the signatures list is ill-formed"
-        );
-        items.push(OriginalItem {
-            bytes: start..end,
-            ordinary: link.effective_identifier,
-        });
-        let input = SegmentInput {
-            original: intact,
-            items: &items,
-            opener,
-            registry,
-            nesting_depth: None,
-            direct: &NO_PAYLOADS,
+        // One run from frame `t` to the end of the segment. The walk records
+        // each frame it checks, so a reference later in the run resolves
+        // against the frame's recorded state, including its malformed flag.
+        let run_from = |working: &[u8], t: usize| {
+            let (start, _, head, position) = frames[t];
+            let items = [
+                OriginalItem {
+                    bytes: 0..first.bytes().len(),
+                    ordinary: None,
+                },
+                OriginalItem {
+                    bytes: start..intact.len(),
+                    ordinary: None,
+                },
+            ];
+            let input = SegmentInput {
+                original: intact,
+                items: &items,
+                opener,
+                registry,
+                nesting_depth: None,
+                direct: &NO_PAYLOADS,
+            };
+            let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
+            input.walk(
+                working,
+                &mut budget,
+                (start, 1, position),
+                head,
+                &SettledTargets::default(),
+            )
         };
-        let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
-        let outcome = input.walk(
-            &working,
-            &mut budget,
-            (start, items.len() - 1, position),
-            head,
-            &SettledTargets::default(),
+
+        // The whole segment is one run, so every reference resolves in it.
+        let outcome = run_from(intact, 0);
+        assert!(
+            matches!(outcome, Ok((end, RunResult::Advanced(_, count)))
+                if end == intact.len() && count == frames.len() as u64),
+            "the intact segment must check, got {}",
+            describe(&outcome)
         );
+
+        let mut refused = Vec::new();
+        for (t, &(start, end, head, _)) in frames.iter().enumerate() {
+            if intact[end - 1] != 0x80 {
+                continue;
+            }
+            let mut working = intact.to_vec();
+            working[end - 1] = 0xa0;
+            let frame = Item::first(&working[start..]).unwrap().unwrap();
+            let frame = frame.frame().unwrap().unwrap();
+            let link = frame.check_link(&head, None, registry);
+            if link.state != LinkState::Linked
+                || frame
+                    .check_wire_with_link(link, registry)
+                    .malformed
+                    .is_none()
+            {
+                continue;
+            }
+            // The refusal lands at a reference after the target's own extent.
+            if let Ok((at, RunResult::Failed)) = run_from(&working, 0)
+                && at > end
+            {
+                refused.push(t);
+            }
+        }
+        assert_eq!(
+            refused.len(),
+            1,
+            "exactly one ill-formed target is referenced: {refused:?}"
+        );
+    }
+
+    fn describe(outcome: &Result<(usize, RunResult), ReadFailure>) -> String {
         match outcome {
-            Ok((walked, RunResult::Advanced(_, 1))) => assert_eq!(walked, end),
-            Ok((walked, _)) => panic!("the run did not check, stopping at {walked}"),
-            Err(error) => panic!("walk error: {error:?}"),
+            Ok((end, RunResult::Failed)) => format!("failed at {end}"),
+            Ok((end, RunResult::PreservedHead)) => format!("preserved head at {end}"),
+            Ok((end, RunResult::Advanced(_, count))) => format!("advanced {count} at {end}"),
+            Err(error) => format!("error {error:?}"),
         }
     }
 }
