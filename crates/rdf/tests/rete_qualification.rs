@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_core::{RdfDataset, SparqlResult, TermValue};
-use purrdf_gts::v2::snapshot::ProjectionVariant;
+use purrdf_gts::v2::snapshot::{ProjectionVariant, SnapshotProjection};
 use purrdf_gts::v2::{ReadCapacity, ReadGraph, read};
 use purrdf_lex::json::record::ToJson;
 use purrdf_lex::json::{self, Value};
@@ -40,6 +40,7 @@ use purrdf_rdf::rete_export::{
 use purrdf_sparql_eval::{NativeSparqlEngine, QueryOptions};
 
 const PREFIX: &str = "PREFIX e: <https://example.org/>\n";
+const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
 const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 const PATH: &str = "/published/graph.rete";
 
@@ -53,8 +54,24 @@ struct Seen {
     body: usize,
 }
 
-/// A range host: serves one file at [`PATH`] with a validator and, unless it
-/// ignores ranges, answers a `Range` request with `206`.
+/// How a host answers a `Range` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// `206` with exactly the requested slice.
+    Honour,
+    /// `200` with the whole file: the host ignores `Range`.
+    Ignore,
+    /// `206` for the first ranged request, then `404` for every later one:
+    /// the host withholds the rest of the file.
+    Withhold,
+    /// `416` with `Content-Range: bytes */<length>` for every ranged request.
+    Unsatisfiable,
+    /// `206` with the right headers and half the promised body.
+    Short,
+}
+
+/// A range host: serves one file at [`PATH`] with a validator and answers a
+/// `Range` request as its [`Mode`] says.
 struct Host {
     address: String,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -62,7 +79,7 @@ struct Host {
 }
 
 impl Host {
-    fn start(file: Vec<u8>, honour_ranges: bool) -> Self {
+    fn start(file: Vec<u8>, mode: Mode) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -72,13 +89,14 @@ impl Host {
             "\"{}\"",
             purrdf_hash::hex::encode(purrdf_hash::blake3::hash(&file).as_bytes())
         );
+        let served = AtomicBool::new(false);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if flag.load(Ordering::SeqCst) {
                     return;
                 }
                 let Ok(stream) = stream else { continue };
-                serve(stream, &file, &etag, honour_ranges, &log);
+                serve(stream, &file, &etag, mode, &served, &log);
             }
         });
         Self {
@@ -111,7 +129,14 @@ macro_rules! put {
     };
 }
 
-fn serve(mut stream: TcpStream, file: &[u8], etag: &str, honour: bool, log: &Mutex<Vec<Seen>>) {
+fn serve(
+    mut stream: TcpStream,
+    file: &[u8],
+    etag: &str,
+    mode: Mode,
+    served: &AtomicBool,
+    log: &Mutex<Vec<Seen>>,
+) {
     let mut head = Vec::new();
     let mut byte = [0_u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -138,9 +163,15 @@ fn serve(mut stream: TcpStream, file: &[u8], etag: &str, honour: bool, log: &Mut
             _ => {}
         }
     }
+    let ranged = range.is_some() && mode != Mode::Ignore;
+    let first_range = ranged && !served.swap(true, Ordering::SeqCst);
     let (status, body, content_range) = if path != PATH {
         (404, &file[..0], None)
-    } else if let (true, Some(spec)) = (honour, range.as_deref()) {
+    } else if ranged && mode == Mode::Unsatisfiable {
+        (416, &file[..0], Some(format!("bytes */{}", file.len())))
+    } else if ranged && mode == Mode::Withhold && !first_range {
+        (404, &file[..0], None)
+    } else if let (true, Some(spec)) = (ranged, range.as_deref()) {
         let (first, last) = spec
             .strip_prefix("bytes=")
             .and_then(|spec| spec.split_once('-'))
@@ -160,8 +191,18 @@ fn serve(mut stream: TcpStream, file: &[u8], etag: &str, honour: bool, log: &Mut
     let mut response = format!(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nETag: {etag}\r\nAccept-Ranges: {}\r\nConnection: close\r\n",
         body.len(),
-        if honour { "bytes" } else { "none" }
+        if mode == Mode::Ignore {
+            "none"
+        } else {
+            "bytes"
+        }
     );
+    // A short response promises the whole slice and sends half of it.
+    let body = if mode == Mode::Short && status == 206 {
+        &body[..body.len() / 2]
+    } else {
+        body
+    };
     if let Some(content_range) = content_range {
         put!(response, "Content-Range: {content_range}\r\n");
     }
@@ -181,41 +222,71 @@ fn serve(mut stream: TcpStream, file: &[u8], etag: &str, honour: bool, log: &Mut
 }
 
 /// The normal form both sides are compared in: an IRI as `<iri>`, a literal as
-/// its lexical form and datatype or language.
-fn from_value(value: &TermValue, query: &str) -> String {
+/// its lexical form with datatype, or language and direction, a triple term as
+/// its three components and a blank node as `_:` alone, since its label is
+/// local to each side.
+fn from_value(value: &TermValue) -> String {
     match value {
         TermValue::Iri(iri) => format!("<{iri}>"),
-        TermValue::Literal {
-            lexical_form,
-            datatype,
-            language: None,
-            ..
-        } => format!("\"{lexical_form}\"^^<{datatype}>"),
+        TermValue::Blank { .. } => "_:".to_owned(),
         TermValue::Literal {
             lexical_form,
             language: Some(tag),
+            direction,
             ..
-        } => format!("\"{lexical_form}\"@{tag}"),
-        other => {
-            panic!("{query}: a comparison query projects no blank node or triple term: {other:?}")
+        } => match direction {
+            Some(direction) => format!("\"{lexical_form}\"@{tag}--{}", direction.as_str()),
+            None => format!("\"{lexical_form}\"@{tag}"),
+        },
+        TermValue::Literal {
+            lexical_form,
+            datatype,
+            ..
+        } => format!("\"{lexical_form}\"^^<{datatype}>"),
+        TermValue::Triple { s, p, o } => {
+            format!(
+                "<<( {} {} {} )>>",
+                from_value(s),
+                from_value(p),
+                from_value(o)
+            )
         }
     }
 }
 
 fn from_json(binding: &Value) -> String {
-    let value = binding["value"].as_str().unwrap();
     match binding["type"].as_str().unwrap() {
-        "uri" => format!("<{value}>"),
-        "literal" | "typed-literal" => match binding.get("xml:lang") {
-            Some(tag) => format!("\"{value}\"@{}", tag.as_str().unwrap()),
-            None => format!(
-                "\"{value}\"^^<{}>",
-                binding
-                    .get("datatype")
-                    .map_or(XSD_STRING, |datatype| datatype.as_str().unwrap())
-            ),
-        },
-        other => panic!("a comparison query projects no `{other}`"),
+        "uri" => format!("<{}>", binding["value"].as_str().unwrap()),
+        "bnode" => "_:".to_owned(),
+        "triple" => {
+            let part = |name: &str| from_json(&binding["value"][name]);
+            format!(
+                "<<( {} {} {} )>>",
+                part("subject"),
+                part("predicate"),
+                part("object")
+            )
+        }
+        "literal" | "typed-literal" => {
+            let value = binding["value"].as_str().unwrap();
+            match binding.get("xml:lang") {
+                Some(tag) => match binding.get("its:dir") {
+                    Some(dir) => format!(
+                        "\"{value}\"@{}--{}",
+                        tag.as_str().unwrap(),
+                        dir.as_str().unwrap()
+                    ),
+                    None => format!("\"{value}\"@{}", tag.as_str().unwrap()),
+                },
+                None => format!(
+                    "\"{value}\"^^<{}>",
+                    binding
+                        .get("datatype")
+                        .map_or(XSD_STRING, |datatype| datatype.as_str().unwrap())
+                ),
+            }
+        }
+        other => panic!("the reader answered a `{other}` term this comparison does not know"),
     }
 }
 
@@ -289,12 +360,74 @@ fn purrdf_query(dataset: &Arc<RdfDataset>, query: &str) -> Vec<Vec<String>> {
         .iter()
         .map(|row| {
             row.iter()
-                .map(|cell| from_value(cell.as_ref().unwrap(), &query))
+                .map(|cell| from_value(cell.as_ref().unwrap()))
                 .collect()
         })
         .collect();
     rows.sort();
     rows
+}
+
+/// The snapshot projection of the corpus case whose input ends with `file`.
+fn fixture(file: &str) -> SnapshotProjection {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../gts/tests/fixtures/v2/proposals/snapshot-projection-fidelity");
+    let cases = json::read(&std::fs::read_to_string(base.join("cases.json")).unwrap()).unwrap();
+    let case = cases["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["input_file"].as_str().unwrap().ends_with(file))
+        .unwrap();
+    let input = std::fs::read(base.join(case["input_file"].as_str().unwrap())).unwrap();
+    let ReadGraph::Second(graph) = read(&input, ReadCapacity::default()).unwrap() else {
+        panic!("expected GTS v2")
+    };
+    let capacity = &case["capacity"];
+    graph
+        .snapshot_projection(
+            purrdf_hash::hex::decode_32(case["state"].as_str().unwrap()).unwrap(),
+            ProjectionVariant::Visible,
+            Limit::new(capacity["labelling_units"].as_u64().unwrap()),
+            &mut LabellingCapacity::new(
+                capacity["labelled_lines"].as_u64().unwrap(),
+                capacity["labelled_bytes_per_read"].as_u64().unwrap(),
+            ),
+        )
+        .unwrap()
+}
+
+/// Build a `.rete` file from a dump with the unmodified reader.
+fn build_rete(cli: &Path, dump: &Path, out: &Path) -> Vec<u8> {
+    let built = Command::new(cli)
+        .arg("build")
+        .arg(dump)
+        .arg("-o")
+        .arg(out)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "rete build failed: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    std::fs::read(out).unwrap()
+}
+
+/// A `.rete` file larger than the reader's first range, built from a chain of
+/// statements, so a read of it needs more than the opening request.
+fn chain_rete(cli: &Path, work: &Path) -> Vec<u8> {
+    let mut chain = String::new();
+    for n in 0..60_000 {
+        put!(
+            chain,
+            "<https://example.org/n{n}> <https://example.org/next> <https://example.org/n{}> .\n",
+            n + 1
+        );
+    }
+    let dump = work.join("chain.nq");
+    std::fs::write(&dump, &chain).unwrap();
+    build_rete(cli, &dump, &work.join("chain.rete"))
 }
 
 fn env_path(name: &str) -> PathBuf {
@@ -308,36 +441,7 @@ fn env_path(name: &str) -> PathBuf {
 fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graphs() {
     let cli = env_path("PURRDF_RETE_CLI");
     let work = env_path("PURRDF_RETE_WORK");
-    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../gts/tests/fixtures/v2/proposals/snapshot-projection-fidelity");
-    let cases = json::read(&std::fs::read_to_string(base.join("cases.json")).unwrap()).unwrap();
-    let case = cases["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| {
-            case["input_file"]
-                .as_str()
-                .unwrap()
-                .ends_with("blank-nodes/source.bin")
-        })
-        .unwrap();
-    let input = std::fs::read(base.join(case["input_file"].as_str().unwrap())).unwrap();
-    let ReadGraph::Second(graph) = read(&input, ReadCapacity::default()).unwrap() else {
-        panic!("expected GTS v2")
-    };
-    let capacity = &case["capacity"];
-    let projection = graph
-        .snapshot_projection(
-            purrdf_hash::hex::decode_32(case["state"].as_str().unwrap()).unwrap(),
-            ProjectionVariant::Visible,
-            Limit::new(capacity["labelling_units"].as_u64().unwrap()),
-            &mut LabellingCapacity::new(
-                capacity["labelled_lines"].as_u64().unwrap(),
-                capacity["labelled_bytes_per_read"].as_u64().unwrap(),
-            ),
-        )
-        .unwrap();
+    let projection = fixture("blank-nodes/source.bin");
     let published = dataset_from_gts_v2_snapshot(&projection).unwrap();
     let oracle = dataset_from_gts_v2_fold(published.import()).unwrap();
 
@@ -426,7 +530,7 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
     ];
     let mut report = String::new();
     for (mode, whole) in [("ranged", "0"), ("small file fetched whole", "8")] {
-        let host = Host::start(rete.clone(), true);
+        let host = Host::start(rete.clone(), Mode::Honour);
         put!(report, "== {mode} (RETE_HTTP_WHOLE_MB={whole})\n");
         for (name, query, same_as_published) in queries {
             let run = rete_query(&cli, &work, &host, whole, query);
@@ -481,7 +585,7 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
 
     // A host that ignores `Range`: the reader must answer correctly or fail,
     // never answer with fewer rows.
-    let host = Host::start(rete, false);
+    let host = Host::start(rete, Mode::Ignore);
     report.push_str("== a host that ignores Range\n");
     for (name, query, same_as_published) in queries {
         let run = rete_query(&cli, &work, &host, "0", query);
@@ -515,29 +619,10 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
     // one request carries it whole. A larger chain of statements, built by the
     // same reader, shows what a selective query fetches and what a host that
     // ignores `Range` does to it.
-    let mut chain = String::new();
-    for n in 0..60_000 {
-        put!(
-            chain,
-            "<https://example.org/n{n}> <https://example.org/next> <https://example.org/n{}> .\n",
-            n + 1
-        );
-    }
-    let chain_dump = work.join("chain.nq");
-    std::fs::write(&chain_dump, &chain).unwrap();
-    let chain_path = work.join("chain.rete");
-    let built = Command::new(&cli)
-        .arg("build")
-        .arg(&chain_dump)
-        .arg("-o")
-        .arg(&chain_path)
-        .output()
-        .unwrap();
-    assert!(built.status.success(), "rete build of the chain failed");
-    let chain_rete = std::fs::read(&chain_path).unwrap();
+    let chain_rete = chain_rete(&cli, &work);
     let lookup = "SELECT ?o WHERE { e:n31337 e:next ?o }";
     let expected = [["<https://example.org/n31338>".to_owned()]];
-    let host = Host::start(chain_rete.clone(), true);
+    let host = Host::start(chain_rete.clone(), Mode::Honour);
     let run = rete_query(&cli, &work, &host, "0", lookup);
     assert_eq!(run.rows.as_ref().unwrap(), &expected);
     let bytes: usize = run.seen.iter().map(|seen| seen.body).sum();
@@ -563,7 +648,7 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
             seen.body
         );
     }
-    let host = Host::start(chain_rete, false);
+    let host = Host::start(chain_rete, Mode::Ignore);
     let run = rete_query(&cli, &work, &host, "0", lookup);
     put!(
         report,
@@ -591,4 +676,147 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
         Err(_) => assert!(!run.stderr.trim().is_empty(), "a failed read says why"),
     }
     std::fs::write(work.join("report.txt"), report).unwrap();
+}
+
+/// Every shape the mapping advertises reaches the reader and comes back as
+/// PurRDF reads it: typed and language literals with their tags as written,
+/// base directions, triple terms nested, reifiers with their annotations,
+/// blank nodes and named graphs.
+#[test]
+#[ignore = "needs the pinned upstream reader named by PURRDF_RETE_CLI and a directory named by PURRDF_RETE_WORK"]
+fn the_unmodified_upstream_reader_answers_each_advertised_shape_as_purrdf_does() {
+    let cli = env_path("PURRDF_RETE_CLI");
+    let work = env_path("PURRDF_RETE_WORK");
+    let fixtures = [
+        "directed.bin",
+        "P3/project__reifier-annotation.bin",
+        "P3/project__triple-term-nested.bin",
+        "P3/project__language-case.bin",
+        "P3/project__rich-fold.bin",
+        "blank-nodes/source.bin",
+    ];
+    let queries = [
+        "SELECT ?s ?p ?o WHERE { ?s ?p ?o }",
+        "SELECT ?g ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } }",
+    ];
+    let mut report = String::new();
+    let mut dumps = String::new();
+    for (index, file) in fixtures.iter().enumerate() {
+        let projection = fixture(file);
+        let published = dataset_from_gts_v2_snapshot(&projection).unwrap();
+        let oracle = dataset_from_gts_v2_fold(published.import()).unwrap();
+        let dump = export_rete_dump(
+            &published,
+            &ReteExportRequest {
+                selection: GraphSelection::All,
+                policy: ReteLossPolicy::projecting([ReteLossClass::EmptyNamedGraph]),
+                binding: ReteBinding {
+                    gts_digest: *projection.dataset_digest(),
+                    audience: "reader".to_owned(),
+                },
+                max_dump_bytes: 1 << 20,
+            },
+        )
+        .unwrap();
+        let dump_path = work.join(format!("shape-{index}.nq"));
+        std::fs::write(&dump_path, dump.nquads()).unwrap();
+        dumps.push_str(dump.nquads());
+        let rete = build_rete(&cli, &dump_path, &work.join(format!("shape-{index}.rete")));
+        let host = Host::start(rete, Mode::Honour);
+        put!(report, "== {file}\n{}", dump.nquads());
+        for query in queries {
+            let run = rete_query(&cli, &work, &host, "0", query);
+            let rows = run
+                .rows
+                .unwrap_or_else(|failure| panic!("{file}: {query}: {failure}\n{}", run.stderr));
+            assert_eq!(rows, purrdf_query(&oracle, query), "{file}: {query}");
+            put!(report, "{query}: {} row(s)\n", rows.len());
+        }
+    }
+    for (shape, needle) in [
+        ("a typed literal", "\"^^<"),
+        ("a language literal", "\"@"),
+        ("a base direction", "--ltr"),
+        ("a reifier", "reifies>"),
+        ("a nested triple term", "<<( <http://e/s> <http://e/p> <<("),
+        ("a named graph", " <http://e/g> .\n"),
+        ("a blank node", "_:b"),
+    ] {
+        assert!(dumps.contains(needle), "no fixture exercises {shape}");
+    }
+
+    // The reader keeps a language tag in the case it is written in, while PurRDF
+    // reads the tag in lower case. The export writes the tag as PurRDF reads
+    // it, so both answer alike above; a dump that kept the case would make the
+    // reader answer a different term.
+    let raw = work.join("tag-case.nq");
+    std::fs::write(&raw, "<urn:s> <urn:p> \"x\"@EN-us .\n").unwrap();
+    let rete = build_rete(&cli, &raw, &work.join("tag-case.rete"));
+    let host = Host::start(rete, Mode::Honour);
+    let run = rete_query(&cli, &work, &host, "0", "SELECT ?o WHERE { ?s ?p ?o }");
+    put!(report, "== a tag written EN-us: {:?}\n", run.rows);
+    assert_eq!(run.rows.unwrap(), [["\"x\"@EN-us".to_owned()]]);
+    std::fs::write(work.join("report-shapes.txt"), report).unwrap();
+}
+
+/// A host that withholds a range, answers `416` or sends a short body makes
+/// the reader fail and name the cause, never answer with fewer rows; a host
+/// that serves every range gets the right count from the same file. A
+/// withheld range the query never needs changes nothing.
+#[test]
+#[ignore = "needs the pinned upstream reader named by PURRDF_RETE_CLI and a directory named by PURRDF_RETE_WORK"]
+fn the_unmodified_upstream_reader_fails_clearly_when_a_range_is_missing() {
+    let cli = env_path("PURRDF_RETE_CLI");
+    let work = env_path("PURRDF_RETE_WORK");
+    let rete = chain_rete(&cli, &work);
+    let lookup = "SELECT ?o WHERE { e:n31337 e:next ?o }";
+    let count = "SELECT (COUNT(*) AS ?n) WHERE { ?s e:next ?o }";
+    let mut report = String::new();
+    let expected_lookup = [["<https://example.org/n31338>".to_owned()]];
+    let expected_count = [[format!("\"60000\"^^<{XSD_INTEGER}>")]];
+    // Each case: the host, the query, what the reader must answer when it can,
+    // and the sentence its refusal carries when it cannot.
+    let cases: [(Mode, &str, &[[String; 1]], &str); 7] = [
+        (Mode::Honour, count, &expected_count, ""),
+        (Mode::Withhold, lookup, &expected_lookup, ""),
+        (Mode::Withhold, count, &[], "a range request failed"),
+        (Mode::Unsatisfiable, lookup, &[], "HTTP 416"),
+        (Mode::Unsatisfiable, count, &[], "HTTP 416"),
+        (
+            Mode::Short,
+            lookup,
+            &[],
+            "closed before all bytes were read",
+        ),
+        (Mode::Short, count, &[], "closed before all bytes were read"),
+    ];
+    for (mode, query, answer, refusal) in cases {
+        let host = Host::start(rete.clone(), mode);
+        let run = rete_query(&cli, &work, &host, "0", query);
+        put!(report, "== {mode:?}: {query}\n{:?}\n", run.rows);
+        for seen in &run.seen {
+            put!(
+                report,
+                "  {} range={:?} -> {} ({} bytes)\n",
+                seen.method,
+                seen.range,
+                seen.status,
+                seen.body
+            );
+        }
+        for line in run.stderr.lines() {
+            put!(report, "  stderr: {line}\n");
+        }
+        if refusal.is_empty() {
+            assert_eq!(run.rows.unwrap(), answer, "{mode:?}: {query}");
+        } else {
+            assert!(run.rows.is_err(), "{mode:?}: {query}: no wrong answer");
+            assert!(
+                run.stderr.contains(refusal),
+                "{mode:?}: {query}: the refusal names its cause: {}",
+                run.stderr
+            );
+        }
+    }
+    std::fs::write(work.join("report-missing.txt"), report).unwrap();
 }
