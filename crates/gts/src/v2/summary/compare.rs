@@ -18,7 +18,7 @@ use crate::v2::rdf::{
     Line, LiteralDirection, LiteralValue, RdfFold, RowDisposition, RowScope, SegmentDictionary,
     Term, TermId,
 };
-use crate::v2::{FrameType, Row};
+use crate::v2::{DIGEST_LENGTH, FrameType, Row};
 
 /// The outcome of one claim's comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +41,8 @@ pub(in crate::v2) struct Fact {
     /// The frame is of a type that could contribute terms or rows and that
     /// the reader does not know, or is sealed.
     pub(in crate::v2) opaque_source: bool,
+    /// The frame type, when the reader holds the frame and recognizes it.
+    pub(in crate::v2) kind: Option<FrameType>,
 }
 
 impl Fact {
@@ -49,6 +51,7 @@ impl Fact {
         rows: false,
         folded: false,
         opaque_source: true,
+        kind: None,
     };
 
     pub(in crate::v2) fn of(kind: Option<FrameType>, unknown: bool, folded: bool) -> Self {
@@ -64,6 +67,7 @@ impl Fact {
             ),
             folded,
             opaque_source: unknown || kind == Some(FrameType::Sealed),
+            kind,
         }
     }
 }
@@ -73,6 +77,7 @@ impl Fact {
 pub(in crate::v2) struct Store {
     facts: Vec<Fact>,
     rows: FastMap<u64, (Vec<Row>, RowScope)>,
+    units: FastMap<u64, Units>,
 }
 
 impl Store {
@@ -105,6 +110,124 @@ impl Store {
         self.rows.try_reserve(1)?;
         self.rows.insert(position, (rows, scope));
         Ok(())
+    }
+}
+
+/// What the reader holds of one unit occurrence (P4 §1.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::v2) enum Occurrence {
+    /// A blob or chunk body, or a pack member, whose own digest verified.
+    Verified {
+        digest: [u8; DIGEST_LENGTH],
+        length: u64,
+    },
+    /// A unit whose digest or declaration did not verify.
+    Unavailable,
+    /// A pack member that is a recipe: no bytes to select.
+    Ineligible,
+}
+
+/// The occurrences of one frame: a whole body, or a pack's directory.
+#[derive(Debug)]
+pub(in crate::v2) enum Units {
+    Whole(Occurrence),
+    Members(Vec<Occurrence>),
+}
+
+/// The outcome of resolving the target of a `string_index` claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::v2) enum Located {
+    /// The claim names no eligible occurrence, or names it falsely.
+    Contradicted,
+    /// The occurrence is not available to compare.
+    Unverified,
+    /// The occurrence verified under this name; its bytes are to be tested.
+    Unit([u8; DIGEST_LENGTH]),
+}
+
+/// The claim a `string_index` content record makes about its occurrence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::v2) struct UnitClaim<'a> {
+    pub(in crate::v2) target: u64,
+    pub(in crate::v2) member: Option<u64>,
+    pub(in crate::v2) algorithm: u64,
+    pub(in crate::v2) digest: &'a [u8],
+    pub(in crate::v2) length: u64,
+}
+
+impl UnitClaim<'_> {
+    /// Read the claim from an admitted content record.
+    pub(in crate::v2) fn read(mut content: crate::v2::fields::Fields<'_>) -> Option<UnitClaim<'_>> {
+        content.record(6).ok()?;
+        let target = content.uint().ok()?;
+        let member = content.option(crate::v2::fields::Fields::uint).ok()?;
+        content.record(2).ok()?;
+        let algorithm = content.uint().ok()?;
+        let digest = content.bytes().ok()?;
+        let length = content.uint().ok()?;
+        Some(UnitClaim {
+            target,
+            member,
+            algorithm,
+            digest,
+            length,
+        })
+    }
+}
+
+impl Store {
+    /// Keep the occurrences of the unit frame at `position`.
+    pub(in crate::v2) fn retain_units(
+        &mut self,
+        position: u64,
+        units: Units,
+    ) -> Result<(), std::collections::TryReserveError> {
+        self.units.try_reserve(1)?;
+        self.units.insert(position, units);
+        Ok(())
+    }
+
+    /// Resolve the occurrence a claim at ordinary position `index` names.
+    pub(in crate::v2) fn locate(&self, claim: &UnitClaim<'_>, index: u64) -> Located {
+        if claim.target >= index {
+            return Located::Contradicted;
+        }
+        let Some(fact) = usize::try_from(claim.target)
+            .ok()
+            .and_then(|at| self.facts.get(at))
+        else {
+            return Located::Unverified;
+        };
+        let occurrence = match (fact.kind, claim.member) {
+            (None, _) => return Located::Unverified,
+            (Some(FrameType::Blob | FrameType::Chunk), None) | (Some(FrameType::Pack), Some(_)) => {
+                match (self.units.get(&claim.target), claim.member) {
+                    (Some(Units::Whole(occurrence)), None) => *occurrence,
+                    (Some(Units::Members(members)), Some(member)) => {
+                        match usize::try_from(member).ok().and_then(|at| members.get(at)) {
+                            Some(occurrence) => *occurrence,
+                            None => return Located::Contradicted,
+                        }
+                    }
+                    _ => return Located::Unverified,
+                }
+            }
+            _ => return Located::Contradicted,
+        };
+        match occurrence {
+            Occurrence::Ineligible => Located::Contradicted,
+            Occurrence::Unavailable => Located::Unverified,
+            Occurrence::Verified { digest, length } => {
+                if claim.algorithm == crate::v2::BLAKE3_256
+                    && claim.digest == digest
+                    && claim.length == length
+                {
+                    Located::Unit(digest)
+                } else {
+                    Located::Contradicted
+                }
+            }
+        }
     }
 }
 

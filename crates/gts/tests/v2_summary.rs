@@ -1451,3 +1451,53 @@ fn the_forward_read_compares_as_the_whole_read_does() {
         assert_eq!(forward_claims(file), [range, membership]);
     }
 }
+
+const TEXT: &[u8] = b"the quick brown fox jumps over the lazy dog";
+
+/// The findings on the last string index of a segment with the blob `TEXT`
+/// at position 0 and one index over it, whose binding and filter the
+/// arguments set.
+fn string_index_findings(length: u64, filter_of: &[u8], target: u64) -> Vec<FrameRecordFinding> {
+    let mut writer = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
+    let name = writer.add_blob(TEXT, None).unwrap();
+    writer.add_commit().unwrap();
+    writer
+        .add_string_index(&StringIndex {
+            target_position: target,
+            member: None,
+            target_name: name,
+            target_length: length,
+            law: SummaryLaw::Candidate,
+            filter: UnitFilter::for_unit(filter_of, 7).unwrap(),
+        })
+        .unwrap();
+    let file = writer.into_inner();
+    let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file")
+    };
+    let wire = graph
+        .frame_wire
+        .iter()
+        .find(|wire| wire.frame_type == Some(STRING_INDEX))
+        .unwrap();
+    graph
+        .frame_content_findings(wire.segment, wire.position)
+        .unwrap()
+        .collect()
+}
+
+/// Protects P5-23f at R19: a string index whose filter lacks a key of the
+/// unit it names, or whose binding is false, is one `string_index` finding;
+/// the neighbouring index built from the unit and bound to it has none.
+#[test]
+fn a_string_index_is_compared_with_the_unit_it_names() {
+    let length = TEXT.len() as u64;
+    assert_eq!(string_index_findings(length, TEXT, 0), vec![]);
+    let lacking = string_index_findings(length, b"unrelated bytes entirely 0123456789", 0);
+    assert_eq!(lacking, vec![FrameRecordFinding::StringIndex]);
+    let wrong_length = string_index_findings(length + 1, TEXT, 0);
+    assert_eq!(wrong_length, vec![FrameRecordFinding::StringIndex]);
+    // The commit at position 1 is no unit occurrence.
+    let ineligible = string_index_findings(length, TEXT, 1);
+    assert_eq!(ineligible, vec![FrameRecordFinding::StringIndex]);
+}

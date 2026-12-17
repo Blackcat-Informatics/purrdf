@@ -34,11 +34,12 @@ use super::working::Working;
 use super::{MalformedReason, REGISTRY_VERSION, WireError};
 
 pub use compare::SummaryClaim;
-pub(super) use compare::{Fact, Store, compare};
+pub(super) use compare::{Fact, Located, Occurrence, Store, UnitClaim, Units, compare};
 pub use evidence::{SummaryEvidence, SummaryPlan, SummaryTest, select_summaries};
 pub use filter::{MembershipFilter, TermKey, TermKeyForm};
 pub(super) use source_index::check as check_source_index;
 pub(super) use string_index::check as check_string_index;
+pub(super) use unit_filter::payload_holds_unit;
 pub use unit_filter::{UnitFilter, UnitFilterError, unit_keys};
 
 /// The most decoded payload bytes a summary can have, CBOR overhead included.

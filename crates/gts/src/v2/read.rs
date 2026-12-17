@@ -4201,7 +4201,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     segment.registry,
                     &mut segment.summaries,
                 ) {
-                    None if kind != FrameType::Summary => {}
+                    None if kind == FrameType::SourceIndex => {}
+                    None if kind == FrameType::StringIndex => self.compare_string_index(
+                        frame.read_field(FrameField::Content),
+                        &payload,
+                        (offset, position),
+                        segment,
+                    )?,
                     None => self.compare_summary(
                         frame.read_field(FrameField::Content),
                         &payload,
@@ -4360,6 +4366,38 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         {
             self.graph
                 .retain_content_failure(offset, ReadFailure::Definitions(findings))?;
+        }
+        Ok(())
+    }
+
+    /// The R19 comparison of an admitted `string_index` against the unit
+    /// occurrence it names: a false binding or a key the filter lacks is the
+    /// finding; an occurrence the reader cannot vouch for leaves it unverified.
+    fn compare_string_index(
+        &mut self,
+        content: Fields<'_>,
+        payload: &[u8],
+        (offset, position): (usize, u64),
+        segment: &Segment<'a>,
+    ) -> Result<(), ReadFailure> {
+        let Some(claim) = super::summary::UnitClaim::read(content) else {
+            return Ok(());
+        };
+        let contradicted = match segment.summary_store.locate(&claim, position) {
+            super::summary::Located::Contradicted => true,
+            super::summary::Located::Unverified => false,
+            super::summary::Located::Unit(digest) => {
+                let bytes = match segment.units.get(&digest) {
+                    Some(Unit::Blob(index)) => self.graph.blobs[*index].bytes.as_ref(),
+                    Some(Unit::Chunk(bytes)) => bytes.as_ref(),
+                    None => return Ok(()),
+                };
+                super::summary::payload_holds_unit(payload, bytes) == Some(false)
+            }
+        };
+        if contradicted {
+            self.graph
+                .record_content_finding(offset, FrameRecordFinding::StringIndex)?;
         }
         Ok(())
     }

@@ -53,6 +53,30 @@ fn key_of(bytes: &[u8]) -> u64 {
     (bytes.len() as u64) << 48 | body
 }
 
+/// Call `visit` with every key of `unit`, trigrams first, then the least
+/// six-byte gram of each window; stop and return `false` at the first `false`.
+/// A key can repeat.
+fn visit_keys(unit: &[u8], mut visit: impl FnMut(u64) -> bool) -> bool {
+    for window in unit.windows(3) {
+        if !visit(key_of(window)) {
+            return false;
+        }
+    }
+    for window in unit.windows(WINDOW) {
+        let least = window
+            .windows(6)
+            .take(SIX_PER_WINDOW)
+            .map(key_of)
+            .min_by_key(|key| (rank(*key), *key));
+        if let Some(key) = least
+            && !visit(key)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// The distinct keys of a unit, in increasing order.
 ///
 /// # Errors
@@ -62,17 +86,10 @@ pub fn unit_keys(unit: &[u8]) -> Result<Vec<u64>, TryReserveError> {
     let trigrams = unit.len().saturating_sub(2);
     let windows = unit.len().saturating_sub(WINDOW - 1);
     keys.try_reserve_exact(trigrams + windows)?;
-    for window in unit.windows(3) {
-        keys.push(key_of(window));
-    }
-    for window in unit.windows(WINDOW) {
-        let least = window
-            .windows(6)
-            .take(SIX_PER_WINDOW)
-            .map(key_of)
-            .min_by_key(|key| (rank(*key), *key));
-        keys.extend(least);
-    }
+    visit_keys(unit, |key| {
+        keys.push(key);
+        true
+    });
     keys.sort_unstable();
     keys.dedup();
     Ok(keys)
@@ -163,16 +180,11 @@ impl UnitFilter {
     }
 
     fn slots(&self, hash: u64) -> [usize; 3] {
-        let length = self.segment_length;
-        let i = mulhi(hash, self.segment_count * length);
-        let j = (i + length) ^ ((hash >> 18) & (length - 1));
-        let k = (i + 2 * length) ^ (hash & (length - 1));
-        [i as usize, j as usize, k as usize]
+        slots_of(self.segment_length, self.segment_count, hash)
     }
 
     fn slot(&self, index: usize) -> u16 {
-        let at = index * 2;
-        u16::from_le_bytes([self.fingerprints[at], self.fingerprints[at + 1]])
+        slot_of(&self.fingerprints, index)
     }
 
     /// Whether `key` may be one of the keys the filter was built from.
@@ -261,6 +273,41 @@ impl UnitFilter {
         let holds = keys.iter().all(|key| filter.may_contain_key(*key));
         Ok(holds.then_some(filter))
     }
+}
+
+fn slots_of(length: u64, count: u64, hash: u64) -> [usize; 3] {
+    let i = mulhi(hash, count * length);
+    let j = (i + length) ^ ((hash >> 18) & (length - 1));
+    let k = (i + 2 * length) ^ (hash & (length - 1));
+    [i as usize, j as usize, k as usize]
+}
+
+fn slot_of(fingerprints: &[u8], index: usize) -> u16 {
+    let at = index * 2;
+    u16::from_le_bytes([fingerprints[at], fingerprints[at + 1]])
+}
+
+/// Whether every key of `unit` is in the filter that the admitted
+/// `string_index` payload `[seed, segment_length, segment_count,
+/// fingerprints]` holds, tested over the payload's own bytes. `None` when the
+/// payload is not that record. Allocates nothing.
+pub(in crate::v2) fn payload_holds_unit(payload: &[u8], unit: &[u8]) -> Option<bool> {
+    let mut fields = crate::v2::fields::Fields::new(payload);
+    fields.record(4).ok()?;
+    let seed = fields.uint().ok()?;
+    let length = fields.uint().ok()?;
+    let count = fields.uint().ok()?;
+    let fingerprints = fields.bytes().ok()?;
+    let slots = (count.checked_add(2)?).checked_mul(length)?;
+    if !length.is_power_of_two() || fingerprints.len() as u64 != slots.checked_mul(2)? {
+        return None;
+    }
+    Some(visit_keys(unit, |key| {
+        let h = hash(key, seed);
+        let [i, j, k] = slots_of(length, count, h);
+        slot_of(fingerprints, i) ^ slot_of(fingerprints, j) ^ slot_of(fingerprints, k)
+            == fingerprint(h)
+    }))
 }
 
 /// The low sixteen bits of `h XOR (h >> 32)`.

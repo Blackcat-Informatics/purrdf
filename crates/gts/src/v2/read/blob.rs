@@ -129,6 +129,54 @@ pub struct RebuildResult {
     pub(in crate::v2) has_all_units: bool,
 }
 
+impl Segment<'_> {
+    /// Keep what the reader holds of a clear blob or chunk body, for the
+    /// comparison of a later `string_index`.
+    fn retain_whole_unit(
+        &mut self,
+        position: u64,
+        (digest, length): (Digest, u64),
+        verified: bool,
+    ) -> Result<(), TryReserveError> {
+        if self.registry < crate::v2::snapshot::transport::REGISTRY {
+            return Ok(());
+        }
+        let occurrence = unit_occurrence(digest, length, verified);
+        self.summary_store
+            .retain_units(position, crate::v2::summary::Units::Whole(occurrence))
+    }
+
+    /// Keep what the reader holds of each member of a clear pack.
+    fn retain_pack_units<E>(
+        &mut self,
+        position: u64,
+        members: &[Member<'_, E>],
+    ) -> Result<(), TryReserveError> {
+        if self.registry < crate::v2::snapshot::transport::REGISTRY {
+            return Ok(());
+        }
+        let mut occurrences = Vec::new();
+        occurrences.try_reserve_exact(members.len())?;
+        for member in members {
+            occurrences.push(match member {
+                Member::Unit(unit, bytes) => unit_occurrence(unit.digest, bytes.len() as u64, true),
+                Member::DamagedUnit(..) => crate::v2::summary::Occurrence::Unavailable,
+                Member::Recipe(..) => crate::v2::summary::Occurrence::Ineligible,
+            });
+        }
+        self.summary_store
+            .retain_units(position, crate::v2::summary::Units::Members(occurrences))
+    }
+}
+
+fn unit_occurrence(digest: Digest, length: u64, verified: bool) -> crate::v2::summary::Occurrence {
+    if verified {
+        crate::v2::summary::Occurrence::Verified { digest, length }
+    } else {
+        crate::v2::summary::Occurrence::Unavailable
+    }
+}
+
 pub(super) struct RefusedStateRecipe {
     result: usize,
     missing: FastSet<Digest>,
@@ -426,7 +474,13 @@ impl<'a> GraphReader<'a, '_> {
                         location.0,
                     )?;
                 }
-                let Some(name) = self.verify_blob_unit(declared, &bytes, location.0)? else {
+                let verified = self.verify_blob_unit(declared, &bytes, location.0)?;
+                segment.retain_whole_unit(
+                    location.1,
+                    (declared.digest, bytes.len() as u64),
+                    verified.is_some(),
+                )?;
+                let Some(name) = verified else {
                     return Ok(());
                 };
                 let media = match declared.kind {
@@ -857,6 +911,9 @@ impl<'a> GraphReader<'a, '_> {
         }
         if segment.opening_pack.is_some() {
             segment.members.layout.pack_count(private_unit_count);
+        }
+        if segment.opening_pack.is_none() {
+            segment.retain_pack_units(position, &members)?;
         }
         for (member_index, member) in members.into_iter().enumerate() {
             match member {
