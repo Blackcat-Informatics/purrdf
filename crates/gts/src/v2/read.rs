@@ -4135,15 +4135,20 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             FrameType::Terms => {
                 let ids = checked.terms.as_ref().map(|terms| (terms.start, terms.end));
-                self.observe_terms_frame(&mut checked, offset, segment)?;
+                let marks = self.observe_terms_frame(&mut checked, offset, segment)?;
                 if segment.registry.get() >= super::snapshot::transport::REGISTRY.get()
                     && let Some((start, end)) = ids
                     && let (Ok(first), Ok(count)) =
                         (u64::try_from(start), u64::try_from(end - start))
                 {
-                    segment
-                        .summary_store
-                        .retain_source(position, super::summary::Source::Terms { first, count })?;
+                    segment.summary_store.retain_source(
+                        position,
+                        super::summary::Source::Terms {
+                            first,
+                            count,
+                            marks,
+                        },
+                    )?;
                 }
             }
             FrameType::Quads
@@ -4339,7 +4344,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         checked: &mut SegmentFrame<'_>,
         offset: usize,
         segment: &mut Segment<'_>,
-    ) -> Result<(), ReadFailure> {
+    ) -> Result<Vec<(u64, super::summary::Mark)>, ReadFailure> {
         let reservation = checked.terms.as_mut().ok_or(ReadFailure::MissingContent)?;
         let decoded = match reservation.content.take() {
             Some(Err(error)) => Err(error),
@@ -4359,6 +4364,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             Err(error) => return Err(ReadFailure::Content(error)),
         };
         let reservation = checked.terms.as_ref().ok_or(ReadFailure::MissingContent)?;
+        let marks = match (&terms, u64::try_from(reservation.start)) {
+            (Some(decoded), Ok(first))
+                if segment.registry.get() >= super::snapshot::transport::REGISTRY.get() =>
+            {
+                super::summary::term_marks(first, &decoded.terms)?
+            }
+            _ => Vec::new(),
+        };
         let record_labels = terms.is_some() && self.stop_after_segment && segment.canonical_claim;
         if let Some(decoded) = &terms
             && self.source_failure.is_none()
@@ -4405,7 +4418,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             self.graph
                 .retain_content_failure(offset, ReadFailure::Definitions(findings))?;
         }
-        Ok(())
+        Ok(marks)
     }
 
     /// Keep the resolved entries of a clear bindings or suppression frame for
@@ -4445,7 +4458,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             interval,
             payload,
             position,
-            (&segment.dictionary, &self.graph.rdf, segment.registry),
+            (&segment.dictionary, &self.graph.rdf, None, segment.registry),
         );
         if claim == super::summary::SummaryClaim::Contradicted {
             self.graph

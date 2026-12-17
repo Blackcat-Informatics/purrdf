@@ -45,6 +45,14 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   allocated. The forward read keeps a copy of each verified unit's bytes of the
   segment (a refused allocation leaves that occurrence unverified), because the
   filter arrives after the unit. The copies are released with the segment.
+- **Source index comparison from retained records.** A registry 3 read keeps,
+  for each frame a source index can cover, the records its keys derive from:
+  the term range of a `terms` frame, the bindings, suppressions and blob
+  declarations of a reference frame. A source index is judged against them
+  when it is read, with no second read. The cost is those records for one
+  segment, released with the segment; a registry earlier than 3 retains
+  nothing. A frame decided at the end of the input resolves its term
+  identifiers through the settled prefix, so no definition is copied.
 - **Unit filters built once.** A unit's membership filter is built by peeling
   from the keys of the unit with a fixed seed and integer-only geometry, so
   the same unit gives the same filter bytes on every target.

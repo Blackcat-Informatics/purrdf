@@ -131,6 +131,13 @@ impl Content<'_> {
         (self.dictionary.terms(), &self.dictionary.fold)
     }
 
+    /// The settled prefix a suffix content resolves identifiers in.
+    pub(super) fn comparison_prefix(
+        &self,
+    ) -> Option<crate::v2::rdf::dictionary::DictionaryPrefix<'_>> {
+        self.dictionary.prefix
+    }
+
     pub(super) fn mark_doubt(&mut self) {
         self.dictionary.mark_doubt();
     }
@@ -281,6 +288,13 @@ impl Content<'_> {
                         return Err(ReadFailure::Content(cause));
                     }
                 };
+                let marks = match u64::try_from(reservation.start) {
+                    Ok(first) if self.registry >= crate::v2::snapshot::transport::REGISTRY => {
+                        crate::v2::summary::term_marks(first, &decoded.terms)
+                            .map_err(ReadFailure::from)?
+                    }
+                    _ => Vec::new(),
+                };
                 checks.terms = Some(
                     self.dictionary
                         .observe(values, &reservation, Some(decoded))
@@ -292,7 +306,11 @@ impl Content<'_> {
                         u64::try_from(reservation.end - reservation.start),
                     )
                 {
-                    self.source = Some(crate::v2::summary::Source::Terms { first, count });
+                    self.source = Some(crate::v2::summary::Source::Terms {
+                        first,
+                        count,
+                        marks,
+                    });
                 }
                 if arrivals {
                     for at in reservation.start..reservation.end {

@@ -26,9 +26,11 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   carries the forward outcome. A `source_index` is compared family by family
   with the keys derived from the records it covers: a key the records do not
   yield, or a derived key the index omits, is the finding `source_index`
-  (reason 105). Contents that depend on a by-reference term stay unverified.
-  In a frame decided at the end of the input the typed-value family stays
-  unverified. The writer now writes a frame code of 24 or
+  (reason 105). An occurrence that depends on a tag 5 or tag 7 definition,
+  directly or through a triple component, is keyed by the residual key
+  alone, and a summary membership over a row that uses one is unverified.
+  A frame decided at the end of the input resolves its terms through the
+  settled prefix of the segment. The writer now writes a frame code of 24 or
   more as the two bytes `0x18` and the code.
 
 - A registry 3 reader of `purrdf-gts` applies the nesting bound of 1024 to

@@ -1694,13 +1694,11 @@ fn the_forward_read_compares_each_source_index_family() {
     );
 }
 
-/// Protects P5-23h at the end of the input: the typed value index, decided
-/// there after a damaged item, reads its terms from the live segment's
-/// dictionary, which the suffix read does not hold, so the comparison stays
-/// unverified; it never contradicts a matching index and never verifies a
-/// false one.
+/// Protects P5-23h at the end of the input: a source index decided there
+/// after a damaged item resolves its terms through the settled prefix, so a
+/// matching index is verified and an index missing a key is contradicted.
 #[test]
-fn a_source_index_decided_at_the_end_of_the_input_is_never_misjudged() {
+fn source_indexes_decided_at_the_end_of_the_input_are_compared() {
     for (file, matching) in [(SOURCE_ALL, true), (SOURCE_OMITTED, false)] {
         let mut file = file.to_vec();
         let before = offset_of_nth_frame(&file, 26, 5);
@@ -1733,11 +1731,11 @@ fn a_source_index_decided_at_the_end_of_the_input_is_never_misjudged() {
         let [claim] = ended.as_slice() else {
             panic!("one source index is decided at the end: {ended:?}")
         };
-        let wrong = if matching {
-            SummaryClaim::Contradicted
-        } else {
+        let expected = if matching {
             SummaryClaim::Verified
+        } else {
+            SummaryClaim::Contradicted
         };
-        assert_ne!(*claim, Some(wrong));
+        assert_eq!(*claim, Some(expected));
     }
 }

@@ -275,3 +275,265 @@ impl<W: Write> SegmentWriter<W> {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v2::forward::{Event, Stream};
+    use crate::v2::summary::{SummaryClaim, TermKey};
+    use crate::v2::writer::rdf::{Definition, Form, RdfFrameSink};
+    use crate::v2::writer::summary::{Membership, SegmentSummary};
+    use crate::v2::{FrameRecordFinding, ReadCapacity, ReadGraph, Row, RowOrder, TermOrder, read};
+    use purrdf_hash::sha2::Sha256;
+
+    const S: &str = "https://example.org/s";
+    const P: &str = "https://example.org/p";
+    const DATATYPE: &str = "https://example.org/datatype";
+
+    /// The key of the tuple of a text and byte strings.
+    fn framed(tag: &str, parts: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        head::write_head(&mut out, head::ARRAY, 1 + parts.len() as u64).unwrap();
+        head::write_text(&mut out, tag).unwrap();
+        for part in parts {
+            head::write_bytes(&mut out, part).unwrap();
+        }
+        Sha256::digest(&out).to_vec()
+    }
+
+    /// The residual key of the families that hash a tuple.
+    fn residual() -> Vec<u8> {
+        Sha256::digest(&[0x80]).to_vec()
+    }
+
+    fn digest(iri: &str) -> [u8; 32] {
+        TermKey::Iri(iri).digest()
+    }
+
+    /// A segment of the IRIs `s`, `p` and a datatype, a tag 5 definition and
+    /// a tag 7 definition, and a quads frame at ordinary position `rows`
+    /// with one row that uses the tag 5 definition and one that does not.
+    struct Segment {
+        writer: SegmentWriter<Vec<u8>>,
+        terms: u64,
+        rows: u64,
+    }
+
+    fn segment() -> Segment {
+        let mut writer =
+            SegmentWriter::open_registry(Vec::new(), 3, None, None, None, None).unwrap();
+        let lexical = writer.add_value(b"a lexical form held by a value").unwrap();
+        let octets = writer.add_value(b"octets held by a value").unwrap();
+        let terms = writer.range.count().get() - 1;
+        writer
+            .write_term_batch(
+                &[
+                    Definition::Iri(S),
+                    Definition::Iri(P),
+                    Definition::Iri(DATATYPE),
+                    Definition::LiteralRef(lexical, Form::Typed(2)),
+                    Definition::ValueRef(octets),
+                ],
+                0,
+                TermOrder::Arrival,
+                1,
+            )
+            .unwrap();
+        let rows = writer.range.count().get() - 1;
+        writer
+            .write_row_batch(
+                FrameType::Quads,
+                &[Row::Quad([0, 1, 3], None), Row::Quad([0, 1, 2], None)],
+                RowOrder::Unordered,
+            )
+            .unwrap();
+        Segment {
+            writer,
+            terms,
+            rows,
+        }
+    }
+
+    fn group(key: Vec<u8>, position: u64, ordinals: &[u64]) -> PostingGroup {
+        PostingGroup {
+            key,
+            position,
+            ordinals: ordinals.to_vec(),
+        }
+    }
+
+    /// The whole read finding and the forward claim of the one source index
+    /// of `family` over the terms and quads frames that states `groups`.
+    fn judged(
+        mut segment: Segment,
+        family: SourceIndexFamily,
+        mut groups: Vec<PostingGroup>,
+    ) -> (bool, Option<SummaryClaim>) {
+        groups.sort_by(|a, b| (&a.key, a.position).cmp(&(&b.key, b.position)));
+        let index = SourceIndex {
+            family,
+            law: SummaryLaw::Candidate,
+            first_frame: segment.terms,
+            frame_count: segment.rows + 1 - segment.terms,
+            groups,
+        };
+        segment.writer.add_source_index(&index).unwrap();
+        segment.writer.add_commit().unwrap();
+        let file = segment.writer.into_inner();
+        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+            panic!("a generation 2 file")
+        };
+        let wire = graph
+            .frame_wire
+            .iter()
+            .find(|wire| wire.frame_type == Some(26))
+            .unwrap();
+        let failed = graph
+            .frame_content_findings(wire.segment, wire.position)
+            .unwrap()
+            .any(|finding| finding == FrameRecordFinding::SourceIndex);
+        let mut claim = None;
+        Stream::new(ReadCapacity::default())
+            .feed(&file, |event| {
+                if let Event::Fold(frame) = event
+                    && frame.frame_type == Some(26)
+                {
+                    claim = frame.findings.index_claim;
+                }
+            })
+            .unwrap();
+        (failed, claim)
+    }
+
+    const VERIFIED: (bool, Option<SummaryClaim>) = (false, Some(SummaryClaim::Verified));
+    const CONTRADICTED: (bool, Option<SummaryClaim>) = (true, Some(SummaryClaim::Contradicted));
+
+    /// Protects P5-23g for the adjacency family: a row that uses a tag 5
+    /// definition takes the residual key alone, and a row that does not
+    /// keeps its three keys. A residual at another ordinal and no residual
+    /// are false claims.
+    #[test]
+    fn a_row_using_a_by_reference_term_has_the_residual_key_alone() {
+        let (s, p, o) = (digest(S), digest(P), digest(DATATYPE));
+        let adjacency = SourceIndexFamily::Adjacency;
+        let rows = segment().rows;
+        let stated = |residual_at: Option<u64>| {
+            let mut groups = vec![
+                group(framed("out", &[&[], &p, &s]), rows, &[1]),
+                group(framed("in", &[&[], &p, &o]), rows, &[1]),
+                group(framed("pred", &[&[], &p]), rows, &[1]),
+            ];
+            if let Some(at) = residual_at {
+                groups.push(group(residual(), rows, &[at]));
+            }
+            groups
+        };
+        assert_eq!(judged(segment(), adjacency, stated(Some(0))), VERIFIED);
+        assert_eq!(judged(segment(), adjacency, stated(Some(1))), CONTRADICTED);
+        assert_eq!(judged(segment(), adjacency, stated(None)), CONTRADICTED);
+    }
+
+    /// Protects P5-23g for the dictionary family: a definition of tag 5 or 7
+    /// takes the residual key alone and the other definitions keep their
+    /// own. A residual that omits one of the two is a false claim.
+    #[test]
+    fn a_by_reference_definition_has_the_residual_key_in_the_dictionary_family() {
+        let terms = segment().terms;
+        let dictionary = SourceIndexFamily::Dictionary;
+        let stated = |residual: &[u64]| {
+            let mut groups: Vec<_> = [S, P, DATATYPE]
+                .iter()
+                .enumerate()
+                .map(|(at, iri)| group(framed("def", &[&digest(iri)]), terms, &[at as u64]))
+                .collect();
+            groups.push(group(residual_key(), terms, residual));
+            groups
+        };
+        fn residual_key() -> Vec<u8> {
+            residual()
+        }
+        assert_eq!(judged(segment(), dictionary, stated(&[3, 4])), VERIFIED);
+        assert_eq!(judged(segment(), dictionary, stated(&[4])), CONTRADICTED);
+    }
+
+    /// Protects P5-23g for the typed value family: only a tag 7 definition
+    /// contributes, as 17 zero bytes. A tag 5 definition contributes
+    /// nothing, so stating it is a false claim.
+    #[test]
+    fn only_a_tag_seven_definition_has_the_typed_residual() {
+        let terms = segment().terms;
+        let typed = SourceIndexFamily::TypedValue;
+        let stated = |ordinal: u64| vec![group(vec![0; 17], terms, &[ordinal])];
+        assert_eq!(judged(segment(), typed, stated(4)), VERIFIED);
+        assert_eq!(judged(segment(), typed, stated(3)), CONTRADICTED);
+    }
+
+    /// Protects P5-23c: a summary membership over a row that uses a tag 5
+    /// definition is unverified, while the same filter over a row that uses
+    /// none is judged and contradicted.
+    #[test]
+    fn membership_over_a_by_reference_row_is_unverified() {
+        let mut writer =
+            SegmentWriter::open_registry(Vec::new(), 3, None, None, None, None).unwrap();
+        let lexical = writer.add_value(b"a lexical form held by a value").unwrap();
+        writer
+            .write_term_batch(
+                &[
+                    Definition::Iri(S),
+                    Definition::Iri(P),
+                    Definition::Iri(DATATYPE),
+                    Definition::LiteralRef(lexical, Form::Typed(2)),
+                ],
+                0,
+                TermOrder::Arrival,
+                1,
+            )
+            .unwrap();
+        let by_reference = writer.range.count().get() - 1;
+        writer
+            .write_row_batch(
+                FrameType::Quads,
+                &[Row::Quad([0, 1, 3], None)],
+                RowOrder::Unordered,
+            )
+            .unwrap();
+        let plain = writer.range.count().get() - 1;
+        writer
+            .write_row_batch(
+                FrameType::Quads,
+                &[Row::Quad([0, 1, 2], None)],
+                RowOrder::Unordered,
+            )
+            .unwrap();
+        for first_frame in [by_reference, plain] {
+            writer
+                .add_summary(&SegmentSummary {
+                    first_frame,
+                    frame_count: 1,
+                    value_range: None,
+                    membership: Some(Membership {
+                        law: SummaryLaw::Candidate,
+                        filter: summary::MembershipFilter::new(64, 1, [0; 8]).unwrap(),
+                    }),
+                })
+                .unwrap();
+        }
+        writer.add_commit().unwrap();
+        let file = writer.into_inner();
+        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+            panic!("a generation 2 file")
+        };
+        let claims: Vec<_> = graph
+            .summaries
+            .iter()
+            .map(crate::v2::SummaryEvidence::membership_claim)
+            .collect();
+        assert_eq!(
+            claims,
+            [
+                Some(SummaryClaim::Unverified),
+                Some(SummaryClaim::Contradicted)
+            ]
+        );
+    }
+}

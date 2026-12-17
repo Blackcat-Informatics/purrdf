@@ -17,14 +17,17 @@ use purrdf_hash::sha2::Sha256;
 use purrdf_iri::vocab::rdf;
 use purrdf_lex::cbor::head;
 
-use super::compare::{Digests, Store, SummaryClaim, lines};
+use super::compare::{Digests, Store, SummaryClaim};
 use super::filter::TermKey;
 use super::source_index::TYPED_VALUE;
 use crate::FastMap;
 use crate::v2::fields::Fields;
-use crate::v2::rdf::{Line, LiteralValue, RdfFold, RowScope, SegmentDictionary, Term, TermId};
+use crate::v2::rdf::dictionary::DictionaryPrefix;
+use crate::v2::rdf::{
+    Line, LiteralValue, RdfFold, RowDisposition, RowScope, SegmentDictionary, Term, TermId,
+};
 use crate::v2::references::{Binding, Referent, Suppression};
-use crate::v2::{DIGEST_LENGTH, FrameType};
+use crate::v2::{DIGEST_LENGTH, FrameType, Row};
 
 const BINDING: u64 = 1;
 const STATEMENT: u64 = 2;
@@ -35,8 +38,10 @@ const DICTIONARY: u64 = 5;
 /// What a leaf of a binding or suppression entry resolved to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::v2) enum Resolved {
-    /// One local term, readable.
-    Term(TermId),
+    /// One local term by identifier, and its term when it was readable. A
+    /// definition that depends on a by-reference one takes the residual key
+    /// whether or not it is readable (P5-23g).
+    Local(u64, Option<TermId>),
     /// A foreign blank pair, or a triple leaf holding one: the occurrence
     /// takes the residual key alone (P5-23g).
     Residual,
@@ -44,11 +49,39 @@ pub(in crate::v2) enum Resolved {
     Unkeyable,
 }
 
+/// How a term definition depends on a by-reference definition (P5-23g).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::v2) enum Taint {
+    /// A tag 5 definition: its lexical bytes lie in a value.
+    Literal,
+    /// A tag 7 definition: its octets lie in a value.
+    Octets,
+    /// A triple with a component that is itself tainted.
+    Triple,
+}
+
+/// The definitions of a terms frame that a by-reference definition can taint,
+/// in identifier order.
+#[derive(Debug)]
+pub(in crate::v2) enum Mark {
+    /// A tag 5 definition.
+    Literal,
+    /// A tag 7 definition.
+    Octets,
+    /// A triple definition and its components.
+    Triple([u64; 3]),
+}
+
 /// What the reader retained of a clear frame that a source index can cover.
 #[derive(Debug)]
 pub(in crate::v2) enum Source {
     /// A terms frame: the ids of its definitions, from `first`.
-    Terms { first: u64, count: u64 },
+    Terms {
+        first: u64,
+        count: u64,
+        /// The by-reference and triple definitions, by identifier.
+        marks: Vec<(u64, Mark)>,
+    },
     /// The bindings of a frame, each term resolved when it arrived, or `None`
     /// when the leaf is not a single local term.
     Bindings(Vec<Binding<Resolved>>),
@@ -69,7 +102,9 @@ pub(in crate::v2) fn resolve_leaf(
     match (first, second) {
         (Some(LeafNode::Term(id)), None) => dictionary
             .readable_term(id)
-            .map_or(Resolved::Unkeyable, Resolved::Term),
+            .map_or(Resolved::Local(id, None), |term| {
+                Resolved::Local(id, Some(term))
+            }),
         _ if leaf
             .nodes()
             .any(|node| matches!(node, LeafNode::Blank { .. })) =>
@@ -78,6 +113,31 @@ pub(in crate::v2) fn resolve_leaf(
         }
         _ => Resolved::Unkeyable,
     }
+}
+
+/// The by-reference and triple definitions of a terms frame, by identifier,
+/// where `first` is the identifier of `definitions[0]`.
+///
+/// # Errors
+/// Returns a refused allocation.
+pub(in crate::v2) fn term_marks(
+    first: u64,
+    definitions: &[crate::v2::TermDefinition<'_>],
+) -> Result<Vec<(u64, Mark)>, std::collections::TryReserveError> {
+    use crate::v2::TermDefinition;
+    let mut marks = Vec::new();
+    for (at, definition) in definitions.iter().enumerate() {
+        let id = first.saturating_add(at as u64);
+        let mark = match definition {
+            TermDefinition::LiteralRef(..) => Mark::Literal,
+            TermDefinition::ValueRef(_) => Mark::Octets,
+            TermDefinition::Triple(components) => Mark::Triple(*components),
+            _ => continue,
+        };
+        marks.try_reserve(1)?;
+        marks.push((id, mark));
+    }
+    Ok(marks)
 }
 
 /// The retained source of a clear bindings or suppression payload, or `None`
@@ -116,6 +176,17 @@ pub(in crate::v2) fn reference_source(
             Some(Source::Suppressions(resolved))
         }
         _ => None,
+    }
+}
+
+/// The identifiers a row refers to.
+pub(super) fn row_ids(row: Row) -> [Option<u64>; 4] {
+    match row {
+        Row::Quad([s, p, o], g) | Row::Annotation([s, p, o], _, g) => {
+            [Some(s), Some(p), Some(o), g]
+        }
+        Row::ReifierBinding([r, t], g) => [Some(r), Some(t), g, None],
+        Row::EmptyGraph(g) => [Some(g), None, None, None],
     }
 }
 
@@ -165,6 +236,7 @@ struct Derivation<'a, 'b> {
     store: &'a Store<'b>,
     dictionary: &'a SegmentDictionary,
     fold: &'a RdfFold,
+    prefix: Option<DictionaryPrefix<'a>>,
     digests: Digests<'a>,
     values: FastMap<TermId, &'a LiteralValue>,
     postings: Vec<Posting>,
@@ -193,15 +265,37 @@ impl Derivation<'_, '_> {
     fn rows(&mut self, family: u64, position: u64) -> Option<()> {
         let (rows, scope) = self.store.rows_at(position)?;
         let scope: RowScope = *scope;
-        let lines = lines(&[(rows.as_slice(), scope)], self.dictionary)?;
-        for (ordinal, line) in lines.into_iter().enumerate() {
+        for (ordinal, &row) in rows.iter().enumerate() {
             let ordinal = ordinal as u64;
+            // A row that depends on a by-reference definition takes the
+            // residual key alone, if its kind contributes to the family.
+            if row_ids(row)
+                .into_iter()
+                .flatten()
+                .any(|id| self.store.taint(id).is_some())
+            {
+                if matches!(
+                    (family, row),
+                    (STATEMENT, Row::ReifierBinding(..) | Row::Annotation(..)) | (ADJACENCY, _)
+                ) {
+                    self.push(&Self::residual_key(family), position, ordinal)?;
+                }
+                continue;
+            }
+            let RowDisposition::Accepted(line) =
+                self.dictionary
+                    .resolve_scoped_row_after(row, scope, self.prefix)
+            else {
+                return None;
+            };
             match (family, line) {
                 (STATEMENT, Line::ReifierBinding([reifier, triple], graph)) => {
                     let graph = self.graph(graph)?;
                     let reifier = self.digest(reifier)?;
                     let target = self.digest(triple)?;
-                    let Some(Term::Triple(components)) = self.fold.term(triple) else {
+                    let Some(Term::Triple(components)) =
+                        self.fold.term_after(triple, self.prefix.map(|p| p.fold))
+                    else {
                         return None;
                     };
                     let components = *components;
@@ -302,7 +396,16 @@ impl Derivation<'_, '_> {
 
     fn terms(&mut self, family: u64, position: u64, first: u64, count: u64) -> Option<()> {
         for ordinal in 0..count {
-            let term = self.dictionary.readable_term(first.checked_add(ordinal)?)?;
+            let id = first.checked_add(ordinal)?;
+            // A definition that depends on a by-reference one takes the
+            // residual key alone; the typed index lists only tag 7 and tag 6.
+            if let Some(taint) = self.store.taint(id) {
+                if family == DICTIONARY || taint == Taint::Octets {
+                    self.push(&Self::residual_key(family), position, ordinal)?;
+                }
+                continue;
+            }
+            let term = self.dictionary.readable_after(id, self.prefix)?;
             match family {
                 DICTIONARY => {
                     let digest = self.digest(term)?;
@@ -311,7 +414,9 @@ impl Derivation<'_, '_> {
                         position,
                         ordinal,
                     )?;
-                    if let Some(Term::Triple(components)) = self.fold.term(term) {
+                    if let Some(Term::Triple(components)) =
+                        self.fold.term_after(term, self.prefix.map(|p| p.fold))
+                    {
                         for (index, component) in (*components).into_iter().enumerate() {
                             let component = self.digest(component)?;
                             self.push(
@@ -373,8 +478,12 @@ impl Derivation<'_, '_> {
                 Resolved::Residual => {
                     self.push(&Self::residual_key(BINDING), position, ordinal)?;
                 }
-                Resolved::Term(term) => {
-                    let term = self.digest(term)?;
+                Resolved::Local(id, term) => {
+                    if self.store.taint(id).is_some() {
+                        self.push(&Self::residual_key(BINDING), position, ordinal)?;
+                        continue;
+                    }
+                    let term = self.digest(term?)?;
                     let referent = Self::referent(&binding.referent);
                     self.push(
                         &tuple_key(&[Part::Text("term"), Part::Bytes(&term)]),
@@ -465,8 +574,12 @@ impl Derivation<'_, '_> {
 
     fn leaf(&mut self, out: &mut Vec<u8>, leaf: Resolved) -> Option<()> {
         match leaf {
-            Resolved::Term(term) => {
-                let digest = self.digest(term)?;
+            Resolved::Local(id, term) => {
+                if self.store.taint(id).is_some() {
+                    self.residual = true;
+                    return Some(());
+                }
+                let digest = self.digest(term?)?;
                 head::write_bytes(out, &digest).ok()
             }
             Resolved::Residual => {
@@ -584,9 +697,14 @@ pub(in crate::v2) fn compare_source_index(
     interval: (u64, u64),
     payload: &[u8],
     position: u64,
-    context: (&SegmentDictionary, &RdfFold, NonZeroU64),
+    context: (
+        &SegmentDictionary,
+        &RdfFold,
+        Option<DictionaryPrefix<'_>>,
+        NonZeroU64,
+    ),
 ) -> SummaryClaim {
-    let (dictionary, fold, _) = context;
+    let (dictionary, fold, prefix, _) = context;
     if store.opaque_before(position) {
         return SummaryClaim::Unverified;
     }
@@ -597,10 +715,12 @@ pub(in crate::v2) fn compare_source_index(
         store,
         dictionary,
         fold,
-        digests: Digests::new(fold),
-        values: fold
-            .values()
+        prefix,
+        digests: Digests::new(fold, prefix.map(|p| p.fold)),
+        values: prefix
+            .map_or(&[][..], |p| p.fold.values())
             .iter()
+            .chain(fold.values())
             .map(|(term, value)| (*term, value))
             .collect(),
         postings: Vec::new(),
@@ -611,7 +731,7 @@ pub(in crate::v2) fn compare_source_index(
             return SummaryClaim::Unverified;
         };
         let derived = match (fact.kind, store.source_at(at)) {
-            (Some(FrameType::Terms), Some(Source::Terms { first, count }))
+            (Some(FrameType::Terms), Some(Source::Terms { first, count, .. }))
                 if matches!(family, DICTIONARY | TYPED_VALUE) =>
             {
                 derivation.terms(family, at, *first, *count)

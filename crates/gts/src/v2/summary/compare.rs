@@ -14,6 +14,7 @@ use core::num::NonZeroU64;
 use super::filter::{TermKey, TermKeyForm, position_in};
 use super::{Entries, MembershipEntry, RangeEntry, Typed};
 use crate::FastMap;
+use crate::v2::rdf::dictionary::DictionaryPrefix;
 use crate::v2::rdf::{
     Line, LiteralDirection, LiteralValue, RdfFold, RowDisposition, RowScope, SegmentDictionary,
     Term, TermId,
@@ -84,6 +85,8 @@ pub(in crate::v2) struct Store<'b> {
     units: FastMap<u64, Units>,
     /// The records of clear terms, bindings, suppression and blob frames.
     sources: FastMap<u64, super::source_compare::Source>,
+    /// The definitions that depend on a by-reference one, by identifier.
+    tainted: FastMap<u64, super::source_compare::Taint>,
     /// The bytes of each verified occurrence, by `(position, member)`, kept
     /// by a reader that does not retain its input.
     bodies: FastMap<(u64, u64), Vec<u8>>,
@@ -241,11 +244,40 @@ impl Store<'_> {
     pub(in crate::v2) fn retain_source(
         &mut self,
         position: u64,
-        source: super::source_compare::Source,
+        mut source: super::source_compare::Source,
     ) -> Result<(), std::collections::TryReserveError> {
+        use super::source_compare::{Mark, Source, Taint};
+        if let Source::Terms { marks, .. } = &mut source {
+            for (id, mark) in core::mem::take(marks) {
+                let taint = match mark {
+                    Mark::Literal => Taint::Literal,
+                    Mark::Octets => Taint::Octets,
+                    Mark::Triple(components) => {
+                        if components
+                            .iter()
+                            .all(|component| self.taint(*component).is_none())
+                        {
+                            continue;
+                        }
+                        Taint::Triple
+                    }
+                };
+                self.tainted.try_reserve(1)?;
+                self.tainted.insert(id, taint);
+            }
+        }
         self.sources.try_reserve(1)?;
         self.sources.insert(position, source);
         Ok(())
+    }
+
+    /// How the definition `id` depends on a by-reference definition, or
+    /// `None` when it does not.
+    pub(super) fn taint(&self, id: u64) -> Option<super::source_compare::Taint> {
+        self.tainted
+            .get(&id)
+            .copied()
+            .or_else(|| self.base.and_then(|base| base.taint(id)))
     }
 
     pub(super) fn source_at(&self, position: u64) -> Option<&super::source_compare::Source> {
@@ -396,7 +428,7 @@ pub(in crate::v2) fn compare(
         membership: entries
             .membership
             .as_ref()
-            .map(|entry| membership(entry, &frames, complete, dictionary, fold)),
+            .map(|entry| membership(entry, &frames, complete, (dictionary, fold, store))),
     }
 }
 
@@ -404,11 +436,14 @@ pub(in crate::v2) fn compare(
 pub(super) fn lines(
     frames: &[(&[Row], RowScope)],
     dictionary: &SegmentDictionary,
+    prefix: Option<DictionaryPrefix<'_>>,
 ) -> Option<Vec<Line>> {
     let mut lines = Vec::new();
     for (rows, scope) in frames {
         for &row in *rows {
-            let RowDisposition::Accepted(line) = dictionary.resolve_scoped_row(row, *scope) else {
+            let RowDisposition::Accepted(line) =
+                dictionary.resolve_scoped_row_after(row, *scope, prefix)
+            else {
                 return None;
             };
             lines.try_reserve(1).ok()?;
@@ -433,7 +468,7 @@ fn range(
     if !matches!(fold.term(predicate), Some(Term::Iri(_))) {
         return SummaryClaim::Contradicted;
     }
-    let Some(lines) = complete.then(|| lines(frames, dictionary)).flatten() else {
+    let Some(lines) = complete.then(|| lines(frames, dictionary, None)).flatten() else {
         return SummaryClaim::Unverified;
     };
     let values: FastMap<TermId, &LiteralValue> = fold
@@ -475,13 +510,24 @@ fn membership(
     entry: &MembershipEntry<'_>,
     frames: &[(&[Row], RowScope)],
     complete: bool,
-    dictionary: &SegmentDictionary,
-    fold: &RdfFold,
+    (dictionary, fold, store): (&SegmentDictionary, &RdfFold, &Store<'_>),
 ) -> SummaryClaim {
-    let Some(lines) = complete.then(|| lines(frames, dictionary)).flatten() else {
+    // A row that uses a tag 5 or tag 7 definition, in a component or not,
+    // leaves membership unverified (P5-23c).
+    if frames.iter().any(|(rows, _)| {
+        rows.iter().any(|&row| {
+            super::source_compare::row_ids(row)
+                .into_iter()
+                .flatten()
+                .any(|id| store.taint(id).is_some())
+        })
+    }) {
+        return SummaryClaim::Unverified;
+    }
+    let Some(lines) = complete.then(|| lines(frames, dictionary, None)).flatten() else {
         return SummaryClaim::Unverified;
     };
-    let mut digests = Digests::new(fold);
+    let mut digests = Digests::new(fold, None);
     for line in lines {
         let terms: [Option<TermId>; 4] = match line {
             Line::Quad([s, p, o], graph) => [Some(s), Some(p), Some(o), graph],
@@ -513,13 +559,15 @@ pub(super) fn present(entry: &MembershipEntry<'_>, digest: &[u8; 32]) -> bool {
 /// The digest `D` of each term, computed once per term (P5-23b).
 pub(super) struct Digests<'a> {
     fold: &'a RdfFold,
+    prefix: Option<&'a RdfFold>,
     known: FastMap<TermId, Option<[u8; 32]>>,
 }
 
 impl<'a> Digests<'a> {
-    pub(super) fn new(fold: &'a RdfFold) -> Self {
+    pub(super) fn new(fold: &'a RdfFold, prefix: Option<&'a RdfFold>) -> Self {
         Self {
             fold,
+            prefix,
             known: FastMap::default(),
         }
     }
@@ -535,11 +583,11 @@ impl<'a> Digests<'a> {
     }
 
     fn compute(&mut self, term: TermId) -> Option<[u8; 32]> {
-        Some(match self.fold.term(term)? {
+        Some(match self.fold.term_after(term, self.prefix)? {
             Term::Iri(text) => TermKey::Iri(text).digest(),
             Term::Blank { label, .. } => TermKey::Blank(label).digest(),
             Term::Typed { lexical, datatype } => {
-                let Term::Iri(datatype) = self.fold.term(*datatype)? else {
+                let Term::Iri(datatype) = self.fold.term_after(*datatype, self.prefix)? else {
                     return None;
                 };
                 TermKey::Literal {

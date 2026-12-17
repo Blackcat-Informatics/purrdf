@@ -1351,7 +1351,12 @@ impl EndChain<'_> {
                             interval,
                             payload,
                             ordinary,
-                            (dictionary, store, self.registry),
+                            (
+                                dictionary,
+                                store,
+                                self.content.comparison_prefix(),
+                                self.registry,
+                            ),
                         ));
                     }
                 }

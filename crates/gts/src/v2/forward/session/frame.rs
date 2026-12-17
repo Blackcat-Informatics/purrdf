@@ -363,7 +363,12 @@ impl Segment {
             interval,
             payload,
             position,
-            (dictionary, fold, self.registry),
+            (
+                dictionary,
+                fold,
+                self.content.comparison_prefix(),
+                self.registry,
+            ),
         ))
     }
 
