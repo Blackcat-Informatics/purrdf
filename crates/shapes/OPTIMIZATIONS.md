@@ -225,11 +225,12 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   the definitions written (to refuse a repeated key), the loss ledger, the
   value-vocabulary enumerations, the shared field and catalog definition bodies (written
   once, at the end, because the classes that use them are still being emitted) and the
-  `Node` definition, which grows with the number of classes. Shared field definitions stay shared: each is written once and
-  every class references it. The document holds the same schema as the materialized one
-  (same length, same members, same losses, same key) with its definitions in the order they
-  are produced, not in key order, because a definition is written when it is complete and
-  the later definitions are known only after the classes are emitted. The request's memory
+  `Node` definition, which grows with the number of classes. Shared field definitions stay
+  shared: each is written once and every class references it. The document holds the same
+  schema as the materialized one (same length, same members, same losses, same key) with its
+  definitions in the order they are produced, not in key order, because a definition is
+  written when it is complete and the later definitions are known only after the classes are
+  emitted. The request's memory
   limit bounds the relation, enforced when it is assembled; the schema is not held, so no
   estimate of it is added for a streamed document. A failed emission leaves an incomplete
   document in the sink, which the caller discards. `SchemaCompileRequest::assemble_relation`
