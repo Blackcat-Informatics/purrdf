@@ -477,8 +477,9 @@ fn the_unmodified_upstream_reader_answers_as_purrdf_does_over_the_selected_graph
     std::fs::write(work.join("build.log"), &built.stderr).unwrap();
     assert!(built.status.success(), "rete build failed");
     let rete = std::fs::read(&rete_path).unwrap();
-    // Not evidence of privacy: the selected graph's IRIs are not stored as text
-    // either, so this search cannot tell a leak from a compact encoding. The
+    // Not evidence of privacy: the reader stores its term list compressed, with
+    // shared prefixes written once, so a term can be present while its full
+    // spelling is not. This search cannot tell a leak from that encoding. The
     // graph listing and the neighbour query below carry that case.
     for private in [&b"example.org/g2"[..], b"example.org/d"] {
         assert!(

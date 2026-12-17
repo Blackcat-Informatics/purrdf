@@ -91,7 +91,7 @@ withholds ranges.
 | named graph, default graph, multi-pattern join, triple-term pattern, triple-term count | rows equal PurRDF's |
 | empty result | no rows on both sides |
 | graph listing | the selected graph only |
-| private neighbour | the published dataset has rows; the reader returns none. The case also searches the `.rete` bytes for the neighbour's IRIs, but that is no evidence of privacy, because the selected IRIs are not stored as text either; the graph listing and the neighbour query carry the check |
+| private neighbour | the published dataset has rows; the reader returns none. The case also searches the `.rete` bytes for the neighbour's IRIs, but that is no evidence of privacy, because the reader stores its term list compressed, with shared prefixes written once, so a term can be present while its full spelling is not; the graph listing and the neighbour query carry the check |
 
 Observed reader behaviour, recorded in `report.txt`, `report-shapes.txt` and
 `report-missing.txt` of the work directory:
