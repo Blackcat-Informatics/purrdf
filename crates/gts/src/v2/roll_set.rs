@@ -9,13 +9,20 @@
 //! event bounds, the record count and the digest of the sealed unit, with every
 //! integer little-endian. The reader returns the members in append order and
 //! reports a torn final record as [`RollSetError::Truncated`].
+//!
+//! A member's catalogue entry is recomputed from the sealed unit itself with
+//! [`summarize_unit`]: the bounds and the record count are the minimum, maximum
+//! and sum over the pages the unit carries, read through the predicates a caller
+//! names in a [`PageVocabulary`]. No stored catalogue is consulted.
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 
-use super::DIGEST_LENGTH;
+use super::{DIGEST_LENGTH, Line, RdfFold, ReadCapacity, ReadError, ReadGraph, Term, TermId, read};
+use crate::FastMap;
+use crate::wire::blake3_256;
 
 /// Bytes of the length prefix that opens every record.
 const PREFIX_BYTES: usize = 4;
@@ -58,6 +65,76 @@ pub enum RollSetError {
     },
     /// The sink refused a write.
     Io(io::Error),
+    /// A page predicate is empty: the vocabulary is the caller's and has no default.
+    EmptyPredicate(PageField),
+    /// The tick length is zero nanoseconds.
+    ZeroTick,
+    /// The sealed unit does not read as a complete generation 2 graph.
+    Read(Box<ReadError>),
+    /// The sealed unit is not a generation 2 file.
+    NotSecondGeneration,
+    /// No subject of the unit carries the receipt-start predicate: the unit has no page.
+    NoPages,
+    /// A page lacks a required field.
+    MissingPageField {
+        /// The page subject.
+        page: Box<str>,
+        /// The absent field.
+        field: PageField,
+    },
+    /// A page states one field more than once.
+    RepeatedPageField {
+        /// The page subject.
+        page: Box<str>,
+        /// The repeated field.
+        field: PageField,
+    },
+    /// A page field is not a value of the kind the field names, or does not fit.
+    MalformedPageField {
+        /// The page subject.
+        page: Box<str>,
+        /// The unreadable field.
+        field: PageField,
+    },
+    /// A page states one event bound without the other.
+    PartialEventBounds {
+        /// The page subject.
+        page: Box<str>,
+    },
+    /// Some pages state event bounds and others do not.
+    MixedEventBounds,
+    /// The page record counts add up beyond `u64::MAX`.
+    RecordCountOverflow,
+    /// The unit has event bounds absent, so a member with event bounds cannot be recorded.
+    NoEventBounds,
+}
+
+/// A field of a page that the catalogue entry is computed from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PageField {
+    /// The first receipt time of the page.
+    ReceiptFrom,
+    /// The last receipt time of the page.
+    ReceiptTo,
+    /// The first event time of the page.
+    EventFrom,
+    /// The last event time of the page.
+    EventTo,
+    /// The number of records in the page.
+    Records,
+}
+
+impl PageField {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::ReceiptFrom => "receipt start",
+            Self::ReceiptTo => "receipt end",
+            Self::EventFrom => "event start",
+            Self::EventTo => "event end",
+            Self::Records => "record count",
+        }
+    }
 }
 
 impl fmt::Display for RollSetError {
@@ -91,6 +168,41 @@ impl fmt::Display for RollSetError {
                 )
             }
             Self::Io(error) => write!(f, "the catalogue sink refused a write: {error}"),
+            Self::EmptyPredicate(field) => {
+                write!(f, "the predicate for the page {} is empty", field.name())
+            }
+            Self::ZeroTick => f.write_str("a tick of zero nanoseconds measures no time"),
+            Self::Read(error) => write!(f, "the sealed unit does not read completely: {error}"),
+            Self::NotSecondGeneration => f.write_str("the sealed unit is not a generation 2 file"),
+            Self::NoPages => f.write_str("the sealed unit carries no page"),
+            Self::MissingPageField { page, field } => {
+                write!(f, "the page {page} states no {}", field.name())
+            }
+            Self::RepeatedPageField { page, field } => {
+                write!(
+                    f,
+                    "the page {page} states its {} more than once",
+                    field.name()
+                )
+            }
+            Self::MalformedPageField { page, field } => {
+                write!(
+                    f,
+                    "the {} of the page {page} is not a usable value",
+                    field.name()
+                )
+            }
+            Self::PartialEventBounds { page } => {
+                write!(
+                    f,
+                    "the page {page} states one event bound without the other"
+                )
+            }
+            Self::MixedEventBounds => {
+                f.write_str("some pages of the unit state event bounds and others do not")
+            }
+            Self::RecordCountOverflow => f.write_str("the page record counts overflow"),
+            Self::NoEventBounds => f.write_str("the sealed unit states no event bounds"),
         }
     }
 }
@@ -99,6 +211,7 @@ impl std::error::Error for RollSetError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
+            Self::Read(error) => Some(&**error),
             _ => None,
         }
     }
@@ -369,6 +482,303 @@ pub fn select_by_events(
     members.iter().filter(move |m| m.events.overlaps(query))
 }
 
+/// The predicates and time unit that read page bounds out of a sealed unit.
+///
+/// The predicates are the caller's vocabulary: none is defaulted. A page is the
+/// subject that states the receipt-start predicate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageVocabulary {
+    receipt_from: Box<str>,
+    receipt_to: Box<str>,
+    records: Box<str>,
+    events: Option<(Box<str>, Box<str>)>,
+    tick_nanoseconds: NonZeroU64,
+}
+
+impl PageVocabulary {
+    /// Names the predicates of the receipt bounds and the record count, and the
+    /// length of one catalogue tick in nanoseconds (a millisecond catalogue
+    /// passes `1_000_000`). The time objects are RFC 3339 date-time literals.
+    ///
+    /// # Errors
+    /// Returns [`RollSetError::EmptyPredicate`] for an empty predicate and
+    /// [`RollSetError::ZeroTick`] for a zero tick.
+    pub fn new(
+        receipt_from: &str,
+        receipt_to: &str,
+        records: &str,
+        tick_nanoseconds: u64,
+    ) -> Result<Self, RollSetError> {
+        let tick_nanoseconds = NonZeroU64::new(tick_nanoseconds).ok_or(RollSetError::ZeroTick)?;
+        for (predicate, field) in [
+            (receipt_from, PageField::ReceiptFrom),
+            (receipt_to, PageField::ReceiptTo),
+            (records, PageField::Records),
+        ] {
+            if predicate.is_empty() {
+                return Err(RollSetError::EmptyPredicate(field));
+            }
+        }
+        Ok(Self {
+            receipt_from: receipt_from.into(),
+            receipt_to: receipt_to.into(),
+            records: records.into(),
+            events: None,
+            tick_nanoseconds,
+        })
+    }
+
+    /// Also reads event bounds through these predicates.
+    ///
+    /// # Errors
+    /// Returns [`RollSetError::EmptyPredicate`] for an empty predicate.
+    pub fn with_events(mut self, from: &str, to: &str) -> Result<Self, RollSetError> {
+        for (predicate, field) in [(from, PageField::EventFrom), (to, PageField::EventTo)] {
+            if predicate.is_empty() {
+                return Err(RollSetError::EmptyPredicate(field));
+            }
+        }
+        self.events = Some((from.into(), to.into()));
+        Ok(self)
+    }
+
+    fn field_of(&self, predicate: &str) -> Option<PageField> {
+        if predicate == &*self.receipt_from {
+            return Some(PageField::ReceiptFrom);
+        }
+        if predicate == &*self.receipt_to {
+            return Some(PageField::ReceiptTo);
+        }
+        if predicate == &*self.records {
+            return Some(PageField::Records);
+        }
+        let (from, to) = self.events.as_ref()?;
+        if predicate == &**from {
+            Some(PageField::EventFrom)
+        } else if predicate == &**to {
+            Some(PageField::EventTo)
+        } else {
+            None
+        }
+    }
+}
+
+/// What a sealed unit's own pages say about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitSummary {
+    records: NonZeroU64,
+    receipt: Bounds,
+    events: Option<Bounds>,
+    digest: [u8; DIGEST_LENGTH],
+}
+
+impl UnitSummary {
+    /// The number of records over all pages.
+    #[must_use]
+    pub const fn records(&self) -> NonZeroU64 {
+        self.records
+    }
+
+    /// The least first and greatest last receipt time over the pages.
+    #[must_use]
+    pub const fn receipt(&self) -> Bounds {
+        self.receipt
+    }
+
+    /// The least first and greatest last event time over the pages, when the
+    /// vocabulary names event predicates and every page states them.
+    #[must_use]
+    pub const fn events(&self) -> Option<Bounds> {
+        self.events
+    }
+
+    /// The BLAKE3-256 digest of the sealed unit's bytes.
+    #[must_use]
+    pub const fn digest(&self) -> &[u8; DIGEST_LENGTH] {
+        &self.digest
+    }
+
+    /// The catalogue member for this unit, at the identity and ordinal of the
+    /// root the unit is found under.
+    ///
+    /// # Errors
+    /// Returns [`RollSetError::NoEventBounds`] when the unit has no event bounds,
+    /// because a member keeps both intervals.
+    pub fn into_member(
+        self,
+        identity: MemberIdentity,
+        ordinal: u64,
+    ) -> Result<RollSetMember, RollSetError> {
+        let events = self.events.ok_or(RollSetError::NoEventBounds)?;
+        RollSetMember::new(
+            identity,
+            ordinal,
+            self.receipt,
+            events,
+            self.records.get(),
+            self.digest,
+        )
+    }
+}
+
+#[derive(Default)]
+struct PageFields {
+    values: [Option<u64>; 5],
+}
+
+/// Recomputes a sealed unit's catalogue entry from its own pages.
+///
+/// The bounds are the minimum first and maximum last time over the pages, the
+/// record count is the sum of the pages' counts, and the digest is the BLAKE3-256
+/// digest of `unit`.
+///
+/// # Errors
+/// Returns [`RollSetError::Read`] when the unit does not read completely,
+/// [`RollSetError::NotSecondGeneration`] for another generation,
+/// [`RollSetError::NoPages`] when no subject states the receipt start, a
+/// missing, repeated or unusable page field as the matching page error,
+/// [`RollSetError::PartialEventBounds`] or [`RollSetError::MixedEventBounds`] for
+/// inconsistent event bounds, [`RollSetError::InvalidBounds`] when a page starts
+/// after it ends, and [`RollSetError::RecordCountOverflow`] or
+/// [`RollSetError::NoRecords`] for an unusable total.
+pub fn summarize_unit(
+    unit: &[u8],
+    vocabulary: &PageVocabulary,
+    capacity: ReadCapacity,
+) -> Result<UnitSummary, RollSetError> {
+    let ReadGraph::Second(graph) =
+        read(unit, capacity).map_err(|error| RollSetError::Read(Box::new(error)))?
+    else {
+        return Err(RollSetError::NotSecondGeneration);
+    };
+    let rdf = graph
+        .into_complete_rdf()
+        .map_err(|error| RollSetError::Read(Box::new(error)))?;
+    let pages = collect_pages(&rdf, vocabulary)?;
+    if pages.is_empty() {
+        return Err(RollSetError::NoPages);
+    }
+    let mut records: u64 = 0;
+    let mut receipt: Option<(u64, u64)> = None;
+    let mut events: Option<(u64, u64)> = None;
+    let mut with_events = 0_usize;
+    for (subject, fields) in &pages {
+        let name = || page_name(&rdf, *subject);
+        let get = |field: PageField| fields.values[field as usize];
+        let required = |field: PageField| {
+            get(field).ok_or_else(|| RollSetError::MissingPageField {
+                page: name(),
+                field,
+            })
+        };
+        records = records
+            .checked_add(required(PageField::Records)?)
+            .ok_or(RollSetError::RecordCountOverflow)?;
+        let page = Bounds::new(
+            required(PageField::ReceiptFrom)?,
+            required(PageField::ReceiptTo)?,
+        )?;
+        receipt = Some(widen(receipt, page));
+        if vocabulary.events.is_some() {
+            match (get(PageField::EventFrom), get(PageField::EventTo)) {
+                (Some(from), Some(to)) => {
+                    events = Some(widen(events, Bounds::new(from, to)?));
+                    with_events += 1;
+                }
+                (None, None) => {}
+                _ => return Err(RollSetError::PartialEventBounds { page: name() }),
+            }
+        }
+    }
+    if with_events != 0 && with_events != pages.len() {
+        return Err(RollSetError::MixedEventBounds);
+    }
+    let receipt = receipt.ok_or(RollSetError::NoPages)?;
+    Ok(UnitSummary {
+        records: NonZeroU64::new(records).ok_or(RollSetError::NoRecords)?,
+        receipt: Bounds::new(receipt.0, receipt.1)?,
+        events: events.map(|(from, to)| Bounds {
+            first: from,
+            last: to,
+        }),
+        digest: blake3_256(unit),
+    })
+}
+
+fn widen(current: Option<(u64, u64)>, page: Bounds) -> (u64, u64) {
+    current.map_or((page.first, page.last), |(first, last)| {
+        (first.min(page.first), last.max(page.last))
+    })
+}
+
+fn page_name(rdf: &RdfFold, subject: TermId) -> Box<str> {
+    match rdf.term(subject) {
+        Some(Term::Iri(text)) => text.as_ref().into(),
+        _ => "(blank node)".into(),
+    }
+}
+
+/// The pages of the fold in order of first occurrence, each with its fields.
+fn collect_pages(
+    rdf: &RdfFold,
+    vocabulary: &PageVocabulary,
+) -> Result<Vec<(TermId, PageFields)>, RollSetError> {
+    let mut index: FastMap<TermId, usize> = FastMap::default();
+    let mut pages: Vec<(TermId, PageFields)> = Vec::new();
+    for line in rdf.lines() {
+        let Line::Quad([subject, predicate, object], _) = line else {
+            continue;
+        };
+        let Some(Term::Iri(predicate)) = rdf.term(predicate) else {
+            continue;
+        };
+        let Some(field) = vocabulary.field_of(predicate) else {
+            continue;
+        };
+        let at = *index.entry(subject).or_insert_with(|| {
+            pages.push((subject, PageFields::default()));
+            pages.len() - 1
+        });
+        let malformed = || RollSetError::MalformedPageField {
+            page: page_name(rdf, subject),
+            field,
+        };
+        let Some(Term::Typed { lexical, .. }) = rdf.term(object) else {
+            return Err(malformed());
+        };
+        let value = if field == PageField::Records {
+            lexical.parse::<u64>().map_err(|_| malformed())?
+        } else {
+            ticks(lexical, vocabulary.tick_nanoseconds).ok_or_else(malformed)?
+        };
+        let slot = &mut pages[at].1.values[field as usize];
+        if slot.replace(value).is_some() {
+            return Err(RollSetError::RepeatedPageField {
+                page: page_name(rdf, subject),
+                field,
+            });
+        }
+    }
+    // A subject that states only other fields is not a page.
+    pages.retain(|(_, fields)| fields.values[PageField::ReceiptFrom as usize].is_some());
+    Ok(pages)
+}
+
+/// Whole ticks since the Unix epoch of an RFC 3339 instant, or `None` before
+/// the epoch, between two ticks, or beyond `u64`.
+fn ticks(lexical: &str, tick: NonZeroU64) -> Option<u64> {
+    let (seconds, nanoseconds) = crate::rfc3339::parse(lexical).ok()?;
+    let nanos = u128::try_from(seconds)
+        .ok()?
+        .checked_mul(1_000_000_000)?
+        .checked_add(u128::from(nanoseconds))?;
+    let tick = u128::from(tick.get());
+    if nanos % tick != 0 {
+        return None;
+    }
+    u64::try_from(nanos / tick).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,7 +856,7 @@ mod tests {
             writer.append(&member("alpha", 2, (30, 40), (30, 40))),
             Err(RollSetError::Duplicate(_))
         ));
-        assert!(writer.into_inner().is_empty());
+        assert_eq!(writer.into_inner(), Vec::<u8>::new());
     }
 
     /// A catalogue ending inside its final record is an explicit truncation at
@@ -490,7 +900,142 @@ mod tests {
             .map(|m| m.identity().as_str())
             .collect();
         assert_eq!(by_receipt, ["early"]);
-        let by_events: Vec<_> = select_by_events(&members, query).collect();
-        assert!(by_events.is_empty());
+        assert!(select_by_events(&members, query).next().is_none());
+    }
+
+    const VOCAB: &str = "urn:sparrow:vocab:";
+    const MILLISECOND: u64 = 1_000_000;
+    const EVENT_UNIT: &[u8] =
+        include_bytes!("../../tests/fixtures/v2/roll-set/segment-event-writer.gts");
+    const LIVE_UNIT: &[u8] = include_bytes!("../../tests/fixtures/v2/roll-set/segment-writer.gts");
+    const CANONICAL_UNIT: &[u8] =
+        include_bytes!("../../tests/fixtures/v2/roll-set/segment-canonical.gts");
+
+    fn vocabulary(with_events: bool) -> PageVocabulary {
+        let name = |local: &str| format!("{VOCAB}{local}");
+        let base = PageVocabulary::new(
+            &name("receivedFrom"),
+            &name("receivedTo"),
+            &name("records"),
+            MILLISECOND,
+        )
+        .unwrap();
+        if with_events {
+            base.with_events(&name("eventFrom"), &name("eventTo"))
+                .unwrap()
+        } else {
+            base
+        }
+    }
+
+    fn summarize(unit: &[u8], with_events: bool) -> Result<UnitSummary, RollSetError> {
+        summarize_unit(unit, &vocabulary(with_events), ReadCapacity::default())
+    }
+
+    /// The unit with receipt and event bounds on both pages is summarised as the
+    /// minimum and maximum over its pages, and the record count is their sum.
+    #[test]
+    fn a_unit_with_event_bounds_is_summarised_over_its_pages() {
+        let summary = summarize(EVENT_UNIT, true).unwrap();
+        assert_eq!(summary.records().get(), 4);
+        assert_eq!(summary.receipt(), Bounds::new(7, 9).unwrap());
+        assert_eq!(summary.events(), Some(Bounds::new(5, 9).unwrap()));
+        assert_eq!(summary.digest(), &blake3_256(EVENT_UNIT));
+        let member = summary
+            .into_member(MemberIdentity::new("unit-a").unwrap(), 3)
+            .unwrap();
+        assert_eq!(member.ordinal(), 3);
+        assert_eq!(member.events(), Bounds::new(5, 9).unwrap());
+    }
+
+    /// A unit whose pages carry no event bounds has none, and cannot become a
+    /// member that must record them; naming no event predicates ignores the
+    /// bounds a unit does carry.
+    #[test]
+    fn absent_event_bounds_stay_absent() {
+        let live = summarize(LIVE_UNIT, true).unwrap();
+        assert_eq!(live.records().get(), 5);
+        assert_eq!(live.receipt(), Bounds::new(1, 2).unwrap());
+        assert_eq!(live.events(), None);
+        assert!(matches!(
+            live.into_member(MemberIdentity::new("unit-b").unwrap(), 0),
+            Err(RollSetError::NoEventBounds)
+        ));
+        assert_eq!(summarize(EVENT_UNIT, false).unwrap().events(), None);
+    }
+
+    /// Compaction to canonical form with a closing index keeps the pages, so
+    /// the recomputed bounds and count match the live segment's.
+    #[test]
+    fn a_compacted_unit_summarises_like_its_live_segment() {
+        let live = summarize(LIVE_UNIT, true).unwrap();
+        let compacted = summarize(CANONICAL_UNIT, true).unwrap();
+        assert_eq!(compacted.records(), live.records());
+        assert_eq!(compacted.receipt(), live.receipt());
+        assert_eq!(compacted.events(), live.events());
+    }
+
+    /// A missing vocabulary, a unit that does not read and a unit whose pages
+    /// lack a configured field are refused; the neighbouring valid input still
+    /// summarises.
+    #[test]
+    fn invalid_inputs_are_refused_beside_a_valid_one() {
+        assert!(matches!(
+            PageVocabulary::new("", "b", "c", MILLISECOND),
+            Err(RollSetError::EmptyPredicate(PageField::ReceiptFrom))
+        ));
+        assert!(matches!(
+            PageVocabulary::new("a", "b", "c", 0),
+            Err(RollSetError::ZeroTick)
+        ));
+        assert!(matches!(
+            vocabulary(false).with_events("", "e"),
+            Err(RollSetError::EmptyPredicate(PageField::EventFrom))
+        ));
+        assert!(matches!(
+            summarize(&EVENT_UNIT[..EVENT_UNIT.len() / 2], true),
+            Err(RollSetError::Read(_) | RollSetError::NotSecondGeneration)
+        ));
+        let other = PageVocabulary::new(
+            "urn:example:from",
+            "urn:example:to",
+            "urn:example:records",
+            MILLISECOND,
+        )
+        .unwrap();
+        assert!(matches!(
+            summarize_unit(EVENT_UNIT, &other, ReadCapacity::default()),
+            Err(RollSetError::NoPages)
+        ));
+        assert!(summarize(EVENT_UNIT, true).is_ok());
+    }
+
+    /// A time that falls between two ticks is refused rather than rounded; the
+    /// same unit read at a tick that divides its times succeeds.
+    #[test]
+    fn a_time_between_ticks_is_refused_not_rounded() {
+        let name = |local: &str| format!("{VOCAB}{local}");
+        let coarse = |tick| {
+            PageVocabulary::new(
+                &name("receivedFrom"),
+                &name("receivedTo"),
+                &name("records"),
+                tick,
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            summarize_unit(
+                EVENT_UNIT,
+                &coarse(2 * MILLISECOND),
+                ReadCapacity::default()
+            ),
+            Err(RollSetError::MalformedPageField {
+                field: PageField::ReceiptFrom,
+                ..
+            })
+        ));
+        let micros = summarize_unit(EVENT_UNIT, &coarse(1_000), ReadCapacity::default()).unwrap();
+        assert_eq!(micros.receipt(), Bounds::new(7_000, 9_000).unwrap());
     }
 }
