@@ -851,6 +851,6 @@ recompute a catalogue entry from those pages.
 
 | File | SHA-256 | Content |
 |---|---|---|
-| `segment-event-writer.gts` | `50d81d93a56b2ad220729e9ad39a2fb1c0dddee8187e8f0a6b3b0a44ca851ce2` | 1,736 bytes: two pages, four records, receipt bounds 7 to 9 ms, event bounds 5 to 9 ms |
+| `segment-event-writer.gts` | `50d81d93a56b2ad220729e9ad39a2fb1c0dddee8187e8f0a6b3b0a44ca851ce2` | 1,842 bytes: two pages, four records, receipt bounds 7 to 9 ms, event bounds 5 to 9 ms |
 | `segment-writer.gts` | `2ca480ab3ab23143223c373463a9234008fc27b6f634179e7f466625cad77696` | The same writer without source times: five records, receipt bounds only |
 | `segment-canonical.gts` | `e279fbfc573237a39338c1f875f2de833498040b62e0f8422f892d88e006b69f` | The live-segment records compacted to canonical form with a closing index |
