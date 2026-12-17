@@ -4308,6 +4308,7 @@ fn stream_projection_delivers_terms_then_rows_then_suppression_entries() {
                         panic!("intact input has an opaque item at {segment}/{position}, byte {offset}: {reason:?}");
                     }
                     Event::ItemFinding(_) | Event::UnknownItem { .. } | Event::SnapshotPublication { .. } => panic!("this fixture has neither an unknown item nor a snapshot publication"),
+                    Event::FoldReplaced(_) => panic!("the fixture has no misplaced carrier"),
                     Event::Signatures { .. } => panic!("the fixture has no signatures"),
                     Event::Profile(finding) => panic!("the fixture has no profile: {finding:?}"),
                     Event::Storage { segment, finding } => {
@@ -4673,6 +4674,32 @@ fn parity_after_a_late_transparency_flag_uses_the_selected_span() {
             assert_eq!(parity, [ParityFindingKind::DataMismatch(mismatches)]);
             assert_eq!(end.point.unprotected_tail, None);
         }
+    }
+}
+
+/// Recovery over adjacent failed items costs their own bytes and one
+/// lookahead, not one lookahead per item: the byte steps spent walking,
+/// scanning and replaying held input grow by a small constant for each
+/// added failed one-byte item, far below the 4 KiB lookahead.
+#[test]
+fn adjacent_failed_items_cost_their_bytes_and_one_lookahead() {
+    let opener = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let steps = |count: usize, byte: u8| {
+        let mut input = opener.clone();
+        input.extend(std::iter::repeat_n(byte, count));
+        let mut stream = Stream::new(ReadCapacity::default());
+        for chunk in input.chunks(4096) {
+            stream.feed(chunk, |_| {}).unwrap();
+        }
+        stream.recovery_steps
+    };
+    for byte in [0x00_u8, 0x40, 0xf6] {
+        let short = steps(16 * 1024, byte);
+        let long = steps(32 * 1024, byte);
+        assert!(
+            long - short <= 64 * 16 * 1024,
+            "{byte:#04x}: {short} steps for 16 KiB, {long} for 32 KiB"
+        );
     }
 }
 

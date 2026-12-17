@@ -18,6 +18,7 @@ use crate::v2::profile::{Cadence, ParityCadence, is_stream};
 use crate::v2::rdf::UNIT_CONTEXT;
 use crate::v2::read::{VisibilityProgress, past_outcome};
 use crate::v2::signature::{AuthenticationProgress, SignatureScope};
+use crate::v2::stored_reference::{DirectPayloads, NO_PAYLOADS, Observed, ObservedPayload};
 use crate::v2::{
     CommitCheck, DIGEST_LENGTH, FileEnd, FormedBudget, FrameEnvelope, FrameField, FrameType,
     Generation, Header, Item, ItemKind, LinkCheck, LinkState, MalformedReason, ParityCheck,
@@ -49,6 +50,7 @@ use super::{
 
 mod dispatch_report;
 mod frame;
+mod segment_frame;
 use super::work::ForwardWork;
 use crate::v2::read::{Credit, ReadWork, Spent};
 use crate::v2::sealing::{InnerKind, NO_KEYS, OpeningCounts, SealingInputs};
@@ -116,8 +118,17 @@ pub enum Event<'a> {
         /// Independent verification or admission results.
         checks: ContentChecks,
     },
-    /// Final fold verdict and frame findings.
+    /// Final fold verdict and frame findings. Exactly one `Fold` is delivered
+    /// per segment and position.
     Fold(FrameFoldResult),
+    /// A later item or the end of the segment changed the verdict of the
+    /// frame already delivered by [`Event::Fold`] at the same segment and
+    /// position: a certification carrier is judged by what follows its
+    /// commit. It is not a further frame. Replace the held record by its
+    /// segment and position; never count it, and treat a finding it adds as
+    /// damage to the segment. It always follows the matching
+    /// [`Event::MalformedContent`].
+    FoldReplaced(FrameFoldResult),
     /// Decoded content or its record violates the grammar.
     MalformedContent {
         /// File-relative segment ordinal.
@@ -277,6 +288,7 @@ pub struct Stream<'keys> {
     feed_failed: bool,
     lost: Option<Box<LostRun>>,
     complete_loss: Option<CompleteLoss>,
+    opaque_walk: Option<OpaqueWalk>,
     last_scanned_end: u64,
     previous: Option<KeptItem>,
     legacy: Option<LegacyInput>,
@@ -286,6 +298,9 @@ pub struct Stream<'keys> {
     initial_recovery_refusal: Option<(u64, u64)>,
     past: RecordHasher,
     item_past: RecordHasher,
+    /// Byte steps spent walking, scanning and replaying held recovery input.
+    #[cfg(test)]
+    recovery_steps: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -400,6 +415,21 @@ struct KeptItem {
 struct Replay {
     bytes: Vec<u8>,
     at: usize,
+    continuation: Option<Box<Continuation>>,
+}
+
+/// The walk of a run that found no recovery, kept with the held bytes it
+/// walked. When its witness fails in turn, the next run takes the walk and
+/// the buffer over instead of walking and copying the same lookahead again,
+/// so adjacent failed items cost their own bytes, not a lookahead each.
+#[derive(Debug)]
+struct Continuation {
+    run: CompleteRun,
+    /// Absolute offset of `bytes[head]` in the replay that carries it.
+    start: u64,
+    head: usize,
+    /// End of the item after the run's witness, where the replay resumes.
+    resume: u64,
 }
 
 #[derive(Debug)]
@@ -484,6 +514,19 @@ struct CompleteLoss {
     /// The boundary whose prefix result the live credit has been charged
     /// for.
     charged_boundary: Option<u64>,
+    /// The held items are opaque, so the charging observation leaves them
+    /// unwalked. Set only while that observation runs.
+    held_opaque: bool,
+}
+
+/// A run of complete opaque items from `from` through `through`, each read
+/// once. A recovery that begins after the first item continues the run
+/// instead of reading the shared lookahead again.
+#[derive(Clone, Copy, Debug)]
+struct OpaqueWalk {
+    from: u64,
+    first_length: u64,
+    through: u64,
 }
 
 #[derive(Debug)]
@@ -526,6 +569,17 @@ pub enum Tail {
         /// Requested count when a capacity was exceeded.
         count: u64,
     },
+    /// The first item at depth `NESTING_LIMIT + 1` in a root of the wire
+    /// ended the read at its first byte (P1 §6.3a).
+    NestingDepth {
+        /// File-relative offset of the refused byte.
+        offset: u64,
+        /// File-relative offset of the item holding the refused byte, where
+        /// the readable bytes end.
+        boundary: u64,
+        /// The depth of the refused item.
+        count: u64,
+    },
     /// The input source reported a read failure.
     ReadFailed {
         /// File-relative or record-relative byte offset, according to the finding.
@@ -565,14 +619,19 @@ impl Tail {
             Self::Torn { .. } => 1,
             // The undelimitable remainder only becomes a damaged region
             // when reading resumes. The recovery path counts it then.
-            Self::Undelimitable { .. } | Self::ItemCount { .. } | Self::ReadFailed { .. } => 0,
+            Self::Undelimitable { .. }
+            | Self::ItemCount { .. }
+            | Self::NestingDepth { .. }
+            | Self::ReadFailed { .. } => 0,
         }
     }
 }
 
 fn file_end_at(tail: Option<Tail>, settled: FileEnd) -> FileEnd {
     match tail {
-        Some(Tail::ItemCount { .. } | Tail::ReadFailed { .. }) => FileEnd::NotRead,
+        Some(Tail::ItemCount { .. } | Tail::NestingDepth { .. } | Tail::ReadFailed { .. }) => {
+            FileEnd::NotRead
+        }
         Some(Tail::Undelimitable { .. }) => FileEnd::Undelimitable,
         Some(Tail::Torn { .. }) => FileEnd::Torn,
         None => settled,
@@ -625,6 +684,9 @@ fn segment_end_at(tail: Option<Tail>, boundary: u64) -> u64 {
     match tail {
         Some(
             Tail::ItemCount { offset, .. }
+            | Tail::NestingDepth {
+                boundary: offset, ..
+            }
             | Tail::Torn { offset, .. }
             | Tail::Undelimitable { offset, .. },
         ) => offset,
@@ -658,6 +720,9 @@ pub(super) enum EndEvent {
     Opener(SegmentOpener),
     SegmentProgress(SegmentProgress),
     Frame(FrameFoldResult),
+    /// A later item or the declared end of the input changed the verdict of a
+    /// frame already delivered under the same position.
+    Replaced(FrameFoldResult),
     Storage(StorageFinding),
     UncommittedTail(u64, UncommittedFrameTail),
     ItemFinding(ItemFinding),
@@ -669,6 +734,9 @@ pub(super) struct EndOutput<'a> {
     deliver: &'a mut dyn FnMut(EndEvent),
     project_storage: bool,
     end: bool,
+    /// The input ends here by declaration: no source failed and no item is
+    /// torn or incomplete.
+    declared: bool,
     /// What the projection of the point spent from a copy of the live
     /// credit, for a stream that adopts the projection.
     spent: Option<Spent>,
@@ -684,6 +752,7 @@ impl<'a> EndOutput<'a> {
             deliver,
             project_storage: true,
             end,
+            declared: false,
             spent: None,
         }
     }
@@ -693,6 +762,7 @@ impl<'a> EndOutput<'a> {
             deliver: self.deliver,
             project_storage: self.project_storage && project_storage,
             end: self.end,
+            declared: self.declared,
             spent: None,
         }
     }
@@ -748,6 +818,9 @@ struct EndChain<'a> {
     storage: Storage<'a>,
     cadence: Option<Cadence>,
     profile_parity: Option<ParityCadence>,
+    base_direct: &'a DirectPayloads<'static>,
+    direct: DirectPayloads<'static>,
+    carrier: crate::v2::certification::admission::Carrier,
 }
 
 #[derive(Clone, Copy)]
@@ -802,13 +875,34 @@ impl EndChain<'_> {
         }
     }
 
+    /// Judge a certification awaiting its commit against the next complete
+    /// item of the segment that is not a frame: an opaque item or a storage
+    /// item. Delivers the replacement record and returns the omissions that
+    /// adds, as the live reader does.
+    fn judge_item(&mut self, output: &mut EndOutput<'_>) -> u64 {
+        self.carrier.item(false).map_or(0, |record| {
+            (output.deliver)(EndEvent::Replaced(record));
+            1
+        })
+    }
+
+    /// Judge a certification that never received its commit when the segment
+    /// ends at an opener.
+    fn judge_segment_end(&mut self, output: &mut EndOutput<'_>) -> u64 {
+        self.carrier.segment_end().map_or(0, |record| {
+            (output.deliver)(EndEvent::Replaced(record));
+            1
+        })
+    }
+
     fn opaque(
         &mut self,
         extent: EndExtent<'_>,
         closing: bool,
         classification: Result<u64, MalformedReason>,
         output: &mut EndOutput<'_>,
-    ) -> Result<(), ReadFailure> {
+    ) -> Result<u64, ReadFailure> {
+        let judged = self.judge_item(output);
         self.storage
             .frame(extent.offset, extent.length, None, |finding| {
                 output.storage(finding);
@@ -832,7 +926,7 @@ impl EndChain<'_> {
         if !closing {
             self.file_end.observe_uncommitted();
         }
-        Ok(())
+        Ok(judged)
     }
 
     fn settle_pending(
@@ -875,6 +969,15 @@ impl EndChain<'_> {
             self.next_position,
             &mut |record, _| (budget.output.deliver)(EndEvent::Frame(record)),
         )?;
+        let judged = self
+            .carrier
+            .item(crate::v2::certification::admission::closing_commit(
+                &envelope,
+            ))
+            .map_or(0, |record| {
+                (budget.output.deliver)(EndEvent::Replaced(record));
+                1
+            });
         let wire = envelope.check_wire_with_link(link, self.registry);
         budget
             .visibility
@@ -901,9 +1004,14 @@ impl EndChain<'_> {
                     prepared.verdict(),
                 )
             } else {
-                checked_payload = budget
-                    .decode_errors
-                    .checked(envelope.check_payload(wire.payload, budget.payload))?;
+                let targets = self
+                    .direct
+                    .layered(self.base_direct, self.chain.next_ordinary());
+                checked_payload = budget.decode_errors.checked(envelope.check_payload_with(
+                    wire.payload,
+                    budget.payload,
+                    &targets,
+                ))?;
                 (
                     checked_payload.malformed,
                     ParityPayload::from(&checked_payload.state),
@@ -924,7 +1032,8 @@ impl EndChain<'_> {
             wire: malformed.filter(|_| kind != Some(FrameType::Parity)),
             ..FrameFindings::default()
         };
-        if let (Some(FrameType::Index), Some(decoded)) = (kind, decoded)
+        if let (Some(kind @ (FrameType::Index | FrameType::StructuralIndex)), Some(decoded)) =
+            (kind, decoded)
             && !forbidden
             && malformed.is_none()
             && link.state != LinkState::Broken
@@ -932,7 +1041,7 @@ impl EndChain<'_> {
             match index::check(
                 &envelope,
                 decoded,
-                self.registry,
+                (self.registry, kind == FrameType::StructuralIndex),
                 self.chain.head(),
                 self.chain.range(),
             ) {
@@ -969,7 +1078,10 @@ impl EndChain<'_> {
             }
         }
         let stopped = self.content_stopped;
-        self.content_stopped |= matches!(wire.unknown_type, Some(UnknownFrameType::Critical(_)));
+        self.content_stopped |= matches!(
+            wire.unknown(matches!(payload, ParityPayload::Verified)),
+            Some(UnknownFrameType::Critical(_))
+        );
         let mut parity_unknown = false;
         if kind == Some(FrameType::Parity) {
             let observation = self.parity.inspect_state(
@@ -994,7 +1106,22 @@ impl EndChain<'_> {
             findings.parity = Segment::report_parity(&mut self.spans, check);
         }
         let ordinary = self.chain.range().count().get() - 1;
-        let class = link.frame_class(envelope.transparent(), wire.frame_type);
+        if link.effective_identifier.is_some() {
+            self.direct
+                .record_owned(
+                    ordinary,
+                    &Observed {
+                        envelope: &envelope,
+                        malformed: malformed.is_some(),
+                        link: link.state,
+                        payload: ObservedPayload::from_verdict(verdict, decoded),
+                    },
+                )
+                .map_err(|error| {
+                    ReadFailure::Segment(crate::v2::SegmentCheckError::Payload(error))
+                })?;
+        }
+        let class = link.frame_class(envelope.transparent(), wire.frame_type, self.registry);
         let commit = self
             .chain
             .retain(link, claim, self.next_position, class)
@@ -1187,8 +1314,47 @@ impl EndChain<'_> {
         if suppression && fold == FrameFold::Folded {
             self.authentication.count_folded_suppression(authenticates);
         }
+        if fold == FrameFold::NotContent
+            && let Some(
+                kind @ (FrameType::StatePage
+                | FrameType::Executable
+                | FrameType::StringIndex
+                | FrameType::SourceIndex),
+            ) = kind
+            && malformed.is_none()
+            && link.state != LinkState::Broken
+            && (kind == FrameType::StatePage || decoded.is_some())
+            && let Some(failure) =
+                envelope.working_state_error(kind, decoded.unwrap_or_default(), self.registry)
+        {
+            let finding = ContentFinding::read(failure, kind.critical())?;
+            self.content_stopped |= finding.reason() == OpaqueReason::UnsupportedCritical;
+            findings.content = Some(finding);
+            fold = FrameFold::Opaque(finding.reason());
+        }
+        let mut armed = false;
+        if fold == FrameFold::NotContent
+            && kind == Some(FrameType::Certification)
+            && malformed.is_none()
+            && link.state != LinkState::Broken
+            && let Some(payload) = decoded
+        {
+            match Segment::admit_arrival(
+                (&self.opener, self.registry),
+                (extent.offset, self.next_position),
+                payload,
+            ) {
+                Ok(()) => armed = true,
+                Err(error) => {
+                    let finding = ContentFinding::read(ReadFailure::Content(error), true)?;
+                    findings.content = Some(finding);
+                    fold = FrameFold::Opaque(finding.reason());
+                }
+            }
+        }
         let result = FrameFoldResult {
             class,
+            closing_index: kind.is_some_and(FrameType::is_closing_index),
             authenticated: self.authentication.authenticated_frames(),
             segment: self.ordinal,
             position: self.next_position,
@@ -1201,12 +1367,15 @@ impl EndChain<'_> {
                 stored,
                 payload: verdict,
                 commit,
-                unknown_type: wire.unknown_type,
+                unknown_type: wire.unknown(matches!(payload, ParityPayload::Verified)),
             },
             findings,
             signatures: signature_checks,
             skipped_rebuilds,
         };
+        if armed {
+            self.carrier.arm(result.clone());
+        }
         if let Some(key) = pending_key {
             self.seals.wait(key, result, link.effective_identifier);
         } else {
@@ -1217,7 +1386,23 @@ impl EndChain<'_> {
             (budget.output.deliver)(EndEvent::Sealing(n));
         });
         self.seals.index_fold(kind, fold);
-        Ok(prior_omitted + newly_omitted + fold.left_out())
+        Ok(prior_omitted + judged + newly_omitted + fold.left_out())
+    }
+
+    /// At a declared end of the input, a certification still awaiting its
+    /// commit is misplaced. Delivers its replacement record and returns the
+    /// omissions that adds; the live placement is unchanged.
+    fn project_declared_end(
+        carrier: &crate::v2::certification::admission::Carrier,
+        output: &mut EndOutput<'_>,
+    ) -> u64 {
+        if !output.declared {
+            return 0;
+        }
+        carrier.at_declared_end().map_or(0, |record| {
+            (output.deliver)(EndEvent::Replaced(record));
+            1
+        })
     }
 }
 
@@ -1247,11 +1432,22 @@ fn recovery_damage(bytes: &[u8], offset: u64, length: u64) -> Result<Option<Tail
     }
 }
 
+/// Whether no registry reads the item as anything but opaque: it is neither a
+/// frame nor an opener, and it carries no signature work.
+fn opaque_item(item: Item<'_>) -> bool {
+    matches!(
+        item.classify(NonZeroU64::MAX),
+        Ok(ItemKind::Unknown(_)) | Err(_)
+    )
+}
+
 fn observed_item(bytes: &[u8]) -> Result<(Option<Item<'_>>, bool), ReadFailure> {
-    match Item::first(bytes) {
+    match Item::first_with_depth(bytes, crate::v2::NESTING_LIMIT) {
         Ok(item) => Ok((item, false)),
         Err(cause) => match cause.kind() {
-            DecodeErrorKind::Truncated => Ok((None, false)),
+            // An item deeper than the bound ends the walk of the held items
+            // at its first byte; the stream's stop records it.
+            DecodeErrorKind::Truncated | DecodeErrorKind::Depth { .. } => Ok((None, false)),
             DecodeErrorKind::Malformed(_) => Ok((None, true)),
             _ => Err(ReadFailure::Framing(cause)),
         },
@@ -1277,6 +1473,8 @@ struct Segment {
     seal: Seal,
     cadence: Option<Cadence>,
     profile_parity: Option<ParityCadence>,
+    carrier: crate::v2::certification::admission::Carrier,
+    direct: DirectPayloads<'static>,
 }
 
 /// Whether every segment before the live one ended sealed and undamaged, for
@@ -1353,7 +1551,7 @@ fn record_frame_end(
 ) {
     if commit.is_some_and(|check| check.valid) {
         end.observe_commit(authenticates);
-    } else if !transparent && kind != Some(FrameType::Index) {
+    } else if !transparent && !kind.is_some_and(FrameType::is_closing_index) {
         end.observe_uncommitted();
     }
 }
@@ -1520,6 +1718,7 @@ impl<'keys> Stream<'keys> {
             feed_failed: false,
             lost: None,
             complete_loss: None,
+            opaque_walk: None,
             last_scanned_end: 0,
             previous: None,
             legacy: None,
@@ -1529,12 +1728,15 @@ impl<'keys> Stream<'keys> {
             initial_recovery_refusal: None,
             past: RecordHasher::new_derive_key(UNIT_CONTEXT),
             item_past: RecordHasher::new_derive_key(UNIT_CONTEXT),
+            #[cfg(test)]
+            recovery_steps: 0,
         }
     }
 
     fn point(&self, end: bool) -> Point {
         let position = match self.stop {
             Some(Tail::ItemCount { offset, length, .. }) => offset + length,
+            Some(Tail::NestingDepth { offset, .. }) => offset + 1,
             Some(Tail::ReadFailed { offset, .. }) => offset,
             _ => {
                 if let Some(legacy) = &self.legacy {
@@ -1750,6 +1952,19 @@ impl<'keys> Stream<'keys> {
                     }
 
                     EndEvent::Frame(frame) => crate::v2::fields::push(&mut folds, frame),
+                    EndEvent::Replaced(frame) => {
+                        match folds
+                            .iter_mut()
+                            .rev()
+                            .find(|held| held.key() == frame.key())
+                        {
+                            Some(last) => {
+                                *last = frame;
+                                Ok(())
+                            }
+                            None => crate::v2::fields::push(&mut folds, frame),
+                        }
+                    }
                     EndEvent::Storage(finding) => crate::v2::fields::push(&mut storage, finding),
                     EndEvent::ItemFinding(item) => crate::v2::fields::push(&mut items, item),
                     EndEvent::SegmentRecoveryRefusal(refusal) => {
@@ -1812,6 +2027,9 @@ impl<'keys> Stream<'keys> {
     fn observe_point_with(&self, output: &mut EndOutput<'_>) -> Result<Observation, ReadFailure> {
         self.context.work.admitted()?;
         output.end &= !matches!(self.stop, Some(Tail::ReadFailed { .. }));
+        output.declared = output.end
+            && self.stop.is_none()
+            && self.input.prefix.start() == self.input.prefix.end();
         let mut budget = self.context.payload.clone();
         let recovery = self.project_recovery(&mut budget, output)?;
         let mut observation = match recovery.and_then(|recovery| recovery.projection) {
@@ -1847,8 +2065,10 @@ impl<'keys> Stream<'keys> {
         budget: &mut PayloadBudget,
         output: &mut EndOutput<'_>,
     ) -> Result<Option<EndRecovery>, ReadFailure> {
-        if matches!(self.stop, Some(Tail::ItemCount { .. }))
-            || self.legacy.is_some()
+        if matches!(
+            self.stop,
+            Some(Tail::ItemCount { .. } | Tail::NestingDepth { .. })
+        ) || self.legacy.is_some()
             || self.lost.is_some()
         {
             return Ok(None);
@@ -1927,6 +2147,7 @@ impl<'keys> Stream<'keys> {
         if !pending {
             if let Some(segment) = &self.segment {
                 (output.deliver)(EndEvent::SegmentProgress(segment.progress(None)));
+                point.left_out += EndChain::project_declared_end(&segment.carrier, output);
             }
             if let Some(record) = self
                 .segment
@@ -1994,6 +2215,8 @@ impl<'keys> Stream<'keys> {
                     point.left_out += 1;
                     (budget.output.deliver)(EndEvent::Frame(record));
                 }
+                point.left_out +=
+                    EndChain::project_declared_end(&scope.carrier, &mut budget.output);
                 point.committed_frames = scope.chain.committed();
                 point.uncommitted_tail = scope.chain.tail().map(|tail| (scope.ordinal, tail));
                 point.authentication = Some(scope.authentication.summary(scope.ordinal));
@@ -2006,7 +2229,7 @@ impl<'keys> Stream<'keys> {
         };
         let mut next_ordinal = self.next_ordinal;
         point.left_out = self.left_out;
-        let held = (!loss.run.needs_witness())
+        let held = (!loss.run.needs_witness() && !loss.held_opaque)
             .then(|| loss.held.whole())
             .flatten();
         let first = held.unwrap_or_default();
@@ -2043,7 +2266,8 @@ impl<'keys> Stream<'keys> {
                         )?;
                     }
                 } else if let (Some(scope), Some(envelope)) = (&mut scope, envelope) {
-                    let link = envelope.check_link(scope.chain.head(), witness.as_ref());
+                    let link =
+                        envelope.check_link(scope.chain.head(), witness.as_ref(), scope.registry);
                     point.left_out += scope.retain(
                         envelope,
                         link,
@@ -2053,7 +2277,8 @@ impl<'keys> Stream<'keys> {
                         EndExtent::kept(&item.prefix, self.span_in_flight),
                     )?;
                 } else if let Some(state) = item.elided_opener() {
-                    if let Some(previous) = scope.take() {
+                    if let Some(mut previous) = scope.take() {
+                        point.left_out += previous.judge_segment_end(&mut budget.output);
                         previous.project_progress(&mut budget.output, None);
                         budget
                             .output
@@ -2079,6 +2304,7 @@ impl<'keys> Stream<'keys> {
                     .and_then(|s| item.storage_claim(s.registry).map(|claim| (s, claim)))
                 {
                     let prefix = &item.prefix;
+                    point.left_out += scope.judge_item(&mut budget.output);
                     scope.storage.hint(
                         prefix.start(),
                         prefix.end() - prefix.start(),
@@ -2089,7 +2315,7 @@ impl<'keys> Stream<'keys> {
                 } else if let Some(scope) = &mut scope {
                     let extent = EndExtent::kept(&item.prefix, self.span_in_flight);
                     let classification = Item::classify_prefix(item.prefix.bytes(), scope.registry);
-                    scope.opaque(
+                    point.left_out += scope.opaque(
                         extent,
                         Item::prefix_names_closing_hint(item.prefix.bytes()),
                         opaque_classification(classification)?,
@@ -2204,7 +2430,7 @@ impl<'keys> Stream<'keys> {
     ) -> Result<u64, ReadFailure> {
         if let Some(frame) = frame {
             if let Some(scope) = scope {
-                let link = frame.check_link(scope.chain.head(), witness);
+                let link = frame.check_link(scope.chain.head(), witness, scope.registry);
                 return scope.retain(
                     frame,
                     link,
@@ -2223,7 +2449,7 @@ impl<'keys> Stream<'keys> {
             }
             return Ok(0);
         }
-        let prior_omitted = if let Some(scope) = scope.as_mut() {
+        let mut prior_omitted = if let Some(scope) = scope.as_mut() {
             scope.seals.before(
                 scope.registry,
                 None,
@@ -2241,6 +2467,7 @@ impl<'keys> Stream<'keys> {
             Ok(ItemKind::Resync) => Header::decode_resync(item),
             Ok(kind @ (ItemKind::Offsets | ItemKind::Locator | ItemKind::SnapshotLocator)) => {
                 if let Some(scope) = scope {
+                    prior_omitted += scope.judge_item(&mut budget.output);
                     scope
                         .storage
                         .item(extent.offset, item, kind, &mut |f| budget.output.storage(f))?;
@@ -2250,7 +2477,7 @@ impl<'keys> Stream<'keys> {
             }
             classification => {
                 if let Some(scope) = scope {
-                    scope.opaque(
+                    prior_omitted += scope.opaque(
                         extent,
                         item.names_closing_hint(),
                         opaque_classification(classification)?,
@@ -2260,7 +2487,8 @@ impl<'keys> Stream<'keys> {
                 return Ok(prior_omitted + u64::from(*next_ordinal != 0));
             }
         };
-        if let Some(previous) = scope.as_ref() {
+        if let Some(previous) = scope.as_mut() {
+            prior_omitted += previous.judge_segment_end(&mut budget.output);
             previous.project_progress(&mut budget.output, None);
             budget
                 .output
@@ -2307,7 +2535,7 @@ impl<'keys> Stream<'keys> {
             extent.record(&mut spans, true)?;
             Some(EndChain {
                 seals: Seals::new(header.canonical().map(|_| (extent.offset, extent.length))),
-                chain: Chain::new(opener),
+                chain: Chain::new(opener, header.registry_version()),
                 lineage_ordinal: header.lineage().map(|lineage| lineage.ordinal.get()),
                 registry: header.registry_version(),
                 ordinal,
@@ -2323,6 +2551,9 @@ impl<'keys> Stream<'keys> {
                 storage: Storage::new(extent.length, stream)?,
                 cadence: stream.then(Cadence::default),
                 profile_parity: stream.then(ParityCadence::default),
+                base_direct: &NO_PAYLOADS,
+                direct: DirectPayloads::new(header.registry_version(), 0),
+                carrier: crate::v2::certification::admission::Carrier::default(),
             })
         } else {
             None
@@ -2480,6 +2711,7 @@ impl<'keys> Stream<'keys> {
                     }
 
                     Event::Fold(frame) => (output.deliver)(EndEvent::Frame(frame)),
+                    Event::FoldReplaced(frame) => (output.deliver)(EndEvent::Replaced(frame)),
                     Event::Storage { finding, .. } => output.storage(finding),
                     Event::UncommittedTail { segment, tail } => {
                         (output.deliver)(EndEvent::UncommittedTail(segment, tail));
@@ -2646,6 +2878,7 @@ impl<'keys> Stream<'keys> {
                     previous_heals: false,
                     witness_span: None,
                     charged_boundary: None,
+                    held_opaque: false,
                 };
                 self.apply_complete_recovery(loss, start, at, recovered, emit)?;
                 Ok(true)
@@ -2846,7 +3079,13 @@ impl<'keys> Stream<'keys> {
         loop {
             self.promote_fresh()?;
             if let Some(mut job) = self.replays.pop() {
+                if let Some(continuation) = job.continuation.take()
+                    && self.continue_held_run(&mut job, *continuation, emit)?
+                {
+                    continue;
+                }
                 let left = self.consume_step(&job.bytes[job.at..], true, emit)?.len();
+                self.count_recovery_steps((job.bytes.len() - job.at - left) as u64);
                 job.at = job.bytes.len() - left;
                 if job.at < job.bytes.len() {
                     // The slot the pop freed holds it again.
@@ -2864,11 +3103,116 @@ impl<'keys> Stream<'keys> {
     /// Queue `bytes` from offset `at` to be read before everything that
     /// follows the current step. Queued bytes are read in the order queued.
     fn defer(&mut self, bytes: Vec<u8>, at: usize) -> Result<(), ReadFailure> {
+        self.defer_continued(bytes, at, None)
+    }
+
+    fn defer_continued(
+        &mut self,
+        bytes: Vec<u8>,
+        at: usize,
+        continuation: Option<Box<Continuation>>,
+    ) -> Result<(), ReadFailure> {
         if at < bytes.len() {
             self.fresh.try_reserve(1)?;
-            self.fresh.push(Replay { bytes, at });
+            self.fresh.push(Replay {
+                bytes,
+                at,
+                continuation,
+            });
         }
         Ok(())
+    }
+
+    /// Let the held run of a failed witness take over the walk and buffer
+    /// of the run before it, when it stands exactly where that walk passed.
+    /// Returns whether the replay was taken over; otherwise it is read as
+    /// usual.
+    fn continue_held_run(
+        &mut self,
+        job: &mut Replay,
+        continuation: Continuation,
+        emit: &mut impl FnMut(Event<'_>),
+    ) -> Result<bool, ReadFailure> {
+        if self.lost.is_some() || self.stop.is_some() || self.legacy.is_some() {
+            return Ok(false);
+        }
+        let Some(loss) = self.complete_loss.as_mut() else {
+            return Ok(false);
+        };
+        let Continuation {
+            run,
+            start,
+            head,
+            resume,
+        } = continuation;
+        let at = start + (job.at - head) as u64;
+        let held_start = loss.held.start();
+        let Some(head) = held_start
+            .checked_sub(start)
+            .and_then(|skip| usize::try_from(skip).ok())
+            .and_then(|skip| head.checked_add(skip))
+            .filter(|&head| head <= job.bytes.len())
+        else {
+            return Ok(false);
+        };
+        let taken = (job.bytes.len() - head) as u64;
+        if at != resume
+            || loss.held.end() != resume
+            || loss.held.whole().is_none()
+            || taken > loss.held.cap()
+        {
+            return Ok(false);
+        }
+        let Some(run) = run
+            .continued(&loss.run, resume)
+            .filter(|run| held_start.checked_add(taken) == Some(run.position()))
+        else {
+            return Ok(false);
+        };
+        loss.run = run;
+        loss.held = KeptPrefix::adopt(
+            held_start,
+            loss.held.cap(),
+            core::mem::take(&mut job.bytes),
+            head,
+        );
+        // The prefix result at the boundary the continued run stands at is
+        // paid for before the decision delivers an item of it.
+        self.charge_loss_boundary()?;
+        // Proof: this function returned early above unless `complete_loss`
+        // was `Some`, and `charge_loss_boundary` only borrows the loss.
+        let loss = self
+            .complete_loss
+            .as_ref()
+            .expect("the continued run is holding input");
+        if loss.run.decision(false) != RunDecision::Waiting {
+            // Proof: the borrow above found the loss, and nothing between it
+            // and this take clears it.
+            let loss = self
+                .complete_loss
+                .take()
+                .expect("the continued run has reached its decision");
+            self.decide_complete_loss(loss, emit)?;
+        }
+        Ok(true)
+    }
+
+    /// Count the byte steps that recovery spends on held and replayed input.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            clippy::needless_pass_by_ref_mut,
+            reason = "counted only in tests"
+        )
+    )]
+    const fn count_recovery_steps(&mut self, steps: u64) {
+        #[cfg(test)]
+        {
+            self.recovery_steps += steps;
+        }
+        #[cfg(not(test))]
+        let _ = steps;
     }
 
     fn defer_copy(&mut self, bytes: &[u8]) -> Result<(), ReadFailure> {
@@ -2901,7 +3245,11 @@ impl<'keys> Stream<'keys> {
             if !replayed {
                 self.release_settled_ledger();
             }
-            if matches!(self.stop, Some(Tail::ReadFailed { .. })) {
+            // P1-118: no byte after the refused one is read or delimited.
+            if matches!(
+                self.stop,
+                Some(Tail::ReadFailed { .. } | Tail::NestingDepth { .. })
+            ) {
                 return Ok(&bytes[bytes.len()..]);
             }
             if let Some(legacy) = &mut self.legacy {
@@ -2967,6 +3315,12 @@ impl<'keys> Stream<'keys> {
                 InputStep::Lost(_, error) if matches!(error.kind(), DecodeErrorKind::TooLong) => {
                     return Err(ReadFailure::Framing(error));
                 }
+                InputStep::Lost(_, error)
+                    if matches!(error.kind(), DecodeErrorKind::Depth { .. }) =>
+                {
+                    self.stop_at_nesting(&error, self.input.prefix.start());
+                    return Ok(&bytes[bytes.len()..]);
+                }
                 InputStep::Lost(consumed, _) => {
                     self.begin_loss(restart.as_ref(), emit)?;
                     bytes = &bytes[consumed..];
@@ -2989,6 +3343,17 @@ impl<'keys> Stream<'keys> {
             }
         }
         Ok(bytes)
+    }
+
+    /// End the read at the first item deeper than the nesting bound.
+    fn stop_at_nesting(&mut self, error: &purrdf_lex::cbor::StructuralError, boundary: u64) {
+        if self.stop.is_none() {
+            self.stop = Some(Tail::NestingDepth {
+                offset: error.offset(),
+                boundary,
+                count: crate::v2::NESTING_LIMIT as u64 + 1,
+            });
+        }
     }
 
     /// Drop the ledger of charged operations once no frame is held and no
@@ -3357,13 +3722,12 @@ impl<'keys> Stream<'keys> {
                 .unwrap_or_else(|| segment.chain.head());
             let link = links
                 .current
-                .unwrap_or_else(|| envelope.check_link(predecessor, None));
+                .unwrap_or_else(|| envelope.check_link(predecessor, None, segment.registry));
             let wire = envelope.check_wire_with_link(link, segment.registry);
-            if wire.malformed.is_some()
-                || wire.parity_envelope_damaged
-                || (wire.link.state == LinkState::Broken && !Chain::can_hold(wire.link))
+            if wire.framing_damaged() || (wire.framing_link_broken() && !Chain::can_hold(wire.link))
             {
                 let stored = capture.stored_check(segment.registry);
+                let targets = segment.direct.before(segment.chain.next_ordinary());
                 let payload =
                     self.context
                         .decode_errors
@@ -3371,6 +3735,7 @@ impl<'keys> Stream<'keys> {
                             wire.payload,
                             stored,
                             &mut self.context.payload,
+                            &targets,
                         ))?;
                 let payload = PendingPayload::save(payload);
                 let kind = wire.kind;
@@ -3522,9 +3887,86 @@ impl<'keys> Stream<'keys> {
             return Ok(());
         }
         loss.charged_boundary = Some(boundary);
+        let held = (!loss.run.needs_witness())
+            .then(|| loss.held.whole())
+            .flatten();
+        let Some(held) = held else {
+            return self.charge_observation(false);
+        };
+        // Items that no registry reads as a frame or an opener add no charge
+        // to a loss: the lookahead that the previous loss read is not read
+        // again, and only bytes after it are.
+        let start = loss.held.start();
+        let mut run = match self.opaque_walk {
+            Some(run) if run.from == start => Some(run),
+            Some(run) if run.from + run.first_length == start && start <= run.through => {
+                Some(OpaqueWalk {
+                    from: start,
+                    first_length: 0,
+                    through: run.through,
+                })
+            }
+            _ => None,
+        };
+        let mut offset = run.map_or(start, |run| run.through);
+        let mut opaque = true;
+        let mut steps = 0;
+        // Held bytes that a run already read are not read again, and the run
+        // may reach beyond the bytes held so far.
+        if let Some(read) = offset
+            .checked_sub(start)
+            .and_then(|read| usize::try_from(read).ok())
+            .filter(|&read| read < held.len())
+        {
+            let mut rest = &held[read..];
+            while let (Some(item), _) = observed_item(rest)? {
+                if !opaque_item(item) {
+                    opaque = false;
+                    break;
+                }
+                let length = item.bytes().len();
+                steps += length as u64;
+                offset += length as u64;
+                rest = &rest[length..];
+            }
+        }
+        self.opaque_walk = opaque.then(|| {
+            let mut run = run.take().unwrap_or(OpaqueWalk {
+                from: start,
+                first_length: 0,
+                through: start,
+            });
+            run.through = offset;
+            if run.first_length == 0 && offset > start {
+                run.first_length = Item::first(held)
+                    .ok()
+                    .flatten()
+                    .map_or(0, |item| item.bytes().len() as u64);
+            }
+            run
+        });
+        self.count_recovery_steps(steps);
+        self.charge_observation(opaque)
+    }
+
+    fn charge_observation(&mut self, held_opaque: bool) -> Result<(), ReadFailure> {
+        if let Some(loss) = &mut self.complete_loss {
+            loss.held_opaque = held_opaque;
+        }
+        let walked = self
+            .complete_loss
+            .as_ref()
+            .map_or(0, |loss| loss.held.bytes().len() as u64);
+        if !held_opaque {
+            self.count_recovery_steps(walked);
+        }
         let mut discard = |_: EndEvent| {};
         let mut output = EndOutput::at_point(false, &mut discard);
-        self.observe_point_with(&mut output)?;
+        let observed = self.observe_point_with(&mut output);
+        if let Some(loss) = &mut self.complete_loss {
+            loss.held_opaque = false;
+        }
+        observed?;
         if let Some(spent) = output.spent.take() {
             self.context.work.resume(spent)?;
         }
@@ -3544,6 +3986,7 @@ impl<'keys> Stream<'keys> {
             previous_heals,
             witness_span: None,
             charged_boundary: None,
+            held_opaque: false,
         }
     }
 
@@ -3563,16 +4006,39 @@ impl<'keys> Stream<'keys> {
             .complete_loss
             .as_mut()
             .expect("the complete run is holding input");
-        let consumed = loss.run.advance(bytes).map_err(ReadFailure::Framing)?;
+        let (consumed, outcome) = loss.run.advance(bytes);
+        // The first item at depth `NESTING_LIMIT + 1` ends the read at its
+        // first byte, in a loss as in the live walk. The complete items the
+        // run moved past before that item are retained and charged first.
+        let depth = match outcome {
+            Ok(()) => None,
+            Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => Some(error),
+            Err(error) => return Err(ReadFailure::Framing(error)),
+        };
         loss.held.append(&bytes[..consumed])?;
-        // The prefix result at this boundary is paid for before the decision
-        // delivers an item of it.
+        self.count_recovery_steps(consumed as u64);
+        // The prefix result at each boundary is paid for before the decision
+        // delivers an item of it, or before a nesting stop is recorded.
         self.charge_loss_boundary()?;
+        if let Some(error) = depth {
+            let boundary = self
+                .complete_loss
+                .as_ref()
+                .expect("the complete run is holding input")
+                .run
+                .last_complete_boundary();
+            self.stop_at_nesting(&error, boundary);
+            return Ok(&bytes[bytes.len()..]);
+        }
+        // Proof: the same function borrowed the loss mutably above with its
+        // own `expect`, and `charge_loss_boundary` only borrows it.
         let loss = self
             .complete_loss
             .as_ref()
             .expect("the complete run is holding input");
         if loss.run.decision(false) != RunDecision::Waiting {
+            // Proof: the borrow above found the loss, and nothing between it
+            // and this take clears it.
             let loss = self
                 .complete_loss
                 .take()
@@ -3598,7 +4064,7 @@ impl<'keys> Stream<'keys> {
         frame.map_or((predecessor, None), |frame| {
             let link = links
                 .current
-                .unwrap_or_else(|| frame.check_link(&predecessor, None));
+                .unwrap_or_else(|| frame.check_link(&predecessor, None, segment.registry));
             let alternate = if Chain::can_hold(link) {
                 link.computed_identifier
             } else {
@@ -3647,6 +4113,10 @@ impl<'keys> Stream<'keys> {
             InputStep::Complete(consumed) => (consumed, true),
             InputStep::Lost(_, cause) if matches!(cause.kind(), DecodeErrorKind::TooLong) => {
                 return Err(ReadFailure::Framing(cause));
+            }
+            InputStep::Lost(_, cause) if matches!(cause.kind(), DecodeErrorKind::Depth { .. }) => {
+                self.stop_at_nesting(&cause, self.input.prefix.start());
+                return Ok(&bytes[bytes.len()..]);
             }
             InputStep::Lost(consumed, _) => (consumed, false),
         };
@@ -3764,6 +4234,10 @@ impl<'keys> Stream<'keys> {
             loss.run
                 .scan(start, [before, failed, held], past, &mut budget, None)
         });
+        let scanned = match &scan {
+            Some(Ok((at, _))) => at - start,
+            _ => 0,
+        };
         match scan {
             Some(Ok((at, Some(recovered)))) => {
                 self.context.payload = budget;
@@ -3796,7 +4270,27 @@ impl<'keys> Stream<'keys> {
             }
             FailedFrame::BrokenLink => self.settle_pending(None, emit)?,
         }
-        self.defer(loss.held.into_bytes(), 0)
+        self.count_recovery_steps(scanned);
+        let held_start = loss.held.start();
+        let resume = loss
+            .held
+            .whole()
+            .and_then(|held| loss.run.following_item_end(held_start, held));
+        let (bytes, head) = loss.held.into_replay();
+        let Some(resume) = resume else {
+            return self.defer(bytes, head);
+        };
+        // The witness and the item after it are read as usual. A failed
+        // witness's own run then takes over the rest.
+        let split = head + (resume - held_start) as usize;
+        self.defer_copy(&bytes[head..split])?;
+        let continuation = try_boxed(Continuation {
+            run: loss.run,
+            start: held_start,
+            head,
+            resume,
+        })?;
+        self.defer_continued(bytes, split, Some(continuation))
     }
 
     fn apply_complete_recovery(
@@ -3874,7 +4368,8 @@ impl<'keys> Stream<'keys> {
         {
             let length = prefix.whole().ok_or(ReadFailure::MissingContent)?.len();
             let skip = at.saturating_sub(prefix.start()).min(length as u64) as usize;
-            self.defer(prefix.into_bytes(), skip)?;
+            let (bytes, head) = prefix.into_replay();
+            self.defer(bytes, head + skip)?;
         }
         Ok(())
     }
@@ -3964,6 +4459,7 @@ impl<'keys> Stream<'keys> {
                             envelope.payload_wire(segment.registry),
                             stored,
                             &mut self.context.payload,
+                            &segment.direct.before(segment.chain.next_ordinary()),
                         ),
                     )?),
                 };
@@ -4037,6 +4533,7 @@ impl<'keys> Stream<'keys> {
         if let Some(claim) = storage_claim
             && let Some(segment) = &mut self.segment
         {
+            self.left_out += segment.judge_placement(false, emit);
             segment
                 .storage
                 .hint(start, prefix.end() - start, claim, |finding| {
@@ -4082,7 +4579,7 @@ impl<'keys> Stream<'keys> {
                     _ => return Err(ReadFailure::MissingContent),
                 };
                 let segment = self.segment.as_mut().ok_or(ReadFailure::MissingContent)?;
-                segment.opaque_item(&prefix, span_start, opaque, emit)?;
+                self.left_out += segment.opaque_item(&prefix, span_start, opaque, emit)?;
             }
             self.left_out += 1;
             self.previous = Some(KeptItem {
@@ -4119,7 +4616,7 @@ impl<'keys> Stream<'keys> {
                     .segment
                     .as_mut()
                     .ok_or(ReadFailure::Classification(reason))?;
-                segment.opaque_item(&prefix, span_start, Err(reason), emit)?;
+                self.left_out += segment.opaque_item(&prefix, span_start, Err(reason), emit)?;
                 self.left_out += 1;
                 self.previous = Some(KeptItem {
                     prefix,
@@ -4135,9 +4632,11 @@ impl<'keys> Stream<'keys> {
             _ => {
                 if let Some(segment) = self.segment.as_mut() {
                     if let ItemKind::Unknown(code) = kind {
-                        segment.opaque_item(&prefix, span_start, Ok(code), emit)?;
+                        self.left_out +=
+                            segment.opaque_item(&prefix, span_start, Ok(code), emit)?;
                         self.left_out += 1;
                     } else {
+                        self.left_out += segment.judge_placement(false, emit);
                         segment.storage.item(start, item, kind, |finding| {
                             emit(Event::Storage {
                                 segment: segment.ordinal,
@@ -4280,7 +4779,7 @@ impl<'keys> Stream<'keys> {
             lineage_ordinal: opener.lineage().map(|lineage| lineage.ordinal.get()),
             registry,
             next_position: 1,
-            chain: Chain::new(identifier),
+            chain: Chain::new(identifier, registry),
             content: Content::new(ordinal, registry),
             parity: ParityHistory::new(identifier),
             spans,
@@ -4292,6 +4791,8 @@ impl<'keys> Stream<'keys> {
             seal: Seal::Open,
             cadence: stream.then(Cadence::default),
             profile_parity: stream.then(ParityCadence::default),
+            carrier: crate::v2::certification::admission::Carrier::default(),
+            direct: DirectPayloads::new(registry, 0),
         };
         self.segment = Some(try_boxed(segment)?);
         emit(Event::Opener(observation));
@@ -4342,7 +4843,8 @@ impl<'keys> Stream<'keys> {
         if preceding_damage.is_some() {
             self.earlier = Earlier::Unsealed;
         }
-        if let Some(previous) = self.segment.take() {
+        if let Some(mut previous) = self.segment.take() {
+            self.left_out += previous.judge_segment_end(emit);
             if previous.seal.end().is_none() {
                 self.earlier = Earlier::Unsealed;
             }
@@ -4377,195 +4879,6 @@ impl<'keys> Stream<'keys> {
         let ordinal = self.next_ordinal;
         self.next_ordinal += 1;
         ordinal
-    }
-}
-
-impl Segment {
-    fn progress(&self, damage: Option<Tail>) -> SegmentProgress {
-        segment_progress(
-            self.ordinal,
-            &self.chain,
-            &self.authentication,
-            &self.spans,
-            damage,
-        )
-    }
-
-    fn emit_publication(&self, end: u64, emit: &mut impl FnMut(Event<'_>)) {
-        if let Some((valid_end, catalog)) = self.storage.snapshot.publication()
-            && valid_end == end
-        {
-            emit(Event::SnapshotPublication {
-                segment: self.ordinal,
-                end,
-                catalog,
-            });
-        }
-    }
-    fn opaque_item(
-        &mut self,
-        prefix: &KeptPrefix,
-        span_start: Option<u64>,
-        classification: Result<u64, MalformedReason>,
-        emit: &mut impl FnMut(Event<'_>),
-    ) -> Result<(), ReadFailure> {
-        let segment = self.ordinal;
-        let position = self.next_position;
-        let offset = prefix.start();
-        let length = prefix.end() - offset;
-        self.storage.frame(offset, length, None, |finding| {
-            emit(Event::Storage { segment, finding });
-        })?;
-        let extent = EndExtent::kept(prefix, span_start);
-        if let Some(profile) = &mut self.profile_parity
-            && let Some(missing) = profile.advance(position, extent.logical_span(&self.spans))
-        {
-            self.storage.hold_missing_spans(missing);
-        }
-        extent.record(&mut self.spans, false)?;
-        self.content.mark_doubt();
-        if Item::prefix_names_closing_hint(prefix.bytes()) {
-            self.seal = self.seal.after_closing_hint(prefix.end());
-        } else {
-            self.file_end.observe_uncommitted();
-            self.seal = Seal::Open;
-        }
-        self.next_position += 1;
-        emit(Event::ItemFinding(ItemFinding {
-            segment,
-            position,
-            offset,
-            length,
-            classification,
-        }));
-        match classification {
-            Ok(code) => emit(Event::UnknownItem {
-                segment,
-                position,
-                offset,
-                code,
-            }),
-            Err(reason) => emit(Event::Opaque {
-                segment,
-                position,
-                offset,
-                reason,
-            }),
-        }
-        Ok(())
-    }
-
-    fn end_chain(&self) -> Result<EndChain<'_>, ReadFailure> {
-        Ok(EndChain {
-            seals: self.seals.snapshot()?,
-            chain: self.chain.clone(),
-            lineage_ordinal: self.lineage_ordinal,
-            registry: self.registry,
-            ordinal: self.ordinal,
-            next_position: self.next_position,
-            opener: self.opener,
-            authentication: self.authentication.clone(),
-            parity: ParityHistory::new(self.opener),
-            preceding_parity: Some(&self.parity),
-            content_stopped: self.content_stopped,
-            content: self.content.suffix(),
-            spans: self.spans.snapshot()?,
-            file_end: self.file_end,
-            storage: self.storage.snapshot(),
-            cadence: self.cadence,
-            profile_parity: self.profile_parity,
-        })
-    }
-
-    fn reject_content(
-        &mut self,
-        frame: &FrameEnvelope<'_>,
-        position: u64,
-        failure: ReadFailure,
-        emit: &mut impl FnMut(Event<'_>),
-    ) -> Result<ContentFinding, ReadFailure> {
-        let segment = self.ordinal;
-        let critical = frame.read_field(FrameField::Critical).boolean()?;
-        let finding = ContentFinding::read(failure, critical)?;
-        match finding {
-            ContentFinding::Malformed(cause) => emit(Event::MalformedContent {
-                segment,
-                position,
-                cause,
-            }),
-            ContentFinding::Unknown { kind, offset } => {
-                self.content_stopped |= matches!(kind, UnknownFrameType::Critical(_));
-                emit(Event::UnknownContent {
-                    segment,
-                    position,
-                    kind,
-                    offset,
-                });
-            }
-            ContentFinding::FormedCapacity(requested_total) => emit(Event::FormedCapacity {
-                segment,
-                position,
-                requested_total,
-            }),
-        }
-        Ok(finding)
-    }
-
-    fn report_parity(
-        spans: &mut SpanHistory<'_>,
-        check: ParityCheck<'_>,
-    ) -> [Option<ParityFindingKind>; 4] {
-        use ParityFindingKind as Kind;
-        let mut findings = [None; 4];
-        let mut slots = findings.iter_mut();
-        let mut report = |finding| {
-            *slots
-                .next()
-                .expect("a parity check reports at most four findings") = Some(finding);
-        };
-        if !matches!(check, ParityCheck::UnknownGeometry { .. }) {
-            spans.judged_parity();
-        }
-        match check {
-            ParityCheck::Damaged => report(Kind::Damaged),
-            ParityCheck::Unchecked(refusal) => report(Kind::Unchecked(refusal)),
-            ParityCheck::UnknownGeometry { code, report: true } => {
-                report(Kind::UnknownGeometry(code));
-            }
-            ParityCheck::UnknownGeometry { .. } => {}
-            ParityCheck::Table {
-                table,
-                payload_damaged,
-            } => {
-                if payload_damaged {
-                    report(Kind::Damaged);
-                }
-                if !spans.placement(&table) {
-                    report(Kind::Stale);
-                    return findings;
-                }
-                let Some((mismatches, unexplained)) = spans.check(&table) else {
-                    return findings;
-                };
-                let data = mismatches.data_shards().count();
-                let parity = mismatches.parity_shards().count();
-                if data != 0 {
-                    report(Kind::DataMismatch(data));
-                }
-                if parity != 0 {
-                    report(Kind::ParityMismatch(parity));
-                }
-                if unexplained != 0 {
-                    if unexplained == data {
-                        report(Kind::Stale);
-                        return findings;
-                    }
-                    report(Kind::Unexplained(unexplained));
-                }
-                spans.use_span(table.span().end);
-            }
-        }
-        findings
     }
 }
 

@@ -157,8 +157,9 @@ where
         for index in 0..placed.covered.len() {
             let covered = placed.covered[index];
             if covered.kind == FrameType::Terms {
-                let frame = self.fetch(placed, covered)?;
-                dictionary.terms(covered.item, &frame, placed.registry)?;
+                let fetched = self.fetch(placed, covered)?;
+                let frame = placed.frame(&fetched);
+                dictionary.terms(covered.item, frame, placed.registry)?;
             }
         }
         let mut claims = GraphClaims::new(&placed.claims.graphs, &placed.covered, |id| {
@@ -170,7 +171,8 @@ where
             if !claims.selects(ordinal, covered.kind)? {
                 continue;
             }
-            let frame = self.fetch(placed, covered)?;
+            let fetched = self.fetch(placed, covered)?;
+            let frame = placed.frame(&fetched);
             let header = RowHeader::read_verified(covered.kind, frame.content(), placed.registry)
                 .ok_or(Stop::Unknown(RangeReason::Payload))?
                 .map_err(Stop::content_error)?;
@@ -230,7 +232,8 @@ where
             if covered.kind != FrameType::Suppress {
                 continue;
             }
-            let frame = self.fetch(placed, covered)?;
+            let fetched = self.fetch(placed, covered)?;
+            let frame = placed.frame(&fetched);
             let mut content = frame.content();
             content.record(1)?;
             let count = content.uint()?;

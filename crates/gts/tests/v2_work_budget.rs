@@ -879,20 +879,50 @@ fn assert_settled_together(file: &SealedAndSigned, held: u64, healing: u64) {
             delivered.0 == delivered.1,
             "credit {credit} delivered the frame at {held} and not the frame at {healing}, or the reverse"
         );
-        if !delivered.0
-            && matches!(
-                read.stop,
-                Some(
-                    StageTag::SealedKeyResolution
-                        | StageTag::SealedOpening
-                        | StageTag::SignatureVerification
-                )
+        let at_boundary = matches!(
+            read.stop,
+            Some(
+                StageTag::SealedKeyResolution
+                    | StageTag::SealedOpening
+                    | StageTag::SignatureVerification
             )
-        {
+        );
+        // A stop counts for the boundary only once the frame before the held
+        // frame is delivered: a stop at an earlier sealed frame is not one.
+        if !delivered.0 && at_boundary && read.positions.contains(&(held - 1)) {
             stopped_between += 1;
         }
     }
     assert!(stopped_between > 0, "a short credit stops at the boundary");
+    let threshold = (0..=total)
+        .find(|credit| {
+            file.forward(&[], *credit, &sealing)
+                .positions
+                .contains(&healing)
+        })
+        .expect("the whole credit delivers the healing frame");
+    let below = file.forward(&[], threshold - 1, &sealing);
+    assert!(
+        !below.positions.contains(&held) && !below.positions.contains(&healing),
+        "one credit below the healer's debit delivers neither frame"
+    );
+    assert!(
+        matches!(
+            below.stop,
+            Some(
+                StageTag::SealedKeyResolution
+                    | StageTag::SealedOpening
+                    | StageTag::SignatureVerification
+            )
+        ) && below.positions.contains(&(held - 1)),
+        "one credit below the healer's debit stops at the boundary: {:?}",
+        below.stop
+    );
+    let exact = file.forward(&[], threshold, &sealing);
+    assert!(
+        exact.positions.contains(&held) && exact.positions.contains(&healing),
+        "the exact threshold delivers both frames"
+    );
     assert!(
         file.forward(&[], total, &sealing)
             .positions
@@ -945,17 +975,27 @@ fn a_held_sealed_frame_is_charged_to_the_payload_budget_before_its_healer() {
             .unwrap();
         states
     };
+    use purrdf_gts::v2::forward::{FrameFold, OpaqueReason};
+    let sealed = |states: &[(u64, FrameFold)]| {
+        states
+            .iter()
+            .find(|(position, _)| *position == 2)
+            .map(|(_, state)| *state)
+    };
     let mut refused = 0;
     for budget in 0..2048 {
         let expected = states(&intact, budget);
         refused += usize::from(
-            expected
-                .iter()
-                .any(|(_, state)| *state != purrdf_gts::v2::forward::FrameFold::Folded),
+            sealed(&expected) == Some(FrameFold::Opaque(OpaqueReason::ExceedsCapacity)),
         );
         assert_eq!(states(&healed, budget), expected, "budget {budget}");
     }
-    assert!(refused > 0, "a small budget refuses a frame");
+    assert!(refused > 0, "a small budget refuses the sealed frame");
+    assert_eq!(
+        sealed(&states(&intact, 2047)),
+        Some(FrameFold::Folded),
+        "a large enough budget folds the sealed frame"
+    );
 }
 
 /// A keys frame that is held for its link is decided at the boundary of the

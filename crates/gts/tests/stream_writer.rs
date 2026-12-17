@@ -66,7 +66,7 @@ fn canonical_payload_reserves_frame_depth_and_preserves_float_identity() {
     use purrdf_lex::cbor::{DecodeErrorKind, Limits};
 
     let mut writer = Writer::new(PROFILE);
-    let mut nested = vec![0x81; Limits::DEFAULT.max_depth];
+    let mut nested = vec![0x81; Limits::DEFAULT.max_depth - 1];
     nested.push(0xf6);
     assert!(matches!(
         writer.add_frame_with_canonical_payload("meta", &nested, None),

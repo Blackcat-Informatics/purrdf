@@ -481,7 +481,7 @@ pub(in crate::v2) fn frame_role(
     })
 }
 
-fn payload_role(payload: &[u8]) -> Result<SnapshotRole, WireError> {
+pub(in crate::v2) fn payload_role(payload: &[u8]) -> Result<SnapshotRole, WireError> {
     let mut fields = Fields::new(payload);
     fields.record(2)?;
     let offset = fields.offset();

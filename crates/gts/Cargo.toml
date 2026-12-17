@@ -110,6 +110,12 @@ name = "v2_native_snapshot"
 harness = false
 
 [[bench]]
+# Writer payload reuse: output size, index probes and allocation, direct,
+# with the reuse index and behind its filter. Report-only; excluded from check.
+name = "v2_payload_reuse"
+harness = false
+
+[[bench]]
 # RFC 3339 `modified` stamps (files/tar profiles): parse and format, one call
 # per archive entry. Report-only; excluded from check.
 name = "rfc3339"

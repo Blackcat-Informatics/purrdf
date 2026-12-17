@@ -94,6 +94,7 @@ impl<'keys, 'policy> SecureStream<'keys, 'policy> {
                     match event {
                         Event::Opener(item) => admission = opener(&mut self.evidence, item),
                         Event::Fold(frame) => observe_frame(&mut self.evidence, &frame),
+                        Event::FoldReplaced(frame) => replaced_frame(&mut self.evidence, &frame),
                         Event::Sealing(notice) => sealing(&mut self.evidence, notice),
                         Event::Opaque { .. } => self.evidence.damage(),
                         Event::Storage { finding, .. } => storage(&mut self.evidence, finding),
@@ -169,6 +170,7 @@ impl<'keys, 'policy> SecureStream<'keys, 'policy> {
                             self.evidence.damage();
                         }
                     }
+                    EndEvent::Replaced(frame) => replaced_frame(&mut self.evidence, &frame),
                     // Neither report field changes secure acceptance.
                     EndEvent::Profile(_)
                     | EndEvent::UncommittedTail(..)
@@ -239,15 +241,27 @@ fn sealing(evidence: &mut Evidence<'_>, notice: SealNotice) {
     }
 }
 
-fn observe_frame(evidence: &mut Evidence<'_>, frame: &FrameFoldResult) {
-    let intact = frame.checks.payload == PayloadVerdict::Verified
+/// Apply a replacement verdict to a frame already observed: it adds no
+/// frame and no count, only the damage its new findings carry.
+fn replaced_frame(evidence: &mut Evidence<'_>, frame: &FrameFoldResult) {
+    if !frame_intact(frame) {
+        evidence.damage();
+    }
+}
+
+fn frame_intact(frame: &FrameFoldResult) -> bool {
+    frame.checks.payload == PayloadVerdict::Verified
         && frame.findings.wire.is_none()
         && !matches!(
             frame.findings.content,
             Some(ContentFinding::Malformed(_) | ContentFinding::FormedCapacity(_))
         )
         && frame.findings.unit_mismatches == 0
-        && !frame.findings.rebuild_not_run;
+        && !frame.findings.rebuild_not_run
+}
+
+fn observe_frame(evidence: &mut Evidence<'_>, frame: &FrameFoldResult) {
+    let intact = frame_intact(frame);
     evidence.frame(
         frame.class,
         frame.checks.link,

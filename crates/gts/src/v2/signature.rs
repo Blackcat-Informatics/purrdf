@@ -538,7 +538,7 @@ impl AuthenticationProgress {
         let mut counted = Counted {
             identifier: *scope.identifier,
             link_holds: scope.link_holds,
-            index: kind == Some(super::FrameType::Index),
+            index: kind.is_some_and(super::FrameType::is_closing_index),
             trusted: None,
         };
         let commit = kind == Some(super::FrameType::Commit) && scope.eligible;
@@ -637,9 +637,19 @@ pub(super) struct SignatureRecord<'a> {
 
 impl<'a> SignatureRecord<'a> {
     pub(super) fn read(fields: &mut Fields<'a>, registry: NonZeroU64) -> Result<Self, WireError> {
+        Self::read_as(fields, registry, REGISTRY_VERSION)
+    }
+
+    /// Read a record as a reader of version `reader` judges it in a segment
+    /// of `registry`.
+    pub(super) fn read_as(
+        fields: &mut Fields<'a>,
+        registry: NonZeroU64,
+        reader: u64,
+    ) -> Result<Self, WireError> {
         fields.record(3)?;
         let offset = fields.offset();
-        let algorithm = signature_algorithm(fields.uint()?, registry, offset)?;
+        let algorithm = signature_algorithm_as(fields.uint()?, registry, offset, reader)?;
         Ok(Self {
             algorithm,
             key_id: fields.fixed_bytes()?,
@@ -653,7 +663,19 @@ pub(super) fn signature_algorithm(
     registry: NonZeroU64,
     offset: usize,
 ) -> Result<u64, WireError> {
-    if algorithm < COMPOSITE || (algorithm > COMPOSITE && registry.get() <= REGISTRY_VERSION) {
+    signature_algorithm_as(algorithm, registry, offset, REGISTRY_VERSION)
+}
+
+/// The algorithm judged by a reader of version `reader` in a segment of
+/// `registry`: below the composite it is never registered, and above it only
+/// a segment above the reader leaves it to the table of 3.3.
+pub(super) fn signature_algorithm_as(
+    algorithm: u64,
+    registry: NonZeroU64,
+    offset: usize,
+    reader: u64,
+) -> Result<u64, WireError> {
+    if algorithm < COMPOSITE || (algorithm > COMPOSITE && registry.get() <= reader) {
         return Err(WireError::new(MalformedReason::UnregisteredValue, offset));
     }
     Ok(algorithm)

@@ -86,6 +86,10 @@ pub enum SealedWriteError {
     Allocation(TryReserveError),
     /// An ordinary GTS frame write failed.
     Segment(SegmentWriteError),
+    /// The content record or payload holds an item at depth 1025.
+    Nesting,
+    /// The inner type needs a segment that declares a later registry version.
+    Registry,
 }
 purrdf_lex::variant_from!(SealedWriteError { Wrap(WrapError), Seal(SealError), Content(ContentError), Io(io::Error), Allocation(TryReserveError), Segment(SegmentWriteError) });
 
@@ -106,6 +110,10 @@ impl std::fmt::Display for SealedWriteError {
             Self::Io(cause) => cause.fmt(f),
             Self::Allocation(cause) => cause.fmt(f),
             Self::Segment(cause) => cause.fmt(f),
+            Self::Nesting => f.write_str("a sealed frame holds an item deeper than 1024 levels"),
+            Self::Registry => {
+                f.write_str("a sealed snapshot needs a segment of registry version 3")
+            }
         }
     }
 }
@@ -118,7 +126,12 @@ impl std::error::Error for SealedWriteError {
             Self::Io(cause) => Some(cause),
             Self::Allocation(cause) => Some(cause),
             Self::Segment(cause) => Some(cause),
-            Self::Key | Self::DuplicateRecipient | Self::PackLayout | Self::RawTerms => None,
+            Self::Key
+            | Self::DuplicateRecipient
+            | Self::PackLayout
+            | Self::RawTerms
+            | Self::Nesting
+            | Self::Registry => None,
         }
     }
 }
@@ -128,6 +141,8 @@ impl purrdf_hash::error::StructuredError for SealedWriteError {
         DuplicateRecipient => "gts-v2-author-duplicate-recipient" {},
         PackLayout => "gts-v2-author-pack-layout" {},
         RawTerms => "gts-v2-author-raw-terms" {},
+        Nesting => "gts-v2-author-nesting" {},
+        Registry => "gts-v2-author-registry" {},
         Wrap(cause) => "gts-v2-author-wrap" { "cause" => Cause(cause) },
         Seal(cause) => "gts-v2-author-seal" { "cause" => Cause(cause) },
         Content(cause) => "gts-v2-author-content" { "cause" => Cause(cause) },
@@ -149,19 +164,25 @@ enum Declaration {
     Emitted(u64),
 }
 
-/// Registry 2 writer sharing the P1 frame, P5 prefix and P6 signing engine.
+/// Writer of a registry 3 segment, sharing the P1 frame, P5 prefix and P6 signing engine.
 pub struct RecipientWriter<'keys, W> {
     writer: SegmentWriter<W>,
     keys: FastMap<[u8; 32], Entry<'keys>>,
     next: u64,
 }
 impl<'keys, W: Write> RecipientWriter<'keys, W> {
-    /// Write the minimal registry 2 header.
+    /// Write the minimal registry 3 header.
     /// # Errors
     /// Returns the sink's header failure.
     pub fn new(sink: W) -> Result<Self, io::Error> {
+        Self::open(sink, crate::v2::REGISTRY_VERSION)
+    }
+    /// Open a segment of `registry`. The public constructor passes the declared
+    /// registry. The registry 2 opening is reached only from unit tests, where
+    /// it reproduces the frozen registry 2 vector.
+    fn open(sink: W, registry: u64) -> Result<Self, io::Error> {
         Ok(Self {
-            writer: SegmentWriter::open_registry(sink, 2, None, None, None, None)?,
+            writer: SegmentWriter::open_registry(sink, registry, None, None, None, None)?,
             keys: FastMap::default(),
             next: 0,
         })
@@ -318,6 +339,16 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         }
         if inner.kind == crate::v2::sealing::InnerKind::Terms {
             return Err(SealedWriteError::RawTerms);
+        }
+        // P8-65: a sealed snapshot needs registry version 3.
+        if inner.kind == crate::v2::sealing::InnerKind::Snapshot && !self.writer.references {
+            return Err(SealedWriteError::Registry);
+        }
+        // P1 section 6.3a: the authenticated inner record is a root, so its
+        // content stands one level below it and the decoded payload is a root
+        // of its own. No writer encodes an item at depth 1025 of either.
+        if !inner.within_nesting() {
+            return Err(SealedWriteError::Nesting);
         }
         if let Some(kind) = inner.kind.frame()
             && let Some(header) = RowHeader::read_verified(
@@ -505,6 +536,26 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         inner: InnerFrame<'_>,
         reserve: impl FnOnce() -> io::Result<u64>,
     ) -> Result<[u8; 32], SealedWriteError> {
+        self.seal_record_by(id, inner, reserve, SegmentKey::seal_frame)
+    }
+
+    /// Writes one sealed frame whose inner record `seal` encrypts.
+    fn seal_record_by<R, S>(
+        &mut self,
+        id: &[u8; 32],
+        inner: InnerFrame<'_>,
+        reserve: R,
+        seal: S,
+    ) -> Result<[u8; 32], SealedWriteError>
+    where
+        R: FnOnce() -> io::Result<u64>,
+        S: FnOnce(
+            &SegmentKey,
+            SealAddress<'_>,
+            InnerFrame<'_>,
+            R,
+        ) -> Result<crate::v2::sealing::SealedPayload, SealError>,
+    {
         self.writer.append_head()?;
         let entry = self.keys.get_mut(id).ok_or(SealedWriteError::Key)?;
         let (index, fresh) = match entry.declaration {
@@ -516,7 +567,8 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
             return Err(SegmentWriteError::RangeFull(crate::v2::RangeFull).into());
         }
         let ordinal = count - 1 + u64::from(fresh);
-        let sealed = entry.key.seal_frame(
+        let sealed = seal(
+            entry.key,
             SealAddress {
                 opener: &self.writer.opener,
                 key_id: id,
@@ -620,6 +672,12 @@ impl<W: Write> super::rdf::RdfFrameSink for PrivateRdf<'_, '_, W> {
 }
 
 #[cfg(test)]
+mod frozen;
+
+#[cfg(test)]
+mod nesting;
+
+#[cfg(test)]
 mod partial_runs;
 
 #[cfg(test)]
@@ -644,7 +702,7 @@ mod tests {
         Commit,
     }
 
-    /// Read a registry 3 file that holds a frame whose fold stops content,
+    /// Read a registry 4 file that holds a frame whose fold stops content,
     /// healed by the next frame, with every credit: the forward read stops at
     /// the stage the whole read stops at, spends as the whole read does, and
     /// delivers no event of the held frame when it stops. The held frame's
@@ -701,7 +759,7 @@ mod tests {
             )
         };
         let mut writer = RecipientWriter {
-            writer: SegmentWriter::open_registry(Vec::new(), 3, None, None, None, None).unwrap(),
+            writer: SegmentWriter::open_registry(Vec::new(), 4, None, None, None, None).unwrap(),
             keys: FastMap::default(),
             next: 0,
         };
@@ -801,7 +859,7 @@ mod tests {
         let mut stops = 0;
         let mut completes = false;
         for credit in 0..4096u64 {
-            let (stop, positions, _, _) = forward(&healed, credit);
+            let (stop, positions, identifiers, folds) = forward(&healed, credit);
             assert_eq!(stop, whole(&healed, credit), "credit {credit}");
             if stop.is_some() {
                 stops += 1;
@@ -809,6 +867,20 @@ mod tests {
                     !positions.contains(&held),
                     "credit {credit} delivered the held frame before the stop"
                 );
+                assert!(
+                    !positions.contains(&(held + 1)),
+                    "credit {credit} delivered a frame event at the healing position"
+                );
+                for position in [held, held + 1] {
+                    assert!(
+                        identifiers.iter().all(|(at, _)| *at != position),
+                        "credit {credit} delivered an identifier at {position} before the stop"
+                    );
+                    assert!(
+                        folds.iter().all(|(at, _)| *at != position),
+                        "credit {credit} delivered a fold at {position} before the stop"
+                    );
+                }
             } else {
                 completes = true;
             }

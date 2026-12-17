@@ -1,0 +1,25 @@
+{
+  "name": "certification-admission",
+  "status": "derived from the text",
+  "section": "P11 section 1.1",
+  "note": "Start with archival-1.gts unless specified. Repair affected envelope digests, identifiers and commit fields after each isolated edit. Compare the first generic carrier finding. Only explicit verification parses CMS or evaluates evidence.",
+  "cases": [
+    {"label":"valid","finding":null,"generic_evidence_operations":0},
+    {"label":"signature-only","negative_case":"archival-ml-signature","finding":null,"explicit_status":"invalid"},
+    {"label":"cms-order","negative_case":"swapped-cms-roles","finding":null,"explicit_status":"invalid"},
+    {"label":"token-attribute","negative_case":"unsigned-token-attribute","finding":null,"explicit_status":"invalid"},
+    {"label":"outer-signature","edit":"Add a P6 signature to the certification frame","step":4,"reason":"forbidden_combination"},
+    {"label":"domain","edit":"Change domain and set revision to zero","step":11,"reason":"forbidden_combination"},
+    {"label":"revision","edit":"Set revision to zero","step":11,"reason":"out_of_range"},
+    {"label":"width","edit":"Shorten archive identity to 31 bytes","step":11,"reason":"wrong_length"},
+    {"label":"count","edit":"Drop one signature","step":11,"reason":"inconsistent_counts"},
+    {"label":"role-order","edit":"Reverse the two statement signer rows","step":11,"reason":"unordered_or_repeated"},
+    {"label":"policy","edit":"Set policy to 3","step":11,"reason":"unregistered_value"},
+    {"label":"timestamp","edit":"Remove the policy 2 token","step":11,"reason":"forbidden_combination"},
+    {"label":"crls","edit":"Supply 17 CRL strings","step":11,"reason":"out_of_range"},
+    {"label":"payload","edit":"Extend the payload to 1048577 bytes","step":11,"reason":"out_of_range"},
+    {"label":"trailing","edit":"Append one zero byte to the embedded statement","step":11,"reason":"wrong_length"},
+    {"label":"placement","edit":"Place an index after the commit in the same segment","step":11,"reason":"forbidden_combination"},
+    {"label":"count-at-commit","edit":"Set commit count to zero","step":11,"reason":"forbidden_combination","independent_step_13":"commit_count_mismatch"}
+  ]
+}

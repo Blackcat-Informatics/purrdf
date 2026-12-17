@@ -44,7 +44,9 @@ pub(super) struct IndexChecks<'a> {
     pub(super) frame_count_matches: bool,
     pub(super) head_matches: bool,
     pub(super) range_root_matches: bool,
-    pub(super) unverified: [(Claim, &'a [u8]); 5],
+    /// The claims stated by the frame in claim order: a structural index
+    /// states no statistics and no content digest.
+    pub(super) unverified: [Option<(Claim, &'a [u8])>; 5],
 }
 
 impl IndexChecks<'_> {
@@ -60,13 +62,13 @@ impl IndexChecks<'_> {
 pub(super) fn check<'a>(
     frame: &FrameEnvelope<'_>,
     payload: &'a [u8],
-    registry: NonZeroU64,
+    (registry, structural): (NonZeroU64, bool),
     head: &[u8; DIGEST_LENGTH],
     range: &Range,
 ) -> Result<IndexChecks<'a>, ContentError> {
     let (count, claimed_head) = frame.read_field(FrameField::Content).count_and_digest()?;
     let mut fields = Fields::new(payload);
-    fields.record(6)?;
+    fields.record(if structural { 4 } else { 6 })?;
     let runs = fields.offset();
     for _ in 0..fields.array()? {
         read_type_run(&mut fields, registry)?;
@@ -79,11 +81,15 @@ pub(super) fn check<'a>(
         }
     }
     let statistics = fields.offset();
-    check_statistics(&mut fields, None)?;
+    if !structural {
+        check_statistics(&mut fields, None)?;
+    }
     let root = fields.offset();
     let range_root = fields.fixed_bytes::<DIGEST_LENGTH>()?;
     let digest = fields.offset();
-    read_content_digest(&mut fields, registry)?;
+    if !structural {
+        read_content_digest(&mut fields, registry)?;
+    }
     let packs = fields.offset();
     for _ in 0..fields.array()? {
         read_pack_member(&mut fields)?;
@@ -95,11 +101,11 @@ pub(super) fn check<'a>(
         head_matches: claimed_head == head,
         range_root_matches: *range_root == range.root(),
         unverified: [
-            (Claim::TypeRuns, &payload[runs..graphs]),
-            (Claim::GraphDirectory, &payload[graphs..statistics]),
-            (Claim::Statistics, &payload[statistics..root]),
-            (Claim::ContentDigest, &payload[digest..packs]),
-            (Claim::PackMembers, &payload[packs..pack_end]),
+            Some((Claim::TypeRuns, &payload[runs..graphs])),
+            Some((Claim::GraphDirectory, &payload[graphs..statistics])),
+            (!structural).then(|| (Claim::Statistics, &payload[statistics..root])),
+            (!structural).then(|| (Claim::ContentDigest, &payload[digest..packs])),
+            Some((Claim::PackMembers, &payload[packs..pack_end])),
         ],
     })
 }
@@ -111,6 +117,9 @@ mod tests {
     use crate::v2::{FrameType, Header, Item, PayloadOutcome, ReadCapacity};
 
     use super::*;
+    use core::num::NonZeroU64;
+
+    const REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(1);
 
     #[test]
     fn forward_only_reports_failed_observed_prefix_claims() {
@@ -216,7 +225,7 @@ mod tests {
                 break frame;
             }
             predecessor = frame
-                .check_link(&predecessor, None)
+                .check_link(&predecessor, None, REGISTRY)
                 .effective_identifier
                 .unwrap();
             offset += item.bytes().len();
@@ -240,7 +249,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let identifier = frame
-            .check_link(&predecessor, None)
+            .check_link(&predecessor, None, REGISTRY)
             .computed_identifier
             .unwrap();
         let identifier_end = index.start(FrameField::Signatures);

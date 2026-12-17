@@ -10,6 +10,53 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ### Added
 
+- `purrdf_rdf::rete_export` exports a published, audience-filtered snapshot
+  dataset and an explicit graph selection as the RDF 1.2 N-Quads dump from
+  which the upstream `rete` builder makes a `.rete` file. It refuses a
+  lossless request the dump cannot spell, takes a loss policy and reports what
+  a projection dropped, and states publication metadata that binds the GTS
+  digest, audience, mapping version and output digest. The qualified reader
+  and the observed behaviour are in `docs/RETE_INTERCHANGE.md`.
+- A registry 3 reader of `purrdf-gts` applies the nesting bound of 1024 to
+  the wire and to decoded payloads. An item at depth `d` has `d - 1`
+  enclosing items, and the first item at depth 1025 is refused at its first
+  byte, whatever it is. In the wire framing the read ends there with the
+  finding `exceeds_capacity` and `nesting_depth`, length 1 and count 1025, and
+  forms no fold; the forward stream stops at the same byte for any chunking of
+  its input. In a decoded payload of a type whose grammar nests (bindings,
+  suppressions and snapshots, including the inner payload of a sealed
+  frame, and the content record of a sealed inner type the reader does not
+  know), measured after decompression and the cipher, the frame is
+  left unchecked and opaque with `exceeds_capacity` and the same finding at
+  the frame, and the read continues; a typed failure of a shallower item that
+  is decided first keeps its finding, for a snapshot its pair and role. A
+  payload of terms is walked as well; its typed grammar fails before any item
+  at that depth, so the walk changes no outcome. `ReadFailure::NestingBound`,
+  `PayloadRefusal::NestingDepth`, `forward::Tail::NestingDepth` and
+  `ItemRefusal::nesting` and `ItemRefusal::boundary` report the refusal.
+  `DetectionCapacity::nesting_depth` and
+  `ReadLimits::second_generation_nesting_depth` default to 1024, are read as
+  at most 1024, and count the deepest item depth, a scalar leaf included.
+  The reader declares registry version 3, and writers emit registry 3. For the
+  frame types 22 to 26 it checks the content record shape; types 23 and 24
+  also have local checks of their content. The reader-side checks of the
+  summary (22), string-index (25) and source-index (26) frames are not yet
+  enforced: those frames are checked for their content record shape only. A content
+  value that the registry does not assign is a value violation that leaves
+  the frame linked, and in a segment of a later registry makes the frame a
+  frame of unknown type. It is a finding of the frame's content step, made
+  only over a payload that verifies, and it does not fail the framing test.
+  A pin algorithm is such a value: zero and a value no version assigns are
+  `unregistered_value`. Registry 3 assigns the sealed inner type 11 for a
+  snapshot: empty content, stored plain, and the pair and role of a
+  `snapshot` frame; a registry 2 reader reports `forbidden_combination` for
+  the code, a compressed inner snapshot is refused before decompression, and
+  an admitted one is folded and contributes nothing. `InnerKind::Snapshot`
+  names it and `RecipientWriter::add_sealed` seals it in a registry 3
+  segment only (`SealedWriteError::Registry` otherwise); `RecipientWriter::new`
+  opens a registry 3 segment.
+  `RecipientWriter::add_sealed` refuses an item at depth 1025 in the content
+  record or the payload with `SealedWriteError::Nesting`.
 - `purrdf_gts::v2::forward::walk_structure` lists the segments and frames of a
   generation 2 file from frame heads and identifiers, seeking over payloads,
   including segments an append writer opens with a resync opener. It verifies
@@ -27,6 +74,17 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ### Changed
 
+- The `purrdf-model` CBOR writer and reader count the same depth: item depth,
+  scalar leaf included. The writer refuses a value whose deepest item stands
+  deeper than `Limits::max_depth`, a bignum counting its tag and byte string,
+  so a value the writer accepts is a value the reader accepts.
+
+- Breaking: `purrdf_lex::cbor::Limits::max_depth` is the deepest item depth
+  admitted, a scalar leaf included, where it was the number of open
+  containers; the first item at depth `max_depth + 1` is refused at its first
+  byte. `Limits::DEFAULT` is 257, so the default admits the 256 open
+  containers around a scalar that it admitted before, and the first-generation
+  reader and writer accept and refuse the same inputs.
 - A forward `Stream` is at most 16 KiB inline; its per-frame capture, open
   segment and lost-byte run are boxed. Recovery from a failed item replays
   retained bytes from a queue instead of recursing, so a read's stack use no

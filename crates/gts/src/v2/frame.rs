@@ -4,7 +4,7 @@
 mod content_shape;
 mod signature_shape;
 
-pub(super) use content_shape::ContentShape;
+pub(super) use content_shape::{ContentShape, ValueRefusal};
 pub(super) use signature_shape::SignatureShape;
 
 use super::signature::SignatureRecord;
@@ -13,9 +13,11 @@ use core::num::NonZeroU64;
 use super::fields::Fields;
 use super::parity::ParityClaim;
 use super::payload::PayloadWire;
+use super::stored_reference::{NoTargets, ReferenceTargets};
 use super::{
     CommitClaim, DIGEST_LENGTH, FRAME_FIELDS, LinkCheck, LinkState, MalformedReason, PayloadBudget,
-    PayloadCheck, PayloadResourceError, PayloadState, REGISTRY_VERSION, StoredState, WireError,
+    PayloadCheck, PayloadResourceError, PayloadState, REGISTRY_VERSION, ReadFailure, StoredState,
+    VERSION_ONE, WireError,
 };
 
 /// Frame types of GTS registry version 1.
@@ -63,6 +65,18 @@ pub enum FrameType {
     Snapshot = 19,
     /// Advanced certification of exact archive bytes.
     Certification = 20,
+    /// A closing index that claims structure and no fold, from registry three.
+    StructuralIndex = 21,
+    /// A segment summary over an interval of ordinary frames, from registry three.
+    Summary = 22,
+    /// A fixed working-state slot, from registry three.
+    StatePage = 23,
+    /// An inert operation descriptor, from registry three.
+    Executable = 24,
+    /// A unit substring filter, from registry three.
+    StringIndex = 25,
+    /// Source postings over one family, from registry three.
+    SourceIndex = 26,
 }
 
 impl FrameType {
@@ -97,7 +111,12 @@ impl FrameType {
         known: Option<Self>,
         registry: NonZeroU64,
     ) -> Option<MalformedReason> {
-        if code == 0 || (known.is_none() && registry.get() <= REGISTRY_VERSION) {
+        // P2-57: a type that a later version this reader implements assigns is
+        // a forbidden combination in a segment that declares an earlier one.
+        let later = known.is_none() && registry.get() < 3 && matches!(code, 19..=26);
+        if later {
+            Some(MalformedReason::ForbiddenCombination)
+        } else if code == 0 || (known.is_none() && registry.get() <= REGISTRY_VERSION) {
             Some(MalformedReason::UnregisteredValue)
         } else if registry.get() == 1 && matches!(known, Some(Self::Keys | Self::Sealed)) {
             Some(MalformedReason::ForbiddenCombination)
@@ -113,10 +132,49 @@ impl FrameType {
             match code {
                 19 => return Some(Self::Snapshot),
                 20 => return Some(Self::Certification),
+                21 => return Some(Self::StructuralIndex),
+                22 => return Some(Self::Summary),
+                23 => return Some(Self::StatePage),
+                24 => return Some(Self::Executable),
+                25 => return Some(Self::StringIndex),
+                26 => return Some(Self::SourceIndex),
                 _ => {}
             }
         }
         Self::from_code(code)
+    }
+
+    /// The type whose own content grammar `registry` applies to `code`: the
+    /// types registry three assigns after the snapshot and certification.
+    #[must_use]
+    pub(super) const fn registered_content(code: u64, registry: NonZeroU64) -> Option<Self> {
+        match Self::from_registry(code, registry) {
+            Some(
+                kind @ (Self::StructuralIndex
+                | Self::Summary
+                | Self::StatePage
+                | Self::Executable
+                | Self::StringIndex
+                | Self::SourceIndex),
+            ) => Some(kind),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a closing index: the full `index` or a
+    /// `structural_index`.
+    #[must_use]
+    pub const fn is_closing_index(self) -> bool {
+        matches!(self, Self::Index | Self::StructuralIndex)
+    }
+
+    /// Whether a frame type code names a closing index under `registry`.
+    ///
+    /// Code 21 names a `structural_index` only from registry three; below it
+    /// the frame is refused as a forbidden combination (see `registry_error`).
+    #[must_use]
+    pub const fn code_is_closing_index(code: u64, registry: NonZeroU64) -> bool {
+        matches!(Self::from_registry(code, registry), Some(kind) if kind.is_closing_index())
     }
 
     /// The registry's critical flag.
@@ -126,17 +184,23 @@ impl FrameType {
             self,
             Self::Commit
                 | Self::Index
+                | Self::StructuralIndex
                 | Self::Parity
                 | Self::Keys
                 | Self::Snapshot
                 | Self::Certification
+                | Self::Summary
+                | Self::StatePage
+                | Self::Executable
+                | Self::StringIndex
+                | Self::SourceIndex
         )
     }
 
     /// The registry's transparent flag.
     #[must_use]
     pub const fn transparent(self) -> bool {
-        matches!(self, Self::Parity)
+        matches!(self, Self::Parity | Self::StatePage)
     }
 }
 
@@ -231,6 +295,12 @@ impl ElidedFields {
 #[derive(Debug)]
 pub(super) struct ElidedContent {
     pub(super) shape: Result<(), WireError>,
+    /// The grammar of a type that registry three assigns (codes 21 to 26),
+    /// which a segment of registry three or later applies in place of
+    /// `shape`, with the first enumeration value the registry does not assign.
+    pub(super) registered: Result<Option<ValueRefusal>, WireError>,
+    /// The content shape as a reader of registry version one judges it.
+    pub(super) framing: Result<(), WireError>,
     pub(super) empty_record: bool,
     pub(super) parity: Option<ParityClaim>,
     pub(super) identities: [Option<([u8; DIGEST_LENGTH], [u8; DIGEST_LENGTH])>; 2],
@@ -247,14 +317,27 @@ pub(super) struct FrameWire<'a> {
     pub(super) kind: Option<FrameType>,
     pub(super) frame_type: Option<u64>,
     pub(super) unknown_type: Option<UnknownFrameType>,
+    /// The frame is of unknown type because it holds a content value a later
+    /// registry assigns; it stands only over a verified payload.
+    later_unknown: Option<UnknownFrameType>,
     pub(super) link: LinkCheck,
     pub(super) payload: PayloadWire<'a>,
     pub(super) malformed: Option<WireError>,
+    /// The envelope rules of the framing test, which every reader judges as a
+    /// reader of registry version 1 does (P1 section 6.7, test 3).
+    framing_error: Option<WireError>,
     pub(super) parity_envelope_damaged: bool,
     pub(super) signatures_valid: bool,
 }
 
 impl FrameWire<'_> {
+    /// The frame type this read does not know, given whether the payload
+    /// verified.
+    pub(super) fn unknown(&self, verified: bool) -> Option<UnknownFrameType> {
+        self.unknown_type
+            .or_else(|| self.later_unknown.filter(|_| verified))
+    }
+
     pub(super) fn decoded_snapshot_error(
         &self,
         envelope: &FrameEnvelope<'_>,
@@ -283,9 +366,18 @@ impl FrameWire<'_> {
     }
 
     pub(super) const fn passes_framing(&self) -> bool {
-        self.malformed.is_none()
-            && !self.parity_envelope_damaged
-            && !matches!(self.link.state, LinkState::Broken)
+        !self.framing_damaged() && !self.framing_link_broken()
+    }
+
+    /// A field rule of the envelope or a damaged parity envelope fails the
+    /// framing test, whatever the link.
+    pub(super) const fn framing_damaged(&self) -> bool {
+        self.framing_error.is_some() || self.parity_envelope_damaged
+    }
+
+    /// The link is `broken` as a reader of registry version one computes it.
+    pub(super) const fn framing_link_broken(&self) -> bool {
+        matches!(self.link.framing_state, LinkState::Broken)
     }
 }
 
@@ -392,7 +484,18 @@ impl<'a> FrameEnvelope<'a> {
         wire: &FrameWire<'a>,
         budget: &mut PayloadBudget,
     ) -> Result<FrameCheck<'a>, PayloadResourceError> {
-        let payload = self.check_payload(wire.payload, budget)?;
+        self.check_prepared_with(wire, budget, &NoTargets)
+    }
+
+    /// The prepared check with the earlier ordinary frames of the segment
+    /// in view for a `stored_reference` (P1-40c).
+    pub(super) fn check_prepared_with(
+        &self,
+        wire: &FrameWire<'a>,
+        budget: &mut PayloadBudget,
+        targets: &dyn ReferenceTargets,
+    ) -> Result<FrameCheck<'a>, PayloadResourceError> {
+        let payload = self.check_payload_with(wire.payload, budget, targets)?;
         Ok(self.finish_prepared(wire, payload, budget))
     }
 
@@ -409,7 +512,7 @@ impl<'a> FrameEnvelope<'a> {
         FrameCheck {
             kind: wire.kind,
             frame_type: wire.frame_type,
-            unknown_type: wire.unknown_type,
+            unknown_type: wire.unknown(matches!(payload.state, PayloadState::Verified(_))),
             link: wire.link,
             payload,
             malformed,
@@ -417,6 +520,59 @@ impl<'a> FrameEnvelope<'a> {
             parity_envelope_damaged: wire.parity_envelope_damaged,
             signatures_valid: wire.signatures_valid,
         }
+    }
+
+    /// The R11 check of a `state_page` or `executable` frame (P12-4) over its
+    /// content record and, for a descriptor, its verified decoded payload.
+    /// Other types have nothing to check.
+    pub(super) fn working_state_error(
+        &self,
+        kind: FrameType,
+        payload: &[u8],
+        registry: NonZeroU64,
+    ) -> Option<ReadFailure> {
+        let checked = match kind {
+            FrameType::StatePage => {
+                let length = self.read_field(FrameField::DecodedLength).uint().ok()?;
+                super::working::check_page(self.read_field(FrameField::Content), length, registry)
+            }
+            FrameType::Executable => {
+                // Offsets of the descriptor are offsets in the frame: the
+                // decoded bytes start after the byte-string head, or at the
+                // stored field when the payload is compressed.
+                let start = self.start(FrameField::Payload);
+                let base = if self.payload_wire(registry).compressed_length().is_some() {
+                    start
+                } else {
+                    start + purrdf_lex::cbor::head::head_len(payload.len() as u64)
+                };
+                super::working::check_descriptor(
+                    self.read_field(FrameField::Content),
+                    Fields::at(payload, base),
+                    registry,
+                )
+            }
+            // A content value the segment's own registry does not assign.
+            FrameType::StringIndex | FrameType::SourceIndex => {
+                let refusal = self
+                    .content_value_refusal(kind as u64, registry)
+                    .filter(|value| !(value.above && registry.get() > REGISTRY_VERSION))?;
+                return Some(ReadFailure::Wire(WireError::new(
+                    MalformedReason::UnregisteredValue,
+                    refusal.offset,
+                )));
+            }
+            _ => return None,
+        };
+        Some(match checked.err()? {
+            super::working::Working::Malformed(error) => ReadFailure::Wire(error),
+            super::working::Working::Later(offset) => {
+                ReadFailure::Content(super::ContentError::UnknownEnumeration {
+                    code: kind as u64,
+                    offset,
+                })
+            }
+        })
     }
 
     pub(super) fn commit_claim(
@@ -463,8 +619,9 @@ impl<'a> FrameEnvelope<'a> {
         predecessor: &[u8; DIGEST_LENGTH],
         registry: NonZeroU64,
         budget: &mut PayloadBudget,
-    ) -> Result<Option<LinkCheck>, PayloadResourceError> {
-        let link = self.check_link(predecessor, None);
+        targets: &dyn ReferenceTargets,
+    ) -> Result<Option<(LinkCheck, PayloadState<'a>)>, PayloadResourceError> {
+        let link = self.check_link(predecessor, None, registry);
         if link.state != LinkState::Linked {
             return Ok(None);
         }
@@ -473,11 +630,11 @@ impl<'a> FrameEnvelope<'a> {
         if stored == Some(StoredState::Mismatch) {
             return Ok(None);
         }
-        let payload = self.check_decoded_payload(wire, stored, budget)?;
+        let payload = self.check_decoded_payload(wire, stored, budget, targets)?;
         let passes = matches!(payload.state, PayloadState::Verified(_))
             || (stored == Some(StoredState::Matches)
                 && matches!(payload.state, PayloadState::Unchecked(_)));
-        Ok(passes.then_some(link))
+        Ok(passes.then_some((link, payload.state)))
     }
 
     pub(super) fn check_wire(
@@ -486,9 +643,14 @@ impl<'a> FrameEnvelope<'a> {
         witness: Option<&Self>,
         registry: NonZeroU64,
     ) -> FrameWire<'a> {
-        self.check_wire_with_link(self.check_link(predecessor, witness), registry)
+        self.check_wire_with_link(self.check_link(predecessor, witness, registry), registry)
     }
 
+    /// Judges the envelope of a frame whose link is already checked. The first
+    /// malformed field is reported in this order: the outer fields, the link
+    /// identity, the payload grammar, the link identifier, the signature
+    /// records (element 10), the certification storage (element 7) and last
+    /// the empty signature list of a certification frame.
     pub(super) fn check_wire_with_link(
         &self,
         link: LinkCheck,
@@ -513,12 +675,35 @@ impl<'a> FrameEnvelope<'a> {
         };
         let signature_error = self.check_signatures(registry).err();
         let payload = self.payload_wire(registry);
-        let malformed = outer
+        let envelope_error = outer
             .err()
             .or(link.identity_error)
             .or_else(|| payload.grammar_error())
             .or(link.identifier_error)
-            .or(signature_error);
+            .or(signature_error)
+            .or_else(|| self.plain_storage_error(known))
+            .or_else(|| self.empty_signatures_error(known));
+        // P2-62: a content value that only a later registry assigns makes the
+        // frame of a later segment a frame of unknown type, once its payload
+        // verifies. The value of the segment's own registry is judged by the
+        // frame's content step, which the framing test does not run.
+        let later_value = match frame_type {
+            Ok(code) if envelope_error.is_none() && link.state != LinkState::Broken => self
+                .content_value_refusal(code, registry)
+                .filter(|value| value.above && registry.get() > REGISTRY_VERSION),
+            _ => None,
+        };
+        let malformed = envelope_error;
+        let framing_error =
+            self.framing_error(frame_type, (critical, transparent), &link, registry);
+        let later_unknown = match (later_value, frame_type, critical) {
+            (Some(_), Ok(code), Ok(critical)) if malformed.is_none() => Some(if critical {
+                UnknownFrameType::Critical(code)
+            } else {
+                UnknownFrameType::Noncritical(code)
+            }),
+            _ => None,
+        };
         let parity_envelope_damaged = known == Some(FrameType::Parity)
             && (malformed.is_some()
                 || self.field(FrameField::Storage) != [0x81, 1]
@@ -527,12 +712,87 @@ impl<'a> FrameEnvelope<'a> {
             kind: known,
             frame_type: frame_type.ok(),
             unknown_type,
+            later_unknown,
             link,
             payload,
             malformed,
+            framing_error,
             parity_envelope_damaged,
             signatures_valid: signature_error.is_none(),
         }
+    }
+
+    /// The field rules of the envelope as a reader of registry version 1
+    /// knows them (P1 section 6.7, test 3): a frame type above version 1 has
+    /// only the fields every frame has, so its flags and the shape of its
+    /// content as a closed value are all that is judged of it. The storage,
+    /// the signature list and the identifier are judged as version 1 judges
+    /// them, whatever the registry of the segment.
+    fn framing_error(
+        &self,
+        frame_type: Result<u64, WireError>,
+        flags: (Result<bool, WireError>, Result<bool, WireError>),
+        link: &LinkCheck,
+        registry: NonZeroU64,
+    ) -> Option<WireError> {
+        let code = match frame_type {
+            Ok(code) => code,
+            Err(error) => return Some(error),
+        };
+        // Registry version 1 assigns the types 1 to 16.
+        let known = FrameType::from_code(code).filter(|_| code <= 16);
+        if code == 0 {
+            return Some(WireError::new(
+                MalformedReason::UnregisteredValue,
+                self.start(FrameField::FrameType),
+            ));
+        }
+        let (critical, transparent) = flags;
+        let critical = match critical {
+            Ok(critical) => critical,
+            Err(error) => return Some(error),
+        };
+        if known.is_some_and(|kind| kind.critical() != critical) {
+            return Some(WireError::new(
+                MalformedReason::ForbiddenCombination,
+                self.start(FrameField::Critical),
+            ));
+        }
+        let transparent = match transparent {
+            Ok(transparent) => transparent,
+            Err(error) => return Some(error),
+        };
+        if known.is_some_and(|kind| kind.transparent() != transparent) {
+            return Some(WireError::new(
+                MalformedReason::ForbiddenCombination,
+                self.start(FrameField::Transparent),
+            ));
+        }
+        self.check_framing_identity()
+            .err()
+            .or_else(|| self.framing_payload_wire(registry).grammar_error())
+            .or_else(|| self.check_signatures_as(registry, VERSION_ONE).err())
+            .or(link.identifier_error)
+    }
+
+    /// The identity fields as a reader of registry version one types them:
+    /// the content of a frame type above version one is a closed value.
+    pub(super) fn check_framing_identity(&self) -> Result<(), WireError> {
+        let frame_type = self.read_field(FrameField::FrameType).uint()?;
+        self.read_field(FrameField::Critical).boolean()?;
+        self.read_field(FrameField::Transparent).boolean()?;
+        if let Some(content) = self.content_elision() {
+            content.framing?;
+        } else {
+            let fields = self.read_field(FrameField::Content);
+            let mut shape = ContentShape::version_one(frame_type, fields.offset());
+            shape.feed(fields.remaining())?;
+            shape.finish()?;
+        }
+        self.read_field(FrameField::DecodedLength).uint()?;
+        self.read_field(FrameField::PayloadDigest)
+            .fixed_bytes::<DIGEST_LENGTH>()?;
+        Ok(())
     }
 
     fn check_outer_fields(
@@ -575,6 +835,42 @@ impl<'a> FrameEnvelope<'a> {
         Ok(())
     }
 
+    /// A certification, working-state, unit-filter or source-index frame
+    /// stores its payload plainly (element 7). The check follows the
+    /// signature record check and precedes the empty signature list check.
+    fn plain_storage_error(&self, known: Option<FrameType>) -> Option<WireError> {
+        (matches!(
+            known,
+            Some(
+                FrameType::Certification
+                    | FrameType::StatePage
+                    | FrameType::Executable
+                    | FrameType::StringIndex
+                    | FrameType::SourceIndex
+            )
+        ) && self.field(FrameField::Storage) != [0x81, 1])
+        .then(|| {
+            WireError::new(
+                MalformedReason::ForbiddenCombination,
+                self.start(FrameField::Storage),
+            )
+        })
+    }
+
+    /// A certification frame carries no signature of its own (element 10);
+    /// its evidence lives inside the payload. A working-state page carries
+    /// none either.
+    fn empty_signatures_error(&self, known: Option<FrameType>) -> Option<WireError> {
+        (matches!(known, Some(FrameType::Certification | FrameType::StatePage))
+            && self.field_length(FrameField::Signatures) != 1)
+            .then(|| {
+                WireError::new(
+                    MalformedReason::ForbiddenCombination,
+                    self.start(FrameField::Signatures),
+                )
+            })
+    }
+
     fn check_type_length(&self, known: Option<FrameType>) -> Option<WireError> {
         let length = self.read_field(FrameField::DecodedLength).uint().ok()?;
         let offset = self.start(FrameField::DecodedLength);
@@ -582,8 +878,18 @@ impl<'a> FrameEnvelope<'a> {
     }
 
     pub(super) fn check_signatures(&self, registry: NonZeroU64) -> Result<(), WireError> {
+        self.check_signatures_as(registry, REGISTRY_VERSION)
+    }
+
+    /// The signature list as a reader of version `reader` judges it in a
+    /// segment of `registry`.
+    pub(super) fn check_signatures_as(
+        &self,
+        registry: NonZeroU64,
+        reader: u64,
+    ) -> Result<(), WireError> {
         if let Some(signatures) = self.elision.and_then(|fields| fields.signatures.as_ref()) {
-            return if registry.get() <= REGISTRY_VERSION {
+            return if registry.get() <= reader {
                 signatures.known_registry
             } else {
                 signatures.later_registry
@@ -593,22 +899,53 @@ impl<'a> FrameEnvelope<'a> {
             self.field(FrameField::Signatures),
             self.start(FrameField::Signatures),
             registry,
+            reader,
         )
     }
 
-    pub(super) fn check_identity_shape(&self) -> Result<(), WireError> {
+    pub(super) fn check_identity_shape(&self, registry: NonZeroU64) -> Result<(), WireError> {
         let frame_type = self.read_field(FrameField::FrameType).uint()?;
         self.read_field(FrameField::Critical).boolean()?;
         self.read_field(FrameField::Transparent).boolean()?;
-        if let Some(content) = self.content_elision() {
-            content.shape?;
-        } else {
-            check_content_shape(frame_type, self.read_field(FrameField::Content))?;
-        }
+        self.check_content(frame_type, registry)?;
         self.read_field(FrameField::DecodedLength).uint()?;
         self.read_field(FrameField::PayloadDigest)
             .fixed_bytes::<DIGEST_LENGTH>()?;
         Ok(())
+    }
+
+    /// The content grammar of `frame_type` under `registry`: codes 21 to 26
+    /// take their own grammar only where the registry defines them, and are
+    /// closed values elsewhere. An enumeration value that the registry does not
+    /// assign leaves the record well typed and is returned for the caller to
+    /// judge.
+    fn check_content(
+        &self,
+        frame_type: u64,
+        registry: NonZeroU64,
+    ) -> Result<Option<ValueRefusal>, WireError> {
+        let registered = FrameType::registered_content(frame_type, registry);
+        if let Some(content) = self.content_elision() {
+            return if registered.is_some() {
+                content.registered
+            } else {
+                content.shape.map(|()| None)
+            };
+        }
+        let fields = self.read_field(FrameField::Content);
+        if let Some(kind) = registered {
+            let mut shape = ContentShape::of_kind(kind, fields.offset());
+            shape.feed(fields.remaining())?;
+            shape.finish_valued()
+        } else {
+            check_content_shape(frame_type, fields).map(|()| None)
+        }
+    }
+
+    /// The first enumeration value of the content record that the registry
+    /// does not assign, for a record that is well typed.
+    fn content_value_refusal(&self, frame_type: u64, registry: NonZeroU64) -> Option<ValueRefusal> {
+        self.check_content(frame_type, registry).ok().flatten()
     }
 
     pub(super) fn check_range_head(&self, registry: NonZeroU64) -> Result<(), WireError> {
@@ -623,7 +960,7 @@ impl<'a> FrameEnvelope<'a> {
             self.read_field(FrameField::Transparent).boolean(),
             registry,
         )?;
-        self.check_identity_shape()?;
+        self.check_identity_shape(registry)?;
         self.check_range_storage(registry)?;
         self.check_type_length(known).map_or(Ok(()), Err)
     }
@@ -648,14 +985,19 @@ pub(super) fn check_type_length(
 // P6 section 1 fixes this value independently of reader capacity and registry.
 const SIGNATURE_ORDER_PREFIX: usize = 3373;
 
-fn check_signature_list(bytes: &[u8], base: usize, registry: NonZeroU64) -> Result<(), WireError> {
+fn check_signature_list(
+    bytes: &[u8],
+    base: usize,
+    registry: NonZeroU64,
+    reader: u64,
+) -> Result<(), WireError> {
     let mut fields = Fields::at(bytes, base);
     let count = fields.array()?;
     let mut previous = None;
     for _ in 0..count {
         let start = fields.offset();
         let record = fields.remaining();
-        let signature = SignatureRecord::read(&mut fields, registry)?;
+        let signature = SignatureRecord::read_as(&mut fields, registry, reader)?;
         let size = record.len() - fields.remaining().len();
         let key = &record[..size - signature.value.len().saturating_sub(SIGNATURE_ORDER_PREFIX)];
         if previous.is_some_and(|previous| previous >= key) {

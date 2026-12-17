@@ -11,6 +11,7 @@
 )]
 use super::*;
 use crate::v2::REGISTRY_VERSION;
+use crate::v2::certification::admission;
 use crate::v2::sealing::PendingKey;
 use sealing::KeyRecord;
 
@@ -475,6 +476,7 @@ impl Segment {
                         wire.payload,
                         stored,
                         &mut context.payload,
+                        &self.direct.before(self.chain.next_ordinary()),
                     ))?
             }
         };
@@ -491,7 +493,7 @@ impl Segment {
         };
         // The index claims are compared with the chain as it stands before
         // this frame joins it.
-        let index_basis = (kind == Some(FrameType::Index) && inner.is_some())
+        let index_basis = (kind.is_some_and(FrameType::is_closing_index) && inner.is_some())
             .then(|| (*self.chain.head(), self.chain.range().clone()));
         let parity_check = if kind == Some(FrameType::Parity) {
             let check = self.parity.inspect(
@@ -551,7 +553,22 @@ impl Segment {
         } else {
             None
         };
-        let class = link.frame_class(envelope.transparent(), checked.frame_type);
+        if link.effective_identifier.is_some() {
+            self.direct
+                .record_owned(
+                    ordinary,
+                    &Observed {
+                        envelope: &envelope,
+                        malformed: checked.malformed.is_some(),
+                        link: link.state,
+                        payload: ObservedPayload::of(&checked.payload.state),
+                    },
+                )
+                .map_err(|error| {
+                    ReadFailure::Segment(crate::v2::SegmentCheckError::Payload(error))
+                })?;
+        }
+        let class = link.frame_class(envelope.transparent(), checked.frame_type, self.registry);
         let commit = self
             .chain
             .retain(link, checked.commit_claim, position, class)
@@ -648,6 +665,7 @@ impl Segment {
             counted,
             notices,
         } = decided;
+        let judged = self.judge_placement(admission::closing_commit(&envelope), emit);
         let authenticates = counted.is_some_and(|counted| counted.trusted());
         let mut folded_stop = false;
         context
@@ -679,7 +697,14 @@ impl Segment {
         };
         let index =
             if let (Some(payload), Some((head, range)), false) = (inner, &index_basis, forbidden) {
-                index::check(&envelope, payload, self.registry, head, range).map(Some)
+                index::check(
+                    &envelope,
+                    payload,
+                    (self.registry, kind == Some(FrameType::StructuralIndex)),
+                    head,
+                    range,
+                )
+                .map(Some)
             } else {
                 Ok(None)
             };
@@ -789,7 +814,7 @@ impl Segment {
         self.seal = self.seal.after_frame(
             commit.is_some_and(|check| check.valid),
             envelope.transparent(),
-            kind == Some(FrameType::Index),
+            kind.is_some_and(FrameType::is_closing_index),
             prefix.end(),
         );
         let event = |payload| Event::Frame {
@@ -856,7 +881,7 @@ impl Segment {
                         claim,
                     });
                 }
-                for (kind, bytes) in index.unverified {
+                for (kind, bytes) in index.unverified.into_iter().flatten() {
                     let arrival = settled(
                         ArrivalKind::IndexClaim,
                         kind as u64,
@@ -879,6 +904,46 @@ impl Segment {
         if forbidden {
             findings.mark_sealing_wire(crate::v2::sealing::FORBIDDEN_INDEX);
             fold = FrameFold::Opaque(OpaqueReason::Malformed);
+        }
+        if fold == FrameFold::NotContent
+            && let Some(
+                kind @ (FrameType::StatePage
+                | FrameType::Executable
+                | FrameType::StringIndex
+                | FrameType::SourceIndex),
+            ) = kind
+            && (kind == FrameType::StatePage || inner.is_some())
+            && link.state != LinkState::Broken
+            && checked.malformed.is_none()
+            && let Some(failure) =
+                envelope.working_state_error(kind, inner.unwrap_or_default(), self.registry)
+        {
+            let finding = self.reject_content(&envelope, position, failure, emit)?;
+            findings.content = Some(finding);
+            fold = FrameFold::Opaque(finding.reason());
+        }
+        let mut armed = false;
+        if fold == FrameFold::NotContent
+            && kind == Some(FrameType::Certification)
+            && let Some(payload) = inner
+        {
+            match Self::admit_arrival(
+                (&self.opener, self.registry),
+                (prefix.start(), position),
+                payload,
+            ) {
+                Ok(()) => armed = true,
+                Err(cause) => {
+                    let finding = self.reject_content(
+                        &envelope,
+                        position,
+                        ReadFailure::Content(cause),
+                        emit,
+                    )?;
+                    findings.content = Some(finding);
+                    fold = FrameFold::Opaque(finding.reason());
+                }
+            }
         }
         let mut pending_key = None;
         let mut verdict = PayloadVerdict::read(&checked.payload.state);
@@ -963,6 +1028,7 @@ impl Segment {
         }
         let result = FrameFoldResult {
             class,
+            closing_index: kind.is_some_and(FrameType::is_closing_index),
             authenticated: self.authentication.authenticated_frames(),
             segment,
             position,
@@ -981,6 +1047,9 @@ impl Segment {
             signatures: signature_checks,
             skipped_rebuilds,
         };
+        if armed {
+            self.carrier.arm(result.clone());
+        }
         match pending_key {
             Some(Prepared::Key(key)) => self.seals.wait(key, result, link.effective_identifier),
             Some(Prepared::Settled(holds)) => {
@@ -994,6 +1063,6 @@ impl Segment {
         self.seals
             .emit_findings(self.ordinal, |notice| emit(Event::Sealing(notice)));
         self.seals.index_fold(kind, fold);
-        Ok((newly_omitted + fold.left_out(), folded_stop))
+        Ok((judged + newly_omitted + fold.left_out(), folded_stop))
     }
 }

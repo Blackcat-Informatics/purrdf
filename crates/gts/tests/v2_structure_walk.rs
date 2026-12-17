@@ -16,8 +16,8 @@ use purrdf_gts::v2::forward::{
     ClosingKind, FrameSpan, SegmentSpan, Verification, WalkEnd, WalkError, walk_structure,
 };
 use purrdf_gts::v2::{
-    FrameCompression, FrameField, FrameType, Header, Item, ReadCapacity, ReadGraph, SegmentWriter,
-    read,
+    FrameCompression, FrameField, FrameType, Header, Item, MalformedReason, ReadCapacity,
+    ReadGraph, SegmentWriter, read,
 };
 
 #[path = "support/counting_source.rs"]
@@ -680,19 +680,29 @@ fn lineage(length: u16) -> Vec<u8> {
 fn an_opener_the_walk_cannot_check_is_refused() {
     let held = header(3, 1, &[0x81, 0x01]);
     complete(&walk(&held), 1);
-    let unheld = header(3, 2, &[0x81, 0x01]);
+    // At this reader's own registry, only BLAKE3 is a registered hash
+    // algorithm, so another code is unregistered before the opener is read.
+    let registered_only = header(3, 2, &[0x81, 0x01]);
+    assert!(matches!(
+        walk(&registered_only).1,
+        Err(WalkError::Opener { offset: 0, cause })
+            if cause.reason == MalformedReason::UnregisteredValue
+    ));
+    // A registry above this reader leaves the hash algorithm to its table, so
+    // the opener is read and refused for the algorithm this reader does not hold.
+    let unheld = header(4, 2, &[0x81, 0x01]);
     assert!(matches!(
         walk(&unheld).1,
         Err(WalkError::OpenerLinks { offset: 0, hash_algorithm }) if hash_algorithm.get() == 2
     ));
 
-    let long = header(3, 2, &lineage(5_000));
+    let long = header(4, 2, &lineage(5_000));
     assert!(
         matches!(walk(&long).1, Err(WalkError::OpenerTooLong { offset: 0, length }) if length == long.len() as u64),
         "{:?}",
         walk(&long).1
     );
-    let short = header(3, 2, &lineage(4_000));
+    let short = header(4, 2, &lineage(4_000));
     assert!(
         matches!(
             walk(&short).1,
