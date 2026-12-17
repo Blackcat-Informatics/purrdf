@@ -1,0 +1,17 @@
+{
+  "engine": "pyshacl-0.40.1",
+  "label": "pySHACL 0.40.1 / RDFLib 7.6.0 / OWL-RL 7.6.2",
+  "corpusCatalogSha256": "7bdfba98eed5859ac06036b7fcd1e4f749547dcd1903820bcd03dd5c27dd8b4d",
+  "identity": {
+    "pinsSha256": "683f0b9532c117ce01cf58dcfc6f65960bc79407b3b8ac44dd7fac3968848def",
+    "jenaArchiveSha256": "14c12ef4aa2f0078a473be4b10b015e0e0b85e767d6867e8581679de8fec3f6e",
+    "jdkArchiveSha256": "e4446ff06a276155697597cc0f1b15da004ff083f4964a35271ecee567177370",
+    "jenaSigner": "D99038A1731B8B31B71549EF04C95136D236A58F",
+    "requirementsSha256": "640d0f88d19e46c6c272af87ce22904bdc0105913b71c7ec119e8d950c6446c9",
+    "javaVersion": "openjdk version \"21.0.12\" 2026-07-21 LTS\nOpenJDK Runtime Environment Temurin-21.0.12+8 (build 21.0.12+8-LTS)\nOpenJDK 64-Bit Server VM Temurin-21.0.12+8 (build 21.0.12+8-LTS, mixed mode, sharing)",
+    "pythonVersion": "Python 3.14.10",
+    "installedPython": "html5rdf==1.2.1\nowlrl==7.6.2\npackaging==26.3\nprettytable==3.18.0\npyparsing==3.3.3\npyshacl==0.40.1\nrdflib==7.6.0\nwcwidth==0.9.1",
+    "javaShimSha256": "c70ba64848a9781009aa0fdaf47ed6a58d4b6dd904d56c896152424afaf1a282",
+    "pythonShimSha256": "9bd4d660439650301cae82de14a37d05343074d92280cca753865bb209e8e4f7"
+  }
+}

@@ -1,0 +1,290 @@
+[
+  {
+    "case": "http://example.org/community/admission-hidden-prebound-subquery-rec",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+    "rationale": "Appendix A requires a SHACL-SPARQL processor to report a failure for a query with a VALUES clause, a MINUS clause or a nested SELECT that omits a potentially pre-bound variable. Jena validates these shapes and returns an ordinary report."
+  },
+  {
+    "case": "http://example.org/community/admission-local-values-rec",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+    "rationale": "Appendix A requires a SHACL-SPARQL processor to report a failure for a query with a VALUES clause, a MINUS clause or a nested SELECT that omits a potentially pre-bound variable. Jena validates these shapes and returns an ordinary report."
+  },
+  {
+    "case": "http://example.org/community/admission-minus-rec",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+    "rationale": "Appendix A requires a SHACL-SPARQL processor to report a failure for a query with a VALUES clause, a MINUS clause or a nested SELECT that omits a potentially pre-bound variable. Jena validates these shapes and returns an ordinary report."
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-as-rec",
+    "profile": "shacl-20170720",
+    "observed": "Crash",
+    "purrdfPassed": true,
+    "classification": "specification-allowed",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+    "rationale": "Appendix A requires only that the processor report a failure for these shapes, and Jena does: its pre-binding substitution throws a query-scope exception before any result is produced. The stable refusal reason the corpus asks for is a finer taxonomy than the clause states, so the difference in diagnostic is permitted."
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-values-rec",
+    "profile": "shacl-20170720",
+    "observed": "Crash",
+    "purrdfPassed": true,
+    "classification": "specification-allowed",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+    "rationale": "Appendix A requires only that the processor report a failure for these shapes, and Jena does: its pre-binding substitution throws a query-scope exception before any result is produced. The stable refusal reason the corpus asks for is a finer taxonomy than the clause states, so the difference in diagnostic is permitted."
+  },
+  {
+    "case": "http://example.org/community/admission-service-rec",
+    "profile": "shacl-20170720",
+    "observed": "Crash",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+    "rationale": "Appendix A forbids a federated query and requires a failure. Jena starts the SERVICE request: the audit line shows the request reaching the loopback endpoint, which refuses it. The recorded exception is the harness refusal of the network request, not the processor's own detection of the forbidden construct."
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-blank-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-iri-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/exists-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/exists-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-blank-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-iri-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/nested-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/nested-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/not-exists-blank-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/not-exists-iri-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/path-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/path-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-blank",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-iri",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-blank-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-iri-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/select-validator-parameter-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "The constraint is a SELECT validator of a SPARQL-based constraint component, so the shape has no sh:sparql value. The result mapping of section 6.3 is identical to the mapping for SPARQL-based constraints, which defines sh:sourceConstraint only as the value of sh:sparql. Jena nevertheless emits the shape as sh:sourceConstraint, which no clause licenses. Every other compared property equals the reviewed report."
+  },
+  {
+    "case": "http://example.org/community/solution-declared-failure",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3-validation-with-sparql-based-constraints",
+    "rationale": "A solution binds failure to true, and the clause requires a failure if and only if one solution does. Jena returns an ordinary validation report instead of reporting a failure."
+  },
+  {
+    "case": "http://example.org/community/solution-message-priority",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "The single solution binds message to the row message. The mapping takes the binding for message before the declared sh:message. Jena reports the declared message instead, and also emits the shape as sh:sourceConstraint rather than the value of sh:sparql."
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#bnode-string-memo",
+    "profile": "sparql11-query-over-rdf12",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2013/REC-sparql11-query-20130321/#func-bnode",
+    "rationale": "BNODE with a simple literal returns the same blank node for calls with the same literal within one solution mapping and distinct blank nodes for different literals. Jena returns different blank nodes for the two calls with the same literal in one row, so the result bag has a different blank-node identity pattern from the reviewed one."
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The focus nodes, values, severities, source shapes and constraint components are equal, and the conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The extra sh:resultMessage text is permitted and is not part of the difference."
+  }
+]

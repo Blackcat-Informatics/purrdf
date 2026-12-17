@@ -1,0 +1,234 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The process protocol: one JSON request on stdin, one JSON reply on stdout.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use purrdf_lex::json::{self, Value};
+
+use super::EngineError;
+
+/// How a request gets answered. The production implementation is [`Engine`]; a
+/// grader test supplies a recorded reply instead.
+pub trait Adapter {
+    /// The stable engine name used in surfaces and file names.
+    fn name(&self) -> &str;
+    /// True when the engine declares the catalog profile.
+    fn supports(&self, profile: &str) -> bool;
+    /// Send one request and return the reply.
+    ///
+    /// # Errors
+    /// Refuses a process that cannot start, times out or replies outside the
+    /// protocol.
+    fn invoke(&self, request: &Value) -> Result<Reply, EngineError>;
+}
+
+/// One engine reply: the JSON document and the process facts around it.
+#[derive(Debug, Clone)]
+pub struct Reply {
+    /// The reply document.
+    pub value: Value,
+}
+
+/// One acquired engine and the capabilities it declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Engine {
+    /// Stable name, such as `jena-6.2.0`.
+    pub name: String,
+    /// Human-readable engine and version.
+    pub label: String,
+    /// The executable that hosts the adapter.
+    pub program: PathBuf,
+    /// Arguments that select the adapter.
+    pub args: Vec<String>,
+    /// The catalog profiles the engine declares it implements.
+    pub profiles: Vec<String>,
+    /// Wall-clock limit for one request.
+    pub timeout_seconds: u64,
+}
+
+/// The engines acquired into one directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Engines {
+    /// Every engine, in run order.
+    pub engines: Vec<Engine>,
+}
+
+fn strings(value: &Value, name: &str) -> Result<Vec<String>, EngineError> {
+    value
+        .get(name)
+        .and_then(Value::as_array)
+        .ok_or_else(|| EngineError::Pins(format!("engine `{name}` is absent")))?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| EngineError::Pins(format!("engine `{name}` holds a non-string")))
+        })
+        .collect()
+}
+
+fn string(value: &Value, name: &str) -> Result<String, EngineError> {
+    value
+        .get(name)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| EngineError::Pins(format!("engine `{name}` is absent")))
+}
+
+impl Engine {
+    pub(crate) fn to_json(&self) -> Value {
+        Value::object([
+            ("name", Value::from(self.name.as_str())),
+            ("label", Value::from(self.label.as_str())),
+            (
+                "program",
+                Value::from(self.program.to_string_lossy().as_ref()),
+            ),
+            ("args", Value::array(self.args.iter().map(String::as_str))),
+            (
+                "profiles",
+                Value::array(self.profiles.iter().map(String::as_str)),
+            ),
+            ("timeoutSeconds", Value::from(self.timeout_seconds)),
+        ])
+    }
+
+    fn from_json(value: &Value) -> Result<Self, EngineError> {
+        Ok(Self {
+            name: string(value, "name")?,
+            label: string(value, "label")?,
+            program: PathBuf::from(string(value, "program")?),
+            args: strings(value, "args")?,
+            profiles: strings(value, "profiles")?,
+            timeout_seconds: value
+                .get("timeoutSeconds")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| EngineError::Pins("engine `timeoutSeconds` is absent".to_owned()))?,
+        })
+    }
+}
+
+impl Engines {
+    /// The file name the acquisition writes inside its directory.
+    pub const FILE: &'static str = "engines.json";
+
+    /// Read the description an acquisition wrote.
+    ///
+    /// # Errors
+    /// Refuses an unreadable or malformed description.
+    pub fn load(directory: &Path) -> Result<Self, EngineError> {
+        let path = directory.join(Self::FILE);
+        let bytes = std::fs::read(&path)
+            .map_err(|error| EngineError::io(format!("read {}", path.display()), error))?;
+        let root = json::read_slice(&bytes, json::Limits::DEFAULT)
+            .map_err(|error| EngineError::Pins(error.to_string()))?;
+        let engines = root
+            .get("engines")
+            .and_then(Value::as_array)
+            .ok_or_else(|| EngineError::Pins("`engines` is absent".to_owned()))?
+            .iter()
+            .map(Engine::from_json)
+            .collect::<Result<Vec<_>, _>>()?;
+        if engines.is_empty() {
+            return Err(EngineError::Pins("no engine is described".to_owned()));
+        }
+        Ok(Self { engines })
+    }
+}
+
+impl Adapter for Engine {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn supports(&self, profile: &str) -> bool {
+        self.profiles.iter().any(|declared| declared == profile)
+    }
+
+    /// Run the adapter process under `timeout(1)`, so a hung engine is killed and
+    /// recorded rather than waited for.
+    fn invoke(&self, request: &Value) -> Result<Reply, EngineError> {
+        let mut command = Command::new("timeout");
+        command
+            .arg("--kill-after=5")
+            .arg(self.timeout_seconds.to_string())
+            .arg(&self.program)
+            .args(&self.args)
+            .env_remove("no_proxy")
+            .env_remove("NO_PROXY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(proxy) = request.get("proxy").and_then(Value::as_str) {
+            let url = format!("http://{proxy}");
+            command.env("http_proxy", &url).env("HTTP_PROXY", &url);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| EngineError::io(format!("start {}", self.name), error))?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| protocol(self, "no stdin pipe"))?;
+        let body = json::write_compact(request);
+        stdin
+            .write_all(body.as_bytes())
+            .map_err(|error| EngineError::io(format!("send request to {}", self.name), error))?;
+        drop(stdin);
+        let output = child
+            .wait_with_output()
+            .map_err(|error| EngineError::io(format!("wait for {}", self.name), error))?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.code() == Some(124) || output.status.code() == Some(137) {
+            return Ok(Reply {
+                value: Value::object([
+                    ("kind", Value::from("timeout")),
+                    (
+                        "message",
+                        Value::from(
+                            format!("no reply within {} seconds", self.timeout_seconds).as_str(),
+                        ),
+                    ),
+                ]),
+            });
+        }
+        match json::read_slice(&output.stdout, json::Limits::DEFAULT) {
+            Ok(value) => Ok(Reply { value }),
+            Err(error) => Ok(Reply {
+                value: Value::object([
+                    ("kind", Value::from("crash")),
+                    (
+                        "message",
+                        Value::from(
+                            format!(
+                                "exit {:?}, no JSON reply ({error}); stderr: {}",
+                                output.status.code(),
+                                tail(&stderr)
+                            )
+                            .as_str(),
+                        ),
+                    ),
+                ]),
+            }),
+        }
+    }
+}
+
+fn protocol(engine: &Engine, detail: &str) -> EngineError {
+    EngineError::Protocol {
+        engine: engine.name.clone(),
+        detail: detail.to_owned(),
+    }
+}
+
+fn tail(text: &str) -> String {
+    let start = text.len().saturating_sub(600);
+    let start = (start..=text.len())
+        .find(|index| text.is_char_boundary(*index))
+        .unwrap_or(text.len());
+    text[start..].to_owned()
+}

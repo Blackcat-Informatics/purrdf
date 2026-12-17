@@ -1,0 +1,2212 @@
+[
+  {
+    "case": "http://example.org/community/empty-left-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/ask-validator-parameter-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/ask-validator-parameter-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/ask-validator-parameter-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/ask-validator-parameter-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/select-validator-parameter-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/select-validator-parameter-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/select-validator-parameter-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/select-validator-parameter-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-iri",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-iri",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-blank",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-blank",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-local-values-rec",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "explicit-values",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "intended-rejection",
+      "reason": "explicit-values",
+      "message": "refusal ValidationFailure A SPARQL Constraint must not contain a VALUES clause."
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-local-values-draft",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-hidden-prebound-subquery-rec",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "subquery-projection",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "intended-rejection",
+      "reason": "subquery-projection",
+      "message": "refusal ValidationFailure All potentially pre-bound variables must be selected from a nested SELECT query.\nDon't forget to include variable `$this` in your SELECT arguments."
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-hidden-prebound-subquery-draft",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-values-rec",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "explicit-values",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "intended-rejection",
+      "reason": "explicit-values",
+      "message": "refusal ValidationFailure A SPARQL Constraint must not contain a VALUES clause."
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-values-draft",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "prebound-values",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-as-rec",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "prebound-as",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "intended-rejection",
+      "reason": "prebound-as",
+      "message": "refusal ValidationFailure Cannot use AS to re-bind potentially pre-bound variables such as this"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-as-draft",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "prebound-as",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-minus-rec",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "minus",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "intended-rejection",
+      "reason": "minus",
+      "message": "refusal ValidationFailure A SPARQL Constraint must not contain a MINUS clause."
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-minus-draft",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "minus",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-service-rec",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "service",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "intended-rejection",
+      "reason": "service",
+      "message": "refusal ValidationFailure A SPARQL Constraint must not contain a federated query (SERVICE)."
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-service-draft",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "service-policy",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/solution-declared-failure",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "semantic-failure",
+      "reason": "solution-failure",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "the engine produced a report where the profile requires a refusal"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/solution-declared-failure",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "semantic-failure",
+      "reason": "solution-failure",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/solution-message-priority",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/solution-message-priority",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/quoted-focus-optional",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/complex-sequence-inverse-path",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/complex-sequence-inverse-path",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/rule-optional",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the inference delta equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/rule-optional",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/rule-not-exists",
+    "profile": "shacl-20170720",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the inference delta equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/rule-not-exists",
+    "profile": "shacl12-20260918",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "pyshacl-0.40.1 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#mixed-predicate-inverse-sequence",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#mixed-equivalent-union",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#mixed-permuted-union",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#mixed-overlapping-arm",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#all-unbound-visible-rows",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#duplicate-unbound-rows",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#bnode-fresh-per-call",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#bnode-string-memo",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#global-blank-cycle",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#separate-source-blank-scopes",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/service/manifest.ttl#service-bnode-distinct",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/service/manifest.ttl#service-bnode-collision",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/service/manifest.ttl#service-response-shared",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/service/manifest.ttl#service-responses-distinct",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "crash",
+      "reason": null,
+      "message": "crash HTTPError HTTP Error 500: Internal Server Error [SERVICE requests: POST http://example.org/service/a -> 200; POST http://example.org/service/a -> 500 error native-sparql-query-parse: SPARQL syntax error at byte 1466: expected a literal, found Some(BlankNodeLabel(\"same\"))]"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/service/manifest.ttl#service-all-unbound-duplicates",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/pyshacl-0.40.1",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  }
+]

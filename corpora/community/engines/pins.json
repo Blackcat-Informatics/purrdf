@@ -1,0 +1,32 @@
+{
+  "contractVersion": 1,
+  "platform": "linux-x86_64",
+  "jena": {
+    "version": "6.2.0",
+    "archive": "apache-jena-6.2.0.tar.gz",
+    "directory": "apache-jena-6.2.0",
+    "url": "https://archive.apache.org/dist/jena/binaries/apache-jena-6.2.0.tar.gz",
+    "sha256": "14c12ef4aa2f0078a473be4b10b015e0e0b85e767d6867e8581679de8fec3f6e",
+    "signatureUrl": "https://archive.apache.org/dist/jena/binaries/apache-jena-6.2.0.tar.gz.asc",
+    "signatureSha256": "19b38d3dab32e7013002d828f659d97af6e744dc96cb2374f17d4d9b07c3bc22",
+    "signer": "D99038A1731B8B31B71549EF04C95136D236A58F",
+    "keysUrl": "https://downloads.apache.org/jena/KEYS",
+    "keysSha256": "42e9e2ea58ec57a315cd54af725a0125626bf7ef5e920ef794d3727cb6988112",
+    "licence": "Apache-2.0"
+  },
+  "jdk": {
+    "version": "Temurin 21.0.12+8",
+    "archive": "OpenJDK21U-jdk_x64_linux_hotspot_21.0.12_8.tar.gz",
+    "directory": "jdk-21.0.12+8",
+    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12%2B8/OpenJDK21U-jdk_x64_linux_hotspot_21.0.12_8.tar.gz",
+    "sha256": "e4446ff06a276155697597cc0f1b15da004ff083f4964a35271ecee567177370",
+    "licence": "GPL-2.0-only WITH Classpath-exception-2.0"
+  },
+  "python": {
+    "engine": "pySHACL 0.40.1 / RDFLib 7.6.0 / OWL-RL 7.6.2",
+    "requirements": "pyshacl-requirements.lock",
+    "requirementsSha256": "640d0f88d19e46c6c272af87ce22904bdc0105913b71c7ec119e8d950c6446c9",
+    "index": "https://pypi.org/simple",
+    "licence": "pySHACL Apache-2.0; RDFLib BSD-3-Clause; OWL-RL W3C Software Notice and License"
+  }
+}

@@ -43,6 +43,11 @@ other compares two different questions.
 | **LUBM comparison workload** | The published LUBM generator, its 14 published queries, and the entailment regime each one needs — the workload the OWL knowledge-base literature compares engines on. | `make lubm` |
 | **WatDiv comparison workload** | A digest-pinned frozen WatDiv dataset and the 20 published query templates, instantiated deterministically — the workload the RDF-store literature compares planners on. Pure BGP, no entailment. | `make watdiv` |
 
+A further lane, `make community-engines`, measures nothing: it runs the community
+conformance corpus through pinned independent engines and triages each disagreement
+(see [the engine runs](../corpora/community/engines/README.md)). It shares the
+report-only posture and the lane laws of the others.
+
 ## Native-layer benchmarks (`purrdf_testkit::bench`)
 
 The Rust benches are the source of truth for engine-level layout and algorithm

@@ -1,0 +1,65 @@
+[
+  {
+    "case": "http://example.org/community/solution-declared-failure",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3-validation-with-sparql-based-constraints",
+    "rationale": "A solution binds failure to true, and the clause requires a failure if and only if one solution does. pySHACL returns an ordinary validation report instead of reporting a failure."
+  },
+  {
+    "case": "http://example.org/community/solution-message-priority",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+    "rationale": "The single solution binds message to the row message, which the mapping takes before the declared sh:message. pySHACL reports the declared message. Every other compared property equals the reviewed report."
+  },
+  {
+    "case": "http://example.org/community/sparql/service/manifest.ttl#service-responses-distinct",
+    "profile": "sparql11-query-over-rdf12",
+    "observed": "Crash",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2013/REC-sparql11-query-20130321/#rDataBlockValue",
+    "rationale": "RDFLib forwards the bindings of the first SERVICE response to the second request as a VALUES clause that contains a blank-node label. The DataBlockValue production admits only IRIs, literals and UNDEF, so the request is not a valid SPARQL query, and the endpoint answers it with an error. The same request is invalid for any compliant endpoint."
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-conforming",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+    "rationale": "The pre-binding definition inserts the focus node as a join at every basic graph pattern and property path of each UNION arm. pySHACL gives a wrong result set in both directions: the violating data yields an extra result for a focus node that has the property, and the conforming control reports all three focus nodes. The engine's initial-binding substitution does not apply the values insertion inside UNION arms."
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+    "rationale": "The pre-binding definition inserts the focus node as a join at every basic graph pattern and property path of each UNION arm. pySHACL gives a wrong result set in both directions: the violating data yields an extra result for a focus node that has the property, and the conforming control reports all three focus nodes. The engine's initial-binding substitution does not apply the values insertion inside UNION arms."
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-conforming",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+    "rationale": "The pre-binding definition inserts the focus node as a join at every basic graph pattern and property path of each UNION arm. pySHACL gives a wrong result set in both directions: the violating data yields an extra result for a focus node that has the property, and the conforming control reports all three focus nodes. The engine's initial-binding substitution does not apply the values insertion inside UNION arms."
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "observed": "Mismatch",
+    "purrdfPassed": true,
+    "classification": "engine-defect",
+    "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+    "rationale": "The pre-binding definition inserts the focus node as a join at every basic graph pattern and property path of each UNION arm. pySHACL gives a wrong result set in both directions: the violating data yields an extra result for a focus node that has the property, and the conforming control reports all three focus nodes. The engine's initial-binding substitution does not apply the values insertion inside UNION arms."
+  }
+]
