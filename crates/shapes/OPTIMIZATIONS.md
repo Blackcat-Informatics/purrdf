@@ -220,12 +220,12 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   Bounded emission. `stream_schema_relation` writes the JSON Schema or the OpenAPI document
   to a caller's `io::Write` one definition at a time. A class definition is dropped as soon
   as it is written, so the peak grows with the class count and the shared definitions, not
-  with the number of class and property pairs written. What the emission holds beyond the
-  relation and the class being written, until the document ends, is the relation, the keys of the definitions
-  written (to refuse a repeated key), the loss ledger, the value-vocabulary enumerations,
-  the shared field and catalog definition bodies (written once, at the end, because the
-  classes that use them are still being emitted) and the `Node` definition, which grows
-  with the number of classes. Shared field definitions stay shared: each is written once and
+  with the number of class and property pairs written. The streamed peak holds the
+  assembled relation, the class being written, and, until the document ends, the keys of
+  the definitions written (to refuse a repeated key), the loss ledger, the
+  value-vocabulary enumerations, the shared field and catalog definition bodies (written
+  once, at the end, because the classes that use them are still being emitted) and the
+  `Node` definition, which grows with the number of classes. Shared field definitions stay shared: each is written once and
   every class references it. The document holds the same schema as the materialized one
   (same length, same members, same losses, same key) with its definitions in the order they
   are produced, not in key order, because a definition is written when it is complete and

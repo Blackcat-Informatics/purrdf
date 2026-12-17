@@ -176,7 +176,10 @@ fn a_streamed_document_is_admitted_at_the_relation_size_that_refuses_materializi
             SchemaDocument::OpenApi,
             &mut Vec::new()
         ),
-        Err(SchemaCompileError::CoverageMemoryLimit { .. })
+        Err(SchemaCompileError::CoverageMemoryLimit {
+            emission_bytes: 0,
+            ..
+        })
     ));
     let at_relation = fixture.request().with_coverage_memory_limit(required);
     stream_schema_relation(
@@ -298,13 +301,15 @@ fn streaming_a_document_to_a_discarding_sink_peaks_below_materializing_it() {
     }
 }
 
-/// One assembled relation serves several emissions, as the consumer that
-/// needs both documents uses it: streaming the two formats and materializing
-/// one afterward, from the same assembly, give each its own complete document.
+/// One assembled relation serves several emissions: emitting from it leaves
+/// it as it was. Each later emission, a streamed document and a materialized
+/// one, equals the document a fresh assembly gives, so an emission that
+/// changed the relation would fail here.
 #[test]
-fn one_assembly_serves_several_emissions() {
+fn emitting_from_an_assembly_leaves_it_as_a_fresh_one() {
     let fixture = Corpus::scaled(64).fixture();
     let request = fixture.request();
+    let fresh = compile_schema_relation(&request, &mut control()).expect("fresh assembly");
     let relation = request.assemble_relation(&mut control()).expect("assembly");
     let mut json_schema = Vec::new();
     let mut openapi = Vec::new();
@@ -314,17 +319,16 @@ fn one_assembly_serves_several_emissions() {
     relation
         .stream(SchemaDocument::OpenApi, &mut openapi)
         .expect("OpenAPI");
-    let after = relation
+    let later = relation
         .compile_document(SchemaDocument::OpenApi)
         .expect("materialized after streaming");
+    assert_eq!(later.text, fresh.compiled.openapi_json);
+    assert_eq!(
+        json::read(&String::from_utf8(json_schema).expect("UTF-8")).expect("streamed JSON Schema"),
+        json::read(&fresh.compiled.schema_json).expect("fresh JSON Schema")
+    );
     assert_eq!(
         json::read(&String::from_utf8(openapi).expect("UTF-8")).expect("streamed OpenAPI"),
-        json::read(&after.text).expect("materialized OpenAPI")
-    );
-    assert!(
-        String::from_utf8(json_schema)
-            .expect("UTF-8")
-            .contains("\"$defs\""),
-        "the first emission is the JSON Schema, untouched by the later ones"
+        json::read(&fresh.compiled.openapi_json).expect("fresh OpenAPI")
     );
 }

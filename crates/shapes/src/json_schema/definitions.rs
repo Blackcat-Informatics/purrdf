@@ -28,10 +28,11 @@ pub(super) trait Definitions {
     fn define(&mut self, key: String, body: Value) -> Result<(), SchemaCompileError>;
 }
 
-/// The refusal of a second definition under a key. Keys are validated before
-/// emission (class and fragment keys, reserved keys, the reserved shared-field
-/// keys and the catalog keys), so no emission reaches it; both sinks refuse the
-/// same way, rather than one overwriting what the other rejects.
+/// The refusal of a second definition under a key. Class and fragment keys,
+/// the reserved keys, the reserved shared-field keys and the catalog keys are
+/// kept apart before and during emission, but the guarantee is not total: both
+/// sinks refuse a repeated key the same way, rather than one overwriting what
+/// the other rejects.
 pub(super) fn repeated_key(key: String) -> SchemaCompileError {
     SchemaCompileError::DefinitionCollision {
         key,
