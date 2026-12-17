@@ -35,6 +35,10 @@ const IDENTITY_LENGTH_BYTES: usize = 2;
 /// ordinal, the receipt bounds, the event presence byte, the event bounds (zero
 /// when absent), the record count and the digest.
 const FIXED_BYTES: usize = 8 * 6 + 1 + DIGEST_LENGTH;
+/// The fewest bytes a record payload holds: a one-byte identity and the fixed fields.
+const MIN_PAYLOAD: usize = IDENTITY_LENGTH_BYTES + 1 + FIXED_BYTES;
+/// The most bytes a record payload holds: the longest identity and the fixed fields.
+const MAX_PAYLOAD: usize = IDENTITY_LENGTH_BYTES + (u16::MAX as usize) + FIXED_BYTES;
 
 /// Why a catalogue value, record or write is refused.
 #[derive(Debug)]
@@ -479,11 +483,17 @@ pub fn read_members(bytes: &[u8]) -> Result<ReadCatalogue, RollSetError> {
                 torn_tail: Some(offset),
             });
         };
-        let payload_len = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
-        let Some(payload) = rest
-            .get(PREFIX_BYTES..)
-            .and_then(|after| after.get(..usize::try_from(payload_len).ok()?))
-        else {
+        // A complete prefix is written whole before any payload byte, so a torn
+        // write cannot change it. A length no record can carry is corruption.
+        let Ok(payload_len) = usize::try_from(u32::from_le_bytes([
+            prefix[0], prefix[1], prefix[2], prefix[3],
+        ])) else {
+            return Err(RollSetError::Malformed { offset });
+        };
+        if !(MIN_PAYLOAD..=MAX_PAYLOAD).contains(&payload_len) {
+            return Err(RollSetError::Malformed { offset });
+        }
+        let Some(payload) = rest.get(PREFIX_BYTES..PREFIX_BYTES + payload_len) else {
             return Ok(ReadCatalogue {
                 members,
                 torn_tail: Some(offset),
@@ -1038,6 +1048,58 @@ mod tests {
         let boundary = read_members(&bytes[..first_end]).unwrap();
         assert_eq!(boundary.members().len(), 1);
         assert_eq!(boundary.torn_tail(), None);
+    }
+
+    /// A length prefix no record can carry is corruption and is refused, even when
+    /// fewer bytes follow it than the prefix names. A plausible prefix whose payload
+    /// is cut short is a torn tail beside it.
+    #[test]
+    fn an_impossible_length_prefix_is_malformed_and_a_short_payload_is_torn() {
+        let mut writer = RollSetWriter::new(Vec::new(), &[]);
+        writer
+            .append(&member("alpha", 1, (10, 20), (9, 19)))
+            .unwrap();
+        let valid = writer.into_inner();
+        let mut impossible = valid.clone();
+        impossible.extend_from_slice(&1_u32.to_le_bytes());
+        impossible.push(0);
+        assert!(matches!(
+            read_members(&impossible),
+            Err(RollSetError::Malformed { offset }) if offset == valid.len()
+        ));
+        let mut short = valid.clone();
+        short.extend_from_slice(&200_u32.to_le_bytes());
+        short.push(0);
+        let read = read_members(&short).unwrap();
+        assert_eq!(read.members().len(), 1);
+        assert_eq!(read.torn_tail(), Some(valid.len()));
+    }
+
+    /// The reader refuses a catalogue that repeats an identity, and reads the same
+    /// two members when their identities differ.
+    #[test]
+    fn a_repeated_identity_is_refused_by_the_reader() {
+        let mut first = RollSetWriter::new(Vec::new(), &[]);
+        first
+            .append(&member("alpha", 1, (10, 20), (9, 19)))
+            .unwrap();
+        let mut bytes = first.into_inner();
+        let mut again = RollSetWriter::new(Vec::new(), &[]);
+        again
+            .append(&member("alpha", 2, (30, 40), (30, 40)))
+            .unwrap();
+        bytes.extend(again.into_inner());
+        assert!(matches!(
+            read_members(&bytes),
+            Err(RollSetError::Duplicate(identity)) if identity.as_str() == "alpha"
+        ));
+        let mut two = RollSetWriter::new(Vec::new(), &[]);
+        two.append(&member("alpha", 1, (10, 20), (9, 19))).unwrap();
+        let mut beta = RollSetWriter::new(Vec::new(), &[]);
+        beta.append(&member("beta", 2, (30, 40), (30, 40))).unwrap();
+        let mut distinct = two.into_inner();
+        distinct.extend(beta.into_inner());
+        assert_eq!(read_members(&distinct).unwrap().members().len(), 2);
     }
 
     /// A query selects every member whose bounds share a time with it, including
