@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use purrdf_core::StopSignal;
 use purrdf_gts::v2::sealing::{RecipientInput, SealingInputs, SegmentInput};
 use purrdf_gts::v2::{
-    BudgetResource, HeldKey, ReadFailure, ReadGraph, ReadLimits, ReadStop, ReadStopped,
+    BudgetResource, HeldKey, ReadFailure, ReadGraph, ReadLimits, ReadStop, ReadStopped, ReadWork,
     SignatureInputs, StageTag, StoppedChild, WholeFileRead, read_second_only_with_file_outcome,
     read_with_inputs,
 };
@@ -611,13 +611,19 @@ impl SealedAndSigned {
     /// observation of the declared end, with the cryptographic credit
     /// `credit`.
     fn forward(&self, cuts: &[usize], credit: u64, sealing: &SealingInputs) -> ForwardRead {
-        use purrdf_gts::v2::forward::{Event, ResultCursor, Stream};
-        use purrdf_gts::v2::{ReadCapacity, ReadWork};
-
         let work = ReadWork {
             cryptographic_units: credit,
             ..ReadWork::default()
         };
+        self.forward_with(cuts, work, sealing)
+    }
+
+    /// A forward read of the file in the chunks that end at `cuts`, then an
+    /// observation of the declared end, with the credits `work`.
+    fn forward_with(&self, cuts: &[usize], work: ReadWork, sealing: &SealingInputs) -> ForwardRead {
+        use purrdf_gts::v2::ReadCapacity;
+        use purrdf_gts::v2::forward::{Event, ResultCursor, Stream};
+
         let mut stream = Stream::with_work(
             ReadCapacity::default(),
             work,
@@ -1008,4 +1014,54 @@ purrdf_testkit::prop_test! {
         let chunked = file.forward(&cuts, credit, &sealing);
         purrdf_testkit::prop_assert_eq!(chunked, whole);
     }
+}
+
+/// A forward read runs no labelling, so it debits no labelling credit: with no
+/// labelling credit at all it completes with the delivery of a read that has
+/// plenty, while the whole read of the same file is refused at a labelling
+/// stage, and a forward read short of cryptographic credit is still refused
+/// at the key-input schedule (tag 9) and at the signature verification (tag 5).
+#[test]
+fn a_forward_read_debits_no_labelling_but_debits_the_cryptographic_stages() {
+    let file = SealedAndSigned::new();
+    let sealing = file.sealing();
+    let total = whole_total(&file, &sealing);
+    let ample = file.forward(&[], total, &sealing);
+    assert_eq!(ample.stop, None);
+
+    // The valid neighbour: no labelling credit, enough cryptographic credit.
+    let no_labelling = ReadWork {
+        labelling_units: 0,
+        cryptographic_units: total,
+    };
+    assert_eq!(file.forward_with(&[], no_labelling, &sealing), ample);
+
+    // The same file is refused by a whole read with no labelling credit, at a
+    // labelling stage, so the forward read's completion is not an empty file.
+    let mut limits = ReadLimits::default();
+    limits.work.labelling_units = 0;
+    let refused =
+        read_second_only_with_file_outcome(&file.wire, limits, &file.signatures(), Some(&sealing))
+            .err()
+            .expect("a whole read needs labelling credit");
+    let ReadFailure::Stopped(stop) = refused.failure else {
+        panic!("the whole read is stopped");
+    };
+    assert!(matches!(
+        stop.stopped,
+        ReadStopped::Budget {
+            resource: BudgetResource::Labelling,
+            ..
+        }
+    ));
+
+    // The cryptographic neighbours are refused with ample labelling credit.
+    assert_eq!(
+        file.forward(&[], 0, &sealing).stop,
+        Some(StageTag::KeyInputValidation)
+    );
+    assert_eq!(
+        file.forward(&[], total - 1, &sealing).stop,
+        Some(StageTag::SignatureVerification)
+    );
 }
