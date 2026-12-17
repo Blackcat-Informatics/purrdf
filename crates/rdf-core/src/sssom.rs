@@ -1364,6 +1364,23 @@ fn resolve_iri(entity: &str, meta: &SssomMeta) -> RdfTerm {
     RdfTerm::iri(entity.to_owned())
 }
 
+impl purrdf_hash::error::StructuredError for SssomColumnLayoutError {
+    purrdf_hash::error_visit! {
+        EmptyName => "sssom-column-empty-name" {},
+        InvalidDelimiter(delimiter) => "sssom-column-invalid-delimiter" { "delimiter" => Text(delimiter) },
+        DuplicateName(name) => "sssom-column-duplicate-name" { "name" => Text(name) },
+    }
+}
+
+impl purrdf_hash::error::StructuredError for SssomCommentError {
+    purrdf_hash::error_visit! {
+        MissingMarker => "sssom-comment-missing-marker" {},
+        EmbeddedLineTerminator => "sssom-comment-embedded-line-terminator" {},
+        AmbiguousBeforeTable => "sssom-comment-ambiguous-before-table" {},
+        KindMismatch => "sssom-comment-kind-mismatch" {},
+    }
+}
+
 #[cfg(test)]
 mod white_space_law {
     use super::{

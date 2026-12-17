@@ -256,6 +256,16 @@ where
     }
 }
 
+impl purrdf_hash::error::StructuredError for AcceptedMergeError {
+    purrdf_hash::error_visit! {
+        NonCanonicalReasons => "accepted-merge-non-canonical-reasons" {},
+        UnknownReason(reason) => "accepted-merge-unknown-reason" { "reason" => Record(reason) },
+        InvalidOrder => "accepted-merge-invalid-order" {},
+        DuplicatePosition => "accepted-merge-duplicate-position" {},
+        Evidence(cause) => "accepted-merge-evidence" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -643,6 +643,15 @@ pub fn write_dataset<D: DatasetView + ?Sized>(
     Ok(plan.receipt())
 }
 
+impl<View: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+    for WriteError<View>
+{
+    purrdf_hash::error_visit! {
+        Preflight(cause) => "capnp-write-preflight" { "cause" => Cause(cause) },
+        Emission(cause) => "capnp-write-emission" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Error, MAX_LIST_ELEMENTS, text_size};

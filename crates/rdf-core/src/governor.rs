@@ -1123,6 +1123,13 @@ impl GovernorEvidence {
     }
 }
 
+impl purrdf_hash::error::StructuredError for SilencedEvidenceAllocationError {
+    purrdf_hash::error_visit! {
+        Reserve(cause) => "silenced-evidence-reserve" { "cause" => Cause(cause) },
+        Shared(cause) => "silenced-evidence-shared" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::ir::{PageFault, PageFaultKind, PageId, PagedQueryLimits};
