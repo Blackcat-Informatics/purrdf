@@ -568,7 +568,7 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         }
         let ordinal = count - 1 + u64::from(fresh);
         let sealed = seal(
-            &entry.key,
+            entry.key,
             SealAddress {
                 opener: &self.writer.opener,
                 key_id: id,
