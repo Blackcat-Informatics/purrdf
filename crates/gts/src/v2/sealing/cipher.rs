@@ -93,6 +93,10 @@ impl SegmentKey {
         inner: super::InnerFrame<'_>,
         reserve: impl FnOnce() -> io::Result<u64>,
     ) -> Result<SealedPayload, SealError> {
+        // Refused before the key's next use is reserved, so no seal is spent on an over-deep record.
+        if !inner.within_nesting() {
+            return Err(SealError::Nesting);
+        }
         let mut storage = [0; 160];
         let ad = address.encode(&mut storage)?;
         let payload_length = inner.payload.len();
@@ -247,6 +251,8 @@ pub enum SealError {
     Encoding(io::Error),
     /// The caller could not reserve the next use of this segment key.
     Reservation(io::Error),
+    /// The clear inner record stands deeper than the format admits.
+    Nesting,
 }
 
 purrdf_lex::variant_from!(SealError { Allocation(TryReserveError), Encoding(io::Error), Inner(WireError) });
@@ -255,6 +261,9 @@ impl std::fmt::Display for SealError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Usage => f.write_str("the segment key exhausted its seal allowance"),
+            Self::Nesting => {
+                f.write_str("the clear inner record stands deeper than the format admits")
+            }
             Self::Context => f.write_str("the key context exceeds 64 bytes"),
             Self::Length => f.write_str("the sealed length is outside the cipher bounds"),
             Self::Aead => f.write_str("sealed ciphertext authentication failed"),
@@ -287,6 +296,7 @@ impl purrdf_hash::error::StructuredError for SealError {
         Inner(cause) => "gts-v2-seal-inner" { "cause" => Cause(cause) },
         Encoding(cause) => "gts-v2-seal-encoding" { "cause" => Cause(cause) },
         Reservation(cause) => "gts-v2-seal-reservation" { "cause" => Cause(cause) },
+        Nesting => "gts-v2-seal-nesting" {},
     }
 }
 

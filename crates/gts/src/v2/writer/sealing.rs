@@ -347,10 +347,7 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         // P1 section 6.3a: the authenticated inner record is a root, so its
         // content stands one level below it and the decoded payload is a root
         // of its own. No writer encodes an item at depth 1025 of either.
-        let limit = crate::v2::NESTING_LIMIT;
-        if !crate::v2::payload::within_nesting(inner.content, limit - 1)
-            || !crate::v2::payload::within_nesting(inner.payload, limit)
-        {
+        if !inner.within_nesting() {
             return Err(SealedWriteError::Nesting);
         }
         if let Some(kind) = inner.kind.frame()
