@@ -4006,22 +4006,30 @@ impl<'keys> Stream<'keys> {
             .complete_loss
             .as_mut()
             .expect("the complete run is holding input");
-        let consumed = match loss.run.advance(bytes) {
-            Ok(consumed) => consumed,
-            Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => {
-                // The first item at depth `NESTING_LIMIT + 1` ends the read at
-                // its first byte, in a loss as in the live walk.
-                let boundary = loss.run.last_complete_boundary();
-                self.stop_at_nesting(&error, boundary);
-                return Ok(&bytes[bytes.len()..]);
-            }
+        let (consumed, outcome) = loss.run.advance(bytes);
+        // The first item at depth `NESTING_LIMIT + 1` ends the read at its
+        // first byte, in a loss as in the live walk. The complete items the
+        // run moved past before that item are retained and charged first.
+        let depth = match outcome {
+            Ok(()) => None,
+            Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => Some(error),
             Err(error) => return Err(ReadFailure::Framing(error)),
         };
         loss.held.append(&bytes[..consumed])?;
         self.count_recovery_steps(consumed as u64);
-        // The prefix result at this boundary is paid for before the decision
-        // delivers an item of it.
+        // The prefix result at each boundary is paid for before the decision
+        // delivers an item of it, or before a nesting stop is recorded.
         self.charge_loss_boundary()?;
+        if let Some(error) = depth {
+            let boundary = self
+                .complete_loss
+                .as_ref()
+                .expect("the complete run is holding input")
+                .run
+                .last_complete_boundary();
+            self.stop_at_nesting(&error, boundary);
+            return Ok(&bytes[bytes.len()..]);
+        }
         // Proof: the same function borrowed the loss mutably above with its
         // own `expect`, and `charge_loss_boundary` only borrows it.
         let loss = self
