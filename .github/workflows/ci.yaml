@@ -101,6 +101,9 @@ jobs:
       - name: Require an optimization guide for every package
         run: cargo run -q --locked -p helper-census -- --crate-docs
 
+      - name: Require structured inspection for every shipping error type
+        run: cargo run -q --locked -p helper-census -- --error-inspection
+
       - name: Install the Cargo source policy checker
         uses: ./.github/actions/verified-cargo-deny
 

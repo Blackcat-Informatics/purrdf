@@ -143,6 +143,7 @@ workspace-gate: ## Run the compiler and hygiene checks behind the hosted `worksp
 	cargo run -q --locked -p helper-census -- --no-features
 	cargo run -q --locked -p helper-census -- --workflow-security
 	cargo run -q --locked -p helper-census -- --crate-docs
+	cargo run -q --locked -p helper-census -- --error-inspection
 	$(MAKE) cargo-source-policy CARGO_POLICY_HELPER="$(CARGO_TARGET_DIR)/debug/helper-census"
 	cargo run -q --locked -p helper-census -- --cargo-policy
 	python3 scripts/check-gate-parity.py --self-test

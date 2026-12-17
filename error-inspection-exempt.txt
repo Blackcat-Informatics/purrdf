@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+#
+# Shipping types that implement Error and do not yet implement StructuredError,
+# one package::Type per line. `helper-census --error-inspection` refuses an entry
+# whose type is inspected or no longer an error, so the list only shrinks.
+purrdf-args::ArgError
+purrdf-args::UsageError
+purrdf-capi::PurrdfError
+purrdf-capnp::CursorPageError
+purrdf-capnp::WriteError
+purrdf-cli::CliError
+purrdf-cli::Failure
+purrdf-cli::GtsTransportInputLimit
+purrdf-core::AcceptedMergeError
+purrdf-core::ArtifactError
+purrdf-core::BundleError
+purrdf-core::CanonicalPagedError
+purrdf-core::CsvError
+purrdf-core::DocumentError
+purrdf-core::EmbeddingWriteError
+purrdf-core::FnoConstructorRefusal
+purrdf-core::LossCauseError
+purrdf-core::OwnedPatternError
+purrdf-core::PagedStackError
+purrdf-core::PagedStackSnapshotError
+purrdf-core::PipelineBundleError
+purrdf-core::PreparedCanonError
+purrdf-core::ProvenanceError
+purrdf-core::QueryIndexAllocationError
+purrdf-core::RecordedPathError
+purrdf-core::ScopeError
+purrdf-core::SegmentedExportError
+purrdf-core::SilencedEvidenceAllocationError
+purrdf-core::SkolemError
+purrdf-core::SssomColumnLayoutError
+purrdf-core::SssomCommentError
+purrdf-core::TryReserveError
+purrdf-core::ViewCanonError
+purrdf-datalog::FrozenError
+purrdf-entail::ParseRuleIdError
+purrdf-gts::CompressionLevelError
+purrdf-gts::ConversionError
+purrdf-gts::Failure
+purrdf-gts::MapFailure
+purrdf-lex::ControlledError
+purrdf-markdown::DecodeError
+purrdf-rdf::NonFiniteNumber
+purrdf-rdf::ParseRefusal
+purrdf-regex::Error
+purrdf-regex::MatchLimit
+purrdf-retrieval::EmbeddingError
+purrdf-retrieval::FallibleSearchError
+purrdf-slice::UnknownLegacyModality
+purrdf-sparql-algebra::CarrierError
+purrdf-sparql-algebra::ScopeError
+purrdf-sparql-algebra::ScopeValidationError
+purrdf-sparql-algebra::ValidationError
+purrdf-sparql-eval::CallReadRefusal
+purrdf-sparql-eval::EvaluationFailure
+purrdf-sparql-eval::HostSourceInstalled
+purrdf-sparql-eval::HostSourceMissing
+purrdf-validate::CoordinateInputError
+purrdf-validate::GovernorPartsError
+purrdf-validate::UnknownXPathRegex
+purrdf-zstd::ParameterError

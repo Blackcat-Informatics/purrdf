@@ -214,6 +214,8 @@ pub(crate) struct Workspace {
     pub(crate) capacity_sources: BTreeMap<String, String>,
     /// Shipping constructor references and the frozen lexical owner's visibility domain.
     pub(crate) capacity_constructors: BTreeSet<String>,
+    /// The error and inspection facts of shipping source.
+    pub(crate) errors_seen: crate::error_inspection::Facts,
     pending: Vec<Pending>,
     /// Shipping files already examined for logical capacity panics.
     capacity_files: BTreeSet<String>,
@@ -457,10 +459,20 @@ impl Workspace {
                     self.define(context, place, &item.ident, &item.attrs, place.module);
                 }
                 syn::Item::Trait(item) => self.walk_trait(context, place, item),
-                syn::Item::Impl(item) => self.walk_impl(context, place, item),
+                syn::Item::Impl(item) => {
+                    if context.shipping {
+                        self.errors_seen
+                            .impl_block(context.package, place.file, item);
+                    }
+                    self.walk_impl(context, place, item);
+                }
                 syn::Item::Mod(item) => self.walk_mod(context, place, item),
                 syn::Item::Use(item) => self.record_use(place.module, &item.tree, &mut Vec::new()),
                 syn::Item::Macro(item) => {
+                    if context.shipping {
+                        self.errors_seen
+                            .macro_item(context.package, place.file, item);
+                    }
                     if let Some(ident) = &item.ident {
                         let exported = item
                             .attrs
