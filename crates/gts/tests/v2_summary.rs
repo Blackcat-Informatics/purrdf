@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The writer and the R11 admission of the registry three `summary` frame
-//! (P5 §4.5, P5-23a). The comparison of a claim with the rows it covers is
+//! The writer and the R11 admission of the registry three `summary`,
+//! `string_index` and `source_index` frames (P5 §4.5 through §4.7). The comparison of a claim with the rows it covers is
 //! not part of these cases.
 //!
 //! General semantics, refusal and byte identity of the frozen vector run
@@ -10,11 +10,12 @@
 
 use core::num::NonZeroU64;
 
-use purrdf_gts::v2::forward::{Event, FrameFold, OpaqueReason, Stream};
+use purrdf_gts::v2::forward::{ContentFinding, Event, FrameFold, OpaqueReason, Stream};
 use purrdf_gts::v2::{
     FrameField, FrameRecordFinding, Header, Item, MalformedReason, Membership, MembershipFilter,
-    ReadCapacity, ReadGraph, SegmentSummary, SegmentWriteError, SegmentWriter, SummaryBound,
-    SummaryLaw, TermKey, TermKeyForm, ValueRange, read,
+    PostingGroup, ReadCapacity, ReadGraph, SegmentSummary, SegmentWriteError, SegmentWriter,
+    SourceIndex, SourceIndexFamily, StringIndex, SummaryBound, SummaryLaw, TermKey, TermKeyForm,
+    UnitFilter, ValueRange, read,
 };
 use purrdf_lex::cbor::{self, Value, head};
 use purrdf_xsd::datatype::XSD_NON_NEGATIVE_INTEGER;
@@ -430,19 +431,23 @@ struct Raw {
     bad_signatures: bool,
 }
 
-/// An ordinary frame that carries nothing the summaries read.
-fn filler() -> Raw {
+/// An ordinary frame that carries nothing the summaries read: a string index
+/// of the smallest filter, whose target position `target` keeps the indexes of
+/// a segment in increasing order.
+fn filler(target: u64) -> Raw {
+    let mut payload = vec![0x84, 0, 4, 1];
+    head::write_bytes(&mut payload, &[0; 24]).unwrap();
     Raw {
         code: STRING_INDEX,
         content: Value::Array(vec![
-            Value::from(0_u64),
+            Value::from(target),
             Value::Array(vec![Value::from(1_u64)]),
             Value::Array(vec![Value::from(1_u64), Value::Bytes(vec![7; 32])]),
             Value::from(4_u64),
             Value::from(1_u64),
             Value::from(1_u64),
         ]),
-        payload: vec![0x80],
+        payload,
         broken_link: false,
         bad_signatures: false,
     }
@@ -519,13 +524,17 @@ fn chain(frames: &[Raw]) -> Vec<u8> {
 type Positions = Vec<(u64, Option<MalformedReason>, FrameFold)>;
 
 fn whole_positions(file: &[u8]) -> Positions {
+    whole_positions_of(file, SUMMARY)
+}
+
+fn whole_positions_of(file: &[u8], code: u64) -> Positions {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
         panic!("a generation 2 file")
     };
     graph
         .frame_wire
         .iter()
-        .filter(|wire| wire.frame_type == Some(SUMMARY))
+        .filter(|wire| wire.frame_type == Some(code))
         .map(|wire| {
             let reason = graph
                 .frame_content_findings(wire.segment, wire.position)
@@ -539,19 +548,32 @@ fn whole_positions(file: &[u8]) -> Positions {
         .collect()
 }
 
-/// The forward read of `file` fed whole, then ended; the reason is whether
-/// the frame carries a content finding.
-fn forward_positions(file: &[u8]) -> Vec<(u64, bool, FrameFold)> {
+/// The malformed reason of a forward content finding.
+fn malformed_reason(finding: Option<ContentFinding>) -> Option<MalformedReason> {
+    match finding {
+        Some(ContentFinding::Malformed(error)) => Some(error.reason),
+        Some(other) => panic!("not a malformed finding: {other:?}"),
+        None => None,
+    }
+}
+
+/// The forward read of `file` fed whole, then ended, with the malformed
+/// reason of each frame's content finding.
+fn forward_positions(file: &[u8]) -> Positions {
+    forward_positions_of(file, SUMMARY)
+}
+
+fn forward_positions_of(file: &[u8], code: u64) -> Positions {
     let mut stream = Stream::new(ReadCapacity::default());
     let mut seen = Vec::new();
     stream
         .feed(file, |event| {
             if let Event::Fold(frame) = event
-                && frame.frame_type == Some(SUMMARY)
+                && frame.frame_type == Some(code)
             {
                 seen.push((
                     frame.position,
-                    frame.findings.content.is_some(),
+                    malformed_reason(frame.findings.content),
                     frame.state,
                 ));
             }
@@ -560,7 +582,7 @@ fn forward_positions(file: &[u8]) -> Vec<(u64, bool, FrameFold)> {
     seen
 }
 
-/// Item positions count the opener, so ordinary position `n` is item `n + 1`.
+// Item positions count the opener, so ordinary position `n` is item `n + 1`.
 const OPAQUE: FrameFold = FrameFold::Opaque(OpaqueReason::Malformed);
 
 /// Protects P5-23a at the reader: the interval of each summary is held
@@ -572,9 +594,9 @@ const OPAQUE: FrameFold = FrameFold::Opaque(OpaqueReason::Malformed);
 #[test]
 fn both_reads_hold_each_summary_to_the_segment_interval_order() {
     let file = chain(&[
-        filler(),
-        filler(),
-        filler(),
+        filler(0),
+        filler(1),
+        filler(2),
         raw_summary(0, 2), // position 3: valid
         raw_summary(1, 1), // position 4: overlaps [0, 2)
         raw_summary(2, 1), // position 5: touches [0, 2)
@@ -589,14 +611,7 @@ fn both_reads_hold_each_summary_to_the_segment_interval_order() {
         (8, None, FrameFold::NotContent),
     ];
     assert_eq!(whole_positions(&file), expected);
-    let forward: Vec<_> = forward_positions(&file)
-        .into_iter()
-        .map(|(position, finding, fold)| (position, finding.then_some(()), fold))
-        .collect();
-    assert_eq!(
-        forward,
-        expected.map(|(position, reason, fold)| (position, reason.map(|_| ()), fold))
-    );
+    assert_eq!(forward_positions(&file), expected);
 }
 
 /// Protects P5-23a for a frame whose link is healed: a summary whose own link
@@ -608,7 +623,7 @@ fn a_healed_summary_is_judged_by_its_interval() {
     let healed = |second: Raw| {
         let mut second = second;
         second.broken_link = true;
-        chain(&[filler(), raw_summary(0, 1), second, filler()])
+        chain(&[filler(0), raw_summary(0, 1), second, filler(1)])
     };
     let expected = |refused: bool| {
         [
@@ -623,11 +638,7 @@ fn a_healed_summary_is_judged_by_its_interval() {
     for refused in [true, false] {
         let file = healed(raw_summary(u64::from(!refused), 1));
         assert_eq!(whole_positions(&file), expected(refused), "whole");
-        assert_eq!(
-            forward_positions(&file),
-            expected(refused).map(|(position, reason, fold)| (position, reason.is_some(), fold)),
-            "forward"
-        );
+        assert_eq!(forward_positions(&file), expected(refused), "forward");
     }
 }
 
@@ -638,14 +649,17 @@ fn a_healed_summary_is_judged_by_its_interval() {
 #[test]
 fn a_summary_reported_at_the_declared_end_is_judged_by_its_interval() {
     use purrdf_gts::v2::forward::{FrameFoldChange, ResultCursor};
-    for (first, fold, finding) in [(0, OPAQUE, true), (1, FrameFold::NotContent, false)] {
+    for (first, fold, finding) in [
+        (0, OPAQUE, Some(MalformedReason::UnorderedOrRepeated)),
+        (1, FrameFold::NotContent, None),
+    ] {
         let mut second = raw_summary(first, 1);
         second.broken_link = true;
         let malformed = Raw {
             bad_signatures: true,
             ..raw_summary(0, 1)
         };
-        let file = chain(&[filler(), raw_summary(0, 1), second, malformed]);
+        let file = chain(&[filler(0), raw_summary(0, 1), second, malformed]);
         let mut stream = Stream::new(ReadCapacity::default());
         stream.feed(&file, |_| {}).unwrap();
         let mut seen = None;
@@ -654,10 +668,395 @@ fn a_summary_reported_at_the_declared_end_is_judged_by_its_interval() {
                 if let FrameFoldChange::Set(frame) = change
                     && frame.position == 3
                 {
-                    seen = Some((frame.findings.content.is_some(), frame.state));
+                    seen = Some((malformed_reason(frame.findings.content), frame.state));
                 }
             })
             .unwrap();
         assert_eq!(seen, Some((finding, fold)));
     }
+}
+
+const SOURCE_INDEX: u64 = 26;
+
+fn uint(value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    head::write_head(&mut out, head::UNSIGNED, value).unwrap();
+    out
+}
+
+/// The payload of a string index with the stated layout and fingerprint bytes.
+fn filter_payload(length: u64, count: u64, fingerprints: usize) -> Vec<u8> {
+    let mut payload = vec![0x84, 0];
+    payload.extend(uint(length));
+    payload.extend(uint(count));
+    head::write_bytes(&mut payload, &vec![0; fingerprints]).unwrap();
+    payload
+}
+
+/// A string index frame of the stated target, member and payload.
+fn raw_string_index(target: u64, member: Option<u64>, payload: Vec<u8>) -> Raw {
+    let mut raw = filler(target);
+    if let Value::Array(fields) = &mut raw.content {
+        fields[1] = member.map_or_else(
+            || Value::Array(vec![Value::from(1_u64)]),
+            |member| Value::Array(vec![Value::from(2_u64), Value::from(member)]),
+        );
+    }
+    raw.payload = payload;
+    raw
+}
+
+/// One posting group with its data encoded as stated.
+enum Data {
+    List(Vec<u64>),
+    Bitmap(Vec<u8>),
+}
+
+fn posting(key: &[u8], position: u64, base: u64, data: &Data) -> Vec<u8> {
+    let mut out = vec![0x85];
+    head::write_bytes(&mut out, key).unwrap();
+    out.extend(uint(position));
+    out.extend(uint(base));
+    match data {
+        Data::List(differences) => {
+            out.push(0xf4);
+            head::write_head(&mut out, head::ARRAY, differences.len() as u64).unwrap();
+            for difference in differences {
+                out.extend(uint(*difference));
+            }
+        }
+        Data::Bitmap(bits) => {
+            out.push(0xf5);
+            head::write_bytes(&mut out, bits).unwrap();
+        }
+    }
+    out
+}
+
+fn groups(groups: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    head::write_head(&mut out, head::ARRAY, groups.len() as u64).unwrap();
+    for group in groups {
+        out.extend(group);
+    }
+    out
+}
+
+fn raw_source_index(family: u64, first: u64, count: u64, payload: Vec<u8>) -> Raw {
+    Raw {
+        code: SOURCE_INDEX,
+        content: Value::Array(vec![
+            Value::from(family),
+            Value::from(1_u64),
+            Value::from(1_u64),
+            Value::from(first),
+            Value::from(count),
+        ]),
+        payload,
+        broken_link: false,
+        bad_signatures: false,
+    }
+}
+
+/// What both reads say of the frames of `code` in `file`: the reason of a
+/// refusal or `None`, and that the whole and forward reads agree.
+fn judged(file: &[u8], code: u64) -> Vec<Option<MalformedReason>> {
+    let whole = whole_positions_of(file, code);
+    let forward = forward_positions_of(file, code);
+    assert_eq!(whole.len(), forward.len());
+    assert_eq!(whole, forward, "both reads judge alike");
+    for (_, reason, fold) in &whole {
+        assert_eq!(*fold == FrameFold::NotContent, reason.is_none());
+    }
+    whole.into_iter().map(|(_, reason, _)| reason).collect()
+}
+
+fn index() -> StringIndex {
+    StringIndex {
+        target_position: 0,
+        member: None,
+        target_name: [3; 32],
+        target_length: 40,
+        law: SummaryLaw::Candidate,
+        filter: UnitFilter::for_unit(b"the quick brown fox jumps", 7).unwrap(),
+    }
+}
+
+fn string_reason(result: Result<[u8; 32], SegmentWriteError>) -> Option<MalformedReason> {
+    reason(result)
+}
+
+/// Protects P5-23d: string indexes of a segment are in strictly increasing
+/// order of target position, then member with an absent member first. A
+/// repeat and a reversal are refused, the neighbouring increase is admitted,
+/// and a refusal leaves the order and the writer as they were.
+#[test]
+fn string_indexes_are_in_strictly_increasing_order() {
+    let mut out = writer(1);
+    let at = |target_position, member| StringIndex {
+        target_position,
+        member,
+        ..index()
+    };
+    assert_eq!(string_reason(out.add_string_index(&at(2, None))), None);
+    assert_eq!(
+        string_reason(out.add_string_index(&at(2, None))),
+        Some(MalformedReason::UnorderedOrRepeated)
+    );
+    assert_eq!(
+        string_reason(out.add_string_index(&at(1, Some(0)))),
+        Some(MalformedReason::UnorderedOrRepeated)
+    );
+    assert_eq!(string_reason(out.add_string_index(&at(2, Some(0)))), None);
+    assert_eq!(
+        string_reason(out.add_string_index(&at(2, None))),
+        Some(MalformedReason::UnorderedOrRepeated)
+    );
+    assert_eq!(string_reason(out.add_string_index(&at(2, Some(1)))), None);
+    assert_eq!(string_reason(out.add_string_index(&at(3, None))), None);
+}
+
+/// Protects P5-23d at both reads: the order of the target positions and
+/// members is judged on the bytes of the file, and an admitted index is
+/// `not_content`.
+#[test]
+fn both_reads_judge_the_order_of_string_indexes() {
+    let valid = || filter_payload(4, 1, 24);
+    let file = chain(&[
+        raw_string_index(1, None, valid()),
+        raw_string_index(1, Some(0), valid()),
+        raw_string_index(1, None, valid()),
+        raw_string_index(2, None, valid()),
+    ]);
+    assert_eq!(
+        judged(&file, STRING_INDEX),
+        [None, None, Some(MalformedReason::UnorderedOrRepeated), None]
+    );
+}
+
+/// Protects P5-23d: the segment length is a power of two from 4 through
+/// 262144, the count is positive and the slot count stays below `2^32`, and
+/// the fingerprint bytes are exactly twice the slots. Each refusal is read
+/// beside the nearest valid layout.
+#[test]
+fn a_string_index_filter_layout_is_bounded() {
+    let cases = [
+        (filter_payload(4, 1, 24), None),
+        (filter_payload(8, 2, 2 * 4 * 8), None),
+        (filter_payload(262_144, 1, 2 * 3 * 262_144), None),
+        (filter_payload(5, 1, 30), Some(MalformedReason::OutOfRange)),
+        (filter_payload(2, 1, 12), Some(MalformedReason::OutOfRange)),
+        (
+            filter_payload(524_288, 1, 0),
+            Some(MalformedReason::OutOfRange),
+        ),
+        (filter_payload(4, 0, 16), Some(MalformedReason::OutOfRange)),
+        // 16382 segments of 262144 slots plus two reach `2^32`.
+        (
+            filter_payload(262_144, 16_382, 0),
+            Some(MalformedReason::OutOfRange),
+        ),
+        (filter_payload(4, 1, 23), Some(MalformedReason::WrongLength)),
+        (filter_payload(4, 1, 25), Some(MalformedReason::WrongLength)),
+    ];
+    for (payload, expected) in cases {
+        let file = chain(&[raw_string_index(0, None, payload)]);
+        assert_eq!(judged(&file, STRING_INDEX), [expected]);
+    }
+}
+
+/// Protects P5-23e: a filter holds every key of its unit, so a literal that
+/// occurs in the unit is never rejected, whatever its length, and the build is
+/// a function of the unit and the seed.
+#[test]
+fn a_unit_filter_never_rejects_a_literal_that_occurs() {
+    let unit: Vec<u8> = (0..3000_u32)
+        .map(|step| (step.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let filter = UnitFilter::for_unit(&unit, 99).unwrap();
+    assert_eq!(filter, UnitFilter::for_unit(&unit, 99).unwrap());
+    for (start, length) in [(0, 3), (5, 9), (100, 16), (700, 17), (1000, 64), (0, 3000)] {
+        assert!(filter.may_contain(&unit[start..start + length]).unwrap());
+    }
+    // Two bytes have no keys and exclude nothing.
+    assert!(filter.may_contain(b"zz").unwrap());
+    let small = UnitFilter::for_unit(b"ab", 0).unwrap();
+    assert_eq!(small.segment_length(), 4);
+}
+
+/// Protects P5-23d end to end: the frame the writer emits from a built filter
+/// is admitted by both reads as `not_content`.
+#[test]
+fn a_written_string_index_is_admitted_by_both_reads() {
+    let mut out = writer(1);
+    out.add_string_index(&index()).unwrap();
+    out.add_commit().unwrap();
+    let file = out.into_inner();
+    assert_eq!(judged(&file, STRING_INDEX), [None]);
+}
+
+fn source_reason(result: Result<[u8; 32], SegmentWriteError>) -> Option<MalformedReason> {
+    reason(result)
+}
+
+fn key() -> Vec<u8> {
+    vec![5; 32]
+}
+
+/// Protects P5-23g: an interval is positive and ends before its index, and
+/// intervals of one family are disjoint and increasing while another family
+/// may cover the same frames. Each refusal sits beside a valid neighbour.
+#[test]
+fn source_index_intervals_are_ordered_within_a_family() {
+    let empty = || groups(&[]);
+    let file = chain(&[
+        filler(0),
+        filler(1),
+        filler(2),
+        raw_source_index(1, 0, 2, empty()),
+        raw_source_index(1, 1, 1, empty()),
+        raw_source_index(1, 2, 1, empty()),
+        raw_source_index(2, 0, 3, empty()),
+        raw_source_index(1, 0, 0, empty()),
+        raw_source_index(1, 3, 6, empty()),
+    ]);
+    assert_eq!(
+        judged(&file, SOURCE_INDEX),
+        [
+            None,
+            Some(MalformedReason::UnorderedOrRepeated),
+            None,
+            None,
+            Some(MalformedReason::OutOfRange),
+            Some(MalformedReason::OutOfRange),
+        ]
+    );
+}
+
+/// Protects P5-23g: the groups are ordered by key then position, a key has 32
+/// bytes or 17 in the typed value family, a position lies in the interval and
+/// a difference is positive.
+#[test]
+fn posting_groups_are_judged_by_key_position_and_difference() {
+    let single = |key: &[u8], position, data: &Data| posting(key, position, 4, data);
+    let list = || Data::List(vec![2]);
+    let frames = |family, body: Vec<u8>| {
+        chain(&[filler(0), filler(1), raw_source_index(family, 0, 2, body)])
+    };
+    let cases: Vec<(u64, Vec<u8>, Option<MalformedReason>)> = vec![
+        (1, groups(&[single(&key(), 1, &list())]), None),
+        (
+            1,
+            groups(&[single(&[5; 17], 1, &list())]),
+            Some(MalformedReason::WrongLength),
+        ),
+        (6, groups(&[single(&[5; 17], 1, &list())]), None),
+        (
+            6,
+            groups(&[single(&key(), 1, &list())]),
+            Some(MalformedReason::WrongLength),
+        ),
+        (
+            1,
+            groups(&[single(&key(), 2, &list())]),
+            Some(MalformedReason::OutOfRange),
+        ),
+        (
+            1,
+            groups(&[single(&key(), 0, &list()), single(&key(), 1, &list())]),
+            None,
+        ),
+        (
+            1,
+            groups(&[single(&key(), 1, &list()), single(&key(), 0, &list())]),
+            Some(MalformedReason::UnorderedOrRepeated),
+        ),
+        (
+            1,
+            groups(&[single(&[6; 32], 0, &list()), single(&key(), 0, &list())]),
+            Some(MalformedReason::UnorderedOrRepeated),
+        ),
+        (
+            1,
+            groups(&[single(&key(), 0, &Data::List(vec![0]))]),
+            Some(MalformedReason::UnorderedOrRepeated),
+        ),
+        (
+            1,
+            groups(&[single(&key(), 0, &Data::List(vec![u64::MAX]))]),
+            Some(MalformedReason::OutOfRange),
+        ),
+    ];
+    for (family, body, expected) in cases {
+        assert_eq!(judged(&frames(family, body), SOURCE_INDEX), [expected]);
+    }
+}
+
+/// Protects P5-23g: a group is dense exactly when its bitmap, header
+/// included, is strictly shorter than its list, and a bitmap has bit zero set
+/// and a nonzero last byte. The wrong form, an empty bitmap and a bitmap that
+/// breaks either rule are `not_deterministic`; the right form is admitted.
+#[test]
+fn a_posting_group_is_encoded_in_its_shorter_deterministic_form() {
+    let case = |data: Data| {
+        let file = chain(&[
+            filler(0),
+            raw_source_index(1, 0, 1, groups(&[posting(&key(), 0, 3, &data)])),
+        ]);
+        judged(&file, SOURCE_INDEX)[0]
+    };
+    let determinism = Some(MalformedReason::NotDeterministic);
+    // Eight ordinals: a bitmap of two bytes against a list of eight.
+    assert_eq!(case(Data::Bitmap(vec![0xff])), None);
+    assert_eq!(case(Data::List(vec![1; 7])), determinism);
+    // One ordinal: the list is the shorter.
+    assert_eq!(case(Data::List(vec![])), None);
+    assert_eq!(case(Data::Bitmap(vec![0x01])), determinism);
+    assert_eq!(case(Data::Bitmap(vec![])), determinism);
+    assert_eq!(case(Data::Bitmap(vec![0xfe])), determinism);
+    assert_eq!(case(Data::Bitmap(vec![0xff, 0x00])), determinism);
+}
+
+/// Protects P5-23g end to end: the writer chooses the shorter form of each
+/// group, admits only groups a reader admits, and its frame is `not_content`
+/// under both reads. A repeated ordinal and an empty group are refused and
+/// leave the writer usable.
+#[test]
+fn a_written_source_index_is_admitted_by_both_reads() {
+    let mut out = writer(2);
+    let group = |key: u8, ordinals: Vec<u64>| PostingGroup {
+        key: vec![key; 32],
+        position: 1,
+        ordinals,
+    };
+    let index = |groups| SourceIndex {
+        family: SourceIndexFamily::Binding,
+        law: SummaryLaw::Candidate,
+        first_frame: 0,
+        frame_count: 2,
+        groups,
+    };
+    assert_eq!(
+        source_reason(out.add_source_index(&index(vec![group(1, vec![4, 4])]))),
+        Some(MalformedReason::UnorderedOrRepeated)
+    );
+    assert_eq!(
+        source_reason(out.add_source_index(&index(vec![group(1, vec![])]))),
+        Some(MalformedReason::WrongLength)
+    );
+    assert_eq!(
+        source_reason(out.add_source_index(&index(vec![
+            group(1, vec![0, 1, 2, 3, 4, 5, 6, 7]),
+            group(2, vec![9]),
+            group(3, vec![0, 1_000_000]),
+        ]))),
+        None
+    );
+    out.add_commit().unwrap();
+    let file = out.into_inner();
+    assert_eq!(judged(&file, SOURCE_INDEX), [None]);
+    assert_eq!(
+        source_reason(writer(0).add_source_index(&index(vec![group(1, vec![0])]))),
+        Some(MalformedReason::OutOfRange)
+    );
 }

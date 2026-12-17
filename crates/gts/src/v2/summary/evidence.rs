@@ -1,0 +1,346 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The retained evidence of an admitted `summary` and the sparse selection by
+//! attested summary (P7 §3.9a, P7-78a).
+//!
+//! Selection reuses what the read established: the admitted entries, the
+//! comparison outcome and the signature results. It reads no input and
+//! verifies no signature.
+
+use std::collections::TryReserveError;
+
+use super::compare::{Outcome, present};
+use super::{Entries, Typed};
+use crate::v2::FrameSignatures;
+use crate::v2::rdf::{RdfFold, SegmentDictionary, Term};
+use crate::v2::summary::{MEMBERSHIP, TermKey, VALUE_RANGE, datatype};
+use crate::v2::{SummaryBound, SummaryClaim};
+
+/// The `summary_law` code of `exclusion_attested`.
+const EXCLUSION_ATTESTED: u64 = 2;
+
+/// The value range of an admitted summary, with the predicate it names.
+#[derive(Clone, Debug)]
+struct RangeEvidence {
+    /// The predicate IRI, when the segment defines it as one.
+    predicate: Option<String>,
+    kind: u64,
+    min: Typed,
+    max: Typed,
+    attested: bool,
+    claim: SummaryClaim,
+}
+
+/// The membership filter of an admitted summary.
+#[derive(Clone, Debug)]
+struct MembershipEvidence {
+    bits: u64,
+    hashes: u64,
+    seed: [u8; 8],
+    filter: Vec<u8>,
+    attested: bool,
+    claim: SummaryClaim,
+}
+
+/// An admitted summary and what the reader found comparing it with the rows
+/// it covers.
+#[derive(Clone, Debug)]
+pub struct SummaryEvidence {
+    segment: u64,
+    position: u64,
+    first: u64,
+    count: u64,
+    identifier: Option<[u8; 32]>,
+    range: Option<RangeEvidence>,
+    membership: Option<MembershipEvidence>,
+}
+
+fn owned(bytes: &[u8]) -> Result<Vec<u8>, TryReserveError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(bytes.len())?;
+    out.extend_from_slice(bytes);
+    Ok(out)
+}
+
+impl SummaryEvidence {
+    pub(in crate::v2) fn new(
+        (segment, position, identifier): (u64, u64, Option<[u8; 32]>),
+        (first, count): (u64, u64),
+        entries: &Entries<'_>,
+        outcome: Outcome,
+        fold: &RdfFold,
+        dictionary: &SegmentDictionary,
+    ) -> Result<Self, TryReserveError> {
+        let range = match (entries.range.as_ref(), outcome.range) {
+            (Some(entry), Some(claim)) => {
+                let predicate = match dictionary
+                    .readable_term(entry.predicate)
+                    .and_then(|term| fold.term(term))
+                {
+                    Some(Term::Iri(text)) => {
+                        let bytes = owned(text.as_bytes())?;
+                        // The bytes are a copy of a `str`.
+                        String::from_utf8(bytes).ok()
+                    }
+                    _ => None,
+                };
+                Some(RangeEvidence {
+                    predicate,
+                    kind: entry.kind,
+                    min: entry.min,
+                    max: entry.max,
+                    attested: entry.law == EXCLUSION_ATTESTED,
+                    claim,
+                })
+            }
+            _ => None,
+        };
+        let membership = match (entries.membership.as_ref(), outcome.membership) {
+            (Some(entry), Some(claim)) => Some(MembershipEvidence {
+                bits: entry.bits,
+                hashes: entry.hashes,
+                seed: entry.seed,
+                filter: owned(entry.filter)?,
+                attested: entry.law == EXCLUSION_ATTESTED,
+                claim,
+            }),
+            _ => None,
+        };
+        Ok(Self {
+            segment,
+            position,
+            first,
+            count,
+            identifier,
+            range,
+            membership,
+        })
+    }
+
+    /// The file-relative ordinal of the segment holding the summary.
+    #[must_use]
+    pub const fn segment(&self) -> u64 {
+        self.segment
+    }
+
+    /// The effective identifier of the summary frame, when it has one.
+    #[must_use]
+    pub const fn identifier(&self) -> Option<[u8; 32]> {
+        self.identifier
+    }
+
+    /// The first covered ordinary frame and the number of covered frames.
+    #[must_use]
+    pub const fn interval(&self) -> (u64, u64) {
+        (self.first, self.count)
+    }
+
+    /// The comparison outcome of the value range entry, if the summary has one.
+    #[must_use]
+    pub fn range_claim(&self) -> Option<SummaryClaim> {
+        self.range.as_ref().map(|entry| entry.claim)
+    }
+
+    /// The comparison outcome of the membership entry, if the summary has one.
+    #[must_use]
+    pub fn membership_claim(&self) -> Option<SummaryClaim> {
+        self.membership.as_ref().map(|entry| entry.claim)
+    }
+}
+
+/// What a selection asks of a summary.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum SummaryTest<'a> {
+    /// Quads of one predicate IRI whose inline typed objects lie in the closed
+    /// interval from `low` through `high`, both of one supported kind.
+    Range {
+        /// The predicate IRI.
+        predicate: &'a str,
+        /// The least object value.
+        low: SummaryBound,
+        /// The greatest object value.
+        high: SummaryBound,
+    },
+    /// Row occurrences of one top-level term other than a blank node.
+    Term(TermKey<'a>),
+    /// Row occurrences of a blank node, by the ordinal of its segment and its
+    /// label.
+    Blank {
+        /// The file-relative ordinal of the segment that owns the label.
+        segment: u64,
+        /// The blank node label.
+        label: &'a [u8],
+    },
+}
+
+/// The plan of a selection: `[exclude, first_frame, frame_count, kind,
+/// summary_id, signer]` of P7-78a.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SummaryPlan {
+    /// The covered row frames are excluded from the scan.
+    pub exclude: bool,
+    /// The first covered ordinary frame.
+    pub first_frame: u64,
+    /// The number of covered ordinary frames.
+    pub frame_count: u64,
+    /// The `summary_kind`: 1 for a value range, 2 for a membership filter.
+    pub kind: u64,
+    /// The effective identifier of the summary.
+    pub summary_id: Option<[u8; 32]>,
+    /// The key identifier of the signature that authorizes an exclusion.
+    pub signer: Option<[u8; 32]>,
+}
+
+impl SummaryPlan {
+    /// The plan of a full scan.
+    pub const FULL_SCAN: Self = Self {
+        exclude: false,
+        first_frame: 0,
+        frame_count: 0,
+        kind: 0,
+        summary_id: None,
+        signer: None,
+    };
+}
+
+impl SummaryEvidence {
+    /// Select the covered frames of this summary for `test` (P7-78a).
+    ///
+    /// `signatures` are the signature results of the read that produced this
+    /// evidence. Every input that does not apply yields
+    /// [`SummaryPlan::FULL_SCAN`]: an unsupported or mixed-kind range, an
+    /// unordered range, a foreign blank node, or an entry of another kind.
+    #[must_use]
+    pub fn select(&self, signatures: &[FrameSignatures], test: &SummaryTest<'_>) -> SummaryPlan {
+        let Some((kind, attested, claim, negative)) = self.judge(test) else {
+            return SummaryPlan::FULL_SCAN;
+        };
+        if claim == SummaryClaim::Contradicted {
+            return SummaryPlan::FULL_SCAN;
+        }
+        let matched = SummaryPlan {
+            exclude: false,
+            first_frame: self.first,
+            frame_count: self.count,
+            kind,
+            summary_id: self.identifier,
+            signer: None,
+        };
+        if !(attested && claim == SummaryClaim::Verified && negative) {
+            return matched;
+        }
+        let Some(signer) = self.signer(signatures) else {
+            return matched;
+        };
+        SummaryPlan {
+            exclude: self.identifier.is_some(),
+            signer: Some(signer),
+            ..matched
+        }
+    }
+
+    /// The entry kind, its attestation and claim, and whether the test is
+    /// negative against it. `None` is a full scan.
+    fn judge(&self, test: &SummaryTest<'_>) -> Option<(u64, bool, SummaryClaim, bool)> {
+        match *test {
+            SummaryTest::Range {
+                predicate,
+                low,
+                high,
+            } => {
+                let entry = self.range.as_ref()?;
+                let (low, high) = (Typed::from(low), Typed::from(high));
+                if low.kind() != high.kind() || high < low {
+                    return None;
+                }
+                if entry.predicate.as_deref() != Some(predicate)
+                    || datatype(low.kind()).is_none()
+                    || low.kind() != entry.kind
+                {
+                    return None;
+                }
+                let disjoint = high < entry.min || low > entry.max;
+                Some((VALUE_RANGE, entry.attested, entry.claim, disjoint))
+            }
+            SummaryTest::Term(key) => {
+                let entry = self.membership.as_ref()?;
+                Some((
+                    MEMBERSHIP,
+                    entry.attested,
+                    entry.claim,
+                    Self::absent(entry, &key),
+                ))
+            }
+            SummaryTest::Blank { segment, label } => {
+                if segment != self.segment {
+                    return None;
+                }
+                let entry = self.membership.as_ref()?;
+                Some((
+                    MEMBERSHIP,
+                    entry.attested,
+                    entry.claim,
+                    Self::absent(entry, &TermKey::Blank(label)),
+                ))
+            }
+        }
+    }
+
+    fn absent(entry: &MembershipEvidence, key: &TermKey<'_>) -> bool {
+        let borrowed = super::MembershipEntry {
+            law: 0,
+            bits: entry.bits,
+            hashes: entry.hashes,
+            seed: entry.seed,
+            filter: &entry.filter,
+        };
+        !present(&borrowed, &key.digest())
+    }
+
+    /// The key of the first authenticated signature, by frame position then
+    /// list position, that covers the opener's first ordinary frame through
+    /// this summary.
+    fn signer(&self, signatures: &[FrameSignatures]) -> Option<[u8; 32]> {
+        signatures
+            .iter()
+            .filter(|frame| frame.segment == self.segment)
+            .flat_map(|frame| {
+                frame
+                    .checks
+                    .iter()
+                    .map(move |check| (frame.position, check))
+            })
+            .filter(|(_, check)| {
+                check.authenticated
+                    && check.coverage_first == 0
+                    && check.coverage_end > self.position
+            })
+            .min_by_key(|(position, _)| *position)
+            .map(|(_, check)| check.key_id)
+    }
+}
+
+impl From<SummaryBound> for Typed {
+    fn from(bound: SummaryBound) -> Self {
+        match bound {
+            SummaryBound::Boolean(value) => Self::Boolean(value),
+            SummaryBound::Unsigned(value) => Self::Unsigned(value),
+            SummaryBound::Integer(value) => Self::Integer(value),
+            SummaryBound::Time {
+                seconds,
+                nanoseconds,
+            } => Self::Time(i128::from(seconds), u64::from(nanoseconds)),
+        }
+    }
+}
+
+/// The ordinary position that identifies a summary within its segment.
+impl SummaryEvidence {
+    /// The ordinary position of the summary frame.
+    #[must_use]
+    pub const fn position(&self) -> u64 {
+        self.position
+    }
+}

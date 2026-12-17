@@ -200,19 +200,24 @@ impl MembershipFilter {
         })
     }
 
-    /// The position `j`: SHA-256 of the byte `index`, the seed and `digest`,
-    /// read as a big-endian integer, modulo `bits`.
+    /// The position `j` of the term whose digest `D` is `digest`.
     fn position(&self, index: u64, digest: &[u8; 32]) -> u64 {
-        let mut hasher = Sha256::new();
-        // `index` is below the hash count, which is at most eight.
-        hasher.update(&[index as u8]);
-        hasher.update(&self.seed);
-        hasher.update(digest);
-        let mut remainder = 0_u64;
-        for byte in hasher.finalize() {
-            // `remainder < bits <= 2^19`, so the product stays far below 2^64.
-            remainder = (remainder * 256 + u64::from(byte)) % self.bits;
-        }
-        remainder
+        position_in(self.bits, index, self.seed, digest)
     }
+}
+
+/// The position `j` of the `index`-th probe: SHA-256 of the byte `index`, the
+/// seed and `digest`, read as a big-endian integer, modulo `bits`.
+pub(super) fn position_in(bits: u64, index: u64, seed: [u8; 8], digest: &[u8; 32]) -> u64 {
+    let mut hasher = Sha256::new();
+    // `index` is below the hash count, which is at most eight.
+    hasher.update(&[index as u8]);
+    hasher.update(&seed);
+    hasher.update(digest);
+    let mut remainder = 0_u64;
+    for byte in hasher.finalize() {
+        // `remainder < bits <= 2^19`, so the product stays far below 2^64.
+        remainder = (remainder * 256 + u64::from(byte)) % bits;
+    }
+    remainder
 }

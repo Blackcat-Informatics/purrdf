@@ -63,6 +63,8 @@ impl Retained {
             | FrameType::Index
             | FrameType::StructuralIndex
             | FrameType::Summary
+            | FrameType::StringIndex
+            | FrameType::SourceIndex
             | FrameType::Parity => Ok(()),
             _ => Err(SegmentWriteError::UncoveredContent { frame_type }),
         }

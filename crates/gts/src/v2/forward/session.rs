@@ -1286,12 +1286,14 @@ impl EndChain<'_> {
             self.authentication.count_folded_suppression(authenticates);
         }
         if fold == FrameFold::NotContent
-            && kind == Some(FrameType::Summary)
+            && let Some(
+                kind @ (FrameType::Summary | FrameType::StringIndex | FrameType::SourceIndex),
+            ) = kind
             && malformed.is_none()
             && link.state != LinkState::Broken
             && let Some(payload) = decoded
             && let Some(failure) =
-                envelope.summary_error(payload, ordinary, self.registry, &mut self.summaries)
+                envelope.index_error(kind, payload, ordinary, self.registry, &mut self.summaries)
         {
             let finding = ContentFinding::read(failure, false)?;
             findings.content = Some(finding);

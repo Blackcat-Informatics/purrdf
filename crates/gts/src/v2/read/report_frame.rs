@@ -108,6 +108,14 @@ pub enum FrameRecordFinding {
     IndexContentDigestMismatch,
     /// The claimed pack-member directory disagrees.
     IndexPackMembersMismatch,
+    /// A summary's value range contradicts the covered row occurrences.
+    SummaryRange,
+    /// A summary's membership filter lacks a covered row term.
+    SummaryMembership,
+    /// A string index's binding or filter contradicts the unit it names.
+    StringIndex,
+    /// A source index's postings contradict the records they cover.
+    SourceIndex,
 }
 
 /// Damage to the decoded payload, excluding grammar diagnostics.
@@ -1531,6 +1539,10 @@ const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
         FrameRecordFinding::IndexContentDigestMismatch => (18, Some(20), None, false, None),
         FrameRecordFinding::IndexPackMembersMismatch => (18, Some(21), None, false, None),
         FrameRecordFinding::IndexDirectoryMismatch => (18, Some(22), None, false, None),
+        FrameRecordFinding::SummaryRange => (18, Some(101), None, false, None),
+        FrameRecordFinding::SummaryMembership => (18, Some(102), None, false, None),
+        FrameRecordFinding::StringIndex => (18, Some(104), None, false, None),
+        FrameRecordFinding::SourceIndex => (18, Some(105), None, false, None),
     }
 }
 

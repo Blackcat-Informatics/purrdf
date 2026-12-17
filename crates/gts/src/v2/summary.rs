@@ -18,7 +18,12 @@
 //! that of the first offending value: in the frame for the content record and
 //! in the decoded payload for the payload.
 
+mod compare;
+mod evidence;
 mod filter;
+mod source_index;
+mod string_index;
+mod unit_filter;
 
 use core::num::NonZeroU64;
 
@@ -28,7 +33,13 @@ use super::fields::Fields;
 use super::working::Working;
 use super::{MalformedReason, REGISTRY_VERSION, WireError};
 
+pub use compare::SummaryClaim;
+pub(super) use compare::{Fact, Store, compare};
+pub use evidence::{SummaryEvidence, SummaryPlan, SummaryTest};
 pub use filter::{MembershipFilter, TermKey, TermKeyForm};
+pub(super) use source_index::check as check_source_index;
+pub(super) use string_index::check as check_string_index;
+pub use unit_filter::{UnitFilter, UnitFilterError, unit_keys};
 
 /// The most decoded payload bytes a summary can have, CBOR overhead included.
 pub(super) const PAYLOAD_LIMIT: usize = 65536;
@@ -36,8 +47,6 @@ pub(super) const PAYLOAD_LIMIT: usize = 65536;
 pub(super) const BITS: (u64, u64) = (8, 524_288);
 /// The fewest and most positions one term sets in a membership filter.
 pub(super) const HASHES: (u64, u64) = (1, 8);
-/// The length of a membership filter seed, in bytes.
-pub(super) const SEED_LENGTH: u64 = 8;
 /// The greatest `summary_kind` registry version three assigns.
 const KINDS: u64 = 2;
 /// The greatest `summary_law` registry version three assigns.
@@ -66,13 +75,19 @@ pub(super) const fn datatype(kind: u64) -> Option<&'static str> {
     }
 }
 
-/// The intervals a segment's summaries have covered so far.
+/// What a segment's summary, string index and source index frames have
+/// admitted so far.
 ///
-/// Intervals are admitted in file order and are disjoint and increasing, so
-/// the end of the last admitted one is all a reader keeps.
+/// Summary intervals are admitted in file order and are disjoint and
+/// increasing, so the end of the last admitted one is all a reader keeps; the
+/// other two keep the last order and the end of each family.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Intervals {
     end: u64,
+    /// The last admitted `string_index` in segment order.
+    string_order: Option<string_index::Order>,
+    /// The exclusive end of the last admitted `source_index` of each family.
+    source_ends: [u64; 6],
 }
 
 fn error(reason: MalformedReason, offset: usize) -> Working {
@@ -124,7 +139,15 @@ pub(super) fn check(
     Ok(())
 }
 
-fn entries(payload: &[u8], registry: NonZeroU64) -> Result<(), Working> {
+/// The interval of a `summary` content record.
+pub(in crate::v2) fn interval(mut content: Fields<'_>) -> Option<(u64, u64)> {
+    content.record(2).ok()?;
+    let first = content.uint().ok()?;
+    let count = content.uint().ok()?;
+    Some((first, count))
+}
+
+pub(in crate::v2) fn entries(payload: &[u8], registry: NonZeroU64) -> Result<Entries<'_>, Working> {
     let mut fields = Fields::new(payload);
     let at = fields.offset();
     let count = fields.array()?;
@@ -132,6 +155,7 @@ fn entries(payload: &[u8], registry: NonZeroU64) -> Result<(), Working> {
         return Err(error(MalformedReason::WrongLength, at));
     }
     let mut previous = 0;
+    let mut parsed = Entries::default();
     for _ in 0..count {
         let at = fields.offset();
         let length = fields.array()?;
@@ -150,14 +174,16 @@ fn entries(payload: &[u8], registry: NonZeroU64) -> Result<(), Working> {
             return Err(error(MalformedReason::WrongLength, at));
         }
         let at_law = fields.offset();
-        code(fields.uint()?, LAWS, at_law, registry)?;
+        let law = fields.uint()?;
+        code(law, LAWS, at_law, registry)?;
         if kind == VALUE_RANGE {
-            value_range(&mut fields, registry)?;
+            parsed.range = Some(value_range(&mut fields, registry, law)?);
         } else {
-            membership(&mut fields)?;
+            parsed.membership = Some(membership(&mut fields, law)?);
         }
     }
-    Ok(fields.finish()?)
+    fields.finish()?;
+    Ok(parsed)
 }
 
 /// Judge an enumeration code against the greatest the registry assigns: zero
@@ -178,13 +204,14 @@ fn code(value: u64, greatest: u64, at: usize, registry: NonZeroU64) -> Result<()
 /// One endpoint of a value range, with the offset of its record.
 #[derive(Clone, Copy, Debug)]
 struct Endpoint {
-    kind: u64,
-    value: Value,
+    value: Typed,
     at: usize,
 }
 
+/// A typed value of a kind a range compares: false precedes true, numbers
+/// compare numerically and times by seconds then nanoseconds.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
-enum Value {
+pub(in crate::v2) enum Typed {
     Boolean(bool),
     Unsigned(u64),
     Integer(i128),
@@ -192,27 +219,91 @@ enum Value {
     Octets,
 }
 
-fn value_range(fields: &mut Fields<'_>, registry: NonZeroU64) -> Result<(), Working> {
+impl Typed {
+    /// The `value_kind` code.
+    pub(in crate::v2) const fn kind(self) -> u64 {
+        match self {
+            Self::Boolean(_) => 1,
+            Self::Unsigned(_) => 2,
+            Self::Integer(_) => 3,
+            Self::Time(..) => 4,
+            Self::Octets => 5,
+        }
+    }
+
+    /// The typed value of an inline `literal_value` definition.
+    pub(in crate::v2) fn of(value: &super::rdf::LiteralValue) -> Option<Self> {
+        use super::rdf::LiteralValue;
+        Some(match value {
+            LiteralValue::Boolean(value) => Self::Boolean(*value),
+            LiteralValue::Unsigned(value) => Self::Unsigned(*value),
+            LiteralValue::Integer(value) => Self::Integer(*value),
+            LiteralValue::Time(seconds, nanoseconds) => {
+                Self::Time(i128::from(*seconds), u64::from(*nanoseconds))
+            }
+            LiteralValue::Octets(_) => Self::Octets,
+        })
+    }
+}
+
+/// The `value_range` entry of a payload.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::v2) struct RangeEntry {
+    pub(in crate::v2) law: u64,
+    pub(in crate::v2) predicate: u64,
+    pub(in crate::v2) kind: u64,
+    pub(in crate::v2) min: Typed,
+    pub(in crate::v2) max: Typed,
+}
+
+/// The `membership` entry of a payload.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::v2) struct MembershipEntry<'a> {
+    pub(in crate::v2) law: u64,
+    pub(in crate::v2) bits: u64,
+    pub(in crate::v2) hashes: u64,
+    pub(in crate::v2) seed: [u8; 8],
+    pub(in crate::v2) filter: &'a [u8],
+}
+
+/// The entries of a payload that [`check`] admits.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::v2) struct Entries<'a> {
+    pub(in crate::v2) range: Option<RangeEntry>,
+    pub(in crate::v2) membership: Option<MembershipEntry<'a>>,
+}
+
+fn value_range(
+    fields: &mut Fields<'_>,
+    registry: NonZeroU64,
+    law: u64,
+) -> Result<RangeEntry, Working> {
     fields.record(4)?;
-    fields.uint()?;
+    let predicate = fields.uint()?;
     let at_datatype = fields.offset();
     let text = fields.text()?;
     let low = endpoint(fields, registry)?;
     let high = endpoint(fields, registry)?;
-    if low.kind == 5 {
+    if low.value.kind() == 5 {
         return Err(error(MalformedReason::ForbiddenCombination, low.at));
     }
-    if high.kind != low.kind {
+    if high.value.kind() != low.value.kind() {
         return Err(error(MalformedReason::ForbiddenCombination, high.at));
     }
-    if datatype(low.kind) != Some(text) {
+    if datatype(low.value.kind()) != Some(text) {
         return Err(error(MalformedReason::ForbiddenCombination, at_datatype));
     }
     // The two endpoints are of one kind, so they compare.
     if high.value < low.value {
         return Err(error(MalformedReason::OutOfRange, high.at));
     }
-    Ok(())
+    Ok(RangeEntry {
+        law,
+        predicate,
+        kind: low.value.kind(),
+        min: low.value,
+        max: high.value,
+    })
 }
 
 /// A `typed_value` (P3 §1.5): its tag is its `value_kind`.
@@ -229,9 +320,9 @@ fn endpoint(fields: &mut Fields<'_>, registry: NonZeroU64) -> Result<Endpoint, W
         return Err(error(MalformedReason::WrongLength, at));
     }
     let value = match kind {
-        1 => Value::Boolean(fields.boolean()?),
-        2 => Value::Unsigned(fields.uint()?),
-        3 => Value::Integer(fields.int()?),
+        1 => Typed::Boolean(fields.boolean()?),
+        2 => Typed::Unsigned(fields.uint()?),
+        3 => Typed::Integer(fields.int()?),
         4 => {
             let at_seconds = fields.offset();
             let seconds = fields.int()?;
@@ -243,17 +334,17 @@ fn endpoint(fields: &mut Fields<'_>, registry: NonZeroU64) -> Result<Endpoint, W
             if nanoseconds >= NANOSECONDS {
                 return Err(error(MalformedReason::OutOfRange, at_nanoseconds));
             }
-            Value::Time(seconds, nanoseconds)
+            Typed::Time(seconds, nanoseconds)
         }
         _ => {
             fields.bytes()?;
-            Value::Octets
+            Typed::Octets
         }
     };
-    Ok(Endpoint { kind, value, at })
+    Ok(Endpoint { value, at })
 }
 
-fn membership(fields: &mut Fields<'_>) -> Result<(), Working> {
+fn membership<'a>(fields: &mut Fields<'a>, law: u64) -> Result<MembershipEntry<'a>, Working> {
     fields.record(4)?;
     let at_bits = fields.offset();
     let bits = fields.uint()?;
@@ -261,14 +352,21 @@ fn membership(fields: &mut Fields<'_>) -> Result<(), Working> {
         return Err(error(MalformedReason::OutOfRange, at_bits));
     }
     let at_hashes = fields.offset();
-    if !(HASHES.0..=HASHES.1).contains(&fields.uint()?) {
+    let hashes = fields.uint()?;
+    if !(HASHES.0..=HASHES.1).contains(&hashes) {
         return Err(error(MalformedReason::OutOfRange, at_hashes));
     }
     // The lengths are judged at the head of each byte string, so a filter
     // that claims more than `bits / 8` bytes is refused before it is read.
-    fields.bytes_with_length(SEED_LENGTH, MalformedReason::WrongLength)?;
-    fields.bytes_with_length(bits / 8, MalformedReason::WrongLength)?;
-    Ok(())
+    let seed = fields.fixed_bytes::<8>()?;
+    let filter = fields.bytes_with_length(bits / 8, MalformedReason::WrongLength)?;
+    Ok(MembershipEntry {
+        law,
+        bits,
+        hashes,
+        seed: *seed,
+        filter,
+    })
 }
 
 #[cfg(test)]

@@ -33,6 +33,7 @@ mod cosign;
 mod dictionary;
 mod files;
 mod index;
+mod index_frames;
 mod live_terms;
 mod orphan;
 mod packs;
@@ -65,6 +66,7 @@ pub use cosign::{CoSignError, append_cosigned_commit, append_cosigned_commit_wit
 pub(super) use dictionary::Dictionary;
 pub use files::{FilesAppendError, FilesBlob, FilesWriteProblem, append_files_segment};
 pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
+pub use index_frames::{PostingGroup, SourceIndex, SourceIndexFamily, StringIndex};
 pub use live_terms::{LiveLine, LiveTerm, TermHandle, TermTableBound};
 pub use orphan::{OrphanClose, OrphanCloseError, close_orphan};
 pub use packs::{PackMember, PackWritten};
@@ -163,11 +165,11 @@ pub enum SegmentWriteError {
     /// Payload reuse is elected only before the first frame of a segment
     /// whose opener declares registry version three or later.
     ReuseElection,
-    /// A summary is written only to a segment whose opener declares registry
-    /// version three or later.
+    /// A summary, string index or source index is written only to a segment
+    /// whose opener declares registry version three or later.
     SummaryRegistry,
-    /// The summary violates a rule that a reader judges at admission: the
-    /// interval, the payload bound or a field of an entry.
+    /// The summary, string index or source index violates a rule that a
+    /// reader judges at admission: an interval, a bound, an order or a field.
     Summary(super::WireError),
 }
 
@@ -226,9 +228,9 @@ impl fmt::Display for SegmentWriteError {
                 "GTS v2 payload reuse needs a registry version 3 opener and no earlier frame",
             ),
             Self::SummaryRegistry => f.write_str(
-                "a GTS v2 summary needs a segment whose opener declares registry version 3",
+                "a GTS v2 summary or index frame needs a segment whose opener declares registry version 3",
             ),
-            Self::Summary(error) => write!(f, "the GTS v2 summary is refused ({error})"),
+            Self::Summary(error) => write!(f, "the GTS v2 summary or index frame is refused ({error})"),
             Self::DistributionSize {
                 frame_type,
                 field,
@@ -1380,11 +1382,17 @@ fn write_stored_frame_parts<'a, W: Write, P>(
 where
     P: IntoIterator<Item = &'a [u8]>,
 {
-    let prefix = [
-        frame_type as u8,
+    let flags = [
         0xf4 + u8::from(frame_type.critical()),
         0xf4 + u8::from(frame_type.transparent()),
     ];
+    // A code of 24 or more takes the one-byte argument form of its head.
+    let code = frame_type as u8;
+    let (long, short) = (
+        [0x18, code, flags[0], flags[1]],
+        [code, flags[0], flags[1], 0],
+    );
+    let prefix = if code < 24 { &short[..3] } else { &long[..] };
     write_envelope_body(
         sink,
         predecessor,
@@ -1417,7 +1425,7 @@ fn write_blob_content<W: Write + ?Sized>(
 fn write_envelope_body<'a, W: Write, P>(
     sink: &mut W,
     predecessor: &Digest,
-    prefix: [u8; 3],
+    prefix: &[u8],
     parts: P,
     length: u64,
     digest: &Digest,
@@ -1435,7 +1443,7 @@ where
             sink,
             hasher: &mut hasher,
         };
-        identity.write_all(&prefix)?;
+        identity.write_all(prefix)?;
         content(&mut identity)?;
         head::write_head(&mut identity, head::UNSIGNED, length)?;
         head::write_bytes(&mut identity, digest)?;
@@ -1504,7 +1512,7 @@ fn snapshot_frame_body(
     let identifier = write_envelope_body(
         sink,
         predecessor,
-        prefix,
+        &prefix,
         core::iter::once(payload),
         payload.len() as u64,
         &digest,

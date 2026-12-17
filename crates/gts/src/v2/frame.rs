@@ -535,25 +535,32 @@ impl<'a> FrameEnvelope<'a> {
         Some(working_failure(kind, &checked.err()?))
     }
 
-    /// The R11 check of a `summary` frame at ordinary position `position`
-    /// (P5-23a) over its content record and verified decoded payload. A
-    /// passing summary admits its interval into `intervals`.
-    pub(super) fn summary_error(
+    /// The R11 check of a `summary`, `string_index` or `source_index` frame at
+    /// ordinary position `position` (P5-23a, P5-23d, P5-23g) over its content
+    /// record and verified decoded payload. A passing frame advances the
+    /// order held in `intervals`. Any other type passes unjudged.
+    pub(super) fn index_error(
         &self,
+        kind: FrameType,
         payload: &[u8],
         position: u64,
         registry: NonZeroU64,
         intervals: &mut super::summary::Intervals,
     ) -> Option<ReadFailure> {
-        super::summary::check(
-            self.read_field(FrameField::Content),
-            payload,
-            position,
-            registry,
-            intervals,
-        )
-        .err()
-        .map(|failure| working_failure(FrameType::Summary, &failure))
+        let content = self.read_field(FrameField::Content);
+        let checked = match kind {
+            FrameType::Summary => {
+                super::summary::check(content, payload, position, registry, intervals)
+            }
+            FrameType::StringIndex => {
+                super::summary::check_string_index(content, payload, registry, intervals)
+            }
+            FrameType::SourceIndex => {
+                super::summary::check_source_index(content, payload, position, registry, intervals)
+            }
+            _ => return None,
+        };
+        checked.err().map(|failure| working_failure(kind, &failure))
     }
 
     pub(super) fn commit_claim(

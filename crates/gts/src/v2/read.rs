@@ -17,6 +17,7 @@ use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError};
 
 use super::canonical::{ReadContentLabelling, ReadLabellingError};
+use super::fields::Fields;
 use super::forward::{FrameFold, OpaqueReason, OpenerState};
 use super::index::{IndexContent, PredicateCounts, StorageIndex};
 use super::parity::{ParityResumption, ParityStream};
@@ -388,6 +389,8 @@ pub struct RdfGraph<'a> {
     /// Independent envelope findings, kept in file and item order.
     pub frame_wire_findings: Vec<FrameWireFindings>,
     frame_content_observations: Vec<(usize, FrameRecordFinding)>,
+    /// The admitted summaries of the read with their comparison outcomes.
+    pub summaries: Vec<super::summary::SummaryEvidence>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -1629,6 +1632,7 @@ struct Segment<'a> {
     snapshot: super::snapshot::ObservedClose,
     index_content: IndexContent,
     summaries: super::summary::Intervals,
+    summary_store: super::summary::Store,
     pending_rows: Vec<PendingRows>,
     references: PendingReferences,
     labelling: LabellingSize,
@@ -3757,6 +3761,19 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             // A recognized parity frame remains not_content despite wire damage.
             let usable = kind == Some(FrameType::Parity) || (covered && link != LinkState::Broken);
             self.graph.ordinary_folds[wire] = Some(usable && self.graph.left_out == left_out);
+            if covered {
+                segment
+                    .summary_store
+                    .frame(super::summary::Fact::of(
+                        kind,
+                        kind.is_none(),
+                        usable && self.graph.left_out == left_out,
+                    ))
+                    .map_err(|error| ReadError {
+                        offset,
+                        failure: error.into(),
+                    })?;
+            }
             if self.graph.left_out != left_out || link == LinkState::Broken {
                 segment.state_run = None;
             }
@@ -4169,16 +4186,24 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     result => result?,
                 }
             }
-            FrameType::Snapshot | FrameType::StringIndex | FrameType::SourceIndex => {}
-            FrameType::Summary => {
+            FrameType::Snapshot => {}
+            FrameType::Summary | FrameType::StringIndex | FrameType::SourceIndex => {
                 let payload = verified_payload(checked.frame.payload.state)?;
-                match frame.summary_error(
+                match frame.index_error(
+                    kind,
                     &payload,
                     position,
                     segment.registry,
                     &mut segment.summaries,
                 ) {
-                    None => {}
+                    None if kind != FrameType::Summary => {}
+                    None => self.compare_summary(
+                        frame.read_field(FrameField::Content),
+                        &payload,
+                        (offset, position),
+                        checked.frame.link.effective_identifier,
+                        segment,
+                    )?,
                     Some(failure @ ReadFailure::Content(_)) => return Err(failure),
                     Some(failure) => {
                         segment.index_content.opaque_frame(Some(kind));
@@ -4334,6 +4359,48 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         Ok(())
     }
 
+    /// The R19 comparison of an admitted summary against the rows it covers.
+    fn compare_summary(
+        &mut self,
+        content: Fields<'_>,
+        payload: &[u8],
+        (offset, position): (usize, u64),
+        identifier: Option<[u8; DIGEST_LENGTH]>,
+        segment: &Segment<'_>,
+    ) -> Result<(), ReadFailure> {
+        let Some(interval) = super::summary::interval(content) else {
+            return Ok(());
+        };
+        let Ok(entries) = super::summary::entries(payload, segment.registry) else {
+            return Ok(());
+        };
+        let outcome = super::summary::compare(
+            &segment.summary_store,
+            &entries,
+            interval,
+            position,
+            (&segment.dictionary, &self.graph.rdf, segment.registry),
+        );
+        for (claim, finding) in [
+            (outcome.range, FrameRecordFinding::SummaryRange),
+            (outcome.membership, FrameRecordFinding::SummaryMembership),
+        ] {
+            if claim == Some(super::summary::SummaryClaim::Contradicted) {
+                self.graph.record_content_finding(offset, finding)?;
+            }
+        }
+        let evidence = super::summary::SummaryEvidence::new(
+            (segment.file_ordinal, position, identifier),
+            interval,
+            &entries,
+            outcome,
+            &self.graph.rdf,
+            &segment.dictionary,
+        )?;
+        super::fields::push(&mut self.graph.summaries, evidence)?;
+        Ok(())
+    }
+
     fn observe_rows(
         &mut self,
         mut checked: SegmentFrame<'_>,
@@ -4386,6 +4453,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 .record_content_finding(offset, FrameRecordFinding::DeclaredOrder)?;
         }
         let scope = segment.dictionary.row_scope();
+        if segment.registry.get() >= super::snapshot::transport::REGISTRY.get() {
+            segment
+                .summary_store
+                .retain_rows(position, decoded.rows.clone(), scope)?;
+        }
         if scope.waits_for_commit() || !segment.pending_rows.is_empty() {
             record_admitted_predicates(
                 &segment.dictionary,
@@ -4630,6 +4702,7 @@ fn segment_from_header(
         snapshot: super::snapshot::ObservedClose::default(),
         index_content: IndexContent::default(),
         summaries: super::summary::Intervals::default(),
+        summary_store: super::summary::Store::default(),
         pending_rows: Vec::new(),
         references: PendingReferences::default(),
         labelling: LabellingSize::default(),

@@ -38,6 +38,8 @@ struct Frame {
     signatures: Vec<u8>,
     /// The payload digest names other bytes than the payload.
     wrong_digest: bool,
+    /// Frames that precede this one, which the frame may cover.
+    lead: Vec<Self>,
 }
 
 impl Frame {
@@ -50,17 +52,12 @@ impl Frame {
             storage: vec![0x81, 1],
             signatures: vec![0x80],
             wrong_digest: false,
+            lead: Vec::new(),
         }
     }
 
-    /// The file: the opener and this frame, linked to it.
-    fn file(&self, registry: u8) -> Vec<u8> {
-        let mut opener = HEADER.to_vec();
-        opener[3] = registry;
-        let identifier = Header::decode(Item::first(&opener).unwrap().unwrap())
-            .unwrap()
-            .identifier()
-            .unwrap();
+    /// The bytes of this frame linked to `predecessor`, and its identifier.
+    fn bytes(&self, predecessor: &[u8; 32]) -> (Vec<u8>, [u8; 32]) {
         let mut bytes = vec![0x8b, 2];
         head::write_head(&mut bytes, head::UNSIGNED, self.code).unwrap();
         bytes.extend([0xf4, 0xf4 + u8::from(self.transparent)]);
@@ -85,13 +82,29 @@ impl Frame {
             .frame()
             .unwrap()
             .unwrap()
-            .check_link(&identifier, None, CHECK_REGISTRY)
+            .check_link(predecessor, None, CHECK_REGISTRY)
             .computed_identifier
             .unwrap();
         let end = bytes.len() - self.signatures.len();
         bytes[end - 32..end].copy_from_slice(&computed);
-        opener.extend(bytes);
-        opener
+        (bytes, computed)
+    }
+
+    /// The file: the opener, the leading frames and this frame, each linked
+    /// to the one before.
+    fn file(&self, registry: u8) -> Vec<u8> {
+        let mut file = HEADER.to_vec();
+        file[3] = registry;
+        let mut previous = Header::decode(Item::first(&file).unwrap().unwrap())
+            .unwrap()
+            .identifier()
+            .unwrap();
+        for frame in self.lead.iter().chain(core::iter::once(self)) {
+            let (bytes, identifier) = frame.bytes(&previous);
+            file.extend(bytes);
+            previous = identifier;
+        }
+        file
     }
 }
 
@@ -122,11 +135,7 @@ fn standing(file: &[u8]) -> Standing {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
         panic!("a generation 2 file")
     };
-    let wire = graph
-        .frame_wire
-        .iter()
-        .find(|wire| wire.offset == HEADER.len())
-        .unwrap();
+    let wire = graph.frame_wire.iter().next_back().unwrap();
     let unknown = graph
         .frame_envelope_findings(wire.segment, wire.position)
         .unwrap()
@@ -150,11 +159,7 @@ fn judge(file: &[u8]) -> Verdict {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
         panic!("a generation 2 file")
     };
-    let wire = graph
-        .frame_wire
-        .iter()
-        .find(|wire| wire.offset == HEADER.len())
-        .unwrap();
+    let wire = graph.frame_wire.iter().next_back().unwrap();
     let (segment, position) = (wire.segment, wire.position);
     let malformed = |findings: Vec<FrameRecordFinding>| {
         findings.into_iter().find_map(|finding| match finding {
@@ -196,8 +201,7 @@ fn forward_fold(file: &[u8]) -> FrameFold {
             }
         })
         .unwrap();
-    assert_eq!(folds.len(), 1, "one frame folds");
-    folds[0]
+    *folds.last().expect("the frame folds")
 }
 
 fn uint(value: u64) -> Value {
@@ -251,12 +255,20 @@ fn string_index(scheme: u64, law: u64) -> Frame {
             uint(scheme),
             uint(law),
         ]),
-        vec![0x80],
+        string_filter(),
     )
 }
 
+/// The smallest filter payload: segment length 4, one segment.
+fn string_filter() -> Vec<u8> {
+    let mut payload = vec![0x84, 0, 4, 1];
+    head::write_bytes(&mut payload, &[0; 24]).unwrap();
+    payload
+}
+
+/// A source index over the frame before it.
 fn source_index(family: u64, revision: u64, law: u64) -> Frame {
-    Frame::new(
+    let mut frame = Frame::new(
         SOURCE_INDEX,
         array(vec![
             uint(family),
@@ -266,7 +278,9 @@ fn source_index(family: u64, revision: u64, law: u64) -> Frame {
             uint(1),
         ]),
         vec![0x80],
-    )
+    );
+    frame.lead.push(string_index(1, 1));
+    frame
 }
 
 fn parameter(label: &str, kind: &str, width: u64) -> Value {
