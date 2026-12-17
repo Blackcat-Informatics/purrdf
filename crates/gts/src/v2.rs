@@ -19,6 +19,7 @@ mod range;
 mod rdf;
 mod read;
 mod references;
+pub mod roll_set;
 mod rows;
 
 pub use references::{
