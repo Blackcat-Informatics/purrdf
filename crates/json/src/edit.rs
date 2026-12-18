@@ -55,7 +55,7 @@ impl<'a> Document<'a> {
                     let prefix = if item.size() == Some(0) { "" } else { "," };
                     Ok(Location::Member {
                         at: item.span().end - 1,
-                        prefix,
+                        prefix: Cow::Borrowed(prefix),
                         separator: ":",
                         suffix: "",
                         indent: Cow::Borrowed(""),

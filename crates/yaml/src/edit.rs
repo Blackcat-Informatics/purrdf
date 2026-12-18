@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use crate::{Document, Profile, SourceDocument, analyze};
+use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_model::{
     Decode, ModelError, ModelPath, PathStep,
     edit::{self, Edit, Location, conflict},
@@ -83,7 +84,7 @@ fn lookup(
 }
 
 impl<'a> Document<'a> {
-    /// Apply disjoint scalar replacements and at most one new root field.
+    /// Apply disjoint scalar replacements and new fields of existing mappings.
     /// An empty batch returns the borrowed original. Reparse under the original
     /// profile and decode the revised YAML value before returning any bytes.
     /// # Errors
@@ -143,14 +144,14 @@ impl<'a> Document<'a> {
                         let suffix = if entries.is_empty() { "" } else { ", " };
                         Ok(Location::Member {
                             at,
-                            prefix: "",
+                            prefix: Cow::Borrowed(""),
                             separator: ": ",
                             suffix,
                             indent: Cow::Borrowed(""),
                         })
                     } else {
-                        // The line before the first entry holds only indentation,
-                        // or sequence dashes when the mapping is a sequence item.
+                        // The first entry follows indentation and any sequence
+                        // indicators on its line.
                         let indent = source[..at]
                             .rsplit(['\r', '\n'])
                             .next()
@@ -159,24 +160,33 @@ impl<'a> Document<'a> {
                         if !indent.chars().all(|c| matches!(c, ' ' | '\t' | '-')) {
                             return Err(conflict(at, at, "block mapping on its own line"));
                         }
-                        let column = indent.replace('-', " ");
+                        let indent = if indent.contains('-') {
+                            let mut column = String::new();
+                            Memory::new(&mut Resident)
+                                .reserve_string(&mut column, indent.len())
+                                .map_err(|cause| ModelError::storage(&path, cause))?;
+                            // Every admitted character takes one byte. Replacing
+                            // a dash with a space preserves the reserved length.
+                            for character in indent.chars() {
+                                column.push(if character == '-' { ' ' } else { character });
+                            }
+                            Cow::Owned(column)
+                        } else {
+                            Cow::Borrowed(indent)
+                        };
                         Ok(Location::Member {
                             at,
-                            prefix: "",
+                            prefix: Cow::Borrowed(""),
                             separator: ": ",
                             suffix: edit::newline(source),
-                            indent: if column == indent {
-                                Cow::Borrowed(indent)
-                            } else {
-                                Cow::Owned(column)
-                            },
+                            indent,
                         })
                     }
                 }
                 _ => Err(conflict(
                     span.start,
                     span.end,
-                    "simple YAML scalar or root mapping",
+                    "simple YAML scalar or mapping",
                 )),
             }
         })?;

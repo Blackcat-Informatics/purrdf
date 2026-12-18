@@ -321,7 +321,7 @@ fn nested_insertion_and_array_member_insertion_keep_every_other_byte() {
         items: vec![server("a", None), server("b", Some(9))],
     };
     macro_rules! check {
-        ($format:ident, $source:expr, $edited:expr) => {{
+        ($format:ident, $source:expr, $edited:expr, $decode:ident) => {{
             let profile = $format::Profile::standard().unwrap();
             let source = $source;
             let document = $format::analyze(
@@ -335,6 +335,20 @@ fn nested_insertion_and_array_member_insertion_keep_every_other_byte() {
             let (text, site) = document.edit::<Site>(&profile, &both).unwrap();
             assert_eq!(text, $edited);
             assert_eq!(site, expected);
+            let revised = $format::analyze(
+                $format::SourceDocument {
+                    id: ID,
+                    bytes: text.as_bytes(),
+                },
+                &profile,
+            )
+            .unwrap();
+            assert_ne!(revised.id(), document.id());
+            let cover = $format::project(&revised, &profile).unwrap();
+            assert_eq!(
+                $format::$decode(&cover, revised.id(), &profile).unwrap(),
+                text
+            );
             let (_, site) = document.edit::<Site>(&profile, &by_server).unwrap();
             assert_eq!(site.server.port, Some(8080));
             assert_eq!(site.items, [server("a", None), server("b", None)]);
@@ -360,17 +374,20 @@ fn nested_insertion_and_array_member_insertion_keep_every_other_byte() {
     check!(
         json,
         "{\"name\":\"n\", \"server\": {\"host\":\"h\" }, \"items\":[{\"host\":\"a\"}, {\"host\":\"b\"}]}\r\n",
-        "{\"name\":\"n\", \"server\": {\"host\":\"h\" ,\"port\":8080}, \"items\":[{\"host\":\"a\"}, {\"host\":\"b\",\"port\":9}]}\r\n"
+        "{\"name\":\"n\", \"server\": {\"host\":\"h\" ,\"port\":8080}, \"items\":[{\"host\":\"a\"}, {\"host\":\"b\",\"port\":9}]}\r\n",
+        decode_document
     );
     check!(
         toml,
         "# top\r\nname = \"n\"\r\n\r\n[server] # srv\r\nhost = \"h\"\r\n\r\n[[items]]\r\nhost = \"a\"\r\n\r\n[[items]]\r\nhost = \"b\"",
-        "# top\r\nname = \"n\"\r\n\r\n[server] # srv\r\n\"port\" = 8080\r\nhost = \"h\"\r\n\r\n[[items]]\r\nhost = \"a\"\r\n\r\n[[items]]\r\n\"port\" = 9\r\nhost = \"b\""
+        "# top\r\nname = \"n\"\r\n\r\n[server] # srv\r\n\"port\" = 8080\r\nhost = \"h\"\r\n\r\n[[items]]\r\nhost = \"a\"\r\n\r\n[[items]]\r\n\"port\" = 9\r\nhost = \"b\"",
+        decode_document
     );
     check!(
         yaml,
         "name: n\nserver:\n  host: h # note\nitems:\n  - host: a\n  - host: b\n",
-        "name: n\nserver:\n  \"port\": 8080\n  host: h # note\nitems:\n  - host: a\n  - \"port\": 9\n    host: b\n"
+        "name: n\nserver:\n  \"port\": 8080\n  host: h # note\nitems:\n  - host: a\n  - \"port\": 9\n    host: b\n",
+        decode_stream
     );
 }
 
@@ -401,22 +418,27 @@ fn insertion_reaches_inline_and_flow_mappings_and_refuses_unextendable_targets()
         "name = 'n'\nserver = {\"port\" = 1, host = 'h'}\nitems = []\n"
     );
     assert_eq!(site.server, server("h", Some(1)));
-    // A dotted assignment defines the table without a header: there is no body
-    // to extend, so the edit is refused with a located conflict. The explicit
-    // table of the same shape still accepts it.
-    let error = analyze("name = 'n'\nserver.host = 'h'\nitems = []\n")
-        .edit::<Site>(&toml, &port)
-        .unwrap_err();
-    assert!(
-        error
-            .source()
-            .unwrap()
-            .is::<purrdf::model::edit::Conflict>()
-    );
-    let (_, site) = analyze("name = 'n'\nitems = []\n[server]\nhost = 'h'\n")
+    let (text, site) = analyze("  'server' . host = 'h' # row\r\nname = 'n'\r\nitems = []\r\n")
         .edit::<Site>(&toml, &port)
         .unwrap();
-    assert_eq!(site.server.port, Some(1));
+    assert_eq!(
+        text,
+        "  'server' . \"port\" = 1\r\n  'server' . host = 'h' # row\r\nname = 'n'\r\nitems = []\r\n"
+    );
+    assert_eq!(site.server, server("h", Some(1)));
+
+    let (text, site) = analyze("items = [{site.host = 'h'}]\n")
+        .edit::<InlineSite>(
+            &toml,
+            &[Edit::Insert(
+                &[Field("items"), Index(0), Field("site")],
+                "port",
+                Scalar::Unsigned(2),
+            )],
+        )
+        .unwrap();
+    assert_eq!(text, "items = [{site.\"port\" = 2, site.host = 'h'}]\n");
+    assert_eq!(site.items[0].site, server("h", Some(2)));
 
     let yaml = yaml::Profile::standard().unwrap();
     let analyze = |source: &'static str| {
@@ -435,12 +457,86 @@ fn insertion_reaches_inline_and_flow_mappings_and_refuses_unextendable_targets()
     assert_eq!(text, "name: n\nserver: {\"port\": 1, host: h}\nitems: []\n");
     assert_eq!(site.server.port, Some(1));
     // A mapping shared through an alias would change two locations at once.
-    let shared = analyze("base: &s {host: h}\nserver: *s\nname: n\nitems: []\n");
+    let source = "base: &s {host: h}\nserver: *s\nname: n\nitems: []\n";
+    let shared = analyze(source);
     let error = shared.edit::<Site>(&yaml, &port).unwrap_err();
-    assert!(
-        error
-            .source()
-            .unwrap()
-            .is::<purrdf::model::edit::Conflict>()
+    let conflict = error
+        .source()
+        .unwrap()
+        .downcast_ref::<purrdf::model::edit::Conflict>()
+        .unwrap();
+    assert_eq!(
+        (conflict.at, conflict.other),
+        (source.find('&').unwrap(), source.find('*').unwrap())
     );
+}
+
+#[derive(Model)]
+#[model(crate = ::purrdf::model)]
+struct InlineSite {
+    items: Vec<InlineMember>,
+}
+
+#[derive(Model)]
+#[model(crate = ::purrdf::model)]
+struct InlineMember {
+    site: Server,
+}
+
+#[test]
+fn toml_implied_parent_insertion_preserves_existing_dotted_writes() {
+    #[derive(Model)]
+    #[model(crate = ::purrdf::model)]
+    struct Settings {
+        parent: Parent,
+    }
+
+    #[derive(Model)]
+    #[model(crate = ::purrdf::model)]
+    struct Parent {
+        branch: Branch,
+    }
+
+    #[derive(Model)]
+    #[model(crate = ::purrdf::model)]
+    struct Branch {
+        nested: Server,
+        #[model(default)]
+        label: Option<String>,
+        #[model(default)]
+        port: Option<u16>,
+    }
+
+    let profile = toml::Profile::standard().unwrap();
+    let insert = [Edit::Insert(
+        &[Field("parent"), Field("branch")],
+        "port",
+        Scalar::Unsigned(81),
+    )];
+    for (source, edited, label) in [
+        (
+            "[parent.branch.nested] # retained\nhost = 'h'\n",
+            "[parent.branch]\n\"port\" = 81\n[parent.branch.nested] # retained\nhost = 'h'\n",
+            None,
+        ),
+        (
+            "[parent.branch.nested]\nhost = 'h'\n[parent]\n  'branch' . label = 'keep'\n",
+            "[parent.branch.nested]\nhost = 'h'\n[parent]\n  'branch' . \"port\" = 81\n  'branch' . label = 'keep'\n",
+            Some("keep"),
+        ),
+    ] {
+        let document = toml::analyze(
+            toml::SourceDocument {
+                id: ID,
+                bytes: source.as_bytes(),
+            },
+            &profile,
+        )
+        .unwrap();
+        let (text, value) = document.edit::<Settings>(&profile, &insert).unwrap();
+        assert_eq!(text, edited);
+        assert_eq!(value.parent.branch.nested, server("h", None));
+        assert_eq!(value.parent.branch.label.as_deref(), label);
+        assert_eq!(value.parent.branch.port, Some(81));
+    }
 }

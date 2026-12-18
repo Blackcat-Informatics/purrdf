@@ -81,8 +81,8 @@ pub enum Location<'a> {
     Member {
         /// Byte position of the new entry.
         at: usize,
-        /// Punctuation before the key.
-        prefix: &'static str,
+        /// Carrier syntax before the new field name.
+        prefix: Cow<'a, str>,
         /// Punctuation between key and scalar.
         separator: &'static str,
         /// Punctuation after the scalar.
