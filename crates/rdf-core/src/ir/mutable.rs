@@ -493,7 +493,7 @@ impl MutableDataset {
                 "a declared named graph must be an IRI or blank node",
             ));
         }
-        check_value_absolute(graph).map_err(|error| crate::RdfDiagnostic::from_iri(&error))
+        check_value_absolute(graph).map_err(crate::RdfDiagnostic::from_iri_cause)
     }
 
     /// Register presence in the one declaration home. Record ingress and explicit

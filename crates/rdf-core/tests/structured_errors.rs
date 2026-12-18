@@ -45,7 +45,7 @@ fn artifact_refusals_report_their_variant_and_fields() {
     bytes[..8].copy_from_slice(&SPEC.magic);
     let refusal = ArtifactView::from_bytes(SPEC, &bytes).unwrap_err();
     let capture = Capture::read(&refusal);
-    assert_ne!(capture.code, "artifact-bad-magic");
+    assert_eq!(capture.code, "artifact-unsupported-version");
 
     let short = ArtifactView::from_bytes(SPEC, b"x").unwrap_err();
     assert_eq!(Capture::read(&short).code, "artifact-truncated");
@@ -116,4 +116,29 @@ fn a_diagnostic_from_a_native_error_keeps_the_original_cause() {
         Capture::read(&plain).field("attachments"),
         ErrorValue::Absent
     ));
+}
+
+/// A relative graph IRI refused by a mutable dataset keeps its code and
+/// presentation and carries the IRI failure as the native cause; an absolute
+/// neighbour is accepted.
+#[test]
+fn a_relative_graph_iri_refusal_carries_the_iri_failure_as_its_cause() {
+    use purrdf_core::term_fixture::empty_dataset;
+    use purrdf_core::{MutableDataset, RdfDiagnostic, TermValue};
+    use std::error::Error;
+    let mut mutable = MutableDataset::new(empty_dataset());
+    assert_eq!(
+        mutable.declare_named_graph(TermValue::iri("https://example.org/g")),
+        Ok(true)
+    );
+    let refused: RdfDiagnostic = mutable
+        .declare_named_graph(TermValue::Iri("relative".to_owned()))
+        .unwrap_err();
+    assert_eq!(refused.code, "iri-relative-no-base");
+    assert!(refused.presentation().is_some());
+    assert!(
+        refused
+            .source()
+            .is_some_and(|cause| cause.is::<purrdf_iri::IriError>())
+    );
 }

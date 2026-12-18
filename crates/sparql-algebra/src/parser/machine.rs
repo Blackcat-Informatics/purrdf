@@ -1133,6 +1133,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             return Err(super::grammar_syntax(
                 "unexpected '*' in argument list",
                 self.span(),
+                self.memory,
             ));
         }
         if self.at(&Token::RParen) {
@@ -1214,6 +1215,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 "a reifying triple `<< … >>` is not valid in expression position; \
                  use a triple term `<<( s p o )>>`",
                 self.span(),
+                self.memory,
             ));
         }
         // A triple term's subject is a `Var | iri` here — never a literal or a nested
@@ -1232,6 +1234,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             return Err(super::grammar_syntax(
                 "a literal or nested triple term may not be the subject of a triple term",
                 self.span(),
+                self.memory,
             ));
         }
         {
@@ -1457,6 +1460,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 return Err(super::grammar_syntax(
                     "FOLD's ORDER BY requires at least one sort condition",
                     self.span(),
+                    self.memory,
                 ));
             }
             return self.finish_fold(*fold);
@@ -1916,7 +1920,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 // dot anywhere else (`{ . }`, `{ . ?s ?p ?o }`, a second dot) is not in
                 // the grammar.
                 if !group.dot_ok {
-                    return Err(stray_dot(self.span()));
+                    return Err(stray_dot(self.span(), self.memory));
                 }
                 self.pos += 1;
                 group.dot_ok = false;
@@ -2383,6 +2387,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             return Err(super::grammar_syntax(
                 "empty SELECT projection",
                 self.span(),
+                self.memory,
             ));
         }
         self.select_where()
@@ -2425,6 +2430,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 "a sub-SELECT carries no dataset clause: FROM and FROM NAMED are \
                  written on a whole query, which is the scope they apply to",
                 dataset_at,
+                self.memory,
             ));
         }
         self.machine
@@ -2687,6 +2693,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             return Err(super::grammar_syntax(
                 "SELECT * is not allowed in an aggregate query (GROUP BY or aggregation)",
                 self.span(),
+                self.memory,
             ));
         }
 
@@ -3044,7 +3051,11 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 || self.at(&Token::LParen)
                 || self.at_bare_constraint())
             {
-                return Err(empty_modifier_clause(ModifierClause::GroupBy, self.span()));
+                return Err(empty_modifier_clause(
+                    ModifierClause::GroupBy,
+                    self.span(),
+                    self.memory,
+                ));
             }
             return self.group_by();
         }
@@ -3154,7 +3165,11 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             self.expect_kw("BY")?;
             // `OrderClause ::= 'ORDER' 'BY' OrderCondition+`: at least one condition.
             if !(self.peek_kw("ASC") || self.peek_kw("DESC") || self.order_key_ahead()) {
-                return Err(empty_modifier_clause(ModifierClause::OrderBy, self.span()));
+                return Err(empty_modifier_clause(
+                    ModifierClause::OrderBy,
+                    self.span(),
+                    self.memory,
+                ));
             }
             return self.order_keys();
         }

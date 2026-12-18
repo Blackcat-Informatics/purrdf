@@ -2747,7 +2747,7 @@ impl purrdf_hash::error::StructuredError for ShaclImportError {
     purrdf_hash::error_visit! {
         @record self { native, kind, iris, message } => "shacl-import" {
             "native" => Cause(&self.native),
-            "kind" => Text(&self.kind),
+            "kind" => Code(&self.kind),
             "iris" => List(self.iris.iter().map(|iri| purrdf_hash::error::ErrorValue::Iri(iri))),
             "message" => Message(&self.message),
         }
@@ -2904,7 +2904,7 @@ pub(crate) mod tests {
         assert_eq!(import.code, "shacl-import");
         assert!(matches!(
             import.field("kind"),
-            ErrorValue::Text("unresolved-import")
+            ErrorValue::Code("unresolved-import")
         ));
         assert!(
             import

@@ -1084,12 +1084,26 @@ impl<T: HttpExchange> HttpRemoteQuerySource<T> {
                     ));
                 }
 
-                let remote = match crate::remote::ResultsDecodeCause::from_error(&error) {
-                    Some(cause) => RemoteError::ResultsDecode {
-                        endpoint: endpoint.to_string(),
-                        cause: Box::new(cause),
-                    },
-                    None => {
+                let remote = match crate::remote::ResultsDecodeCause::from_error(error) {
+                    Ok(cause) => {
+                        // The decoder's own values move into the cause. The endpoint
+                        // text and the cause box are new storage, admitted before
+                        // either is allocated; a refusal is operational.
+                        let live = frame.admitted_bytes();
+                        let admitted = {
+                            let mut memory = Memory::resume(&mut frame, live);
+                            memory.string(endpoint).and_then(|endpoint| {
+                                memory.boxed(cause).map(|cause| (endpoint, cause))
+                            })
+                        };
+                        let (endpoint, cause) = admitted.map_err(|error| {
+                            ServiceResolutionError::Operational(
+                                frame.storage_error(error, "SERVICE results decode failure"),
+                            )
+                        })?;
+                        RemoteError::ResultsDecode { endpoint, cause }
+                    }
+                    Err(error) => {
                         // The JSON decoder raises no other lexical refusal for a
                         // malformed document; an unnamed one keeps its rendering.
                         let live = frame.admitted_bytes();
@@ -1103,7 +1117,6 @@ impl<T: HttpExchange> HttpRemoteQuerySource<T> {
                         RemoteError::Decode(text)
                     }
                 };
-                drop(error);
                 // Decoder error scratch has died; a conservative original
                 // grant remains until the retained invocation diagnostic dies.
                 return Err(ServiceResolutionError::Invocation(

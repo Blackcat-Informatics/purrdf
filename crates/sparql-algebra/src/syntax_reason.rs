@@ -640,7 +640,7 @@ impl StructuredError for SyntaxReason {
         InvalidLanguageTag { tag, cause } => "sparql-syntax-invalid-language-tag" {
             "tag" => Text(tag), "cause" => Cause(cause),
         },
-        Iri(reason) => "sparql-syntax-iri" { "reason" => Record(reason) },
+        Iri(reason) => "sparql-syntax-iri" { "reason" => Cause(reason) },
         UndeclaredPrefix { prefix } => "sparql-syntax-undeclared-prefix" { "prefix" => Text(prefix) },
         ReusedBlankLabel { label, scope } => "sparql-syntax-reused-blank-label" {
             "label" => Text(label), "scope" => Record(scope),

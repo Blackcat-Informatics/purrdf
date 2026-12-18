@@ -259,6 +259,7 @@ pub enum RemoteError {
 /// raise one. Every payload is the decoder's own value, kept so a reader inspects the
 /// grammar position, the refused token or the language-tag production directly.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ResultsDecodeCause {
     /// The JSON grammar refused the document at a byte offset.
     Json(purrdf_lex::json::Error),
@@ -276,45 +277,46 @@ pub enum ResultsDecodeCause {
 }
 
 impl ResultsDecodeCause {
-    /// Keep the native refusal of a decoder error, or `None` when it is not one the JSON
-    /// decoder raises for a malformed document.
-    pub(crate) fn from_error(error: &purrdf_sparql_results::Error) -> Option<Self> {
+    /// Move the native refusal out of a decoder error, or give the error back when it
+    /// is not one the JSON decoder raises for a malformed document. Decoder-owned text
+    /// moves with its original admission and is never copied.
+    pub(crate) fn from_error(
+        error: purrdf_sparql_results::Error,
+    ) -> Result<Self, purrdf_sparql_results::Error> {
         match error {
-            purrdf_sparql_results::Error::Json(cause) => Some(Self::Json(*cause)),
-            purrdf_sparql_results::Error::Format(cause) => Some(Self::Format(cause.clone())),
+            purrdf_sparql_results::Error::Json(cause) => Ok(Self::Json(cause)),
+            purrdf_sparql_results::Error::Format(cause) => Ok(Self::Format(cause)),
             purrdf_sparql_results::Error::LanguageTag {
                 format,
                 language,
                 cause,
-            } => Some(Self::LanguageTag {
-                format,
-                language: language.clone(),
-                cause: *cause,
-            }),
-            _ => None,
-        }
-    }
-
-    fn to_error(&self) -> purrdf_sparql_results::Error {
-        match self {
-            Self::Json(cause) => purrdf_sparql_results::Error::Json(*cause),
-            Self::Format(cause) => purrdf_sparql_results::Error::Format(cause.clone()),
-            Self::LanguageTag {
+            } => Ok(Self::LanguageTag {
                 format,
                 language,
                 cause,
-            } => purrdf_sparql_results::Error::LanguageTag {
-                format,
-                language: language.clone(),
-                cause: *cause,
-            },
+            }),
+            other => Err(other),
         }
     }
 }
 
 impl core::fmt::Display for ResultsDecodeCause {
+    /// The wording of the decoder error this cause was taken from.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        core::fmt::Display::fmt(&self.to_error(), f)
+        match self {
+            Self::Json(cause) => write!(f, "result format error: SPARQL-JSON: {cause}"),
+            Self::Format(cause) => write!(f, "result format error: {cause}"),
+            Self::LanguageTag {
+                format,
+                language,
+                cause,
+            } => write!(
+                f,
+                "result format error: {format}: invalid language tag `{language}` ({}: {})",
+                cause.diagnostic_code(),
+                cause.message()
+            ),
+        }
     }
 }
 
@@ -2237,7 +2239,14 @@ fn response_blank_value_admitted<D: DatasetView + Sync>(
 /// `SILENT`, records — the denial it was, with the same wording at every depth. A stack
 /// refusal crosses back as the stack refusal it was, which no `SILENT` swallows.
 fn remote_error_for(error: EvalError) -> RemoteError {
-    match error {
+    classify_forwarded(error).unwrap_or_else(|other| RemoteError::Forwarded(Box::new(other)))
+}
+
+/// The classification of [`remote_error_for`] without the catch-all: the evaluation
+/// failure returns unchanged when it is not one of the kinds that cross the seam as
+/// their own [`RemoteError`] variant, so a caller admits the box it needs.
+fn classify_forwarded(error: EvalError) -> Result<RemoteError, EvalError> {
+    Ok(match error {
         EvalError::ServiceDenied(denial) => RemoteError::Denied(denial),
         EvalError::ServiceHostDenied { endpoint, message } => {
             RemoteError::HostDenied { endpoint, message }
@@ -2253,8 +2262,32 @@ fn remote_error_for(error: EvalError) -> RemoteError {
             RemoteError::UnknownStackFloor { construct, cause }
         }
         EvalError::HostStackExhausted { construct } => RemoteError::HostStackExhausted(construct),
-        other => RemoteError::Forwarded(Box::new(other)),
-    }
+        other => return Err(other),
+    })
+}
+
+/// Classify a forwarded evaluation failure as an invocation failure under one frame,
+/// which admits the classification box before it is allocated.
+///
+/// # Errors
+/// The original admission or allocation refusal, operational and never silenced.
+fn forwarded_invocation(
+    error: EvalError,
+    workspace: &crate::WorkspaceCapability,
+) -> Result<ServiceResolutionError, EvalError> {
+    let mut frame = crate::workspace::LexicalFrame::new(workspace);
+    let remote = match classify_forwarded(error) {
+        Ok(remote) => remote,
+        Err(other) => {
+            let boxed = purrdf_lex::allocation::Memory::new(&mut frame).boxed(other);
+            RemoteError::Forwarded(
+                boxed.map_err(|cause| frame.storage_error(cause, "forwarded SERVICE failure"))?,
+            )
+        }
+    };
+    Ok(ServiceResolutionError::Invocation(
+        AdmittedRemoteError::native(remote, frame)?,
+    ))
 }
 
 /// Evaluate `request`'s forwarded query against the in-memory `dataset`, resolving any
@@ -2341,7 +2374,7 @@ fn service_evaluation_error(
             // Resident forwarded evaluation exposes the original typed variants.
             // Move their original payloads back through the resolver seam;
             // rendering here would erase denial/fault identity and inner endpoint.
-            match invocation_error(remote_error_for(error), workspace) {
+            match forwarded_invocation(error, workspace) {
                 Ok(error) => error,
                 Err(error) => ServiceResolutionError::Operational(error),
             }
@@ -2357,6 +2390,11 @@ fn service_evaluation_error(
             // Every arm keeps the forwarded body's own failure, code, location and native
             // cause included, rather than its rendering.
             let forwarded = match other {
+                crate::engine::EvaluationFailure::Diagnostic(_) if workspace.is_bounded() => {
+                    Err(EvalError::WorkspaceUnpriced(
+                        "raw SERVICE diagnostic without its original producer grant",
+                    ))
+                }
                 crate::engine::EvaluationFailure::Diagnostic(error) => {
                     crate::RetainedDiagnostic::resident(error).map(EvalError::RetainedDiagnostic)
                 }
@@ -2365,14 +2403,8 @@ fn service_evaluation_error(
                 }
                 crate::engine::EvaluationFailure::Evaluation(error) => Ok(error),
             };
-            let result = forwarded.and_then(|error| {
-                AdmittedRemoteError::native(
-                    RemoteError::Forwarded(Box::new(error)),
-                    crate::workspace::LexicalFrame::new(workspace),
-                )
-            });
-            match result {
-                Ok(error) => ServiceResolutionError::Invocation(error),
+            match forwarded.and_then(|error| forwarded_invocation(error, workspace)) {
+                Ok(error) => error,
                 Err(error) => ServiceResolutionError::Operational(error),
             }
         }

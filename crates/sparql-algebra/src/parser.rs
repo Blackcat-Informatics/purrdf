@@ -497,9 +497,13 @@ impl SparqlParser {
         // `parse_dataset_clauses`, so a parsed query always has a slot. A form that
         // somehow did not would have nowhere for a dataset to go; that is reported as
         // the parse error it is rather than guessed at.
-        let dataset_at = p.dataset_slot.ok_or_else(|| {
-            grammar_syntax("the query form carries no dataset-clause position", 0)
-        })?;
+        let Some(dataset_at) = p.dataset_slot else {
+            return Err(grammar_syntax(
+                "the query form carries no dataset-clause position",
+                0,
+                p.memory,
+            ));
+        };
         Ok(QueryDatasetSlot {
             query: q,
             dataset_at,
@@ -1379,6 +1383,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             Err(grammar_syntax(
                 "expected SELECT, CONSTRUCT, ASK or DESCRIBE",
                 self.span(),
+                self.memory,
             ))
         }
     }
@@ -1860,7 +1865,11 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 }
             }
             if targets.is_empty() {
-                return Err(grammar_syntax("DESCRIBE needs a target", self.span()));
+                return Err(grammar_syntax(
+                    "DESCRIBE needs a target",
+                    self.span(),
+                    self.memory,
+                ));
             }
         }
         let dataset = self.parse_dataset_clauses()?;
@@ -1940,6 +1949,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                     "property paths are not allowed in a CONSTRUCT template"
                 },
                 self.span(),
+                self.memory,
             )),
         }
     }
@@ -1960,12 +1970,13 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
     }
 
     /// Refuse a graph block at the cursor with the short form's own diagnostic.
-    fn reject_graph_block_in_short_form(&self) -> Result<()> {
+    fn reject_graph_block_in_short_form(&mut self) -> Result<()> {
         if self.peek_kw("GRAPH") || self.at(&Token::LBrace) {
             return Err(grammar_syntax(
                 "a GRAPH block is not allowed in the CONSTRUCT short form; write the long form \
                  `CONSTRUCT { GRAPH … { … } } WHERE { … }` instead",
                 self.span(),
+                self.memory,
             ));
         }
         Ok(())
@@ -1999,7 +2010,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             // The optional `.` separating a graph block from what follows it.
             if self.at(&Token::Dot) {
                 if !dot_ok {
-                    return Err(stray_dot(self.span()));
+                    return Err(stray_dot(self.span(), self.memory));
                 }
                 self.pos += 1;
                 dot_ok = false;
@@ -2033,6 +2044,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 return Err(grammar_syntax(
                     "expected a template statement, a GRAPH block, or `}`",
                     self.span(),
+                    self.memory,
                 ));
             }
             let scoped = scope_triples(triples, None, self.memory)?;
@@ -2264,6 +2276,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             return Err(grammar_syntax(
                 "WITH must be followed by DELETE and/or INSERT",
                 self.span(),
+                self.memory,
             ));
         }
         let using = self.parse_using_clauses_at(Some(with_at))?;
@@ -2399,6 +2412,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             Err(grammar_syntax(
                 "expected DEFAULT, NAMED, ALL or GRAPH <iri>",
                 self.span(),
+                self.memory,
             ))
         }
     }
@@ -2432,7 +2446,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 dot_ok = true;
             } else if self.at(&Token::Dot) {
                 if !dot_ok {
-                    return Err(stray_dot(self.span()));
+                    return Err(stray_dot(self.span(), self.memory));
                 }
                 self.pos += 1;
                 dot_ok = false;
@@ -2498,6 +2512,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             return Err(grammar_syntax(
                 "LATERAL is not allowed in an update template",
                 self.span(),
+                self.memory,
             ));
         }
         let mut sink = BlockSink::new(TripleContext::Template);
@@ -2530,6 +2545,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             return Err(grammar_syntax(
                 "property paths are not allowed in an update template",
                 self.span(),
+                self.memory,
             ));
         }
         // A template asserts triples; a property function is a relation call and
@@ -2539,6 +2555,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             return Err(grammar_syntax(
                 "property functions are not allowed in an update template",
                 self.span(),
+                self.memory,
             ));
         }
         triples.append(&mut sink.triples);
@@ -2597,6 +2614,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 return Err(grammar_syntax(
                     "variable graph in INSERT/DELETE DATA is not allowed",
                     self.span(),
+                    self.memory,
                 ));
             }
             self.check_data_triple(&q.triple, reject_blank)?;
@@ -2616,6 +2634,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                     return Err(grammar_syntax(
                         "variable predicate in INSERT/DELETE DATA is not allowed",
                         self.span(),
+                        self.memory,
                     ));
                 }
                 self.memory.push(&mut terms, &t.object)?;
@@ -2632,6 +2651,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                     return Err(grammar_syntax(
                         "variable in INSERT/DELETE DATA is not allowed",
                         self.span(),
+                        self.memory,
                     ));
                 }
                 TermPattern::BlankNode(_) => {
@@ -2640,6 +2660,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                         return Err(grammar_syntax(
                             "blank node in DELETE DATA is not allowed",
                             self.span(),
+                            self.memory,
                         ));
                     }
                 }
@@ -2875,6 +2896,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             Some(Token::LParen) => Err(grammar_syntax(
                 "nested collection in property-function argument list",
                 self.span(),
+                self.memory,
             )),
             Some(Token::LBracket) => {
                 self.expect(&Token::LBracket)?;
@@ -2885,6 +2907,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                     "a populated blank-node property list is not allowed in a \
                      property-function argument list",
                     self.span(),
+                    self.memory,
                 ))
             }
             _ => self.parse_term_pattern(),
@@ -2909,13 +2932,14 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
     /// `Token::Anon` and never reaches a bracket-pair site at all, and an
     /// `LBracket` immediately followed by an `RBracket` can only have come from a
     /// comment between the brackets — which is precisely the input to refuse.
-    fn empty_bracket_pair(&self) -> ParseError {
+    fn empty_bracket_pair(&mut self) -> ParseError {
         grammar_syntax(
             "`[` `]` with nothing between them is not a blank-node property list \
              (which requires at least one predicate-object pair) and not an \
              anonymous blank node (`ANON` admits only whitespace between its \
              brackets, and a comment is not whitespace)",
             self.span(),
+            self.memory,
         )
     }
 
@@ -2973,6 +2997,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                      `VarOrReifierId` admits a variable, an IRI, a labelled blank \
                      node or the anonymous `[]`",
                     self.span(),
+                    self.memory,
                 ))
             }
             _ => Ok(TermPattern::BlankNode(self.fresh_anon()?)),
@@ -3204,6 +3229,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                             variables: variables.len(),
                         },
                         self.span(),
+                        self.memory,
                     ));
                 }
                 self.memory.push(&mut bindings, row)?;
@@ -3474,12 +3500,17 @@ impl SubjectArgs {
     /// The subject as a single term. An argument vector has no term form: it is
     /// only meaningful to a property function, so pairing it with a data
     /// predicate is a hard error.
-    fn as_term(&self, at: usize) -> Result<&TermPattern> {
+    fn as_term(
+        &self,
+        at: usize,
+        memory: &mut Memory<'_, dyn ParserAdmission + '_>,
+    ) -> Result<&TermPattern> {
         match self {
             Self::Term(t) => Ok(t),
             Self::Args(_) => Err(grammar_syntax(
                 "a property-function argument list `( … )` cannot be the subject of an ordinary triple pattern",
                 at,
+                memory,
             )),
         }
     }
@@ -4887,7 +4918,8 @@ fn reject_blank_in_triple_pattern(
     while let Some(term) = pending.pop() {
         match term {
             TermPattern::BlankNode(_) => {
-                let error = grammar_syntax("blank node in a DELETE template is not allowed", at);
+                let error =
+                    grammar_syntax("blank node in a DELETE template is not allowed", at, memory);
                 memory.release_vec(pending)?;
                 return Err(error);
             }
@@ -4939,8 +4971,12 @@ fn repeated_bound_clause(
 /// 'BY' OrderCondition+` each require at least one. `clause` names the keywords,
 /// `condition` the production that must follow, and `at` is the byte offset where
 /// the first condition was expected.
-fn empty_modifier_clause(clause: ModifierClause, at: usize) -> ParseError {
-    syntax_error(SyntaxReason::EmptyModifierClause { clause }, at)
+fn empty_modifier_clause(
+    clause: ModifierClause,
+    at: usize,
+    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
+) -> ParseError {
+    syntax_error(SyntaxReason::EmptyModifierClause { clause }, at, memory)
 }
 
 /// The `xsd:boolean` lexical form a `BooleanLiteral` keyword spells, or `None` when
@@ -4964,11 +5000,12 @@ pub(crate) fn boolean_keyword(w: &str) -> Option<&'static str> {
 /// The refusal for a `.` the grammar has no place for: a `.` separates two triples,
 /// or follows a non-triples element (a group graph pattern element, a `GRAPH`
 /// block) once — never a group's first token or a second `.` in a row.
-fn stray_dot(at: usize) -> ParseError {
+fn stray_dot(at: usize, memory: &mut Memory<'_, dyn ParserAdmission + '_>) -> ParseError {
     grammar_syntax(
         "unexpected '.': a '.' separates triples or follows a group graph pattern \
          element, once",
         at,
+        memory,
     )
 }
 
@@ -5078,13 +5115,33 @@ pub(crate) fn is_langtag(lang: &str) -> bool {
     langtag::is_well_formed_with(lang, LANGTAG_PROFILE)
 }
 
-fn syntax_error(reason: SyntaxReason, at: usize) -> ParseError {
-    ParseError::syntax(reason, at)
+/// A grammar refusal whose box is admitted by the parser's own memory before it is
+/// allocated. A refused admission or allocation releases the reason's owned text and
+/// is [`ParseError::Storage`].
+fn syntax_error(
+    reason: SyntaxReason,
+    at: usize,
+    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
+) -> ParseError {
+    let text = reason.owned_text_bytes();
+    match memory.boxed_retaining(reason) {
+        Ok(reason) => ParseError::Syntax { reason, at },
+        Err((reason, cause)) => {
+            drop(reason);
+            // The original refusal survives a refused refund.
+            let _ = memory.release_bytes(text);
+            ParseError::Storage(cause)
+        }
+    }
 }
 
 /// A refusal whose reason is the grammar's own fixed wording.
-fn grammar_syntax(text: &'static str, at: usize) -> ParseError {
-    syntax_error(SyntaxReason::Grammar(text), at)
+fn grammar_syntax(
+    text: &'static str,
+    at: usize,
+    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
+) -> ParseError {
+    syntax_error(SyntaxReason::Grammar(text), at, memory)
 }
 
 /// A refusal whose reason owns text built through the parser's admission.
@@ -5096,7 +5153,7 @@ fn reason_syntax(
     ) -> std::result::Result<SyntaxReason, StorageError>,
 ) -> ParseError {
     match build(memory) {
-        Ok(reason) => syntax_error(reason, at),
+        Ok(reason) => syntax_error(reason, at, memory),
         Err(error) => ParseError::Storage(error),
     }
 }
@@ -7265,6 +7322,58 @@ mod tests {
             );
             assert_eq!(memory.admitted_bytes(), 0);
         }
+    }
+
+    /// A grammar refusal admits its box before allocating it, and the retained census
+    /// counts it: under every grant the parse either refuses with a storage error or
+    /// leaves exactly the error's own storage admitted.
+    #[test]
+    fn a_grammar_refusal_admits_and_counts_its_box() {
+        struct Capped(usize);
+        impl Admission for Capped {
+            fn resize(&mut self, live: usize) -> std::result::Result<(), StorageError> {
+                if live > self.0 {
+                    Err(StorageError::AdmissionFailed)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        impl ParserAdmission for Capped {
+            fn text(
+                &mut self,
+                text: &dyn core::fmt::Display,
+            ) -> std::result::Result<SharedText, StorageError> {
+                ResidentParserAdmission.text(text)
+            }
+        }
+        let (mut refused, mut grammar) = (0, 0);
+        for maximum in (0..65_536).step_by(8) {
+            let mut capped = Capped(maximum);
+            let mut memory = Memory::new(&mut capped as &mut dyn ParserAdmission);
+            let error = SparqlParser::parse_query_admitted(
+                "SELECT * WHERE { . }",
+                &ParserOptions::default(),
+                None,
+                &[],
+                &mut memory,
+            )
+            .expect_err("a leading '.' is not in the grammar");
+            match error {
+                ParseError::Storage(StorageError::AdmissionFailed) => refused += 1,
+                ParseError::Syntax { .. } => {
+                    grammar += 1;
+                    let retained = error.owned_bytes().unwrap();
+                    assert!(retained >= size_of::<SyntaxReason>());
+                    assert_eq!(memory.admitted_bytes(), retained, "grant {maximum}");
+                }
+                other => panic!("unexpected refusal under grant {maximum}: {other:?}"),
+            }
+        }
+        assert!(
+            refused > 0 && grammar > 0,
+            "{refused} refused, {grammar} grammar"
+        );
     }
 
     #[test]

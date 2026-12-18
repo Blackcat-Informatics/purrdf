@@ -247,7 +247,30 @@ impl core::fmt::Display for ValidationError {
         }
     }
 }
-impl std::error::Error for ValidationError {}
+impl ValidationError {
+    /// Storage the refusal retains and a caller that drops it must release: the
+    /// native IRI cause's owned text and its box. Other variants own none that a
+    /// memory account admitted.
+    #[must_use]
+    pub fn owned_bytes(&self) -> usize {
+        match self {
+            Self::Iri(cause) => cause
+                .owned_text_bytes()
+                .saturating_add(size_of::<purrdf_iri::IriError>()),
+            Self::Invalid(_) | Self::Scope(_) | Self::Storage(_) => 0,
+        }
+    }
+}
+impl std::error::Error for ValidationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Iri(cause) => Some(cause.as_ref()),
+            Self::Scope(cause) => Some(cause),
+            Self::Storage(cause) => Some(cause),
+            Self::Invalid(_) => None,
+        }
+    }
+}
 
 fn resident_validation<T>(
     body: impl FnOnce(&mut Memory<'_, Resident>) -> std::result::Result<T, ValidationError>,
@@ -388,7 +411,16 @@ impl Query {
                 }
                 Err(purrdf_iri::IriReadError::Storage(error)) => return Err(error.into()),
                 Err(purrdf_iri::IriReadError::Lexical(error)) => {
-                    return Err(iri_refusal(error)?);
+                    let refusal = iri_refusal(error, memory)?;
+                    // The refusal's own text and box stay admitted with the error;
+                    // anything else the failed parse admitted since `before` is scratch.
+                    let scratch = memory
+                        .admitted_bytes()
+                        .checked_sub(before)
+                        .and_then(|bytes| bytes.checked_sub(refusal.owned_bytes()))
+                        .ok_or(StorageError::SizeOverflow)?;
+                    memory.release_bytes(scratch)?;
+                    return Err(refusal);
                 }
             }
         }
@@ -451,11 +483,22 @@ const fn invalid(message: &'static str) -> ValidationError {
     ValidationError::Invalid(message)
 }
 
-/// Keep the IRI validator's own refusal, boxed through checked allocation.
-fn iri_refusal(error: purrdf_iri::IriError) -> std::result::Result<ValidationError, StorageError> {
-    purrdf_lex::allocation::try_boxed(error)
-        .map(ValidationError::Iri)
-        .map_err(|_| StorageError::AllocationFailed)
+/// Keep the IRI validator's own refusal, its box admitted by `memory` before it is
+/// allocated. A refused box releases the refusal's owned text.
+fn iri_refusal<S: Admission + ?Sized>(
+    error: purrdf_iri::IriError,
+    memory: &mut Memory<'_, S>,
+) -> std::result::Result<ValidationError, StorageError> {
+    let text = error.owned_text_bytes();
+    match memory.boxed_retaining(error) {
+        Ok(cause) => Ok(ValidationError::Iri(cause)),
+        Err((error, cause)) => {
+            drop(error);
+            // The original refusal survives a refused refund.
+            let _ = memory.release_bytes(text);
+            Err(cause)
+        }
+    }
 }
 
 /// Accept `value` iff it is a well-formed **absolute** IRI.
@@ -476,7 +519,9 @@ fn iri<S: Admission + ?Sized>(
     let absolute = match purrdf_iri::is_absolute_with_memory(value, memory) {
         Ok(value) => value,
         Err(purrdf_iri::IriReadError::Storage(error)) => return Err(error.into()),
-        Err(purrdf_iri::IriReadError::Lexical(error)) => return Err(iri_refusal(error)?),
+        Err(purrdf_iri::IriReadError::Lexical(error)) => {
+            return Err(iri_refusal(error, memory)?);
+        }
     };
     if absolute {
         Ok(())
@@ -905,6 +950,70 @@ mod tests {
             predicate: NamedNode::new_unchecked("http://example.org/p"),
             object,
         }))
+    }
+
+    /// A relative base IRI is refused with its IRI cause under every grant: the box is
+    /// admitted before it is allocated, and what the failed base parse admitted is
+    /// released, so only the refusal's own storage stays admitted. The absolute
+    /// neighbour is accepted and leaves nothing admitted.
+    #[test]
+    fn a_refused_base_iri_leaves_only_its_own_storage_admitted() {
+        use super::ValidationError;
+        use purrdf_lex::allocation::{Admission, Memory, StorageError};
+        struct Capped(usize);
+        impl Admission for Capped {
+            fn resize(&mut self, live: usize) -> Result<(), StorageError> {
+                if live > self.0 {
+                    Err(StorageError::AdmissionFailed)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let with_base = |base: &str| {
+            let mut query = SparqlParser::new()
+                .parse_query("SELECT * WHERE { ?s ?p ?o }")
+                .expect("parses");
+            let crate::Query::Select { base_iri, .. } = &mut query else {
+                panic!("a SELECT");
+            };
+            *base_iri = Some(NamedNode::new_unchecked(base));
+            query
+        };
+        let valid = with_base("http://example.org/base/");
+        let mut capped = Capped(usize::MAX);
+        let mut memory = Memory::new(&mut capped);
+        valid
+            .validate_with_memory(&mut memory)
+            .expect("absolute base");
+        assert_eq!(memory.admitted_bytes(), 0);
+
+        let relative = with_base("relative/");
+        let (mut refused, mut iri) = (0, 0);
+        for maximum in 0..2048 {
+            let mut capped = Capped(maximum);
+            let mut memory = Memory::new(&mut capped);
+            match relative.validate_with_memory(&mut memory) {
+                Err(ValidationError::Storage(StorageError::AdmissionFailed)) => refused += 1,
+                Err(error @ ValidationError::Iri(_)) => {
+                    iri += 1;
+                    assert_eq!(
+                        memory.admitted_bytes(),
+                        error.owned_bytes(),
+                        "grant {maximum}"
+                    );
+                    assert!(
+                        std::error::Error::source(&error)
+                            .is_some_and(|cause| { cause.is::<purrdf_iri::IriError>() })
+                    );
+                }
+                other => panic!("unexpected result under grant {maximum}: {other:?}"),
+            }
+        }
+        assert!(
+            refused > 0 && iri > 0,
+            "{refused} refused, {iri} refused as IRI"
+        );
     }
 
     #[test]

@@ -332,7 +332,10 @@ impl purrdf_hash::error::StructuredError for ReteExportError {
                     purrdf_hash::error::ErrorValue::Unsigned(*limit as u128),
                 );
             }
-            Self::Storage(_) => visitor.variant("rete-storage"),
+            Self::Storage(cause) => {
+                visitor.variant("rete-storage");
+                visitor.value(Some("cause"), purrdf_hash::error::ErrorValue::Cause(cause));
+            }
             Self::NotRdf => visitor.variant("rete-not-rdf"),
         }
     }

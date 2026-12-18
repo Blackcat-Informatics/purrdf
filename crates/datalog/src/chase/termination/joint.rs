@@ -922,7 +922,12 @@ fn prove_edge<A: Admission + ?Sized>(
     match obligation {
         Obligation::Rank => Ok(memory.push(dependency, (from, to))?),
         Obligation::Check(ranks) if ranks[from] > ranks[to] => Ok(()),
-        Obligation::Check(_) => Err(TerminationError::RankViolation { from, to }),
+        Obligation::Check(ranks) => Err(TerminationError::RankViolation {
+            from,
+            to,
+            from_rank: ranks[from],
+            to_rank: ranks[to],
+        }),
     }
 }
 
@@ -1200,7 +1205,9 @@ mod tests {
             run(Obligation::Check(&vec![0; nodes])).err(),
             Some(TerminationError::RankViolation {
                 from: 0,
-                to: produced.rules
+                to: produced.rules,
+                from_rank: 0,
+                to_rank: 0,
             })
         );
     }

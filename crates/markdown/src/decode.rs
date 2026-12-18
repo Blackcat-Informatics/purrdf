@@ -364,12 +364,12 @@ impl purrdf_hash::error::StructuredError for DecodeError {
             "stated" => Text(stated),
         },
         IncompleteSpan { subject, missing } => "markdown-incomplete-span" {
-            "subject" => Text(subject),
+            "subject" => Iri(subject),
             "missing" => Code(missing),
         },
         UnknownContinuedPiece { subject, piece } => "markdown-unknown-continued-piece" {
-            "subject" => Text(subject),
-            "piece" => Text(piece),
+            "subject" => Iri(subject),
+            "piece" => Iri(piece),
         },
         Reconstruct(cause) => "markdown-reconstruct" { "cause" => Cause(cause) },
     }

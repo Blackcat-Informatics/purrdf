@@ -379,4 +379,24 @@ mod tests {
         let source = "#[cfg(test)]\nmod tests {\n    pub struct T;\n    impl std::error::Error for T {}\n}\n";
         assert_eq!(problems(source, ""), NONE);
     }
+
+    /// A module file reached from the library root and a binary root of one package
+    /// is one declaration: its error is covered by one inspection, not refused as
+    /// declared twice.
+    #[test]
+    fn a_module_file_reached_from_two_roots_counts_once() {
+        let mut tree = tree(
+            "mod shared;\nimpl purrdf_hash::error::StructuredError for shared::Shared {}\n",
+            "",
+        );
+        tree.files.insert(
+            "crates/alpha/src/main.rs".to_owned(),
+            "mod shared;\nfn main() {}\n".to_owned(),
+        );
+        tree.files.insert(
+            "crates/alpha/src/shared.rs".to_owned(),
+            "pub struct Shared;\nimpl std::error::Error for Shared {}\n".to_owned(),
+        );
+        assert_eq!(check(&Workspace::walk(&tree), &tree), NONE);
+    }
 }

@@ -7592,11 +7592,19 @@ fn admit_structure_with_memory<const CONTEXTUAL: bool>(
             .admission_mut()
             .storage_error(error, "prepared algebra validation")
             .into(),
-        error => EvaluationFailure::native_diagnostic(
-            "native-sparql-algebra",
-            &error,
-            memory.admission_mut().workspace(),
-        ),
+        error => {
+            let diagnostic = EvaluationFailure::native_diagnostic(
+                "native-sparql-algebra",
+                &error,
+                memory.admission_mut().workspace(),
+            );
+            // The rendering owns its own storage; the refusal's admitted text and
+            // box die here. A refused refund keeps its conservative grant.
+            let retained = error.owned_bytes();
+            drop(error);
+            let _ = memory.release_bytes(retained);
+            diagnostic
+        }
     })
 }
 

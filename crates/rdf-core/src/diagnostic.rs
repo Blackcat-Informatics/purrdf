@@ -499,6 +499,34 @@ impl RdfDiagnostic {
         Self::error(error.diagnostic_code(), "").with_presentation(error.presentation())
     }
 
+    /// Like [`Self::from_iri`], keeping the owned IRI failure as the diagnostic's
+    /// native cause, so a consumer inspects its typed fields through
+    /// [`native_cause`](Self::native_cause) and [`Error::source`](std::error::Error::source).
+    ///
+    /// # Fallback
+    /// When the cause cannot be attached, the diagnostic is the storage refusal
+    /// ([`From<StorageError>`]) and the IRI failure is not carried.
+    #[must_use]
+    pub fn from_iri_cause(error: purrdf_iri::IriError) -> Self {
+        use purrdf_lex::allocation::{Memory, Resident, StorageError};
+
+        let diagnostic = (|| {
+            let mut resident = Resident;
+            let presentation =
+                error.try_presentation_with_memory(&mut Memory::new(&mut resident))?;
+            let diagnostic = Self::from_native_error(error.diagnostic_code(), "", error)?;
+            let admitted = diagnostic
+                .retained_bytes()
+                .and_then(|bytes| bytes.checked_add(presentation.retained_bytes()?))
+                .ok_or(StorageError::SizeOverflow)?;
+            diagnostic.with_presentation_with_memory(
+                presentation,
+                &mut Memory::resume(&mut resident, admitted),
+            )
+        })();
+        diagnostic.unwrap_or_else(Self::from)
+    }
+
     /// The exact original capacity or physical refusal, when this diagnostic
     /// transports a native storage failure through a codec's reporting API.
     #[must_use]
@@ -546,7 +574,11 @@ impl RdfDiagnostic {
     }
 
     /// Like [`Self::from_native_error`], with the cause's own rendering as the
-    /// message. A refused attachment is reported as that storage refusal.
+    /// message.
+    ///
+    /// # Fallback
+    /// When the cause cannot be attached, the diagnostic reports the storage
+    /// refusal through [`From<StorageError>`] and does not retain the native cause.
     pub fn from_native_cause(
         code: impl Into<String>,
         error: impl purrdf_hash::error::NativeError + 'static,

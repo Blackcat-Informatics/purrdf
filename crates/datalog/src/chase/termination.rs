@@ -200,6 +200,10 @@ pub enum TerminationError {
         from: usize,
         /// Dependency node the edge enters.
         to: usize,
+        /// Rank the evidence assigns to `from`; it must exceed `to_rank`.
+        from_rank: usize,
+        /// Rank the evidence assigns to `to`.
+        to_rank: usize,
     },
     /// An existential origin carries no authored head position.
     OriginWithoutPosition {
@@ -228,7 +232,7 @@ impl purrdf_hash::error::StructuredError for TerminationError {
         LawMismatch => "chase-analysis-law" {},
         InvalidEvidence => "chase-analysis-evidence" {},
         RankCountMismatch { expected, found } => "chase-analysis-rank-count" { "expected" => Unsigned(*expected as u128), "found" => Unsigned(*found as u128) },
-        RankViolation { from, to } => "chase-analysis-rank-violation" { "from" => Unsigned(*from as u128), "to" => Unsigned(*to as u128) },
+        RankViolation { from, to, from_rank, to_rank } => "chase-analysis-rank-violation" { "from" => Unsigned(*from as u128), "to" => Unsigned(*to as u128), "from-rank" => Unsigned(*from_rank as u128), "to-rank" => Unsigned(*to_rank as u128) },
         OriginWithoutPosition { origin } => "chase-analysis-origin-position" { "origin" => Unsigned(*origin as u128) },
         FrozenDictionary(cause) => "chase-analysis-frozen-dictionary" { "cause" => Cause(cause) },
         FrozenClosure(cause) => "chase-analysis-frozen-closure" { "cause" => Cause(&**cause) },

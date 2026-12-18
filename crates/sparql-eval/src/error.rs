@@ -456,7 +456,9 @@ pub enum EvalError {
     /// failure on the execution's evidence.
     ///
     /// `cause` is one of [`Transport`](crate::RemoteError::Transport),
-    /// [`Decode`](crate::RemoteError::Decode), [`Disabled`](crate::RemoteError::Disabled),
+    /// [`Decode`](crate::RemoteError::Decode),
+    /// [`ResultsDecode`](crate::RemoteError::ResultsDecode),
+    /// [`Forwarded`](crate::RemoteError::Forwarded), [`Disabled`](crate::RemoteError::Disabled),
     /// [`OpaqueRedirect`](crate::RemoteError::OpaqueRedirect),
     /// [`Governed`](crate::RemoteError::Governed) or
     /// [`GovernedAfterCompletion`](crate::RemoteError::GovernedAfterCompletion); every
@@ -1263,7 +1265,7 @@ impl EvalError {
     /// and [`GovernedAfterCompletion`](crate::RemoteError::GovernedAfterCompletion)),
     /// which give [`Self::Remote`]. The variant is the one the engine raises for that
     /// cause. [`Self::Remote`] holds
-    /// transport, decode, disabled, opaque-redirect and governor causes (the engine
+    /// transport, decode, results-decode, forwarded-evaluation, disabled, opaque-redirect and governor causes (the engine
     /// answers a governor with a truncated result rather than an error, so only this
     /// constructor builds that pairing, and it classifies as a failed `SERVICE`);
     /// [`Self::ServiceUnconfigured`] holds
@@ -1359,6 +1361,16 @@ mod tests {
             RemoteError::OpaqueRedirect {
                 endpoint: "https://example.org/s".into(),
             },
+            RemoteError::ResultsDecode {
+                endpoint: "https://example.org/s".into(),
+                cause: Box::new(
+                    crate::remote::ResultsDecodeCause::from_error(
+                        purrdf_sparql_results::from_json(b"{").unwrap_err(),
+                    )
+                    .expect("the JSON grammar refusal is a results decode cause"),
+                ),
+            },
+            RemoteError::Forwarded(Box::new(EvalError::internal("forwarded failure"))),
         ];
         for cause in causes {
             let expected = FailureCode::from(&cause);

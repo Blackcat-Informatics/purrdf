@@ -1370,7 +1370,7 @@ fn resolve_iri(entity: &str, meta: &SssomMeta) -> RdfTerm {
 impl purrdf_hash::error::StructuredError for SssomColumnLayoutError {
     purrdf_hash::error_visit! {
         EmptyName => "sssom-column-empty-name" {},
-        InvalidDelimiter(delimiter) => "sssom-column-invalid-delimiter" { "delimiter" => Text(delimiter) },
+        InvalidDelimiter(name) => "sssom-column-invalid-delimiter" { "name" => Text(name) },
         DuplicateName(name) => "sssom-column-duplicate-name" { "name" => Text(name) },
     }
 }

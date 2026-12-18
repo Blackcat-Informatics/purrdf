@@ -560,7 +560,7 @@ where
         meter.stop,
         memory,
     )
-    .map_err(|error| refused(&error, meter))?;
+    .map_err(|error| refused(error, memory, meter))?;
     meter.record_spent(closed.budget().join_steps())?;
     Ok(closed.into_facts())
 }
@@ -581,7 +581,7 @@ where
     let allowance = meter.limits.work - meter.work;
     let (spent, found) = head
         .probe(consumer, closed, ids, allowance, meter.stop, memory)
-        .map_err(|error| refused(&error, meter))?;
+        .map_err(|error| refused(error, memory, meter))?;
     meter.record_spent(spent)?;
     match found {
         FrozenDecision::Complete(found) => Ok(found),
@@ -709,9 +709,16 @@ fn allow(meter: &mut Meter<'_>, cost: usize, denial: &mut Option<TerminationErro
     }
 }
 
-fn refused(error: &EvalError<FrozenError>, meter: &mut Meter<'_>) -> TerminationError {
+/// Maps an owned evaluation refusal to the analysis error. The refusal moves into its
+/// box, which `memory` admits first, so a storage refusal replaces the typed cause
+/// instead of an unaccounted allocation.
+fn refused<A: Admission + ?Sized>(
+    error: EvalError<FrozenError>,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> TerminationError {
     match error {
-        EvalError::Storage(cause) => TerminationError::Storage(*cause),
+        EvalError::Storage(cause) => TerminationError::Storage(cause),
         EvalError::BudgetExhausted { report, .. } => {
             if let Err(refusal) = meter.record_spent(report.join_steps()) {
                 return refusal;
@@ -724,7 +731,10 @@ fn refused(error: &EvalError<FrozenError>, meter: &mut Meter<'_>) -> Termination
             }
             TerminationError::Stopped { work: meter.work }
         }
-        other => TerminationError::FrozenClosure(Box::new(other.clone())),
+        other => match memory.boxed(other) {
+            Ok(cause) => TerminationError::FrozenClosure(cause),
+            Err(refusal) => TerminationError::Storage(refusal),
+        },
     }
 }
 

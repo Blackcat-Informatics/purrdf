@@ -1006,8 +1006,8 @@ impl purrdf_hash::error::StructuredError for Failure {
             "refused" => Unsigned(*refused as u128),
             "first" => Cause(&**first),
         },
-        Usage(message) => "word-id-usage" { "message" => Code(message) },
-        Invariant(message) => "word-id-invariant" { "message" => Code(message) },
+        Usage(message) => "word-id-usage" { "message" => Message(message) },
+        Invariant(message) => "word-id-invariant" { "message" => Message(message) },
         Allocation(cause) => "word-id-allocation" { "cause" => Cause(cause) },
     }
 }

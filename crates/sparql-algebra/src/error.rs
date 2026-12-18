@@ -468,7 +468,8 @@ impl ParseError {
         }
     }
 
-    /// Original owned storage, including a retained native IRI cause box.
+    /// Original owned storage, including a retained native IRI cause box or the
+    /// grammar reason's box.
     /// This destruction census never grants or retroactively admits storage.
     #[must_use]
     pub fn owned_bytes(&self) -> Option<usize> {
@@ -477,6 +478,7 @@ impl ParseError {
                 reason: IriTermReason::Validation { .. },
                 ..
             } => size_of::<purrdf_iri::IriError>(),
+            Self::Syntax { .. } => size_of::<SyntaxReason>(),
             _ => 0,
         };
         self.owned_text_bytes()?.checked_add(cause_bytes)

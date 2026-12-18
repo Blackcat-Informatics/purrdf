@@ -492,5 +492,18 @@ where
         visitor.variant("parse-refusal");
         visitor.value(Some("cause"), ErrorValue::Cause(self.cause()));
         visitor.value(Some("input"), ErrorValue::Bytes(self.input()));
+        visitor.value(
+            Some("base"),
+            self.document_base_iri()
+                .map_or(ErrorValue::Absent, ErrorValue::Iri),
+        );
+        visitor.begin_list(Some("prefixes"), self.document_prefixes().count());
+        for (prefix, namespace) in self.document_prefixes() {
+            visitor.begin_record(None, "document-prefix");
+            visitor.value(Some("prefix"), ErrorValue::Text(prefix));
+            visitor.value(Some("namespace"), ErrorValue::Iri(namespace));
+            visitor.end_record();
+        }
+        visitor.end_list();
     }
 }

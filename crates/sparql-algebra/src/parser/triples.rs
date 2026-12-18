@@ -352,6 +352,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             Some(Token::LParen) => Err(super::grammar_syntax(
                 "an RDF collection is not allowed inside a triple term or reifying triple",
                 self.span(),
+                self.memory,
             )),
             Some(Token::LBracket) => {
                 self.expect(&Token::LBracket)?;
@@ -362,6 +363,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                     "a populated blank-node property list is not allowed inside a \
                      triple term or reifying triple",
                     self.span(),
+                    self.memory,
                 ))
             }
             _ => Ok(TStep::Done(Some(self.parse_term_pattern()?))),
@@ -400,7 +402,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
         loop {
             let Verb::PropertyFn(iri) = &state.verb else {
                 // The subject must be a term before the object is read.
-                state.subject.as_term(self.span())?;
+                state.subject.as_term(self.span(), self.memory)?;
                 {
                     let native_value = TFrame::Object(state);
                     self.memory.push(frames, native_value)?;
@@ -425,6 +427,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                     "RDF 1.2 annotation syntax cannot annotate a property-function call \
                      (no triple is asserted)",
                     self.span(),
+                    self.memory,
                 ));
             }
             match self.next_object(state)? {
@@ -533,7 +536,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 let object = value.expect("an object is a node");
                 let subject = state
                     .subject
-                    .as_term(self.span())?
+                    .as_term(self.span(), self.memory)?
                     .clone_with_memory(self.memory)?;
                 match &state.verb {
                     Verb::Simple(pred) => {
@@ -967,6 +970,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 return Err(super::grammar_syntax(
                     "empty path range {,} is not allowed (use * for zero-or-more)",
                     self.span(),
+                    self.memory,
                 ));
             }
             // `{n,}` / `{n,m}` / `{,m}` (missing lower ⇒ 0).
@@ -979,6 +983,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                     return Err(super::grammar_syntax(
                         "empty path range {} is not allowed",
                         self.span(),
+                        self.memory,
                     ));
                 }
             }
@@ -992,6 +997,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                     upper: m,
                 },
                 self.span(),
+                self.memory,
             ));
         }
         Ok(PropertyPathExpression::Range {
@@ -1202,6 +1208,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                                 "a literal or nested triple term may not be the subject of a \
                                  triple term",
                                 self.span(),
+                                self.memory,
                             ));
                         }
                         // The predicate is an IRI or the `a` keyword (rdf:type).

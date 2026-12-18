@@ -24,3 +24,47 @@ fn an_unusable_base_iri_keeps_its_native_iri_error() {
     let accepted = parse_dataset(b"", "text/turtle", Some("https://example.org/base"));
     assert!(accepted.is_ok());
 }
+
+/// A refused controlled parse reports the base and the prefix declarations in
+/// force at the refusal; a document with no directive reports an absent base and
+/// an empty list.
+#[test]
+fn a_parse_refusal_reports_the_directives_in_force() {
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_rdf::{NativeRdfFormat, parse_dataset_controlled};
+    use std::convert::Infallible;
+    let refuse = |source: &'static [u8]| {
+        parse_dataset_controlled(
+            source,
+            NativeRdfFormat::Turtle,
+            None,
+            purrdf_lex::allocation::Resident,
+            |_| Ok::<(), Infallible>(()),
+        )
+        .err()
+        .expect("the document is not Turtle")
+    };
+    let refusal = refuse(
+        b"@base <https://example.org/b/> .\n@prefix ex: <https://example.org/> .\nex:a ex:b <<<<",
+    );
+    let capture = Capture::read(&refusal);
+    assert!(matches!(
+        capture.field("base"),
+        ErrorValue::Iri("https://example.org/b/")
+    ));
+    let prefixes = capture.records("prefixes");
+    assert_eq!(prefixes.len(), 1);
+    assert!(matches!(
+        prefixes[0].field("prefix"),
+        ErrorValue::Text("ex")
+    ));
+    assert!(matches!(
+        prefixes[0].field("namespace"),
+        ErrorValue::Iri("https://example.org/")
+    ));
+
+    let bare = refuse(b"<<<<");
+    let capture = Capture::read(&bare);
+    assert!(matches!(capture.field("base"), ErrorValue::Absent));
+    assert!(capture.records("prefixes").is_empty());
+}

@@ -219,6 +219,9 @@ pub(crate) struct Workspace {
     pending: Vec<Pending>,
     /// Shipping files already examined for logical capacity panics.
     capacity_files: BTreeSet<String>,
+    /// `(file, byte offset)` of every `impl` block and macro item already recorded as
+    /// an error fact, so a module file reached from two roots counts once.
+    error_items: BTreeSet<(String, usize)>,
     /// `(file, byte offset)` of every item already fingerprinted, so a file
     /// reached twice yields its units once.
     fingerprinted: BTreeSet<(String, usize)>,
@@ -460,7 +463,12 @@ impl Workspace {
                 }
                 syn::Item::Trait(item) => self.walk_trait(context, place, item),
                 syn::Item::Impl(item) => {
-                    if context.shipping {
+                    if context.shipping
+                        && self.error_items.insert((
+                            place.file.to_owned(),
+                            item.impl_token.span.byte_range().start,
+                        ))
+                    {
                         self.errors_seen
                             .impl_block(context.package, place.file, item);
                     }
@@ -469,7 +477,12 @@ impl Workspace {
                 syn::Item::Mod(item) => self.walk_mod(context, place, item),
                 syn::Item::Use(item) => self.record_use(place.module, &item.tree, &mut Vec::new()),
                 syn::Item::Macro(item) => {
-                    if context.shipping {
+                    if context.shipping
+                        && self.error_items.insert((
+                            place.file.to_owned(),
+                            item.mac.bang_token.span.byte_range().start,
+                        ))
+                    {
                         self.errors_seen
                             .macro_item(context.package, place.file, item);
                     }
