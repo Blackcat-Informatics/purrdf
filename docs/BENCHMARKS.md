@@ -887,7 +887,7 @@ nothing in this section is a relevance claim.
 
 #### Representative vector-lane result
 
-Measured 2026-12-18T13:07:49Z on an AMD RYZEN AI MAX+ 395 (32 hardware
+Measured 2026-12-18T13:52:35Z on an AMD RYZEN AI MAX+ 395 (32 hardware
 threads, about 94 GiB memory) under Linux 7.3.8, `release` profile, rustc
 1.102.0-nightly (2026-11-16). The exhaustive scan ran on the `Avx512f` dispatch
 path under the `binary64-lane16-tree-v1` arithmetic. Latency is one query at a
@@ -901,33 +901,33 @@ single-host samples and report-only.
 GloVe (`glove-25-angular`), 10,000 queries, recall against the producer's
 top-100 (R@1, R@10, R@100):
 
-| Path | Parameters | Candidate depth | R@1 | R@10 | R@100 | Evaluations per query | p50 / p90 / p99 / max (ms) | Index MiB | Build s | Peak RSS MiB |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
-| exact scan | every row | 1,183,514 | 1.0000 | 1.0000 | 1.0000 | 1,183,514 | 25.21 / 28.74 / 30.92 / 32.42 | 0 | 0 | 2,299 |
-| HNSW | `ef_search` 16 | 16 | 0.8408 | 0.7994 | 0.1576 | 551 | 0.12 / 0.18 / 0.28 / 2.85 | 634.7 | 124.2 | 3,868 |
-| HNSW | `ef_search` 64 | 64 | 0.9533 | 0.9388 | 0.6328 | 1,356 | 0.39 / 0.63 / 1.23 / 80.71 | 634.7 | 124.2 | 3,868 |
-| HNSW | `ef_search` 128 | 128 | 0.9786 | 0.9708 | 0.9291 | 2,293 | 0.61 / 0.88 / 1.32 / 9.56 | 634.7 | 124.2 | 3,868 |
-| HNSW | `ef_search` 256 | 256 | 0.9896 | 0.9865 | 0.9668 | 3,967 | 1.08 / 1.70 / 6.95 / 107.96 | 634.7 | 124.2 | 3,868 |
-| HNSW | `ef_search` 512 | 512 | 0.9956 | 0.9938 | 0.9855 | 6,926 | 2.38 / 3.85 / 5.37 / 68.01 | 634.7 | 124.2 | 3,868 |
-| HNSW | `ef_search` 1024 | 1,024 | 0.9973 | 0.9966 | 0.9934 | 12,097 | 4.73 / 7.11 / 9.40 / 111.22 | 634.7 | 124.2 | 3,868 |
-| prefix/rerank (control) | 12 of 25 coordinates | 200 | 0.6490 | 0.4449 | 0.2031 | 1,183,714 | 17.50 / 21.50 / 35.64 / 44.31 | 0 | 0 | 2,665 |
-| prefix/rerank (control) | 12 of 25 coordinates | 1,000 | 0.8492 | 0.7155 | 0.4688 | 1,184,514 | 17.49 / 23.30 / 27.00 / 31.50 | 0 | 0 | 2,806 |
-| prefix/rerank (control) | 12 of 25 coordinates | 5,000 | 0.9568 | 0.9032 | 0.7661 | 1,188,514 | 22.51 / 25.79 / 30.53 / 31.71 | 0 | 0 | 3,327 |
+| Path | Parameters | Candidate depth | R@1 | R@10 | R@100 | Evaluations per query | p50 / p90 / p99 / max (ms) | Index MiB | Build s | Build peak MiB | Search peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| exact scan | every row | 1,183,514 | 1.0000 | 1.0000 | 1.0000 | 1,183,514 | 29.00 / 43.63 / 70.24 / 74.55 | 0.0 | 0.0 | 0 | 2,299 |
+| HNSW | `ef_search` 16 | 16 | 0.8408 | 0.7994 | 0.1576 | 551 | 0.14 / 0.21 / 0.39 / 3.60 | 634.7 | 133.8 | 4,016 | 3,389 |
+| HNSW | `ef_search` 64 | 64 | 0.9533 | 0.9388 | 0.6328 | 1,356 | 0.35 / 0.51 / 0.86 / 2.13 | 634.7 | 133.8 | 4,016 | 3,404 |
+| HNSW | `ef_search` 128 | 128 | 0.9786 | 0.9708 | 0.9291 | 2,293 | 0.61 / 0.82 / 1.21 / 2.95 | 634.7 | 133.8 | 4,016 | 3,423 |
+| HNSW | `ef_search` 256 | 256 | 0.9896 | 0.9865 | 0.9668 | 3,967 | 1.13 / 1.50 / 2.08 / 8.31 | 634.7 | 133.8 | 4,016 | 3,462 |
+| HNSW | `ef_search` 512 | 512 | 0.9956 | 0.9938 | 0.9855 | 6,926 | 2.19 / 3.07 / 4.32 / 16.20 | 634.7 | 133.8 | 4,016 | 3,541 |
+| HNSW | `ef_search` 1024 | 1,024 | 0.9973 | 0.9966 | 0.9934 | 12,097 | 4.20 / 5.83 / 8.06 / 15.42 | 634.7 | 133.8 | 4,016 | 3,694 |
+| prefix/rerank (control) | 12 of 25 coordinates | 200 | 0.6490 | 0.4449 | 0.2031 | 1,183,714 | 11.88 / 13.15 / 14.55 / 15.39 | 0.0 | 0.0 | 0 | 3,315 |
+| prefix/rerank (control) | 12 of 25 coordinates | 1,000 | 0.8492 | 0.7155 | 0.4688 | 1,184,514 | 15.98 / 25.83 / 52.39 / 786.25 | 0.0 | 0.0 | 0 | 3,108 |
+| prefix/rerank (control) | 12 of 25 coordinates | 5,000 | 0.9568 | 0.9032 | 0.7661 | 1,188,514 | 23.94 / 29.35 / 31.48 / 32.40 | 0.0 | 0.0 | 0 | 3,436 |
 
 Uniform control, same shape and parameters, recall against its own exact scan:
 
-| Path | Parameters | Candidate depth | R@1 | R@10 | R@100 | Evaluations per query | p50 / p90 / p99 / max (ms) | Index MiB | Build s | Peak RSS MiB |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
-| exact scan | every row | 1,183,514 | 1.0000 | 1.0000 | 1.0000 | 1,183,514 | 20.30 / 24.00 / 32.86 / 33.69 | 0 | 0 | 3,264 |
-| HNSW | `ef_search` 16 | 16 | 0.8097 | 0.6860 | 0.1600 | 714 | 0.19 / 0.26 / 0.50 / 19.16 | 634.7 | 157.9 | 4,053 |
-| HNSW | `ef_search` 64 | 64 | 0.9819 | 0.9446 | 0.6397 | 1,946 | 0.67 / 0.85 / 4.63 / 117.64 | 634.7 | 157.9 | 4,053 |
-| HNSW | `ef_search` 128 | 128 | 0.9973 | 0.9884 | 0.9123 | 3,530 | 0.87 / 1.21 / 1.54 / 3.34 | 634.7 | 157.9 | 4,053 |
-| HNSW | `ef_search` 256 | 256 | 0.9997 | 0.9987 | 0.9779 | 6,496 | 1.69 / 2.41 / 3.32 / 11.69 | 634.7 | 157.9 | 4,053 |
-| HNSW | `ef_search` 512 | 512 | 1.0000 | 0.9999 | 0.9969 | 11,909 | 3.89 / 5.86 / 45.42 / 143.53 | 634.7 | 157.9 | 4,053 |
-| HNSW | `ef_search` 1024 | 1,024 | 1.0000 | 1.0000 | 0.9998 | 21,583 | 6.24 / 10.21 / 18.53 / 49.63 | 634.7 | 157.9 | 4,053 |
-| prefix/rerank (control) | 12 of 25 coordinates | 200 | 0.3084 | 0.1702 | 0.0747 | 1,183,714 | 16.96 / 22.00 / 27.49 / 31.79 | 0 | 0 | 3,380 |
-| prefix/rerank (control) | 12 of 25 coordinates | 1,000 | 0.6537 | 0.4409 | 0.2344 | 1,184,514 | 16.29 / 21.00 / 24.73 / 24.97 | 0 | 0 | 3,384 |
-| prefix/rerank (control) | 12 of 25 coordinates | 5,000 | 0.9252 | 0.7968 | 0.5590 | 1,188,514 | 23.15 / 29.62 / 40.58 / 46.37 | 0 | 0 | 3,385 |
+| Path | Parameters | Candidate depth | R@1 | R@10 | R@100 | Evaluations per query | p50 / p90 / p99 / max (ms) | Index MiB | Build s | Build peak MiB | Search peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| exact scan | every row | 1,183,514 | 1.0000 | 1.0000 | 1.0000 | 1,183,514 | 21.61 / 24.53 / 32.65 / 35.81 | 0.0 | 0.0 | 0 | 3,356 |
+| HNSW | `ef_search` 16 | 16 | 0.8097 | 0.6860 | 0.1600 | 714 | 0.17 / 0.22 / 1.50 / 36.01 | 634.7 | 192.6 | 3,671 | 3,043 |
+| HNSW | `ef_search` 64 | 64 | 0.9819 | 0.9446 | 0.6397 | 1,946 | 0.49 / 0.59 / 0.96 / 10.65 | 634.7 | 192.6 | 3,671 | 3,057 |
+| HNSW | `ef_search` 128 | 128 | 0.9973 | 0.9884 | 0.9123 | 3,530 | 0.70 / 0.96 / 1.20 / 14.19 | 634.7 | 192.6 | 3,671 | 3,054 |
+| HNSW | `ef_search` 256 | 256 | 0.9997 | 0.9987 | 0.9779 | 6,496 | 1.22 / 1.71 / 2.00 / 34.36 | 634.7 | 192.6 | 3,671 | 2,986 |
+| HNSW | `ef_search` 512 | 512 | 1.0000 | 0.9999 | 0.9969 | 11,909 | 3.10 / 4.77 / 10.26 / 839.22 | 634.7 | 192.6 | 3,671 | 2,708 |
+| HNSW | `ef_search` 1024 | 1,024 | 1.0000 | 1.0000 | 0.9998 | 21,583 | 6.50 / 8.96 / 10.68 / 284.73 | 634.7 | 192.6 | 3,671 | 2,254 |
+| prefix/rerank (control) | 12 of 25 coordinates | 200 | 0.3084 | 0.1702 | 0.0747 | 1,183,714 | 15.15 / 19.22 / 20.25 / 21.17 | 0.0 | 0.0 | 0 | 2,845 |
+| prefix/rerank (control) | 12 of 25 coordinates | 1,000 | 0.6537 | 0.4409 | 0.2344 | 1,184,514 | 17.72 / 24.74 / 44.32 / 223.69 | 0.0 | 0.0 | 0 | 2,854 |
+| prefix/rerank (control) | 12 of 25 coordinates | 5,000 | 0.9252 | 0.7968 | 0.5590 | 1,188,514 | 21.87 / 27.20 / 34.60 / 37.23 | 0.0 | 0.0 | 0 | 3,329 |
 
 An HNSW search returns at most `ef_search` rows, so recall at 100 is bounded by
 `ef_search` / 100 below 100; the rows at `ef_search` 16 and 64 are short answers,
@@ -941,7 +941,7 @@ Exact scan against the producer, 10,000 queries: 9,992 identical ordered lists,
 100th boundary): two near-ties and no exact tie. There are no
 arithmetic-mode differences, no producer-side differences and no real misses.
 The largest gap between a producer-stored distance and the scan's distance for
-the same row is 3.47e-8, against a tolerance of 6.44e-6. All 101 cross-checked
+the same row is 3.47e-8, against a tolerance of 6.44e-6. All 108 cross-checked
 queries agree with the independent loop. Queries whose k-th and (k+1)-th exact
 distances are within the tolerance (none are bit-equal): 6 at k=1, 32 at k=10
 and 298 at k=100; the uniform control has 3, 22 and 179. Every one of the
