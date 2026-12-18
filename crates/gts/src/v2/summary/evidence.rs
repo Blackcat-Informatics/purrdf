@@ -166,6 +166,7 @@ pub enum SummaryTest<'a> {
         high: SummaryBound,
     },
     /// Row occurrences of one top-level term other than a blank node.
+    /// IRI, lexical and language texts use GTS bytewise identity.
     Term(TermKey<'a>),
     /// Row occurrences of a blank node, by the ordinal of its segment and its
     /// label.
@@ -193,6 +194,16 @@ pub struct SummaryPlan {
     pub summary_id: Option<[u8; 32]>,
     /// The key identifier of the signature that authorizes an exclusion.
     pub signer: Option<[u8; 32]>,
+}
+
+/// The selection plan for one summary of a GTS file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SummarySelection {
+    /// The zero-based file-relative ordinal of the segment that owns the plan.
+    pub segment: u64,
+    /// The plan whose ordinary positions are relative to that segment.
+    pub plan: SummaryPlan,
 }
 
 impl SummaryPlan {
@@ -399,9 +410,9 @@ impl crate::v2::RdfGraph<'_> {
 ///
 /// One read of the exact bytes establishes the evidence, with the keys and
 /// trust of `signatures` and the charges of the whole read. The result holds
-/// one plan per admitted summary, a [`SummaryPlan::FULL_SCAN`] where the test
-/// does not apply to it, and is empty for a file with no admitted summary or
-/// of an earlier generation.
+/// one selection per admitted summary, each scoped to its segment. The plan
+/// is [`SummaryPlan::FULL_SCAN`] where the test does not apply. A file with no
+/// admitted summary or of an earlier generation gives an empty result.
 ///
 /// Forward readers report comparison outcomes in
 /// [`crate::v2::forward::FrameFindings`]. This selection entry point obtains
@@ -418,7 +429,7 @@ pub fn select_summaries(
     capacity: crate::v2::ReadCapacity,
     signatures: &crate::v2::SignatureInputs<'_>,
     test: &SummaryTest<'_>,
-) -> Result<Vec<SummaryPlan>, crate::v2::ReadError> {
+) -> Result<Vec<SummarySelection>, crate::v2::ReadError> {
     let crate::v2::ReadGraph::Second(graph) =
         crate::v2::read_with_signature_inputs(bytes, capacity, signatures)?
     else {
@@ -430,7 +441,10 @@ pub fn select_summaries(
             offset: 0,
             failure: error.into(),
         })?;
-        plans.push(summary.select(test));
+        plans.push(SummarySelection {
+            segment: summary.segment(),
+            plan: summary.select(test),
+        });
     }
     Ok(plans)
 }

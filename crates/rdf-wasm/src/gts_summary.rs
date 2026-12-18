@@ -8,7 +8,7 @@
 //! scan in the engine is a full-scan plan here.
 
 use purrdf::gts::v2::{
-    HeldKey, ReadCapacity, SignatureInputs, SummaryBound, SummaryPlan, SummaryTest, TermKey,
+    HeldKey, ReadCapacity, SignatureInputs, SummaryBound, SummarySelection, SummaryTest, TermKey,
     TermKeyForm, select_summaries,
 };
 use wasm_bindgen::prelude::*;
@@ -18,30 +18,37 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(js_name = GtsSummaryPlan)]
 #[derive(Debug)]
 pub struct GtsSummaryPlan {
-    plan: SummaryPlan,
+    selection: SummarySelection,
 }
 
 #[wasm_bindgen(js_class = GtsSummaryPlan)]
 impl GtsSummaryPlan {
+    /// The zero-based file-relative ordinal of the plan's segment.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn segment(&self) -> u64 {
+        self.selection.segment
+    }
+
     /// Whether the covered row frames are excluded from the scan.
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn exclude(&self) -> bool {
-        self.plan.exclude
+        self.selection.plan.exclude
     }
 
-    /// The first covered ordinary frame.
+    /// The first covered ordinary frame in this segment.
     #[wasm_bindgen(getter, js_name = firstFrame)]
     #[must_use]
     pub fn first_frame(&self) -> u64 {
-        self.plan.first_frame
+        self.selection.plan.first_frame
     }
 
     /// The number of covered ordinary frames.
     #[wasm_bindgen(getter, js_name = frameCount)]
     #[must_use]
     pub fn frame_count(&self) -> u64 {
-        self.plan.frame_count
+        self.selection.plan.frame_count
     }
 
     /// The summary kind: 1 for a value range, 2 for a membership filter, 0
@@ -49,21 +56,21 @@ impl GtsSummaryPlan {
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn kind(&self) -> u64 {
-        self.plan.kind
+        self.selection.plan.kind
     }
 
     /// The effective identifier of the summary, when the plan has one.
     #[wasm_bindgen(getter, js_name = summaryId)]
     #[must_use]
     pub fn summary_id(&self) -> Option<Vec<u8>> {
-        self.plan.summary_id.map(|id| id.to_vec())
+        self.selection.plan.summary_id.map(|id| id.to_vec())
     }
 
     /// The key identifier that authorizes the exclusion, when it does.
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn signer(&self) -> Option<Vec<u8>> {
-        self.plan.signer.map(|id| id.to_vec())
+        self.selection.plan.signer.map(|id| id.to_vec())
     }
 }
 
@@ -210,13 +217,8 @@ pub fn select_gts_summaries(
         .map(|plans| {
             plans
                 .into_iter()
-                .map(|plan| GtsSummaryPlan { plan })
+                .map(|selection| GtsSummaryPlan { selection })
                 .collect()
         })
-        .map_err(|error| {
-            refuse(&format!(
-                "the GTS read refused the file at byte {}",
-                error.offset
-            ))
-        })
+        .map_err(|error| refuse(&error.to_string()))
 }

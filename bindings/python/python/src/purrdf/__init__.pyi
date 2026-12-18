@@ -1277,10 +1277,6 @@ _SliceArtifactRow = tuple[str, str, str, str, bytes]
 #: A `(data, format, graph_name, scope)` named-graph ingest row.
 _NamedGraphRow = tuple[bytes, RdfFormat, str | None, str | None]
 
-# Every producer entry below takes the same optional `base`: the document base the
-# source bytes' relative IRI references resolve against. Absent means "no base in
-# scope" — never a fabricated one — so a relative reference raises `ValueError`
-# carrying `iri-relative-no-base`, and an in-document base still wins.
 def select_gts_summaries(
     data: bytes,
     test: tuple[object, ...],
@@ -1296,12 +1292,17 @@ def select_gts_summaries(
     ``("literal", lexical, form, annotation)``, ``("triple", subject_digest,
     predicate_digest, object_digest)`` or ``("blank", segment, label)``. An
     exclusion needs a key in ``trusted_keys`` whose material is in
-    ``held_keys``. Each plan has ``exclude``, ``first_frame``,
-    ``frame_count``, ``kind``, ``summary_id`` and ``signer``; a test that does
-    not apply gives ``exclude`` false, zero frames and absent identifiers.
+    ``held_keys``. Each plan has a zero-based file-relative ``segment`` and
+    the fields ``exclude``, ``first_frame``, ``frame_count``, ``kind``,
+    ``summary_id`` and ``signer``. Frame positions are relative to the segment.
+    An inapplicable test gives zero frames and absent identifiers.
     A refused read raises ``ValueError``.
     """
 
+# Every producer entry below takes the same optional `base`: the document base the
+# source bytes' relative IRI references resolve against. Absent means "no base in
+# scope" — never a fabricated one — so a relative reference raises `ValueError`
+# carrying `iri-relative-no-base`, and an in-document base still wins.
 def gts_from_quads(
     data: bytes,
     *,

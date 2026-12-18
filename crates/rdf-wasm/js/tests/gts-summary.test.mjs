@@ -35,6 +35,7 @@ test("selectGtsSummaries follows the frozen plans and refuses unreadable input",
     const [exclude, first, count, kind, id, signer] = item.result.plan;
     const [plan] = select(bytes(item.input_file), item.selection, item.read);
     try {
+      assert.equal(plan.segment, 0n, item.label);
       assert.deepEqual(
         [plan.exclude, plan.firstFrame, plan.frameCount, plan.kind],
         [exclude, BigInt(first), BigInt(count), BigInt(kind)],
@@ -46,7 +47,17 @@ test("selectGtsSummaries follows the frozen plans and refuses unreadable input",
       plan.free();
     }
   }
-  assert.throws(() => select(Uint8Array.of(1, 2, 3), cases[0].selection, {}), Error);
+  const attested = cases.find(item => item.label === "attested");
+  const mixed = Buffer.concat([bytes(attested.input_file), bytes("segment-summary.true.bin")]);
+  const plans = select(mixed, attested.selection, attested.read);
+  try {
+    assert.deepEqual(plans.map(plan => [plan.segment, plan.firstFrame, plan.exclude]), [
+      [0n, 1n, true], [1n, 1n, false],
+    ]);
+  } finally {
+    plans.forEach(plan => plan.free());
+  }
+  assert.throws(() => select(none, cases[0].selection, {}), /byte 0: Empty/);
   assert.throws(
     () => selectGtsSummaries(bytes("segment-summary.true.bin"), "iri", "urn:z", "", "", "", "", none, 0n, new Uint8Array(31), none, none, new Uint32Array(0), none),
     /held key columns disagree/,

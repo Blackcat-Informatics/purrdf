@@ -378,9 +378,9 @@ ownership, and all limits. Complete examples are in
 - `selectGtsSummaries(bytes, test, text, annotation, form, low, high, octets, segment,
   heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds)` — for
   one range, term or blank-node test, the covered frames of every admitted GTS segment
-  summary, as `GtsSummaryPlan` objects (`exclude`, `firstFrame`, `frameCount`, `kind`,
-  `summaryId`, `signer`). A summary that is not verified, not trusted or contradicted
-  yields a full-scan plan, and a refused read throws.
+  summary as `GtsSummaryPlan` objects. Each object holds the file-relative `segment`
+  ordinal and the fields `exclude`, `firstFrame`, `frameCount`, `kind`, `summaryId`
+  and `signer`. Frame positions are relative to the segment. A refused read throws.
 - `shaclValidateToSarif(shapesTtl, dataNt, shapesBase?)` /
   `shaclEntail(shapesTtl, dataNt, shapesBase?)` — SHACL validation to a SARIF
   2.1.0 report and SHACL-AF `sh:rule` entailment, returned as a

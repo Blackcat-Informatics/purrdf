@@ -100,7 +100,7 @@ and results so an empty JSON envelope cannot satisfy result transport.
 | Target / exact case | Concrete host obligation |
 | --- | --- |
 | `gts-dataset.test.mjs` / `GTS dataset methods authenticate before publishing owned datasets` | The package returns owned GTS bytes, carries framing refusals across wasm-bindgen, and publishes a pinned signed dataset only with matching authentication evidence |
-| `gts-summary.test.mjs` / `selectGtsSummaries follows the frozen plans and refuses unreadable input` | The package marshals the flat key tables and the test operands across wasm-bindgen, returns the frozen plans of the segment-summary vector and refuses unreadable input and inconsistent key columns as JavaScript errors |
+| `gts-summary.test.mjs` / `selectGtsSummaries follows the frozen plans and refuses unreadable input` | The package marshals the flat key tables and test operands across wasm-bindgen, returns the frozen plans with their segment ordinals, and preserves read refusals and inconsistent key columns as JavaScript errors |
 | `roundtrip.test.mjs` / `DatasetCore.add/delete chain (RDF/JS return-this)` | JavaScript mutation methods return the same dataset wrapper for chaining |
 | `roundtrip.test.mjs` / `Term.equals does not consume its argument` | wasm-bindgen comparison borrows the supplied term handle, which remains usable afterward |
 | `roundtrip.test.mjs` / `Quad.equals does not consume its argument` | wasm-bindgen comparison preserves the supplied quad handle for access and subsequent dataset insertion |

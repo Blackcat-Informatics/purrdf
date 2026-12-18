@@ -102,8 +102,8 @@ pub use sparse::{
     RangeScope, RangeTarget, RangeTerm, RangeUnit, read_range, read_range_with_limits,
 };
 pub use summary::{
-    MembershipFilter, SummaryClaim, SummaryEvidence, SummaryPlan, SummaryTest, TermKey,
-    TermKeyForm, UnitFilter, UnitFilterError, select_summaries, unit_keys,
+    MembershipFilter, SummaryClaim, SummaryEvidence, SummaryPlan, SummarySelection, SummaryTest,
+    TermKey, TermKeyForm, UnitFilter, UnitFilterError, select_summaries, unit_keys,
 };
 pub use terms::{
     ContentError, DecodedTerms, FormedBudget, LiteralForm, TermDefinition, TermOrder,

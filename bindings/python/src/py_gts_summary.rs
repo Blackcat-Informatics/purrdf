@@ -12,7 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
 use purrdf_gts::v2::{
-    HeldKey, ReadCapacity, SignatureInputs, SummaryBound, SummaryPlan, SummaryTest, TermKey,
+    HeldKey, ReadCapacity, SignatureInputs, SummaryBound, SummarySelection, SummaryTest, TermKey,
     TermKeyForm, select_summaries,
 };
 
@@ -167,8 +167,10 @@ fn spec(test: &Bound<'_, PyAny>) -> PyResult<Spec> {
     })
 }
 
-fn plan_dict<'py>(py: Python<'py>, plan: &SummaryPlan) -> PyResult<Bound<'py, PyDict>> {
+fn plan_dict<'py>(py: Python<'py>, selection: &SummarySelection) -> PyResult<Bound<'py, PyDict>> {
+    let plan = selection.plan;
     let out = PyDict::new(py);
+    out.set_item("segment", selection.segment)?;
     out.set_item("exclude", plan.exclude)?;
     out.set_item("first_frame", plan.first_frame)?;
     out.set_item("frame_count", plan.frame_count)?;
@@ -190,10 +192,10 @@ fn plan_dict<'py>(py: Python<'py>, plan: &SummaryPlan) -> PyResult<Bound<'py, Py
 /// annotation)`, `("triple", subject_digest, predicate_digest,
 /// object_digest)` or `("blank", segment, label)`. `held_keys` are
 /// `(key_id, algorithm, public_key)` and `trusted_keys` key identifiers; an
-/// exclusion needs a trusted key. Each plan states `exclude`, `first_frame`,
-/// `frame_count`, `kind`, `summary_id` and `signer`; a test that does not
-/// apply to a summary gives the full-scan plan. A read refusal raises
-/// `ValueError`.
+/// exclusion needs a trusted key. Each plan states its file-relative
+/// `segment` and the fields `exclude`, `first_frame`, `frame_count`, `kind`,
+/// `summary_id` and `signer`. Frame positions are relative to the segment.
+/// An inapplicable test gives a full scan. A read refusal raises `ValueError`.
 #[pyfunction]
 #[allow(
     clippy::needless_pass_by_value,
@@ -227,11 +229,9 @@ fn select_gts_summaries<'py>(
     let plans = py
         .detach(|| {
             select_summaries(raw, ReadCapacity::default(), &inputs, &spec.test())
-                .map_err(|error| error.offset)
+                .map_err(|error| error.to_string())
         })
-        .map_err(|offset| {
-            PyValueError::new_err(format!("the GTS read refused the file at byte {offset}"))
-        })?;
+        .map_err(PyValueError::new_err)?;
     plans.iter().map(|plan| plan_dict(py, plan)).collect()
 }
 

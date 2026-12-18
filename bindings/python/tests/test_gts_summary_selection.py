@@ -32,6 +32,7 @@ def _plan_of(result: list) -> dict:
 
     exclude, first, count, kind, summary_id, signer = result
     return {
+        "segment": 0,
         "exclude": exclude,
         "first_frame": first,
         "frame_count": count,
@@ -41,26 +42,40 @@ def _plan_of(result: list) -> dict:
     }
 
 
-@pytest.mark.parametrize("case", _cases(), ids=lambda case: case["label"])
-def test_selection_follows_the_frozen_plan(case: dict) -> None:
-    """P7-78a: unsigned, untrusted and touching summaries skip nothing; a trusted
-    signature with a disjoint interval or an absent term excludes and names its signer."""
+def _select(case: dict, data: bytes) -> list[dict]:
     read = case["read"]
     held = [
         (bytes.fromhex(key[0]), key[1], bytes.fromhex(key[2]))
         for key in read.get("held_keys", [])
     ]
     trusted = [bytes.fromhex(key) for key in read.get("trusted_keys", [])]
-    data = (VECTORS / case["input_file"]).read_bytes()
-    plans = purrdf.select_gts_summaries(
+    return purrdf.select_gts_summaries(
         data, _test_of(case["selection"]), held_keys=held, trusted_keys=trusted
     )
+
+
+@pytest.mark.parametrize("case", _cases(), ids=lambda case: case["label"])
+def test_selection_follows_the_frozen_plan(case: dict) -> None:
+    """Read selection and its signer through the shipped binding."""
+    data = (VECTORS / case["input_file"]).read_bytes()
+    plans = _select(case, data)
     assert plans == [_plan_of(case["result"]["plan"])]
+
+
+def test_the_plan_identifies_its_segment() -> None:
+    case = next(case for case in _cases() if case["label"] == "attested")
+    signed = (VECTORS / case["input_file"]).read_bytes()
+    unsigned = (VECTORS / "segment-summary.true.bin").read_bytes()
+    first, second = _select(case, signed + unsigned)
+    assert (first["segment"], second["segment"]) == (0, 1)
+    assert (first["first_frame"], second["first_frame"]) == (1, 1)
+    assert (first["exclude"], second["exclude"]) == (True, False)
+    assert second["signer"] is None
 
 
 def test_a_file_that_is_not_gts_is_refused_not_scanned() -> None:
     """A refused read raises; the neighbouring frozen file reads."""
-    with pytest.raises(ValueError):
-        purrdf.select_gts_summaries(b"not a gts file", ("iri", "urn:z"))
+    with pytest.raises(ValueError, match="byte 0: Empty"):
+        purrdf.select_gts_summaries(b"", ("iri", "urn:z"))
     data = (VECTORS / "segment-summary.true.bin").read_bytes()
     assert len(purrdf.select_gts_summaries(data, ("iri", "urn:z"))) == 1

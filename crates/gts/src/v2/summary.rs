@@ -38,7 +38,7 @@ pub use compare::SummaryClaim;
 pub(super) use compare::{
     Fact, Occurrence, Store, Units, compare, compare_string_index_frame, compare_summary_frame,
 };
-pub use evidence::{SummaryEvidence, SummaryPlan, SummaryTest, select_summaries};
+pub use evidence::{SummaryEvidence, SummaryPlan, SummarySelection, SummaryTest, select_summaries};
 pub use filter::{MembershipFilter, TermKey, TermKeyForm};
 pub(super) use source_compare::{
     Mark, Source, claim as source_claim, compare_source_index, reference_source, term_marks,
