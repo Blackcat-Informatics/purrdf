@@ -31,6 +31,9 @@ pub trait Adapter {
     fn name(&self) -> &str;
     /// True when the engine declares the catalog profile.
     fn supports(&self, profile: &str) -> bool;
+    /// True when the engine declares the operation (the case kind) it is asked
+    /// to perform.
+    fn performs(&self, operation: &str) -> bool;
     /// Send one request and return the reply.
     ///
     /// # Errors
@@ -61,6 +64,9 @@ pub struct Engine {
     pub adapter: PathBuf,
     /// The catalog profiles the engine declares it implements.
     pub profiles: Vec<String>,
+    /// The case kinds the engine declares it can perform. A reply of
+    /// `unsupported` to an operation listed here is a disagreement.
+    pub operations: Vec<String>,
     /// Wall-clock limit for one request. Never zero: `timeout(1)` reads zero as
     /// no limit.
     pub timeout_seconds: NonZeroU64,
@@ -105,8 +111,26 @@ impl Engine {
                 "profiles",
                 Value::array(self.profiles.iter().map(String::as_str)),
             ),
+            (
+                "operations",
+                Value::array(self.operations.iter().map(String::as_str)),
+            ),
             ("timeoutSeconds", Value::from(self.timeout_seconds.get())),
         ])
+    }
+
+    /// The SHA-256 of the launch description: the program and every argument,
+    /// each followed by a NUL, so the digest names exactly what `invoke` runs.
+    #[must_use]
+    pub fn launch_sha256(&self) -> String {
+        let mut hasher = purrdf_hash::sha2::Sha256::new();
+        for part in std::iter::once(self.program.to_string_lossy().into_owned())
+            .chain(self.args.iter().cloned())
+        {
+            hasher.update(part.as_bytes());
+            hasher.update(&[0]);
+        }
+        purrdf_hash::hex::encode(&hasher.finalize())
     }
 
     fn from_json(value: &Value) -> Result<Self, EngineError> {
@@ -117,6 +141,7 @@ impl Engine {
             args: strings(value, "args")?,
             adapter: PathBuf::from(text(value, "adapter")?),
             profiles: strings(value, "profiles")?,
+            operations: strings(value, "operations")?,
             timeout_seconds: value
                 .get("timeoutSeconds")
                 .and_then(Value::as_u64)
@@ -155,11 +180,13 @@ impl Engines {
         Ok(Self { engines })
     }
 
-    /// Refuse an arena whose adapters are not the ones its acquisition recorded.
+    /// Refuse an arena whose adapters or launch descriptions are not the ones its
+    /// acquisition recorded.
     ///
     /// # Errors
-    /// Refuses a missing identity, an adapter with no recorded digest and an
-    /// adapter file whose digest differs from the recorded one.
+    /// Refuses a missing identity, an adapter or launch description with no
+    /// recorded digest, and an adapter file or launch description whose digest
+    /// differs from the recorded one.
     pub fn verify(&self, directory: &Path) -> Result<(), EngineError> {
         let path = directory.join("identity.json");
         let bytes = std::fs::read(&path)
@@ -182,6 +209,21 @@ impl Engines {
                     actual,
                 });
             }
+            let launch = identity
+                .get("launches")
+                .and_then(|launches| launches.get(&engine.name))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    EngineError::Pins(format!("no launch digest is recorded for {}", engine.name))
+                })?;
+            let actual = engine.launch_sha256();
+            if actual != launch {
+                return Err(EngineError::Digest {
+                    artifact: format!("the {} launch description", engine.name),
+                    expected: launch.to_owned(),
+                    actual,
+                });
+            }
         }
         Ok(())
     }
@@ -194,6 +236,10 @@ impl Adapter for Engine {
 
     fn supports(&self, profile: &str) -> bool {
         self.profiles.iter().any(|declared| declared == profile)
+    }
+
+    fn performs(&self, operation: &str) -> bool {
+        self.operations.iter().any(|declared| declared == operation)
     }
 
     /// Run the adapter process under `timeout(1)`, so a hung engine is killed and

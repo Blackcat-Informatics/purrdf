@@ -136,9 +136,60 @@ fn digest_text(path: &Path) -> Result<Value, EngineError> {
     Ok(Value::from(sha256_file(path)?.as_str()))
 }
 
+/// Run `build` in a staging directory beside `destination` and publish it as
+/// `destination` only when `build` succeeds, so a failed acquisition leaves no
+/// arena behind and a later one is not refused for an incomplete one.
+///
+/// # Errors
+/// Refuses an existing destination or staging directory, and returns `build`'s
+/// failure after removing the staging directory.
+fn publish<T>(
+    destination: &Path,
+    build: impl FnOnce(&Path) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let name = destination
+        .file_name()
+        .ok_or_else(|| EngineError::Pins(format!("{} has no name", destination.display())))?;
+    let mut staging_name = std::ffi::OsString::from(".");
+    staging_name.push(name);
+    staging_name.push(".staging");
+    let staging = destination.with_file_name(staging_name);
+    if destination.exists() {
+        return Err(EngineError::io(
+            format!("create {}", destination.display()),
+            std::io::ErrorKind::AlreadyExists.into(),
+        ));
+    }
+    mkdir(&staging)?;
+    let built = build(&staging).and_then(|built| {
+        std::fs::rename(&staging, destination).map_err(|error| {
+            EngineError::io(
+                format!("publish {} as {}", staging.display(), destination.display()),
+                error,
+            )
+        })?;
+        Ok(built)
+    });
+    match built {
+        Ok(value) => Ok(value),
+        Err(error) => match std::fs::remove_dir_all(&staging) {
+            Ok(()) => Err(error),
+            Err(cleanup) => Err(EngineError::io(
+                format!(
+                    "remove {} after a failed acquisition ({error})",
+                    staging.display()
+                ),
+                cleanup,
+            )),
+        },
+    }
+}
+
 /// Acquire every pinned engine into the new directory `destination`.
 ///
-/// The directory receives each archive, its verified extraction, a Python
+/// The engines are built in a staging directory beside `destination` and the
+/// directory is published only when acquisition and both identity files are
+/// complete. The directory receives each archive, its verified extraction, a Python
 /// environment installed from the hash lock, the compiled Java shim, an
 /// `identity.json` recording the digests of what was fetched and of the adapters that run, and the
 /// `engines.json` description a run reads. `pin_directory` holds `pins.json`, the
@@ -157,6 +208,21 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
     };
     let (pin_directory, destination) = (absolute(pin_directory)?, absolute(destination)?);
     let (pin_directory, destination) = (pin_directory.as_path(), destination.as_path());
+    let preflight = preflight(pin_directory)?;
+    publish(destination, |staging| {
+        install(pin_directory, destination, staging, preflight)
+    })
+}
+
+/// What the checks before any download produce.
+struct Preflight {
+    pins: Pins,
+    pins_path: PathBuf,
+    lock: PathBuf,
+    lock_digest: String,
+}
+
+fn preflight(pin_directory: &Path) -> Result<Preflight, EngineError> {
     let pins_path = pin_directory.join("pins.json");
     let pins = Pins::parse(
         &std::fs::read(&pins_path)
@@ -182,8 +248,36 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
     for tool in ["curl", "tar", "gpg", "uv", "timeout"] {
         run(tool, &["--version"])?;
     }
-    mkdir(destination)?;
-    let jena_dir = destination.join("jena");
+    Ok(Preflight {
+        pins,
+        pins_path,
+        lock,
+        lock_digest,
+    })
+}
+
+/// Fetch and install every engine under `staging`, describing each by the path it
+/// has once `staging` is published as `destination`.
+fn install(
+    pin_directory: &Path,
+    destination: &Path,
+    staging: &Path,
+    preflight: Preflight,
+) -> Result<Engines, EngineError> {
+    let Preflight {
+        pins,
+        pins_path,
+        lock,
+        lock_digest,
+    } = preflight;
+    // A path inside the staging directory as it will be named once published.
+    let published = |path: &Path| {
+        path.strip_prefix(staging).map_or_else(
+            |_| path.to_path_buf(),
+            |relative| destination.join(relative),
+        )
+    };
+    let jena_dir = staging.join("jena");
     mkdir(&jena_dir)?;
     let jena = &pins.jena;
 
@@ -255,7 +349,7 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
     )?;
 
     // pySHACL, RDFLib and OWL-RL from the hash lock only.
-    let python_dir = destination.join("pyshacl");
+    let python_dir = staging.join("pyshacl");
     mkdir(&python_dir)?;
     let environment = python_dir.join("venv");
     run(
@@ -288,6 +382,7 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
     let python_shim = python_dir.join("pyshacl_adapter.py");
     std::fs::copy(pin_directory.join(PYTHON_SHIM), &python_shim)
         .map_err(|error| EngineError::io("copy the Python adapter into the arena", error))?;
+    let (published_classes, published_shim) = (published(&classes), published(&python_shim));
     let engines = Engines {
         engines: vec![
             Engine {
@@ -296,32 +391,63 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
                     "Apache Jena {} on {}",
                     jena.archive.version, pins.jdk.version
                 ),
-                program: jdk_root.join("bin/java"),
+                program: published(&jdk_root.join("bin/java")),
                 args: vec![
                     "-cp".to_owned(),
-                    format!("{}:{classpath}", path_text(&classes)?),
+                    format!(
+                        "{}:{}/lib/*",
+                        path_text(&published_classes)?,
+                        path_text(&published(&jena_root))?
+                    ),
                     "JenaAdapter".to_owned(),
                 ],
-                adapter: classes.join("JenaAdapter.class"),
+                adapter: published_classes.join("JenaAdapter.class"),
                 profiles: profiles(),
+                // The Jena adapter has no SHACL-AF rules operation.
+                operations: OPERATIONS
+                    .iter()
+                    .filter(|operation| **operation != "rules")
+                    .map(|operation| (*operation).to_owned())
+                    .collect(),
                 timeout_seconds: REQUEST_TIMEOUT_SECONDS,
             },
             Engine {
                 name: "pyshacl-0.40.1".to_owned(),
                 label: pins.python.engine.clone(),
-                program: python,
-                args: vec!["-I".to_owned(), path_text(&python_shim)?.to_owned()],
-                adapter: python_shim.clone(),
+                program: published(&python),
+                args: vec!["-I".to_owned(), path_text(&published_shim)?.to_owned()],
+                adapter: published_shim.clone(),
                 profiles: profiles(),
+                operations: OPERATIONS
+                    .iter()
+                    .map(|operation| (*operation).to_owned())
+                    .collect(),
                 timeout_seconds: REQUEST_TIMEOUT_SECONDS,
             },
         ],
     };
+    // The adapters are read where they are built; the description names them
+    // where they will be.
     let adapters = engines
         .engines
         .iter()
-        .map(|engine| Ok((engine.name.clone(), digest_text(&engine.adapter)?)))
+        .map(|engine| {
+            let built = staging.join(engine.adapter.strip_prefix(destination).map_err(|_| {
+                EngineError::Pins(format!("{} is outside the arena", engine.adapter.display()))
+            })?);
+            Ok((engine.name.clone(), digest_text(&built)?))
+        })
         .collect::<Result<Vec<_>, EngineError>>()?;
+    let launches = engines
+        .engines
+        .iter()
+        .map(|engine| {
+            (
+                engine.name.clone(),
+                Value::from(engine.launch_sha256().as_str()),
+            )
+        })
+        .collect::<Vec<_>>();
     let identity = Value::object([
         ("pinsSha256", digest_text(&pins_path)?),
         (
@@ -331,6 +457,7 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
         ("jdkArchiveSha256", Value::from(pins.jdk.sha256.as_str())),
         ("requirementsSha256", Value::from(lock_digest.as_str())),
         ("adapters", Value::object(adapters)),
+        ("launches", Value::object(launches)),
         (
             "shimSources",
             Value::object([
@@ -343,11 +470,11 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
         ),
     ]);
     write(
-        &destination.join("identity.json"),
+        &staging.join("identity.json"),
         &json::write_pretty(&identity),
     )?;
     write(
-        &destination.join(Engines::FILE),
+        &staging.join(Engines::FILE),
         &json::write_pretty(&Value::object([(
             "engines",
             Value::array(engines.engines.iter().map(Engine::to_json)),
@@ -355,6 +482,9 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
     )?;
     Ok(engines)
 }
+
+/// The case kinds an engine can be asked to perform.
+const OPERATIONS: [&str; 3] = ["query-evaluation", "validation", "rules"];
 
 fn profiles() -> Vec<String> {
     vec![
@@ -366,4 +496,39 @@ fn profiles() -> Vec<String> {
 fn write(path: &Path, text: &str) -> Result<(), EngineError> {
     std::fs::write(path, format!("{text}\n"))
         .map_err(|error| EngineError::io(format!("write {}", path.display()), error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EngineError, publish};
+
+    /// A failed build leaves neither the destination nor its staging directory, so
+    /// the next acquisition is not refused for an incomplete arena; a successful
+    /// build is published whole; an existing destination is refused untouched.
+    #[test]
+    fn a_failed_acquisition_publishes_nothing() {
+        let root =
+            purrdf_testkit::TempDir::with_prefix_in("acquire-publish-", std::env::temp_dir())
+                .expect("directory");
+        let destination = root.path().join("arena");
+        let failed = publish(&destination, |staging| {
+            std::fs::write(staging.join("partial"), "x").expect("write");
+            Err::<(), _>(EngineError::Pins("the build failed".to_owned()))
+        });
+        assert!(failed.is_err());
+        assert!(!destination.exists(), "a partial arena was published");
+        assert!(!root.path().join(".arena.staging").exists());
+
+        publish(&destination, |staging| {
+            std::fs::write(staging.join("complete"), "x").expect("write");
+            Ok(())
+        })
+        .expect("published");
+        assert!(destination.join("complete").is_file());
+        assert!(!root.path().join(".arena.staging").exists());
+
+        let refused = publish(&destination, |_| Ok(()));
+        assert!(refused.is_err());
+        assert!(destination.join("complete").is_file());
+    }
 }

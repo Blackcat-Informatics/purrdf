@@ -21,8 +21,6 @@ use purrdf_conformance_kit::report::{BlankCorrespondence, SourceRole};
 use purrdf_core::{RdfDataset, RdfDatasetBuilder, TermBox, TermFactory, TermId, TermValue};
 use purrdf_iri::vocab::{rdf, sh};
 
-use super::normalize_blank_labels;
-
 /// Blank nodes numbered by first occurrence.
 #[derive(Default)]
 struct Blanks(BTreeMap<String, usize>);
@@ -35,23 +33,11 @@ impl Blanks {
 }
 
 /// A term in its canonical form with every blank label replaced by `rename`.
-/// A literal's text that quotes a blank label, as an engine message can, has that
-/// label normalized.
+/// A literal is spelled as it is: its lexical form is never rewritten.
 fn spell(term: &TermValue, rename: &mut dyn FnMut(&str) -> String) -> String {
     let renamed = term.fold(
         |leaf| match leaf {
             TermValue::Blank { label, .. } => TermValue::blank(rename(label)),
-            TermValue::Literal {
-                lexical_form,
-                datatype,
-                language,
-                direction,
-            } => TermValue::Literal {
-                lexical_form: normalize_blank_labels(lexical_form),
-                datatype: datatype.clone(),
-                language: language.clone(),
-                direction: *direction,
-            },
             other => other.clone(),
         },
         |s, p, o| TermValue::Triple {
@@ -89,12 +75,21 @@ pub(super) fn rows_listing(
     )
 }
 
-/// What a source blank node is, by its blank-free neighbours: the predicate and
-/// object of each triple it starts and the subject and predicate of each triple
-/// that reaches it from a named node.
-fn describe_source(dataset: &RdfDataset, label: &str) -> String {
+/// What a source blank node is: its canonical label in its source graph, which
+/// separates nodes that differ only in how they reach other blank nodes, then its
+/// blank-free neighbours for a reader: the predicate and object of each triple it
+/// starts and the subject and predicate of each triple that reaches it from a
+/// named node.
+fn describe_source(
+    dataset: &RdfDataset,
+    label: &str,
+    canonical: &BTreeMap<String, String>,
+) -> String {
     let is = |id: TermId| matches!(dataset.term_value(id), TermValue::Blank { label: found, .. } if found == label);
     let mut parts = Vec::new();
+    if let Some(label) = canonical.get(label) {
+        parts.push(format!("is canonically {label}"));
+    }
     for quad in dataset.quads() {
         if is(quad.s) && !dataset.term_value(quad.o).is_blank() {
             parts.push(format!(
@@ -133,12 +128,21 @@ pub(super) fn report_listing(
     shapes: &RdfDataset,
     control: &mut purrdf_core::CanonicalizationControl<'_>,
 ) -> Result<Vec<String>, GradeError> {
+    let none = BTreeMap::new();
+    let data_labels = canonical_labels(data, &none, control)?;
+    let shapes_labels = canonical_labels(shapes, &none, control)?;
     let linked: BTreeMap<&str, String> = links
         .iter()
         .map(|link| {
             let (role, source) = match link.source_role {
-                SourceRole::DataGraph => ("data", describe_source(data, &link.source.label)),
-                SourceRole::ShapesGraph => ("shapes", describe_source(shapes, &link.source.label)),
+                SourceRole::DataGraph => (
+                    "data",
+                    describe_source(data, &link.source.label, &data_labels),
+                ),
+                SourceRole::ShapesGraph => (
+                    "shapes",
+                    describe_source(shapes, &link.source.label, &shapes_labels),
+                ),
             };
             (
                 link.report.label.as_str(),
@@ -430,5 +434,53 @@ mod tests {
             pairs(&[("p", "p"), ("q", "r")]),
             pairs(&[("p", "q"), ("r", "s")])
         );
+    }
+
+    /// A literal that quotes a blank label keeps its text: two reports whose
+    /// literals differ only in the quoted label are different reports.
+    #[test]
+    fn a_literal_quoting_a_blank_label_is_listed_as_written() {
+        let report = |text: &str| {
+            listing(&format!(
+                "_:r {RESULT} _:x .\n_:x {MESSAGE} \"see _:{text}\" .\n"
+            ))
+        };
+        assert_ne!(report("a1"), report("z9"));
+        assert_eq!(report("a1"), report("a1"));
+    }
+
+    /// Two source blank nodes with the same blank-free neighbours but different
+    /// blank structure are different link targets.
+    #[test]
+    fn links_to_structurally_different_source_nodes_list_differently() {
+        use purrdf_conformance_kit::report::{BlankCorrespondence, SourceRole};
+        let parse = |text: &str| {
+            purrdf::parse_dataset(text.as_bytes(), "application/n-triples", None)
+                .expect("n-triples")
+        };
+        let data = parse(
+            "<http://example.org/a> <http://example.org/p> _:n1 .\n\
+             <http://example.org/a> <http://example.org/p> _:n2 .\n\
+             _:n1 <http://example.org/q> _:m1 .\n_:m1 <http://example.org/r> \"x\" .\n\
+             _:n2 <http://example.org/q> _:m2 .\n_:m2 <http://example.org/r> \"y\" .\n",
+        );
+        let report = parse(&format!(
+            "_:r {RESULT} _:x .\n_:x <http://www.w3.org/ns/shacl#focusNode> _:f .\n"
+        ));
+        let empty = parse("");
+        let (emitted, sources) = (
+            super::super::blank_labels(&report),
+            super::super::blank_labels(&data),
+        );
+        let to = |source: &str| {
+            let links = [BlankCorrespondence {
+                report: emitted["f"].clone(),
+                source_role: SourceRole::DataGraph,
+                source: sources[source].clone(),
+            }];
+            report_listing(&report, &links, &data, &empty, &mut control()).expect("listing")
+        };
+        assert_ne!(to("n1"), to("n2"));
+        assert_eq!(to("n1"), to("n1"));
     }
 }

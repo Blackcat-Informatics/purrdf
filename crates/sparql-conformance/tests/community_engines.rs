@@ -39,6 +39,9 @@ impl Adapter for Canned {
     fn supports(&self, profile: &str) -> bool {
         self.declared.contains(&profile)
     }
+    fn performs(&self, _operation: &str) -> bool {
+        true
+    }
     fn invoke(&self, request: &Value) -> Result<Reply, EngineError> {
         Ok(Reply {
             value: (self.reply)(request),
@@ -136,6 +139,136 @@ fn an_undeclared_profile_is_unsupported_not_passed() {
     let record = execute(&engine, "admission-minus-rec", "shacl-20170720");
     assert_eq!(record.observed.kind, OutcomeKind::Unsupported);
     assert!(!record.passed);
+}
+
+/// An engine that declares a profile and an operation and then replies
+/// `unsupported` disagrees with the reviewed expectation, so triage must account
+/// for it; an operation it does not declare is unsupported and never asked.
+#[test]
+fn an_unsupported_reply_to_a_declared_operation_is_a_disagreement() {
+    let replying = Canned {
+        declared: &["shacl-20170720"],
+        reply: Box::new(|_| kind_reply("unsupported", None)),
+    };
+    let record = execute(&replying, "rule-optional", "shacl-20170720");
+    assert_eq!(record.observed.kind, OutcomeKind::Mismatch);
+    assert_eq!(engines::disagreements("canned", &[record]).len(), 1);
+
+    struct NoRules(Canned);
+    impl Adapter for NoRules {
+        fn name(&self) -> &str {
+            self.0.name()
+        }
+        fn supports(&self, profile: &str) -> bool {
+            self.0.supports(profile)
+        }
+        fn performs(&self, operation: &str) -> bool {
+            operation != "rules"
+        }
+        fn invoke(&self, _: &Value) -> Result<Reply, EngineError> {
+            panic!("an undeclared operation must not reach the engine")
+        }
+    }
+    let corpus = corpus();
+    let cases = corpus.cases().expect("cases");
+    let case = cases
+        .iter()
+        .find(|case| case.case.id == "rule-optional")
+        .expect("the case is in the corpus");
+    let mut control =
+        purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None);
+    let (execution, _) = corpus
+        .execute_external(
+            case,
+            "shacl-20170720",
+            &NoRules(Canned {
+                declared: &["shacl-20170720"],
+                reply: Box::new(|_| kind_reply("unsupported", None)),
+            }),
+            &mut control,
+        )
+        .expect("the execution completes");
+    assert_eq!(execution.records[0].observed.kind, OutcomeKind::Unsupported);
+}
+
+/// Two different wrong inference deltas are two different failures: each keeps its
+/// own difference, so a ledger entry for one does not account for the other, and a
+/// reply with no `result` is malformed rather than an empty delta.
+#[test]
+fn different_wrong_inference_deltas_have_different_evidence() {
+    let delta = |text: &'static str| Canned {
+        declared: &["shacl-20170720"],
+        reply: Box::new(move |_| {
+            Value::object([
+                ("kind", Value::from("inferences")),
+                ("result", Value::from(text)),
+            ])
+        }),
+    };
+    let (first, first_evidence) =
+        execute_with_evidence(&delta(""), "rule-optional", "shacl-20170720");
+    let (second, second_evidence) = execute_with_evidence(
+        &delta("<http://example.org/s> <http://example.org/p> <http://example.org/o> .\n"),
+        "rule-optional",
+        "shacl-20170720",
+    );
+    assert_eq!(first.observed.kind, OutcomeKind::Mismatch);
+    assert_eq!(second.observed.kind, OutcomeKind::Mismatch);
+    let (first_evidence, second_evidence) = (
+        first_evidence.expect("a mismatch keeps its difference"),
+        second_evidence.expect("a mismatch keeps its difference"),
+    );
+    assert_ne!(first_evidence.digest, second_evidence.digest);
+    assert!(
+        second_evidence
+            .difference
+            .contains("<http://example.org/s> <http://example.org/p> <http://example.org/o>"),
+        "{}",
+        second_evidence.difference
+    );
+    let absent = Canned {
+        declared: &["shacl-20170720"],
+        reply: Box::new(|_| Value::object([("kind", Value::from("inferences"))])),
+    };
+    let record = execute(&absent, "rule-optional", "shacl-20170720");
+    assert_eq!(record.observed.kind, OutcomeKind::Malformed);
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).expect("directory");
+    for entry in std::fs::read_dir(from).expect("read") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("type").is_dir() {
+            if entry.file_name() != "engines" {
+                copy_tree(&entry.path(), &target);
+            }
+        } else {
+            std::fs::copy(entry.path(), &target).expect("copy");
+        }
+    }
+}
+
+/// The corpus identity a saved run records follows the inventories, not only the
+/// catalog: a changed inventory with an unchanged catalog is another corpus.
+#[test]
+fn the_corpus_identity_follows_the_inventories() {
+    let source = purrdf_testkit::paths::workspace_root!().join("corpora/community");
+    let directory = purrdf_testkit::temp_dir!("corpus-identity-").expect("directory");
+    copy_tree(&source, directory.path());
+    let identity = || {
+        Corpus::acquire(directory.path())
+            .expect("the copied corpus is admitted")
+            .identity_sha256()
+            .expect("identity")
+    };
+    let before = identity();
+    assert_eq!(before, corpus().identity_sha256().expect("identity"));
+    let inventory = directory.path().join("shacl/inventory.json");
+    let mut bytes = std::fs::read(&inventory).expect("inventory");
+    bytes.push(b'\n');
+    std::fs::write(&inventory, bytes).expect("edit");
+    assert_ne!(before, identity());
 }
 
 /// A query bag is graded under the global blank-node bijection: the reviewed
@@ -451,34 +584,48 @@ _:{id} <http://www.w3.org/ns/shacl#sourceConstraintComponent> <http://www.w3.org
     );
 }
 
-/// An engine directory is refused when an adapter is not the one recorded, and
-/// accepted when it is.
+/// An engine directory is refused when an adapter or the launch description
+/// (program and arguments) is not the one recorded, and accepted when both are.
 #[test]
-fn an_adapter_that_is_not_the_recorded_one_is_refused() {
+fn an_adapter_or_launch_that_is_not_the_recorded_one_is_refused() {
     let directory = purrdf_testkit::temp_dir!("engine-identity-").expect("directory");
     let adapter = directory.path().join("adapter.py");
     std::fs::write(&adapter, "print('a')\n").expect("adapter");
-    let engines = Engines {
-        engines: vec![Engine {
-            name: "e".to_owned(),
-            label: "E".to_owned(),
-            program: PathBuf::from("python3"),
-            args: vec![],
-            adapter: adapter.clone(),
-            profiles: vec![],
-            timeout_seconds: std::num::NonZeroU64::MIN,
-        }],
+    let engine = |args: Vec<String>| Engine {
+        name: "e".to_owned(),
+        label: "E".to_owned(),
+        program: PathBuf::from("python3"),
+        args,
+        adapter: adapter.clone(),
+        profiles: vec![],
+        operations: vec![],
+        timeout_seconds: std::num::NonZeroU64::MIN,
     };
+    let recorded_args = vec!["-I".to_owned(), "adapter.py".to_owned()];
     let recorded = sha256_file(&adapter).expect("digest");
     std::fs::write(
         directory.path().join("identity.json"),
-        format!(r#"{{"adapters":{{"e":"{recorded}"}}}}"#),
+        format!(
+            r#"{{"adapters":{{"e":"{recorded}"}},"launches":{{"e":"{}"}}}}"#,
+            engine(recorded_args.clone()).launch_sha256()
+        ),
     )
     .expect("identity");
-    assert!(engines.verify(directory.path()).is_ok());
+    let verify = |args: Vec<String>| {
+        Engines {
+            engines: vec![engine(args)],
+        }
+        .verify(directory.path())
+    };
+    assert!(verify(recorded_args.clone()).is_ok());
+    // The adapter bytes are untouched; only an argument names another script.
+    assert!(matches!(
+        verify(vec!["-I".to_owned(), "other.py".to_owned()]),
+        Err(EngineError::Digest { .. })
+    ));
     std::fs::write(&adapter, "print('changed')\n").expect("edit");
     assert!(matches!(
-        engines.verify(directory.path()),
+        verify(recorded_args),
         Err(EngineError::Digest { .. })
     ));
 }
@@ -491,7 +638,7 @@ fn a_zero_request_limit_is_refused() {
     let description = |limit: u32| {
         format!(
             r#"{{"engines":[{{"name":"e","label":"E","program":"p","args":[],"adapter":"a",
-            "profiles":[],"timeoutSeconds":{limit}}}]}}"#
+            "profiles":[],"operations":[],"timeoutSeconds":{limit}}}]}}"#
         )
     };
     let path = directory.path().join(Engines::FILE);
@@ -607,8 +754,8 @@ fn every_recorded_run_is_triaged() {
 
         let run = read(directory.join("run.json"));
         assert_eq!(
-            text(&run, "corpusCatalogSha256"),
-            sha256_file(&root.join("../catalog.json")).expect("catalog digest"),
+            text(&run, "corpusSha256"),
+            corpus().identity_sha256().expect("corpus digest"),
             "{name}: the run was taken against the committed corpus"
         );
         let identity = run.get("identity").expect("identity");
