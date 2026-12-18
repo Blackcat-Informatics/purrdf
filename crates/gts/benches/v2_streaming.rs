@@ -9,13 +9,15 @@ use std::num::NonZeroUsize;
 
 use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_gts::v2::{
-    FrameCompression, Item, Line, LinkState, LiveLine, LiveTerm, PackMember, RdfFold, ReadCapacity,
-    SegmentWriter, Term, TermTableBound, ValueName,
-    forward::{Event, ResultCursor, Stream},
+    FileEnd, FrameCompression, Item, Line, LinkState, LiveLine, LiveTerm, PackMember, RdfFold,
+    ReadCapacity, ReadFailure, SegmentWriter, Term, TermTableBound, ValueName,
+    forward::{Event, PointChange, ResultCursor, Stream, Tail},
 };
 use purrdf_testkit::bench::sink::CountingSink;
 use purrdf_testkit::bench::{Bench, BenchmarkId, Throughput, bench_group, bench_main, black_box};
 
+#[path = "../tests/support/forward_recovery.rs"]
+mod forward_recovery_inputs;
 #[path = "../tests/support/log_records.rs"]
 mod log_records;
 use log_records::log_records;
@@ -152,6 +154,55 @@ fn forward_reader(bench: &mut Bench) {
                 b.iter(|| black_box(read_stream(black_box(bytes), w)));
             });
         }
+    }
+    group.finish();
+}
+
+fn read_recovery(input: &[u8]) -> Result<(usize, FileEnd, Option<Tail>), ReadFailure> {
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut events = 0;
+    for chunk in input.chunks(4096) {
+        stream.feed(chunk, |_| events += 1)?;
+    }
+    let changes = stream.result_delta(true, &mut ResultCursor::default(), |_| {})?;
+    let mut end = None;
+    let mut tail = None;
+    for change in changes.iter() {
+        match change {
+            PointChange::FileEnd(value) => end = Some(value),
+            PointChange::Tail(value) => tail = value,
+            _ => {}
+        }
+    }
+    Ok((events, end.expect("the end point reports file end"), tail))
+}
+
+fn forward_recovery(bench: &mut Bench) {
+    use std::time::Duration;
+
+    use forward_recovery_inputs::{noise, repeated_items, segment};
+
+    let length = 192 * 1024;
+    let mut inputs = repeated_items(&segment(), length);
+    inputs.push(("random bytes".into(), noise(length)));
+    let mut group = bench.benchmark_group("gts_v2_forward_recovery");
+    // One read of a complete-item family can already take several seconds.
+    group
+        .sample_size(10)
+        .warm_up_time(Duration::from_millis(500))
+        .measurement_time(Duration::from_secs(1));
+    for (name, bytes) in inputs {
+        group.throughput(Throughput::Bytes(bytes.len() as u64));
+        let window = CurrentThreadWindow::open();
+        let observed = read_recovery(&bytes);
+        let cost = window.close();
+        println!(
+            "case={name} bytes={} outcome={observed:?} {cost}",
+            bytes.len()
+        );
+        group.bench_with_input(BenchmarkId::from_parameter(name), &bytes, |b, input| {
+            b.iter(|| black_box(read_recovery(black_box(input))));
+        });
     }
     group.finish();
 }
@@ -571,6 +622,7 @@ bench_group!(
     benches,
     streaming_blob,
     forward_reader,
+    forward_recovery,
     recipient_table,
     forward_sealed_rows,
     live_compression,

@@ -35,7 +35,12 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   the opaque items of the held bytes once: a later loss continues the run of
   opaque items its predecessor read instead of reading them again. Every
   decision is made at the same input position, so events and results are
-  unchanged.
+  unchanged. A declared end projects the scan of each eligible adjacent
+  opaque failure from the retained bytes and the result's decoded budget.
+  The `gts_v2_forward_recovery` group in the `v2_streaming`
+  benchmark measures a fresh reader at default capacity with 4 KiB feeds.
+  It covers repeated one-byte items, repeated initial bytes of longer items,
+  a committed segment before repeated zero bytes, and deterministic noise.
 
 ## Opt-in
 

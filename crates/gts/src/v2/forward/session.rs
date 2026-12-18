@@ -51,6 +51,7 @@ use super::{
 mod dispatch_report;
 mod frame;
 mod segment_frame;
+mod terminal_recovery;
 use super::work::ForwardWork;
 use crate::v2::read::{Credit, ReadWork, Spent};
 use crate::v2::sealing::{InnerKind, NO_KEYS, OpeningCounts, SealingInputs};
@@ -2450,12 +2451,7 @@ impl<'keys> Stream<'keys> {
             return Ok(0);
         }
         let mut prior_omitted = if let Some(scope) = scope.as_mut() {
-            scope.seals.before(
-                scope.registry,
-                None,
-                scope.next_position,
-                &mut |record, _| (budget.output.deliver)(EndEvent::Frame(record)),
-            )?
+            scope.before_retained_nonframe(&mut budget.output)?
         } else {
             0
         };
@@ -2583,16 +2579,45 @@ impl<'keys> Stream<'keys> {
         };
         let (start, before, past) =
             self.scan_prefix(failed, failed_past, preceding, previous_heals);
-        match scan_result_run(
+        let scan = scan_result_run(
             run,
             (start, [before, failed_bytes, after], past),
             cutoff,
             terminal,
             budget,
-        ) {
+        );
+        let held = if end && matches!(scan, Ok((at, None)) if at >= failed.end()) {
+            self.scan_adjacent_opaque(
+                (failed, failed_past),
+                (after, cutoff),
+                run.remaining_items(),
+                budget,
+            )?
+        } else {
+            None
+        };
+        let held_prefix = held.as_ref().map(|held| {
+            (
+                held.bytes_before,
+                held.failed_offset,
+                held.failed_bytes,
+                held.position,
+            )
+        });
+        let scan = held.map_or(scan, |held| {
+            held.candidate.map(|(at, candidate)| (at, Some(candidate)))
+        });
+        match scan {
             Ok((_, None)) => Ok(None),
             Err(ScanError::Capacity { at, count }) => {
-                let refusal = if self.complete_loss.is_some() {
+                let refusal = if let Some((_, _, _, position)) = held_prefix {
+                    self.segment.as_ref().map(|segment| SegmentRecoveryRefusal {
+                        segment: segment.ordinal,
+                        position,
+                        offset: at,
+                        count,
+                    })
+                } else if self.complete_loss.is_some() {
                     self.placed_complete_recovery_refusal(failed, at, count)
                 } else {
                     self.placed_recovery_refusal(failed.start(), at, count)
@@ -2621,9 +2646,12 @@ impl<'keys> Stream<'keys> {
                     self.limits.payload.decoded_bytes_per_read,
                 )
                 .ok_or(ReadFailure::MissingContent)?;
-                let offset = failed.start();
+                let (offset, damaged_bytes) = held_prefix.map_or_else(
+                    || (failed.start(), failed_bytes),
+                    |(_, offset, bytes, _)| (offset, bytes),
+                );
                 let length = recovered.start.saturating_sub(offset);
-                let damage = recovery_damage(failed_bytes, offset, length)?;
+                let damage = recovery_damage(damaged_bytes, offset, length)?;
                 let opener = recovered.start;
                 let mut projection = Stream::with_shared_signatures(
                     self.limits,
@@ -2648,7 +2676,20 @@ impl<'keys> Stream<'keys> {
                             .previous
                             .as_ref()
                             .is_some_and(|previous| previous.prefix.start() < failed.start());
-                    let storage = if retains_pending {
+                    let storage = if let Some((before, _, _, _)) = held_prefix {
+                        let mut scope = segment.end_chain()?;
+                        projection.left_out += terminal_recovery::retain_before_recovery(
+                            &mut scope,
+                            failed,
+                            before,
+                            self.span_in_flight,
+                            output,
+                        )?;
+                        projection.context.visibility.settle(&scope.authentication);
+                        scope.project_progress(output, damage);
+                        output.uncommitted_tail(scope.ordinal, &scope.chain);
+                        scope.storage.findings()
+                    } else if retains_pending {
                         let mut scope = segment.end_chain()?;
                         let mut credit = projection.context.work.projection();
                         let mut end = EndBudgets {
@@ -2726,7 +2767,7 @@ impl<'keys> Stream<'keys> {
                 projection.resume(offset, damage, recovered, previous, &mut project)?;
                 for (start, bytes) in [
                     (start, before),
-                    (offset, failed_bytes),
+                    (failed.start(), failed_bytes),
                     (following.start(), after),
                 ] {
                     let skip = at.saturating_sub(start).min(bytes.len() as u64) as usize;
