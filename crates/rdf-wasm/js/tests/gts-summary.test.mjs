@@ -14,14 +14,14 @@ const document = JSON.parse(readFileSync(new URL("segment-summary.json", vectors
 const none = new Uint8Array(0);
 await ready();
 
-function select(file, selection, read) {
+function select(file, selection, read, operands) {
   const held = (read.held_keys ?? []).map(([id, algorithm, key]) => [hex(id), algorithm, hex(key)]);
   const join = parts => Uint8Array.from(parts.flatMap(part => [...part]));
   const [test, text, low, high] = selection.kind === 1
     ? ["range", selection.test[0], String(selection.test[1][1]), String(selection.test[2][1])]
     : ["iri", selection.test[1], "", ""];
   return selectGtsSummaries(
-    file, test, text, "", "unsigned", low, high, none, 0n,
+    file, ...(operands ?? [test, text, "", "unsigned", low, high, none, 0n]),
     join(held.map(([id]) => id)), Uint8Array.from(held.map(([, algorithm]) => algorithm)),
     join(held.map(([, , key]) => key)), Uint32Array.from(held.map(([, , key]) => key.length)),
     join((read.trusted_keys ?? []).map(hex)),
@@ -57,7 +57,43 @@ test("selectGtsSummaries follows the frozen plans and refuses unreadable input",
   } finally {
     plans.forEach(plan => plan.free());
   }
+  const signed = bytes(attested.input_file);
+  const invalidRange = ["range", "urn:p", "", "float", "8", "9", none, 0n];
+  for (const operands of [
+    invalidRange,
+    ["range", "urn:p", "", "unsigned", "invalid", "9", none, 0n],
+    ["range", "urn:p", "", "unsigned", "9", "8", none, 0n],
+    ["literal", "7", "urn:datatype", "unsupported", "", "", none, 0n],
+    ["triple", "", "", "", "", "", new Uint8Array(95), 0n],
+    ["blank", "", "", "", "", "", Uint8Array.of(122), 1n << 64n],
+  ]) {
+    const scans = select(mixed, attested.selection, attested.read, operands);
+    try {
+      assert.deepEqual(scans.map(plan => [
+        plan.segment, plan.exclude, plan.firstFrame, plan.frameCount, plan.kind,
+        plan.summaryId, plan.signer,
+      ]), [
+        [0n, false, 0n, 0n, 0n, undefined, undefined],
+        [1n, false, 0n, 0n, 0n, undefined, undefined],
+      ]);
+    } finally {
+      scans.forEach(plan => plan.free());
+    }
+  }
+  for (const operands of [
+    ["literal", "7", "urn:datatype", "typed", "", "", none, 0n],
+    ["triple", "", "", "", "", "", new Uint8Array(96), 0n],
+    ["blank", "", "", "", "", "", Uint8Array.of(122), 0n],
+  ]) {
+    const [plan] = select(signed, attested.selection, attested.read, operands);
+    try {
+      assert.equal(plan.kind, 2n);
+    } finally {
+      plan.free();
+    }
+  }
   assert.throws(() => select(none, cases[0].selection, {}), /byte 0: Empty/);
+  assert.throws(() => select(none, attested.selection, {}, invalidRange), /byte 0: Empty/);
   assert.throws(
     () => selectGtsSummaries(bytes("segment-summary.true.bin"), "iri", "urn:z", "", "", "", "", none, 0n, new Uint8Array(31), none, none, new Uint32Array(0), none),
     /held key columns disagree/,

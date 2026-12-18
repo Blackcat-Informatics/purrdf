@@ -7,7 +7,7 @@
 //! its plans to dictionaries. It adds no semantics: every refusal that is a
 //! full scan in the engine is a full-scan plan here.
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -24,6 +24,7 @@ fn digest(bytes: &[u8], what: &str) -> PyResult<[u8; 32]> {
 /// A test the caller states, owning the text and bytes a borrowed
 /// [`SummaryTest`] needs.
 enum Spec {
+    FullScan,
     Range {
         predicate: String,
         low: SummaryBound,
@@ -45,6 +46,7 @@ enum Spec {
 impl Spec {
     fn test(&self) -> SummaryTest<'_> {
         match self {
+            Self::FullScan => SummaryTest::FullScan,
             Self::Range {
                 predicate,
                 low,
@@ -73,24 +75,28 @@ impl Spec {
     }
 }
 
-fn bound(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<SummaryBound> {
-    Ok(match kind {
-        "boolean" => SummaryBound::Boolean(value.extract()?),
-        "unsigned" => SummaryBound::Unsigned(value.extract()?),
-        "integer" => SummaryBound::Integer(value.extract()?),
-        "time" => {
-            let (seconds, nanoseconds): (i64, u32) = value.extract()?;
-            SummaryBound::Time {
+fn representable<T>(py: Python<'_>, result: PyResult<T>) -> PyResult<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.is_instance_of::<PyOverflowError>(py) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn bound(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Option<SummaryBound>> {
+    let bound = match kind {
+        "boolean" => value.extract().map(SummaryBound::Boolean),
+        "unsigned" => value.extract().map(SummaryBound::Unsigned),
+        "integer" => value.extract().map(SummaryBound::Integer),
+        "time" => value
+            .extract()
+            .map(|(seconds, nanoseconds)| SummaryBound::Time {
                 seconds,
                 nanoseconds,
-            }
-        }
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "unknown bound kind {other:?}: use boolean, unsigned, integer or time"
-            )));
-        }
-    })
+            }),
+        _ => return Ok(None),
+    };
+    representable(value.py(), bound)
 }
 
 fn spec(test: &Bound<'_, PyAny>) -> PyResult<Spec> {
@@ -115,11 +121,15 @@ fn spec(test: &Bound<'_, PyAny>) -> PyResult<Spec> {
     Ok(match head.as_str() {
         "range" => {
             arity(4)?;
+            let predicate = rest[0].extract()?;
             let kind: String = rest[1].extract()?;
+            let (Some(low), Some(high)) = (bound(&kind, &rest[2])?, bound(&kind, &rest[3])?) else {
+                return Ok(Spec::FullScan);
+            };
             Spec::Range {
-                predicate: rest[0].extract()?,
-                low: bound(&kind, &rest[2])?,
-                high: bound(&kind, &rest[3])?,
+                predicate,
+                low,
+                high,
             }
         }
         "iri" => {
@@ -128,36 +138,40 @@ fn spec(test: &Bound<'_, PyAny>) -> PyResult<Spec> {
         }
         "literal" => {
             arity(3)?;
+            let lexical = rest[0].extract()?;
             let form: String = rest[1].extract()?;
+            let annotation = rest[2].extract()?;
             Spec::Literal {
-                lexical: rest[0].extract()?,
+                lexical,
                 form: match form.as_str() {
                     "typed" => TermKeyForm::Typed,
                     "language" => TermKeyForm::Language,
                     "language-ltr" => TermKeyForm::LanguageLtr,
                     "language-rtl" => TermKeyForm::LanguageRtl,
-                    other => {
-                        return Err(PyValueError::new_err(format!(
-                            "unknown literal form {other:?}"
-                        )));
-                    }
+                    _ => return Ok(Spec::FullScan),
                 },
-                annotation: rest[2].extract()?,
+                annotation,
             }
         }
         "triple" => {
             arity(3)?;
-            let part = |value: &Bound<'_, PyAny>| -> PyResult<[u8; 32]> {
-                digest(&value.extract::<Vec<u8>>()?, "a triple component digest")
+            let part = |value: &Bound<'_, PyAny>| -> PyResult<Option<[u8; 32]>> {
+                Ok(value.extract::<Vec<u8>>()?.try_into().ok())
             };
-            Spec::Triple([part(&rest[0])?, part(&rest[1])?, part(&rest[2])?])
+            let [Some(subject), Some(predicate), Some(object)] =
+                [part(&rest[0])?, part(&rest[1])?, part(&rest[2])?]
+            else {
+                return Ok(Spec::FullScan);
+            };
+            Spec::Triple([subject, predicate, object])
         }
         "blank" => {
             arity(2)?;
-            Spec::Blank {
-                segment: rest[0].extract()?,
-                label: rest[1].extract()?,
-            }
+            let label = rest[1].extract()?;
+            let Some(segment) = representable(test.py(), rest[0].extract())? else {
+                return Ok(Spec::FullScan);
+            };
+            Spec::Blank { segment, label }
         }
         other => {
             return Err(PyValueError::new_err(format!(
@@ -195,7 +209,9 @@ fn plan_dict<'py>(py: Python<'py>, selection: &SummarySelection) -> PyResult<Bou
 /// exclusion needs a trusted key. Each plan states its file-relative
 /// `segment` and the fields `exclude`, `first_frame`, `frame_count`, `kind`,
 /// `summary_id` and `signer`. Frame positions are relative to the segment.
-/// An inapplicable test gives a full scan. A read refusal raises `ValueError`.
+/// Reuse a plan only for the exact immutable bytes, test, registry, limits and trust
+/// inputs that produced it. An inapplicable test gives a full scan. A read
+/// refusal raises `ValueError`.
 #[pyfunction]
 #[allow(
     clippy::needless_pass_by_value,

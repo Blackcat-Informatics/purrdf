@@ -380,7 +380,9 @@ ownership, and all limits. Complete examples are in
   one range, term or blank-node test, the covered frames of every admitted GTS segment
   summary as `GtsSummaryPlan` objects. Each object holds the file-relative `segment`
   ordinal and the fields `exclude`, `firstFrame`, `frameCount`, `kind`, `summaryId`
-  and `signer`. Frame positions are relative to the segment. A refused read throws.
+  and `signer`. Frame positions are relative to the segment. Reuse a plan only
+  for the exact immutable bytes, test, registry, limits and trust inputs that
+  produced it. An unusable test operand gives a full scan. A refused read throws.
 - `shaclValidateToSarif(shapesTtl, dataNt, shapesBase?)` /
   `shaclEntail(shapesTtl, dataNt, shapesBase?)` — SHACL validation to a SARIF
   2.1.0 report and SHACL-AF `sh:rule` entailment, returned as a

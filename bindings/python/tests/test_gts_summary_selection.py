@@ -42,7 +42,7 @@ def _plan_of(result: list) -> dict:
     }
 
 
-def _select(case: dict, data: bytes) -> list[dict]:
+def _select(case: dict, data: bytes, test: tuple | None = None) -> list[dict]:
     read = case["read"]
     held = [
         (bytes.fromhex(key[0]), key[1], bytes.fromhex(key[2]))
@@ -50,7 +50,8 @@ def _select(case: dict, data: bytes) -> list[dict]:
     ]
     trusted = [bytes.fromhex(key) for key in read.get("trusted_keys", [])]
     return purrdf.select_gts_summaries(
-        data, _test_of(case["selection"]), held_keys=held, trusted_keys=trusted
+        data, _test_of(case["selection"]) if test is None else test,
+        held_keys=held, trusted_keys=trusted,
     )
 
 
@@ -72,10 +73,35 @@ def test_the_plan_identifies_its_segment() -> None:
     assert (first["exclude"], second["exclude"]) == (True, False)
     assert second["signer"] is None
 
+    full_scan = _plan_of([False, 0, 0, 0, [1], [1]])
+    for test in (
+        ("range", "urn:p", "float", 8, 9),
+        ("range", "urn:p", "unsigned", -1, 9),
+        ("range", "urn:p", "unsigned", 9, 8),
+        ("literal", "7", "unsupported", "urn:datatype"),
+        ("triple", bytes(31), bytes(32), bytes(32)),
+        ("blank", 1 << 64, b"z"),
+    ):
+        assert _select(case, signed + unsigned, test) == [
+            full_scan, full_scan | {"segment": 1}
+        ]
+    for test in (
+        ("literal", "7", "typed", "urn:datatype"),
+        ("triple", bytes(32), bytes(32), bytes(32)),
+        ("blank", 0, b"z"),
+    ):
+        assert _select(case, signed, test)[0]["kind"] == 2
+    with pytest.raises(TypeError):
+        _select(case, signed, ("range", "urn:p", "unsigned", "8", 9))
+    with pytest.raises(ValueError, match="4 fields"):
+        _select(case, signed, ("range", "urn:p", "unsigned", 8))
+
 
 def test_a_file_that_is_not_gts_is_refused_not_scanned() -> None:
     """A refused read raises; the neighbouring frozen file reads."""
     with pytest.raises(ValueError, match="byte 0: Empty"):
         purrdf.select_gts_summaries(b"", ("iri", "urn:z"))
+    with pytest.raises(ValueError, match="byte 0: Empty"):
+        purrdf.select_gts_summaries(b"", ("range", "urn:p", "float", 8, 9))
     data = (VECTORS / "segment-summary.true.bin").read_bytes()
     assert len(purrdf.select_gts_summaries(data, ("iri", "urn:z"))) == 1

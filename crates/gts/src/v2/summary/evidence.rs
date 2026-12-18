@@ -171,6 +171,8 @@ impl<'a> SummaryEvidence<'a> {
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum SummaryTest<'a> {
+    /// Scan all candidate frames when no supported test can be formed.
+    FullScan,
     /// Quads of one predicate IRI whose inline typed objects lie in the closed
     /// interval from `low` through `high`, both of one supported kind.
     Range {
@@ -287,6 +289,7 @@ impl SummaryEvidence<'_> {
     /// negative against it. `None` is a full scan.
     fn judge(&self, test: &SummaryTest<'_>) -> Option<(u64, bool, SummaryClaim, bool)> {
         match *test {
+            SummaryTest::FullScan => None,
             SummaryTest::Range {
                 predicate,
                 low,

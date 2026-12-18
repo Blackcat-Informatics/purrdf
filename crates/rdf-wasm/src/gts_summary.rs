@@ -82,24 +82,19 @@ fn digest(bytes: &[u8], what: &str) -> Result<[u8; 32], JsError> {
     <[u8; 32]>::try_from(bytes).map_err(|_| refuse(&format!("{what} must be 32 bytes")))
 }
 
-fn bound(kind: &str, value: &str) -> Result<SummaryBound, JsError> {
-    let bad = || refuse(&format!("{value:?} is not a {kind} bound"));
-    Ok(match kind {
-        "boolean" => SummaryBound::Boolean(value.parse().map_err(|_| bad())?),
-        "unsigned" => SummaryBound::Unsigned(value.parse().map_err(|_| bad())?),
-        "integer" => SummaryBound::Integer(value.parse().map_err(|_| bad())?),
+fn bound(kind: &str, value: &str) -> Option<SummaryBound> {
+    Some(match kind {
+        "boolean" => SummaryBound::Boolean(value.parse().ok()?),
+        "unsigned" => SummaryBound::Unsigned(value.parse().ok()?),
+        "integer" => SummaryBound::Integer(value.parse().ok()?),
         "time" => {
-            let (seconds, nanoseconds) = value.split_once(':').ok_or_else(bad)?;
+            let (seconds, nanoseconds) = value.split_once(':')?;
             SummaryBound::Time {
-                seconds: seconds.parse().map_err(|_| bad())?,
-                nanoseconds: nanoseconds.parse().map_err(|_| bad())?,
+                seconds: seconds.parse().ok()?,
+                nanoseconds: nanoseconds.parse().ok()?,
             }
         }
-        other => {
-            return Err(refuse(&format!(
-                "unknown bound kind {other:?}: use boolean, unsigned, integer or time"
-            )));
-        }
+        _ => return None,
     })
 }
 
@@ -120,12 +115,14 @@ fn bound(kind: &str, value: &str) -> Result<SummaryBound, JsError> {
 ///
 /// `heldKeyIds` are 32 bytes each, `heldAlgorithms` one code each, and the
 /// public keys are concatenated and split by `heldPublicKeyLengths`.
-/// `trustedKeyIds` are 32 bytes each; an exclusion needs a trusted key. A
-/// refused read throws.
+/// `trustedKeyIds` are 32 bytes each. An exclusion needs a trusted key.
+/// Reuse a plan only for the exact immutable bytes, test, registry, limits and trust
+/// inputs that produced it. An unusable test operand gives a full scan.
+/// A refused read throws.
 #[wasm_bindgen(js_name = selectGtsSummaries)]
 #[allow(
     clippy::too_many_arguments,
-    reason = "the flat wasm ABI carries one typed test and key table without JS reflection"
+    reason = "the flat wasm ABI carries one test and key table without object inspection"
 )]
 pub fn select_gts_summaries(
     bytes: &[u8],
@@ -136,7 +133,7 @@ pub fn select_gts_summaries(
     low: &str,
     high: &str,
     octets: &[u8],
-    segment: u64,
+    #[wasm_bindgen(unchecked_param_type = "bigint")] segment: JsValue,
     held_key_ids: &[u8],
     held_algorithms: &[u8],
     held_public_keys: &[u8],
@@ -171,7 +168,6 @@ pub fn select_gts_summaries(
         return Err(refuse("a trusted key id must be 32 bytes"));
     }
     let trusted = trusted_key_ids.as_chunks::<32>().0.to_vec();
-    let triple;
     let literal_form = match form {
         "typed" => Some(TermKeyForm::Typed),
         "language" => Some(TermKeyForm::Language),
@@ -180,32 +176,41 @@ pub fn select_gts_summaries(
         _ => None,
     };
     let selection = match test {
-        "range" => SummaryTest::Range {
-            predicate: text,
-            low: bound(form, low)?,
-            high: bound(form, high)?,
+        "range" => match (bound(form, low), bound(form, high)) {
+            (Some(low), Some(high)) => SummaryTest::Range {
+                predicate: text,
+                low,
+                high,
+            },
+            _ => SummaryTest::FullScan,
         },
         "iri" => SummaryTest::Term(TermKey::Iri(text)),
-        "literal" => SummaryTest::Term(TermKey::Literal {
-            lexical: text,
-            form: literal_form.ok_or_else(|| refuse("unknown literal form"))?,
-            annotation,
-        }),
-        "triple" => {
-            if octets.len() != 96 {
-                return Err(refuse("a triple test needs three 32-byte digests"));
-            }
-            triple = [
-                digest(&octets[..32], "a component digest")?,
-                digest(&octets[32..64], "a component digest")?,
-                digest(&octets[64..], "a component digest")?,
-            ];
-            SummaryTest::Term(TermKey::Triple(triple))
-        }
-        "blank" => SummaryTest::Blank {
-            segment,
-            label: octets,
+        "literal" => match literal_form {
+            Some(form) => SummaryTest::Term(TermKey::Literal {
+                lexical: text,
+                form,
+                annotation,
+            }),
+            None => SummaryTest::FullScan,
         },
+        "triple" => match octets.as_chunks::<32>() {
+            ([subject, predicate, object], []) => {
+                SummaryTest::Term(TermKey::Triple([*subject, *predicate, *object]))
+            }
+            _ => SummaryTest::FullScan,
+        },
+        "blank" => {
+            if !segment.is_bigint() {
+                return Err(refuse("a blank test segment must be a bigint"));
+            }
+            match u64::try_from(segment) {
+                Ok(segment) => SummaryTest::Blank {
+                    segment,
+                    label: octets,
+                },
+                Err(_) => SummaryTest::FullScan,
+            }
+        }
         other => {
             return Err(refuse(&format!(
                 "unknown summary test {other:?}: use range, iri, literal, triple or blank"

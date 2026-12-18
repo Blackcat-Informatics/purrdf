@@ -1295,8 +1295,9 @@ def select_gts_summaries(
     ``held_keys``. Each plan has a zero-based file-relative ``segment`` and
     the fields ``exclude``, ``first_frame``, ``frame_count``, ``kind``,
     ``summary_id`` and ``signer``. Frame positions are relative to the segment.
-    An inapplicable test gives zero frames and absent identifiers.
-    A refused read raises ``ValueError``.
+    Reuse a plan only for the exact immutable bytes, test, registry, limits
+    and trust inputs that produced it. An inapplicable test gives zero frames
+    and absent identifiers. A refused read raises ``ValueError``.
     """
 
 # Every producer entry below takes the same optional `base`: the document base the

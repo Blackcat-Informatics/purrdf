@@ -3911,7 +3911,9 @@ export class GtsSummaryPlan {
  * `blank`; the other arguments carry that test's operands and are ignored
  * when it does not use them. Held keys are three parallel columns (32-byte
  * identifiers concatenated, one algorithm code each, public keys
- * concatenated and split by their lengths); an exclusion needs a trusted key.
+ * concatenated and split by their lengths). An exclusion needs a trusted key.
+ * Reuse a plan only for the exact immutable bytes, test, registry, limits and
+ * trust inputs that produced it. An unusable test operand gives a full scan.
  * A refused read throws.
  */
 export function selectGtsSummaries(
