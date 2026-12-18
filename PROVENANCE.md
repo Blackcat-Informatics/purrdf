@@ -873,6 +873,9 @@ Digests (SHA-256):
 | `distances` (little-endian raw) | `2b4a1e04c1e99ab73d5695acbc5a0f3965a1fd018025951a99d334a57281039f` |
 
 The raw digests are of the bytes `h5dump -b LE -d /<name> -o <file>` writes.
+The same digests are committed as `crates/bench/pins/glove-25-angular.json`, the
+file the `vector-lane` command reads and enforces; a fetched file or extracted
+array that differs from it is refused.
 The licence statement was read from an archived copy of the GloVe project page
 and the producer repository's licence; only the technical question was sent to
 those hosts.
