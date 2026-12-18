@@ -17,12 +17,14 @@ mod acquire;
 mod endpoint;
 mod invoke;
 mod pins;
+mod probe;
 mod triage;
 
 pub use acquire::{acquire, sha256_file};
 pub use endpoint::{Declared, Endpoint};
 pub use invoke::{Adapter, Engine, Engines, Reply};
 pub use pins::{Archive, Pins};
+pub use probe::{probe_lexical_forms, require_lexical_forms};
 pub use triage::{Classification, Disagreement, Entry, Triage, disagreements};
 
 /// Reads the string value of `name` from a pin or engine record.

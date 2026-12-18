@@ -791,29 +791,3 @@ fn every_recorded_run_is_triaged() {
 fn hex_sha256(bytes: &[u8]) -> String {
     purrdf_hash::hex::encode(&purrdf_hash::sha2::Sha256::digest(bytes))
 }
-
-/// The pySHACL adapter parses every source with RDFLib's literal normalization
-/// off, so `"01"^^xsd:integer` and `"1"^^xsd:integer` stay two terms. This guards
-/// the adapter's text, because running it needs the installed engine: the switch
-/// is set to false, never set to true, and set before the first parse.
-#[test]
-fn the_pyshacl_adapter_keeps_lexical_forms_as_written() {
-    let source = std::fs::read_to_string(engines_root().join("shims/pyshacl_adapter.py"))
-        .expect("the adapter source");
-    let switch = "rdflib.NORMALIZE_LITERALS = ";
-    assert!(
-        source.contains(&format!("{switch}False")),
-        "the adapter must turn literal normalization off"
-    );
-    assert!(
-        !source.contains(&format!("{switch}True")),
-        "the adapter must never turn literal normalization on"
-    );
-    let off = source.find(&format!("{switch}False")).expect("the switch");
-    let parses: Vec<usize> = source.match_indices(".parse(").map(|(at, _)| at).collect();
-    assert!(!parses.is_empty(), "the adapter parses its sources");
-    assert!(
-        parses.iter().all(|&at| at > off),
-        "every parse follows the switch"
-    );
-}

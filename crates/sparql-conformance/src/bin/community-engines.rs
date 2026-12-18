@@ -12,6 +12,10 @@
 //!   engine gets a subdirectory with `records.json`, `earl.nt`, `scoreboard.txt`,
 //!   `evidence.json` and `run.json`.
 //!
+//! A `run` first drives each adapter with the written integers `"01"` and `"1"`
+//! and refuses an adapter that answers them as one value, before it reads the
+//! corpus.
+//!
 //! The lane is report-only: a disagreement is evidence, not a failure. The exit
 //! status is nonzero only when acquisition or a run cannot complete, or when the
 //! triage ledger misses a disagreement or names one that did not occur.
@@ -143,9 +147,12 @@ fn run(corpus: &Path, engine_directory: &Path, triage: &Path, output: &Path) -> 
         json::Limits::DEFAULT,
     )
     .map_err(|error| error.to_string())?;
+    std::fs::create_dir(output).map_err(|error| format!("{}: {error}", output.display()))?;
+    for engine in &engines.engines {
+        engines::probe_lexical_forms(engine, output).map_err(|error| error.to_string())?;
+    }
     let corpus = Corpus::acquire(corpus)?;
     let corpus_sha256 = corpus.identity_sha256()?;
-    std::fs::create_dir(output).map_err(|error| format!("{}: {error}", output.display()))?;
     let mut control =
         purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None);
     let shared = Shared {
