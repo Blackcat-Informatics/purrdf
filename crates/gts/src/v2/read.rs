@@ -62,6 +62,8 @@ mod resync;
 mod sealing;
 mod state;
 mod work;
+#[cfg(test)]
+pub(in crate::v2) use work::ObservedDebit;
 pub use work::{BudgetResource, ReadStop, ReadStopped, ReadWork, StageTag, StoppedChild};
 pub(in crate::v2) use work::{Credit, Outcome, Plaintext, Refusal, Spent, observe};
 
