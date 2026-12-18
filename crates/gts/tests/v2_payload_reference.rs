@@ -587,11 +587,10 @@ fn reuse_keeps_every_record_and_identifier_and_shrinks_the_segment() {
     );
 }
 
-/// A first occurrence the filter answers negatively still costs the probes
-/// that guard its indexing, and the public counter reports them: the filter
-/// avoids the lookup of a repeat, not the table probes of an indexing.
+/// A negative filter answer skips table lookup before the write. The public
+/// counter still records the insertion check after the write.
 #[test]
-fn a_negative_filter_answer_still_counts_the_index_probes_of_its_indexing() {
+fn a_negative_filter_answer_costs_only_the_post_write_insertion_probe() {
     let mut writer = SegmentWriter::new_reusing(
         Vec::new(),
         PayloadReuse::new(1 << 10, 1 << 22).with_filter(1 << 12),
@@ -603,9 +602,9 @@ fn a_negative_filter_answer_still_counts_the_index_probes_of_its_indexing() {
     let counters = writer.reuse_counters().unwrap();
     assert_eq!(counters.reused, 0, "every payload is a first occurrence");
     assert_eq!(counters.filter_false_positives, 0);
-    assert!(
-        counters.lookups >= counters.offered,
-        "each offered payload is probed when it is indexed: {counters:?}"
+    assert_eq!(
+        counters.lookups, counters.offered,
+        "each payload needs only the insertion check: {counters:?}"
     );
 }
 

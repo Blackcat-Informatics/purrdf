@@ -307,11 +307,14 @@ table's slots are outside the copy and filter budget. `reuse_retained`
 reports the copies and table slots as `index_bytes` and the actual filter
 allocation as `filter_bytes`. Their sum is the full retained cost.
 
-`with_filter(budget)` adds a cache-blocked Bloom filter consulted before each
-lookup of a repeat. Each payload sets its bits inside one 64-byte block, so a test
-reads one cache line. The filter takes the smallest power-of-two block count
-whose best hash count meets `FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry
-bound, capped by the budget and the byte bound. `filter_layout` reports the
+`with_filter(budget)` adds a blocked Bloom filter consulted before the
+index lookup for each eligible payload. A negative answer skips that
+lookup. The writer checks the table before inserting a written frame, to
+preserve the first candidate for its key. The filter mixes the frame type and
+digest prefix used by the index and probes one aligned 64-byte block. It takes
+the smallest power-of-two block count whose best hash count meets
+`FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry bound, capped by the filter
+budget and the byte bound. `filter_layout` reports the
 chosen bytes, hash count and expected false-positive rate. A positive answer
 for an absent payload costs one index probe and is counted as
 `filter_false_positives`. Use `with_filter_reservation(budget)` to charge the
@@ -337,8 +340,8 @@ estimates over 100 samples.
 | reuse and zstd | 3,026,363 | 14,769 | 734,994 | 5,298,259 | 92.4 ms |
 | reuse, zstd and a 64 KiB filter | 3,026,363 | 14,769 | 734,994 | 5,363,795 | 106.5 ms |
 
-The bench in test mode on x86-64 reports 30,462 index probes with only the
-reservation and 25,231 with the filter. Both variants send 448,274 bytes
+The bench in test mode on x86-64 reports 25,231 index probes with only the
+reservation and 20,000 with the filter. Both variants send 448,274 bytes
 through the compressor and retain 734,994 index bytes. The active filter
 retains 65,536 bytes and reports zero false positives on the fixture. Its
 five-hash layout has an expected false-positive rate of 2.31% at the
