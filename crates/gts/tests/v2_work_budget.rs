@@ -885,7 +885,7 @@ fn a_held_sealed_frame_delivers_nothing_before_its_healing_frame_is_debited() {
     assert!(stopped_at_commit > 0, "a short credit stops at the commit");
     let whole = healed.forward(&[], total, &sealing);
     assert_eq!(whole.stop, None);
-    assert!(whole.positions.contains(&3));
+    assert!(whole.positions.contains(&3) && whole.positions.contains(&4));
 }
 
 /// A read that is refused at a debit of the boundary that settles a held frame
@@ -1087,6 +1087,9 @@ fn a_held_keys_frame_delivers_nothing_before_the_next_frame_is_debited() {
     }
     assert!(stops.contains(&(StageTag::SealedKeyResolution, false)));
     assert!(stops.contains(&(StageTag::SealedOpening, false)));
+    let whole = healed.forward(&[], total, &sealing);
+    assert_eq!(whole.stop, None, "the exact credit completes the read");
+    assert!(whole.positions.contains(&1) && whole.positions.contains(&2));
 }
 
 purrdf_testkit::prop_test! {
