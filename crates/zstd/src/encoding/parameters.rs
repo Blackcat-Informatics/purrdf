@@ -559,3 +559,34 @@ impl purrdf_hash::error::StructuredError for ParameterError {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Bounds, CParameter, CompressionParameters, ParameterError};
+    use crate::encoding::CompressionLevel;
+
+    /// An out-of-range knob is refused with the parameter, the rejected value and the
+    /// range it had to fall in; the largest accepted value still builds.
+    #[test]
+    fn a_knob_outside_its_range_is_refused_with_parameter_value_and_bounds() {
+        let refused = CompressionParameters::builder(CompressionLevel::Fastest)
+            .window_log(31)
+            .build()
+            .expect_err("window log 31 is above the encoder ceiling");
+        assert_eq!(
+            refused,
+            ParameterError::OutOfBounds {
+                parameter: CParameter::WindowLog,
+                value: 31,
+                bounds: Bounds {
+                    lower_bound: 10,
+                    upper_bound: 30,
+                },
+            }
+        );
+        CompressionParameters::builder(CompressionLevel::Fastest)
+            .window_log(30)
+            .build()
+            .expect("window log 30 is the largest accepted value");
+    }
+}

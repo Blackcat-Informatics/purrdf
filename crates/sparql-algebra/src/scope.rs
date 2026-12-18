@@ -213,7 +213,7 @@ impl std::error::Error for ScopeValidationError {}
 
 impl From<ScopeError> for crate::ParseError {
     fn from(error: ScopeError) -> Self {
-        Self::syntax(error.to_string(), 0)
+        Self::syntax(crate::syntax_reason::SyntaxReason::Scope(error), 0)
     }
 }
 

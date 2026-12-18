@@ -24,6 +24,7 @@
 
 use crate::algebra::AggregateExpressionError;
 use crate::lexer::LexReason;
+use crate::syntax_reason::SyntaxReason;
 use core::fmt;
 use purrdf_lex::diagnostic::{DiagnosticParameter, DiagnosticPresentation, DiagnosticValue};
 
@@ -105,8 +106,8 @@ pub enum ParseError {
     /// The token stream violated the grammar. Carries a human reason and the
     /// byte offset of the offending token (best-effort).
     Syntax {
-        /// Human-readable description of the grammar violation.
-        reason: String,
+        /// The original grammar violation, independent of its presentation.
+        reason: Box<SyntaxReason>,
         /// Byte offset of the offending token (best-effort).
         at: usize,
     },
@@ -166,7 +167,7 @@ impl purrdf_hash::error::StructuredError for ParseError {
             "reason" => Cause(reason), "at" => ByteCount(*at as u128),
         },
         Syntax { reason, at } => "sparql-parse-syntax" {
-            "reason" => Text(reason), "at" => ByteCount(*at as u128),
+            "reason" => Cause(&**reason), "at" => ByteCount(*at as u128),
         },
         Aggregate { cause, at } => "sparql-parse-aggregate" {
             "cause" => Cause(cause), "at" => ByteCount(*at as u128),
@@ -190,9 +191,6 @@ purrdf_lex::constructors! {
         /// Construct a [`ParseError::Unsupported`] from any displayable feature name.
         pub fn unsupported(feature) -> Self::Unsupported;
 
-        /// Construct a [`ParseError::Syntax`] at a byte offset.
-        pub fn syntax(reason, at: usize) -> Self::Syntax { .. };
-
         /// Construct a caller-message [`ParseError::Lex`] at a byte offset.
         /// The native lexer retains typed [`LexReason`] values directly.
         pub fn lex(reason, at: usize) -> Self::Lex { .. };
@@ -200,6 +198,17 @@ purrdf_lex::constructors! {
 }
 
 impl ParseError {
+    /// Construct a [`ParseError::Syntax`] at a byte offset.
+    ///
+    /// A caller's message converts to [`SyntaxReason::Message`]; a native reason is
+    /// retained as given. A refused allocation is [`ParseError::Storage`].
+    pub fn syntax(reason: impl Into<SyntaxReason>, at: usize) -> Self {
+        match purrdf_lex::allocation::try_boxed(reason.into()) {
+            Ok(reason) => Self::Syntax { reason, at },
+            Err(_) => Self::Storage(purrdf_lex::allocation::StorageError::AllocationFailed),
+        }
+    }
+
     /// Retain a resident IRI refusal without infallible physical allocation.
     pub(crate) fn iri_validation(
         lexical: String,
@@ -316,7 +325,7 @@ impl ParseError {
                         )?,
                         DiagnosticParameter::try_new_with_memory(
                             "reason",
-                            Text(memory.string(reason)?),
+                            Text(memory.format(reason)?),
                             memory,
                         )?,
                     ];
@@ -446,7 +455,8 @@ impl ParseError {
         match self {
             Self::Storage(_) => Some(0),
             Self::Lex { reason, .. } => Some(reason.owned_text_bytes()),
-            Self::Syntax { reason, .. } | Self::Unsupported(reason) => Some(reason.capacity()),
+            Self::Syntax { reason, .. } => Some(reason.owned_text_bytes()),
+            Self::Unsupported(reason) => Some(reason.capacity()),
             Self::Iri { lexical, reason } => lexical.capacity().checked_add(
                 reason
                     .validation_error()
@@ -584,8 +594,8 @@ impl std::error::Error for ParseError {
             Self::Iri { reason, lexical: _ } => Some(reason),
             Self::Aggregate { cause, at: _ } => Some(cause),
             Self::Position { cause, at: _ } => Some(cause),
-            Self::Syntax { reason: _, at: _ }
-            | Self::Unsupported(_)
+            Self::Syntax { reason, at: _ } => Some(&**reason),
+            Self::Unsupported(_)
             | Self::CdtArity {
                 iri: _,
                 expected: _,

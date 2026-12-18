@@ -386,10 +386,10 @@ fn validate_carrier_pattern_with_memory<S: Admission + ?Sized>(
     match crate::scope::validate_pattern_with_memory(pattern, memory) {
         Ok(()) => {}
         Err(crate::scope::ScopeValidationError::Scope(error)) => {
-            return Err(CarrierError::Parse(crate::ParseError::Syntax {
-                reason: memory.format(&error)?,
-                at: 0,
-            }));
+            return Err(CarrierError::Parse(crate::ParseError::syntax(
+                crate::syntax_reason::SyntaxReason::Scope(error),
+                0,
+            )));
         }
         Err(crate::scope::ScopeValidationError::Storage(error)) => return Err(error.into()),
     }

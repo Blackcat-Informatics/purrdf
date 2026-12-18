@@ -221,7 +221,7 @@ impl PyMutableDataset {
         let buf: Vec<u8> = py.detach(move || {
             let quads = store.collect_all_quads();
             let dataset = dataset_from_quads_verbatim(&quads, &store.declared_graphs())
-                .map_err(|e| super::presentation::value_error(e.to_string(), &e))?;
+                .map_err(|e| super::presentation::native_value_error(e.to_string(), &e))?;
             let selection = match (&graph_filter, explicit_from_graph) {
                 (Some(name), _) => SerializeGraph::Named(name),
                 // An explicit default-graph (`from_graph=DefaultGraph`) selection.
@@ -243,7 +243,7 @@ impl PyMutableDataset {
                 },
             )
             .map(|outcome| outcome.bytes)
-            .map_err(|e| super::presentation::value_error(format!("dump error: {e}"), &e))
+            .map_err(|e| super::presentation::native_value_error(format!("dump error: {e}"), &e))
         })?;
         match output {
             Some(output) => {
@@ -260,7 +260,7 @@ impl PyMutableDataset {
         let store: &mut PyQuadStore = slf.as_super();
         let frozen = py
             .detach(|| store.inner.freeze())
-            .map_err(|e| super::presentation::value_error(e.to_string(), &e))?;
+            .map_err(|e| super::presentation::native_value_error(e.to_string(), &e))?;
         store.inner =
             MutableDataset::new_with_graph_existence(frozen, store.inner.graph_existence());
         Ok(())

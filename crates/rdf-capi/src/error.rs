@@ -173,7 +173,7 @@ impl PurrdfError {
                 error.with_execution_receipt(&receipt)
             }
             purrdf_validate::ShapesError::Storage(error) => {
-                Self::from_diagnostic(PurrdfStatus::StorageError, &error.into())
+                Self::from_owned_diagnostic(PurrdfStatus::StorageError, error.into())
             }
             purrdf_validate::ShapesError::Imports(error) => Self::shapes_import(&error),
             other => Self::native_shacl(other),

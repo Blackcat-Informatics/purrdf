@@ -941,7 +941,9 @@ impl PyQueryTriples {
         // The native serialization runs detached (GIL released).
         let triples = &self.triples;
         py.detach(move || serialize_triples(triples, format.to_native(), base.as_deref()))
-            .map_err(|e| super::presentation::value_error(format!("serialize error: {e}"), &e))
+            .map_err(|e| {
+                super::presentation::native_value_error(format!("serialize error: {e}"), &e)
+            })
     }
 }
 
@@ -1048,7 +1050,9 @@ impl PyQueryQuads {
         // The native serialization runs detached (GIL released).
         let quads = &self.quads;
         py.detach(move || serialize_quads(quads, format.to_native(), base.as_deref()))
-            .map_err(|e| super::presentation::value_error(format!("serialize error: {e}"), &e))
+            .map_err(|e| {
+                super::presentation::native_value_error(format!("serialize error: {e}"), &e)
+            })
     }
 }
 

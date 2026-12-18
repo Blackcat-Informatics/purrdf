@@ -92,13 +92,15 @@ pub(crate) fn iri_read_value_error(error: &purrdf::iri::IriReadError) -> PyErr {
 /// Render storage refusal through the shared diagnostic presentation boundary.
 pub(crate) fn storage_value_error(error: purrdf_lex::allocation::StorageError) -> PyErr {
     let diagnostic = purrdf_core::RdfDiagnostic::from(error);
-    presentation::value_error(diagnostic.to_string(), &diagnostic)
+    presentation::native_value_error(diagnostic.to_string(), &diagnostic)
 }
 
 fn load_value_error(error: load::LoadError) -> PyErr {
     match error {
         load::LoadError::Insert(error) => iri_read_value_error(&error),
-        load::LoadError::Declaration(error) => presentation::value_error(error.to_string(), &error),
+        load::LoadError::Declaration(error) => {
+            presentation::native_value_error(error.to_string(), &error)
+        }
     }
 }
 

@@ -478,9 +478,10 @@ fn read_gts_dataset(
         Some(limits) => read_graph_with_limits(bytes, true, limits),
         None => read_graph(bytes, true),
     }
-    .map_err(|diagnostic| PurrdfError::from_diagnostic(PurrdfStatus::GtsError, &diagnostic))?;
-    let bundle = import_gts_graph(graph)
-        .map_err(|diagnostic| PurrdfError::from_diagnostic(PurrdfStatus::GtsError, &diagnostic))?;
+    .map_err(|diagnostic| PurrdfError::from_owned_diagnostic(PurrdfStatus::GtsError, diagnostic))?;
+    let bundle = import_gts_graph(graph).map_err(|diagnostic| {
+        PurrdfError::from_owned_diagnostic(PurrdfStatus::GtsError, diagnostic)
+    })?;
     Ok(PurrdfDataset::new(bundle.dataset))
 }
 
@@ -537,7 +538,7 @@ pub unsafe extern "C" fn purrdf_to_gts(
                 profile,
             )
             .map_err(|diagnostic| {
-                PurrdfError::from_diagnostic(PurrdfStatus::GtsError, &diagnostic)
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::GtsError, diagnostic)
             })?;
             *out_buffer = into_handle(PurrdfBuffer::from(bytes));
             Ok(PurrdfStatus::Ok)
