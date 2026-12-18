@@ -276,30 +276,6 @@ pub enum ResultsDecodeCause {
     },
 }
 
-impl ResultsDecodeCause {
-    /// Move the native refusal out of a decoder error, or give the error back when it
-    /// is not one the JSON decoder raises for a malformed document. Decoder-owned text
-    /// moves with its original admission and is never copied.
-    pub(crate) fn from_error(
-        error: purrdf_sparql_results::Error,
-    ) -> Result<Self, purrdf_sparql_results::Error> {
-        match error {
-            purrdf_sparql_results::Error::Json(cause) => Ok(Self::Json(cause)),
-            purrdf_sparql_results::Error::Format(cause) => Ok(Self::Format(cause)),
-            purrdf_sparql_results::Error::LanguageTag {
-                format,
-                language,
-                cause,
-            } => Ok(Self::LanguageTag {
-                format,
-                language,
-                cause,
-            }),
-            other => Err(other),
-        }
-    }
-}
-
 impl core::fmt::Display for ResultsDecodeCause {
     /// The wording of the decoder error this cause was taken from.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

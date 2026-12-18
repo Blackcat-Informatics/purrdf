@@ -70,7 +70,9 @@ use purrdf_core::{RdfDataset, TrippedGovernor};
 use purrdf_sparql_algebra::Variable;
 
 use crate::governor::StopSignal;
-use crate::remote::{RemoteError, ResolvedBindings, ServiceRequest, ServiceResolver};
+use crate::remote::{
+    RemoteError, ResolvedBindings, ResultsDecodeCause, ServiceRequest, ServiceResolver,
+};
 use crate::service::{ServiceCapabilities, ServiceCapability, ServiceCatalog, ServiceProfile};
 use crate::update::{FetchAdmission, GraphResolveRequest, GraphResolver, LoadError};
 
@@ -1084,26 +1086,39 @@ impl<T: HttpExchange> HttpRemoteQuerySource<T> {
                     ));
                 }
 
-                let remote = match crate::remote::ResultsDecodeCause::from_error(error) {
-                    Ok(cause) => {
-                        // The decoder's own values move into the cause. The endpoint
-                        // text and the cause box are new storage, admitted before
-                        // either is allocated; a refusal is operational.
-                        let live = frame.admitted_bytes();
-                        let admitted = {
-                            let mut memory = Memory::resume(&mut frame, live);
-                            memory.string(endpoint).and_then(|endpoint| {
-                                memory.boxed(cause).map(|cause| (endpoint, cause))
-                            })
-                        };
-                        let (endpoint, cause) = admitted.map_err(|error| {
+                // The decoder's own values move into the cause. The endpoint
+                // text and cause box are new storage under the same frame.
+                let mut retain = |cause| {
+                    let live = frame.admitted_bytes();
+                    let mut memory = Memory::resume(&mut frame, live);
+                    let admitted = memory
+                        .string(endpoint)
+                        .and_then(|endpoint| memory.boxed(cause).map(|cause| (endpoint, cause)));
+                    admitted
+                        .map(|(endpoint, cause)| RemoteError::ResultsDecode { endpoint, cause })
+                        .map_err(|error| {
                             ServiceResolutionError::Operational(
                                 frame.storage_error(error, "SERVICE results decode failure"),
                             )
-                        })?;
-                        RemoteError::ResultsDecode { endpoint, cause }
+                        })
+                };
+                let remote = match error {
+                    purrdf_sparql_results::Error::Json(cause) => {
+                        retain(ResultsDecodeCause::Json(cause))?
                     }
-                    Err(error) => {
+                    purrdf_sparql_results::Error::Format(cause) => {
+                        retain(ResultsDecodeCause::Format(cause))?
+                    }
+                    purrdf_sparql_results::Error::LanguageTag {
+                        format,
+                        language,
+                        cause,
+                    } => retain(ResultsDecodeCause::LanguageTag {
+                        format,
+                        language,
+                        cause,
+                    })?,
+                    error => {
                         // The JSON decoder raises no other lexical refusal for a
                         // malformed document; an unnamed one keeps its rendering.
                         let live = frame.admitted_bytes();

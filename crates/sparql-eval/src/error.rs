@@ -1328,6 +1328,11 @@ mod tests {
         let stopped = TrippedGovernor::Stopped {
             cause: StopCause::Cancelled,
         };
+        let purrdf_sparql_results::Error::Json(decoder_refusal) =
+            purrdf_sparql_results::from_json(b"{").unwrap_err()
+        else {
+            panic!("expected a JSON grammar refusal");
+        };
         let causes = [
             RemoteError::Transport("t".into()),
             RemoteError::Decode("d".into()),
@@ -1363,12 +1368,7 @@ mod tests {
             },
             RemoteError::ResultsDecode {
                 endpoint: "https://example.org/s".into(),
-                cause: Box::new(
-                    crate::remote::ResultsDecodeCause::from_error(
-                        purrdf_sparql_results::from_json(b"{").unwrap_err(),
-                    )
-                    .expect("the JSON grammar refusal is a results decode cause"),
-                ),
+                cause: Box::new(crate::remote::ResultsDecodeCause::Json(decoder_refusal)),
             },
             RemoteError::Forwarded(Box::new(EvalError::internal("forwarded failure"))),
         ];
