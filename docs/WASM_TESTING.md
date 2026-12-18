@@ -158,6 +158,15 @@ a refused write leaves the image bytes unchanged. Run only this named case
 with `node --test --test-name-pattern` against fresh `make wasm-pkg` output.
 Native Rust owns layout validation, masked writes and every refusal.
 
+The exact package case `a refused host value keeps its structured fields in the native cause`
+in `fixed-state-native-cause.test.mjs` checks that a refused host integer, field identifier and
+wrong-kind read each throw an error whose `nativeCauseJson` carries the native
+variant code and its named fields, with the neighbouring valid reads answering
+without a cause. The host values reach native Rust only through the JavaScript
+boundary, so the case runs against fresh `make wasm-pkg` output with `node --test
+--test-name-pattern`. Native Rust owns the declaration refusals and every other
+field of the same error.
+
 ## Audited focused execution
 
 The packaged case `CORS: preflight, echo and Vary with cors; no CORS header and a 405 OPTIONS without`

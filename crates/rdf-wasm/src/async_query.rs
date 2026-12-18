@@ -9434,28 +9434,27 @@ _:e shnex:filterShape [ sh:pattern "^(a)\\1$" ] ; shnex:nodes [ shnex:var "focus
 
 #[cfg(test)]
 mod structured_inspection {
-    use super::OptionsError;
+    use super::HostNetworkProfile;
     use purrdf_hash::error::ErrorValue;
     use purrdf_testkit::error_capture::Capture;
 
-    /// A host option refusal keeps its caller-facing message tagged as a message
-    /// and its error class as a Boolean, not as prose.
+    /// A refused network profile keeps its caller-facing message tagged as a message
+    /// and its error class as a Boolean, not as prose; a valid profile succeeds.
     #[test]
-    fn an_options_refusal_reports_its_message_and_error_class() {
-        for type_error in [true, false] {
-            let refusal = OptionsError {
-                message: "bad option".to_owned(),
-                type_error,
-            };
-            let capture = Capture::read(&refusal);
-            assert_eq!(capture.code, "options");
-            assert!(matches!(
-                capture.field("message"),
-                ErrorValue::Message("bad option")
-            ));
-            assert!(
-                matches!(capture.field("type_error"), ErrorValue::Boolean(flag) if flag == type_error)
-            );
-        }
+    fn a_refused_network_profile_reports_its_message_and_error_class() {
+        assert!(HostNetworkProfile::parse("secure-v1").is_ok());
+        let refusal = HostNetworkProfile::parse("open").expect_err("an unknown profile");
+        let capture = Capture::read(&refusal);
+        assert_eq!(capture.code, "options");
+        assert!(matches!(
+            capture.field("message"),
+            ErrorValue::Message(
+                "query option networkProfile must be \"secure-v1\" or \"v4-unrestricted\", got \"open\""
+            )
+        ));
+        assert!(matches!(
+            capture.field("type_error"),
+            ErrorValue::Boolean(false)
+        ));
     }
 }

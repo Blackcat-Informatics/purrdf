@@ -2881,6 +2881,90 @@ pub(crate) mod tests {
     const DATA: &str = "<http://example.org/alice> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/Person> .\n\
         <http://example.org/alice> <http://example.org/age> \"nope\" .\n";
 
+    /// A shapes graph whose `owl:imports` is not in the table is refused as the import
+    /// class: the kind label, the IRIs and the engine's message stay fields, and the
+    /// same graph with its import supplied validates.
+    #[test]
+    fn an_unresolved_owl_import_is_refused_as_the_import_class_with_its_iris() {
+        use purrdf_hash::error::ErrorValue;
+        use purrdf_testkit::error_capture::{Capture, Event};
+        const MISSING: &str = "http://example.org/missing";
+        let shapes = format!(
+            "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n\
+             <http://example.org/shapes> a owl:Ontology ; owl:imports <{MISSING}> .\n{SHAPES}"
+        );
+        let error = validate_to_sarif_impl(&shapes, None, DATA, None, &[], &[], None)
+            .expect_err("the import is not in the table");
+        let JobOutcome::Refused(refusal) = error.into_outcome() else {
+            panic!("an import refusal is kept as a refusal, not flattened into a failure");
+        };
+        let seen = Capture::read(&refusal);
+        assert_eq!(seen.code, "shacl-refusal-import");
+        let import = seen.child("cause");
+        assert_eq!(import.code, "shacl-import");
+        assert!(matches!(
+            import.field("kind"),
+            ErrorValue::Text("unresolved-import")
+        ));
+        assert!(
+            import
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::Value(None, ErrorValue::Iri(MISSING)))),
+            "the unresolved IRI is a list entry: {:?}",
+            import.events
+        );
+        assert!(
+            matches!(import.field("message"), ErrorValue::Message(text) if text.contains(MISSING))
+        );
+        assert_eq!(import.child("native").code, "job");
+
+        let document = format!("<{MISSING}> a <http://www.w3.org/2002/07/owl#Ontology> .\n");
+        validate_to_sarif_impl(
+            &shapes,
+            None,
+            DATA,
+            None,
+            &[MISSING.to_owned()],
+            &[document],
+            None,
+        )
+        .expect("the import table resolves the closure");
+    }
+
+    /// A product request over a document that is not Turtle is refused before any
+    /// admission dimension applies: the product class keeps an absent dimension and
+    /// code beside the message, and a valid shapes graph packs.
+    #[test]
+    fn a_product_request_over_malformed_shapes_is_refused_as_the_product_class() {
+        use purrdf_hash::error::ErrorValue;
+        use purrdf_testkit::error_capture::Capture;
+        let mut control =
+            purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None);
+        let packed = pack_product_request(SHAPES, None, &[], &[], None, None, &mut control);
+        assert!(packed.is_ok(), "a valid shapes graph packs");
+        let refusal = pack_product_request(
+            "this is not turtle",
+            None,
+            &[],
+            &[],
+            None,
+            None,
+            &mut control,
+        )
+        .expect_err("the document is not a shapes graph");
+        let JobOutcome::Refused(refused) = ShaclProductRefusal::from(refusal).into_outcome() else {
+            panic!("a product refusal is kept as a refusal");
+        };
+        let seen = Capture::read(&refused);
+        assert_eq!(seen.code, "shacl-refusal-product");
+        let product = seen.child("cause");
+        assert_eq!(product.code, "shacl-product");
+        assert!(matches!(product.field("dimension"), ErrorValue::Absent));
+        assert!(matches!(product.field("code"), ErrorValue::Absent));
+        assert!(matches!(product.field("message"), ErrorValue::Message(text) if !text.is_empty()));
+    }
+
     #[test]
     fn validate_emits_sarif_2_1_0() {
         let sarif = validate_to_sarif_impl(SHAPES, None, DATA, None, &[], &[], None)

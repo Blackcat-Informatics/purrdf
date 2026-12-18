@@ -160,6 +160,10 @@ const CASES: &[(&str, &[&str])] = &[
         &["fixed state 64-bit fields cross the host boundary exactly as BigInt"],
     ),
     (
+        "fixed-state-native-cause.test.mjs",
+        &["a refused host value keeps its structured fields in the native cause"],
+    ),
+    (
         "trap-poison.test.mjs",
         &["a trap that is not a panic, in a synchronous call, poisons every entry point"],
     ),

@@ -1732,4 +1732,61 @@ mod tests {
         assert_eq!(serialize.code(), SERIALIZE_CODE);
         assert_eq!(failure(&serialize), FailureCode::Evaluation);
     }
+
+    /// An operation whose query does not parse fails with a job error that keeps its
+    /// kind and its native diagnostic as fields, and the same operation over a valid
+    /// query succeeds.
+    #[test]
+    fn a_query_that_does_not_parse_fails_with_a_job_error_of_kind_error() {
+        use purrdf_testkit::error_capture::Capture;
+        let engine = Rc::new(NativeSparqlEngine::new());
+        let frozen = crate::dataset::Dataset::parse(
+            "<http://example.org/s> <http://example.org/p> <http://example.org/o> .\n",
+            "ntriples",
+            None,
+            None,
+            None,
+        )
+        .expect("parses")
+        .view()
+        .freeze()
+        .expect("freezes");
+        let run = JobRun::offline(None);
+        assert!(
+            dividing(
+                AsyncOperationKind::Query,
+                &engine,
+                &frozen,
+                "SELECT ?s WHERE { ?s ?p ?o }",
+                DivisionPolicy::xsd_default(),
+            )
+            .execute(&run)
+            .is_ok()
+        );
+        let Err(error) = dividing(
+            AsyncOperationKind::Query,
+            &engine,
+            &frozen,
+            "SELEKT ?s WHERE { ?s ?p ?o }",
+            DivisionPolicy::xsd_default(),
+        )
+        .execute(&run) else {
+            panic!("the query does not parse");
+        };
+        let seen = Capture::read(&error);
+        assert_eq!(seen.code, "job");
+        assert_eq!(seen.child("kind").code, "job-error");
+        assert!(
+            matches!(
+                seen.field("execution_receipt"),
+                purrdf_hash::error::ErrorValue::Text(receipt) if !receipt.is_empty()
+            ),
+            "a failed run carries the coordinates it executed under"
+        );
+        assert!(matches!(
+            seen.field("native_canonical_cause"),
+            purrdf_hash::error::ErrorValue::Absent
+        ));
+        assert_eq!(error.code(), "native-sparql-query-parse");
+    }
 }
