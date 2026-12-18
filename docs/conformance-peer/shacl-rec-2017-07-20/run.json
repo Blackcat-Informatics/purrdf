@@ -1,0 +1,26 @@
+{
+  "slice": "shacl10/w3c",
+  "upstreamRevision": "b59a977a336fd7e99a1312318923fc2ceaca7ba8",
+  "profile": "shacl-rec-2017-07-20",
+  "engineProfile": "shacl-20170720",
+  "freezeReceipt": "scripts/conformance-frozen/vectors-shacl.sha256",
+  "freezeReceiptSha256": "70f57cc317f405ced56fe0e1437192bb8880bcc0dac54a29ec365078d4aff0eb",
+  "engineIdentity": {
+    "pinsSha256": "710adf044c6b41af079e703b9b532c8e4f4c53778a0d66bbd7b08b873810f9a1",
+    "jenaArchiveSha256": "14c12ef4aa2f0078a473be4b10b015e0e0b85e767d6867e8581679de8fec3f6e",
+    "jdkArchiveSha256": "e4446ff06a276155697597cc0f1b15da004ff083f4964a35271ecee567177370",
+    "requirementsSha256": "640d0f88d19e46c6c272af87ce22904bdc0105913b71c7ec119e8d950c6446c9",
+    "adapters": {
+      "jena-6.2.0": "b45ee27ccfaa69bf49551c02e2a206ffc9ecfaa57240353a1f7fc107f40b52e0",
+      "pyshacl-0.40.1": "eafbc0fca38fac083eaa01327482b90479ef82ce004afe8e9bd9d946c94f4d92"
+    },
+    "launches": {
+      "jena-6.2.0": "1ac34153f33a51260de5081473e0ce1d3d60e18750b89024e96dd0f39c937f9a",
+      "pyshacl-0.40.1": "5d2ca4984f4ba6dacec49fc6edfeb807ba10d61642c10da379571fc0515e6e14"
+    },
+    "shimSources": {
+      "JenaAdapter.java": "c70ba64848a9781009aa0fdaf47ed6a58d4b6dd904d56c896152424afaf1a282",
+      "pyshacl_adapter.py": "eafbc0fca38fac083eaa01327482b90479ef82ce004afe8e9bd9d946c94f4d92"
+    }
+  }
+}

@@ -1408,9 +1408,9 @@ pub struct PeerOutcome {
 ///
 /// An adapter receives each case of an exported slice with the absolute path
 /// of its manifest, whose bytes [`replay`] has already checked against the
-/// pinned digest. It runs the case its own way, against the case's declared
-/// expectation, and reports an outcome. It reads the manifest itself; nothing
-/// of PurRDF's grading is shared with it.
+/// pinned digest. The adapter reads the manifest, executes the case with its
+/// engine and grades that engine's outcome against the declared expectation.
+/// It uses the native case record to identify and verify the fixture.
 pub trait PeerAdapter {
     /// The engine's name.
     fn engine(&self) -> &str;

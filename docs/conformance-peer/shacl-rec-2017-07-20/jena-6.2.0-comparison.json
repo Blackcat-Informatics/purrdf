@@ -1,0 +1,74 @@
+[
+  {
+    "case": "core/property/uniqueLang-001",
+    "kind": "grade",
+    "nativeObserved": "report:nonconforming",
+    "nativeGrade": "pass",
+    "peerObserved": "report:nonconforming",
+    "peerGrade": "fail",
+    "reason": "result multiset mismatch:\n  expected x1, produced x0: (\"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#InvalidInstance1>\", Some(\"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#testProperty>\"), None, \"<http://www.w3.org/ns/shacl#UniqueLangConstraintComponent>\", \"<http://www.w3.org/ns/shacl#Violation>\", \"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#TestShape-testProperty>\")\n  expected x2, produced x0: (\"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#InvalidInstance2>\", Some(\"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#testProperty>\"), None, \"<http://www.w3.org/ns/shacl#UniqueLangConstraintComponent>\", \"<http://www.w3.org/ns/shacl#Violation>\", \"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#TestShape-testProperty>\")\n  expected x0, produced x1: (\"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#InvalidInstance1>\", Some(\"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#testProperty>\"), Some(\"\\\"Myself\\\"@en\"), \"<http://www.w3.org/ns/shacl#UniqueLangConstraintComponent>\", \"<http://www.w3.org/ns/shacl#Violation>\", \"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#TestShape-testProperty>\")\n  expected x0, produced x1: (\"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#InvalidInstance2>\", Some(\"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#testProperty>\"), Some(\"\\\"I\\\"@en\"), \"<http://www.w3.org/ns/shacl#UniqueLangConstraintComponent>\", \"<http://www.w3.org/ns/shacl#Violation>\", \"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#TestShape-testProperty>\")\n  expected x0, produced x1: (\"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#InvalidInstance2>\", Some(\"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#testProperty>\"), Some(\"\\\"Ich\\\"@de\"), \"<http://www.w3.org/ns/shacl#UniqueLangConstraintComponent>\", \"<http://www.w3.org/ns/shacl#Violation>\", \"<http://datashapes.org/sh/tests/core/property/uniqueLang-001.test#TestShape-testProperty>\")"
+  },
+  {
+    "case": "sparql/pre-binding/pre-binding-006",
+    "kind": "grade",
+    "nativeObserved": "refused",
+    "nativeGrade": "pass",
+    "peerObserved": "report:nonconforming",
+    "peerGrade": "fail",
+    "reason": "suite expects sht:Failure but the engine validated successfully"
+  },
+  {
+    "case": "sparql/pre-binding/unsupported-sparql-001",
+    "kind": "grade",
+    "nativeObserved": "refused",
+    "nativeGrade": "pass",
+    "peerObserved": "report:conforms",
+    "peerGrade": "fail",
+    "reason": "suite expects sht:Failure but the engine validated successfully"
+  },
+  {
+    "case": "sparql/pre-binding/unsupported-sparql-002",
+    "kind": "grade",
+    "nativeObserved": "refused",
+    "nativeGrade": "pass",
+    "peerObserved": "report:nonconforming",
+    "peerGrade": "fail",
+    "reason": "suite expects sht:Failure but the engine validated successfully"
+  },
+  {
+    "case": "sparql/pre-binding/unsupported-sparql-003",
+    "kind": "grade",
+    "nativeObserved": "refused",
+    "nativeGrade": "pass",
+    "peerObserved": "report:conforms",
+    "peerGrade": "fail",
+    "reason": "suite expects sht:Failure but the engine validated successfully"
+  },
+  {
+    "case": "sparql/pre-binding/unsupported-sparql-004",
+    "kind": "grade",
+    "nativeObserved": "refused",
+    "nativeGrade": "pass",
+    "peerObserved": "report:conforms",
+    "peerGrade": "fail",
+    "reason": "suite expects sht:Failure but the engine validated successfully"
+  },
+  {
+    "case": "sparql/pre-binding/unsupported-sparql-005",
+    "kind": "grade",
+    "nativeObserved": "refused",
+    "nativeGrade": "pass",
+    "peerObserved": "crash",
+    "peerGrade": "fail",
+    "reason": "the engine returned crash (org.apache.jena.sparql.syntax.syntaxtransform.QueryScopeException)"
+  },
+  {
+    "case": "sparql/pre-binding/unsupported-sparql-006",
+    "kind": "grade",
+    "nativeObserved": "refused",
+    "nativeGrade": "pass",
+    "peerObserved": "crash",
+    "peerGrade": "fail",
+    "reason": "the engine returned crash (org.apache.jena.sparql.syntax.syntaxtransform.QueryScopeException)"
+  }
+]

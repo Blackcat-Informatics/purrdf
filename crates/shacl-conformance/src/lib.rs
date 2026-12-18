@@ -218,6 +218,8 @@ pub struct W3cCase {
     pub id: String,
     /// Manifest section, e.g. `core/node`.
     pub section: String,
+    /// File declaring the validation entry and its expected result.
+    pub manifest_path: PathBuf,
     /// File containing the shapes graph.
     pub shapes_path: PathBuf,
     /// File containing the data graph.
@@ -574,6 +576,7 @@ pub fn parse_entry(
     Some(W3cCase {
         id,
         section,
+        manifest_path: manifest_path.to_owned(),
         shapes_path,
         data_path,
         shapes_graph_iri,
@@ -729,6 +732,11 @@ fn expected_multiset(g: &RdfDataset, report_node: &Term) -> Multiset {
 /// A graph with no, or more than one, `sh:ValidationReport`, or one whose `sh:conforms`
 /// is not a boolean.
 pub fn report_graph_outcome(report: &RdfDataset) -> Result<(bool, Multiset), String> {
+    let (root, conforms) = report_graph_root(report)?;
+    Ok((conforms, expected_multiset(report, &root)))
+}
+
+fn report_graph_root(report: &RdfDataset) -> Result<(Term, bool), String> {
     let roots = native_quads(
         report,
         None,
@@ -742,16 +750,38 @@ pub fn report_graph_outcome(report: &RdfDataset) -> Result<(bool, Multiset), Str
             roots.len()
         ));
     };
-    let conforms = match object(report, root, sh::CONFORMS) {
-        Some(Term::Literal(l)) if l.value() == "true" => true,
-        Some(Term::Literal(l)) if l.value() == "false" => false,
-        other => {
-            return Err(format!(
-                "the report's sh:conforms is not a boolean: {other:?}"
-            ));
-        }
+    let values = objects(report, root, sh::CONFORMS);
+    let [Term::Literal(value)] = values.as_slice() else {
+        return Err("the report's sh:conforms must have one boolean value".to_owned());
     };
-    Ok((conforms, expected_multiset(report, root)))
+    if value.datatype().as_str() != purrdf_xsd::datatype::XSD_BOOLEAN {
+        return Err("the report's sh:conforms must be an xsd:boolean".to_owned());
+    }
+    let conforms = purrdf_xsd::simple::read_boolean(value.value()).map_err(str::to_owned)?;
+    Ok((root.clone(), conforms))
+}
+
+#[cfg(test)]
+mod report_graph_tests {
+    use super::{report_graph_outcome, sh};
+    use purrdf_xsd::datatype::XSD_BOOLEAN;
+
+    #[test]
+    fn report_conformance_requires_a_single_typed_boolean() {
+        let outcome = |value: &str| {
+            let text = format!(
+                "@prefix sh: <{}> . [] a sh:ValidationReport; sh:conforms {value} .",
+                sh::NS
+            );
+            let dataset = purrdf_rdf::parse_dataset(text.as_bytes(), "text/turtle", None)
+                .expect("valid RDF syntax");
+            report_graph_outcome(&dataset)
+        };
+        let typed_alternate = format!("\"0\"^^<{XSD_BOOLEAN}>");
+        assert!(!outcome(&typed_alternate).expect("valid report").0);
+        assert!(outcome("\"false\"").is_err());
+        assert!(outcome("true, false").is_err());
+    }
 }
 
 /// Prove every `.ttl` under `af/` is REACHED by a manifest, so the corpus on disk

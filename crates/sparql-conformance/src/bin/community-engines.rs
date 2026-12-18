@@ -11,6 +11,8 @@
 //!   runs every applicable case and profile through each acquired engine. Each
 //!   engine gets a subdirectory with `records.json`, `earl.nt`, `scoreboard.txt`,
 //!   `evidence.json` and `run.json`.
+//! * `community-engines replay-shacl WORKSPACE ENGINE_DIRECTORY NEW_OUTPUT_DIRECTORY`
+//!   replays the committed SHACL 2017 W3C case inventory through each engine.
 //!
 //! A `run` first drives each adapter with the written integers `"01"` and `"1"`
 //! and refuses an adapter that answers them as one value, before it reads the
@@ -28,6 +30,9 @@ use purrdf_iri::vocab::{earl, rdfs};
 use purrdf_lex::json::{self, Value, record::ToJson};
 use purrdf_sparql_conformance::community::{Corpus, earl_report};
 use purrdf_sparql_conformance::engines::{self, Engine, Engines, Triage};
+
+#[path = "community-engines/shacl_replay.rs"]
+mod shacl_replay;
 
 const ASSERTED_BY: &str = "http://example.org/community/runner/community-engines";
 const SUBJECT: &str = "http://example.org/community/subject/";
@@ -188,10 +193,14 @@ fn main() -> ExitCode {
         (Some("run"), [corpus, engine_directory, triage, output]) => {
             run(corpus, engine_directory, triage, output)
         }
+        (Some("replay-shacl"), [workspace, engine_directory, output]) => {
+            shacl_replay::run(workspace, engine_directory, output)
+        }
         _ => {
             eprintln!(
                 "usage: community-engines acquire PIN_DIRECTORY NEW_ENGINE_DIRECTORY\n       \
-                 community-engines run CORPUS ENGINE_DIRECTORY TRIAGE_FILE NEW_OUTPUT_DIRECTORY"
+                 community-engines run CORPUS ENGINE_DIRECTORY TRIAGE_FILE NEW_OUTPUT_DIRECTORY\n       \
+                 community-engines replay-shacl WORKSPACE ENGINE_DIRECTORY NEW_OUTPUT_DIRECTORY"
             );
             return ExitCode::from(2);
         }

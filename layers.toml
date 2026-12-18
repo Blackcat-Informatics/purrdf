@@ -516,6 +516,7 @@ deps = [
     "purrdf-hash",
     "purrdf-iri",
     "purrdf-lex",
+    "purrdf-shacl-conformance",
     "purrdf-shapes",
     "purrdf-sparql-algebra",
     "purrdf-sparql-eval",

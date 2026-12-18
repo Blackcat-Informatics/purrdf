@@ -383,8 +383,53 @@ and grades it `unattempted`, and `compare` lists every case the two results do
 not agree on, as described above. Both carry the export's coverage: the replayed
 result keeps the record, and a comparison in which either side is unreconciled
 is marked unreconciled, so an empty list of disagreements is agreement on the
-cases compared and not on every case of the slice. No peer engine is wired to the interface, so
-the inventory holds no peer result.
+cases compared and not on every case of the slice.
+
+### SHACL Recommendation peer replay
+
+The peer run replays the 120 W3C cases in `shacl10/w3c` under the
+[SHACL Recommendation of 20 July 2017](https://www.w3.org/TR/2017/REC-shacl-20170720/).
+The vendored W3C suite revision is
+`b59a977a336fd7e99a1312318923fc2ceaca7ba8`. SHACL Advanced Features and the
+unlisted proposed case have separate slices outside this Recommendation run.
+Each case record pins the file that declares the expectation. When the shapes
+or data live in companion files, replay checks each file against the frozen
+corpus receipt. The same digest check covers inputs embedded in the declaring
+file. [Suite freeze receipt](../scripts/conformance-frozen/vectors-shacl.sha256)
+
+Replay passes only execution inputs to each peer process. The runner grades
+the returned report against the manifest using the native harness's
+conformance flag, result multiset and required message sets. A validation
+refusal can satisfy `sht:Failure`. A crash or timeout fails the
+case. If an engine does not declare validation under the dated profile, its
+case is inapplicable and the record names the missing capability.
+
+Acquire the independent engines using the
+[pinned acquisition commands](../corpora/community/engines/README.md), then
+run the replay from the workspace root with a fresh output directory.
+
+```bash
+cargo run --locked -p purrdf-sparql-conformance --bin community-engines -- \
+  replay-shacl . ENGINE_DIRECTORY NEW_OUTPUT_DIRECTORY
+```
+
+The run writes `native.tsv` and a case inventory for each peer.
+`scoreboard.tsv` reconciles the grades and observed refusals with the case
+IDs. Each peer's comparison lists its disagreements with PurRDF by case ID.
+`run.json` records the suite and profile pins, the freeze receipt digest,
+and the acquired engine identities. Launch digests include absolute paths
+and depend on the acquisition directory.
+
+| Engine | Discovered | Applicable | Attempted | Pass | Fail | XFAIL | XPASS | Skipped | Unattempted | Inapplicable | Refusals |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PurRDF 5.1.2 | 120 | 120 | 120 | 120 | 0 | 0 | 0 | 0 | 0 | 0 | 7 |
+| Apache Jena 6.2.0 | 120 | 120 | 120 | 112 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+| pySHACL 0.40.1 | 120 | 120 | 120 | 117 | 3 | 0 | 0 | 0 | 0 | 0 | 7 |
+
+The differences include validation refusals expected by the suite, result
+multiset and conformance-flag mismatches, and exceptions. The peer run is
+report-only.
+[Case inventories and per-engine comparisons](conformance-peer/shacl-rec-2017-07-20)
 
 ## Scoreboard (per engine)
 

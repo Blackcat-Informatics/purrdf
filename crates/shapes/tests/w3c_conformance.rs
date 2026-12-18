@@ -167,7 +167,7 @@ fn graded() -> &'static [Graded] {
                     first_party: tc.first_party,
                     result,
                     observed,
-                    file: tc.shapes_path.clone(),
+                    file: tc.manifest_path.clone(),
                     profile: tc.profile.id(),
                 }
             })
@@ -413,7 +413,7 @@ fn w3c_shacl_proposed_unincluded_files() {
                 revision: W3C_SUITE_COMMIT,
                 profile: tc.profile.id(),
             },
-            &purrdf_testkit::cases::pin(&tc.shapes_path),
+            &purrdf_testkit::cases::pin(&tc.manifest_path),
             tc.id.clone(),
         )
         .kind("sht:Validate")

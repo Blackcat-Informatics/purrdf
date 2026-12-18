@@ -1,0 +1,4 @@
+engine	discovered	applicable	attempted	passed	failed	xfail	xpass	skipped	unattempted	inapplicable	refusals
+PurRDF	120	120	120	120	0	0	0	0	0	0	7
+jena-6.2.0	120	120	120	112	8	0	0	0	0	0	0
+pyshacl-0.40.1	120	120	120	117	3	0	0	0	0	0	7

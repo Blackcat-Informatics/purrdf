@@ -195,7 +195,7 @@ fn grade_report_details(tc: &W3cCase, report: &ValidationReport) -> Result<(), S
     // Each expected result that states messages claims one produced result with
     // the same tuple whose message set is EXACTLY the expected set; a claimed
     // result is not claimed twice, so two expected results need two produced ones.
-    let mut unclaimed: Vec<(Tuple, BTreeSet<String>)> = report
+    let carried = report
         .results
         .iter()
         .map(|r| {
@@ -208,23 +208,7 @@ fn grade_report_details(tc: &W3cCase, report: &ValidationReport) -> Result<(), S
             )
         })
         .collect();
-    for (tuple, messages) in &tc.expected_messages {
-        let Some(position) = unclaimed
-            .iter()
-            .position(|(produced, carried)| produced == tuple && carried == messages)
-        else {
-            let produced: Vec<&BTreeSet<String>> = unclaimed
-                .iter()
-                .filter(|(produced, _)| produced == tuple)
-                .map(|(_, carried)| carried)
-                .collect();
-            return Err(format!(
-                "no produced result {tuple:?} carries exactly the expected sh:resultMessage \
-                 set {messages:?}; the results with that tuple carry {produced:?}"
-            ));
-        };
-        unclaimed.swap_remove(position);
-    }
+    grade_messages(&tc.expected_messages, carried)?;
     // The same claim for result annotations.
     let mut unclaimed: Vec<(Tuple, BTreeSet<(String, String)>)> = report
         .results
@@ -252,6 +236,62 @@ fn grade_report_details(tc: &W3cCase, report: &ValidationReport) -> Result<(), S
         unclaimed.swap_remove(position);
     }
     grade_details(&tc.expected_details, &report.results)
+}
+
+fn grade_messages(
+    expected: &[(Tuple, BTreeSet<String>)],
+    mut unclaimed: Vec<(Tuple, BTreeSet<String>)>,
+) -> Result<(), String> {
+    for (tuple, messages) in expected {
+        let Some(position) = unclaimed
+            .iter()
+            .position(|(produced, carried)| produced == tuple && carried == messages)
+        else {
+            let produced: Vec<&BTreeSet<String>> = unclaimed
+                .iter()
+                .filter(|(produced, _)| produced == tuple)
+                .map(|(_, carried)| carried)
+                .collect();
+            return Err(format!(
+                "no produced result {tuple:?} carries exactly the expected sh:resultMessage \
+                 set {messages:?}; the results with that tuple carry {produced:?}"
+            ));
+        };
+        unclaimed.swap_remove(position);
+    }
+    Ok(())
+}
+
+/// Grade a serialized report for the SHACL 2017 Recommendation suite.
+///
+/// Compare conformance, result tuples and any messages required by the manifest
+/// using the same rules as the native harness. The graph must agree with the
+/// caller's separately reported conformance flag.
+///
+/// # Errors
+/// Refuses a malformed report, a mismatch, or a manifest requiring report
+/// annotations, nested details or conformance-disallow parameters.
+pub fn grade_rec_report_graph(
+    case: &W3cCase,
+    report: &purrdf_rdf::RdfDataset,
+    observed_conforms: bool,
+) -> Result<(), String> {
+    if !case.conformance_disallows.is_empty()
+        || !case.expected_annotations.is_empty()
+        || !case.expected_details.is_empty()
+    {
+        return Err("the manifest requires report fields outside this grader's profile".to_owned());
+    }
+    let (root, conforms) = super::report_graph_root(report)?;
+    if conforms != observed_conforms {
+        return Err("the report graph and the reply disagree on conformance".to_owned());
+    }
+    grade(
+        &case.expected,
+        Ok((conforms, super::expected_multiset(report, &root))),
+    )?;
+    let carried = super::expected_result_messages(report, &root);
+    grade_messages(&case.expected_messages, carried)
 }
 
 /// Whether the produced result `p` carries the expected result `e`: the same

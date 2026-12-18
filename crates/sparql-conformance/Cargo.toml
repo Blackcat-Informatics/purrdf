@@ -48,6 +48,7 @@ purrdf-testkit = { workspace = true }
 # under test, and the unpublished kit that owns report and outcome grading.
 purrdf-conformance-kit = { workspace = true }
 purrdf-shapes = { workspace = true }
+purrdf-shacl-conformance = { workspace = true }
 purrdf-validate = { workspace = true }
 purrdf-lex = { workspace = true }
 
