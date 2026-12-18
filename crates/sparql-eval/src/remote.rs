@@ -306,6 +306,14 @@ impl purrdf_hash::error::StructuredError for ResultsDecodeCause {
     }
 }
 
+purrdf_hash::error_sources!(
+    ResultsDecodeCause,
+    patterns
+        Self::Json(cause) => cause,
+        Self::Format(cause) => cause,
+        Self::LanguageTag { cause, .. } => cause,
+);
+
 impl purrdf_hash::error::StructuredError for RemoteError {
     purrdf_hash::error_visit! {
         Transport(message) => "service-transport" { "message" => Message(message) },
@@ -390,7 +398,13 @@ impl core::fmt::Display for RemoteError {
     }
 }
 
-purrdf_hash::error_sources!(RemoteError, patterns Self::UnknownStackFloor { cause, .. } => cause);
+purrdf_hash::error_sources!(
+    RemoteError,
+    patterns
+        Self::UnknownStackFloor { cause, .. } => cause,
+        Self::ResultsDecode { cause, .. } => cause.as_ref(),
+        Self::Forwarded(cause) => cause.as_ref(),
+);
 
 /// The one spelling of the message for a `SERVICE` that had no remote query source.
 pub(crate) struct NoSourceText<'a>(pub(crate) &'a str);

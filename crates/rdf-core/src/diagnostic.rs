@@ -554,22 +554,29 @@ impl RdfDiagnostic {
     /// The diagnostic and cause are resident allocations.
     ///
     /// # Errors
-    /// Returns the storage refusal when the cause or its attachment cannot be
-    /// allocated; the diagnostic is not returned without its cause.
-    pub fn from_native_error(
-        code: impl Into<String>,
-        message: impl Into<String>,
+    /// Returns a storage refusal if diagnostic text, the cause or its
+    /// attachment cannot be allocated.
+    pub fn from_native_error<'text>(
+        code: impl Into<std::borrow::Cow<'text, str>>,
+        message: impl Into<std::borrow::Cow<'text, str>>,
         error: impl purrdf_hash::error::NativeError + 'static,
     ) -> Result<Self, purrdf_lex::allocation::StorageError> {
-        let diagnostic = Self::error(code, message);
-        let mut resident = purrdf_lex::allocation::Resident;
-        let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+        use purrdf_lex::allocation::{Memory, Resident};
+        use std::borrow::Cow;
+
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut into_text = |text: Cow<'_, str>| match text {
+            Cow::Borrowed(text) => memory.string(text),
+            Cow::Owned(text) => {
+                memory.add_bytes(text.capacity())?;
+                Ok(text)
+            }
+        };
+        let diagnostic = Self::error(into_text(code.into())?, into_text(message.into())?);
         let boxed: Box<dyn purrdf_hash::error::NativeError> = memory.boxed(error)?;
-        let cause = purrdf_lex::allocation::SharedOwned::try_from_admitted(
-            boxed,
-            purrdf_lex::allocation::Resident,
-        )
-        .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)?;
+        let cause = purrdf_lex::allocation::SharedOwned::try_from_admitted(boxed, Resident)
+            .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)?;
         diagnostic.with_native_cause(cause, &mut memory)
     }
 
@@ -577,14 +584,17 @@ impl RdfDiagnostic {
     /// message.
     ///
     /// # Fallback
-    /// When the cause cannot be attached, the diagnostic reports the storage
-    /// refusal through [`From<StorageError>`] and does not retain the native cause.
-    pub fn from_native_cause(
-        code: impl Into<String>,
+    /// When the cause cannot be rendered or attached, the diagnostic reports
+    /// the refusal through [`From<StorageError>`].
+    pub fn from_native_cause<'text>(
+        code: impl Into<std::borrow::Cow<'text, str>>,
         error: impl purrdf_hash::error::NativeError + 'static,
     ) -> Self {
-        let message = error.to_string();
-        Self::from_native_error(code, message, error).unwrap_or_else(Self::from)
+        let message = purrdf_lex::allocation::Memory::new(&mut purrdf_lex::allocation::Resident)
+            .format(&error);
+        message
+            .and_then(|message| Self::from_native_error(code, message, error))
+            .unwrap_or_else(Self::from)
     }
 
     /// Attach an already admitted native cause through this diagnostic's owner.

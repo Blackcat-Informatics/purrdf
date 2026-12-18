@@ -958,7 +958,7 @@ mod tests {
     /// neighbour is accepted and leaves nothing admitted.
     #[test]
     fn a_refused_base_iri_leaves_only_its_own_storage_admitted() {
-        use super::ValidationError;
+        use super::{SyntaxReason, ValidationError};
         use purrdf_lex::allocation::{Admission, Memory, StorageError};
         struct Capped(usize);
         impl Admission for Capped {
@@ -989,6 +989,13 @@ mod tests {
         assert_eq!(memory.admitted_bytes(), 0);
 
         let relative = with_base("relative/");
+        let diagnostic = relative.validate().expect_err("relative base");
+        assert_eq!(
+            diagnostic.owned_bytes(),
+            diagnostic.owned_text_bytes().and_then(|text| text
+                .checked_add(size_of::<SyntaxReason>())?
+                .checked_add(size_of::<purrdf_iri::IriError>()))
+        );
         let (mut refused, mut iri) = (0, 0);
         for maximum in 0..2048 {
             let mut capped = Capped(maximum);

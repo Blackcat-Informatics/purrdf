@@ -483,8 +483,12 @@ impl Workspace {
                             item.mac.bang_token.span.byte_range().start,
                         ))
                     {
-                        self.errors_seen
-                            .macro_item(context.package, place.file, item);
+                        self.errors_seen.macro_item(
+                            context.package,
+                            place.module,
+                            place.file,
+                            item,
+                        );
                     }
                     if let Some(ident) = &item.ident {
                         let exported = item

@@ -2778,13 +2778,13 @@ impl purrdf_hash::error::StructuredError for ShaclRefusal {
     purrdf_hash::error_visit! {
         Product(cause) => "shacl-refusal-product" { "cause" => Cause(cause) },
         Import(cause) => "shacl-refusal-import" { "cause" => Cause(cause) },
-        Execution(original, message) => "shacl-refusal-execution" {
+        Execution(original, receipt) => "shacl-refusal-execution" {
             "original" => Cause(&**original),
-            "message" => Message(message),
+            "execution_receipt" => Text(receipt),
         },
-        Canonical(original, message) => "shacl-refusal-canonical" {
+        Canonical(original, json) => "shacl-refusal-canonical" {
             "original" => Cause(&**original),
-            "message" => Message(message),
+            "canonicalization_json" => Text(json),
         },
     }
 }

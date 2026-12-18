@@ -55,6 +55,13 @@ impl IriTermReason {
             Self::Relative => None,
         }
     }
+
+    const fn owned_box_bytes(&self) -> usize {
+        match self {
+            Self::Validation { .. } => size_of::<purrdf_iri::IriError>(),
+            Self::Relative => 0,
+        }
+    }
 }
 
 impl purrdf_hash::error::StructuredError for IriTermReason {
@@ -474,11 +481,14 @@ impl ParseError {
     #[must_use]
     pub fn owned_bytes(&self) -> Option<usize> {
         let cause_bytes = match self {
-            Self::Iri {
-                reason: IriTermReason::Validation { .. },
-                ..
-            } => size_of::<purrdf_iri::IriError>(),
-            Self::Syntax { .. } => size_of::<SyntaxReason>(),
+            Self::Iri { reason, .. } => reason.owned_box_bytes(),
+            Self::Syntax { reason, .. } => {
+                let nested = match reason.as_ref() {
+                    SyntaxReason::Iri(reason) => reason.owned_box_bytes(),
+                    _ => 0,
+                };
+                size_of::<SyntaxReason>().checked_add(nested)?
+            }
             _ => 0,
         };
         self.owned_text_bytes()?.checked_add(cause_bytes)
@@ -505,13 +515,14 @@ impl ParseError {
     ///
     /// This is the source-tracing seam: the lexer keeps a cheap byte offset on
     /// the happy path, and the line/column table is built here, on the error
-    /// path only. `None` for variants without a byte offset.
+    /// path only. Returns `None` when the error has no byte offset or the
+    /// source position exceeds the representable range.
     ///
     /// [`Position`]: purrdf_iri::Position
     #[must_use]
     pub fn locate(&self, src: &str) -> Option<purrdf_iri::Position> {
-        self.byte_offset()
-            .map(|at| purrdf_iri::LineIndex::new(src).locate(src, at))
+        let at = self.byte_offset()?;
+        purrdf_iri::LineIndex::new(src).try_locate(src, at).ok()
     }
 }
 

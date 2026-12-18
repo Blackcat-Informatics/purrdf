@@ -495,6 +495,9 @@ fn an_undecodable_results_document_keeps_the_decoders_native_refusal() {
         matches!(json.kind(), purrdf_lex::json::ErrorKind::Expected(_)),
         "{json:?}"
     );
+    let decoder = std::error::Error::source(&refused).expect("decoder cause");
+    let native = decoder.source().expect("native JSON refusal");
+    assert_eq!(native.downcast_ref::<purrdf_lex::json::Error>(), Some(json));
     assert!(
         refused
             .to_string()

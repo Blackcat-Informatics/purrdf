@@ -7582,30 +7582,34 @@ fn admit_structure_with_memory<const CONTEXTUAL: bool>(
 ) -> Result<(), EvaluationFailure> {
     crate::stack::height::admit_query_with_memory(query, memory)?;
     crate::user_fn::validate_standard_algebra_with_memory(query_pattern(query), memory)?;
-    let validation = if CONTEXTUAL {
-        query.validate_with_memory(memory)
-    } else {
-        query.validate_ordinary_with_memory(memory)
-    };
-    validation.map_err(|error| match error {
-        purrdf_sparql_algebra::ValidationError::Storage(error) => memory
-            .admission_mut()
-            .storage_error(error, "prepared algebra validation")
-            .into(),
-        error => {
-            let diagnostic = EvaluationFailure::native_diagnostic(
-                "native-sparql-algebra",
-                &error,
-                memory.admission_mut().workspace(),
-            );
-            // The rendering owns its own storage; the refusal's admitted text and
-            // box die here. A refused refund keeps its conservative grant.
-            let retained = error.owned_bytes();
-            drop(error);
-            let _ = memory.release_bytes(retained);
-            diagnostic
+    // The validation walk owns no part of the query. Its frame can move the
+    // refusal's storage into the diagnostic without recharging or retaining
+    // the caller's other allocations.
+    let mut validation_frame =
+        crate::workspace::LexicalFrame::new(memory.admission_mut().workspace());
+    let validation = {
+        let mut validation_memory = purrdf_lex::allocation::Memory::new(&mut validation_frame);
+        if CONTEXTUAL {
+            query.validate_with_memory(&mut validation_memory)
+        } else {
+            query.validate_ordinary_with_memory(&mut validation_memory)
         }
-    })
+    };
+    match validation {
+        Ok(()) => Ok(()),
+        Err(purrdf_sparql_algebra::ValidationError::Storage(error)) => Err(validation_frame
+            .storage_error(error, "prepared algebra validation")
+            .into()),
+        Err(error) => {
+            validation_frame.resize_live(error.owned_bytes())?;
+            let diagnostic = crate::RetainedDiagnostic::from_native(
+                error,
+                |_| "native-sparql-algebra",
+                validation_frame,
+            )?;
+            Err(EvaluationFailure::RetainedDiagnostic(diagnostic))
+        }
+    }
 }
 
 fn check_plan_matches_registries_with_memory(
@@ -11235,6 +11239,40 @@ mod tests {
             "the accepted query must still produce its real answer — one `:a :knows :b` \
              row — rather than merely being accepted: {rows:?}"
         );
+    }
+
+    /// Prepared algebra revalidation publishes the IRI refusal and keeps its
+    /// grant with the diagnostic after all validation scratch has been dropped.
+    #[test]
+    fn revalidation_retains_the_iri_refusal_under_its_original_grant() {
+        use crate::workspace::{LexicalFrame, owned_row_regressions::account};
+        use purrdf_lex::allocation::Memory;
+        use purrdf_sparql_algebra::ValidationError;
+        use std::sync::atomic::Ordering;
+
+        let (workspace, ledger, base) = account(65_536);
+        let capability = workspace.capability();
+        let mut frame = LexicalFrame::new(&capability);
+        let mut memory = Memory::new(&mut frame);
+        let valid = select_over_predicate("http://ex/knows");
+        admit_structure_with_memory::<true>(&valid, &mut memory).expect("absolute predicate");
+
+        let invalid = select_over_predicate("http://ex/<bad>");
+        let admitted = memory.admitted_bytes();
+        let failure = admit_structure_with_memory::<true>(&invalid, &mut memory)
+            .expect_err("malformed predicate");
+        let EvaluationFailure::RetainedDiagnostic(report) = failure else {
+            panic!("validation failure must retain its diagnostic");
+        };
+        assert_eq!(report.code, "native-sparql-algebra");
+        let validation = std::error::Error::source(report.diagnostic())
+            .and_then(<dyn std::error::Error>::downcast_ref::<ValidationError>);
+        assert!(matches!(validation, Some(ValidationError::Iri(_))));
+        assert_eq!(memory.admitted_bytes(), admitted);
+        assert!(ledger.live.load(Ordering::Relaxed) > base);
+        drop(report);
+        drop(frame);
+        assert_eq!(ledger.live.load(Ordering::Relaxed), base);
     }
 
     /// **The evaluation's depth guard measures the stack the evaluation runs on: a plan
