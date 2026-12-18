@@ -108,8 +108,6 @@ pub enum RollSetError {
         /// The page subject.
         page: Box<str>,
     },
-    /// Some pages state event bounds and others do not.
-    MixedEventBounds,
     /// The page record counts add up beyond `u64::MAX`.
     RecordCountOverflow,
 }
@@ -202,9 +200,6 @@ impl fmt::Display for RollSetError {
                     f,
                     "the page {page} states one event bound without the other"
                 )
-            }
-            Self::MixedEventBounds => {
-                f.write_str("some pages of the unit state event bounds and others do not")
             }
             Self::RecordCountOverflow => f.write_str("the page record counts overflow"),
         }
@@ -665,7 +660,8 @@ impl UnitSummary {
     }
 
     /// The least first and greatest last event time over the pages, when the
-    /// vocabulary names event predicates and every page states them.
+    /// vocabulary names event predicates and every page states them. A unit in
+    /// which only some pages state event bounds has none.
     #[must_use]
     pub const fn events(&self) -> Option<Bounds> {
         self.events
@@ -709,10 +705,14 @@ struct PageFields {
 /// [`RollSetError::NotSecondGeneration`] for another generation,
 /// [`RollSetError::NoPages`] when no subject states the receipt start, a
 /// missing, repeated or unusable page field as the matching page error,
-/// [`RollSetError::PartialEventBounds`] or [`RollSetError::MixedEventBounds`] for
-/// inconsistent event bounds, [`RollSetError::InvalidBounds`] when a page starts
-/// after it ends, and [`RollSetError::RecordCountOverflow`] or
-/// [`RollSetError::NoRecords`] for an unusable total.
+/// [`RollSetError::PartialEventBounds`] for a page that states one event bound
+/// without the other, [`RollSetError::InvalidBounds`] when a page starts after it
+/// ends, and [`RollSetError::RecordCountOverflow`] or [`RollSetError::NoRecords`]
+/// for an unusable total.
+///
+/// When some pages state event bounds and others do not, no event interval
+/// covers every record of the unit, so the summary claims none: its event bounds
+/// are `None` and the member is selected by receipt only.
 pub fn summarize_unit(
     unit: &[u8],
     vocabulary: &PageVocabulary,
@@ -762,8 +762,9 @@ pub fn summarize_unit(
             }
         }
     }
-    if with_events != 0 && with_events != pages.len() {
-        return Err(RollSetError::MixedEventBounds);
+    // Event bounds that only some pages state do not cover the unit's records.
+    if with_events != pages.len() {
+        events = None;
     }
     let receipt = receipt.ok_or(RollSetError::NoPages)?;
     Ok(UnitSummary {
@@ -869,6 +870,7 @@ fn ticks(lexical: &str, tick: NonZeroU64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::v2::rdf_segment_bytes;
 
     fn member(name: &str, ordinal: u64, receipt: (u64, u64), events: (u64, u64)) -> RollSetMember {
         RollSetMember::new(
@@ -926,6 +928,24 @@ mod tests {
             Err(RollSetError::EmptyIdentity)
         ));
         assert_eq!(MemberIdentity::new("x").unwrap().as_str(), "x");
+    }
+
+    /// An identity of more than `u16::MAX` bytes is refused; one of exactly
+    /// `u16::MAX` bytes is accepted.
+    #[test]
+    fn an_identity_longer_than_a_record_holds_is_refused() {
+        let longest = usize::from(u16::MAX);
+        assert!(matches!(
+            MemberIdentity::new(&"i".repeat(longest + 1)),
+            Err(RollSetError::IdentityTooLong { bytes }) if bytes == longest + 1
+        ));
+        assert_eq!(
+            MemberIdentity::new(&"i".repeat(longest))
+                .unwrap()
+                .as_str()
+                .len(),
+            longest
+        );
     }
 
     /// Members written and read back come out in append order, with every field
@@ -1073,6 +1093,100 @@ mod tests {
         let read = read_members(&short).unwrap();
         assert_eq!(read.members().len(), 1);
         assert_eq!(read.torn_tail(), Some(valid.len()));
+    }
+
+    /// The prefix bounds are exact. A prefix one above `MAX_PAYLOAD` or one below
+    /// `MIN_PAYLOAD` is malformed even with few bytes behind it; a prefix equal to
+    /// either limit whose payload is cut short is a torn tail that keeps the
+    /// members before it.
+    #[test]
+    fn the_length_prefix_bounds_are_exact() {
+        let mut writer = RollSetWriter::new(Vec::new(), &[]);
+        writer
+            .append(&member("alpha", 1, (10, 20), (9, 19)))
+            .unwrap();
+        let valid = writer.into_inner();
+        let with_prefix = |prefix: u32| {
+            let mut bytes = valid.clone();
+            bytes.extend_from_slice(&prefix.to_le_bytes());
+            bytes.extend_from_slice(&[0; 3]);
+            read_members(&bytes)
+        };
+        let max = u32::try_from(MAX_PAYLOAD).unwrap();
+        let min = u32::try_from(MIN_PAYLOAD).unwrap();
+        for impossible in [u32::MAX, max + 1, min - 1] {
+            assert!(
+                matches!(
+                    with_prefix(impossible),
+                    Err(RollSetError::Malformed { offset }) if offset == valid.len()
+                ),
+                "prefix {impossible}"
+            );
+        }
+        for limit in [min, max] {
+            let read = with_prefix(limit).unwrap();
+            assert_eq!(read.members().len(), 1, "prefix {limit}");
+            assert_eq!(read.torn_tail(), Some(valid.len()), "prefix {limit}");
+        }
+    }
+
+    /// A record at each identity-length limit writes and reads back, and its
+    /// encoded size is the limit the reader enforces.
+    #[test]
+    fn records_at_the_identity_length_limits_round_trip() {
+        for (length, payload) in [(1, MIN_PAYLOAD), (usize::from(u16::MAX), MAX_PAYLOAD)] {
+            let original = member(&"i".repeat(length), 1, (10, 20), (9, 19));
+            let mut writer = RollSetWriter::new(Vec::new(), &[]);
+            writer.append(&original).unwrap();
+            let bytes = writer.into_inner();
+            assert_eq!(bytes.len(), PREFIX_BYTES + payload);
+            let read = read_members(&bytes).unwrap();
+            assert_eq!(read.members(), std::slice::from_ref(&original));
+            assert_eq!(read.torn_tail(), None);
+        }
+    }
+
+    /// A complete record that breaks the record grammar is malformed, whichever
+    /// field breaks it; the uncorrupted record beside them reads.
+    #[test]
+    fn a_complete_record_outside_the_grammar_is_malformed() {
+        let mut writer = RollSetWriter::new(Vec::new(), &[]);
+        writer
+            .append(&member("alpha", 1, (10, 20), (9, 19)))
+            .unwrap();
+        let valid = writer.into_inner();
+        assert_eq!(read_members(&valid).unwrap().members().len(), 1);
+        let cases: [(&str, Corrupt); 5] = [
+            ("identity is not UTF-8", |b| {
+                b[PREFIX_BYTES + IDENTITY_LENGTH_BYTES] = 0xFF;
+            }),
+            ("identity length disagrees with the payload", |b| {
+                b[PREFIX_BYTES] = 4;
+            }),
+            ("inverted receipt bounds", |b| {
+                let at = PREFIX_BYTES + IDENTITY_LENGTH_BYTES + 5 + 8;
+                b[at..at + 8].copy_from_slice(&21_u64.to_le_bytes());
+            }),
+            ("inverted event bounds", |b| {
+                let at = PREFIX_BYTES + IDENTITY_LENGTH_BYTES + 5 + 8 * 3 + 1;
+                b[at..at + 8].copy_from_slice(&20_u64.to_le_bytes());
+            }),
+            ("zero record count", |b| {
+                let at = PREFIX_BYTES + IDENTITY_LENGTH_BYTES + 5 + 8 * 5 + 1;
+                b[at..at + 8].copy_from_slice(&0_u64.to_le_bytes());
+            }),
+        ];
+        for (name, corrupt) in cases {
+            let mut bytes = valid.clone();
+            corrupt(&mut bytes);
+            assert!(
+                matches!(
+                    read_members(&bytes),
+                    Err(RollSetError::Malformed { offset: 0 })
+                ),
+                "{name}"
+            );
+        }
     }
 
     /// The reader refuses a catalogue that repeats an identity, and reads the same
@@ -1249,10 +1363,6 @@ mod tests {
             vocabulary(false).with_events("", "e"),
             Err(RollSetError::EmptyPredicate(PageField::EventFrom))
         ));
-        assert!(matches!(
-            summarize(&EVENT_UNIT[..EVENT_UNIT.len() / 2], true),
-            Err(RollSetError::Read(_) | RollSetError::NotSecondGeneration)
-        ));
         let other = PageVocabulary::new(
             "urn:example:from",
             "urn:example:to",
@@ -1294,5 +1404,254 @@ mod tests {
         ));
         let micros = summarize_unit(EVENT_UNIT, &coarse(1_000), ReadCapacity::default()).unwrap();
         assert_eq!(micros.receipt(), Bounds::new(7_000, 9_000).unwrap());
+    }
+
+    /// The object of a page fact.
+    #[derive(Clone)]
+    enum Object {
+        Time(u64),
+        Count(String),
+        Iri(&'static str),
+    }
+
+    /// A change that breaks one field of an encoded record.
+    type Corrupt = fn(&mut Vec<u8>);
+    type Page = Vec<(&'static str, Object)>;
+    /// The error a case must raise, or `None` when the unit must summarise.
+    type Expect = Option<fn(&RollSetError) -> bool>;
+    type PageCase = (&'static str, Vec<Page>, Expect);
+
+    fn page(receipt: (u64, u64), events: Option<(u64, u64)>, records: u64) -> Page {
+        let mut facts = vec![
+            ("receivedFrom", Object::Time(receipt.0)),
+            ("receivedTo", Object::Time(receipt.1)),
+            ("records", Object::Count(records.to_string())),
+        ];
+        if let Some((from, to)) = events {
+            facts.push(("eventFrom", Object::Time(from)));
+            facts.push(("eventTo", Object::Time(to)));
+        }
+        facts
+    }
+
+    fn replace(page: &mut Page, predicate: &str, object: Object) {
+        let fact = page
+            .iter_mut()
+            .find(|(name, _)| *name == predicate)
+            .unwrap();
+        fact.1 = object;
+    }
+
+    /// A sealed unit that states each page's facts, built through the segment writer.
+    fn unit_of(pages: &[Page]) -> Vec<u8> {
+        let mut fold = RdfFold::default();
+        let datatype = fold
+            .intern_term(Term::Iri("urn:example:datatype:value".into()))
+            .unwrap();
+        for (at, facts) in pages.iter().enumerate() {
+            let subject = fold
+                .intern_term(Term::Iri(format!("urn:example:page:{at}").into()))
+                .unwrap();
+            for (local, object) in facts {
+                let predicate = fold
+                    .intern_term(Term::Iri(format!("{VOCAB}{local}").into()))
+                    .unwrap();
+                let object = match object {
+                    Object::Time(ms) => fold
+                        .intern_term(Term::Typed {
+                            lexical: format!(
+                                "1970-01-01T00:{:02}:{:02}.{:03}Z",
+                                ms / 60_000,
+                                ms / 1000 % 60,
+                                ms % 1000
+                            )
+                            .into(),
+                            datatype,
+                        })
+                        .unwrap(),
+                    Object::Count(text) => fold
+                        .intern_term(Term::Typed {
+                            lexical: text.clone().into(),
+                            datatype,
+                        })
+                        .unwrap(),
+                    Object::Iri(iri) => fold.intern_term(Term::Iri((*iri).into())).unwrap(),
+                };
+                fold.add_line(Line::Quad([subject, predicate, object], None))
+                    .unwrap();
+            }
+        }
+        rdf_segment_bytes(&fold).unwrap()
+    }
+
+    fn base_pages() -> Vec<Page> {
+        vec![page((7, 8), Some((5, 6)), 2), page((8, 9), Some((6, 9)), 2)]
+    }
+
+    /// Each way a page can be unusable is refused as its own error, and the
+    /// boundary beside it, which a valid unit can state, still summarises.
+    #[test]
+    fn page_refusals_are_specific_and_their_valid_neighbours_summarise() {
+        let mut cases: Vec<PageCase> = Vec::new();
+        let mut with = |name, edit: &dyn Fn(&mut Vec<Page>), expect: Expect| {
+            let mut pages = base_pages();
+            edit(&mut pages);
+            cases.push((name, pages, expect));
+        };
+        with("the base unit", &|_| {}, None);
+        with(
+            "a page lacks its record count",
+            &|p| p[1].retain(|(name, _)| *name != "records"),
+            Some(|e| {
+                matches!(
+                    e,
+                    RollSetError::MissingPageField {
+                        field: PageField::Records,
+                        ..
+                    }
+                )
+            }),
+        );
+        with(
+            "a page states its receipt end twice",
+            &|p| p[0].push(("receivedTo", Object::Time(10))),
+            Some(|e| {
+                matches!(
+                    e,
+                    RollSetError::RepeatedPageField {
+                        field: PageField::ReceiptTo,
+                        ..
+                    }
+                )
+            }),
+        );
+        with(
+            "the record count is not a literal",
+            &|p| replace(&mut p[0], "records", Object::Iri("urn:example:two")),
+            Some(|e| {
+                matches!(
+                    e,
+                    RollSetError::MalformedPageField {
+                        field: PageField::Records,
+                        ..
+                    }
+                )
+            }),
+        );
+        with(
+            "the record count does not parse",
+            &|p| replace(&mut p[0], "records", Object::Count("two".into())),
+            Some(|e| {
+                matches!(
+                    e,
+                    RollSetError::MalformedPageField {
+                        field: PageField::Records,
+                        ..
+                    }
+                )
+            }),
+        );
+        with(
+            "a page states one event bound",
+            &|p| p[1].retain(|(name, _)| *name != "eventTo"),
+            Some(|e| matches!(e, RollSetError::PartialEventBounds { .. })),
+        );
+        with(
+            "the record counts overflow",
+            &|p| {
+                replace(&mut p[0], "records", Object::Count(u64::MAX.to_string()));
+                replace(&mut p[1], "records", Object::Count("1".into()));
+            },
+            Some(|e| matches!(e, RollSetError::RecordCountOverflow)),
+        );
+        with(
+            "the record counts reach u64::MAX",
+            &|p| {
+                replace(&mut p[0], "records", Object::Count(u64::MAX.to_string()));
+                replace(&mut p[1], "records", Object::Count("0".into()));
+            },
+            None,
+        );
+        with(
+            "a page receipt interval is inverted",
+            &|p| replace(&mut p[0], "receivedFrom", Object::Time(9)),
+            Some(|e| matches!(e, RollSetError::InvalidBounds { first: 9, last: 8 })),
+        );
+        with(
+            "a page receipt interval is one instant",
+            &|p| replace(&mut p[0], "receivedFrom", Object::Time(8)),
+            None,
+        );
+        with(
+            "a page event interval is inverted",
+            &|p| replace(&mut p[1], "eventFrom", Object::Time(10)),
+            Some(|e| matches!(e, RollSetError::InvalidBounds { first: 10, last: 9 })),
+        );
+        with(
+            "the page counts sum to zero",
+            &|p| {
+                replace(&mut p[0], "records", Object::Count("0".into()));
+                replace(&mut p[1], "records", Object::Count("0".into()));
+            },
+            Some(|e| matches!(e, RollSetError::NoRecords)),
+        );
+        with(
+            "the page counts sum to one",
+            &|p| {
+                replace(&mut p[0], "records", Object::Count("0".into()));
+                replace(&mut p[1], "records", Object::Count("1".into()));
+            },
+            None,
+        );
+        for (name, pages, expect) in cases {
+            let result = summarize(&unit_of(&pages), true);
+            match expect {
+                None => assert!(result.is_ok(), "{name}: {result:?}"),
+                Some(matches) => {
+                    let error = result.expect_err(name);
+                    assert!(matches(&error), "{name}: {error:?}");
+                }
+            }
+        }
+    }
+
+    /// A unit whose pages disagree about event bounds states none: its receipt
+    /// bounds and record count are those of every page, it is selected by receipt
+    /// and never by events, and a unit in which every page states them is selected
+    /// by both.
+    #[test]
+    fn a_unit_with_mixed_event_bounds_is_selected_by_receipt_only() {
+        let mixed = vec![page((7, 8), Some((5, 6)), 2), page((8, 9), None, 2)];
+        let summary = summarize(&unit_of(&mixed), true).unwrap();
+        assert_eq!(summary.records().get(), 4);
+        assert_eq!(summary.receipt(), Bounds::new(7, 9).unwrap());
+        assert_eq!(summary.events(), None);
+        let members = [summary.into_member(MemberIdentity::new("mixed").unwrap(), 0)];
+        let query = Bounds::new(5, 6).unwrap();
+        assert_eq!(
+            select_by_receipt(&members, Bounds::new(8, 8).unwrap()).count(),
+            1
+        );
+        assert_eq!(select_by_events(&members, query).count(), 0);
+        let whole = summarize(&unit_of(&base_pages()), true).unwrap();
+        assert_eq!(whole.events(), Some(Bounds::new(5, 9).unwrap()));
+        let members = [whole.into_member(MemberIdentity::new("whole").unwrap(), 0)];
+        assert_eq!(select_by_events(&members, query).count(), 1);
+    }
+
+    /// A truncated unit does not read, and a first generation file is not a
+    /// second generation unit; the intact second generation unit summarises.
+    #[test]
+    fn a_unit_must_read_as_a_complete_second_generation_file() {
+        assert!(matches!(
+            summarize(&EVENT_UNIT[..EVENT_UNIT.len() / 2], true),
+            Err(RollSetError::Read(_))
+        ));
+        let first_generation = crate::writer::Writer::new("example").into_bytes();
+        assert!(matches!(
+            summarize(&first_generation, true),
+            Err(RollSetError::NotSecondGeneration)
+        ));
+        assert!(summarize(EVENT_UNIT, true).is_ok());
     }
 }
