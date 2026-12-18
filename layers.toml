@@ -52,7 +52,7 @@ deps = []
 
 [[crate]]
 name = "purrdf-bench"
-deps = ["purrdf-hash", "purrdf-iri", "purrdf-lex", "purrdf-model", "purrdf-rdf", "purrdf-sparql-results", "purrdf-xsd"]
+deps = ["purrdf", "purrdf-core", "purrdf-hash", "purrdf-hnsw", "purrdf-iri", "purrdf-lex", "purrdf-model", "purrdf-par", "purrdf-rdf", "purrdf-sparql-eval", "purrdf-sparql-results", "purrdf-xsd"]
 
 [[crate]]
 name = "purrdf-hash"

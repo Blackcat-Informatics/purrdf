@@ -1,0 +1,38 @@
+{
+  "corpus": "glove-25-angular",
+  "url": "http://ann-benchmarks.com/glove-25-angular.hdf5",
+  "producer_revision": "2e081ad32c1eccab72dcb739ad886c310b90f715",
+  "metric": "angular",
+  "file_bytes": 127359688,
+  "file_sha256": "51004cb0ae962159f0db507a51fec2b395de14b166f55976c89f16bd2f8b6391",
+  "arrays": [
+    {
+      "name": "train",
+      "dtype": "f32",
+      "rows": 1183514,
+      "columns": 25,
+      "sha256": "5879d463108e602b81f2fb431db209d4f6500d55103d8aac063a20978d2ab634"
+    },
+    {
+      "name": "test",
+      "dtype": "f32",
+      "rows": 10000,
+      "columns": 25,
+      "sha256": "35099372ca1f558233bda0f455996b0d8e7988215068fc5f4584ffd49082a08d"
+    },
+    {
+      "name": "neighbors",
+      "dtype": "i32",
+      "rows": 10000,
+      "columns": 100,
+      "sha256": "bf8f64eaa52fd9510d24fe760c0f9b45e0d6ebea742df956f2b9884600815ba2"
+    },
+    {
+      "name": "distances",
+      "dtype": "f32",
+      "rows": 10000,
+      "columns": 100,
+      "sha256": "2b4a1e04c1e99ab73d5695acbc5a0f3965a1fd018025951a99d334a57281039f"
+    }
+  ]
+}
