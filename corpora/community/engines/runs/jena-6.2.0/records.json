@@ -85,7 +85,7 @@
     },
     "passed": false,
     "artifacts": [
-      "sha256:93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+      "sha256:afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
     ]
   },
   {
@@ -225,7 +225,7 @@
     },
     "passed": false,
     "artifacts": [
-      "sha256:93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+      "sha256:afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
     ]
   },
   {
@@ -365,7 +365,7 @@
     },
     "passed": false,
     "artifacts": [
-      "sha256:93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+      "sha256:afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
     ]
   },
   {
@@ -505,7 +505,7 @@
     },
     "passed": false,
     "artifacts": [
-      "sha256:93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+      "sha256:afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
     ]
   },
   {
@@ -645,7 +645,7 @@
     },
     "passed": false,
     "artifacts": [
-      "sha256:93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+      "sha256:afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
     ]
   },
   {
@@ -785,7 +785,7 @@
     },
     "passed": false,
     "artifacts": [
-      "sha256:93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+      "sha256:afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
     ]
   },
   {
@@ -925,7 +925,7 @@
     },
     "passed": false,
     "artifacts": [
-      "sha256:93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+      "sha256:afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
     ]
   },
   {
@@ -1065,7 +1065,7 @@
     },
     "passed": false,
     "artifacts": [
-      "sha256:93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+      "sha256:afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
     ]
   },
   {
@@ -1205,7 +1205,7 @@
     },
     "passed": false,
     "artifacts": [
-      "sha256:93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+      "sha256:afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
     ]
   },
   {
@@ -1345,7 +1345,7 @@
     },
     "passed": false,
     "artifacts": [
-      "sha256:93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+      "sha256:afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
     ]
   },
   {
@@ -1589,7 +1589,7 @@
     },
     "passed": false,
     "artifacts": [
-      "sha256:53bdf349b3ab414409244936d705d01b0fe096ae1dc12c21711f6c184ef2a86e"
+      "sha256:1eae9f19face346d1992786fb520bbe8f9790709ec36597ccd538b9341e32c43"
     ]
   },
   {
@@ -1960,7 +1960,7 @@
     "observed": {
       "kind": "unsupported",
       "reason": null,
-      "message": "unsupported  Jena SHACL exposes Core and SPARQL validation; it has no SHACL-AF rules operation"
+      "message": "jena-6.2.0 does not declare the operation rules"
     },
     "passed": false,
     "artifacts": []
@@ -1994,7 +1994,7 @@
     "observed": {
       "kind": "unsupported",
       "reason": null,
-      "message": "unsupported  Jena SHACL exposes Core and SPARQL validation; it has no SHACL-AF rules operation"
+      "message": "jena-6.2.0 does not declare the operation rules"
     },
     "passed": false,
     "artifacts": []

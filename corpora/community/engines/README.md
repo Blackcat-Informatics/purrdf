@@ -38,7 +38,11 @@ community-engines run corpora/community NEW_ENGINE_DIRECTORY \
   corpora/community/engines/triage.json NEW_OUTPUT_DIRECTORY
 ```
 
-Both output directories must not exist. The run exits nonzero only when it
+Both output directories must not exist. The acquisition builds the engines in a
+`.NAME.staging` directory beside `NAME` and renames it into place only after
+`identity.json` and `engines.json` are written, so a failed acquisition leaves
+no engine directory; it removes the staging directory and reports a removal
+failure beside the failure that caused it. The run exits nonzero only when it
 cannot complete or when the triage ledger fails to account exactly for the
 disagreements observed.
 
@@ -63,11 +67,15 @@ answers a declared endpoint IRI from that endpoint's independently parsed docume
 and refuses every other IRI with a 403. This is proxy routing, not a network
 sandbox: an engine that ignores its proxy settings is not stopped by the runner.
 
-An engine declares the profiles it implements. A profile it does not declare is
-recorded as unsupported and counted apart from passes and failures. Both engines
+An engine declares the profiles and the operations it implements in
+`engines.json`. An execution under a profile or of an operation it does not
+declare is recorded as unsupported, counted apart from passes and failures, and
+not sent to the engine. An `unsupported` reply to a declared profile and
+operation is a disagreement, not an unsupported execution. Both engines
 implement the Recommendation of 20 July 2017 and no dated draft, so every
-execution under the 18 September 2026 draft is unsupported for both. Jena has no
-SHACL-AF rules operation, so the two rule cases are unsupported for Jena.
+execution under the 18 September 2026 draft is unsupported for both. Jena does
+not declare the SHACL-AF rules operation, so the two rule cases are unsupported
+for Jena.
 
 Seven of the 79 cases (the six `admission-*-draft` cases and `quoted-focus-optional`)
 exist only under the 18 September 2026 draft. Neither engine is sent any of them;
@@ -84,7 +92,7 @@ either engine treats them.
 | `evidence.json` | the normalized difference behind each digest, with its case and profile |
 | `earl.nt` | the same verdicts as EARL assertions, one subject per profile and surface |
 | `scoreboard.txt` | executions passed, failed and unsupported per profile |
-| `run.json` | the engine, the corpus catalog digest and the identity of what ran |
+| `run.json` | the engine, the corpus digest and the identity of what ran |
 
 The difference of a report is the lines only one side holds: the triples of each
 result, listed under the result's position, and each link from a blank node of the
@@ -95,20 +103,26 @@ numbered by first occurrence in that order. The difference of a result bag is th
 stated mismatch and the canonical N-Quads of the produced rows in the encoding the
 comparison uses. A refusal or a crash keeps its stated mismatch.
 Every blank node of a report, including one that occurs only inside a triple term,
-has a canonical label, and the lister refuses a report in which one has none. Two
+has a canonical label, and the lister refuses a report in which one has none.
+Text of the form `_:label` inside a literal, such as an engine's result message
+naming its focus node, is listed with the canonical label when `label` is a blank
+node of the report and as written otherwise. Two
 answers that differ only in the labels an engine minted or in the order it wrote
 them list the same in the cases the listing tests cover: a shared blank node in a
 bag, results that share a nested blank node, and a blank node inside triple terms.
 
-The identity in `run.json` holds the digests of `pins.json`, the lock, both
-archives, the adapter that ran for each engine and the two shim sources. The runner
-refuses to start when an adapter in the engine directory is not the one the
-acquisition recorded. The Python adapter is copied into the engine directory, so an
+The corpus digest `corpusSha256` is the SHA-256 over the catalog, every suite
+inventory and the review index, each named by its path and followed by its own
+SHA-256. The identity in `run.json` holds the digests of `pins.json`, the lock,
+both archives, the adapter that ran for each engine, each engine's launch
+description (its program and every argument, each followed by a NUL) and the two
+shim sources. The runner refuses to start when an adapter file or a launch
+description in the engine directory is not the one the acquisition recorded. The Python adapter is copied into the engine directory, so an
 edit to the source in this repository after acquisition does not change what runs.
 A reused engine directory is verified on every run.
 
 The test `every_recorded_run_is_triaged` ties each recorded run to the ledger, to
-the digest of the corpus catalog it was taken against, and to the committed pins,
+the digest of the corpus it was taken against, and to the committed pins,
 lock and shims, so a run that no longer matches them fails.
 
 ## Triage

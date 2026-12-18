@@ -11,7 +11,7 @@
       "cases": [
         {
           "case": "http://example.org/community/aggregate-subquery-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
         },
         {
           "case": "http://example.org/community/aggregate-subquery-iri-violating",
@@ -19,7 +19,7 @@
         },
         {
           "case": "http://example.org/community/anchored-optional-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
         },
         {
           "case": "http://example.org/community/anchored-optional-iri-violating",
@@ -27,7 +27,7 @@
         },
         {
           "case": "http://example.org/community/empty-left-optional-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
         },
         {
           "case": "http://example.org/community/empty-left-optional-iri-violating",
@@ -35,7 +35,7 @@
         },
         {
           "case": "http://example.org/community/exists-absence-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
         },
         {
           "case": "http://example.org/community/exists-absence-iri-violating",
@@ -43,7 +43,7 @@
         },
         {
           "case": "http://example.org/community/nested-not-exists-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
         },
         {
           "case": "http://example.org/community/nested-not-exists-iri-violating",
@@ -51,7 +51,7 @@
         },
         {
           "case": "http://example.org/community/nested-optional-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
         },
         {
           "case": "http://example.org/community/nested-optional-iri-violating",
@@ -59,7 +59,7 @@
         },
         {
           "case": "http://example.org/community/not-exists-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
         },
         {
           "case": "http://example.org/community/not-exists-iri-violating",
@@ -67,7 +67,7 @@
         },
         {
           "case": "http://example.org/community/path-absence-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
         },
         {
           "case": "http://example.org/community/path-absence-iri-violating",
@@ -75,7 +75,7 @@
         },
         {
           "case": "http://example.org/community/predicate-focus-blank",
-          "difference": "53bdf349b3ab414409244936d705d01b0fe096ae1dc12c21711f6c184ef2a86e"
+          "difference": "1eae9f19face346d1992786fb520bbe8f9790709ec36597ccd538b9341e32c43"
         },
         {
           "case": "http://example.org/community/predicate-focus-iri",
@@ -83,7 +83,7 @@
         },
         {
           "case": "http://example.org/community/projected-subquery-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
         },
         {
           "case": "http://example.org/community/projected-subquery-iri-violating",
@@ -91,7 +91,7 @@
         },
         {
           "case": "http://example.org/community/union-absence-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "afabaebccfb3605f27c5e4430705bc6b1d3dea3b381a45b331d253cfd438bc33"
         },
         {
           "case": "http://example.org/community/union-absence-iri-violating",
@@ -211,11 +211,11 @@
       "cases": [
         {
           "case": "http://example.org/community/union-absence-blank-conforming",
-          "difference": "5b029653c477da4f8e2c9a6e0f29582950dd6dfe00d0c8438ea1e3de2abd4937"
+          "difference": "0c343647da19a78ac1bfff4d8d3c911b1cd4ad9665400256be9e8fd9ab17cee0"
         },
         {
           "case": "http://example.org/community/union-absence-blank-violating",
-          "difference": "e2f9f5c6449350199946f143de0e8c219aff97b9dfbda2c4225f24aba3f929c8"
+          "difference": "1d0caf811741632b185bc50d48be805e03fde2a2a96dd9c1ca8cbc84cdc0d838"
         },
         {
           "case": "http://example.org/community/union-absence-iri-conforming",
