@@ -283,6 +283,29 @@ The passive observed-defect controls use the unchanged
 `P1/marks-observed-judged-by-nothing.count-1.bin`,
 `P1/marks-observed-judged-by-nothing.count-7.bin` and
 `P1/marks-observed-on-scope.bin` cases from the same pin.
+The structural closing index fixtures `P7/idx-structural-index.index.bin`,
+`P7/idx-structural-index.structural.bin` and `P7/idx-structural-index.v1-header.bin`
+are byte copies from the [revision d2f278cc](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/vectors/v2/P7),
+and are identical at [revision 49b83964](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P7).
+The JSON fixtures `P7/idx-structural-index.json` and `P7/admission.json` are byte
+copies from the [revision 49b83964](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P7);
+revision d2f278cc holds different bytes for both. The whole-read admission rows read
+`P8/snapshot-recipient/publication.bin` and `P8/snapshot-recipient/materials.json`, byte
+copies from the [revision 49b83964](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P8/snapshot-recipient),
+checked against its `SHA256SUMS`. The frame follows
+[P5 section 4.1a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P5.md#41a-the-structural_index-frame).
+The certification admission cases `P11/admission.json` and the matching
+`P11/INDEX.md` are byte copies from the same revision, checked against the same
+digest list. The generic carrier checks follow
+[P11 section 1.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P11.md#11-generic-reader-checks),
+and dedicated appends follow
+[P1 section 2.1a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P1.md#21a-growing-a-file).
+The payload reference fixtures `P1/payload-reference.*` are byte copies from the [revision 785dbb14](https://github.com/Blackcat-Informatics/gmeow-gts/tree/785dbb14/vectors/v2/P1), checked against its `vectors/v2/SHA256SUMS`. The grammar and resolution follow P1 section 3.1a, the direct payload store and reference lookup follow P7 sections 3.8 and 3.9, and repair follows P5 section 7.2 at the same revision.
+The nesting fixtures `P1/nesting-wire.*` and `P1/nesting-payload.*` are byte copies
+from the [revision 5bcd04b0](https://github.com/Blackcat-Informatics/gmeow-gts/tree/5bcd04b02d8692021cf5b858d3981a6543700723/vectors/v2/P1).
+The depth bound and its refusal follow
+[P1 section 6.3a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/5bcd04b02d8692021cf5b858d3981a6543700723/docs/v2/P1.md#63a-nesting-depth)
+at the same revision.
 The native publication fixtures in `crates/gts/tests/fixtures/v2/proposals/snapshot-publication`
 come verbatim from the [publication corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/837b112b33694dae8951dab5ef367c5ae27a321e/vectors/v2/proposals/snapshot-publication).
 Publication, catalog selection, P4 ranges and signed assertion segments follow
@@ -819,6 +842,16 @@ lists each such difference with its reason and fails when a listed vector starts
 to agree or an unlisted one disagrees. The 68 `sigalg-*` vectors state a
 protected-header grammar that version 1 of the GTS specification does not
 contain; they are outside the conformance statement. `basic.json` agrees.
+
+## Rete interchange
+
+The rete export and its qualification (`crates/rdf/src/rete_export.rs`,
+`crates/rdf/tests/rete_qualification.rs`, `docs/RETE_INTERCHANGE.md`) follow
+the public specification and command documentation of `caviri/rete` at tag
+`v0.8.1` (`docs/SPEC.md`, `docs/cli.md`, `docs/hosting.md`) and the behaviour
+of the `rete` command built unmodified from that commit. No upstream source
+was copied. The export writes the RDF 1.2 N-Triples and N-Quads term syntax
+through `purrdf_lex::term_syntax`.
 
 ## Independent engines for the community corpus
 

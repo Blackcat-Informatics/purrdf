@@ -422,26 +422,64 @@ fn truncated_input_is_refused_without_allocating_its_declared_length() {
     );
 }
 
+/// The default limit admits 256 open containers around a scalar leaf, the
+/// bound the first-generation reader and writer apply, and refuses a 257th.
 #[test]
-fn the_depth_cap_accepts_n_open_items_and_refuses_n_plus_one() {
-    for cap in [0_usize, 1, 5, 256] {
+fn the_default_limit_admits_256_open_containers_around_a_scalar() {
+    let mut accepted = vec![0x81_u8; 256];
+    accepted.push(0x00);
+    assert!(decode(&accepted, Limits::DEFAULT).is_ok());
+    let mut refused = vec![0x81_u8; 257];
+    refused.push(0x00);
+    assert!(matches!(
+        decode(&refused, Limits::DEFAULT).unwrap_err().kind(),
+        DecodeErrorKind::Depth { .. }
+    ));
+}
+
+#[test]
+fn the_depth_cap_accepts_an_item_at_depth_n_and_refuses_the_first_at_n_plus_one() {
+    for cap in [1_usize, 2, 5, 256, 1024] {
         let limits = Limits { max_depth: cap };
-        let nested = |depth: usize, byte: u8| {
-            let mut bytes = vec![byte; depth];
-            bytes.push(0x00);
+        let nested = |openers: usize, byte: u8, leaf: &[u8]| {
+            let mut bytes = vec![byte; openers];
+            bytes.extend_from_slice(leaf);
             bytes
         };
+        // The leaf stands one deeper than the enclosures around it.
         for opener in [0x81_u8, 0xc1] {
-            assert!(decode(&nested(cap, opener), limits).is_ok(), "{cap}");
-            assert_eq!(
-                decode(&nested(cap + 1, opener), limits).unwrap_err().kind(),
-                DecodeErrorKind::Depth { limit: cap }
-            );
+            for leaf in [&[0x00_u8][..], &[0x80], &[0xa0], &[0x40]] {
+                assert!(
+                    decode(&nested(cap - 1, opener, leaf), limits).is_ok(),
+                    "{cap}"
+                );
+                assert_eq!(
+                    decode(&nested(cap, opener, leaf), limits)
+                        .unwrap_err()
+                        .kind(),
+                    DecodeErrorKind::Depth { limit: cap }
+                );
+            }
         }
+        // The first byte decides: a reserved head at depth n + 1 is refused for
+        // its depth, and the same byte at depth n is a malformed head.
+        assert_eq!(
+            decode(&nested(cap, 0x81, &[0x1c]), limits)
+                .unwrap_err()
+                .kind(),
+            DecodeErrorKind::Depth { limit: cap }
+        );
+        assert!(matches!(
+            decode(&nested(cap - 1, 0x81, &[0x1c]), limits)
+                .unwrap_err()
+                .kind(),
+            DecodeErrorKind::Malformed(_)
+        ));
     }
-    // An empty array or map counts as open, as it does in JSON.
+    // The depth of an item counts its enclosures: an empty array is an item.
     assert!(decode(&hex("8180"), Limits { max_depth: 1 }).is_err());
     assert!(decode(&hex("8180"), Limits { max_depth: 2 }).is_ok());
+    assert!(decode(&hex("00"), Limits { max_depth: 0 }).is_err());
 }
 
 // ---- integers ---------------------------------------------------------------
