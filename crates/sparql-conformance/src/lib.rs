@@ -40,6 +40,7 @@
 
 pub mod community;
 pub mod compare;
+pub mod engines;
 pub mod ledger;
 pub mod manifest;
 pub mod mode_restricted;

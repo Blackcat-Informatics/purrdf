@@ -1,0 +1,4 @@
+COMMUNITY ENGINE pyshacl-0.40.1 PROFILE shacl-20170720: executions 57 passed 51 failed 6 unsupported 0
+COMMUNITY ENGINE pyshacl-0.40.1 PROFILE shacl12-20260918: executions 58 passed 0 failed 0 unsupported 58
+COMMUNITY ENGINE pyshacl-0.40.1 PROFILE sparql11-query-over-rdf12: executions 15 passed 14 failed 1 unsupported 0
+COMMUNITY ENGINE pyshacl-0.40.1 TOTAL: cases 79 executions 130 passed 65 failed 7 unsupported 58 observations 72 passedObservations 65

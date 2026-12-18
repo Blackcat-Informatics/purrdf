@@ -1,0 +1,2276 @@
+[
+  {
+    "case": "http://example.org/community/empty-left-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+    ]
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:f74f5d4367b425dd37c81f2cebaa481fb7d0737bb0d75fe4e2bcb4ee8bfecfef"
+    ]
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+    ]
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:f6d241e5a6292f969c6de5498c1098fcc575113eb5810c8ce9ec3c1628273886"
+    ]
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+    ]
+  },
+  {
+    "case": "http://example.org/community/nested-optional-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:0a67d301d083e39ad6072e8c5b3bc3ecc4efc5ffa249caefb684fc2aa00bcb1a"
+    ]
+  },
+  {
+    "case": "http://example.org/community/nested-optional-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-optional-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+    ]
+  },
+  {
+    "case": "http://example.org/community/not-exists-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:51156f368c883eb379f5f8e4b157b61ccc3afb4085f1d930bf115f634bbe1d48"
+    ]
+  },
+  {
+    "case": "http://example.org/community/not-exists-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/not-exists-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+    ]
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:617c09ec85a0645741e8616baafc75eaa2393f89b6f67ab306c40382f2010ffc"
+    ]
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+    ]
+  },
+  {
+    "case": "http://example.org/community/exists-absence-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:26126f582cad3b1eba3baa35893c0be5cf630a6c94a419c8f161fc1ea76ce286"
+    ]
+  },
+  {
+    "case": "http://example.org/community/exists-absence-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/exists-absence-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+    ]
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:7ff533b993bbbc6878972acba9635e696e753073585157b810020973b0d1e92b"
+    ]
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+    ]
+  },
+  {
+    "case": "http://example.org/community/path-absence-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:3c501d85aeea9a573bd0ef292a68ecb2abf5bf5f59a94954d8a347166545ec01"
+    ]
+  },
+  {
+    "case": "http://example.org/community/path-absence-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/path-absence-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+    ]
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:0a67d301d083e39ad6072e8c5b3bc3ecc4efc5ffa249caefb684fc2aa00bcb1a"
+    ]
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-iri-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+    ]
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-iri-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-iri-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-iri-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-blank-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:a61181cad7c185099f71a1df7e7132a2f6b36baf4cb49393356de1dc623a3a93"
+    ]
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-blank-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-blank-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-blank-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/ask-validator-parameter-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/ask-validator-parameter-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/ask-validator-parameter-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/ask-validator-parameter-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/select-validator-parameter-violating",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:f2594816ce5981faa24a3cc6415395c58a77aa1ea947a184a5caba853dbcb2f4"
+    ]
+  },
+  {
+    "case": "http://example.org/community/select-validator-parameter-violating",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/select-validator-parameter-conforming",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/select-validator-parameter-conforming",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-iri",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:d14398a0fb163d88e3124b855b3288dbdf3d2eace770b60ad5abf7506278c908"
+    ]
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-iri",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-blank",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:974f706b3d743e47cd09106a614674d4788d30e2a4b6ffe160a6088817e16e1c"
+    ]
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-blank",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-local-values-rec",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "explicit-values",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "the engine produced a report where the profile requires a refusal"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+    ]
+  },
+  {
+    "case": "http://example.org/community/admission-local-values-draft",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-hidden-prebound-subquery-rec",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "subquery-projection",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "the engine produced a report where the profile requires a refusal"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+    ]
+  },
+  {
+    "case": "http://example.org/community/admission-hidden-prebound-subquery-draft",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-values-rec",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "explicit-values",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "crash",
+      "reason": null,
+      "message": "crash org.apache.jena.sparql.syntax.syntaxtransform.QueryScopeException Can not use ?this in this query"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:5f04498ec3db0c77be6edf656077d163996ad8ec4223c88147c2fa617a8b2528"
+    ]
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-values-draft",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "prebound-values",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-as-rec",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "prebound-as",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "crash",
+      "reason": null,
+      "message": "crash org.apache.jena.sparql.syntax.syntaxtransform.QueryScopeException Can not use ?this in this query"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:5f04498ec3db0c77be6edf656077d163996ad8ec4223c88147c2fa617a8b2528"
+    ]
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-as-draft",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "prebound-as",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-minus-rec",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "minus",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "the engine produced a report where the profile requires a refusal"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+    ]
+  },
+  {
+    "case": "http://example.org/community/admission-minus-draft",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "minus",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/admission-service-rec",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "service",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "crash",
+      "reason": null,
+      "message": "crash org.apache.jena.sparql.engine.http.QueryExceptionHTTP 403 - Forbidden [SERVICE requests: GET http://example.org/service -> 403 undeclared]"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:7e35af69e17b1f9528bfbfda29a6b32b8a7e0cd873e1942c33e8251f7d030bb1"
+    ]
+  },
+  {
+    "case": "http://example.org/community/admission-service-draft",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "intended-rejection",
+      "reason": "service-policy",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/solution-declared-failure",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "semantic-failure",
+      "reason": "solution-failure",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "the engine produced a report where the profile requires a refusal"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+    ]
+  },
+  {
+    "case": "http://example.org/community/solution-declared-failure",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "semantic-failure",
+      "reason": "solution-failure",
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/solution-message-priority",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "complete projected report graphs differ under every admitted optional-field correspondence"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:3eaaf1a55030d1ac88b2401c14b5293fd0eebb93bbcca3c3217e886fa5dd304d"
+    ]
+  },
+  {
+    "case": "http://example.org/community/solution-message-priority",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/quoted-focus-optional",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/complex-sequence-inverse-path",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "the complete report equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/complex-sequence-inverse-path",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/rule-optional",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the operation rules"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/rule-optional",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/rule-not-exists",
+    "profile": "shacl-20170720",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the operation rules"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/rule-not-exists",
+    "profile": "shacl12-20260918",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "unsupported",
+      "reason": null,
+      "message": "jena-6.2.0 does not declare the profile shacl12-20260918"
+    },
+    "passed": false,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#mixed-predicate-inverse-sequence",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#mixed-equivalent-union",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#mixed-permuted-union",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#mixed-overlapping-arm",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#all-unbound-visible-rows",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#duplicate-unbound-rows",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#bnode-fresh-per-call",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#bnode-string-memo",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "mismatch",
+      "reason": null,
+      "message": "solution bag: 2 expected rows, 2 actual rows"
+    },
+    "passed": false,
+    "artifacts": [
+      "sha256:82b8c9bc61497c1ed0de4615f682d4ed827a841e9db245b182f865848b7ca20d"
+    ]
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#global-blank-cycle",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#separate-source-blank-scopes",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/service/manifest.ttl#service-bnode-distinct",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/service/manifest.ttl#service-bnode-collision",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/service/manifest.ttl#service-response-shared",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/service/manifest.ttl#service-responses-distinct",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  },
+  {
+    "case": "http://example.org/community/sparql/service/manifest.ttl#service-all-unbound-duplicates",
+    "profile": "sparql11-query-over-rdf12",
+    "surface": "engine/jena-6.2.0",
+    "expected": {
+      "kind": "compared",
+      "reason": null,
+      "message": "reviewed corpus expectation"
+    },
+    "observed": {
+      "kind": "compared",
+      "reason": null,
+      "message": "complete query bag equals the reviewed expectation"
+    },
+    "passed": true,
+    "artifacts": []
+  }
+]

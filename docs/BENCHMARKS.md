@@ -44,6 +44,11 @@ other compares two different questions.
 | **WatDiv comparison workload** | A digest-pinned frozen WatDiv dataset and the 20 published query templates, instantiated deterministically — the workload the RDF-store literature compares planners on. Pure BGP, no entailment. | `make watdiv` |
 | **Vector retrieval workload** | Exact scan, HNSW and prefix/rerank nearest-neighbour recall, work and latency on the pinned independent `glove-25-angular` corpus and an uncorrelated control; the exact scan is qualified against the producer's ground truth. Not a relevance measurement. | `make vector-lane` |
 
+A further lane, `make community-engines`, measures nothing: it runs the community
+conformance corpus through pinned independent engines and triages each disagreement
+(see [the engine runs](../corpora/community/engines/README.md)). It shares the
+report-only posture and the lane laws of the others.
+
 ## Native-layer benchmarks (`purrdf_testkit::bench`)
 
 The Rust benches are the source of truth for engine-level layout and algorithm

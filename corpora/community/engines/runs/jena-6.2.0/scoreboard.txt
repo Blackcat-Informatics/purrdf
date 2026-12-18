@@ -1,0 +1,4 @@
+COMMUNITY ENGINE jena-6.2.0 PROFILE shacl-20170720: executions 57 passed 24 failed 31 unsupported 2
+COMMUNITY ENGINE jena-6.2.0 PROFILE shacl12-20260918: executions 58 passed 0 failed 0 unsupported 58
+COMMUNITY ENGINE jena-6.2.0 PROFILE sparql11-query-over-rdf12: executions 15 passed 14 failed 1 unsupported 0
+COMMUNITY ENGINE jena-6.2.0 TOTAL: cases 79 executions 130 passed 38 failed 32 unsupported 60 observations 70 passedObservations 38
