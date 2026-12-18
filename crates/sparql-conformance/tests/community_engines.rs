@@ -216,15 +216,15 @@ fn the_endpoint_answers_declared_services_and_refuses_the_rest() {
             "GET http://example.org/service/a?query={query} HTTP/1.1\r\nHost: example.org\r\n\r\n"
         ),
     );
-    assert!(declared.starts_with("HTTP/1.1 200"), "{declared}");
-    assert!(declared.contains("\"value\":\"v\""), "{declared}");
+    assert!(declared.starts_with("HTTP/1.1 200"), "{declared:?}");
+    assert!(declared.contains("\"value\":\"v\""), "{declared:?}");
     let undeclared = http(
         &proxy,
         &format!(
             "GET http://example.org/service/b?query={query} HTTP/1.1\r\nHost: example.org\r\n\r\n"
         ),
     );
-    assert!(undeclared.starts_with("HTTP/1.1 403"), "{undeclared}");
+    assert!(undeclared.starts_with("HTTP/1.1 403"), "{undeclared:?}");
     let audit = endpoint.finish().expect("finish");
     assert_eq!(audit.len(), 2);
 }
