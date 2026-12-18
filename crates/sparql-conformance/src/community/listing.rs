@@ -32,12 +32,61 @@ impl Blanks {
     }
 }
 
+/// `text` with each `_:<label>` replaced by `_:` and `rename(label)` when `label`
+/// is a blank node of the dataset the term came from (`known`). Any other text,
+/// including `_:` that names no blank node there, is kept exactly as written.
+fn rename_quoted(
+    text: &str,
+    known: &dyn Fn(&str) -> bool,
+    rename: &mut dyn FnMut(&str) -> String,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("_:") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let end = after
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(after.len());
+        let label = &after[..end];
+        out.push_str("_:");
+        if !label.is_empty() && known(label) {
+            out.push_str(&rename(label));
+        } else {
+            out.push_str(label);
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// A term in its canonical form with every blank label replaced by `rename`.
-/// A literal is spelled as it is: its lexical form is never rewritten.
-fn spell(term: &TermValue, rename: &mut dyn FnMut(&str) -> String) -> String {
+/// A literal's lexical form is kept as written, except that a quoted label of a
+/// blank node of the term's own dataset (`known`), which a producer minted at
+/// random, is renamed like the blank node it names.
+fn spell(
+    term: &TermValue,
+    known: &dyn Fn(&str) -> bool,
+    rename: &mut dyn FnMut(&str) -> String,
+) -> String {
+    let rename = std::cell::RefCell::new(rename);
     let renamed = term.fold(
         |leaf| match leaf {
-            TermValue::Blank { label, .. } => TermValue::blank(rename(label)),
+            TermValue::Blank { label, .. } => TermValue::blank((rename.borrow_mut())(label)),
+            TermValue::Literal {
+                lexical_form,
+                datatype,
+                language,
+                direction,
+            } => TermValue::Literal {
+                lexical_form: rename_quoted(lexical_form, known, &mut |label| {
+                    (rename.borrow_mut())(label)
+                }),
+                datatype: datatype.clone(),
+                language: language.clone(),
+                direction: *direction,
+            },
             other => other.clone(),
         },
         |s, p, o| TermValue::Triple {
@@ -52,8 +101,8 @@ fn spell(term: &TermValue, rename: &mut dyn FnMut(&str) -> String) -> String {
 }
 
 /// A term with every blank node hidden.
-fn hidden(term: &TermValue) -> String {
-    spell(term, &mut |_| "x".to_owned())
+fn hidden(term: &TermValue, known: &dyn Fn(&str) -> bool) -> String {
+    spell(term, known, &mut |_| "x".to_owned())
 }
 
 /// The rows of a produced result bag as the canonical N-Quads of the encoding
@@ -86,6 +135,7 @@ fn describe_source(
     canonical: &BTreeMap<String, String>,
 ) -> String {
     let is = |id: TermId| matches!(dataset.term_value(id), TermValue::Blank { label: found, .. } if found == label);
+    let known = |quoted: &str| canonical.contains_key(quoted);
     let mut parts = Vec::new();
     if let Some(label) = canonical.get(label) {
         parts.push(format!("is canonically {label}"));
@@ -94,15 +144,15 @@ fn describe_source(
         if is(quad.s) && !dataset.term_value(quad.o).is_blank() {
             parts.push(format!(
                 "has {} {}",
-                hidden(&dataset.term_value(quad.p)),
-                hidden(&dataset.term_value(quad.o))
+                hidden(&dataset.term_value(quad.p), &known),
+                hidden(&dataset.term_value(quad.o), &known)
             ));
         }
         if is(quad.o) && !dataset.term_value(quad.s).is_blank() {
             parts.push(format!(
                 "reached from {} by {}",
-                hidden(&dataset.term_value(quad.s)),
-                hidden(&dataset.term_value(quad.p))
+                hidden(&dataset.term_value(quad.s), &known),
+                hidden(&dataset.term_value(quad.p), &known)
             ));
         }
     }
@@ -150,18 +200,21 @@ pub(super) fn report_listing(
             )
         })
         .collect();
+    let canonical_labels = canonical_labels(report, &linked, control)?;
+    // Every blank node of the report, so a label quoted in a literal is told from
+    // text that merely begins with `_:`.
+    let known = |quoted: &str| canonical_labels.contains_key(quoted);
     let anonymous = |term: TermId| match report.term_value(term) {
         TermValue::Blank { label, .. } if linked.contains_key(label.as_str()) => {
             format!("_:x[{}]", linked[label.as_str()])
         }
-        value => hidden(&value),
+        value => hidden(&value, &known),
     };
-    let canonical_labels = canonical_labels(report, &linked, control)?;
     // A blank node without a canonical label is recorded here and refused below,
     // once the lookup returns; the label it was spelled with is never used.
     let unlabelled = std::cell::RefCell::new(None::<String>);
     let canonical = |term: TermId| {
-        spell(&report.term_value(term), &mut |label| {
+        spell(&report.term_value(term), &known, &mut |label| {
             canonical_labels.get(label).cloned().unwrap_or_else(|| {
                 unlabelled
                     .borrow_mut()
@@ -217,15 +270,15 @@ pub(super) fn report_listing(
             position += 1;
             format!("result {}", position - 1)
         } else {
-            spell(&report.term_value(*subject), &mut |label| {
+            spell(&report.term_value(*subject), &known, &mut |label| {
                 blanks.label(label)
             })
         };
         for (_, predicate, object) in &by_subject[subject] {
             lines.push(format!(
                 "{owner}: {} {}",
-                hidden(&report.term_value(*predicate)),
-                spell(&report.term_value(*object), &mut |label| blanks
+                hidden(&report.term_value(*predicate), &known),
+                spell(&report.term_value(*object), &known, &mut |label| blanks
                     .label(label))
             ));
         }
@@ -436,17 +489,41 @@ mod tests {
         );
     }
 
-    /// A literal that quotes a blank label keeps its text: two reports whose
-    /// literals differ only in the quoted label are different reports.
+    /// A literal that quotes `_:` text naming no blank node of the report keeps
+    /// that text: two reports whose literals differ only there are different.
     #[test]
-    fn a_literal_quoting_a_blank_label_is_listed_as_written() {
+    fn a_literal_quoting_no_blank_node_is_listed_as_written() {
         let report = |text: &str| {
             listing(&format!(
-                "_:r {RESULT} _:x .\n_:x {MESSAGE} \"see _:{text}\" .\n"
+                "_:r {RESULT} _:x .\n_:x {MESSAGE} \"reference _:{text}\" .\n"
             ))
         };
-        assert_ne!(report("a1"), report("z9"));
-        assert_eq!(report("a1"), report("a1"));
+        assert_ne!(report("original"), report("other"));
+        assert!(
+            report("original")
+                .iter()
+                .any(|line| line.contains("reference _:original")),
+        );
+    }
+
+    /// A literal that quotes the label of a blank node of the report is listed
+    /// with that node's canonical name, so two runs of one engine that mint
+    /// different random labels list identically.
+    #[test]
+    fn a_literal_quoting_a_report_blank_label_is_listed_canonically() {
+        let report = |label: &str| {
+            listing(&format!(
+                "_:r {RESULT} _:{label} .\n_:{label} {MESSAGE} \"returns _:{label}\" .\n"
+            ))
+        };
+        let (first, second) = (report("Baaaa1"), report("Czzzz9"));
+        assert_eq!(first, second);
+        assert!(
+            first
+                .iter()
+                .all(|line| !line.contains("Baaaa1") && !line.contains("Czzzz9")),
+            "{first:?}"
+        );
     }
 
     /// Two source blank nodes with the same blank-free neighbours but different
