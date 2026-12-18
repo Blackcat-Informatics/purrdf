@@ -14,10 +14,8 @@ use super::space::{Result2, Space};
 
 /// One way of answering a query, with the scratch it reuses between queries.
 pub trait Searcher: Sync {
-    /// Per-thread reusable state.
-    type Scratch: Send;
-    /// A fresh scratch.
-    fn scratch(&self) -> Self::Scratch;
+    /// Per-thread reusable state; its default value is a fresh scratch.
+    type Scratch: Send + Default;
     /// The nearest rows to `query`, nearest first, and the distance evaluations spent.
     ///
     /// # Errors
@@ -36,9 +34,6 @@ pub struct ExactScan<'a> {
 
 impl Searcher for ExactScan<'_> {
     type Scratch = Vec<Result2>;
-    fn scratch(&self) -> Self::Scratch {
-        Vec::new()
-    }
     fn search(&self, scratch: &mut Self::Scratch, query: &[f32]) -> LaneResult<(Vec<Ranked>, u64)> {
         let exact =
             Exact::resolve().map_err(|e| LaneError::engine("resolving exact arithmetic", e))?;
@@ -63,9 +58,6 @@ pub struct PrefixRerank<'a> {
 
 impl Searcher for PrefixRerank<'_> {
     type Scratch = Vec<Result2>;
-    fn scratch(&self) -> Self::Scratch {
-        Vec::new()
-    }
     fn search(&self, scratch: &mut Self::Scratch, query: &[f32]) -> LaneResult<(Vec<Ranked>, u64)> {
         let exact =
             Exact::resolve().map_err(|e| LaneError::engine("resolving exact arithmetic", e))?;
@@ -95,9 +87,6 @@ pub struct Hnsw<'a> {
 
 impl Searcher for Hnsw<'_> {
     type Scratch = Vec<f64>;
-    fn scratch(&self) -> Self::Scratch {
-        Vec::new()
-    }
     fn search(&self, scratch: &mut Self::Scratch, query: &[f32]) -> LaneResult<(Vec<Ranked>, u64)> {
         scratch.clear();
         scratch.extend(query.iter().map(|value| f64::from(*value)));
@@ -139,13 +128,11 @@ pub fn run<S: Searcher>(
     let started = Instant::now();
     let mut latencies_ns = Vec::new();
     let answers: Vec<LaneResult<(Vec<Ranked>, u64)>> = if parallel {
-        purrdf_par::map_init(
-            &rows,
-            || searcher.scratch(),
-            |scratch, query| searcher.search(scratch, query),
-        )
+        purrdf_par::map_init(&rows, S::Scratch::default, |scratch, query| {
+            searcher.search(scratch, query)
+        })
     } else {
-        let mut scratch = searcher.scratch();
+        let mut scratch = S::Scratch::default();
         rows.iter()
             .map(|query| {
                 let begun = Instant::now();
@@ -164,7 +151,7 @@ pub fn run<S: Searcher>(
         results.push(found);
     }
     if parallel {
-        let mut scratch = searcher.scratch();
+        let mut scratch = S::Scratch::default();
         for query in rows.iter().step_by(stride.max(1)) {
             let begun = Instant::now();
             searcher.search(&mut scratch, query)?;
