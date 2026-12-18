@@ -15,6 +15,7 @@ use std::{
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod acvp;
+pub(in crate::v2) mod admission;
 mod cms;
 mod slh;
 

@@ -6,6 +6,7 @@ use std::collections::TryReserveError;
 
 use super::repair::{Candidate, OriginalItem, SegmentInput, Write};
 use super::{Digest, ParityCheck, ParityRepairFailure, ParitySolveError, ParityTable, SPAN_BYTES};
+use crate::v2::stored_reference::DirectPayloads;
 use crate::v2::{
     LinkState, PayloadBudget, PayloadRefusal, ProfileViolation, ReadFailure, StreamCheck,
     fields::{copy_bytes, push},
@@ -316,10 +317,11 @@ impl<'a> ParityStream<'a> {
         repaired: &mut Option<Vec<u8>>,
         budget: &mut PayloadBudget,
         nesting_depth: Option<usize>,
+        direct: &DirectPayloads<'_>,
     ) -> Result<(), ReadFailure> {
         use ParityFindingKind as Kind;
         let (protected_end, has_parity, candidates) =
-            self.check_pending(bytes, budget, nesting_depth, |finding| {
+            self.check_pending(bytes, budget, (nesting_depth, direct), |finding| {
                 push(findings, finding)
             })?;
         for candidate in candidates {
@@ -366,8 +368,9 @@ impl<'a> ParityStream<'a> {
         bytes: &[u8],
         mut budget: PayloadBudget,
         nesting_depth: Option<usize>,
+        direct: &DirectPayloads<'_>,
     ) -> Result<bool, ReadFailure> {
-        self.check_pending(bytes, &mut budget, nesting_depth, |_| Ok(()))?;
+        self.check_pending(bytes, &mut budget, (nesting_depth, direct), |_| Ok(()))?;
         Ok(budget.total_refused())
     }
 
@@ -375,7 +378,7 @@ impl<'a> ParityStream<'a> {
         &self,
         bytes: &[u8],
         budget: &mut PayloadBudget,
-        nesting_depth: Option<usize>,
+        (nesting_depth, direct): (Option<usize>, &DirectPayloads<'_>),
         mut emit: impl FnMut(ParityFinding) -> Result<(), TryReserveError>,
     ) -> Result<(usize, bool, Vec<Candidate>), ReadFailure> {
         use ParityFindingKind as Kind;
@@ -419,6 +422,7 @@ impl<'a> ParityStream<'a> {
             opener: self.opener,
             registry: self.registry,
             nesting_depth,
+            direct,
         }
         .verify(&mut candidates, budget)?;
         Ok((protected_end, has_parity, candidates))

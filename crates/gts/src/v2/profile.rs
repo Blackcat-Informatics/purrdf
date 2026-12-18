@@ -773,6 +773,7 @@ mod tests {
     fn frame(position: usize, frame_type: u64) -> FrameWireResult {
         FrameWireResult {
             class: FrameClass::Counted,
+            closing_index: false,
             detached: false,
             malformed: false,
             critical: Some(false),

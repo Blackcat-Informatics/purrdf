@@ -4,6 +4,8 @@
 //! Incremental GTS generation 2 input, arrival events, and result updates.
 //!
 //! Feed consecutive bytes to [`Stream`]. Keep settled [`Event::Fold`] records
+//! (one per segment and position; apply an [`Event::FoldReplaced`] to the held
+//! record of its key without counting it)
 //! and arrivals separate from temporary [`FrameFoldChange`] records. A temporary
 //! record can be withdrawn when the same frame settles or when reading resumes
 //! after an observed end. Use one [`ResultCursor`] per result consumer and copy
@@ -88,3 +90,4 @@ mod session;
 mod storage;
 mod walk;
 mod wire;
+mod work;

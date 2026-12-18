@@ -86,6 +86,10 @@ pub enum SealedWriteError {
     Allocation(TryReserveError),
     /// An ordinary GTS frame write failed.
     Segment(SegmentWriteError),
+    /// The content record or payload holds an item at depth 1025.
+    Nesting,
+    /// The inner type needs a segment that declares a later registry version.
+    Registry,
 }
 purrdf_lex::variant_from!(SealedWriteError { Wrap(WrapError), Seal(SealError), Content(ContentError), Io(io::Error), Allocation(TryReserveError), Segment(SegmentWriteError) });
 
@@ -106,6 +110,10 @@ impl std::fmt::Display for SealedWriteError {
             Self::Io(cause) => cause.fmt(f),
             Self::Allocation(cause) => cause.fmt(f),
             Self::Segment(cause) => cause.fmt(f),
+            Self::Nesting => f.write_str("a sealed frame holds an item deeper than 1024 levels"),
+            Self::Registry => {
+                f.write_str("a sealed snapshot needs a segment of registry version 3")
+            }
         }
     }
 }
@@ -118,7 +126,12 @@ impl std::error::Error for SealedWriteError {
             Self::Io(cause) => Some(cause),
             Self::Allocation(cause) => Some(cause),
             Self::Segment(cause) => Some(cause),
-            Self::Key | Self::DuplicateRecipient | Self::PackLayout | Self::RawTerms => None,
+            Self::Key
+            | Self::DuplicateRecipient
+            | Self::PackLayout
+            | Self::RawTerms
+            | Self::Nesting
+            | Self::Registry => None,
         }
     }
 }
@@ -128,6 +141,8 @@ impl purrdf_hash::error::StructuredError for SealedWriteError {
         DuplicateRecipient => "gts-v2-author-duplicate-recipient" {},
         PackLayout => "gts-v2-author-pack-layout" {},
         RawTerms => "gts-v2-author-raw-terms" {},
+        Nesting => "gts-v2-author-nesting" {},
+        Registry => "gts-v2-author-registry" {},
         Wrap(cause) => "gts-v2-author-wrap" { "cause" => Cause(cause) },
         Seal(cause) => "gts-v2-author-seal" { "cause" => Cause(cause) },
         Content(cause) => "gts-v2-author-content" { "cause" => Cause(cause) },
@@ -149,19 +164,25 @@ enum Declaration {
     Emitted(u64),
 }
 
-/// Registry 2 writer sharing the P1 frame, P5 prefix and P6 signing engine.
+/// Writer of a registry 3 segment, sharing the P1 frame, P5 prefix and P6 signing engine.
 pub struct RecipientWriter<'keys, W> {
     writer: SegmentWriter<W>,
     keys: FastMap<[u8; 32], Entry<'keys>>,
     next: u64,
 }
 impl<'keys, W: Write> RecipientWriter<'keys, W> {
-    /// Write the minimal registry 2 header.
+    /// Write the minimal registry 3 header.
     /// # Errors
     /// Returns the sink's header failure.
     pub fn new(sink: W) -> Result<Self, io::Error> {
+        Self::open(sink, crate::v2::REGISTRY_VERSION)
+    }
+    /// Open a segment of `registry`. The public constructor passes the declared
+    /// registry. The registry 2 opening is reached only from unit tests, where
+    /// it reproduces the frozen registry 2 vector.
+    fn open(sink: W, registry: u64) -> Result<Self, io::Error> {
         Ok(Self {
-            writer: SegmentWriter::open_registry(sink, 2, None, None, None, None)?,
+            writer: SegmentWriter::open_registry(sink, registry, None, None, None, None)?,
             keys: FastMap::default(),
             next: 0,
         })
@@ -318,6 +339,16 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         }
         if inner.kind == crate::v2::sealing::InnerKind::Terms {
             return Err(SealedWriteError::RawTerms);
+        }
+        // P8-65: a sealed snapshot needs registry version 3.
+        if inner.kind == crate::v2::sealing::InnerKind::Snapshot && !self.writer.references {
+            return Err(SealedWriteError::Registry);
+        }
+        // P1 section 6.3a: the authenticated inner record is a root, so its
+        // content stands one level below it and the decoded payload is a root
+        // of its own. No writer encodes an item at depth 1025 of either.
+        if !inner.within_nesting() {
+            return Err(SealedWriteError::Nesting);
         }
         if let Some(kind) = inner.kind.frame()
             && let Some(header) = RowHeader::read_verified(
@@ -505,6 +536,26 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         inner: InnerFrame<'_>,
         reserve: impl FnOnce() -> io::Result<u64>,
     ) -> Result<[u8; 32], SealedWriteError> {
+        self.seal_record_by(id, inner, reserve, SegmentKey::seal_frame)
+    }
+
+    /// Writes one sealed frame whose inner record `seal` encrypts.
+    fn seal_record_by<R, S>(
+        &mut self,
+        id: &[u8; 32],
+        inner: InnerFrame<'_>,
+        reserve: R,
+        seal: S,
+    ) -> Result<[u8; 32], SealedWriteError>
+    where
+        R: FnOnce() -> io::Result<u64>,
+        S: FnOnce(
+            &SegmentKey,
+            SealAddress<'_>,
+            InnerFrame<'_>,
+            R,
+        ) -> Result<crate::v2::sealing::SealedPayload, SealError>,
+    {
         self.writer.append_head()?;
         let entry = self.keys.get_mut(id).ok_or(SealedWriteError::Key)?;
         let (index, fresh) = match entry.declaration {
@@ -516,7 +567,8 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
             return Err(SegmentWriteError::RangeFull(crate::v2::RangeFull).into());
         }
         let ordinal = count - 1 + u64::from(fresh);
-        let sealed = entry.key.seal_frame(
+        let sealed = seal(
+            entry.key,
             SealAddress {
                 opener: &self.writer.opener,
                 key_id: id,
@@ -620,6 +672,12 @@ impl<W: Write> super::rdf::RdfFrameSink for PrivateRdf<'_, '_, W> {
 }
 
 #[cfg(test)]
+mod frozen;
+
+#[cfg(test)]
+mod nesting;
+
+#[cfg(test)]
 mod partial_runs;
 
 #[cfg(test)]
@@ -635,5 +693,270 @@ mod tests {
             InnerFrame::check_size(3, payload),
             Err(SealError::Length)
         ));
+    }
+
+    /// How the frame that follows a held, stopping frame heals it.
+    #[derive(Clone, Copy)]
+    enum Healer {
+        Sealed,
+        Commit,
+    }
+
+    /// Read a registry 4 file that holds a frame whose fold stops content,
+    /// healed by the next frame, with every credit: the forward read stops at
+    /// the stage the whole read stops at, spends as the whole read does, and
+    /// delivers no event of the held frame when it stops. The held frame's
+    /// own fold is `stopper`'s. Returns the verdict the forward read gave the
+    /// healing frame.
+    fn credit_sweep(
+        stopper: Option<fn(&mut SegmentWriter<Vec<u8>>)>,
+        healer: Healer,
+    ) -> Option<crate::v2::forward::FrameFold> {
+        use crate::cose::SigningKeyRef;
+        use crate::v2::forward::{Event, FrameFold, OpaqueReason, Stream};
+        use crate::v2::sealing::{RecipientInput, RecipientSecretKey, SealingInputs, SegmentKey};
+        use crate::v2::{
+            Audience, CompositeSigning, HeldKey, ReadCapacity, ReadFailure, ReadLimits, ReadWork,
+            SignatureInputs, WrapRecipient, read_second_only_with_file_outcome,
+        };
+
+        let graph = |iri: &str| {
+            use crate::v2::{Line, RdfFold, Term};
+            let mut fold = RdfFold::default();
+            let id = fold.intern_term(Term::Iri(iri.into())).unwrap();
+            fold.add_line(Line::EmptyGraph(id)).unwrap();
+            fold
+        };
+        let seed = [0x53; 32];
+        let secret = RecipientSecretKey::from_seed(&seed);
+        let randomness = [0x23; 64];
+        let recipients = [WrapRecipient {
+            public: secret.public_key(),
+            randomness: &randomness,
+        }];
+        let key = SegmentKey::from_bytes([0x5a; 32]);
+        let audience = [0x33; 32];
+        let signing = crate::cose::composite::SigningKey::from_bytes(&[42; 64]).unwrap();
+        let public = signing.verifying_key().to_bytes();
+        let key_id = crate::v2::signature::key_identifier(2, &public);
+        let sealing = SealingInputs::new(
+            &[],
+            &[RecipientInput {
+                suite: 1,
+                id: secret.public_key().identifier(),
+                seed: &seed,
+            }],
+        )
+        .unwrap();
+        let signatures = || {
+            SignatureInputs::new(
+                vec![key_id],
+                vec![HeldKey {
+                    key_id,
+                    algorithm: 2,
+                    public_key: &public,
+                }],
+            )
+        };
+        let mut writer = RecipientWriter {
+            writer: SegmentWriter::open_registry(Vec::new(), 4, None, None, None, None).unwrap(),
+            keys: FastMap::default(),
+            next: 0,
+        };
+        writer
+            .add_audience(Audience {
+                id: audience,
+                context: b"release/1",
+                key: &key,
+                recipients: &recipients,
+            })
+            .unwrap();
+        let mut uses = 0u64;
+        let mut reserve = || {
+            uses += 1;
+            Ok(uses - 1)
+        };
+        writer
+            .add_private_rdf(&audience, &graph("https://example.org/one"), &mut reserve)
+            .unwrap();
+        if let Some(stopper) = stopper {
+            stopper(&mut writer.writer);
+        }
+        match healer {
+            Healer::Sealed => writer
+                .add_private_rdf(&audience, &graph("https://example.org/two"), &mut reserve)
+                .unwrap(),
+            Healer::Commit => {
+                writer
+                    .add_signed_commit_with_mode(
+                        &[SigningKeyRef::Composite(&signing)],
+                        CompositeSigning::Deterministic,
+                    )
+                    .unwrap();
+            }
+        }
+        let wire = writer.writer.into_inner();
+
+        let forward = |wire: &[u8], credit: u64| {
+            let mut stream = Stream::with_work(
+                ReadCapacity::default(),
+                ReadWork {
+                    cryptographic_units: credit,
+                    ..ReadWork::default()
+                },
+                signatures(),
+                Some(&sealing),
+            );
+            let mut positions = Vec::new();
+            let mut identifiers = Vec::new();
+            let mut folds = Vec::new();
+            let fed = stream.feed(wire, |event| match event {
+                Event::Frame { position, .. } => positions.push(position),
+                Event::Identifier(arrival, id) => identifiers.push((arrival.position, id)),
+                Event::Fold(fold) => folds.push((fold.position, fold.state)),
+                _ => {}
+            });
+            let stop = fed.err().map(|failure| match failure {
+                ReadFailure::Stopped(stop) => stop.stage,
+                other => panic!("unexpected failure {other:?}"),
+            });
+            (stop, positions, identifiers, folds)
+        };
+        let whole = |wire: &[u8], credit: u64| {
+            let mut limits = ReadLimits::default();
+            limits.work.cryptographic_units = credit;
+            match read_second_only_with_file_outcome(wire, limits, &signatures(), Some(&sealing)) {
+                Ok(_) => None,
+                Err(error) => match error.failure {
+                    ReadFailure::Stopped(stop) => Some(stop.stage),
+                    other => panic!("unexpected failure {other:?}"),
+                },
+            }
+        };
+        let (_, _, identifiers, folds) = forward(&wire, u64::MAX / 2);
+        let stopping = FrameFold::Opaque(OpaqueReason::UnsupportedCritical);
+        let (held, id) = if stopper.is_some() {
+            identifiers
+                .iter()
+                .copied()
+                .find(|(position, _)| {
+                    folds
+                        .iter()
+                        .any(|(at, state)| at == position && *state == stopping)
+                })
+                .expect("the frame is opaque for its unsupported enumeration")
+        } else {
+            // The frame before the healing frame, which is the last.
+            identifiers[identifiers.len() - 2]
+        };
+        let at = wire
+            .windows(id.len())
+            .position(|window| window == id)
+            .expect("the frame stores its identifier");
+        let mut healed = wire;
+        healed[at] ^= 1;
+
+        let mut stops = 0;
+        let mut completes = false;
+        for credit in 0..4096u64 {
+            let (stop, positions, identifiers, folds) = forward(&healed, credit);
+            assert_eq!(stop, whole(&healed, credit), "credit {credit}");
+            if stop.is_some() {
+                stops += 1;
+                assert!(
+                    !positions.contains(&held),
+                    "credit {credit} delivered the held frame before the stop"
+                );
+                assert!(
+                    !positions.contains(&(held + 1)),
+                    "credit {credit} delivered a frame event at the healing position"
+                );
+                for position in [held, held + 1] {
+                    assert!(
+                        identifiers.iter().all(|(at, _)| *at != position),
+                        "credit {credit} delivered an identifier at {position} before the stop"
+                    );
+                    assert!(
+                        folds.iter().all(|(at, _)| *at != position),
+                        "credit {credit} delivered a fold at {position} before the stop"
+                    );
+                }
+            } else {
+                completes = true;
+            }
+        }
+        assert!(completes, "a credit below 4096 completes the read");
+        assert!(stops > 0, "a short credit stops the read");
+        let (_, _, _, folds) = forward(&healed, u64::MAX / 2);
+        folds
+            .iter()
+            .find(|(position, _)| *position == held + 1)
+            .map(|(_, state)| *state)
+    }
+
+    /// The content of a terms frame whose run names a term kind that only a
+    /// newer registry defines.
+    fn unknown_term_kind(writer: &mut SegmentWriter<Vec<u8>>) {
+        writer
+            .append(FrameType::Terms, &[0], |output| {
+                head::write_head(output, head::ARRAY, 4)?;
+                head::write_head(output, head::UNSIGNED, 1)?;
+                head::write_head(output, head::ARRAY, 1)?;
+                head::write_head(output, head::ARRAY, 2)?;
+                head::write_head(output, head::UNSIGNED, 99)?;
+                head::write_head(output, head::UNSIGNED, 1)?;
+                head::write_head(output, head::UNSIGNED, 1)?;
+                head::write_head(output, head::UNSIGNED, 1)
+            })
+            .unwrap();
+    }
+
+    /// A bindings frame whose one binding names a leaf node kind that only a
+    /// newer registry defines, in its payload.
+    fn unknown_leaf_kind(writer: &mut SegmentWriter<Vec<u8>>) {
+        writer
+            .append(
+                FrameType::Bindings,
+                &[0x81, 0x82, 0x82, 0x18, 0x63],
+                |output| {
+                    head::write_head(output, head::ARRAY, 1)?;
+                    head::write_head(output, head::UNSIGNED, 1)
+                },
+            )
+            .unwrap();
+    }
+
+    /// A held terms frame with an unknown enumeration in its content field,
+    /// healed by a sealed frame.
+    #[test]
+    fn a_held_frame_that_stops_content_is_debited_as_the_whole_read_debits_it() {
+        credit_sweep(Some(unknown_term_kind), Healer::Sealed);
+    }
+
+    /// A held bindings frame with an unknown enumeration in its payload,
+    /// healed by a sealed frame: the sealed frame is not opened.
+    #[test]
+    fn a_held_frame_that_stops_content_in_its_payload_is_debited_as_the_whole_read_debits_it() {
+        credit_sweep(Some(unknown_leaf_kind), Healer::Sealed);
+    }
+
+    /// A held bindings frame that stops content, healed by a signed commit
+    /// that was decided before the stop: the commit takes the stopped verdict.
+    #[test]
+    fn a_commit_decided_before_the_stop_of_its_held_frame_takes_the_stopped_verdict() {
+        use crate::v2::forward::{FrameFold, OpaqueReason};
+
+        assert_eq!(
+            credit_sweep(Some(unknown_leaf_kind), Healer::Commit),
+            Some(FrameFold::Opaque(OpaqueReason::Stopped))
+        );
+    }
+
+    /// A held sealed frame that does not stop content, healed by a sealed
+    /// frame in a registry whose folds can stop content: no event of the held
+    /// frame precedes the debits of the healing frame.
+    #[test]
+    fn a_held_frame_that_leaves_content_running_is_debited_before_its_healer_in_a_newer_registry() {
+        credit_sweep(None, Healer::Sealed);
     }
 }

@@ -4,8 +4,8 @@
 use crate::v2::forward::OpaqueReason;
 use crate::v2::forward::{FrameFold, PayloadVerdict};
 use crate::v2::{
-    ContentError, FrameCheck, LinkState, PayloadRefusal, PayloadState, ReadFailure, StoredState,
-    UnknownFrameType, WireError,
+    ContentError, FrameCheck, LinkState, PayloadState, ReadFailure, StoredState, UnknownFrameType,
+    WireError,
 };
 
 use super::RdfGraph;
@@ -57,6 +57,8 @@ impl FrameWireFindings {
 #[non_exhaustive]
 pub struct FrameWireResult {
     pub(in crate::v2) class: crate::v2::link::FrameClass,
+    /// Whether the frame type names a closing index under its segment's registry.
+    pub(in crate::v2) closing_index: bool,
     pub(in crate::v2) detached: bool,
     pub(in crate::v2) malformed: bool,
     pub(in crate::v2) critical: Option<bool>,
@@ -121,9 +123,9 @@ impl RdfGraph<'_> {
             }
             ReadFailure::PayloadDamage(_)
             | ReadFailure::Seal(SealError::Aead | SealError::Commitment) => Reason::Damaged,
-            ReadFailure::PayloadRefusal(
-                PayloadRefusal::UnknownCodec(_) | PayloadRefusal::UnknownStorage(_),
-            ) => Reason::UnknownCodec,
+            ReadFailure::PayloadRefusal(refusal) if refusal.is_unknown_codec() => {
+                Reason::UnknownCodec
+            }
             ReadFailure::PayloadRefusal(_) => Reason::ExceedsCapacity,
             ReadFailure::UnknownFrame(UnknownFrameType::Critical(_)) => Reason::UnsupportedCritical,
             ReadFailure::UnknownFrame(UnknownFrameType::Noncritical(_)) => Reason::UnknownFrameType,
@@ -198,14 +200,10 @@ impl From<&PayloadState<'_>> for PayloadOutcome {
         match state {
             PayloadState::Verified(_) => Self::Verified,
             PayloadState::Damaged(_) => Self::Damaged,
-            PayloadState::Unchecked(
-                PayloadRefusal::UnknownCodec(_) | PayloadRefusal::UnknownStorage(_),
-            ) => Self::Unchecked(PayloadUnchecked::UnknownCodec),
-            PayloadState::Unchecked(
-                PayloadRefusal::StoredSize(_)
-                | PayloadRefusal::DecodedSize(_)
-                | PayloadRefusal::TotalDecoded(_),
-            ) => Self::Unchecked(PayloadUnchecked::ExceedsCapacity),
+            PayloadState::Unchecked(refusal) if refusal.is_unknown_codec() => {
+                Self::Unchecked(PayloadUnchecked::UnknownCodec)
+            }
+            PayloadState::Unchecked(_) => Self::Unchecked(PayloadUnchecked::ExceedsCapacity),
         }
     }
 }

@@ -14,6 +14,7 @@ use super::{
 };
 
 mod payload;
+pub(super) use payload::first_payload_fault;
 pub use payload::{
     DecodedTerms, FormedBudget, LiteralForm, TermDefinition, TermText, TypedValue, ValueReference,
 };
@@ -83,11 +84,7 @@ impl std::error::Error for ContentError {
     }
 }
 
-impl From<WireError> for ContentError {
-    fn from(error: WireError) -> Self {
-        Self::Malformed(error)
-    }
-}
+purrdf_lex::variant_from!(ContentError { Malformed(WireError) });
 
 purrdf_lex::variant_from!(ContentError { Resource(TryReserveError) });
 

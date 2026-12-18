@@ -1,0 +1,459 @@
+{
+  "name": "payload-reference",
+  "status": "derived from the text",
+  "section": "P1 \u00a73.1a, P5 \u00a77.2, P7 \u00a73.8",
+  "note": "Verify the second chunk at item 2 unless the case names another item. Both occurrences count toward decoded length. The direct and reference segments have the same ordinary identifiers and commit.",
+  "cases": [
+    {
+      "label": "direct",
+      "input_file": "payload-reference.direct.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "payload": "verified",
+        "stored": "absent",
+        "decoded_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+        "identifiers": [
+          "5a30bb1c32e941d7805ce6f9744070840bd301dda797dfae96a47698535d67ca",
+          "32c8a44316c52d8505aad4bd153a83cae5b791b39ddf10c394ac7f7245681f9f",
+          "c922a4ea3c78007fb133fb1b5fa7a812446450cc074193eb563dc0cb7c59cfbc",
+          "e2581863183bb109b612dc8ca7ec795ece88c88b3aa89b3596d2b086eb7f337a"
+        ],
+        "commit_root": "d7e5d8c57473816276744d1ec820724b1ccf7b2f7f3bb5a971cb5cf908742c57",
+        "committed_frames": 3
+      }
+    },
+    {
+      "label": "reference-whole-and-forward",
+      "input_file": "payload-reference.reference.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "payload": "verified",
+        "stored": "absent",
+        "decoded_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+        "identifiers": [
+          "5a30bb1c32e941d7805ce6f9744070840bd301dda797dfae96a47698535d67ca",
+          "32c8a44316c52d8505aad4bd153a83cae5b791b39ddf10c394ac7f7245681f9f",
+          "c922a4ea3c78007fb133fb1b5fa7a812446450cc074193eb563dc0cb7c59cfbc",
+          "e2581863183bb109b612dc8ca7ec795ece88c88b3aa89b3596d2b086eb7f337a"
+        ],
+        "commit_root": "d7e5d8c57473816276744d1ec820724b1ccf7b2f7f3bb5a971cb5cf908742c57",
+        "committed_frames": 3
+      },
+      "capacities_read": [
+        {
+          "stored_bytes_per_frame": 67108864,
+          "decoded_bytes_per_frame": 67108864,
+          "labelling_units": 18446744073709551615,
+          "cryptographic_units": 18446744073709551615,
+          "labelled_lines": 67108864,
+          "decoded_bytes_per_read": 68719476736,
+          "items_per_read": 67108864,
+          "rebuilt_bytes_per_read": 137438953472,
+          "formed_bytes_per_read": 137438953472,
+          "labelled_bytes_per_read": 137438953472,
+          "access": "whole"
+        },
+        {
+          "stored_bytes_per_frame": 67108864,
+          "decoded_bytes_per_frame": 67108864,
+          "labelling_units": 18446744073709551615,
+          "cryptographic_units": 18446744073709551615,
+          "labelled_lines": 67108864,
+          "decoded_bytes_per_read": 68719476736,
+          "items_per_read": 67108864,
+          "rebuilt_bytes_per_read": 137438953472,
+          "formed_bytes_per_read": 137438953472,
+          "labelled_bytes_per_read": 137438953472,
+          "access": "forward"
+        }
+      ],
+      "note": "Compare every field of result under both capacities. End the forward stream at the last input byte."
+    },
+    {
+      "label": "version-2",
+      "input_file": "payload-reference.reference.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 2
+      },
+      "result": {
+        "payload": [
+          "unchecked",
+          "unknown_codec"
+        ],
+        "fold": [
+          "opaque",
+          "unknown_codec"
+        ],
+        "finding": [
+          "unknown_enumeration_value",
+          "unknown_codec",
+          [
+            1,
+            3
+          ]
+        ],
+        "complete": false
+      }
+    },
+    {
+      "label": "exact-at-reference",
+      "input_file": "payload-reference.reference.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 256,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "payload": "verified",
+        "charged_through_item": 256
+      }
+    },
+    {
+      "label": "short-at-reference",
+      "input_file": "payload-reference.reference.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 255,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "payload": [
+          "unchecked",
+          "exceeds_capacity"
+        ],
+        "finding": [
+          "exceeds_capacity",
+          "total_decoded",
+          256
+        ],
+        "complete": false
+      }
+    },
+    {
+      "label": "self",
+      "input_file": "payload-reference.self.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "payload": "damaged",
+        "finding": [
+          "damaged_frame",
+          "reference_target"
+        ]
+      }
+    },
+    {
+      "label": "forward-target",
+      "input_file": "payload-reference.forward-target.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "payload": "damaged",
+        "finding": [
+          "damaged_frame",
+          "reference_target"
+        ]
+      }
+    },
+    {
+      "label": "missing",
+      "input_file": "payload-reference.missing.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "payload": "damaged",
+        "finding": [
+          "damaged_frame",
+          "reference_target"
+        ]
+      }
+    },
+    {
+      "label": "chain",
+      "input_file": "payload-reference.chain.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "item": 3,
+        "payload": "damaged",
+        "finding": [
+          "damaged_frame",
+          "reference_target"
+        ]
+      }
+    },
+    {
+      "label": "wrong-digest",
+      "input_file": "payload-reference.wrong-digest.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "payload": "damaged",
+        "finding": [
+          "damaged_frame",
+          "payload_digest"
+        ]
+      }
+    },
+    {
+      "label": "wrong-length",
+      "input_file": "payload-reference.wrong-length.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "payload": "damaged",
+        "finding": [
+          "damaged_frame",
+          "decoded_length"
+        ]
+      }
+    },
+    {
+      "label": "foreign",
+      "input_file": "payload-reference.foreign.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "segment": 1,
+        "item": 1,
+        "payload": "damaged",
+        "finding": [
+          "damaged_frame",
+          "reference_target"
+        ]
+      }
+    },
+    {
+      "label": "parity",
+      "input_file": "payload-reference.parity.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "payload": "verified",
+        "stored": "absent",
+        "decoded_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+        "identifiers": [
+          "5a30bb1c32e941d7805ce6f9744070840bd301dda797dfae96a47698535d67ca",
+          "32c8a44316c52d8505aad4bd153a83cae5b791b39ddf10c394ac7f7245681f9f",
+          "c922a4ea3c78007fb133fb1b5fa7a812446450cc074193eb563dc0cb7c59cfbc",
+          "e2581863183bb109b612dc8ca7ec795ece88c88b3aa89b3596d2b086eb7f337a"
+        ],
+        "commit_root": "d7e5d8c57473816276744d1ec820724b1ccf7b2f7f3bb5a971cb5cf908742c57",
+        "committed_frames": 3,
+        "span": [
+          0,
+          643
+        ],
+        "parity_mismatch": false
+      }
+    },
+    {
+      "label": "repair",
+      "input_file": "payload-reference.repair.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "labelling_units": 18446744073709551615,
+        "cryptographic_units": 18446744073709551615,
+        "labelled_lines": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_bytes_per_read": 137438953472,
+        "access": "whole"
+      },
+      "read": {
+        "registry_version": 3
+      },
+      "result": {
+        "target_payload": "damaged",
+        "payload": "damaged",
+        "finding": [
+          "damaged_frame",
+          "reference_target"
+        ],
+        "repair": "repaired",
+        "repaired_sha256": "cc897b169c549844cc6b8c2dcbbdd4c486f41d72ad8db45abd5dc6f03cb3928a",
+        "fresh_payload": "verified"
+      }
+    }
+  ]
+}

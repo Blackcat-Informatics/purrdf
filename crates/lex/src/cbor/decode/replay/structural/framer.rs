@@ -167,6 +167,32 @@ impl BoundedStructuralFramer {
         self.framer.reset(offset);
         self.depth.parents.clear();
     }
+    /// Reuse the allocation for the next top-level item under another limit.
+    pub fn reset_with_limit(&mut self, offset: u64, limit: usize) {
+        self.reset(offset);
+        self.depth.limit = limit;
+    }
+    /// Advance as in [`Self::advance`], visiting heads and string fragments
+    /// as [`StructuralFramer::advance_with`] does.
+    ///
+    /// # Errors
+    /// Returns the same structural, depth and allocation errors as
+    /// [`Self::advance`].
+    pub fn advance_with<'a>(
+        &mut self,
+        bytes: &'a [u8],
+        mut visit: impl FnMut(StructuralPart<'a>),
+    ) -> Result<StructuralAdvance, StructuralError> {
+        let consumed = self.framer.walk::<true>(
+            bytes,
+            |part| {
+                visit(part);
+                false
+            },
+            Some(&mut self.depth),
+        )?;
+        Ok(self.framer.progress(consumed))
+    }
     /// Advance through one item, refusing the first over-depth initial byte
     /// before examining any other part of its head. Call [`Self::reset`]
     /// after an error or before starting the next top-level item.
