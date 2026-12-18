@@ -26,11 +26,9 @@ use std::num::NonZeroU64;
 use super::{DIGEST_LENGTH, Line, RdfFold, ReadCapacity, ReadError, ReadGraph, Term, TermId, read};
 use crate::FastMap;
 use crate::wire::blake3_256;
-use purrdf_xsd::datatype::{
-    XSD_BYTE, XSD_DATE_TIME, XSD_DATE_TIME_STAMP, XSD_INT, XSD_INTEGER, XSD_LONG,
-    XSD_NON_NEGATIVE_INTEGER, XSD_POSITIVE_INTEGER, XSD_SHORT, XSD_UNSIGNED_BYTE, XSD_UNSIGNED_INT,
-    XSD_UNSIGNED_LONG, XSD_UNSIGNED_SHORT,
-};
+use purrdf_xsd::XsdDatatype;
+use purrdf_xsd::numeric::parse_integer_typed;
+use purrdf_xsd::temporal::{days_from_civil, parse_datetime, parse_datetime_stamp};
 
 /// Bytes of the length prefix that opens every record.
 const PREFIX_BYTES: usize = 4;
@@ -444,6 +442,7 @@ impl<W: Write> RollSetWriter<W> {
 /// The members of a catalogue read in append order, and where its bytes stop
 /// being a complete record.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
 pub struct ReadCatalogue {
     members: Vec<RollSetMember>,
     torn_tail: Option<usize>,
@@ -577,7 +576,8 @@ pub struct PageVocabulary {
 impl PageVocabulary {
     /// Names the predicates of the receipt bounds and the record count, and the
     /// length of one catalogue tick in nanoseconds (a millisecond catalogue
-    /// passes `1_000_000`). The time objects are RFC 3339 date-time literals.
+    /// passes `1_000_000`). The time objects are `xsd:dateTime` or
+    /// `xsd:dateTimeStamp` literals with a timezone.
     ///
     /// # Errors
     /// Returns [`RollSetError::EmptyPredicate`] for an empty predicate and
@@ -701,11 +701,12 @@ struct PageFields {
 
 /// Recomputes a sealed unit's catalogue entry from its own pages.
 ///
-/// A page's record count is a literal of an integer datatype and each time is a
-/// `xsd:dateTime` or `xsd:dateTimeStamp` literal; a literal of another datatype
-/// is an unusable page field. The bounds are the minimum first and maximum last time over the pages, the
-/// record count is the sum of the pages' counts, and the digest is the BLAKE3-256
-/// digest of `unit`.
+/// A page's record count is a literal of an integer datatype, within that
+/// datatype's range, and each time is an `xsd:dateTime` or `xsd:dateTimeStamp`
+/// literal with a timezone; any other literal is an unusable page field. The
+/// bounds are the minimum first and maximum last time over the pages, the record
+/// count is the sum of the pages' counts, and the digest is the BLAKE3-256 digest
+/// of `unit`.
 ///
 /// # Errors
 /// Returns [`RollSetError::Read`] when the unit does not read completely,
@@ -867,14 +868,8 @@ fn collect_pages(
         let Some(Term::Typed { lexical, datatype }) = rdf.term(object) else {
             return Err(malformed());
         };
-        if !datatype_admits(rdf, *datatype, field) {
-            return Err(malformed());
-        }
-        let value = if field == PageField::Records {
-            lexical.parse::<u64>().map_err(|_| malformed())?
-        } else {
-            ticks(lexical, vocabulary.tick_nanoseconds).ok_or_else(malformed)?
-        };
+        let value = page_value(rdf, lexical, *datatype, field, vocabulary.tick_nanoseconds)
+            .ok_or_else(malformed)?;
         let slot = &mut pages[at].1.values[field as usize];
         if slot.replace(value).is_some() {
             return Err(RollSetError::RepeatedPageField {
@@ -886,40 +881,58 @@ fn collect_pages(
     Ok(pages)
 }
 
-/// Whether a literal of this datatype can state the field: a record count is an
-/// integer type and a time is `xsd:dateTime` or `xsd:dateTimeStamp`.
-fn datatype_admits(rdf: &RdfFold, datatype: TermId, field: PageField) -> bool {
-    let Some(Term::Iri(datatype)) = rdf.term(datatype) else {
-        return false;
+/// The value a page literal states for `field`, or `None` when its datatype does
+/// not suit the field or its lexical form is not a value of that datatype in range.
+fn page_value(
+    rdf: &RdfFold,
+    lexical: &str,
+    datatype: TermId,
+    field: PageField,
+    tick: NonZeroU64,
+) -> Option<u64> {
+    let Some(Term::Iri(iri)) = rdf.term(datatype) else {
+        return None;
     };
-    let admitted: &[&str] = if field == PageField::Records {
-        &[
-            XSD_INTEGER,
-            XSD_NON_NEGATIVE_INTEGER,
-            XSD_POSITIVE_INTEGER,
-            XSD_LONG,
-            XSD_INT,
-            XSD_SHORT,
-            XSD_BYTE,
-            XSD_UNSIGNED_LONG,
-            XSD_UNSIGNED_INT,
-            XSD_UNSIGNED_SHORT,
-            XSD_UNSIGNED_BYTE,
-        ]
-    } else {
-        &[XSD_DATE_TIME, XSD_DATE_TIME_STAMP]
-    };
-    admitted.contains(&datatype.as_ref())
+    let datatype = XsdDatatype::from_iri(iri)?;
+    if field == PageField::Records {
+        if !datatype.is_integer_family() {
+            return None;
+        }
+        let count = parse_integer_typed(lexical, datatype).ok()?;
+        return u64::try_from(i128::try_from(&count).ok()?).ok();
+    }
+    ticks(lexical, datatype, tick)
 }
 
-/// Whole ticks since the Unix epoch of an RFC 3339 instant, or `None` before
-/// the epoch, between two ticks, or beyond `u64`.
-fn ticks(lexical: &str, tick: NonZeroU64) -> Option<u64> {
-    let (seconds, nanoseconds) = crate::rfc3339::parse(lexical).ok()?;
-    let nanos = u128::try_from(seconds)
-        .ok()?
-        .checked_mul(1_000_000_000)?
-        .checked_add(u128::from(nanoseconds))?;
+/// Whole ticks since the Unix epoch of an `xsd:dateTime` or `xsd:dateTimeStamp`
+/// literal, or `None` for another datatype, a lexical form outside its space, a
+/// value with no timezone, an instant before the epoch or between two ticks, or
+/// a count beyond `u64`.
+fn ticks(lexical: &str, datatype: XsdDatatype, tick: NonZeroU64) -> Option<u64> {
+    let value = match datatype {
+        XsdDatatype::DateTime => parse_datetime(lexical),
+        XsdDatatype::DateTimeStamp => parse_datetime_stamp(lexical),
+        _ => return None,
+    }
+    .ok()?;
+    let offset = i128::from(value.timezone_minutes()?);
+    // The seconds field is canonical decimal text; it holds at most nanoseconds.
+    let seconds = value.second().canonical_lexical();
+    let (whole, fraction) = seconds.split_once('.').unwrap_or((&seconds, ""));
+    if fraction.len() > 9 {
+        return None;
+    }
+    let fraction = format!("{fraction:0<9}");
+    let second_nanos = i128::from(whole.parse::<u32>().ok()?)
+        .checked_mul(NANOS_PER_SECOND)?
+        .checked_add(i128::from(fraction.parse::<u32>().ok()?))?;
+    let nanos = days_from_civil(value.year(), value.month(), value.day())
+        .checked_mul(86_400 * NANOS_PER_SECOND)?
+        .checked_add(i128::from(value.hour()) * 3_600 * NANOS_PER_SECOND)?
+        .checked_add(i128::from(value.minute()) * 60 * NANOS_PER_SECOND)?
+        .checked_add(second_nanos)?
+        .checked_sub(offset * 60 * NANOS_PER_SECOND)?;
+    let nanos = u128::try_from(nanos).ok()?;
     let tick = u128::from(tick.get());
     if nanos % tick != 0 {
         return None;
@@ -927,11 +940,16 @@ fn ticks(lexical: &str, tick: NonZeroU64) -> Option<u64> {
     u64::try_from(nanos / tick).ok()
 }
 
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::v2::rdf_segment_bytes;
-    use purrdf_xsd::datatype::{XSD_HEX_BINARY, XSD_STRING};
+    use purrdf_xsd::datatype::{
+        XSD_BYTE, XSD_DATE_TIME, XSD_DATE_TIME_STAMP, XSD_HEX_BINARY, XSD_INTEGER,
+        XSD_POSITIVE_INTEGER, XSD_STRING, XSD_UNSIGNED_LONG,
+    };
 
     fn member(name: &str, ordinal: u64, receipt: (u64, u64), events: (u64, u64)) -> RollSetMember {
         RollSetMember::new(
@@ -1675,6 +1693,45 @@ mod tests {
             },
             None,
         );
+        for (name, datatype, lexical, accepted) in [
+            ("a byte count above its range", XSD_BYTE, "200", false),
+            ("a byte count at its top", XSD_BYTE, "127", true),
+            (
+                "a zero positiveInteger count",
+                XSD_POSITIVE_INTEGER,
+                "0",
+                false,
+            ),
+            (
+                "a one positiveInteger count",
+                XSD_POSITIVE_INTEGER,
+                "1",
+                true,
+            ),
+            ("a negative-zero integer count", XSD_INTEGER, "-0", true),
+            ("a negative integer count", XSD_INTEGER, "-1", false),
+        ] {
+            let edit = move |p: &mut Vec<Page>| {
+                replace(&mut p[0], "records", Object::Literal(lexical, datatype));
+            };
+            with(
+                name,
+                &edit,
+                if accepted {
+                    None
+                } else {
+                    Some(|e| {
+                        matches!(
+                            e,
+                            RollSetError::MalformedPageField {
+                                field: PageField::Records,
+                                ..
+                            }
+                        )
+                    })
+                },
+            );
+        }
         with(
             "a page states one event bound",
             &|p| p[1].retain(|(name, _)| *name != "eventTo"),
@@ -1811,5 +1868,33 @@ mod tests {
             rebuild_catalogue(repeated, &vocabulary(true), ReadCapacity::default()),
             Err(RollSetError::Duplicate(identity)) if identity.as_str() == "event"
         ));
+    }
+
+    /// A time literal is read in the `xsd:dateTime` grammar and counted in whole
+    /// ticks from the Unix epoch: it needs a timezone, which shifts it to UTC, and
+    /// it must lie between the epoch and the largest count `u64` holds. Every
+    /// refusal sits beside the neighbour that must still read.
+    #[test]
+    fn a_time_literal_must_be_an_xsd_instant_within_the_tick_range() {
+        let nano = NonZeroU64::new(1).unwrap();
+        let date_time = XsdDatatype::DateTime;
+        for (lexical, datatype, expected) in [
+            ("1970-01-01T00:00:00Z", date_time, Some(0)),
+            ("1969-12-31T23:59:59.999999999Z", date_time, None),
+            ("1970-01-01T00:00:00.007Z", date_time, Some(7_000_000)),
+            ("1970-01-01T00:00:00.007", date_time, None),
+            ("1970-01-01 00:00:00.007Z", date_time, None),
+            ("1970-01-01t00:00:00.007z", date_time, None),
+            ("1970-01-01T01:00:00.007+01:00", date_time, Some(7_000_000)),
+            ("1970-01-01T23:59:60Z", date_time, None),
+            ("1970-01-01T00:00:00.0000000001Z", date_time, None),
+            ("2554-07-21T23:34:33.709551615Z", date_time, Some(u64::MAX)),
+            ("2554-07-21T23:34:33.709551616Z", date_time, None),
+            ("1970-01-01T00:00:00Z", XsdDatatype::DateTimeStamp, Some(0)),
+            ("1970-01-01T00:00:00", XsdDatatype::DateTimeStamp, None),
+            ("1970-01-01T00:00:00Z", XsdDatatype::String, None),
+        ] {
+            assert_eq!(ticks(lexical, datatype, nano), expected, "{lexical}");
+        }
     }
 }
