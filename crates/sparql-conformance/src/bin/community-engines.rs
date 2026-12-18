@@ -28,6 +28,10 @@ use purrdf_sparql_conformance::engines::{self, Engine, Engines, Triage, sha256_f
 const ASSERTED_BY: &str = "http://example.org/community/runner/community-engines";
 const SUBJECT: &str = "http://example.org/community/subject/";
 
+/// Writes `bytes` to `path`, and names the path in the error.
+///
+/// The helper-census tool keeps its own copy of this one-line write: neither
+/// crate depends on the other, so no shared home serves both.
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }

@@ -25,6 +25,18 @@ pub use invoke::{Adapter, Engine, Engines, Reply};
 pub use pins::{Archive, Pins};
 pub use triage::{Classification, Disagreement, Entry, Triage, disagreements};
 
+/// Reads the string value of `name` from a pin or engine record.
+///
+/// # Errors
+/// Returns [`EngineError::Pins`] when `name` is absent or its value is not a string.
+pub(super) fn text(value: &purrdf_lex::json::Value, name: &str) -> Result<String, EngineError> {
+    value
+        .get(name)
+        .and_then(purrdf_lex::json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| EngineError::Pins(format!("`{name}` is absent or not a string")))
+}
+
 /// A failure of acquisition, of an engine process, or of the triage ledger.
 #[derive(Debug)]
 pub enum EngineError {

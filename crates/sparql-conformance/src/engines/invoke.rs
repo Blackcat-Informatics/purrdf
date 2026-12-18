@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use purrdf_lex::json::{self, Value};
 
-use super::{EngineError, sha256_file};
+use super::{EngineError, sha256_file, text};
 
 /// Every environment variable an engine's HTTP stack may read to choose a proxy.
 /// The runner sets all of them to its endpoint, or removes all of them when a
@@ -85,14 +85,6 @@ fn strings(value: &Value, name: &str) -> Result<Vec<String>, EngineError> {
         .collect()
 }
 
-fn string(value: &Value, name: &str) -> Result<String, EngineError> {
-    value
-        .get(name)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| EngineError::Pins(format!("engine `{name}` is absent")))
-}
-
 impl Engine {
     pub(crate) fn to_json(&self) -> Value {
         Value::object([
@@ -117,11 +109,11 @@ impl Engine {
 
     fn from_json(value: &Value) -> Result<Self, EngineError> {
         Ok(Self {
-            name: string(value, "name")?,
-            label: string(value, "label")?,
-            program: PathBuf::from(string(value, "program")?),
+            name: text(value, "name")?,
+            label: text(value, "label")?,
+            program: PathBuf::from(text(value, "program")?),
             args: strings(value, "args")?,
-            adapter: PathBuf::from(string(value, "adapter")?),
+            adapter: PathBuf::from(text(value, "adapter")?),
             profiles: strings(value, "profiles")?,
             timeout_seconds: value
                 .get("timeoutSeconds")
