@@ -148,17 +148,19 @@ fn carrier_scope_diagnostic_requires_space_in_the_caller_account() {
     let mut memory = Memory::new(&mut exact);
     let error = try_pattern_to_select_query_with_memory(&hidden, &mut memory)
         .expect_err("a hidden projection has no query-text representation");
-    let CarrierError::Parse(ParseError::Syntax { reason, at: 0 }) = error else {
+    let CarrierError::Parse(error) = error else {
         panic!("expected a carrier syntax refusal, got {error:?}");
     };
     assert!(matches!(
-        *reason,
-        SyntaxReason::Scope(ScopeError {
-            role: ObserverRole::Projection,
-            ..
-        })
+        &error,
+        ParseError::Syntax { reason, at: 0 }
+            if matches!(**reason, SyntaxReason::Scope(ScopeError {
+                role: ObserverRole::Projection,
+                ..
+            }))
     ));
     assert_eq!(memory.admitted_bytes(), reason_bytes);
+    assert_eq!(error.owned_bytes(), Some(memory.admitted_bytes()));
 
     let visible = projection(Variable::new(WITNESS));
     let text = try_pattern_to_select_query_with_memory(&visible, &mut Memory::new(&mut Resident))

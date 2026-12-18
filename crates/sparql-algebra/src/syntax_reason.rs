@@ -458,7 +458,8 @@ impl SyntaxReason {
             | Self::ArgumentCount { name: text, .. }
             | Self::TargetInScope { variable: text, .. } => text.capacity(),
             Self::UngroupedExpressionRead { target, read } => target.capacity() + read.capacity(),
-            Self::Scope(error) => error.identity.as_str().len(),
+            // The observer's shared name retains its existing allocation owner.
+            Self::Scope(_) => 0,
         }
     }
 }
