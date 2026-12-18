@@ -794,8 +794,11 @@ fn admit_algebra_with<const CONTEXTUAL: bool>(
     parameters: &crate::DetHashSet<Variable>,
 ) -> Result<Option<Query>, RdfDiagnostic> {
     admit_structure_with::<CONTEXTUAL>(query)?;
-    crate::property_fn_plan::plan_query(query, relations, aggregates, parameters)
-        .map_err(|e| RdfDiagnostic::error(e.diagnostic_code(), e.to_string()))
+    crate::property_fn_plan::plan_query(query, relations, aggregates, parameters).map_err(|e| {
+        let code = e.diagnostic_code().to_owned();
+        let message = e.to_string();
+        RdfDiagnostic::from_native_error(code, message, e).unwrap_or_else(RdfDiagnostic::from)
+    })
 }
 
 /// A parse-memoizing cache keyed on `(base IRI, extension-function namespace set,
@@ -7692,17 +7695,16 @@ fn admit_structure(query: &Query) -> Result<(), RdfDiagnostic> {
 
 fn admit_structure_with<const CONTEXTUAL: bool>(query: &Query) -> Result<(), RdfDiagnostic> {
     crate::stack::height::admit_query(query).map_err(|error| {
-        RdfDiagnostic::error(
-            eval_diagnostic_code(&error, "native-sparql-algebra"),
-            error.to_string(),
-        )
+        let code = eval_diagnostic_code(&error, "native-sparql-algebra").to_owned();
+        let message = error.to_string();
+        RdfDiagnostic::from_native_error(code, message, error).unwrap_or_else(RdfDiagnostic::from)
     })?;
     (if CONTEXTUAL {
         query.validate()
     } else {
         query.validate_ordinary()
     })
-    .map_err(|error| RdfDiagnostic::error("native-sparql-algebra", error.to_string()))
+    .map_err(|error| RdfDiagnostic::from_native_cause("native-sparql-algebra", error))
 }
 
 /// The **options-dependent** half of [`check_plan_matches_relations`]: the plan must
