@@ -51,11 +51,16 @@ fn parse_args(args: &[String]) -> LaneResult<Args> {
             "--date" => date = Some(value.clone()),
             "--profile" => profile = Some(value.clone()),
             "--max-queries" => {
-                max_queries = Some(
-                    value
-                        .parse()
-                        .map_err(|_| LaneError::shape("--max-queries", "is not a count"))?,
-                );
+                let count: usize = value
+                    .parse()
+                    .map_err(|_| LaneError::shape("--max-queries", "is not a count"))?;
+                if count == 0 {
+                    return Err(LaneError::shape(
+                        "--max-queries",
+                        "must be a positive count",
+                    ));
+                }
+                max_queries = Some(count);
             }
             _ => return Err(usage()),
         }
@@ -115,6 +120,8 @@ fn control_space(rows: usize, dims: usize, seed: u64) -> Vec<f32> {
 }
 
 fn run(args: &Args) -> LaneResult<(Report, Vec<String>)> {
+    let host = host()?;
+    let compiler = compiler()?;
     let pins = Pins::committed()?;
     let (mut dataset, provenance) = acquire(&args.arena, &pins)?;
     let dims = dataset.dims;
@@ -207,8 +214,8 @@ fn run(args: &Args) -> LaneResult<(Report, Vec<String>)> {
 
     let report = Report {
         date: args.date.clone(),
-        host: host()?,
-        build: format!("{}, {}", args.profile, compiler()?),
+        host,
+        build: format!("{}, {compiler}", args.profile),
         corpus: format!(
             "{} ({}), producer revision {}, whole file {}",
             pins.corpus,

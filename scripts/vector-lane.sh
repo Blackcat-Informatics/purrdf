@@ -41,6 +41,12 @@ for tool in curl h5dump; do
     die "${tool} is not on PATH; the lane fetches with curl and reads the HDF5 container only through h5dump"
 done
 
+# The lane measures resident memory through Linux procfs; refuse a host without it before fetching.
+[[ -r /proc/self/status ]] ||
+  die "/proc/self/status is not readable; the lane measures resident memory through Linux procfs"
+[[ -w /proc/self/clear_refs ]] ||
+  die "/proc/self/clear_refs is not writable; the lane resets its peak resident memory through Linux procfs"
+
 lane_mkdir_checked "${ARENA_ROOT}" "VECTOR_ARENA='${ARENA}'"
 lane_mkdir_checked "${OUT_ROOT}" "VECTOR_OUT='${OUT}'"
 

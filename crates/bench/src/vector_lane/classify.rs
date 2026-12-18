@@ -31,11 +31,13 @@ pub enum Class {
     /// Its exact distance is within the tolerance of the exact distance of a row the other list
     /// holds in its place.
     NearTie,
-    /// The producer's stored distance for it cannot be reproduced within the tolerance, so
-    /// the two arithmetics rank it differently.
+    /// A row the producer lists whose stored distance cannot be reproduced within the
+    /// tolerance, or a row only the exact scan lists that lies at or beyond the producer's
+    /// boundary: the two arithmetics disagree about where the cutoff falls.
     ArithmeticMode,
-    /// The producer's list omits a row the exact scan places strictly inside its boundary, or
-    /// lists one the exact scan places strictly beyond its own boundary.
+    /// A row only the exact scan lists that lies strictly inside the producer's boundary, so the
+    /// producer omitted a row inside its own cutoff, or a row only the producer lists that the
+    /// exact scan places at or beyond its own boundary.
     ProducerSide,
     /// The exact scan omitted a row it scores strictly inside its own boundary.
     RealMiss,
@@ -130,7 +132,7 @@ pub fn classify(
             } else if distance < boundary_producer {
                 Class::ProducerSide
             } else {
-                Class::RealMiss
+                Class::ArithmeticMode
             };
             found.push((id, class));
         }
@@ -184,6 +186,24 @@ mod tests {
         let miss = classify(&miss_lists, tol, |id| Ok(if id == 9 { 0.15 } else { 0.2 }))
             .expect("well-formed lists");
         assert_eq!(class_of(&miss, 9), Some(Class::RealMiss));
+    }
+
+    /// A row the exact scan returned is never a real miss, whatever the producer's cutoff: an
+    /// exact-scan-only row beyond the producer's stored cutoff is an arithmetic disagreement.
+    #[test]
+    fn a_row_the_exact_scan_returned_is_never_a_real_miss() {
+        let tol = tolerance(25);
+        let ours = [1, 2];
+        let od = [0.1, 0.4];
+        let producer = [1, 9];
+        let pd = [0.1, 0.2];
+        let l = lists(&producer, &pd, &ours, &od);
+        let found =
+            classify(&l, tol, |id| Ok(if id == 9 { 0.3 } else { 0.4 })).expect("well-formed lists");
+        let class_of = |id| found.iter().find(|c| c.0 == id).map(|c| c.1);
+        assert_eq!(class_of(2), Some(Class::ArithmeticMode));
+        assert_eq!(class_of(9), Some(Class::ArithmeticMode));
+        assert!(found.iter().all(|(_, class)| *class != Class::RealMiss));
     }
 
     /// A failing distance is the lane's failure, not a row explained away.

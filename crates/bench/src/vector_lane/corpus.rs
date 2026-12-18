@@ -202,19 +202,26 @@ fn crosscheck(corpus: &Corpus<'_>, selected: &[usize], ours: &[Vec<Ranked>]) -> 
             })
             .collect();
         let independent = best(DEPTH, scored);
-        let boundary = independent.last().map_or(0.0, |r| r.distance);
         let mine: Vec<usize> = ours[query].iter().take(DEPTH).map(|r| r.row).collect();
-        let theirs: Vec<usize> = independent.iter().map(|r| r.row).collect();
-        for row in mine
-            .iter()
-            .filter(|r| !theirs.contains(r))
-            .chain(theirs.iter().filter(|r| !mine.contains(r)))
-        {
+        if mine.len() != independent.len() {
+            return Err(LaneError::verification(
+                "exact scan agrees with an independent loop",
+                format!(
+                    "query {query}: the exact scan lists {} rows and the independent loop {}",
+                    mine.len(),
+                    independent.len()
+                ),
+            ));
+        }
+        for (position, (row, theirs)) in mine.iter().zip(&independent).enumerate() {
             let distance = naive_cosine(vector, corpus.full.row(*row));
-            if (distance - boundary).abs() > 1e-12 {
+            if (distance - theirs.distance).abs() > 1e-12 {
                 return Err(LaneError::verification(
                     "exact scan agrees with an independent loop",
-                    format!("query {query}: row {row} at {distance} versus boundary {boundary}"),
+                    format!(
+                        "query {query} position {position}: row {row} at {distance} versus {} at that position",
+                        theirs.distance
+                    ),
                 ));
             }
         }
