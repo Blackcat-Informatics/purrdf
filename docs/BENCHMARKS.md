@@ -945,12 +945,12 @@ the same row is 3.47e-8, against a tolerance of 6.44e-6. All 108 cross-checked
 queries agree with the independent loop. Queries whose k-th and (k+1)-th exact
 distances are within the tolerance (none are bit-equal): 6 at k=1, 32 at k=10
 and 298 at k=100; the uniform control has 3, 22 and 179. Every one of the
-returned identifiers on every path (up to 1,000,000 per path) mapped back to its
+returned identifier on every path (up to 1,010,000 for the exact scan, which
+returns 101 rows per query, and 1,000,000 for each other path) mapped back to its
 train row and reproduced its reported distance bit for bit.
 
-Whole lane: 1,838.3 s wall time, including a release build that waited for
-memory behind other builds and a cached, digest-verified corpus; 3.8 GiB peak
-resident set.
+Whole lane: 1,248.9 s wall time, including a release build and a cached,
+digest-verified corpus; 4.0 GiB peak resident set.
 
 ### SHACL validation hot paths
 
