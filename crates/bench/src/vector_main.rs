@@ -261,3 +261,39 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_args;
+
+    fn argv(max_queries: &str) -> Vec<String> {
+        [
+            "--arena",
+            "a",
+            "--out",
+            "o",
+            "--date",
+            "d",
+            "--profile",
+            "release",
+            "--max-queries",
+            max_queries,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    /// A zero query limit would divide by zero in the recall and work means, so the binary
+    /// refuses it; the positive neighbour is the same command line and still parses.
+    #[test]
+    fn a_zero_query_limit_is_refused_and_a_positive_one_parses() {
+        assert!(parse_args(&argv("0")).is_err());
+        assert_eq!(
+            parse_args(&argv("5"))
+                .expect("a positive limit")
+                .max_queries,
+            Some(5)
+        );
+    }
+}
