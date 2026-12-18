@@ -26,7 +26,10 @@
 use std::hint::black_box;
 
 use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
-use purrdf_shapes::json_schema::{SchemaCompileError, compile_schema, compile_schema_relation};
+use purrdf_shapes::json_schema::{
+    SchemaCompileError, SchemaDocument, compile_schema, compile_schema_relation,
+    stream_schema_relation,
+};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -208,6 +211,27 @@ fn main() {
     report("compile_schema_relation", measured);
     black_box(&relation);
     drop(relation);
+
+    // The same documents written a definition at a time to a sink that keeps
+    // nothing: the peak is the relation plus one definition.
+    for (label, document) in [
+        (
+            "stream_schema_relation/json_schema",
+            SchemaDocument::JsonSchema,
+        ),
+        ("stream_schema_relation/openapi", SchemaDocument::OpenApi),
+    ] {
+        let window = WholeProcessWindow::open();
+        let streamed =
+            stream_schema_relation(&request, &mut control(), document, &mut std::io::sink())
+                .expect("streamed compile");
+        let measured = window.close();
+        report(label, measured);
+        println!(
+            "[schema_surface_alloc] {label}: document_bytes={}",
+            streamed.bytes
+        );
+    }
 
     // A limit below the bytes needed refuses before the relation is built.
     let window = WholeProcessWindow::open();
