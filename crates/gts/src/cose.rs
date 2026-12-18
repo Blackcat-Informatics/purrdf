@@ -32,10 +32,9 @@ const IV: i64 = 5;
 const ALG_A256GCM: i64 = 3;
 const TAG_ENCRYPT0: u64 = 16;
 
-pub(crate) use sign1::parse_sign1_v1;
 pub use sign1::{
     Algorithm, SigStatus, Sign1, Sign1Error, SigningKeyRef, VerifyingKeyRef, parse, parse_sign1,
-    sig_structure, sign_id, sign_id_deterministic, sign_id_hedged, signature_kid,
+    parse_sign1_v1, sig_structure, sign_id, sign_id_deterministic, sign_id_hedged, signature_kid,
     signature_refusal, verify_sig, verify_sig_with_key, verify_signatures,
     verify_signatures_with_resolver, verify_v1_signatures,
 };

@@ -257,6 +257,42 @@ fn first_generation_registered_parameters_are_typed_in_both_header_buckets() {
         (6, Value::Bool(true), false),
         (7, countersignature.clone(), true),
         (7, Value::Array(vec![countersignature]), true),
+        (
+            7,
+            Value::Array(vec![
+                Value::Bytes(CANONICAL.to_vec()),
+                Value::Map(vec![]),
+                Value::Bytes(vec![1]),
+            ]),
+            true,
+        ),
+        (
+            7,
+            Value::Array(vec![
+                Value::Bytes(vec![0]),
+                Value::Map(vec![]),
+                Value::Bytes(vec![1]),
+            ]),
+            false,
+        ),
+        (
+            7,
+            Value::Array(vec![
+                Value::Bytes(wire::canonical(&Value::Map(vec![(Value::Null, 0.into())]))),
+                Value::Map(vec![]),
+                Value::Bytes(vec![1]),
+            ]),
+            false,
+        ),
+        (
+            7,
+            Value::Array(vec![
+                Value::Bytes(vec![]),
+                Value::Map(vec![(Value::Null, 0.into())]),
+                Value::Bytes(vec![1]),
+            ]),
+            false,
+        ),
         (7, Value::Array(vec![]), false),
         (
             7,

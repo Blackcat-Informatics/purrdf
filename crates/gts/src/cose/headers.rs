@@ -3,7 +3,7 @@
 
 //! Shared COSE header label, duplicate and common-value judgments.
 
-use purrdf_lex::cbor::{Integer, Value};
+use purrdf_lex::cbor::{self, Integer, Value};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,11 +33,8 @@ pub(super) fn header_labels(
     headers: &[(Value, Value)],
     profile: HeaderProfile,
 ) -> Option<BTreeSet<HeaderLabel<'_>>> {
-    let mut labels = BTreeSet::new();
+    let labels = unique_labels(headers)?;
     for (label, value) in headers {
-        if !labels.insert(HeaderLabel::from_value(label)?) {
-            return None;
-        }
         // RFC 9052 common-header value types, even for ignored metadata.
         match label.as_integer().map(Integer::get) {
             // RFC 9052 section 3.1: `alg` is an integer or a text string.
@@ -66,11 +63,37 @@ pub(super) fn header_labels(
     Some(labels)
 }
 
+fn unique_labels(headers: &[(Value, Value)]) -> Option<BTreeSet<HeaderLabel<'_>>> {
+    let mut labels = BTreeSet::new();
+    for (label, _) in headers {
+        if !labels.insert(HeaderLabel::from_value(label)?) {
+            return None;
+        }
+    }
+    Some(labels)
+}
+
 fn countersignature(value: &Value) -> bool {
-    matches!(
-        value.as_array().map(Vec::as_slice),
-        Some([Value::Bytes(_), Value::Map(_), Value::Bytes(_)])
-    )
+    let Some(
+        [
+            Value::Bytes(protected),
+            Value::Map(unprotected),
+            Value::Bytes(_),
+        ],
+    ) = value.as_array().map(Vec::as_slice)
+    else {
+        return false;
+    };
+    if unique_labels(unprotected).is_none() {
+        return false;
+    }
+    // A COSE_Signature carries an empty or serialized protected header map.
+    // Decode its shape without interpreting its countersignature parameters.
+    protected.is_empty()
+        || cbor::decode(protected, cbor::Limits::DEFAULT)
+            .ok()
+            .and_then(|value| value.into_map().ok())
+            .is_some_and(|headers| unique_labels(&headers).is_some())
 }
 
 /// S1 §9.2 limits both integers and container depth, including in private

@@ -488,7 +488,7 @@ fn signatures_verify_ok<K: SignatureKeyring + ?Sized>(post: &Graph, keyring: &K)
         return false;
     };
     for (frame_id, cose_bytes) in pairs {
-        let Ok(parsed) = cose::parse_sign1(&cose_bytes) else {
+        let Ok(parsed) = cose::parse_sign1_v1(&cose_bytes) else {
             return false;
         };
         let Some(key) = keyring.resolve(parsed.kid(), parsed.algorithm()) else {
@@ -533,7 +533,7 @@ fn packaging_signature_ok<K: SignatureKeyring + ?Sized>(
     let Some(cose_bytes) = &signature.cose else {
         return false;
     };
-    let Ok(parsed) = cose::parse_sign1(cose_bytes) else {
+    let Ok(parsed) = cose::parse_sign1_v1(cose_bytes) else {
         return false;
     };
     let Some(key) = keyring.resolve(parsed.kid(), parsed.algorithm()) else {

@@ -432,7 +432,14 @@ pub fn parse_sign1(bytes: &[u8]) -> Result<Sign1, Sign1Error> {
     parse_envelope(bytes, HeaderProfile::Generic)?.into_sign1()
 }
 
-pub(crate) fn parse_sign1_v1(bytes: &[u8]) -> Result<Sign1, Sign1Error> {
+/// Parse a detached first-generation GTS signature for authentication.
+///
+/// The protected header follows S1 §9.2 and the unprotected header carries a
+/// UTF-8 key identifier. The returned envelope retains the original bytes.
+/// # Errors
+/// Returns a typed refusal for malformed headers or signature encoding,
+/// noncanonical protected bytes, or an unsupported signing algorithm.
+pub fn parse_sign1_v1(bytes: &[u8]) -> Result<Sign1, Sign1Error> {
     parse_envelope(bytes, HeaderProfile::GtsV1)?.into_sign1()
 }
 
