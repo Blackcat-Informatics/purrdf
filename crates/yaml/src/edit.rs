@@ -106,23 +106,19 @@ impl<'a> Document<'a> {
         };
         let output = edit::apply(source, edits, max, |change| {
             let mut id = doc.root;
-            if let Edit::Set(steps, _) = change {
-                for step in *steps {
-                    let node = unshared(arena, id)?;
-                    id = match (&node.kind, *step) {
-                        (NodeKind::Sequence { items, .. }, PathStep::Index(index)) => {
-                            items.get(index).copied()
-                        }
-                        (
-                            NodeKind::Mapping { entries, .. },
-                            PathStep::Key(name) | PathStep::Field(name),
-                        ) => lookup(arena, entries, name)?,
-                        _ => None,
+            for step in change.path() {
+                let node = unshared(arena, id)?;
+                id = match (&node.kind, *step) {
+                    (NodeKind::Sequence { items, .. }, PathStep::Index(index)) => {
+                        items.get(index).copied()
                     }
-                    .ok_or_else(|| {
-                        conflict(node.span.start, node.span.end, "existing YAML field")
-                    })?;
+                    (
+                        NodeKind::Mapping { entries, .. },
+                        PathStep::Key(name) | PathStep::Field(name),
+                    ) => lookup(arena, entries, name)?,
+                    _ => None,
                 }
+                .ok_or_else(|| conflict(node.span.start, node.span.end, "existing YAML field"))?;
             }
             let node = unshared(arena, id)?;
             let span = node.span;
@@ -136,7 +132,7 @@ impl<'a> Document<'a> {
                     }
                     Ok(Location::Token(raw.start..raw.end))
                 }
-                (Edit::Insert(name, _), NodeKind::Mapping { entries, style }) => {
+                (Edit::Insert(_, name, _), NodeKind::Mapping { entries, style }) => {
                     if let Some(existing) = lookup(arena, entries, name)? {
                         let found = unshared(arena, existing)?.span;
                         return Err(conflict(found.start, found.end, "absent YAML key"));
@@ -150,23 +146,30 @@ impl<'a> Document<'a> {
                             prefix: "",
                             separator: ": ",
                             suffix,
-                            indent: "",
+                            indent: Cow::Borrowed(""),
                         })
                     } else {
+                        // The line before the first entry holds only indentation,
+                        // or sequence dashes when the mapping is a sequence item.
                         let indent = source[..at]
                             .rsplit(['\r', '\n'])
                             .next()
                             .unwrap_or_default()
                             .trim_start_matches('\u{feff}');
-                        if !indent.trim().is_empty() {
+                        if !indent.chars().all(|c| matches!(c, ' ' | '\t' | '-')) {
                             return Err(conflict(at, at, "block mapping on its own line"));
                         }
+                        let column = indent.replace('-', " ");
                         Ok(Location::Member {
                             at,
                             prefix: "",
                             separator: ": ",
                             suffix: edit::newline(source),
-                            indent,
+                            indent: if column == indent {
+                                Cow::Borrowed(indent)
+                            } else {
+                                Cow::Owned(column)
+                            },
                         })
                     }
                 }
