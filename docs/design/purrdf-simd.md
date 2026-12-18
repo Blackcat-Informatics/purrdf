@@ -1025,6 +1025,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/gts/benches/rfc3339.rs` | xsd.rfc3339-lexical |
 | `crates/gts/benches/v2_streaming.rs` | blake3.hash-many-dispatch, blake3.single-block |
 | `crates/gts/benches/v2_canonical_direct.rs` | blake3.hash-many-dispatch, blake3.single-block |
+| `crates/gts/benches/v2_payload_reuse.rs` | blake3.hash-many-dispatch, blake3.single-block, zstd.match-length |
 | `crates/hash-conformance/benches/digests.rs` | blake3.hash-many-dispatch, blake3.single-block, hash.sha1-block, hash.sha256-compress, hash.sha512-compress, hash.crc32-update, hash.hex-encode, hash.hex-lower, hash.hex-decode, hash.digest-portable |
 | `crates/hash-conformance/benches/hasher.rs` | hash.fixed-compress, hash.fixed-terminal |
 | `crates/hash-conformance/benches/xxh64.rs` | hash.xxh64 |
@@ -1100,6 +1101,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/shapes/benches/pattern_validate.rs` | core.xsd-regex-scan |
 | `crates/shapes/benches/pydantic_package.rs` | shapes.pydantic-emit |
 | `crates/shapes/benches/rules_divergence.rs` | datalog.relation-contains, datalog.gallop-leapfrog |
+| `crates/shapes/benches/schema_emission_phases.rs` | shapes.schema-compile |
 | `crates/shapes/benches/schema_surface.rs` | shapes.schema-compile |
 | `crates/shapes/benches/schema_surface_alloc.rs` | shapes.schema-compile |
 | `crates/shapes/benches/shacl_class_target_counts.rs` | shapes.path-eval, shapes.finish-report |

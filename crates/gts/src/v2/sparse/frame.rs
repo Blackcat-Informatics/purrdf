@@ -14,6 +14,7 @@ use super::{RangeReason, Stop};
 use crate::v2::fields::Fields;
 use crate::v2::link::permissive_identifier;
 use crate::v2::payload::{STORED_CHECK_LENGTH, ZSTD};
+use crate::v2::stored_reference::{self, OneTarget};
 use crate::v2::{
     DIGEST_LENGTH, FRAME_FIELDS, FrameEnvelope, FrameField, FrameType, Item, LinkState,
     PayloadBudget, PayloadCapacity, PayloadState,
@@ -57,11 +58,21 @@ impl FrameHead {
         if code.is_none() && expected.is_some() {
             return Err(Stop::Unknown(invalid));
         }
-        let kind = code.and_then(FrameType::from_code);
+        // The registry of the segment is judged once its header is read.
+        let kind = if expected == Some(FrameType::Index)
+            && code == Some(FrameType::StructuralIndex as u64)
+        {
+            Some(FrameType::StructuralIndex)
+        } else {
+            code.and_then(FrameType::from_code)
+        };
         if expected.is_some() && kind.is_none() && invalid == RangeReason::Placement {
             return Err(Stop::Unknown(RangeReason::FrameType));
         }
-        if expected.is_some_and(|expected| kind != Some(expected)) {
+        if expected.is_some_and(|expected| {
+            kind != Some(expected)
+                && !(expected == FrameType::Index && kind == Some(FrameType::StructuralIndex))
+        }) {
             return Err(Stop::Unknown(invalid));
         }
 
@@ -167,6 +178,7 @@ impl FrameHead {
         input: &mut Input<impl FnMut(u64, &mut [u8]) -> io::Result<()>>,
         item: &mut ItemInput,
         kind: FrameType,
+        registry: NonZeroU64,
     ) -> Result<(), Stop> {
         let invalid = RangeReason::Payload;
         let mut read = |field| {
@@ -191,26 +203,38 @@ impl FrameHead {
         if digest.first != 0x58 || digest.argument != Some(DIGEST_LENGTH as u64) {
             return Err(Stop::Unknown(invalid));
         }
-        self.check_unit_storage(input, item, length)
+        self.check_unit_storage(input, item, length, registry)
     }
 
+    /// The storage record of a unit head: `stored_plain`, a nonempty
+    /// `stored_compressed`, or, in a segment whose registry holds it, a
+    /// nonempty `stored_reference`. A reference's target is judged when
+    /// the frame is fetched.
     fn check_unit_storage(
         &self,
         input: &mut Input<impl FnMut(u64, &mut [u8]) -> io::Result<()>>,
         item: &mut ItemInput,
         length: u64,
+        registry: NonZeroU64,
     ) -> Result<(), Stop> {
         let invalid = RangeReason::Payload;
         let storage = self
             .field(FrameField::Storage)
             .expect("the unit head locates storage");
         let record = head_at(input, item, storage.start, invalid)?;
-        if !matches!(record.first, 0x81 | 0x83) {
+        if !matches!(record.first, 0x81..=0x83) {
             return Err(Stop::Unknown(invalid));
         }
         let tag = head_at(input, item, record.end, invalid)?;
         match (record.first, tag.first) {
             (0x81, 1) => Ok(()),
+            (0x82, 3) if length != 0 && stored_reference::registry_allows(registry) => {
+                let position = head_at(input, item, tag.end, invalid)?;
+                position
+                    .uint(tag.end)
+                    .map(drop)
+                    .ok_or(Stop::Unknown(invalid))
+            }
             (0x83, 2) if length != 0 => {
                 let codec = head_at(input, item, tag.end, invalid)?;
                 if codec.uint(tag.end) != Some(ZSTD) {
@@ -342,42 +366,95 @@ impl LocalFrame {
     }
 }
 
+/// One acquired covered item, assembled once for every check of its frame.
+pub(super) struct Assembled {
+    start: u64,
+    bytes: Vec<u8>,
+}
+
+impl Assembled {
+    pub(super) fn read(
+        input: &mut Input<impl FnMut(u64, &mut [u8]) -> io::Result<()>>,
+        item: &mut ItemInput,
+    ) -> Result<Self, Stop> {
+        let extent = item.extent().clone();
+        let bytes = item.bytes(
+            input,
+            extent.start,
+            extent.end - extent.start,
+            RangeReason::Payload,
+        )?;
+        Ok(Self {
+            start: extent.start,
+            bytes,
+        })
+    }
+
+    fn frame(&self) -> Result<FrameEnvelope<'_>, Stop> {
+        let invalid = || Stop::Unknown(RangeReason::Payload);
+        Item::first(&self.bytes)
+            .map_err(|_| invalid())?
+            .filter(|item| item.bytes().len() == self.bytes.len())
+            .ok_or_else(invalid)?
+            .frame()
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)
+    }
+
+    /// The ordinary position the frame's well-formed `stored_reference`
+    /// names.
+    pub(super) fn reference_position(&self, registry: NonZeroU64) -> Result<Option<u64>, Stop> {
+        Ok(self.frame()?.payload_wire(registry).reference_position())
+    }
+}
+
+impl Assembled {
+    /// Judge the envelope of an acquired frame (wire grammar and link) and
+    /// charge its decoded length against the read, before any reference
+    /// target is read for it.
+    pub(super) fn admit(
+        &self,
+        input: &mut Input<impl FnMut(u64, &mut [u8]) -> io::Result<()>>,
+        previous: &[u8; DIGEST_LENGTH],
+        registry: NonZeroU64,
+    ) -> Result<(), Stop> {
+        let frame = self.frame()?;
+        let wire = frame.check_wire(previous, None, registry);
+        if wire.malformed.is_some() {
+            return Err(Stop::Unknown(RangeReason::Payload));
+        }
+        if wire.link.state != LinkState::Linked {
+            return Err(Stop::Unknown(RangeReason::Identifier));
+        }
+        if let Some(length) = frame.payload_wire(registry).charged_decoded_length() {
+            input.charge(length)?;
+        }
+        Ok(())
+    }
+}
+
+/// Verify the payload of an admitted frame, against its reference target
+/// when it has one. The decoded length is already charged by
+/// [`Assembled::admit`].
 pub(super) fn verify(
-    input: &mut Input<impl FnMut(u64, &mut [u8]) -> io::Result<()>>,
-    item: &mut ItemInput,
+    assembled: Assembled,
     head: &FrameHead,
-    previous: &[u8; DIGEST_LENGTH],
     capacity: PayloadCapacity,
     registry: NonZeroU64,
+    target: Option<&OneTarget<'_>>,
 ) -> Result<LocalFrame, Stop> {
     let invalid = RangeReason::Payload;
-    let extent = item.extent().clone();
-    let bytes = item.bytes(input, extent.start, extent.end - extent.start, invalid)?;
-    let frame = Item::first(&bytes)
-        .map_err(|_| Stop::Unknown(invalid))?
-        .filter(|item| item.bytes().len() == bytes.len())
-        .ok_or(Stop::Unknown(invalid))?
-        .frame()
-        .map_err(|_| Stop::Unknown(invalid))?
-        .ok_or(Stop::Unknown(invalid))?;
-    let wire = frame.check_wire(previous, None, registry);
-    if wire.malformed.is_some() {
-        return Err(Stop::Unknown(invalid));
-    }
-    if wire.link.state != LinkState::Linked {
-        return Err(Stop::Unknown(RangeReason::Identifier));
-    }
+    let frame = assembled.frame()?;
     let payload = frame.payload_wire(registry);
-    if let Some(length) = payload.compressed_length() {
-        input.charge(length)?;
-    }
     let mut budget = PayloadBudget::new(PayloadCapacity {
         decoded_bytes_per_read: u64::MAX,
         ..capacity
     });
-    let checked = frame
-        .check_payload(payload, &mut budget)
-        .map_err(Stop::DecodeResource)?;
+    let checked = match target {
+        Some(target) => frame.check_payload_with(payload, &mut budget, target),
+        None => frame.check_payload(payload, &mut budget),
+    }
+    .map_err(Stop::DecodeResource)?;
     if checked.malformed.is_some() {
         return Err(Stop::Unknown(invalid));
     }
@@ -387,7 +464,7 @@ pub(super) fn verify(
     let decoded = match payload {
         Cow::Borrowed(_) => {
             let local =
-                |offset| usize::try_from(offset - extent.start).map_err(|_| Stop::AddressSpace);
+                |offset| usize::try_from(offset - assembled.start).map_err(|_| Stop::AddressSpace);
             Decoded::Plain(local(head.payload.start)?..local(head.payload.end)?)
         }
         Cow::Owned(bytes) => Decoded::Compressed(bytes),
@@ -395,7 +472,7 @@ pub(super) fn verify(
     let start = frame.start(FrameField::Content);
     let content = start..start + frame.field(FrameField::Content).len();
     Ok(LocalFrame {
-        bytes,
+        bytes: assembled.bytes,
         content,
         decoded,
     })
@@ -434,14 +511,101 @@ fn parity_anchor_head(
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU64;
     use core::ops::Range;
 
-    use crate::v2::SegmentWriter;
+    use crate::v2::{PayloadReuse, SegmentWriter};
 
     use super::{
         DIGEST_LENGTH, FrameField, FrameHead, FrameType, Input, Item, ItemInput, RangeReason, Stop,
         Strings, predecessor,
     };
+
+    /// A unit head admits a `stored_reference` only where the segment's
+    /// registry holds one: registry three admits the repeat's reference
+    /// and the direct first occurrence; registry two refuses the reference
+    /// and still admits the direct frame.
+    #[test]
+    fn a_unit_head_admits_a_reference_only_under_a_registry_that_holds_it() {
+        let mut writer =
+            SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(4, 1 << 12)).unwrap();
+        let payload = [0x5a; 128];
+        writer.add_blob(&payload, None).unwrap();
+        writer.add_blob(&payload, None).unwrap();
+        assert_eq!(writer.reuse_counters().unwrap().reused, 1);
+        let bytes = writer.into_inner();
+        let opener = Item::first(&bytes).unwrap().unwrap().bytes().len();
+        let direct = Item::first(&bytes[opener..])
+            .unwrap()
+            .unwrap()
+            .bytes()
+            .len();
+        let frames = [&bytes[opener..opener + direct], &bytes[opener + direct..]];
+        let unit_head = |frame: &[u8], registry: u64| {
+            let mut input = Input::new(
+                |at, output: &mut [u8]| {
+                    let at = at as usize;
+                    output.copy_from_slice(&frame[at..at + output.len()]);
+                    Ok(())
+                },
+                u64::MAX,
+            );
+            let mut item = ItemInput::new(0..frame.len() as u64);
+            let head = FrameHead::read(
+                &mut input,
+                &mut item,
+                Some(FrameType::Blob),
+                Strings::Content,
+                RangeReason::Placement,
+            )
+            .unwrap();
+            head.check_unit_head(
+                &mut input,
+                &mut item,
+                FrameType::Blob,
+                NonZeroU64::new(registry).unwrap(),
+            )
+        };
+        let [first, reference] = frames;
+        assert!(reference.windows(2).any(|pair| pair == [0x82, 3]));
+        for registry in [2, 3] {
+            assert!(unit_head(first, registry).is_ok(), "{registry}");
+        }
+        assert!(unit_head(reference, 3).is_ok());
+        assert!(matches!(
+            unit_head(reference, 2),
+            Err(Stop::Unknown(RangeReason::Payload))
+        ));
+    }
+
+    /// P7 section 3.9 reference lookup: the target of a reference is read as
+    /// a direct frame, so a content value the whole reader refuses, here the
+    /// media option tag of a blob, stops the read of a referring frame even
+    /// when no unit digest is queried. The neighbour, a blob whose media option
+    /// is absent, is judged valid.
+    #[test]
+    fn a_reference_target_with_a_refused_content_value_does_not_verify() {
+        let blob = |option: &[u8]| {
+            let mut bytes = vec![0x82, 0x58, 0x20];
+            bytes.extend_from_slice(&[0x11; DIGEST_LENGTH]);
+            bytes.extend_from_slice(option);
+            let length = bytes.len();
+            super::LocalFrame {
+                bytes,
+                content: 0..length,
+                decoded: super::Decoded::Plain(length..length),
+            }
+        };
+        let registry = NonZeroU64::new(3).unwrap();
+        let judge = |option: &[u8]| {
+            super::super::judge_target_content(FrameType::Blob, &blob(option), registry)
+        };
+        assert!(judge(&[0x81, 1]).is_ok(), "an absent media option");
+        assert!(
+            matches!(judge(&[0x81, 9]), Err(Stop::Unknown(RangeReason::Payload))),
+            "an unregistered media option tag"
+        );
+    }
 
     #[test]
     fn full_frame_limits_content_before_acquiring_its_string_body() {
@@ -530,7 +694,7 @@ mod tests {
             )
             .unwrap();
             assert!(matches!(
-                head.check_unit_head(&mut input, &mut item, FrameType::Blob),
+                head.check_unit_head(&mut input, &mut item, FrameType::Blob, NonZeroU64::MIN),
                 Err(Stop::Unknown(RangeReason::Payload))
             ));
         }

@@ -7,7 +7,7 @@ use crate::model::Graph;
 use crate::v2::read::file_findings::{
     FileReportFinding, write_legacy_result, write_unopened_result,
 };
-use crate::v2::read::report_header::{FORWARD_WORK, ReaderClaim, ReportHeader};
+use crate::v2::read::report_header::{ReaderClaim, ReportHeader};
 use crate::v2::{FileEnd, RESYNC_MAX_BYTES, ReadFailure, ReadLabellingLimits};
 
 use super::{DispatchRejection, EndEvent, EndOutput, RecoveryFinding, Stream, Tail};
@@ -32,6 +32,7 @@ impl Stream<'_> {
         labelling: ReadLabellingLimits,
         sink: &mut W,
     ) -> io::Result<()> {
+        self.context.work.admitted().map_err(io::Error::other)?;
         let point = cursor.observed_point().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -60,7 +61,7 @@ impl Stream<'_> {
             readers: ReaderClaim::FirstAndSecond,
             read: self.limits,
             labelling,
-            work: FORWARD_WORK,
+            work: self.context.work.initial(),
             signatures: &self.context.signatures,
         };
         write_forward_file_body(
@@ -101,6 +102,7 @@ impl Stream<'_> {
         if self.feed_failed && !self.dispatch_stopped {
             return Err(io::Error::other(ReadFailure::ForwardStopped));
         }
+        self.context.work.admitted().map_err(io::Error::other)?;
         if self.next_ordinal != 0 {
             return Ok(false);
         }
@@ -108,7 +110,7 @@ impl Stream<'_> {
             readers: ReaderClaim::FirstAndSecond,
             read: self.limits,
             labelling,
-            work: FORWARD_WORK,
+            work: self.context.work.initial(),
             signatures: &self.context.signatures,
         };
         if self.legacy.is_some()
@@ -210,9 +212,10 @@ mod tests {
     use purrdf_hash::hex;
 
     // The frame-independent envelope declares this reader's actual dual
-    // generation, registry 2 and stream-profile capabilities.
+    // generation, registry 2 and stream-profile capabilities, and the default
+    // credits of the work budget, `2^40` each, that the stream began with.
     const HEADER: &str = concat!(
-        "870202818203028b1a040000001a040000001bffffffffffffffff1bffffffffffffffff",
+        "870203818203028b1a040000001a040000001b00000100000000001b0000010000000000",
         "1a040000001b00000010000000001a04000000",
         "1b00000020000000001b00000020000000001b0000002000000000028101828080",
     );

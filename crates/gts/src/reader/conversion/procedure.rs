@@ -1074,6 +1074,7 @@ fn result_capacity_failure(failure: &ReadFailure) -> bool {
                 v2::PayloadRefusal::StoredSize(_)
                     | v2::PayloadRefusal::DecodedSize(_)
                     | v2::PayloadRefusal::TotalDecoded(_)
+                    | v2::PayloadRefusal::NestingDepth
             )
             | ReadFailure::Content(ContentError::FormedCapacity(_))
             | ReadFailure::RebuildCapacity(_)

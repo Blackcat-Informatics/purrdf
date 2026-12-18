@@ -78,6 +78,7 @@ pub mod projections;
 // Native `RdfQuad` ⇄ `RdfDataset` conversions, available to every Rust consumer
 // without a store adapter.
 pub mod native_quads;
+pub mod rete_export;
 // The PyO3-free GTS snapshot compose core: SnapshotBuilder + emit_gts +
 // BlobRow, lifted out of the Python binding surface so purrdf-pipeline can
 // author a full multi-named-graph snapshot without pulling pyo3.

@@ -34,7 +34,9 @@ mod segment;
 mod signature;
 pub mod snapshot;
 mod sparse;
+mod stored_reference;
 mod terms;
+mod working;
 mod writer;
 pub use writer::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
 pub(crate) use writer::{CANONICAL_LEVEL, ConstructedCanonical};
@@ -106,11 +108,12 @@ pub use terms::{
 pub use writer::{
     AppendOutcome, CanonicalBlob, CheckedAppend, CheckedAppendError, CoSignError, Compaction,
     CompactionOutcome, CompactionStop, CompositeSigning, CompressionLevelError, ContainerBlob,
-    ContainerExportCommits, ContainerWriteError, DisplacedAppend, FilesAppendError, FilesBlob,
-    FilesWriteProblem, FrameCompression, FramePosition, LiveLine, LiveTerm, OrphanClose,
-    OrphanCloseError, PackMember, PackWritten, SegmentWriteError, SegmentWriter,
-    SignatureWriteError, TermHandle, TermTableBound, append_checked, append_checked_with,
-    append_container_export, append_cosigned_commit, append_cosigned_commit_with_mode,
+    ContainerExportCommits, ContainerWriteError, DedicatedAppend, DisplacedAppend,
+    FilesAppendError, FilesBlob, FilesWriteProblem, FilterLayout, FrameCompression, FramePosition,
+    LiveLine, LiveTerm, OrphanClose, OrphanCloseError, PackMember, PackWritten, PayloadReuse,
+    ReuseCounters, ReuseRetained, SegmentWriteError, SegmentWriter, SignatureWriteError,
+    TermHandle, TermTableBound, append_checked, append_checked_with, append_container_export,
+    append_cosigned_commit, append_cosigned_commit_with_mode, append_dedicated_checked,
     append_files_segment, close_orphan, compact, compact_segment, compact_with, rdf_segment_bytes,
     write_canonical_segment, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
     write_rdf_segment,
@@ -150,7 +153,13 @@ const HEADER_KIND: u64 = 1;
 const FRAME_KIND: u64 = 2;
 const FRAME_FIELDS: usize = 11;
 const RESYNC_KIND: u64 = 5;
-const REGISTRY_VERSION: u64 = 2;
+const REGISTRY_VERSION: u64 = 3;
+/// The registry version every reader holds, which the framing test judges
+/// by (P1 6.7).
+const VERSION_ONE: u64 = 1;
+/// The deepest item a reader of registry three or later decodes: an item at
+/// depth `NESTING_LIMIT + 1` in any root is refused for its depth (P1 §6.3a).
+const NESTING_LIMIT: usize = 1024;
 const BLAKE3_256: u64 = 1;
 const DIGEST_LENGTH: usize = 32;
 const RESYNC_MAX_BYTES: usize = 4096;

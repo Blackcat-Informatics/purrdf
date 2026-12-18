@@ -5,6 +5,7 @@ use core::{num::NonZeroU64, ops::Range};
 use purrdf_lex::cbor::DecodeErrorKind;
 
 use super::Digest;
+use crate::v2::stored_reference::{DirectPayloads, Observed, ObservedPayload, SettledTargets};
 use crate::v2::{
     Item, PayloadBudget, ReadFailure, SegmentCheckError,
     fields::{copy_bytes, push},
@@ -57,6 +58,8 @@ pub(super) struct SegmentInput<'a> {
     pub(super) opener: Digest,
     pub(super) registry: NonZeroU64,
     pub(super) nesting_depth: Option<usize>,
+    /// The segment's direct payload store from the original read.
+    pub(super) direct: &'a DirectPayloads<'a>,
 }
 
 #[derive(Default)]
@@ -67,7 +70,9 @@ struct Run {
 enum RunResult {
     Failed,
     PreservedHead,
-    Advanced(Digest),
+    /// The run's last ordinary identifier and how many ordinary frames the
+    /// repaired bytes hold.
+    Advanced(Digest, u64),
 }
 
 impl SegmentInput<'_> {
@@ -107,23 +112,48 @@ impl SegmentInput<'_> {
         let mut head = self.opener;
         let mut head_run: Option<usize> = None;
         let mut failed_since_head = false;
+        // The ordinary frames of the original items before `input_item`.
+        let mut ordinary_before = 0_u64;
+        // Original targets stay usable outside every earlier run and before
+        // the first run that changed the ordinary count, which moves every
+        // later coordinate.
+        let mut settled = SettledTargets::default();
         while let Some(&(patch, _, _)) = touched.get(next) {
             while self.items[input_item].bytes.end <= patch {
                 if let Some(ordinary) = self.items[input_item].ordinary {
                     head = ordinary;
                     head_run = None;
                     failed_since_head = false;
+                    ordinary_before += 1;
                 }
                 input_item += 1;
             }
             let index = runs.len();
             let begin = self.items[input_item].bytes.start;
-            let (checked_end, checked) = self.walk(&working, budget, begin, input_item, head)?;
+            let run_position = ordinary_before;
+            let (checked_end, checked) = self.walk(
+                &working,
+                budget,
+                (begin, input_item, run_position),
+                head,
+                &settled,
+            )?;
             while self.items[input_item].bytes.end < checked_end {
+                ordinary_before += u64::from(self.items[input_item].ordinary.is_some());
                 input_item += 1;
             }
             let limit = self.items[input_item].bytes.end;
+            ordinary_before += u64::from(self.items[input_item].ordinary.is_some());
             input_item += 1;
+            let repaired = match checked {
+                RunResult::Advanced(_, count) => Some(count),
+                RunResult::PreservedHead => Some(0),
+                RunResult::Failed => None,
+            };
+            settled.record(
+                run_position..ordinary_before,
+                repaired == Some(ordinary_before - run_position),
+            )?;
             let mut run = Run::default();
             for &(patch_start, patch_end, span) in &touched[next..] {
                 if patch_start >= limit {
@@ -146,7 +176,7 @@ impl SegmentInput<'_> {
                 next += 1;
             }
             match checked {
-                RunResult::Advanced(ordinary) => {
+                RunResult::Advanced(ordinary, _) => {
                     head = ordinary;
                     head_run = Some(index);
                     failed_since_head = false;
@@ -181,13 +211,15 @@ impl SegmentInput<'_> {
         &self,
         working: &[u8],
         budget: &mut PayloadBudget,
-        begin: usize,
-        mut input_item: usize,
+        (begin, mut input_item, mut position): (usize, usize, u64),
         mut head: Digest,
+        settled: &SettledTargets,
     ) -> Result<(usize, RunResult), ReadFailure> {
         let start = self.items[0].bytes.start;
+        let mut run_targets = DirectPayloads::new(self.registry, position);
         let mut at = begin;
         let mut ordinary = None;
+        let mut repaired = 0_u64;
         if input_item == 0 {
             let opener = &self.items[0].bytes;
             if working[..opener.len()] != self.original[opener.clone()] {
@@ -221,15 +253,32 @@ impl SegmentInput<'_> {
             let Some(frame) = item.frame().map_err(ReadFailure::Framing)? else {
                 return Ok((at, RunResult::Failed));
             };
-            let Some(link) = frame
-                .check_repair(&head, self.registry, budget)
+            let targets = run_targets.repair_view(self.direct, settled, position);
+            let Some((link, payload)) = frame
+                .check_repair(&head, self.registry, budget, &targets)
                 .map_err(|error| ReadFailure::Segment(SegmentCheckError::Payload(error)))?
             else {
                 return Ok((at, RunResult::Failed));
             };
             if let Some(identifier) = link.effective_identifier {
+                run_targets
+                    .record(
+                        position,
+                        &Observed {
+                            envelope: &frame,
+                            malformed: frame
+                                .check_wire_with_link(link, self.registry)
+                                .malformed
+                                .is_some(),
+                            link: link.state,
+                            payload: ObservedPayload::of(&payload),
+                        },
+                    )
+                    .map_err(|error| ReadFailure::Segment(SegmentCheckError::Payload(error)))?;
+                position += 1;
                 head = identifier;
                 ordinary = Some(identifier);
+                repaired += 1;
             }
             while self.items[input_item].bytes.end < at {
                 input_item += 1;
@@ -237,7 +286,9 @@ impl SegmentInput<'_> {
             if self.items[input_item].bytes.end == at {
                 return Ok((
                     at,
-                    ordinary.map_or(RunResult::PreservedHead, RunResult::Advanced),
+                    ordinary.map_or(RunResult::PreservedHead, |identifier| {
+                        RunResult::Advanced(identifier, repaired)
+                    }),
                 ));
             }
         }
@@ -249,6 +300,7 @@ mod tests {
     use core::num::NonZeroU64;
 
     use super::{Candidate, OriginalItem, ParityRepairFailure, RunResult, SegmentInput, Write};
+    use crate::v2::stored_reference::{NO_PAYLOADS, NoTargets, SettledTargets};
     use crate::v2::{Header, Item, PayloadBudget, ReadCapacity, ReadFailure};
 
     #[test]
@@ -272,7 +324,7 @@ mod tests {
             }
             let original = Item::first(&damaged[at..end]).unwrap().unwrap();
             let frame = original.frame().unwrap().unwrap();
-            let ordinary = frame.check_link(&head, None).effective_identifier;
+            let ordinary = frame.check_link(&head, None, registry).effective_identifier;
             if let Some(identifier) = ordinary {
                 head = identifier;
             }
@@ -300,6 +352,7 @@ mod tests {
                 opener,
                 registry,
                 nesting_depth: None,
+                direct: &NO_PAYLOADS,
             }
             .verify(
                 &mut candidates,
@@ -310,6 +363,28 @@ mod tests {
                 candidates.each_ref().map(|candidate| candidate.failure),
                 [failure; 2]
             );
+        }
+    }
+
+    /// Protects P5 section 7.2: after count-preserving runs an untouched
+    /// original target between them still resolves, while a position inside a
+    /// run, or at or after the first run that changed the ordinary count,
+    /// does not.
+    #[test]
+    fn untouched_targets_between_count_preserving_runs_stay_reachable() {
+        let mut settled = SettledTargets::default();
+        settled.record(2..4, true).unwrap();
+        settled.record(7..9, true).unwrap();
+        for held in [0, 1, 4, 5, 6, 9, 10] {
+            assert!(settled.holds(held), "{held} is outside every run");
+        }
+        for moved in [2, 3, 7, 8] {
+            assert!(!settled.holds(moved), "{moved} lies inside a run");
+        }
+        settled.record(12..14, false).unwrap();
+        assert!(settled.holds(11));
+        for moved in [12, 13, 14, 20] {
+            assert!(!settled.holds(moved), "{moved} may have shifted");
         }
     }
 
@@ -335,24 +410,32 @@ mod tests {
             items: &items,
             opener: [0; 32],
             registry: NonZeroU64::MIN,
-            nesting_depth: Some(depth),
+            // The scalar leaf stands one deeper than the arrays around it.
+            nesting_depth: Some(depth + 1),
+            direct: &NO_PAYLOADS,
         };
         assert!(matches!(
-            input.walk(&working, &mut budget, 1, 1, [0; 32]),
+            input.walk(&working, &mut budget, (1, 1, 0), [0; 32], &SettledTargets::default()),
             Ok((end, RunResult::Failed)) if end == working.len()
         ));
 
         let input = SegmentInput {
-            nesting_depth: Some(depth - 1),
+            nesting_depth: Some(depth),
             ..input
         };
-        let Err(error) = input.walk(&working, &mut budget, 1, 1, [0; 32]) else {
+        let Err(error) = input.walk(
+            &working,
+            &mut budget,
+            (1, 1, 0),
+            [0; 32],
+            &SettledTargets::default(),
+        ) else {
             panic!("the adjacent repaired item must exceed its nesting limit");
         };
         assert!(matches!(
             error,
             ReadFailure::ItemDepth { required, limit, .. }
-                if required == depth && limit == depth - 1
+                if required == depth + 1 && limit == depth
         ));
     }
 
@@ -367,7 +450,10 @@ mod tests {
         while at < 353 {
             let item = Item::first(&bytes[at..]).unwrap().unwrap();
             let frame = item.frame().unwrap().unwrap();
-            head = frame.check_link(&head, None).effective_identifier.unwrap();
+            head = frame
+                .check_link(&head, None, registry)
+                .effective_identifier
+                .unwrap();
             at += item.bytes().len();
         }
         assert_eq!(at, 353);
@@ -376,9 +462,128 @@ mod tests {
         let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
         assert!(
             frame
-                .check_repair(&head, registry, &mut budget)
+                .check_repair(&head, registry, &mut budget, &NoTargets)
                 .unwrap()
                 .is_some()
         );
+    }
+
+    /// P5 section 7.2 and P1 section 3.1a: a reference in a repair run verifies
+    /// against its direct target, and a target whose envelope is ill-formed is
+    /// `damaged`. With the target's empty signatures head changed to `a0`, the
+    /// run of the whole segment fails at the reference, where the intact file
+    /// checks. The producer's recorded `malformed` flag is what makes the
+    /// reference fail.
+    #[test]
+    fn a_reference_to_an_ill_formed_target_fails_the_run_that_holds_it() {
+        use crate::v2::LinkState;
+        let intact =
+            include_bytes!("../../../tests/fixtures/v2/P1/payload-reference.reference.bin");
+        let first = Item::first(intact).unwrap().unwrap();
+        let header = Header::decode(first).unwrap();
+        let opener = header.identifier().unwrap();
+        let registry = header.registry_version();
+        // Each frame after the opener: its extent, the identifier before it and
+        // the count of ordinary frames before it, as the reader chains them.
+        let mut frames = Vec::new();
+        let mut head = opener;
+        let mut position = 0_u64;
+        let mut at = first.bytes().len();
+        while at < intact.len() {
+            let item = Item::first(&intact[at..]).unwrap().unwrap();
+            let end = at + item.bytes().len();
+            frames.push((at, end, head, position));
+            let link = item
+                .frame()
+                .unwrap()
+                .unwrap()
+                .check_link(&head, None, registry);
+            if let Some(identifier) = link.effective_identifier {
+                head = identifier;
+                position += 1;
+            }
+            at = end;
+        }
+        // One run from frame `t` to the end of the segment. The walk records
+        // each frame it checks, so a reference later in the run resolves
+        // against the frame's recorded state, including its malformed flag.
+        let run_from = |working: &[u8], t: usize| {
+            let (start, _, head, position) = frames[t];
+            let items = [
+                OriginalItem {
+                    bytes: 0..first.bytes().len(),
+                    ordinary: None,
+                },
+                OriginalItem {
+                    bytes: start..intact.len(),
+                    ordinary: None,
+                },
+            ];
+            let input = SegmentInput {
+                original: intact,
+                items: &items,
+                opener,
+                registry,
+                nesting_depth: None,
+                direct: &NO_PAYLOADS,
+            };
+            let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
+            input.walk(
+                working,
+                &mut budget,
+                (start, 1, position),
+                head,
+                &SettledTargets::default(),
+            )
+        };
+
+        // The whole segment is one run, so every reference resolves in it.
+        let outcome = run_from(intact, 0);
+        assert!(
+            matches!(outcome, Ok((end, RunResult::Advanced(_, count)))
+                if end == intact.len() && count == frames.len() as u64),
+            "the intact segment must check, got {}",
+            describe(&outcome)
+        );
+
+        let mut refused = Vec::new();
+        for (t, &(start, end, head, _)) in frames.iter().enumerate() {
+            if intact[end - 1] != 0x80 {
+                continue;
+            }
+            let mut working = intact.to_vec();
+            working[end - 1] = 0xa0;
+            let frame = Item::first(&working[start..]).unwrap().unwrap();
+            let frame = frame.frame().unwrap().unwrap();
+            let link = frame.check_link(&head, None, registry);
+            if link.state != LinkState::Linked
+                || frame
+                    .check_wire_with_link(link, registry)
+                    .malformed
+                    .is_none()
+            {
+                continue;
+            }
+            // The refusal lands at a reference after the target's own extent.
+            if let Ok((at, RunResult::Failed)) = run_from(&working, 0)
+                && at > end
+            {
+                refused.push(t);
+            }
+        }
+        assert_eq!(
+            refused.len(),
+            1,
+            "exactly one ill-formed target is referenced: {refused:?}"
+        );
+    }
+
+    fn describe(outcome: &Result<(usize, RunResult), ReadFailure>) -> String {
+        match outcome {
+            Ok((end, RunResult::Failed)) => format!("failed at {end}"),
+            Ok((end, RunResult::PreservedHead)) => format!("preserved head at {end}"),
+            Ok((end, RunResult::Advanced(_, count))) => format!("advanced {count} at {end}"),
+            Err(error) => format!("error {error:?}"),
+        }
     }
 }

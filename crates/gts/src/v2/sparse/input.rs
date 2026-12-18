@@ -239,7 +239,9 @@ impl ItemInput {
             at,
             through,
             Limits {
-                max_depth: usize::try_from(through.saturating_sub(at)).unwrap_or(usize::MAX),
+                max_depth: usize::try_from(through.saturating_sub(at))
+                    .unwrap_or(usize::MAX)
+                    .min(crate::v2::NESTING_LIMIT),
             },
         );
         if let Some(stop) = walker.stopped {

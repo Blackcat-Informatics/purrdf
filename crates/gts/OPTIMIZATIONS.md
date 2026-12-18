@@ -23,6 +23,19 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   concatenating them.
 - **Deterministic writer.** The same input and parameters give the same bytes;
   compaction takes its timestamp as a parameter.
+- **Shared recovery lookahead.** A failed item in `v2::forward::Stream` is
+  decided once its 4 KiB resynchronization lookahead is held. When the item
+  after it fails as well, its run takes over the walked lookahead and its
+  buffer instead of walking, copying and replaying the same bytes again, and
+  the candidate scan stops once every marker that could start inside the
+  failed item has been seen. Adjacent failed items that hold no marker
+  candidate therefore cost their own bytes plus one lookahead, not one
+  lookahead each; a failed item that holds a candidate still scans up to the
+  lookahead for its decision. The charge for the held items of a loss reads
+  the opaque items of the held bytes once: a later loss continues the run of
+  opaque items its predecessor read instead of reading them again. Every
+  decision is made at the same input position, so events and results are
+  unchanged.
 
 ## Opt-in
 
@@ -40,6 +53,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Close an incrementally written segment with an index | `v2::SegmentWriter::new_indexed(sink)?` (also `new_indexed_with_parity`, `new_indexed_live`), append, then `close_indexed(limit, &mut capacity)`; sparse `read_range` then serves it |
 | Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | List the segments and frames of a large unindexed generation 2 file | `v2::forward::walk_structure(&mut source, length, capacity, emit)`: heads and identifiers only, payloads skipped by seek |
+| Store repeated payloads once in a generation 2 segment | `v2::SegmentWriter::new_reusing(sink, v2::PayloadReuse::new(entries, bytes))?` (or `reusing_payloads` before the first frame, on a registry 3 opener); `.with_filter(bytes)` adds a blocked Bloom filter within a byte budget of at least 64 bytes; `reuse_counters()` reports offered, lookups, reused, collisions and not-indexed frames |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Larger `zstd-rsyncable` units or window | `Writer::set_rsyncable_layout(RsyncableLayout::default().with_unit(n)?.with_window_log(w)?)` (also on `StreamWriter`; `codec::encode_chain_with_layout`; `MediumPlan::rsyncable_layout` in `purrdf-rdf`) |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
@@ -272,8 +286,92 @@ explicit trusted-input choice.
   workspace, physical requests, decoded bytes and output allocations across page
   sizes and quad orders; use it to pick a page size for your access pattern.
 
+## Payload reuse
+
+Payload reuse is off unless the writer elects it with a `PayloadReuse` before
+its opener: `SegmentWriter::new_reusing`, `new_with_parity_reusing` and
+`new_live_reusing` open a registry 3 segment that may store a reference, and
+`reusing_payloads` elects it on a registry 3 writer that has written no frame.
+An elected writer indexes each eligible single-payload frame of at least 64
+bytes (the compression threshold; a shorter payload is never smaller as a
+reference) by frame type and the first 8 bytes of its payload digest. It
+compares the full bytes before it writes a reference in place of the payload,
+and writes the frame in full on any key collision.
+
+The index is bounded by `PayloadReuse::new(entries, bytes)`: at most `entries`
+distinct payloads whose copies hold at most `bytes` bytes. Past either bound a
+frame is written directly and counted as not indexed, never refused; a frame
+written between a payload's preparation and its insertion, such as a cadence
+commit, can fill the bound, and the payload is then not indexed. The table
+also reserves one slot per entry, and the filter holds its own bytes. Neither
+is charged against `bytes`, so neither changes which payloads are indexed.
+`reuse_retained` reports the copies with the table slots as `index_bytes`
+and the filter as `filter_bytes`; the whole retained cost is their sum.
+
+`with_filter(budget)` adds a cache-blocked Bloom filter consulted before each
+lookup of a repeat. Each payload sets its bits inside one 64-byte block, so a test
+reads one cache line. The filter takes the smallest power-of-two block count
+whose best hash count meets `FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry
+bound, capped by the budget and the byte bound; `filter_layout` reports the
+chosen bytes, hash count and expected false-positive rate. A positive answer
+for an absent payload costs one index probe and is counted as
+`filter_false_positives`. Because the filter's bytes are held beside the
+copies rather than charged against their bound, enabling it never changes
+which payloads are indexed or any output byte. The filter is off by default
+because it only pays when most payloads are unique.
+
+The report-only bench `v2_payload_reuse` writes a log of 20,000 records
+(2,400,467 payload bytes; three in four repeat one of 231 status lines) on a
+live writer. Measured on an AMD Ryzen AI MAX+ 395 (32 threads), `bench`
+profile; write times are the central estimate over 100 samples:
+
+| Writer | Stored bytes | Reused | Index bytes | Peak working bytes | Write time |
+|---|---|---|---|---|---|
+| direct | 5,253,007 | 0 | 0 | 8,692,163 | 72.1 ms |
+| zstd level 3 | 4,567,746 | 0 | 0 | 8,739,718 | 165.0 ms |
+| reuse | 3,036,916 | 14,769 | 734,994 | 5,281,885 | 68.4 ms |
+| reuse and zstd | 3,026,363 | 14,769 | 734,994 | 5,298,259 | 92.4 ms |
+| reuse, zstd and a 64 KiB filter | 3,026,363 | 14,769 | 734,994 | 5,363,795 | 106.5 ms |
+
+Reuse sends 448,274 bytes through the compressor in place of 2,400,467. The
+filter, capped at 64 KiB with five hashes, plans an expected false-positive
+rate of 2.31% at its entry bound of 65,536. It answered all 5,231 unique
+payloads without the lookup of a repeat, with no false positive (the
+probes that guard indexing each written frame are still counted), but did not shorten the
+write on this mostly repeated input.
+
+Reading costs more allocation: the reader keeps direct payload
+bytes until the end of their segment so a reference can resolve (borrowed for a
+plain payload in the whole read, copied for a compressed payload and in the
+forward reader). The forward reader keeps these copies for every registry 3
+segment, whether or not it holds a reference, and the writer's reuse bounds do
+not limit them. Their size is at most the segment's charged decoded bytes, so
+`PayloadCapacity::decoded_bytes_per_read`, 64 GiB by default, is their only
+ceiling; a host with less memory lowers that limit. An allocation the
+allocator refuses is returned as a typed payload resource error. In the bench
+the read of the reused segment makes 121,763 allocations against 106,988 for
+the direct one. The sparse reader caches the verified eligible frames of a
+registry 3 segment, held by value in fallibly reserved query storage, so no
+frame is decoded or charged twice.
+
+Electing reuse or the structural closing index is a format commitment for the
+artifact's lifetime. A reader of an earlier registry cannot answer graph or
+member queries from a structurally indexed segment and cannot verify a
+referring payload even when its target is present; these are separate
+capabilities. Writing the earlier format again changes only future output.
+Where rollback must keep these operations on bytes already written, keep a
+reader that supports registry 3 or an earlier-format copy.
+
 ## Trade-offs
 
+- A registry 3 read measures the nesting of the decoded payload of a frame of
+  a nesting type (bindings, suppressions, snapshots; a payload of terms is
+  walked too and gives the same result) larger than 1024
+  bytes with one structural walk before its content decoder walks it again.
+  A smaller payload cannot hold an item at depth 1025 and is not walked. The
+  second walk is kept so that the refusal follows the order of the content
+  decoder's own findings; a payload with no item at depth 1025 pays the extra
+  pass only.
 - `read_with_limits` first drives the input through the streaming fold and then,
   if every ceiling holds, materializes the graph, so admission costs an extra
   pass over the input. Use `read` only for input you trust.
@@ -338,5 +436,51 @@ repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
   not measured. The caller key-input schedule is a function of the lists as
   offered, so a list with repeated entries pays for every repetition. The
   canonical check of a segment that claims the canonical form pays the labelling
-  of its own fold a second time, as one debit and without a second run. Forward
-  access makes no debit.
+  of its own fold a second time, as one debit and without a second run.
+- A forward read (`forward::Stream::with_work`) holds the cryptographic credit
+  only, because it runs no labelling. It debits the key-input schedule when the
+  stream is created, and the key resolutions, openings and signature checks of
+  a frame at the item boundary that decides the frame, at the whole read's
+  amounts and before any event of the frame is delivered. A held frame's
+  signature records are charged at the boundary that holds it, for the subject
+  its provisional link names; a healed frame is charged once more for its
+  changed subject. When one boundary decides a held frame and the frame that
+  heals it, the openings of both run before the signature checks of either,
+  and a keys frame whose layout the new frame decides is delivered after those
+  debits. The payload decoding of a held sealed frame is charged to the
+  payload credit before the payload of the frame that heals it. A sealed frame
+  opens only while content runs, and in a segment of a registry newer than the
+  second the fold of a held frame can stop content on an enumeration that
+  registry defines. There a sealed healing frame is decided with the stop the
+  held frame's fold gives, found by running that fold's decoders on scratch
+  copies of the dictionary, the declarations, the sealing state and the
+  budgets, so the healing frame is opened, and its key resolutions and
+  openings are charged, only when content still runs, as in the whole read,
+  and every debit of both frames precedes the events of the held frame. Any
+  other healing frame is decided first and takes the stopped verdict if the
+  held frame's fold stops content; it has no opening, so none of its debits
+  depends on the stop. A segment of the first two registries has no
+  enumeration to stop on.
+- While a complete loss is pending, each item boundary charges the recovery
+  prefix to the live credit, before the events of the boundary, and a failed
+  debit ends the live read at that stage. The live credit keeps a ledger of
+  operations, keyed by source record, stage, subject and cryptographic inputs,
+  so an operation already in it is not charged again. A recovery projection
+  charges a copy of the credit and returns what it spent, and the live
+  credit takes it back with `resume` at each boundary of a pending loss, so a
+  projection dropped afterwards keeps its charges. A projection of a declared
+  end (`observe_end`, `result_delta`) charges a copy that the stream drops: it
+  pays only the terminal work on top of what the boundaries paid, and the
+  stream's remaining credit is unchanged by it.
+- The ledger also holds the outcome of each evaluation a recovery projection
+  made: the key a recipient wrap unwrapped, and the plaintext or the refusal
+  of a sealed opening. A replay of the pending prefix therefore unwraps and
+  decrypts each of them once however many boundaries the loss stays pending
+  across. The plaintext copy is allocated fallibly, wiped when dropped and
+  not printed by `Debug`; the live stream's own evaluations are not kept. The
+  stream drops the whole ledger, plaintexts included, as soon as no frame is
+  held and no loss is pending and no replay of read bytes is running, at the
+  next item boundary or the end of a `feed`. While a loss is pending the
+  ledger holds one plaintext per sealed frame the projections opened, and
+  those frames lie inside the retained prefix, whose size the read already
+  bounds.

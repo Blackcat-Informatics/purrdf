@@ -23,7 +23,7 @@ use crate::v2::{
 };
 
 /// Structural nesting admitted inside one item.
-const NESTING: usize = 256;
+const NESTING: usize = crate::v2::NESTING_LIMIT;
 /// The longest prefix that names an item's kind, in bytes: an array head and
 /// a kind.
 const PREFIX_LEN: usize = 18;
@@ -1026,7 +1026,7 @@ impl<R: Read + Seek> Walker<'_, R> {
         };
         envelope.check_range_head(registry).map_err(frame_error)?;
         envelope.check_signatures(registry).map_err(frame_error)?;
-        let link = envelope.check_link(&open.head, None);
+        let link = envelope.check_link(&open.head, None, registry);
         if let Some(cause) = link.identifier_error.or(link.identity_error) {
             return Err(frame_error(cause));
         }
@@ -1071,7 +1071,7 @@ impl<R: Read + Seek> Walker<'_, R> {
             open.span.sealed = true;
             open.span.covered = check.actual_count;
         }
-        let class = link.frame_class(envelope.transparent(), Some(code));
+        let class = link.frame_class(envelope.transparent(), Some(code), registry);
         if let Some(identifier) = link.effective_identifier {
             open.range.append(&identifier).map_err(WalkError::Range)?;
             open.head = identifier;

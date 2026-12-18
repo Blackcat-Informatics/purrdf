@@ -48,9 +48,13 @@ pub(super) struct Claims {
 impl Claims {
     /// Read grammar in its wire order. Intrinsic claim checks run only after
     /// the payload has passed grammar and the answer records the frame count.
-    pub(super) fn read(payload: &[u8], registry: NonZeroU64) -> Result<Self, Stop> {
+    pub(super) fn read(
+        payload: &[u8],
+        registry: NonZeroU64,
+        structural: bool,
+    ) -> Result<Self, Stop> {
         let mut fields = Fields::new(payload);
-        fields.record(6)?;
+        fields.record(if structural { 4 } else { 6 })?;
         let run_count = fields.array()?;
         let mut runs = Vec::new();
         for _ in 0..run_count {
@@ -80,9 +84,13 @@ impl Claims {
             }
             push(&mut graphs, GraphEntry { graph, ranges })?;
         }
-        check_statistics(&mut fields, None)?;
+        if !structural {
+            check_statistics(&mut fields, None)?;
+        }
         fields.fixed_bytes::<DIGEST_LENGTH>()?;
-        read_content_digest(&mut fields, registry).map_err(Stop::content_error)?;
+        if !structural {
+            read_content_digest(&mut fields, registry).map_err(Stop::content_error)?;
+        }
         let member_count = fields.array()?;
         let mut members = Vec::new();
         for _ in 0..member_count {
