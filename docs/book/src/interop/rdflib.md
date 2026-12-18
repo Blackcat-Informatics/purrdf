@@ -68,6 +68,38 @@ fixed divergence also breaks the build until the ledger shrinks. The ledgers
 state the current divergences and distinguish unsupported configured execution
 from deliberate term and query admission differences.
 
+## Case-by-case behaviour
+
+The explicit compat import and the installed shadow use the same PurRDF
+behaviour. Use genuine RDFLib 7.6.0 to compare the other column. The
+[vendored ledger][vendored-ledger] covers upstream cases run against the
+shadow. The [differential ledger][differential-ledger] covers first-party
+compat cases. A failure outside these cases fails its suite as a regression.
+
+| Behaviour and entry point | Genuine RDFLib 7.6.0 | PurRDF compat and shadow | Migration |
+| --- | --- | --- | --- |
+| Value equality in `Literal.eq` for `xsd:string` and [`test_normalized_string.py::TestNormalizedString::test2`][normalized-string] or [`test_tokendatatype.py::TestTokenDatatype::test2`][token] | Cross-datatype equality is false. | Equal character sequences compare equal after the whitespace facet of the subtype. Term identity remains distinct. | Compare literals with `==` when datatype identity matters. |
+| Invalid upstream fixture [`test_having.py::test_group_by`][group-by] in `Graph.query` | Adjacent strings merge `?p` and `WHERE` into `?pWHERE`. The fixture returns two rows with that variable unbound. | The misspelled projection returns zero rows. | Write `SELECT ?p WHERE { ?s ?p ?o } GROUP BY ?p` to return the two group keys in the fixture. |
+| Absolute RDF term identity on writes through `BatchAddGraph`. Cases [`test_batch_add.py::TestBatchAddGraph::test_exit_submits_partial_batch`][batch-exit], [`test_batch_add.py::TestBatchAddGraph::test_add_more_than_batch_size`][batch-size], [`test_batch_add.py::TestBatchAddGraph::test_add_quad_for_non_conjunctive_pass_on_context_matches`][batch-context] and [`test_batch_add.py::TestBatchAddGraph::test_no_addN_on_exception`][batch-error]. | In-memory writes accept relative `URIRef` values such as `a`. | A relative term at batch submission raises `ValueError` with `iri-relative-no-base`. | Resolve each reference against a caller-selected base with `urllib.parse.urljoin` before constructing its `URIRef`. |
+| String term identity during `Graph.parse`, [`tests/test_graph_facade.py::test_parse_string_datatype_collapse_matches_oracle`][string-parse] | A plain literal and the same lexical form with explicit `xsd:string` produce two triples. | Both spellings map to the same RDF term and triple. | Use a consistent string spelling when comparing graph counts across engines. Use `xsd:string` explicitly in both input records, for example. |
+| RDF 1.2 triple terms at the compat term conversion boundary, [`tests/test_term_model.py::test_rdf12_triple_term_has_no_rdflib_counterpart`][triple-term] | The term model has no RDF 1.2 triple term. | `term.from_native` raises `NotImplementedError` for a native `purrdf.Triple`. | Read triple terms directly through `purrdf.Store` and retain them as native `purrdf.Triple` values. |
+| Unsupported Python callbacks in SPARQL, [`tests/test_query.py::test_register_custom_function_executes`][callback] | `register_custom_function` in `rdflib.plugins.sparql.operators` installs a callback that query evaluation invokes. | Compat registration records the callback. Query evaluation raises `ValueError` with `native-sparql-custom-function`. | Use a standard SPARQL function when available. Replace an uppercase callback with `UCASE(?o)`. |
+| Unconfigured remote query host, [`tests/test_query.py::test_service_federation_matches_oracle`][service] | `Graph.query` dispatches `SERVICE` to the supplied endpoint. | The Python compat host raises `ValueError` with `native-sparql-service-unconfigured` before sending a request. | Load the authorized remote data into a local graph and run the graph pattern locally. |
+
+[vendored-ledger]: https://github.com/Blackcat-Informatics/purrdf/blob/main/bindings/python/tests/rdflib_suite/xfail_ledger.toml
+[differential-ledger]: https://github.com/Blackcat-Informatics/purrdf/blob/main/bindings/python/tests/xfail_ledger.toml
+[normalized-string]: https://github.com/Blackcat-Informatics/purrdf/blob/42779b49c6323aea92a2bcc64f5a302771e5b8e8/bindings/python/tests/rdflib_suite/vendor/test_normalized_string.py#L11
+[token]: https://github.com/Blackcat-Informatics/purrdf/blob/42779b49c6323aea92a2bcc64f5a302771e5b8e8/bindings/python/tests/rdflib_suite/vendor/test_tokendatatype.py#L10
+[group-by]: https://github.com/Blackcat-Informatics/purrdf/blob/42779b49c6323aea92a2bcc64f5a302771e5b8e8/bindings/python/tests/rdflib_suite/vendor/test_having.py#L13
+[batch-exit]: https://github.com/Blackcat-Informatics/purrdf/blob/42779b49c6323aea92a2bcc64f5a302771e5b8e8/bindings/python/tests/rdflib_suite/vendor/test_batch_add.py#L24
+[batch-size]: https://github.com/Blackcat-Informatics/purrdf/blob/42779b49c6323aea92a2bcc64f5a302771e5b8e8/bindings/python/tests/rdflib_suite/vendor/test_batch_add.py#L31
+[batch-context]: https://github.com/Blackcat-Informatics/purrdf/blob/42779b49c6323aea92a2bcc64f5a302771e5b8e8/bindings/python/tests/rdflib_suite/vendor/test_batch_add.py#L49
+[batch-error]: https://github.com/Blackcat-Informatics/purrdf/blob/42779b49c6323aea92a2bcc64f5a302771e5b8e8/bindings/python/tests/rdflib_suite/vendor/test_batch_add.py#L55
+[string-parse]: https://github.com/Blackcat-Informatics/purrdf/blob/42779b49c6323aea92a2bcc64f5a302771e5b8e8/bindings/python/tests/test_graph_facade.py#L235
+[triple-term]: https://github.com/Blackcat-Informatics/purrdf/blob/42779b49c6323aea92a2bcc64f5a302771e5b8e8/bindings/python/tests/test_term_model.py#L445
+[callback]: https://github.com/Blackcat-Informatics/purrdf/blob/42779b49c6323aea92a2bcc64f5a302771e5b8e8/bindings/python/tests/test_query.py#L157
+[service]: https://github.com/Blackcat-Informatics/purrdf/blob/42779b49c6323aea92a2bcc64f5a302771e5b8e8/bindings/python/tests/test_query.py#L177
+
 ## Performance
 
 A report-only benchmark harness times the native-backed

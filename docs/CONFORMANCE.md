@@ -90,9 +90,11 @@ change with `python3 scripts/conformance-matrix.py --write-doc`:
 <!-- END GENERATED: conformance-matrix -->
 
 The RDFLib row states the required scoreboard under native XSD string-subtype
-value equality, including seven explicit semantic differences checked by strict
-xfail. The Python binding row counts the first-party suite, including its
-rdflib differential. Contextual SPARQL
+value equality. The Python binding row counts the first-party suite, including
+its RDFLib differential. The
+[RDFLib migration table](book/src/interop/rdflib.md#case-by-case-behaviour)
+links each ledgered case to its public behaviour and migration options.
+Contextual SPARQL
 semantics are checked by the Rust `rdflib_contextual` target. Focused Python
 checks cover receiver dispatch, keyword extraction, term and result carriers,
 exceptions and shadow imports; their totals do not refresh the broad-suite rows.
@@ -351,7 +353,7 @@ Cases not passed or failed, by reason.
 | `python/binding-suite` | unattempted | skipped by pytest: SPARQLWrapper's live-query transport needs a running SPARQL endpoint; the offline acceptance environment has none, so only the rdflib-backed result-conversion path is exercised (see test_sparqlwrapper_result_conversion). Not a shim gap. | 1 |
 | `python/rdflib-gate` | xfail | PurRDF compares xsd:string and xsd:normalizedString in their shared native character-sequence value space after whitespace replacement; RDFLib 7.6 requires Literal.eq to reject this cross-datatype equality. RDF term identity remains distinct. | 1 |
 | `python/rdflib-gate` | xfail | PurRDF compares xsd:string and xsd:token in their shared native character-sequence value space after whitespace collapse; RDFLib 7.6 requires Literal.eq to reject this cross-datatype equality. RDF term identity remains distinct. | 1 |
-| `python/rdflib-gate` | xfail | upstream test typo 'SELECT ?p' 'WHERE ...' concatenates to 'SELECT ?pWHERE ...', projecting the non-group-key variable ?pWHERE under GROUP BY; PurRDF correctly rejects per SPARQL 1.1 §11.3 while rdflib leniently returns it unbound | 1 |
+| `python/rdflib-gate` | xfail | The misspelled projection returns two unbound rows in RDFLib 7.6 and zero rows in the PurRDF shadow. Inserting the missing space returns both bound group keys in each engine. | 1 |
 | `python/rdflib-gate` | xfail | upstream uses relative URIRef('a')/('b%d')/('c%d') as throwaway names; PurRDF refuses a relative IRI as an RDF term (iri-relative-no-base) because the IR carries no base to resolve it against, while rdflib's URIRef is an unvalidated str subclass | 2 |
 | `python/rdflib-gate` | xfail | upstream uses relative URIRef('a')/('b')/('c') as throwaway names; PurRDF refuses a relative IRI as an RDF term (iri-relative-no-base) because the IR carries no base to resolve it against, while rdflib's URIRef is an unvalidated str subclass | 2 |
 | `shacl/product-equivalence` | inapplicable | the corpus declares the shapes graph a validation failure, so no product lane can compare it | 8 |
@@ -871,27 +873,12 @@ A harness never skips silently. The four mechanisms:
 The ledgers themselves (each entry = one node id + a concrete, self-describing
 reason):
 
-- `bindings/python/tests/xfail_ledger.toml` — the first-party
-  `purrdf.compat` parity ledger (**4** strict xfails).
-- `bindings/python/tests/rdflib_suite/xfail_ledger.toml` — the rdflib
-  drop-in (LSP) gate ledger governing rdflib's own vendored tests (**7** strict
-  xfails). Both are applied as **strict** xfails, so an XPASS or a stale key
-  fails the run.
-
-  Five entries are PurRDF being **stricter** than rdflib. One is an upstream
-  test typo that projects a non-group-key variable under `GROUP BY`. Four are
-  `BatchAddGraph` tests that name terms with bare
-  relative `URIRef`s: rdflib's `URIRef` is an unvalidated `str` subclass, while
-  the PurRDF IR carries no base, so a relative reference has no knowable identity
-  there and is refused with `iri-relative-no-base`. Closing them would mean either
-  inventing a base — which would differ per machine and leak local paths into
-  published RDF — or admitting unrepresentable terms into the store, so unlike
-  implementation gaps these four are **not** expected to shrink. Two further
-  entries concern value equality across `xsd:string`, `xsd:normalizedString`
-  and `xsd:token`: the native engine compares their shared character-sequence
-  values after whitespace mapping, while RDFLib expects different datatype IRIs
-  to make `Literal.eq` false. `Literal.__eq__` retains distinct RDF term identity.
-  All seven cases still execute; unexpected passes and stale keys fail the gate.
+- `bindings/python/tests/xfail_ledger.toml` governs the first-party
+  `purrdf.compat` differential against genuine RDFLib.
+- `bindings/python/tests/rdflib_suite/xfail_ledger.toml` governs the drop-in
+  gate that runs RDFLib's own vendored tests against the shadow package.
+  Both suites treat an XPASS as a failure. The vendored runner also refuses
+  ledger keys that match no collected test.
 - The Rust harnesses embed their ledgers in-code (e.g. the SHACL `w3c_conformance`
   xfail table, the SPARQL `purrdf-sparql-conformance` `xfail` module, the codec
   allowlist) and assert each entry still fails.
@@ -1502,15 +1489,11 @@ The node-expression kinds split into two tiers:
   (`NodeExpr::sequence_contract`), and `crates/shapes/tests/node_expr_reference.rs`
   holds the evaluator to a clause-by-clause reference interpreter over generated
   expressions.
-- **rdflib drop-in residuals** — 5 rdflib-suite + 4 compat-parity strict
-  xfails. All 5 rdflib-suite entries are PurRDF being **stricter** than rdflib
-  rather than PurRDF gaps: 1 upstream test typo that projects a non-group-key
-  variable under `GROUP BY`, and 4 `BatchAddGraph` tests naming terms with bare
-  relative `URIRef`s, which the PurRDF IR refuses as `iri-relative-no-base`
-  (those four are permanent, not expected to shrink). The 4 compat-parity
-  entries cover the RDF 1.2 triple term rdflib has no counterpart for,
-  registered custom SPARQL functions, `SERVICE` federation, and parse-time
-  string-datatype collapse. See the two ledgers above for the per-test reasons.
+- **rdflib drop-in residuals** — 7 rdflib-suite + 4 compat-parity strict
+  xfails. The vendored tests cover an invalid grouped projection, batch writes
+  with relative IRIs, and value equality across `xsd:string`,
+  `xsd:normalizedString` and `xsd:token`. The first-party differential covers
+  triple terms, Python SPARQL callbacks, `SERVICE` and parsed string identity.
 
 ### GTS blob payloads: structure at fold, content on first request
 
