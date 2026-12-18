@@ -16,8 +16,8 @@ product; the source identity is in [PROVENANCE.md](PROVENANCE.md).
   the frame declares its content size, bypassing the per-block drain copy.
 - **In-place input for slices.** `compress_slice_to_vec` and
   `FrameCompressor::compress_independent_frame` read the input slice by
-  reference; with the fast matcher and no dictionary the matcher scans it
-  without a per-block history copy.
+  reference. When the matcher supports a borrowed window for the configured
+  strategy, dictionary and input size, it scans without a per-block history copy.
 - **Source-size sizing.** The slice entry points derive the size hint from the
   input length, so small inputs use smaller match-finder tables and windows.
 - **Content checksum on the encoder is off by default**, matching upstream, so
@@ -54,6 +54,8 @@ for block in blocks {
 - **Reuse the compressor.** The one-shot `compress_slice_to_vec` allocates and
   primes from scratch per call; a long-lived `FrameCompressor` with
   `compress_independent_frame_into` reuses tables and the output buffer.
+  With the default matcher and `Send` input and output handles, the compressor
+  can move to another thread between calls and retain its tables.
 - **Hand the encoder a slice.** `compress_slice_to_vec` avoids buffering that
   `compress_to_vec` (which drains a `Read` into a `Vec` first) performs.
 - **Parse a dictionary once.** `EncoderDictionary::from_bytes` skips the decode

@@ -1102,12 +1102,11 @@ impl<R: Read, W: Write> FrameCompressor<R, W, MatchGeneratorDriver> {
     /// The input is read in place: no [`Self::set_source`] /
     /// [`Self::set_drain`] setup is required, and the input lifetime is not
     /// baked into the compressor type, so successive calls may pass slices
-    /// with unrelated lifetimes. When the Fast (Simple) backend is active
-    /// and no dictionary is set, the matcher references the input directly
-    /// (no per-block history copy); other backends / dictionary use copy
-    /// each block into history exactly as the streaming
-    /// [`compress`](Self::compress) path does. The source-size hint is
-    /// derived from the input length on every call, so per-frame table
+    /// with unrelated lifetimes. When the matcher supports a borrowed window
+    /// for the resolved strategy, dictionary and input size, it scans the
+    /// input directly. Other configurations copy each block into history as
+    /// the streaming [`compress`](Self::compress) path does. The source-size
+    /// hint comes from the input length on every call, so per-frame table
     /// sizing tracks each frame's actual size regardless of any earlier
     /// hint.
     ///
@@ -1181,10 +1180,9 @@ impl<R: Read, W: Write> FrameCompressor<R, W, MatchGeneratorDriver> {
     /// strides (the Fast backend never pre-splits, so boundaries match the
     /// owned loop), scanning each block range in place against the
     /// borrowed window via `compress_block_encoded_borrowed` — no
-    /// per-block `commit_space` copy. Returns `(all_blocks,
-    /// total_uncompressed)`. Caller guarantees Fast backend + no
-    /// dictionary; over-window inputs are fine (matches are bounded by
-    /// `window_low` exactly as the owned evicting path).
+    /// per-block `commit_space` copy. Returns the uncompressed length.
+    /// Call with a matcher and dictionary configuration admitted by
+    /// [`Self::borrowed_eligible`].
     fn run_borrowed_block_loop(&mut self, input: &[u8], out: &mut Vec<u8>) -> u64 {
         // Blocks are appended to `out` starting here. `out` may already hold
         // the frame header (the one-shot compress-into-Vec path writes it
@@ -1207,9 +1205,9 @@ impl<R: Read, W: Write> FrameCompressor<R, W, MatchGeneratorDriver> {
 
             return total_uncompressed;
         }
-        // SAFETY: `input` outlives this call (held by the caller across
-        // the call) and is not mutated. Only the Simple backend is active
-        // (gated by `compress_oneshot_borrowed`).
+        // SAFETY: the caller retains the shared input slice throughout
+        // this call. The active matcher stays installed for the loop;
+        // the guard clears its input window before the borrow ends.
         unsafe {
             self.state.matcher.set_borrowed_window(input);
         }
