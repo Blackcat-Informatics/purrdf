@@ -10,14 +10,14 @@
 //! again.
 
 use core::num::NonZeroU64;
+use std::collections::TryReserveError;
 
-use super::filter::{TermKey, TermKeyForm, position_in};
+use super::filter::{TermKey, TermKeyForm, annotation_digest, literal_digest, position_in};
 use super::{Entries, MembershipEntry, RangeEntry, Typed};
 use crate::FastMap;
 use crate::v2::rdf::dictionary::DictionaryPrefix;
 use crate::v2::rdf::{
-    Line, LiteralDirection, LiteralValue, RdfFold, RowDisposition, RowScope, SegmentDictionary,
-    Term, TermId,
+    Line, LiteralDirection, RdfFold, RowDisposition, RowScope, SegmentDictionary, Term, TermId,
 };
 use crate::v2::{DIGEST_LENGTH, FrameType, Row};
 
@@ -81,12 +81,18 @@ pub(in crate::v2) struct Store<'b> {
     base: Option<&'b Self>,
     /// The facts of the frames from position `base.len()` on.
     facts: Vec<Fact>,
+    first_opaque: Option<u64>,
     rows: FastMap<u64, (Vec<Row>, RowScope)>,
     units: FastMap<u64, Units>,
     /// The records of clear terms, bindings, suppression and blob frames.
     sources: FastMap<u64, super::source_compare::Source>,
     /// The definitions that depend on a by-reference one, by identifier.
     tainted: FastMap<u64, super::source_compare::Taint>,
+    /// Inline values by original definition, even when another definition
+    /// maps to the same RDF term.
+    inline: FastMap<u64, Typed>,
+    /// Reused across the summaries of this segment.
+    digests: DigestCache,
     /// The bytes of each verified occurrence, by `(position, member)`, kept
     /// by a reader that does not retain its input.
     bodies: FastMap<(u64, u64), Vec<u8>>,
@@ -132,8 +138,7 @@ impl<'b> Store<'b> {
 
     /// Whether a frame before `position` could hide terms or rows.
     pub(super) fn opaque_before(&self, position: u64) -> bool {
-        let own = usize::try_from(position.saturating_sub(self.base_len())).unwrap_or(usize::MAX);
-        self.facts.iter().take(own).any(|fact| fact.opaque_source)
+        self.first_opaque.is_some_and(|first| first < position)
             || self
                 .base
                 .is_some_and(|base| base.opaque_before(position.min(base.len())))
@@ -145,12 +150,17 @@ impl<'b> Store<'b> {
         &mut self,
         position: u64,
         fact: Fact,
-    ) -> Result<(), std::collections::TryReserveError> {
+    ) -> Result<(), TryReserveError> {
         let at = usize::try_from(position.saturating_sub(self.base_len())).unwrap_or(usize::MAX);
+        let next = self.len();
         while self.facts.len() < at {
             crate::v2::fields::push(&mut self.facts, Fact::UNKNOWN)?;
         }
-        crate::v2::fields::push(&mut self.facts, fact)
+        crate::v2::fields::push(&mut self.facts, fact)?;
+        if next < position || fact.opaque_source {
+            self.first_opaque.get_or_insert(next);
+        }
+        Ok(())
     }
 
     /// Keep the rows a row frame at `position` contributed.
@@ -159,7 +169,7 @@ impl<'b> Store<'b> {
         position: u64,
         rows: Vec<Row>,
         scope: RowScope,
-    ) -> Result<(), std::collections::TryReserveError> {
+    ) -> Result<(), TryReserveError> {
         self.rows.try_reserve(1)?;
         self.rows.insert(position, (rows, scope));
         Ok(())
@@ -234,7 +244,7 @@ impl Store<'_> {
         &mut self,
         position: u64,
         units: Units,
-    ) -> Result<(), std::collections::TryReserveError> {
+    ) -> Result<(), TryReserveError> {
         self.units.try_reserve(1)?;
         self.units.insert(position, units);
         Ok(())
@@ -245,13 +255,18 @@ impl Store<'_> {
         &mut self,
         position: u64,
         mut source: super::source_compare::Source,
-    ) -> Result<(), std::collections::TryReserveError> {
+    ) -> Result<(), TryReserveError> {
         use super::source_compare::{Mark, Source, Taint};
         if let Source::Terms { marks, .. } = &mut source {
             for (id, mark) in core::mem::take(marks) {
                 let taint = match mark {
                     Mark::Literal => Taint::Literal,
                     Mark::Octets => Taint::Octets,
+                    Mark::Inline(value) => {
+                        self.inline.try_reserve(1)?;
+                        self.inline.insert(id, value);
+                        continue;
+                    }
                     Mark::Triple(components) => {
                         if components
                             .iter()
@@ -280,6 +295,13 @@ impl Store<'_> {
             .or_else(|| self.base.and_then(|base| base.taint(id)))
     }
 
+    fn inline(&self, id: u64) -> Option<Typed> {
+        self.inline
+            .get(&id)
+            .copied()
+            .or_else(|| self.base.and_then(|base| base.inline(id)))
+    }
+
     pub(super) fn source_at(&self, position: u64) -> Option<&super::source_compare::Source> {
         self.sources
             .get(&position)
@@ -294,13 +316,13 @@ impl Store<'_> {
         position: u64,
         packed: bool,
         members: &[(Occurrence, Vec<u8>)],
-    ) -> Result<(), std::collections::TryReserveError> {
+    ) -> Result<(), TryReserveError> {
         let mut occurrences = Vec::new();
         occurrences.try_reserve_exact(members.len())?;
         for (member, (occurrence, bytes)) in members.iter().enumerate() {
             occurrences.push(*occurrence);
             if matches!(occurrence, Occurrence::Verified { .. }) {
-                self.retain_body(position, member as u64, bytes);
+                self.retain_body(position, member as u64, bytes)?;
             }
         }
         if packed {
@@ -312,14 +334,17 @@ impl Store<'_> {
         }
     }
 
-    /// Keep the bytes of a verified occurrence; a refused allocation leaves
-    /// the occurrence unavailable to compare.
-    pub(in crate::v2) fn retain_body(&mut self, position: u64, member: u64, bytes: &[u8]) {
-        let mut body = Vec::new();
-        if body.try_reserve_exact(bytes.len()).is_ok() && self.bodies.try_reserve(1).is_ok() {
-            body.extend_from_slice(bytes);
-            self.bodies.insert((position, member), body);
-        }
+    /// Keep the bytes of a verified occurrence.
+    fn retain_body(
+        &mut self,
+        position: u64,
+        member: u64,
+        bytes: &[u8],
+    ) -> Result<(), TryReserveError> {
+        let body = crate::v2::fields::copy_bytes(bytes)?;
+        self.bodies.try_reserve(1)?;
+        self.bodies.insert((position, member), body);
+        Ok(())
     }
 
     /// The retained bytes of the occurrence a claim names.
@@ -388,25 +413,32 @@ impl Outcome {
 
 /// Compare every entry of `entries` over the interval `[first, first + count)`.
 pub(in crate::v2) fn compare(
-    store: &Store<'_>,
+    store: &mut Store<'_>,
     entries: &Entries<'_>,
     interval: (u64, u64),
     summary_position: u64,
-    context: (&SegmentDictionary, &RdfFold, NonZeroU64),
-) -> Outcome {
-    let (dictionary, fold, _registry) = context;
+    context: (&SegmentDictionary, &RdfFold, Option<DictionaryPrefix<'_>>),
+) -> Result<Outcome, TryReserveError> {
+    let (dictionary, fold, prefix) = context;
     let (first, count) = interval;
     // A sealed frame, or one that could contribute terms or rows unseen,
     // anywhere through the summary leaves every claim unverified.
     if store.opaque_before(summary_position) {
-        return Outcome {
+        return Ok(Outcome {
             range: entries.range.as_ref().map(|_| SummaryClaim::Unverified),
             membership: entries
                 .membership
                 .as_ref()
                 .map(|_| SummaryClaim::Unverified),
-        };
+        });
     }
+    let mut digests = Digests {
+        fold,
+        prefix: prefix.map(|prefix| prefix.fold),
+        known: core::mem::take(&mut store.digests),
+        base: store.base.map(|base| &base.digests),
+        pending: Vec::new(),
+    };
     let covered = (first..first.saturating_add(count))
         .filter_map(|position| store.fact(position).map(|fact| (position, fact)));
     let mut frames = Vec::new();
@@ -416,86 +448,100 @@ pub(in crate::v2) fn compare(
             continue;
         }
         match store.rows_at(position) {
-            Some((rows, scope)) if fact.folded => frames.push((rows.as_slice(), *scope)),
+            Some((rows, scope)) if fact.folded => {
+                crate::v2::fields::push(&mut frames, (rows.as_slice(), *scope))?;
+            }
             _ => complete = false,
         }
     }
-    Outcome {
-        range: entries
-            .range
-            .as_ref()
-            .map(|entry| range(entry, &frames, complete, dictionary, fold)),
-        membership: entries
-            .membership
-            .as_ref()
-            .map(|entry| membership(entry, &frames, complete, (dictionary, fold, store))),
-    }
+    let range = entries
+        .range
+        .as_ref()
+        .map(|entry| range(entry, &frames, complete, store, context));
+    let membership = entries.membership.as_ref().map(|entry| {
+        membership(
+            entry,
+            &frames,
+            complete,
+            (dictionary, store, prefix),
+            &mut digests,
+        )
+    });
+    store.digests = digests.known;
+    Ok(Outcome {
+        range,
+        membership: membership.transpose()?,
+    })
 }
 
 /// Resolve the rows of each frame, or `None` when a row is not readable.
-pub(super) fn lines(
+fn lines(
     frames: &[(&[Row], RowScope)],
     dictionary: &SegmentDictionary,
     prefix: Option<DictionaryPrefix<'_>>,
-) -> Option<Vec<Line>> {
+) -> Result<Option<Vec<Line>>, TryReserveError> {
     let mut lines = Vec::new();
     for (rows, scope) in frames {
         for &row in *rows {
             let RowDisposition::Accepted(line) =
                 dictionary.resolve_scoped_row_after(row, *scope, prefix)
             else {
-                return None;
+                return Ok(None);
             };
-            lines.try_reserve(1).ok()?;
-            lines.push(line);
+            crate::v2::fields::push(&mut lines, line)?;
         }
     }
-    Some(lines)
+    Ok(Some(lines))
 }
 
 fn range(
     entry: &RangeEntry,
     frames: &[(&[Row], RowScope)],
     complete: bool,
-    dictionary: &SegmentDictionary,
-    fold: &RdfFold,
+    store: &Store<'_>,
+    (dictionary, fold, prefix): (&SegmentDictionary, &RdfFold, Option<DictionaryPrefix<'_>>),
 ) -> SummaryClaim {
     // A missing or unreadable predicate definition leaves the range
     // unverified; a readable one that is not an IRI contradicts it.
-    let Some(predicate) = dictionary.readable_term(entry.predicate) else {
+    let Some(predicate) = dictionary.readable_after(entry.predicate, prefix) else {
         return SummaryClaim::Unverified;
     };
-    if !matches!(fold.term(predicate), Some(Term::Iri(_))) {
+    if !matches!(
+        fold.term_after(predicate, prefix.map(|prefix| prefix.fold)),
+        Some(Term::Iri(_))
+    ) {
         return SummaryClaim::Contradicted;
     }
-    let Some(lines) = complete.then(|| lines(frames, dictionary, None)).flatten() else {
+    if !complete {
         return SummaryClaim::Unverified;
-    };
-    let values: FastMap<TermId, &LiteralValue> = fold
-        .values()
-        .iter()
-        .map(|(term, value)| (*term, value))
-        .collect();
+    }
     let mut least: Option<Typed> = None;
     let mut greatest: Option<Typed> = None;
-    for line in lines {
-        let Line::Quad([_, p, object], _) = line else {
-            continue;
-        };
-        if p != predicate {
-            continue;
-        }
-        let Some(value) = values.get(&object).and_then(|value| Typed::of(value)) else {
-            return SummaryClaim::Contradicted;
-        };
-        if value.kind() != entry.kind {
-            return SummaryClaim::Contradicted;
-        }
-        if least.as_ref().is_none_or(|least| value < *least) {
-            least = Some(value);
-        }
-        if greatest.as_ref().is_none_or(|greatest| value > *greatest) {
-            greatest = Some(value);
+    for (rows, scope) in frames {
+        for &row in *rows {
+            let Row::Quad([_, _, object], _) = row else {
+                continue;
+            };
+            let RowDisposition::Accepted(Line::Quad([_, p, _], _)) =
+                dictionary.resolve_scoped_row_after(row, *scope, prefix)
+            else {
+                return SummaryClaim::Unverified;
+            };
+            if p != predicate {
+                continue;
+            }
+            let Some(value) = store.inline(object) else {
+                return SummaryClaim::Contradicted;
+            };
+            if value.kind() != entry.kind {
+                return SummaryClaim::Contradicted;
+            }
+            if least.is_none_or(|least| value < least) {
+                least = Some(value);
+            }
+            if greatest.is_none_or(|greatest| value > greatest) {
+                greatest = Some(value);
+            }
         }
     }
     match (least, greatest) {
@@ -510,8 +556,9 @@ fn membership(
     entry: &MembershipEntry<'_>,
     frames: &[(&[Row], RowScope)],
     complete: bool,
-    (dictionary, fold, store): (&SegmentDictionary, &RdfFold, &Store<'_>),
-) -> SummaryClaim {
+    (dictionary, store, prefix): (&SegmentDictionary, &Store<'_>, Option<DictionaryPrefix<'_>>),
+    digests: &mut Digests<'_>,
+) -> Result<SummaryClaim, TryReserveError> {
     // A row that uses a tag 5 or tag 7 definition, in a component or not,
     // leaves membership unverified (P5-23c).
     if frames.iter().any(|(rows, _)| {
@@ -522,12 +569,15 @@ fn membership(
                 .any(|id| store.taint(id).is_some())
         })
     }) {
-        return SummaryClaim::Unverified;
+        return Ok(SummaryClaim::Unverified);
     }
-    let Some(lines) = complete.then(|| lines(frames, dictionary, None)).flatten() else {
-        return SummaryClaim::Unverified;
+    let Some(lines) = complete
+        .then(|| lines(frames, dictionary, prefix))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(SummaryClaim::Unverified);
     };
-    let mut digests = Digests::new(fold, None);
     for line in lines {
         let terms: [Option<TermId>; 4] = match line {
             Line::Quad([s, p, o], graph) => [Some(s), Some(p), Some(o), graph],
@@ -538,15 +588,17 @@ fn membership(
             Line::EmptyGraph(graph) => [Some(graph), None, None, None],
         };
         for term in terms.into_iter().flatten() {
-            let Some(digest) = digests.of(term) else {
-                return SummaryClaim::Unverified;
+            let digest = match digests.of(term) {
+                Ok(digest) => digest,
+                Err(ComparisonError::Unavailable) => return Ok(SummaryClaim::Unverified),
+                Err(ComparisonError::Resource(error)) => return Err(error),
             };
             if !present(entry, &digest) {
-                return SummaryClaim::Contradicted;
+                return Ok(SummaryClaim::Contradicted);
             }
         }
     }
-    SummaryClaim::Verified
+    Ok(SummaryClaim::Verified)
 }
 
 pub(super) fn present(entry: &MembershipEntry<'_>, digest: &[u8; 32]) -> bool {
@@ -556,11 +608,32 @@ pub(super) fn present(entry: &MembershipEntry<'_>, digest: &[u8; 32]) -> bool {
     })
 }
 
+#[derive(Debug, Default)]
+struct DigestCache {
+    terms: FastMap<TermId, [u8; 32]>,
+    datatypes: FastMap<TermId, [u8; 32]>,
+    languages: FastMap<String, [u8; 32]>,
+}
+
+#[derive(Debug)]
+pub(super) enum ComparisonError {
+    Unavailable,
+    Resource(TryReserveError),
+}
+
+impl From<TryReserveError> for ComparisonError {
+    fn from(error: TryReserveError) -> Self {
+        Self::Resource(error)
+    }
+}
+
 /// The digest `D` of each term, computed once per term (P5-23b).
 pub(super) struct Digests<'a> {
     fold: &'a RdfFold,
     prefix: Option<&'a RdfFold>,
-    known: FastMap<TermId, Option<[u8; 32]>>,
+    known: DigestCache,
+    base: Option<&'a DigestCache>,
+    pending: Vec<(TermId, bool)>,
 }
 
 impl<'a> Digests<'a> {
@@ -568,53 +641,116 @@ impl<'a> Digests<'a> {
         Self {
             fold,
             prefix,
-            known: FastMap::default(),
+            known: DigestCache::default(),
+            base: None,
+            pending: Vec::new(),
         }
     }
 
-    pub(super) fn of(&mut self, term: TermId) -> Option<[u8; 32]> {
-        if let Some(known) = self.known.get(&term) {
-            return *known;
+    pub(super) fn of(&mut self, term: TermId) -> Result<[u8; 32], ComparisonError> {
+        if let Some(digest) = self.cached(term) {
+            return Ok(digest);
         }
-        let digest = self.compute(term);
-        self.known.try_reserve(1).ok()?;
-        self.known.insert(term, digest);
-        digest
+        self.pending.clear();
+        self.pending.try_reserve(1)?;
+        self.pending.push((term, false));
+        let fold = self.fold;
+        while let Some((id, ready)) = self.pending.pop() {
+            if self.cached(id).is_some() {
+                continue;
+            }
+            let value = fold
+                .term_after(id, self.prefix)
+                .ok_or(ComparisonError::Unavailable)?;
+            if !ready && let Term::Triple(components) = value {
+                self.pending.try_reserve(4)?;
+                self.pending.push((id, true));
+                self.pending
+                    .extend(components.iter().map(|&component| (component, false)));
+                continue;
+            }
+            let digest = self.compute(value)?;
+            self.known.terms.try_reserve(1)?;
+            self.known.terms.insert(id, digest);
+        }
+        self.cached(term).ok_or(ComparisonError::Unavailable)
     }
 
-    fn compute(&mut self, term: TermId) -> Option<[u8; 32]> {
-        Some(match self.fold.term_after(term, self.prefix)? {
+    fn cached(&self, term: TermId) -> Option<[u8; 32]> {
+        self.known
+            .terms
+            .get(&term)
+            .or_else(|| self.base?.terms.get(&term))
+            .copied()
+    }
+
+    fn datatype(&mut self, id: TermId, text: &str) -> Result<[u8; 32], TryReserveError> {
+        if let Some(digest) = self
+            .known
+            .datatypes
+            .get(&id)
+            .or_else(|| self.base?.datatypes.get(&id))
+        {
+            return Ok(*digest);
+        }
+        let digest = annotation_digest(text);
+        self.known.datatypes.try_reserve(1)?;
+        self.known.datatypes.insert(id, digest);
+        Ok(digest)
+    }
+
+    fn language(&mut self, text: &str) -> Result<[u8; 32], TryReserveError> {
+        if let Some(digest) = self
+            .known
+            .languages
+            .get(text)
+            .or_else(|| self.base?.languages.get(text))
+        {
+            return Ok(*digest);
+        }
+        let digest = annotation_digest(text);
+        let mut key = String::new();
+        key.try_reserve_exact(text.len())?;
+        key.push_str(text);
+        self.known.languages.try_reserve(1)?;
+        self.known.languages.insert(key, digest);
+        Ok(digest)
+    }
+
+    fn compute(&mut self, term: &Term<'_>) -> Result<[u8; 32], ComparisonError> {
+        Ok(match term {
             Term::Iri(text) => TermKey::Iri(text).digest(),
             Term::Blank { label, .. } => TermKey::Blank(label).digest(),
             Term::Typed { lexical, datatype } => {
-                let Term::Iri(datatype) = self.fold.term_after(*datatype, self.prefix)? else {
-                    return None;
+                let fold = self.fold;
+                let Some(Term::Iri(text)) = fold.term_after(*datatype, self.prefix) else {
+                    return Err(ComparisonError::Unavailable);
                 };
-                TermKey::Literal {
+                literal_digest(
                     lexical,
-                    form: TermKeyForm::Typed,
-                    annotation: datatype,
-                }
-                .digest()
+                    TermKeyForm::Typed,
+                    &self.datatype(*datatype, text)?,
+                )
             }
             Term::Language {
                 lexical,
                 language,
                 direction,
-            } => TermKey::Literal {
+            } => literal_digest(
                 lexical,
-                form: match direction {
+                match direction {
                     None => TermKeyForm::Language,
                     Some(LiteralDirection::LeftToRight) => TermKeyForm::LanguageLtr,
                     Some(LiteralDirection::RightToLeft) => TermKeyForm::LanguageRtl,
                 },
-                annotation: language,
-            }
+                &self.language(language)?,
+            ),
+            Term::Triple([s, p, o]) => TermKey::Triple([
+                self.cached(*s).ok_or(ComparisonError::Unavailable)?,
+                self.cached(*p).ok_or(ComparisonError::Unavailable)?,
+                self.cached(*o).ok_or(ComparisonError::Unavailable)?,
+            ])
             .digest(),
-            Term::Triple([s, p, o]) => {
-                let (s, p, o) = (*s, *p, *o);
-                TermKey::Triple([self.of(s)?, self.of(p)?, self.of(o)?]).digest()
-            }
         })
     }
 }
@@ -622,15 +758,32 @@ impl<'a> Digests<'a> {
 /// The R19 claims of an admitted `summary` over the retained facts of its
 /// segment, or `None` when its content record or payload cannot be read.
 pub(in crate::v2) fn compare_summary_frame(
-    store: &Store<'_>,
+    store: &mut Store<'_>,
     content: crate::v2::fields::Fields<'_>,
     payload: &[u8],
     position: u64,
-    context: (&SegmentDictionary, &RdfFold, NonZeroU64),
-) -> Option<[Option<SummaryClaim>; 2]> {
-    let interval = super::interval(content)?;
-    let entries = super::entries(payload, context.2).ok()?;
-    Some(compare(store, &entries, interval, position, context).claims())
+    (dictionary, fold, prefix, registry): (
+        &SegmentDictionary,
+        &RdfFold,
+        Option<DictionaryPrefix<'_>>,
+        NonZeroU64,
+    ),
+) -> Result<Option<[Option<SummaryClaim>; 2]>, TryReserveError> {
+    let (Some(interval), Ok(entries)) =
+        (super::interval(content), super::entries(payload, registry))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(
+        compare(
+            store,
+            &entries,
+            interval,
+            position,
+            (dictionary, fold, prefix),
+        )?
+        .claims(),
+    ))
 }
 
 /// The R19 claim of an admitted `string_index` over the occurrences the

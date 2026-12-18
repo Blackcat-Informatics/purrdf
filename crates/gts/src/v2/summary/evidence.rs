@@ -54,6 +54,7 @@ pub struct SummaryEvidence {
     identifier: Option<[u8; 32]>,
     range: Option<RangeEvidence>,
     membership: Option<MembershipEvidence>,
+    signer: Option<[u8; 32]>,
 }
 
 fn owned(bytes: &[u8]) -> Result<Vec<u8>, TryReserveError> {
@@ -115,6 +116,7 @@ impl SummaryEvidence {
             identifier,
             range,
             membership,
+            signer: None,
         })
     }
 
@@ -181,7 +183,7 @@ pub enum SummaryTest<'a> {
 pub struct SummaryPlan {
     /// The covered row frames are excluded from the scan.
     pub exclude: bool,
-    /// The first covered ordinary frame.
+    /// The first covered ordinary frame in the summary's segment.
     pub first_frame: u64,
     /// The number of covered ordinary frames.
     pub frame_count: u64,
@@ -217,12 +219,13 @@ impl SummaryPlan {
 impl SummaryEvidence {
     /// Select the covered frames of this summary for `test` (P7-78a).
     ///
-    /// `signatures` are the signature results of the read that produced this
-    /// evidence. Every input that does not apply yields
+    /// Apply the plan only to the segment of the immutable object that
+    /// produced this evidence. Only a signature authenticated by that read
+    /// can authorize an exclusion. Every input that does not apply yields
     /// [`SummaryPlan::FULL_SCAN`]: an unsupported or mixed-kind range, an
     /// unordered range, a foreign blank node, or an entry of another kind.
     #[must_use]
-    pub fn select(&self, signatures: &[FrameSignatures], test: &SummaryTest<'_>) -> SummaryPlan {
+    pub fn select(&self, test: &SummaryTest<'_>) -> SummaryPlan {
         let Some((kind, attested, claim, negative)) = self.judge(test) else {
             return SummaryPlan::FULL_SCAN;
         };
@@ -240,11 +243,11 @@ impl SummaryEvidence {
         if !(attested && claim == SummaryClaim::Verified && negative) {
             return matched;
         }
-        let Some(signer) = self.signer(signatures) else {
+        let (Some(signer), Some(_)) = (self.signer, self.identifier) else {
             return matched;
         };
         SummaryPlan {
-            exclude: self.identifier.is_some(),
+            exclude: true,
             signer: Some(signer),
             ..matched
         }
@@ -260,7 +263,7 @@ impl SummaryEvidence {
                 high,
             } => {
                 let entry = self.range.as_ref()?;
-                let (low, high) = (Typed::from(low), Typed::from(high));
+                let (low, high) = (Typed::try_from(low).ok()?, Typed::try_from(high).ok()?);
                 if low.kind() != high.kind() || high < low {
                     return None;
                 }
@@ -273,6 +276,7 @@ impl SummaryEvidence {
                 let disjoint = high < entry.min || low > entry.max;
                 Some((VALUE_RANGE, entry.attested, entry.claim, disjoint))
             }
+            SummaryTest::Term(TermKey::Blank(_)) => None,
             SummaryTest::Term(key) => {
                 let entry = self.membership.as_ref()?;
                 Some((
@@ -308,40 +312,56 @@ impl SummaryEvidence {
         !present(&borrowed, &key.digest())
     }
 
-    /// The key of the first authenticated signature, by frame position then
-    /// list position, that covers the opener's first ordinary frame through
-    /// this summary.
-    fn signer(&self, signatures: &[FrameSignatures]) -> Option<[u8; 32]> {
-        signatures
+    /// Bind each summary to the first authenticated signature of the same
+    /// completed read that covers the prefix through it. Both inputs are in
+    /// file order. A check that cannot cover a summary also cannot cover any
+    /// later summary, so each check is advanced at most once.
+    pub(in crate::v2) fn authorize(summaries: &mut [Self], signatures: &[FrameSignatures]) {
+        let mut checks = signatures
             .iter()
-            .filter(|frame| frame.segment == self.segment)
-            .flat_map(|frame| {
-                frame
-                    .checks
-                    .iter()
-                    .map(move |check| (frame.position, check))
-            })
-            .filter(|(_, check)| {
-                check.authenticated
+            .flat_map(|frame| frame.checks.iter().map(move |check| (frame.segment, check)))
+            .peekable();
+        for summary in summaries {
+            while let Some(&(segment, check)) = checks.peek() {
+                if segment > summary.segment {
+                    break;
+                }
+                if segment == summary.segment
+                    && check.authenticated
                     && check.coverage_first == 0
-                    && check.coverage_end > self.position
-            })
-            .min_by_key(|(position, _)| *position)
-            .map(|(_, check)| check.key_id)
+                    && check.coverage_end > summary.position
+                {
+                    summary.signer = Some(check.key_id);
+                    break;
+                }
+                checks.next();
+            }
+        }
     }
 }
 
-impl From<SummaryBound> for Typed {
-    fn from(bound: SummaryBound) -> Self {
-        match bound {
+impl TryFrom<SummaryBound> for Typed {
+    type Error = ();
+
+    fn try_from(bound: SummaryBound) -> Result<Self, Self::Error> {
+        Ok(match bound {
             SummaryBound::Boolean(value) => Self::Boolean(value),
             SummaryBound::Unsigned(value) => Self::Unsigned(value),
-            SummaryBound::Integer(value) => Self::Integer(value),
+            SummaryBound::Integer(value)
+                if (-(i128::from(u64::MAX)) - 1..=i128::from(u64::MAX)).contains(&value) =>
+            {
+                Self::Integer(value)
+            }
             SummaryBound::Time {
                 seconds,
                 nanoseconds,
-            } => Self::Time(i128::from(seconds), u64::from(nanoseconds)),
-        }
+            } if (super::SECONDS.0..=super::SECONDS.1).contains(&i128::from(seconds))
+                && u64::from(nanoseconds) < super::NANOSECONDS =>
+            {
+                Self::Time(i128::from(seconds), u64::from(nanoseconds))
+            }
+            _ => return Err(()),
+        })
     }
 }
 
@@ -355,18 +375,22 @@ impl SummaryEvidence {
 }
 
 impl crate::v2::RdfGraph<'_> {
+    /// The admitted summaries and their comparison outcomes in file order.
+    #[must_use]
+    pub fn summaries(&self) -> &[SummaryEvidence] {
+        &self.summaries
+    }
+
     /// Select the covered frames of the summary whose effective identifier is
     /// `summary_id` for `test` (P7-78a), with the signature results of this
     /// read. An identifier no admitted summary of this read has, such as one
     /// from an earlier read of other bytes, gives [`SummaryPlan::FULL_SCAN`].
     #[must_use]
     pub fn select_summary(&self, summary_id: &[u8; 32], test: &SummaryTest<'_>) -> SummaryPlan {
-        self.summaries
+        self.summaries()
             .iter()
             .find(|summary| summary.identifier.as_ref() == Some(summary_id))
-            .map_or(SummaryPlan::FULL_SCAN, |summary| {
-                summary.select(&self.signatures, test)
-            })
+            .map_or(SummaryPlan::FULL_SCAN, |summary| summary.select(test))
     }
 }
 
@@ -378,6 +402,10 @@ impl crate::v2::RdfGraph<'_> {
 /// one plan per admitted summary, a [`SummaryPlan::FULL_SCAN`] where the test
 /// does not apply to it, and is empty for a file with no admitted summary or
 /// of an earlier generation.
+///
+/// Forward readers report comparison outcomes in
+/// [`crate::v2::forward::FrameFindings`]. This selection entry point obtains
+/// its evidence from a whole read.
 ///
 /// # Errors
 /// Returns the read's refusal, with its byte position.
@@ -397,12 +425,12 @@ pub fn select_summaries(
         return Ok(Vec::new());
     };
     let mut plans = Vec::new();
-    for summary in &graph.summaries {
+    for summary in graph.summaries() {
         plans.try_reserve(1).map_err(|error| crate::v2::ReadError {
             offset: 0,
             failure: error.into(),
         })?;
-        plans.push(summary.select(&graph.signatures, test));
+        plans.push(summary.select(test));
     }
     Ok(plans)
 }

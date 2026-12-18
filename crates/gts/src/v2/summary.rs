@@ -238,17 +238,18 @@ impl Typed {
     }
 
     /// The typed value of an inline `literal_value` definition.
-    pub(in crate::v2) fn of(value: &super::rdf::LiteralValue) -> Option<Self> {
-        use super::rdf::LiteralValue;
-        Some(match value {
-            LiteralValue::Boolean(value) => Self::Boolean(*value),
-            LiteralValue::Unsigned(value) => Self::Unsigned(*value),
-            LiteralValue::Integer(value) => Self::Integer(*value),
-            LiteralValue::Time(seconds, nanoseconds) => {
-                Self::Time(i128::from(*seconds), u64::from(*nanoseconds))
-            }
-            LiteralValue::Octets(_) => Self::Octets,
-        })
+    pub(in crate::v2) fn of(value: super::TypedValue<'_>) -> Self {
+        use super::TypedValue;
+        match value {
+            TypedValue::Boolean(value) => Self::Boolean(value),
+            TypedValue::Unsigned(value) => Self::Unsigned(value),
+            TypedValue::Integer(value) => Self::Integer(value),
+            TypedValue::Time {
+                seconds,
+                nanoseconds,
+            } => Self::Time(i128::from(seconds), u64::from(nanoseconds)),
+            TypedValue::Octets(_) => Self::Octets,
+        }
     }
 }
 

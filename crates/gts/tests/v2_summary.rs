@@ -2,22 +2,24 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! The writer and the R11 admission of the registry three `summary`,
-//! `string_index` and `source_index` frames (P5 §4.5 through §4.7). The comparison of a claim with the rows it covers is
-//! not part of these cases.
+//! `string_index` and `source_index` frames (P5 §4.5 through §4.7), their
+//! comparison with the covered data, and summary selection.
 //!
 //! General semantics, refusal and byte identity of the frozen vector run
 //! natively. Each refusal is paired with the neighbouring valid case.
 
-use core::num::NonZeroU64;
+use core::num::{NonZeroU64, NonZeroUsize};
+use core::ops::Range;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use purrdf_gts::v2::forward::{
     ContentFinding, Event, FrameFold, FrameFoldChange, OpaqueReason, ResultCursor, Stream,
 };
 use purrdf_gts::v2::{
-    FrameField, FrameRecordFinding, Header, Item, MalformedReason, Membership, MembershipFilter,
-    PostingGroup, ReadCapacity, ReadGraph, SegmentSummary, SegmentWriteError, SegmentWriter,
-    SourceIndex, SourceIndexFamily, StringIndex, SummaryBound, SummaryClaim, SummaryLaw, TermKey,
-    TermKeyForm, UnitFilter, ValueRange, read,
+    FrameField, FrameRecordFinding, FrameType, Header, Item, MalformedReason, Membership,
+    MembershipFilter, PostingGroup, ReadCapacity, ReadGraph, SegmentSummary, SegmentWriteError,
+    SegmentWriter, SourceIndex, SourceIndexFamily, StringIndex, SummaryBound, SummaryClaim,
+    SummaryLaw, TermKey, TermKeyForm, UnitFilter, ValueRange, read,
 };
 use purrdf_gts::v2::{SummaryPlan, SummaryTest, read_with_signature_inputs};
 use purrdf_lex::cbor::{self, Value, head};
@@ -481,7 +483,11 @@ fn chain(frames: &[Raw]) -> Vec<u8> {
     for frame in frames {
         let mut bytes = vec![0x8b, 2];
         head::write_head(&mut bytes, head::UNSIGNED, frame.code).unwrap();
-        bytes.extend([0xf4, 0xf4]);
+        let kind = FrameType::from_registry(frame.code, CHECK_REGISTRY).unwrap();
+        bytes.extend([
+            0xf4 + u8::from(kind.critical()),
+            0xf4 + u8::from(kind.transparent()),
+        ]);
         bytes.extend(cbor::encode(&frame.content));
         head::write_head(&mut bytes, head::UNSIGNED, frame.payload.len() as u64).unwrap();
         head::write_bytes(
@@ -521,6 +527,31 @@ fn chain(frames: &[Raw]) -> Vec<u8> {
         file.extend(bytes);
     }
     file
+}
+
+/// Extract the known direct-storage frame of a fixture for a new chain.
+fn fixture_frame(mut file: &[u8], kind: FrameType) -> Raw {
+    let limits = cbor::Limits::default();
+    while let Some(item) = Item::first(file).unwrap() {
+        if let Some(frame) = item.frame().unwrap()
+            && cbor::decode_deterministic(frame.field(FrameField::FrameType), limits).unwrap()
+                == Value::from(kind as u64)
+        {
+            let content =
+                cbor::decode_deterministic(frame.field(FrameField::Content), limits).unwrap();
+            let body =
+                cbor::decode_deterministic(frame.field(FrameField::Payload), limits).unwrap();
+            return Raw {
+                code: kind as u64,
+                content,
+                payload: body.as_bytes().unwrap().to_vec(),
+                broken_link: false,
+                bad_signatures: false,
+            };
+        }
+        file = &file[item.bytes().len()..];
+    }
+    panic!("the fixture contains a {kind:?} frame");
 }
 
 /// What each read says of the summary at each ordinary position, in order:
@@ -1082,7 +1113,7 @@ fn compared(
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
         panic!("a generation 2 file")
     };
-    let [evidence] = graph.summaries.as_slice() else {
+    let [evidence] = graph.summaries() else {
         panic!("one admitted summary")
     };
     let wire = graph
@@ -1213,7 +1244,7 @@ fn selection_follows_the_frozen_plans() {
         else {
             panic!("a generation 2 file")
         };
-        let [evidence] = graph.summaries.as_slice() else {
+        let [evidence] = graph.summaries() else {
             panic!("one admitted summary")
         };
         let test = selection["test"].as_array().unwrap();
@@ -1225,21 +1256,15 @@ fn selection_follows_the_frozen_plans() {
                     assert_eq!(value[0].as_u64(), Some(2));
                     SummaryBound::Unsigned(value[1].as_u64().unwrap())
                 };
-                evidence.select(
-                    &graph.signatures,
-                    &SummaryTest::Range {
-                        predicate: test[0].as_str().unwrap(),
-                        low: bound(&test[1]),
-                        high: bound(&test[2]),
-                    },
-                )
+                evidence.select(&SummaryTest::Range {
+                    predicate: test[0].as_str().unwrap(),
+                    low: bound(&test[1]),
+                    high: bound(&test[2]),
+                })
             }
             _ => {
                 assert_eq!(test[0].as_u64(), Some(1));
-                evidence.select(
-                    &graph.signatures,
-                    &SummaryTest::Term(TermKey::Iri(test[1].as_str().unwrap())),
-                )
+                evidence.select(&SummaryTest::Term(TermKey::Iri(test[1].as_str().unwrap())))
             }
         };
         assert_eq!(plan, plan_of(&case["result"]["plan"]), "{label}");
@@ -1253,6 +1278,10 @@ const HELD_KEY: &str = "961bae3296f3734a1304f13b5ff19ae21d546f71288bc9bbcbadf71b
 /// The signed file read with its key trusted, or with no key at all, using
 /// the key the frozen vector names.
 fn signed_graph(trusted: bool) -> purrdf_gts::v2::RdfGraph<'static> {
+    graph_with_fixture_key(SIGNED, trusted)
+}
+
+fn graph_with_fixture_key(file: &[u8], trusted: bool) -> purrdf_gts::v2::RdfGraph<'_> {
     let vector = json::read(include_str!("fixtures/v2/P5/segment-summary.json")).unwrap();
     let case = vector["cases"]
         .as_array()
@@ -1272,7 +1301,7 @@ fn signed_graph(trusted: bool) -> purrdf_gts::v2::RdfGraph<'static> {
         }],
     );
     let ReadGraph::Second(graph) =
-        read_with_signature_inputs(SIGNED, ReadCapacity::default(), &inputs).unwrap()
+        read_with_signature_inputs(file, ReadCapacity::default(), &inputs).unwrap()
     else {
         panic!("a generation 2 file")
     };
@@ -1294,7 +1323,7 @@ fn urn_p(low: SummaryBound, high: SummaryBound) -> SummaryTest<'static> {
 #[test]
 fn inapplicable_inputs_stay_on_a_full_scan() {
     let graph = signed_graph(true);
-    let id = graph.summaries[0].identifier().unwrap();
+    let id = graph.summaries()[0].identifier().unwrap();
     let exclude = graph.select_summary(
         &id,
         &urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9)),
@@ -1322,9 +1351,10 @@ fn inapplicable_inputs_stay_on_a_full_scan() {
             high: SummaryBound::Unsigned(9),
         },
         SummaryTest::Blank {
-            segment: graph.summaries[0].segment() + 1,
+            segment: graph.summaries()[0].segment() + 1,
             label: b"b",
         },
+        SummaryTest::Term(TermKey::Blank(b"b")),
     ] {
         assert_eq!(graph.select_summary(&id, &test), SummaryPlan::FULL_SCAN);
     }
@@ -1332,7 +1362,7 @@ fn inapplicable_inputs_stay_on_a_full_scan() {
     let own = graph.select_summary(
         &id,
         &SummaryTest::Blank {
-            segment: graph.summaries[0].segment(),
+            segment: graph.summaries()[0].segment(),
             label: b"b",
         },
     );
@@ -1356,31 +1386,67 @@ fn a_contradicted_summary_selects_nothing() {
         let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
             panic!("a generation 2 file")
         };
-        let id = graph.summaries[0].identifier().unwrap();
+        let id = graph.summaries()[0].identifier().unwrap();
         let plan = graph.select_summary(&id, &test);
         assert_eq!(plan != SummaryPlan::FULL_SCAN, expected);
         assert!(!plan.exclude, "an unsigned summary excludes nothing");
     }
 }
 
-/// The row bodies a scan fetches, by whether the plan skips them.
-fn fetched_row_bodies(graph: &purrdf_gts::v2::RdfGraph<'_>, plan: &SummaryPlan) -> (u64, u64) {
-    let (mut covered, mut other) = (0, 0);
+struct RowBody {
+    segment: u64,
+    ordinary: u64,
+    extent: Range<usize>,
+}
+
+/// Record the byte extents during setup, before either scan of the fixture.
+fn row_bodies(file: &[u8], graph: &purrdf_gts::v2::RdfGraph<'_>) -> Vec<RowBody> {
+    let mut bodies = Vec::new();
     for wire in &graph.frame_wire {
-        // Item positions count the opener; row frames are types 2 through 5.
-        let Some(code @ 2..=5) = wire.frame_type else {
-            continue;
-        };
-        let _ = code;
-        let ordinary = wire.position as u64 - 1;
-        let (first, count) = graph.summaries[0].interval();
-        if plan.skips(ordinary) {
+        if !matches!(wire.frame_type, Some(2..=5)) {
             continue;
         }
-        if (first..first + count).contains(&ordinary) {
-            covered += 1;
+        let end = wire.offset + wire.length;
+        let frame = Item::first(&file[wire.offset..end])
+            .unwrap()
+            .unwrap()
+            .frame()
+            .unwrap()
+            .unwrap();
+        let payload_end = end
+            - frame.field(FrameField::Identifier).len()
+            - frame.field(FrameField::Signatures).len();
+        let start = payload_end - frame.field(FrameField::Payload).len();
+        bodies.push(RowBody {
+            segment: wire.segment,
+            ordinary: wire.position as u64 - 1,
+            extent: start..payload_end,
+        });
+    }
+    bodies
+}
+
+/// Apply the public interval plan to the qualified object. All body reads
+/// made by this caller go through its range reader.
+fn fetched_row_bytes(
+    bodies: &[RowBody],
+    summary: &purrdf_gts::v2::SummaryEvidence,
+    plan: &SummaryPlan,
+    mut read_at: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
+) -> (usize, usize) {
+    let (mut covered, mut other) = (0, 0);
+    let (first, count) = summary.interval();
+    for body in bodies {
+        let same_segment = body.segment == summary.segment();
+        if same_segment && plan.skips(body.ordinary) {
+            continue;
+        }
+        let mut fetched = vec![0; body.extent.len()];
+        read_at(body.extent.start as u64, &mut fetched).unwrap();
+        if same_segment && (first..first + count).contains(&body.ordinary) {
+            covered += fetched.len();
         } else {
-            other += 1;
+            other += fetched.len();
         }
     }
     (covered, other)
@@ -1394,17 +1460,35 @@ fn fetched_row_bodies(graph: &purrdf_gts::v2::RdfGraph<'_>, plan: &SummaryPlan) 
 #[test]
 fn a_verified_exclusion_fetches_no_covered_row_body() {
     let test = urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9));
-    let trusted = signed_graph(true);
-    let untrusted = signed_graph(false);
-    let id = trusted.summaries[0].identifier().unwrap();
+    let file = [SIGNED, FROZEN].concat();
+    let mut trusted = graph_with_fixture_key(&file, true);
+    let mut untrusted = graph_with_fixture_key(&file, false);
+    let [attested, unsigned] = trusted.summaries() else {
+        panic!("each fixture contributes one summary");
+    };
+    assert_ne!(attested.segment(), unsigned.segment());
+    assert!(!unsigned.select(&test).exclude);
+    let id = attested.identifier().unwrap();
+    // Published signature diagnostics are mutable. Selection uses the trust
+    // established by the read even if a caller moves those diagnostics.
+    core::mem::swap(&mut trusted.signatures, &mut untrusted.signatures);
     let excluded = trusted.select_summary(&id, &test);
     let kept = untrusted.select_summary(&id, &test);
     assert!(excluded.exclude && !kept.exclude);
-    let (covered, other) = fetched_row_bodies(&trusted, &excluded);
-    let (kept_covered, kept_other) = fetched_row_bodies(&untrusted, &kept);
+    let bodies = row_bodies(&file, &trusted);
+    let run = |plan| {
+        let mut holder = Cursor::new(&file);
+        fetched_row_bytes(&bodies, &trusted.summaries()[0], plan, |offset, output| {
+            holder.seek(SeekFrom::Start(offset))?;
+            holder.read_exact(output)
+        })
+    };
+    let (covered, other) = run(&excluded);
+    let (kept_covered, kept_other) = run(&kept);
     assert_eq!(covered, 0);
     assert!(kept_covered > 0, "the covered frames hold row bodies");
     assert_eq!(other, kept_other);
+    assert!(other > 0, "the other segment's row was fetched");
     let answer = |graph: &purrdf_gts::v2::RdfGraph<'_>| {
         graph
             .rdf
@@ -1426,8 +1510,17 @@ fn a_verified_exclusion_fetches_no_covered_row_body() {
     assert_eq!(trusted.rdf.lines().count(), untrusted.rdf.lines().count());
 }
 
-/// The comparison outcomes the forward read gives the one summary of a file.
-fn forward_claims(file: &[u8]) -> [Option<SummaryClaim>; 2] {
+fn encoded_findings(record: &[u8]) -> Value {
+    let mut fields = cbor::decode_deterministic(record, cbor::Limits::default())
+        .unwrap()
+        .into_array()
+        .expect("the frame record is a CBOR array");
+    assert_eq!(fields.len(), 11, "the P7 frame record");
+    fields.pop().unwrap()
+}
+
+/// The comparison outcomes and P7 findings for the summary of a forward read.
+fn forward_claims(file: &[u8]) -> ([Option<SummaryClaim>; 2], Value) {
     let mut stream = Stream::new(ReadCapacity::default());
     let mut claims = Vec::new();
     stream
@@ -1435,12 +1528,14 @@ fn forward_claims(file: &[u8]) -> [Option<SummaryClaim>; 2] {
             if let Event::Fold(frame) = event
                 && frame.frame_type == Some(SUMMARY)
             {
-                claims.push(frame.findings.summary_claims);
+                let mut record = Vec::new();
+                frame.write_read_result(None, &[], &mut record).unwrap();
+                claims.push((frame.findings.summary_claims, encoded_findings(&record)));
             }
         })
         .unwrap();
     assert_eq!(claims.len(), 1, "one summary folds");
-    claims[0]
+    claims.pop().unwrap()
 }
 
 /// Protects P5-23c under the forward read: the comparison gives the outcomes
@@ -1448,9 +1543,175 @@ fn forward_claims(file: &[u8]) -> [Option<SummaryClaim>; 2] {
 /// filter are contradicted and a damaged covered row is left unverified.
 #[test]
 fn the_forward_read_compares_as_the_whole_read_does() {
-    for file in [FROZEN, FALSE_RANGE, FALSE_MEMBERSHIP, UNVERIFIED] {
+    let sealed = chain(&[
+        fixture_frame(FROZEN, FrameType::Terms),
+        fixture_frame(FROZEN, FrameType::Quads),
+        fixture_frame(
+            include_bytes!("fixtures/v2/P8/p8-seal-kat.bin"),
+            FrameType::Sealed,
+        ),
+        fixture_frame(FROZEN, FrameType::Summary),
+    ]);
+    assert_eq!(
+        compared(&sealed),
+        (
+            Some(SummaryClaim::Unverified),
+            Some(SummaryClaim::Unverified),
+            Vec::new()
+        )
+    );
+    for file in [FROZEN, FALSE_RANGE, FALSE_MEMBERSHIP, UNVERIFIED, &sealed] {
         let (range, membership, _) = compared(file);
-        assert_eq!(forward_claims(file), [range, membership]);
+        let (forward, findings) = forward_claims(file);
+        assert_eq!(forward, [range, membership]);
+        let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
+            panic!("expected a generation 2 read");
+        };
+        let summary = graph.summaries().first().unwrap();
+        let mut whole = Vec::new();
+        graph
+            .write_frame_read_result(
+                summary.segment(),
+                (summary.position() + 1) as usize,
+                &mut whole,
+            )
+            .unwrap();
+        assert_eq!(findings, encoded_findings(&whole));
+    }
+}
+
+#[test]
+fn summary_range_checks_the_rows_own_definition() {
+    use purrdf_gts::v2::{LiveLine, LiveTerm, TermTableBound, TypedValue};
+
+    let mut writer = writer(0)
+        .with_term_table(TermTableBound::new(
+            NonZeroUsize::new(16).unwrap(),
+            NonZeroUsize::new(4096).unwrap(),
+        ))
+        .unwrap();
+    let subject = writer.intern_term(&LiveTerm::Iri("urn:s")).unwrap();
+    let predicate = writer.intern_term(&LiveTerm::Iri("urn:p")).unwrap();
+    let datatype = writer
+        .intern_term(&LiveTerm::Iri(XSD_NON_NEGATIVE_INTEGER))
+        .unwrap();
+    let inline = writer
+        .intern_term(&LiveTerm::Value(TypedValue::Unsigned(7)))
+        .unwrap();
+    let lexical = writer
+        .intern_term(&LiveTerm::Typed {
+            lexical: "7",
+            datatype,
+        })
+        .unwrap();
+    for object in [inline, lexical] {
+        writer
+            .add_lines(&[LiveLine::Quad([subject, predicate, object], None)])
+            .unwrap();
+    }
+    for first_frame in [1, 2] {
+        writer
+            .add_summary(&SegmentSummary {
+                first_frame,
+                frame_count: 1,
+                value_range: Some(ValueRange {
+                    predicate: predicate.id(),
+                    ..range(SummaryBound::Unsigned(7), SummaryBound::Unsigned(7))
+                }),
+                membership: None,
+            })
+            .unwrap();
+    }
+    let file = writer.into_inner();
+    let expected = [
+        Some(SummaryClaim::Verified),
+        Some(SummaryClaim::Contradicted),
+    ];
+    let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+        panic!("expected a generation 2 read");
+    };
+    assert!(
+        graph
+            .summaries()
+            .iter()
+            .map(purrdf_gts::v2::SummaryEvidence::range_claim)
+            .eq(expected)
+    );
+    let mut forward = Vec::new();
+    Stream::new(ReadCapacity::default())
+        .feed(&file, |event| {
+            if let Event::Fold(frame) = event
+                && frame.frame_type == Some(SUMMARY)
+            {
+                forward.push(frame.findings.summary_claims[0]);
+            }
+        })
+        .unwrap();
+    assert_eq!(forward, expected);
+}
+
+#[test]
+fn a_range_operand_outside_its_wire_kind_requires_a_full_scan() {
+    use purrdf_gts::v2::{LiveLine, LiveTerm, TermTableBound, TypedValue};
+
+    for (value, bound, invalid) in [
+        (
+            TypedValue::Integer(7),
+            SummaryBound::Integer(7),
+            SummaryBound::Integer(i128::MAX),
+        ),
+        (
+            TypedValue::Time {
+                seconds: 0,
+                nanoseconds: 0,
+            },
+            SummaryBound::Time {
+                seconds: 0,
+                nanoseconds: 0,
+            },
+            SummaryBound::Time {
+                seconds: 0,
+                nanoseconds: 1_000_000_000,
+            },
+        ),
+    ] {
+        let mut writer = writer(0)
+            .with_term_table(TermTableBound::new(
+                NonZeroUsize::new(16).unwrap(),
+                NonZeroUsize::new(4096).unwrap(),
+            ))
+            .unwrap();
+        let subject = writer.intern_term(&LiveTerm::Iri("urn:s")).unwrap();
+        let predicate = writer.intern_term(&LiveTerm::Iri("urn:p")).unwrap();
+        let object = writer.intern_term(&LiveTerm::Value(value)).unwrap();
+        writer
+            .add_lines(&[LiveLine::Quad([subject, predicate, object], None)])
+            .unwrap();
+        let identifier = writer
+            .add_summary(&SegmentSummary {
+                first_frame: 1,
+                frame_count: 1,
+                value_range: Some(ValueRange {
+                    predicate: predicate.id(),
+                    ..range(bound, bound)
+                }),
+                membership: None,
+            })
+            .unwrap();
+        let file = writer.into_inner();
+        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+            panic!("expected a generation 2 read");
+        };
+        assert_eq!(
+            graph
+                .select_summary(&identifier, &urn_p(bound, bound))
+                .summary_id,
+            Some(identifier)
+        );
+        assert_eq!(
+            graph.select_summary(&identifier, &urn_p(invalid, invalid)),
+            SummaryPlan::FULL_SCAN
+        );
     }
 }
 

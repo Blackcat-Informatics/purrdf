@@ -87,15 +87,7 @@ impl TermKey<'_> {
                 lexical,
                 form,
                 annotation,
-            } => {
-                head::write_head(sink, head::ARRAY, 4)?;
-                head::write_head(sink, head::UNSIGNED, 2)?;
-                head::write_text(sink, lexical)?;
-                head::write_head(sink, head::UNSIGNED, form as u64)?;
-                let mut text = Absorb(Sha256::new());
-                head::write_text(&mut text, annotation)?;
-                head::write_bytes(sink, &text.0.finalize())
-            }
+            } => write_literal(sink, lexical, form, &annotation_digest(annotation)),
             Self::Blank(label) => {
                 head::write_head(sink, head::ARRAY, 2)?;
                 head::write_head(sink, head::UNSIGNED, 0)?;
@@ -111,6 +103,33 @@ impl TermKey<'_> {
             }
         }
     }
+}
+
+pub(super) fn annotation_digest(text: &str) -> [u8; 32] {
+    let mut sink = Absorb(Sha256::new());
+    // The digest sink cannot fail.
+    let _ = head::write_text(&mut sink, text);
+    sink.0.finalize()
+}
+
+pub(super) fn literal_digest(lexical: &str, form: TermKeyForm, annotation: &[u8; 32]) -> [u8; 32] {
+    let mut sink = Absorb(Sha256::new());
+    // The digest sink cannot fail.
+    let _ = write_literal(&mut sink, lexical, form, annotation);
+    sink.0.finalize()
+}
+
+fn write_literal(
+    sink: &mut Absorb,
+    lexical: &str,
+    form: TermKeyForm,
+    annotation: &[u8; 32],
+) -> io::Result<()> {
+    head::write_head(sink, head::ARRAY, 4)?;
+    head::write_head(sink, head::UNSIGNED, 2)?;
+    head::write_text(sink, lexical)?;
+    head::write_head(sink, head::UNSIGNED, form as u64)?;
+    head::write_bytes(sink, annotation)
 }
 
 /// The filter of a membership summary: `bits` bits, `hashes` positions per

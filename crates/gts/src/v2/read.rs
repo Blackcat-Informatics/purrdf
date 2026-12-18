@@ -389,8 +389,7 @@ pub struct RdfGraph<'a> {
     /// Independent envelope findings, kept in file and item order.
     pub frame_wire_findings: Vec<FrameWireFindings>,
     frame_content_observations: Vec<(usize, FrameRecordFinding)>,
-    /// The admitted summaries of the read with their comparison outcomes.
-    pub summaries: Vec<super::summary::SummaryEvidence>,
+    pub(super) summaries: Vec<super::summary::SummaryEvidence>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -3141,6 +3140,15 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             cryptographic_units: self.cryptographic_initial - self.cryptographic.remaining(),
             ..WholeReadCharge::default()
         };
+        if observations_complete {
+            // Both records are retained as each settled frame is delivered.
+            // A held frame is delivered before its witness and an opener
+            // finishes the prior segment before starting the next one.
+            super::summary::SummaryEvidence::authorize(
+                &mut self.graph.summaries,
+                &self.graph.signatures,
+            );
+        }
         Ok(self.graph)
     }
 
@@ -4496,7 +4504,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             payload,
             position,
             (&segment.dictionary, &self.graph.rdf, None, segment.registry),
-        );
+        )?;
         if claim == super::summary::SummaryClaim::Contradicted {
             self.graph
                 .record_content_finding(offset, FrameRecordFinding::SourceIndex)?;
@@ -4540,7 +4548,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         payload: &[u8],
         (offset, position): (usize, u64),
         identifier: Option<[u8; DIGEST_LENGTH]>,
-        segment: &Segment<'_>,
+        segment: &mut Segment<'_>,
     ) -> Result<(), ReadFailure> {
         let Some(interval) = super::summary::interval(content) else {
             return Ok(());
@@ -4549,19 +4557,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             return Ok(());
         };
         let outcome = super::summary::compare(
-            &segment.summary_store,
+            &mut segment.summary_store,
             &entries,
             interval,
             position,
-            (&segment.dictionary, &self.graph.rdf, segment.registry),
-        );
-        for (claim, finding) in [
-            (outcome.range, FrameRecordFinding::SummaryRange),
-            (outcome.membership, FrameRecordFinding::SummaryMembership),
-        ] {
-            if claim == Some(super::summary::SummaryClaim::Contradicted) {
-                self.graph.record_content_finding(offset, finding)?;
-            }
+            (&segment.dictionary, &self.graph.rdf, None),
+        )?;
+        for finding in report_frame::summary_findings(outcome.claims()) {
+            self.graph.record_content_finding(offset, finding)?;
         }
         let evidence = super::summary::SummaryEvidence::new(
             (segment.file_ordinal, position, identifier),

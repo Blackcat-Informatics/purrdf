@@ -1361,12 +1361,17 @@ impl EndChain<'_> {
                 Some(FrameType::Summary) => {
                     let (dictionary, store) = self.content.comparison_context();
                     if let Some(claims) = crate::v2::summary::compare_summary_frame(
-                        &self.summary_store,
+                        &mut self.summary_store,
                         envelope.read_field(FrameField::Content),
                         payload,
                         ordinary,
-                        (dictionary, store, self.registry),
-                    ) {
+                        (
+                            dictionary,
+                            store,
+                            self.content.comparison_prefix(),
+                            self.registry,
+                        ),
+                    )? {
                         findings.summary_claims = claims;
                     }
                 }
@@ -1387,7 +1392,7 @@ impl EndChain<'_> {
                                 self.content.comparison_prefix(),
                                 self.registry,
                             ),
-                        ));
+                        )?);
                     }
                 }
                 Some(FrameType::StringIndex) => {

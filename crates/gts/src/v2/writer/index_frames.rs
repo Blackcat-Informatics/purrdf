@@ -524,7 +524,7 @@ mod tests {
             panic!("a generation 2 file")
         };
         let claims: Vec<_> = graph
-            .summaries
+            .summaries()
             .iter()
             .map(crate::v2::SummaryEvidence::membership_claim)
             .collect();

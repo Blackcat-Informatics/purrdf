@@ -11,13 +11,16 @@
 //! unverified.
 
 use core::num::NonZeroU64;
+use std::collections::TryReserveError;
 use std::io;
 
 use purrdf_hash::sha2::Sha256;
 use purrdf_iri::vocab::rdf;
 use purrdf_lex::cbor::head;
 
-use super::compare::{Digests, Store, SummaryClaim};
+use super::Typed;
+use super::compare::ComparisonError::Unavailable;
+use super::compare::{ComparisonError, Digests, Store, SummaryClaim};
 use super::filter::TermKey;
 use super::source_index::TYPED_VALUE;
 use crate::FastMap;
@@ -60,14 +63,16 @@ pub(in crate::v2) enum Taint {
     Triple,
 }
 
-/// The definitions of a terms frame that a by-reference definition can taint,
-/// in identifier order.
+/// The typed and by-reference definitions of a terms frame, plus triples
+/// that may use a by-reference definition, in identifier order.
 #[derive(Debug)]
 pub(in crate::v2) enum Mark {
     /// A tag 5 definition.
     Literal,
     /// A tag 7 definition.
     Octets,
+    /// A tag 6 definition, independent of RDF term interning.
+    Inline(Typed),
     /// A triple definition and its components.
     Triple([u64; 3]),
 }
@@ -123,7 +128,7 @@ pub(in crate::v2) fn resolve_leaf(
 pub(in crate::v2) fn term_marks(
     first: u64,
     definitions: &[crate::v2::TermDefinition<'_>],
-) -> Result<Vec<(u64, Mark)>, std::collections::TryReserveError> {
+) -> Result<Vec<(u64, Mark)>, TryReserveError> {
     use crate::v2::TermDefinition;
     let mut marks = Vec::new();
     for (at, definition) in definitions.iter().enumerate() {
@@ -131,6 +136,7 @@ pub(in crate::v2) fn term_marks(
         let mark = match definition {
             TermDefinition::LiteralRef(..) => Mark::Literal,
             TermDefinition::ValueRef(_) => Mark::Octets,
+            TermDefinition::Value(value) => Mark::Inline(Typed::of(*value)),
             TermDefinition::Triple(components) => Mark::Triple(*components),
             _ => continue,
         };
@@ -232,6 +238,8 @@ fn tuple_key(parts: &[Part<'_>]) -> [u8; 32] {
 /// A posting: the key, the ordinary position and the ordinal in the frame.
 type Posting = (Vec<u8>, u64, u64);
 
+type Comparison<T> = Result<T, ComparisonError>;
+
 struct Derivation<'a, 'b> {
     store: &'a Store<'b>,
     dictionary: &'a SegmentDictionary,
@@ -245,25 +253,25 @@ struct Derivation<'a, 'b> {
 }
 
 impl Derivation<'_, '_> {
-    fn digest(&mut self, term: TermId) -> Option<[u8; 32]> {
+    fn digest(&mut self, term: TermId) -> Comparison<[u8; 32]> {
         self.digests.of(term)
     }
 
-    fn push(&mut self, key: &[u8], position: u64, ordinal: u64) -> Option<()> {
-        self.postings.try_reserve(1).ok()?;
-        self.postings.push((key.to_vec(), position, ordinal));
-        Some(())
+    fn push(&mut self, key: &[u8], position: u64, ordinal: u64) -> Comparison<()> {
+        let key = crate::v2::fields::copy_bytes(key)?;
+        crate::v2::fields::push(&mut self.postings, (key, position, ordinal))?;
+        Ok(())
     }
 
-    fn graph(&mut self, graph: Option<TermId>) -> Option<Vec<u8>> {
-        Some(match graph {
+    fn graph(&mut self, graph: Option<TermId>) -> Comparison<Vec<u8>> {
+        Ok(match graph {
             None => Vec::new(),
-            Some(graph) => self.digest(graph)?.to_vec(),
+            Some(graph) => crate::v2::fields::copy_bytes(&self.digest(graph)?)?,
         })
     }
 
-    fn rows(&mut self, family: u64, position: u64) -> Option<()> {
-        let (rows, scope) = self.store.rows_at(position)?;
+    fn rows(&mut self, family: u64, position: u64) -> Comparison<()> {
+        let (rows, scope) = self.store.rows_at(position).ok_or(Unavailable)?;
         let scope: RowScope = *scope;
         for (ordinal, &row) in rows.iter().enumerate() {
             let ordinal = ordinal as u64;
@@ -286,7 +294,7 @@ impl Derivation<'_, '_> {
                 self.dictionary
                     .resolve_scoped_row_after(row, scope, self.prefix)
             else {
-                return None;
+                return Err(Unavailable);
             };
             match (family, line) {
                 (STATEMENT, Line::ReifierBinding([reifier, triple], graph)) => {
@@ -296,7 +304,7 @@ impl Derivation<'_, '_> {
                     let Some(Term::Triple(components)) =
                         self.fold.term_after(triple, self.prefix.map(|p| p.fold))
                     else {
-                        return None;
+                        return Err(Unavailable);
                     };
                     let components = *components;
                     self.push(
@@ -363,7 +371,7 @@ impl Derivation<'_, '_> {
                             self.digest(t)?,
                             graph,
                         ),
-                        Line::EmptyGraph(_) => return None,
+                        Line::EmptyGraph(_) => return Err(Unavailable),
                     };
                     let graph = self.graph(graph)?;
                     for (tag, other) in [("out", subject), ("in", object)] {
@@ -391,12 +399,12 @@ impl Derivation<'_, '_> {
                 _ => {}
             }
         }
-        Some(())
+        Ok(())
     }
 
-    fn terms(&mut self, family: u64, position: u64, first: u64, count: u64) -> Option<()> {
+    fn terms(&mut self, family: u64, position: u64, first: u64, count: u64) -> Comparison<()> {
         for ordinal in 0..count {
-            let id = first.checked_add(ordinal)?;
+            let id = first.checked_add(ordinal).ok_or(Unavailable)?;
             // A definition that depends on a by-reference one takes the
             // residual key alone; the typed index lists only tag 7 and tag 6.
             if let Some(taint) = self.store.taint(id) {
@@ -405,7 +413,10 @@ impl Derivation<'_, '_> {
                 }
                 continue;
             }
-            let term = self.dictionary.readable_after(id, self.prefix)?;
+            let term = self
+                .dictionary
+                .readable_after(id, self.prefix)
+                .ok_or(Unavailable)?;
             match family {
                 DICTIONARY => {
                     let digest = self.digest(term)?;
@@ -439,20 +450,20 @@ impl Derivation<'_, '_> {
                 }
             }
         }
-        Some(())
+        Ok(())
     }
 
-    fn blobs(&mut self, position: u64, names: &[(u64, [u8; DIGEST_LENGTH])]) -> Option<()> {
+    fn blobs(&mut self, position: u64, names: &[(u64, [u8; DIGEST_LENGTH])]) -> Comparison<()> {
         for (ordinal, digest) in names {
             let mut name = Vec::new();
-            crate::v2::references::write_blob_name(&mut name, digest).ok()?;
+            crate::v2::references::write_blob_name(&mut name, digest).map_err(|_| Unavailable)?;
             self.push(
                 &tuple_key(&[Part::Text("decl"), Part::Encoded(&name)]),
                 position,
                 *ordinal,
             )?;
         }
-        Some(())
+        Ok(())
     }
 
     fn referent(referent: &Referent) -> Vec<u8> {
@@ -470,11 +481,11 @@ impl Derivation<'_, '_> {
         }
     }
 
-    fn binding(&mut self, position: u64, bindings: &[Binding<Resolved>]) -> Option<()> {
+    fn binding(&mut self, position: u64, bindings: &[Binding<Resolved>]) -> Comparison<()> {
         for (ordinal, binding) in bindings.iter().enumerate() {
             let ordinal = ordinal as u64;
             match binding.term {
-                Resolved::Unkeyable => return None,
+                Resolved::Unkeyable => return Err(Unavailable),
                 Resolved::Residual => {
                     self.push(&Self::residual_key(BINDING), position, ordinal)?;
                 }
@@ -483,7 +494,7 @@ impl Derivation<'_, '_> {
                         self.push(&Self::residual_key(BINDING), position, ordinal)?;
                         continue;
                     }
-                    let term = self.digest(term?)?;
+                    let term = self.digest(term.ok_or(Unavailable)?)?;
                     let referent = Self::referent(&binding.referent);
                     self.push(
                         &tuple_key(&[Part::Text("term"), Part::Bytes(&term)]),
@@ -498,10 +509,10 @@ impl Derivation<'_, '_> {
                 }
             }
         }
-        Some(())
+        Ok(())
     }
 
-    fn suppressions(&mut self, position: u64, entries: &[Suppression<Resolved>]) -> Option<()> {
+    fn suppressions(&mut self, position: u64, entries: &[Suppression<Resolved>]) -> Comparison<()> {
         for (ordinal, entry) in entries.iter().enumerate() {
             self.residual = false;
             let encoded = self.entry(entry)?;
@@ -512,18 +523,20 @@ impl Derivation<'_, '_> {
             };
             self.push(&key, position, ordinal as u64)?;
         }
-        Some(())
+        Ok(())
     }
 
     /// The suppression entry with every local term leaf replaced by its
     /// digest, as the wire record `[kind, fields]`.
-    fn entry(&mut self, entry: &Suppression<Resolved>) -> Option<Vec<u8>> {
+    fn entry(&mut self, entry: &Suppression<Resolved>) -> Comparison<Vec<u8>> {
         let mut out = Vec::new();
         let kind = |out: &mut Vec<u8>, tag: u64| {
-            head::write_head(out, head::ARRAY, 2).ok()?;
-            head::write_head(out, head::UNSIGNED, tag).ok()
+            head::write_head(out, head::ARRAY, 2).map_err(|_| Unavailable)?;
+            head::write_head(out, head::UNSIGNED, tag).map_err(|_| Unavailable)
         };
-        let fields = |out: &mut Vec<u8>, count: u64| head::write_head(out, head::ARRAY, count).ok();
+        let fields = |out: &mut Vec<u8>, count: u64| {
+            head::write_head(out, head::ARRAY, count).map_err(|_| Unavailable)
+        };
         match entry {
             Suppression::Term(term) | Suppression::Reifier(term) | Suppression::Graph(term) => {
                 let tag = match entry {
@@ -560,7 +573,8 @@ impl Derivation<'_, '_> {
             }
             Suppression::Blob(digest) => {
                 kind(&mut out, 5)?;
-                crate::v2::references::write_blob_name(&mut out, digest).ok()?;
+                crate::v2::references::write_blob_name(&mut out, digest)
+                    .map_err(|_| Unavailable)?;
             }
             Suppression::Binding(binding) => {
                 kind(&mut out, 8)?;
@@ -569,36 +583,36 @@ impl Derivation<'_, '_> {
                 out.extend_from_slice(&Self::referent(&binding.referent));
             }
         }
-        Some(out)
+        Ok(out)
     }
 
-    fn leaf(&mut self, out: &mut Vec<u8>, leaf: Resolved) -> Option<()> {
+    fn leaf(&mut self, out: &mut Vec<u8>, leaf: Resolved) -> Comparison<()> {
         match leaf {
             Resolved::Local(id, term) => {
                 if self.store.taint(id).is_some() {
                     self.residual = true;
-                    return Some(());
+                    return Ok(());
                 }
-                let digest = self.digest(term?)?;
-                head::write_bytes(out, &digest).ok()
+                let digest = self.digest(term.ok_or(Unavailable)?)?;
+                head::write_bytes(out, &digest).map_err(|_| Unavailable)
             }
             Resolved::Residual => {
                 self.residual = true;
-                Some(())
+                Ok(())
             }
-            Resolved::Unkeyable => None,
+            Resolved::Unkeyable => Err(Unavailable),
         }
     }
 
-    fn option(&mut self, out: &mut Vec<u8>, graph: Option<Resolved>) -> Option<()> {
+    fn option(&mut self, out: &mut Vec<u8>, graph: Option<Resolved>) -> Comparison<()> {
         match graph {
             None => {
-                head::write_head(out, head::ARRAY, 1).ok()?;
-                head::write_head(out, head::UNSIGNED, 1).ok()
+                head::write_head(out, head::ARRAY, 1).map_err(|_| Unavailable)?;
+                head::write_head(out, head::UNSIGNED, 1).map_err(|_| Unavailable)
             }
             Some(term) => {
-                head::write_head(out, head::ARRAY, 2).ok()?;
-                head::write_head(out, head::UNSIGNED, 2).ok()?;
+                head::write_head(out, head::ARRAY, 2).map_err(|_| Unavailable)?;
+                head::write_head(out, head::UNSIGNED, 2).map_err(|_| Unavailable)?;
                 self.leaf(out, term)
             }
         }
@@ -639,42 +653,47 @@ fn ordered_key(value: &LiteralValue) -> Vec<u8> {
 
 /// The postings an admitted `source_index` payload states, sorted, or `None`
 /// when a group cannot be expanded.
-fn stated(payload: &[u8]) -> Option<Vec<Posting>> {
+fn stated(payload: &[u8]) -> Comparison<Vec<Posting>> {
     let mut fields = Fields::new(payload);
-    let count = fields.array().ok()?;
+    let count = fields.array().map_err(|_| Unavailable)?;
     let mut postings: Vec<Posting> = Vec::new();
     for _ in 0..count {
-        fields.record(5).ok()?;
-        let key = fields.bytes().ok()?.to_vec();
-        let position = fields.uint().ok()?;
-        let base = fields.uint().ok()?;
-        let mut push = |ordinal: u64| -> Option<()> {
-            postings.try_reserve(1).ok()?;
-            postings.push((key.clone(), position, ordinal));
-            Some(())
+        fields.record(5).map_err(|_| Unavailable)?;
+        let key = fields.bytes().map_err(|_| Unavailable)?;
+        let position = fields.uint().map_err(|_| Unavailable)?;
+        let base = fields.uint().map_err(|_| Unavailable)?;
+        let mut push = |ordinal: u64| -> Comparison<()> {
+            let key = crate::v2::fields::copy_bytes(key)?;
+            crate::v2::fields::push(&mut postings, (key, position, ordinal))?;
+            Ok(())
         };
-        if fields.boolean().ok()? {
-            let bits = fields.bytes().ok()?;
+        if fields.boolean().map_err(|_| Unavailable)? {
+            let bits = fields.bytes().map_err(|_| Unavailable)?;
             for (index, byte) in bits.iter().enumerate() {
                 for bit in 0..8_u64 {
                     if byte >> bit & 1 == 1 {
-                        push(base.checked_add(index as u64 * 8 + bit)?)?;
+                        push(
+                            base.checked_add(index as u64 * 8 + bit)
+                                .ok_or(Unavailable)?,
+                        )?;
                     }
                 }
             }
         } else {
-            let differences = fields.array().ok()?;
+            let differences = fields.array().map_err(|_| Unavailable)?;
             let mut ordinal = base;
             push(ordinal)?;
             for _ in 0..differences {
-                ordinal = ordinal.checked_add(fields.uint().ok()?)?;
+                ordinal = ordinal
+                    .checked_add(fields.uint().map_err(|_| Unavailable)?)
+                    .ok_or(Unavailable)?;
                 push(ordinal)?;
             }
         }
     }
     postings.sort_unstable();
     postings.dedup();
-    Some(postings)
+    Ok(postings)
 }
 
 /// The family and covered interval of an admitted `source_index` content
@@ -703,32 +722,38 @@ pub(in crate::v2) fn compare_source_index(
         Option<DictionaryPrefix<'_>>,
         NonZeroU64,
     ),
-) -> SummaryClaim {
+) -> Result<SummaryClaim, TryReserveError> {
     let (dictionary, fold, prefix, _) = context;
     if store.opaque_before(position) {
-        return SummaryClaim::Unverified;
+        return Ok(SummaryClaim::Unverified);
     }
-    let Some(stated) = stated(payload) else {
-        return SummaryClaim::Unverified;
+    let stated = match stated(payload) {
+        Ok(stated) => stated,
+        Err(Unavailable) => return Ok(SummaryClaim::Unverified),
+        Err(ComparisonError::Resource(error)) => return Err(error),
     };
+    let mut values = FastMap::default();
+    for (term, value) in prefix
+        .map_or(&[][..], |prefix| prefix.fold.values())
+        .iter()
+        .chain(fold.values())
+    {
+        values.try_reserve(1)?;
+        values.insert(*term, value);
+    }
     let mut derivation = Derivation {
         store,
         dictionary,
         fold,
         prefix,
         digests: Digests::new(fold, prefix.map(|p| p.fold)),
-        values: prefix
-            .map_or(&[][..], |p| p.fold.values())
-            .iter()
-            .chain(fold.values())
-            .map(|(term, value)| (*term, value))
-            .collect(),
+        values,
         postings: Vec::new(),
         residual: false,
     };
     for at in interval.0..interval.1 {
         let Some(fact) = store.fact(at) else {
-            return SummaryClaim::Unverified;
+            return Ok(SummaryClaim::Unverified);
         };
         let derived = match (fact.kind, store.source_at(at)) {
             (Some(FrameType::Terms), Some(Source::Terms { first, count, .. }))
@@ -754,21 +779,26 @@ pub(in crate::v2) fn compare_source_index(
                 derivation.rows(family, at)
             }
             // A frame that no record of this family comes from.
-            (Some(kind), _) if contributes(kind, family) => None,
-            _ => Some(()),
+            (Some(kind), _) if contributes(kind, family) => Err(Unavailable),
+            _ => Ok(()),
         };
-        if derived.is_none() || !fact.folded && contributes_any(fact.kind) {
-            return SummaryClaim::Unverified;
+        match derived {
+            Err(ComparisonError::Resource(error)) => return Err(error),
+            Err(Unavailable) => return Ok(SummaryClaim::Unverified),
+            Ok(()) if !fact.folded && contributes_any(fact.kind) => {
+                return Ok(SummaryClaim::Unverified);
+            }
+            Ok(()) => {}
         }
     }
     let mut derived = derivation.postings;
     derived.sort_unstable();
     derived.dedup();
-    if derived == stated {
+    Ok(if derived == stated {
         SummaryClaim::Verified
     } else {
         SummaryClaim::Contradicted
-    }
+    })
 }
 
 /// Whether a frame of `kind` supplies records to `family`.

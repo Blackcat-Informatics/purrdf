@@ -346,18 +346,18 @@ impl Segment {
         )
     }
 
-    /// Compare an admitted summary with the rows it covers (P5-23c). A
-    /// summary of an interval or entries that no longer parse is not
-    /// compared.
+    /// Compare an admitted source index with the records it covers.
     fn compare_source_index(
         &self,
         content: crate::v2::fields::Fields<'_>,
         payload: &[u8],
         position: u64,
-    ) -> Option<crate::v2::SummaryClaim> {
-        let (family, interval) = crate::v2::summary::source_claim(content)?;
+    ) -> Result<Option<crate::v2::SummaryClaim>, ReadFailure> {
+        let Some((family, interval)) = crate::v2::summary::source_claim(content) else {
+            return Ok(None);
+        };
         let (dictionary, fold) = self.content.comparison_context();
-        Some(crate::v2::summary::compare_source_index(
+        Ok(Some(crate::v2::summary::compare_source_index(
             &self.summary_store,
             family,
             interval,
@@ -369,23 +369,30 @@ impl Segment {
                 self.content.comparison_prefix(),
                 self.registry,
             ),
-        ))
+        )?))
     }
 
+    /// Compare an admitted summary with the rows it covers.
     fn compare_summary(
-        &self,
+        &mut self,
         content: crate::v2::fields::Fields<'_>,
         payload: &[u8],
         position: u64,
-    ) -> Option<[Option<crate::v2::SummaryClaim>; 2]> {
+    ) -> Result<Option<[Option<crate::v2::SummaryClaim>; 2]>, ReadFailure> {
         let (dictionary, fold) = self.content.comparison_context();
         crate::v2::summary::compare_summary_frame(
-            &self.summary_store,
+            &mut self.summary_store,
             content,
             payload,
             position,
-            (dictionary, fold, self.registry),
+            (
+                dictionary,
+                fold,
+                self.content.comparison_prefix(),
+                self.registry,
+            ),
         )
+        .map_err(ReadFailure::from)
     }
 
     /// Charge the decoded length of a held sealed frame's inner frame to the
@@ -984,7 +991,7 @@ impl Segment {
             && checked.malformed.is_none()
             && let Some(payload) = inner
             && let Some(claims) =
-                self.compare_summary(envelope.read_field(FrameField::Content), payload, ordinary)
+                self.compare_summary(envelope.read_field(FrameField::Content), payload, ordinary)?
         {
             findings.summary_claims = claims;
         }
@@ -1010,7 +1017,7 @@ impl Segment {
                 envelope.read_field(FrameField::Content),
                 payload,
                 ordinary,
-            );
+            )?;
         }
         if fold == FrameFold::NotContent
             && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind

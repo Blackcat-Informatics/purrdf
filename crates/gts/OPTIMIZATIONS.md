@@ -41,13 +41,17 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   the frame is folded or opaque) and, for each frame, its decoded rows. A
   segment summary is judged against those facts when it is read, so the input
   is never read a second time. The cost is the retained rows of one segment,
-  released with the segment; a registry earlier than 3 retains nothing.
+  released with the segment. Inline values are retained by wire definition
+  so a range check visits only its covered quads. The membership comparison
+  reuses term and annotation digests across intervals. A single recorded
+  position tells whether an earlier opaque frame prevents comparison.
+  A registry earlier than 3 retains no summary inputs.
 - **String index comparison without a second read.** A registry 3 whole read
   records, for each blob, chunk and pack member, its name and length, and tests
   every key of the unit it names against the filter in place, with no key set
   allocated. The forward read keeps a copy of each verified unit's bytes of the
-  segment (a refused allocation leaves that occurrence unverified), because the
-  filter arrives after the unit. The copies are released with the segment.
+  segment because the filter arrives after the unit. Allocation failures are
+  returned to the caller. The copies are released with the segment.
 - **Source index comparison from retained records.** A registry 3 read keeps,
   for each frame a source index can cover, the records its keys derive from:
   the term range of a `terms` frame, the bindings, suppressions and blob
@@ -61,8 +65,9 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   the same unit gives the same filter bytes on every target.
 - **Summary selection skips row bodies.** `select_summaries` reads the file
   once and returns, for each admitted summary, the interval a scan may skip.
-  A plan excludes an interval only when the summary is verified, trusted and
-  not contradicted; otherwise it is a full scan, which is always correct.
+  The completed read attaches the first qualifying signer to each summary
+  in one pass through the signature checks. Selection uses that signer and
+  the verified claim to skip covered row payloads on a later scan.
 
 ## Opt-in
 

@@ -23,7 +23,7 @@ use crate::v2::{
     CommitCheck, ContentError, FrameType, FrameWireFindings, FrameWireResult, LinkState,
     MalformedReason, ParityFindingKind, ParityRepairFailure, PayloadOutcome, PayloadRefusal,
     PayloadUnchecked, ProfileViolation, RdfGraph, ReadFailure, RebuildResult, RebuildState,
-    SignatureCheck, StoredState, UnknownFrameType,
+    SignatureCheck, StoredState, SummaryClaim, UnknownFrameType,
 };
 
 /// A finding at a retained frame's position.
@@ -116,6 +116,21 @@ pub enum FrameRecordFinding {
     StringIndex,
     /// A source index's postings contradict the records they cover.
     SourceIndex,
+}
+
+/// R19 findings of the contradicted summary entries, in kind order.
+pub(super) fn summary_findings(
+    claims: [Option<SummaryClaim>; 2],
+) -> impl Iterator<Item = FrameRecordFinding> {
+    claims
+        .into_iter()
+        .zip([
+            FrameRecordFinding::SummaryRange,
+            FrameRecordFinding::SummaryMembership,
+        ])
+        .filter_map(|(claim, finding)| {
+            (claim == Some(SummaryClaim::Contradicted)).then_some(finding)
+        })
 }
 
 /// Damage to the decoded payload, excluding grammar diagnostics.
@@ -1174,10 +1189,21 @@ impl FrameFoldResult {
 
     /// Report the failed index comparisons of R19 in deterministic order.
     ///
-    /// Forward access compares only the observed count, head and range root.
-    /// Count and head mismatches give one finding even if both fail.
+    /// The count and head of a closing index give one finding even if both
+    /// fail. Summary entry findings follow kind order.
     pub(in crate::v2) fn index_read_findings(&self) -> impl Iterator<Item = FrameRecordFinding> {
         let claims = self.findings.index_mismatches;
+        let index_claim = (self.findings.index_claim == Some(SummaryClaim::Contradicted))
+            .then_some(match self.frame_type {
+                Some(kind) if kind == FrameType::StringIndex as u64 => {
+                    Some(FrameRecordFinding::StringIndex)
+                }
+                Some(kind) if kind == FrameType::SourceIndex as u64 => {
+                    Some(FrameRecordFinding::SourceIndex)
+                }
+                _ => None,
+            })
+            .flatten();
         [
             (claims.contains(&Some(PrefixClaim::FrameCount))
                 || claims.contains(&Some(PrefixClaim::Head)))
@@ -1188,6 +1214,8 @@ impl FrameFoldResult {
         ]
         .into_iter()
         .flatten()
+        .chain(summary_findings(self.findings.summary_claims))
+        .chain(index_claim)
     }
 }
 

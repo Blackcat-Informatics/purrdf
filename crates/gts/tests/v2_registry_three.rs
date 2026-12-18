@@ -20,6 +20,7 @@ use purrdf_lex::cbor::{self, Value, head};
 
 const HEADER: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
 
+const SUMMARY: u64 = 22;
 const STATE_PAGE: u64 = 23;
 const EXECUTABLE: u64 = 24;
 const STRING_INDEX: u64 = 25;

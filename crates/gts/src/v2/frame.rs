@@ -552,16 +552,6 @@ impl<'a> FrameEnvelope<'a> {
                     registry,
                 )
             }
-            // A content value the segment's own registry does not assign.
-            FrameType::StringIndex | FrameType::SourceIndex => {
-                let refusal = self
-                    .content_value_refusal(kind as u64, registry)
-                    .filter(|value| !(value.above && registry.get() > REGISTRY_VERSION))?;
-                return Some(ReadFailure::Wire(WireError::new(
-                    MalformedReason::UnregisteredValue,
-                    refusal.offset,
-                )));
-            }
             _ => return None,
         };
         Some(working_failure(kind, &checked.err()?))

@@ -43,8 +43,17 @@ pub(in crate::v2) fn check(
     let target = content.uint()?;
     let member = content.option(Fields::uint)?;
     content.record(2)?;
-    content.uint()?;
-    content.bytes()?;
+    let at_algorithm = content.offset();
+    code(
+        content.uint()?,
+        crate::v2::BLAKE3_256,
+        at_algorithm,
+        registry,
+    )?;
+    content.bytes_with_length(
+        crate::v2::DIGEST_LENGTH as u64,
+        MalformedReason::WrongLength,
+    )?;
     content.uint()?;
     let at_scheme = content.offset();
     code(content.uint()?, BINARY_FUSE16_W11, at_scheme, registry)?;
