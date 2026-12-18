@@ -389,7 +389,7 @@ pub struct RdfGraph<'a> {
     /// Independent envelope findings, kept in file and item order.
     pub frame_wire_findings: Vec<FrameWireFindings>,
     frame_content_observations: Vec<(usize, FrameRecordFinding)>,
-    pub(super) summaries: Vec<super::summary::SummaryEvidence>,
+    pub(super) summaries: Vec<super::summary::SummaryEvidence<'a>>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -3140,7 +3140,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             cryptographic_units: self.cryptographic_initial - self.cryptographic.remaining(),
             ..WholeReadCharge::default()
         };
-        if observations_complete {
+        if observations_complete && offset == self.bytes.len() && self.graph.framing_tail.is_none()
+        {
             // Both records are retained as each settled frame is delivered.
             // A held frame is delivered before its witness and an opener
             // finishes the prior segment before starting the next one.
@@ -4297,7 +4298,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     )?,
                     None => self.compare_summary(
                         frame.read_field(FrameField::Content),
-                        &payload,
+                        payload,
                         (offset, position),
                         checked.frame.link.effective_identifier,
                         segment,
@@ -4545,7 +4546,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     fn compare_summary(
         &mut self,
         content: Fields<'_>,
-        payload: &[u8],
+        payload: Cow<'a, [u8]>,
         (offset, position): (usize, u64),
         identifier: Option<[u8; DIGEST_LENGTH]>,
         segment: &mut Segment<'_>,
@@ -4553,7 +4554,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         let Some(interval) = super::summary::interval(content) else {
             return Ok(());
         };
-        let Ok(entries) = super::summary::entries(payload, segment.registry) else {
+        let Ok(entries) = super::summary::entries(&payload, segment.registry) else {
             return Ok(());
         };
         let outcome = super::summary::compare(
@@ -4566,14 +4567,19 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         for finding in report_frame::summary_findings(outcome.claims()) {
             self.graph.record_content_finding(offset, finding)?;
         }
-        let evidence = super::summary::SummaryEvidence::new(
-            (segment.file_ordinal, position, identifier),
-            interval,
+        let evidence_entries = super::summary::EvidenceEntries::new(
             &entries,
+            &payload,
             outcome,
             &self.graph.rdf,
             &segment.dictionary,
         )?;
+        let evidence = super::summary::SummaryEvidence::new(
+            (segment.file_ordinal, position, identifier),
+            interval,
+            evidence_entries,
+            payload,
+        );
         super::fields::push(&mut self.graph.summaries, evidence)?;
         Ok(())
     }
@@ -4630,12 +4636,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 .record_content_finding(offset, FrameRecordFinding::DeclaredOrder)?;
         }
         let scope = segment.dictionary.row_scope();
-        if segment.registry.get() >= super::snapshot::transport::REGISTRY.get() {
-            segment
-                .summary_store
-                .retain_rows(position, decoded.rows.clone(), scope)?;
-        }
+        let compares_summaries = segment.registry >= super::snapshot::transport::REGISTRY;
         if scope.waits_for_commit() || !segment.pending_rows.is_empty() {
+            if compares_summaries {
+                let mut rows = Vec::new();
+                rows.try_reserve_exact(decoded.rows.len())?;
+                rows.extend_from_slice(&decoded.rows);
+                segment.summary_store.retain_rows(position, rows, scope)?;
+            }
             record_admitted_predicates(
                 &segment.dictionary,
                 &mut segment.index_content.pending_predicates,
@@ -4658,7 +4666,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             &decoded.rows,
             scope,
             offset,
-        )
+        )?;
+        if compares_summaries {
+            segment
+                .summary_store
+                .retain_rows(position, decoded.rows, scope)?;
+        }
+        Ok(())
     }
 
     fn observe_signatures(

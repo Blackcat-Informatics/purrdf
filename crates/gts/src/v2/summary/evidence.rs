@@ -8,7 +8,8 @@
 //! comparison outcome and the signature results. It reads no input and
 //! verifies no signature.
 
-use std::collections::TryReserveError;
+use core::ops::Range;
+use std::{borrow::Cow, collections::TryReserveError};
 
 use super::compare::{Outcome, present};
 use super::{Entries, Typed};
@@ -38,7 +39,7 @@ struct MembershipEvidence {
     bits: u64,
     hashes: u64,
     seed: [u8; 8],
-    filter: Vec<u8>,
+    filter: Range<usize>,
     attested: bool,
     claim: SummaryClaim,
 }
@@ -46,29 +47,27 @@ struct MembershipEvidence {
 /// An admitted summary and what the reader found comparing it with the rows
 /// it covers.
 #[derive(Clone, Debug)]
-pub struct SummaryEvidence {
+pub struct SummaryEvidence<'a> {
     segment: u64,
     position: u64,
     first: u64,
     count: u64,
     identifier: Option<[u8; 32]>,
     range: Option<RangeEvidence>,
-    membership: Option<MembershipEvidence>,
+    membership: Option<(MembershipEvidence, Cow<'a, [u8]>)>,
     signer: Option<[u8; 32]>,
+    complete_read: bool,
 }
 
-fn owned(bytes: &[u8]) -> Result<Vec<u8>, TryReserveError> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(bytes.len())?;
-    out.extend_from_slice(bytes);
-    Ok(out)
+pub(in crate::v2) struct EvidenceEntries {
+    range: Option<RangeEvidence>,
+    membership: Option<MembershipEvidence>,
 }
 
-impl SummaryEvidence {
+impl EvidenceEntries {
     pub(in crate::v2) fn new(
-        (segment, position, identifier): (u64, u64, Option<[u8; 32]>),
-        (first, count): (u64, u64),
         entries: &Entries<'_>,
+        payload: &[u8],
         outcome: Outcome,
         fold: &RdfFold,
         dictionary: &SegmentDictionary,
@@ -80,9 +79,10 @@ impl SummaryEvidence {
                     .and_then(|term| fold.term(term))
                 {
                     Some(Term::Iri(text)) => {
-                        let bytes = owned(text.as_bytes())?;
-                        // The bytes are a copy of a `str`.
-                        String::from_utf8(bytes).ok()
+                        let mut predicate = String::new();
+                        predicate.try_reserve_exact(text.len())?;
+                        predicate.push_str(text);
+                        Some(predicate)
                     }
                     _ => None,
                 };
@@ -98,26 +98,42 @@ impl SummaryEvidence {
             _ => None,
         };
         let membership = match (entries.membership.as_ref(), outcome.membership) {
-            (Some(entry), Some(claim)) => Some(MembershipEvidence {
-                bits: entry.bits,
-                hashes: entry.hashes,
-                seed: entry.seed,
-                filter: owned(entry.filter)?,
-                attested: entry.law == EXCLUSION_ATTESTED,
-                claim,
-            }),
+            (Some(entry), Some(claim)) => {
+                // The entry's filter is a subslice of the verified payload.
+                let start = entry.filter.as_ptr().addr() - payload.as_ptr().addr();
+                Some(MembershipEvidence {
+                    bits: entry.bits,
+                    hashes: entry.hashes,
+                    seed: entry.seed,
+                    filter: start..start + entry.filter.len(),
+                    attested: entry.law == EXCLUSION_ATTESTED,
+                    claim,
+                })
+            }
             _ => None,
         };
-        Ok(Self {
+        Ok(Self { range, membership })
+    }
+}
+
+impl<'a> SummaryEvidence<'a> {
+    pub(in crate::v2) fn new(
+        (segment, position, identifier): (u64, u64, Option<[u8; 32]>),
+        (first, count): (u64, u64),
+        entries: EvidenceEntries,
+        payload: Cow<'a, [u8]>,
+    ) -> Self {
+        Self {
             segment,
             position,
             first,
             count,
             identifier,
-            range,
-            membership,
+            range: entries.range,
+            membership: entries.membership.map(|entry| (entry, payload)),
             signer: None,
-        })
+            complete_read: false,
+        }
     }
 
     /// The file-relative ordinal of the segment holding the summary.
@@ -147,7 +163,7 @@ impl SummaryEvidence {
     /// The comparison outcome of the membership entry, if the summary has one.
     #[must_use]
     pub fn membership_claim(&self) -> Option<SummaryClaim> {
-        self.membership.as_ref().map(|entry| entry.claim)
+        self.membership.as_ref().map(|(entry, _)| entry.claim)
     }
 }
 
@@ -227,7 +243,7 @@ impl SummaryPlan {
     };
 }
 
-impl SummaryEvidence {
+impl SummaryEvidence<'_> {
     /// Select the covered frames of this summary for `test` (P7-78a).
     ///
     /// Apply the plan only to the segment of the immutable object that
@@ -237,6 +253,9 @@ impl SummaryEvidence {
     /// unordered range, a foreign blank node, or an entry of another kind.
     #[must_use]
     pub fn select(&self, test: &SummaryTest<'_>) -> SummaryPlan {
+        if !self.complete_read {
+            return SummaryPlan::FULL_SCAN;
+        }
         let Some((kind, attested, claim, negative)) = self.judge(test) else {
             return SummaryPlan::FULL_SCAN;
         };
@@ -289,36 +308,36 @@ impl SummaryEvidence {
             }
             SummaryTest::Term(TermKey::Blank(_)) => None,
             SummaryTest::Term(key) => {
-                let entry = self.membership.as_ref()?;
+                let (entry, payload) = self.membership.as_ref()?;
                 Some((
                     MEMBERSHIP,
                     entry.attested,
                     entry.claim,
-                    Self::absent(entry, &key),
+                    Self::absent(entry, payload, &key),
                 ))
             }
             SummaryTest::Blank { segment, label } => {
                 if segment != self.segment {
                     return None;
                 }
-                let entry = self.membership.as_ref()?;
+                let (entry, payload) = self.membership.as_ref()?;
                 Some((
                     MEMBERSHIP,
                     entry.attested,
                     entry.claim,
-                    Self::absent(entry, &TermKey::Blank(label)),
+                    Self::absent(entry, payload, &TermKey::Blank(label)),
                 ))
             }
         }
     }
 
-    fn absent(entry: &MembershipEvidence, key: &TermKey<'_>) -> bool {
+    fn absent(entry: &MembershipEvidence, payload: &[u8], key: &TermKey<'_>) -> bool {
         let borrowed = super::MembershipEntry {
             law: 0,
             bits: entry.bits,
             hashes: entry.hashes,
             seed: entry.seed,
-            filter: &entry.filter,
+            filter: &payload[entry.filter.clone()],
         };
         !present(&borrowed, &key.digest())
     }
@@ -333,6 +352,7 @@ impl SummaryEvidence {
             .flat_map(|frame| frame.checks.iter().map(move |check| (frame.segment, check)))
             .peekable();
         for summary in summaries {
+            summary.complete_read = true;
             while let Some(&(segment, check)) = checks.peek() {
                 if segment > summary.segment {
                     break;
@@ -377,7 +397,7 @@ impl TryFrom<SummaryBound> for Typed {
 }
 
 /// The ordinary position that identifies a summary within its segment.
-impl SummaryEvidence {
+impl SummaryEvidence<'_> {
     /// The ordinary position of the summary frame.
     #[must_use]
     pub const fn position(&self) -> u64 {
@@ -385,22 +405,29 @@ impl SummaryEvidence {
     }
 }
 
-impl crate::v2::RdfGraph<'_> {
+impl<'a> crate::v2::RdfGraph<'a> {
     /// The admitted summaries and their comparison outcomes in file order.
     #[must_use]
-    pub fn summaries(&self) -> &[SummaryEvidence] {
+    pub fn summaries(&self) -> &[SummaryEvidence<'a>] {
         &self.summaries
     }
 
-    /// Select the covered frames of the summary whose effective identifier is
-    /// `summary_id` for `test` (P7-78a), with the signature results of this
-    /// read. An identifier no admitted summary of this read has, such as one
-    /// from an earlier read of other bytes, gives [`SummaryPlan::FULL_SCAN`].
+    /// Select the covered frames of the admitted summary in `segment` whose
+    /// effective identifier is `summary_id` for `test` (P7-78a), with the
+    /// signature results of this read. The plan applies to `segment`. An
+    /// absent segment or identifier gives [`SummaryPlan::FULL_SCAN`].
     #[must_use]
-    pub fn select_summary(&self, summary_id: &[u8; 32], test: &SummaryTest<'_>) -> SummaryPlan {
+    pub fn select_summary(
+        &self,
+        segment: u64,
+        summary_id: &[u8; 32],
+        test: &SummaryTest<'_>,
+    ) -> SummaryPlan {
         self.summaries()
             .iter()
-            .find(|summary| summary.identifier.as_ref() == Some(summary_id))
+            .find(|summary| {
+                summary.segment() == segment && summary.identifier.as_ref() == Some(summary_id)
+            })
             .map_or(SummaryPlan::FULL_SCAN, |summary| summary.select(test))
     }
 }

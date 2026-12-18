@@ -1278,10 +1278,14 @@ const HELD_KEY: &str = "961bae3296f3734a1304f13b5ff19ae21d546f71288bc9bbcbadf71b
 /// The signed file read with its key trusted, or with no key at all, using
 /// the key the frozen vector names.
 fn signed_graph(trusted: bool) -> purrdf_gts::v2::RdfGraph<'static> {
-    graph_with_fixture_key(SIGNED, trusted)
+    graph_with_fixture_key(SIGNED, trusted, ReadCapacity::default())
 }
 
-fn graph_with_fixture_key(file: &[u8], trusted: bool) -> purrdf_gts::v2::RdfGraph<'_> {
+fn graph_with_fixture_key(
+    file: &[u8],
+    trusted: bool,
+    capacity: ReadCapacity,
+) -> purrdf_gts::v2::RdfGraph<'_> {
     let vector = json::read(include_str!("fixtures/v2/P5/segment-summary.json")).unwrap();
     let case = vector["cases"]
         .as_array()
@@ -1300,8 +1304,7 @@ fn graph_with_fixture_key(file: &[u8], trusted: bool) -> purrdf_gts::v2::RdfGrap
             public_key: &public,
         }],
     );
-    let ReadGraph::Second(graph) =
-        read_with_signature_inputs(file, ReadCapacity::default(), &inputs).unwrap()
+    let ReadGraph::Second(graph) = read_with_signature_inputs(file, capacity, &inputs).unwrap()
     else {
         panic!("a generation 2 file")
     };
@@ -1323,8 +1326,11 @@ fn urn_p(low: SummaryBound, high: SummaryBound) -> SummaryTest<'static> {
 #[test]
 fn inapplicable_inputs_stay_on_a_full_scan() {
     let graph = signed_graph(true);
-    let id = graph.summaries()[0].identifier().unwrap();
+    let summary = &graph.summaries()[0];
+    let id = summary.identifier().unwrap();
+    let segment = summary.segment();
     let exclude = graph.select_summary(
+        segment,
         &id,
         &urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9)),
     );
@@ -1351,18 +1357,22 @@ fn inapplicable_inputs_stay_on_a_full_scan() {
             high: SummaryBound::Unsigned(9),
         },
         SummaryTest::Blank {
-            segment: graph.summaries()[0].segment() + 1,
+            segment: segment + 1,
             label: b"b",
         },
         SummaryTest::Term(TermKey::Blank(b"b")),
     ] {
-        assert_eq!(graph.select_summary(&id, &test), SummaryPlan::FULL_SCAN);
+        assert_eq!(
+            graph.select_summary(segment, &id, &test),
+            SummaryPlan::FULL_SCAN
+        );
     }
     // The blank node of this segment is a membership test of the summary.
     let own = graph.select_summary(
+        segment,
         &id,
         &SummaryTest::Blank {
-            segment: graph.summaries()[0].segment(),
+            segment,
             label: b"b",
         },
     );
@@ -1370,6 +1380,7 @@ fn inapplicable_inputs_stay_on_a_full_scan() {
     // An identifier of other bytes is stale.
     assert_eq!(
         graph.select_summary(
+            segment,
             &[0; 32],
             &urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9)),
         ),
@@ -1386,8 +1397,9 @@ fn a_contradicted_summary_selects_nothing() {
         let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
             panic!("a generation 2 file")
         };
-        let id = graph.summaries()[0].identifier().unwrap();
-        let plan = graph.select_summary(&id, &test);
+        let summary = &graph.summaries()[0];
+        let id = summary.identifier().unwrap();
+        let plan = graph.select_summary(summary.segment(), &id, &test);
         assert_eq!(plan != SummaryPlan::FULL_SCAN, expected);
         assert!(!plan.exclude, "an unsigned summary excludes nothing");
     }
@@ -1430,7 +1442,7 @@ fn row_bodies(file: &[u8], graph: &purrdf_gts::v2::RdfGraph<'_>) -> Vec<RowBody>
 /// made by this caller go through its range reader.
 fn fetched_row_bytes(
     bodies: &[RowBody],
-    summary: &purrdf_gts::v2::SummaryEvidence,
+    summary: &purrdf_gts::v2::SummaryEvidence<'_>,
     plan: &SummaryPlan,
     mut read_at: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
 ) -> (usize, usize) {
@@ -1461,20 +1473,46 @@ fn fetched_row_bytes(
 fn a_verified_exclusion_fetches_no_covered_row_body() {
     let test = urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9));
     let file = [SIGNED, FROZEN].concat();
-    let mut trusted = graph_with_fixture_key(&file, true);
-    let mut untrusted = graph_with_fixture_key(&file, false);
+    let mut trusted = graph_with_fixture_key(&file, true, ReadCapacity::default());
+    let mut untrusted = graph_with_fixture_key(&file, false, ReadCapacity::default());
     let [attested, unsigned] = trusted.summaries() else {
         panic!("each fixture contributes one summary");
     };
-    assert_ne!(attested.segment(), unsigned.segment());
-    assert!(!unsigned.select(&test).exclude);
+    let attested_segment = attested.segment();
+    let unsigned_segment = unsigned.segment();
+    assert_ne!(attested_segment, unsigned_segment);
     let id = attested.identifier().unwrap();
+    assert_eq!(unsigned.identifier(), Some(id));
+    let unsigned_plan = trusted.select_summary(unsigned_segment, &id, &test);
+    assert_eq!(unsigned_plan.summary_id, Some(id));
+    assert!(!unsigned_plan.exclude);
+    assert_eq!(
+        trusted.select_summary(unsigned_segment + 1, &id, &test),
+        SummaryPlan::FULL_SCAN
+    );
     // Published signature diagnostics are mutable. Selection uses the trust
     // established by the read even if a caller moves those diagnostics.
     core::mem::swap(&mut trusted.signatures, &mut untrusted.signatures);
-    let excluded = trusted.select_summary(&id, &test);
-    let kept = untrusted.select_summary(&id, &test);
+    let excluded = trusted.select_summary(attested_segment, &id, &test);
+    let kept = untrusted.select_summary(attested_segment, &id, &test);
     assert!(excluded.exclude && !kept.exclude);
+
+    let mut tail = SegmentWriter::new(Vec::new()).unwrap();
+    tail.add_blob(&vec![17; file.len() + 1], None).unwrap();
+    let extended = [file.as_slice(), &tail.into_inner()].concat();
+    let mut capacity = ReadCapacity::default();
+    capacity.payload.decoded_bytes_per_read = file.len() as u64;
+    let incomplete = graph_with_fixture_key(&extended, true, capacity);
+    assert!(
+        incomplete
+            .summaries()
+            .iter()
+            .any(|summary| summary.range_claim() == Some(SummaryClaim::Verified))
+    );
+    assert_eq!(
+        incomplete.select_summary(attested_segment, &id, &test),
+        SummaryPlan::FULL_SCAN
+    );
     let bodies = row_bodies(&file, &trusted);
     let run = |plan| {
         let mut holder = Cursor::new(&file);
@@ -1704,12 +1742,12 @@ fn a_range_operand_outside_its_wire_kind_requires_a_full_scan() {
         };
         assert_eq!(
             graph
-                .select_summary(&identifier, &urn_p(bound, bound))
+                .select_summary(0, &identifier, &urn_p(bound, bound))
                 .summary_id,
             Some(identifier)
         );
         assert_eq!(
-            graph.select_summary(&identifier, &urn_p(invalid, invalid)),
+            graph.select_summary(0, &identifier, &urn_p(invalid, invalid)),
             SummaryPlan::FULL_SCAN
         );
     }

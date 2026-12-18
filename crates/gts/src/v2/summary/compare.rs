@@ -439,163 +439,180 @@ pub(in crate::v2) fn compare(
         base: store.base.map(|base| &base.digests),
         pending: Vec::new(),
     };
-    let covered = (first..first.saturating_add(count))
-        .filter_map(|position| store.fact(position).map(|fact| (position, fact)));
-    let mut frames = Vec::new();
+    let mut range = entries
+        .range
+        .as_ref()
+        .map(|entry| RangeComparison::new(entry, context));
+    let mut membership = entries
+        .membership
+        .as_ref()
+        .map(|entry| (entry, SummaryClaim::Verified));
     let mut complete = true;
-    for (position, fact) in covered {
+    for position in first..first.saturating_add(count) {
+        let Some(fact) = store.fact(position) else {
+            complete = false;
+            continue;
+        };
         if !fact.rows {
             continue;
         }
-        match store.rows_at(position) {
-            Some((rows, scope)) if fact.folded => {
-                crate::v2::fields::push(&mut frames, (rows.as_slice(), *scope))?;
+        let Some((rows, scope)) = store.rows_at(position).filter(|_| fact.folded) else {
+            complete = false;
+            continue;
+        };
+        for &row in rows {
+            let resolved = dictionary.resolve_scoped_row_after(row, *scope, prefix);
+            if let Some(range) = &mut range {
+                range.observe(row, resolved, store);
             }
-            _ => complete = false,
+            if let Some((entry, claim)) = &mut membership {
+                match observe_membership(entry, *claim, row, resolved, store, &mut digests) {
+                    Ok(observed) => *claim = observed,
+                    Err(error) => {
+                        store.digests = digests.known;
+                        return Err(error);
+                    }
+                }
+            }
         }
     }
-    let range = entries
-        .range
-        .as_ref()
-        .map(|entry| range(entry, &frames, complete, store, context));
-    let membership = entries.membership.as_ref().map(|entry| {
-        membership(
-            entry,
-            &frames,
-            complete,
-            (dictionary, store, prefix),
-            &mut digests,
-        )
-    });
     store.digests = digests.known;
     Ok(Outcome {
-        range,
-        membership: membership.transpose()?,
+        range: range.map(|range| range.finish(complete)),
+        membership: membership.map(|(_, claim)| {
+            if complete {
+                claim
+            } else {
+                SummaryClaim::Unverified
+            }
+        }),
     })
 }
 
-/// Resolve the rows of each frame, or `None` when a row is not readable.
-fn lines(
-    frames: &[(&[Row], RowScope)],
-    dictionary: &SegmentDictionary,
-    prefix: Option<DictionaryPrefix<'_>>,
-) -> Result<Option<Vec<Line>>, TryReserveError> {
-    let mut lines = Vec::new();
-    for (rows, scope) in frames {
-        for &row in *rows {
-            let RowDisposition::Accepted(line) =
-                dictionary.resolve_scoped_row_after(row, *scope, prefix)
-            else {
-                return Ok(None);
-            };
-            crate::v2::fields::push(&mut lines, line)?;
-        }
-    }
-    Ok(Some(lines))
+/// Compare range extrema as each resolved quad arrives.
+struct RangeComparison<'a> {
+    entry: &'a RangeEntry,
+    predicate: Result<TermId, SummaryClaim>,
+    finding: Option<SummaryClaim>,
+    least: Option<Typed>,
+    greatest: Option<Typed>,
 }
 
-fn range(
-    entry: &RangeEntry,
-    frames: &[(&[Row], RowScope)],
-    complete: bool,
-    store: &Store<'_>,
-    (dictionary, fold, prefix): (&SegmentDictionary, &RdfFold, Option<DictionaryPrefix<'_>>),
-) -> SummaryClaim {
-    // A missing or unreadable predicate definition leaves the range
-    // unverified; a readable one that is not an IRI contradicts it.
-    let Some(predicate) = dictionary.readable_after(entry.predicate, prefix) else {
-        return SummaryClaim::Unverified;
-    };
-    if !matches!(
-        fold.term_after(predicate, prefix.map(|prefix| prefix.fold)),
-        Some(Term::Iri(_))
-    ) {
-        return SummaryClaim::Contradicted;
-    }
-    if !complete {
-        return SummaryClaim::Unverified;
-    }
-    let mut least: Option<Typed> = None;
-    let mut greatest: Option<Typed> = None;
-    for (rows, scope) in frames {
-        for &row in *rows {
-            let Row::Quad([_, _, object], _) = row else {
-                continue;
-            };
-            let RowDisposition::Accepted(Line::Quad([_, p, _], _)) =
-                dictionary.resolve_scoped_row_after(row, *scope, prefix)
-            else {
-                return SummaryClaim::Unverified;
-            };
-            if p != predicate {
-                continue;
-            }
-            let Some(value) = store.inline(object) else {
-                return SummaryClaim::Contradicted;
-            };
-            if value.kind() != entry.kind {
-                return SummaryClaim::Contradicted;
-            }
-            if least.is_none_or(|least| value < least) {
-                least = Some(value);
-            }
-            if greatest.is_none_or(|greatest| value > greatest) {
-                greatest = Some(value);
-            }
+impl<'a> RangeComparison<'a> {
+    fn new(
+        entry: &'a RangeEntry,
+        (dictionary, fold, prefix): (&SegmentDictionary, &RdfFold, Option<DictionaryPrefix<'_>>),
+    ) -> Self {
+        let predicate = dictionary
+            .readable_after(entry.predicate, prefix)
+            .ok_or(SummaryClaim::Unverified)
+            .and_then(|predicate| {
+                if matches!(
+                    fold.term_after(predicate, prefix.map(|prefix| prefix.fold)),
+                    Some(Term::Iri(_))
+                ) {
+                    Ok(predicate)
+                } else {
+                    Err(SummaryClaim::Contradicted)
+                }
+            });
+        Self {
+            entry,
+            predicate,
+            finding: None,
+            least: None,
+            greatest: None,
         }
     }
-    match (least, greatest) {
-        (Some(least), Some(greatest)) if least == entry.min && greatest == entry.max => {
-            SummaryClaim::Verified
+
+    fn observe(&mut self, row: Row, resolved: RowDisposition, store: &Store<'_>) {
+        let (Row::Quad([_, _, object], _), Ok(predicate), None) =
+            (row, self.predicate, self.finding)
+        else {
+            return;
+        };
+        let RowDisposition::Accepted(Line::Quad([_, p, _], _)) = resolved else {
+            self.finding = Some(SummaryClaim::Unverified);
+            return;
+        };
+        if p != predicate {
+            return;
         }
-        _ => SummaryClaim::Contradicted,
+        let Some(value) = store
+            .inline(object)
+            .filter(|value| value.kind() == self.entry.kind)
+        else {
+            self.finding = Some(SummaryClaim::Contradicted);
+            return;
+        };
+        if self.least.is_none_or(|least| value < least) {
+            self.least = Some(value);
+        }
+        if self.greatest.is_none_or(|greatest| value > greatest) {
+            self.greatest = Some(value);
+        }
+    }
+
+    fn finish(self, complete: bool) -> SummaryClaim {
+        if let Err(claim) = self.predicate {
+            return claim;
+        }
+        if !complete {
+            return SummaryClaim::Unverified;
+        }
+        self.finding.unwrap_or_else(|| {
+            if (self.least, self.greatest) == (Some(self.entry.min), Some(self.entry.max)) {
+                SummaryClaim::Verified
+            } else {
+                SummaryClaim::Contradicted
+            }
+        })
     }
 }
 
-fn membership(
+fn observe_membership(
     entry: &MembershipEntry<'_>,
-    frames: &[(&[Row], RowScope)],
-    complete: bool,
-    (dictionary, store, prefix): (&SegmentDictionary, &Store<'_>, Option<DictionaryPrefix<'_>>),
+    claim: SummaryClaim,
+    row: Row,
+    resolved: RowDisposition,
+    store: &Store<'_>,
     digests: &mut Digests<'_>,
 ) -> Result<SummaryClaim, TryReserveError> {
-    // A row that uses a tag 5 or tag 7 definition, in a component or not,
-    // leaves membership unverified (P5-23c).
-    if frames.iter().any(|(rows, _)| {
-        rows.iter().any(|&row| {
-            super::source_compare::row_ids(row)
-                .into_iter()
-                .flatten()
-                .any(|id| store.taint(id).is_some())
-        })
-    }) {
-        return Ok(SummaryClaim::Unverified);
+    if claim == SummaryClaim::Unverified {
+        return Ok(claim);
     }
-    let Some(lines) = complete
-        .then(|| lines(frames, dictionary, prefix))
-        .transpose()?
-        .flatten()
-    else {
+    let RowDisposition::Accepted(line) = resolved else {
         return Ok(SummaryClaim::Unverified);
     };
-    for line in lines {
-        let terms: [Option<TermId>; 4] = match line {
-            Line::Quad([s, p, o], graph) => [Some(s), Some(p), Some(o), graph],
-            Line::ReifierBinding([reifier, triple], graph) => {
-                [Some(reifier), Some(triple), graph, None]
-            }
-            Line::Annotation([reifier, p, o], _, graph) => [Some(reifier), Some(p), Some(o), graph],
-            Line::EmptyGraph(graph) => [Some(graph), None, None, None],
+    // A tainted or unreadable row leaves membership unverified even if an
+    // earlier occurrence gave a negative answer. No more filter probes are
+    // needed after that negative answer.
+    if super::source_compare::row_ids(row)
+        .into_iter()
+        .flatten()
+        .any(|id| store.taint(id).is_some())
+    {
+        return Ok(SummaryClaim::Unverified);
+    }
+    if claim == SummaryClaim::Contradicted {
+        return Ok(claim);
+    }
+    let terms = match line {
+        Line::Quad([s, p, o], graph) => [Some(s), Some(p), Some(o), graph],
+        Line::ReifierBinding([reifier, triple], graph) => {
+            [Some(reifier), Some(triple), graph, None]
+        }
+        Line::Annotation([reifier, p, o], _, graph) => [Some(reifier), Some(p), Some(o), graph],
+        Line::EmptyGraph(graph) => [Some(graph), None, None, None],
+    };
+    for term in terms.into_iter().flatten() {
+        let digest = match digests.of(term) {
+            Ok(digest) => digest,
+            Err(ComparisonError::Unavailable) => return Ok(SummaryClaim::Unverified),
+            Err(ComparisonError::Resource(error)) => return Err(error),
         };
-        for term in terms.into_iter().flatten() {
-            let digest = match digests.of(term) {
-                Ok(digest) => digest,
-                Err(ComparisonError::Unavailable) => return Ok(SummaryClaim::Unverified),
-                Err(ComparisonError::Resource(error)) => return Err(error),
-            };
-            if !present(entry, &digest) {
-                return Ok(SummaryClaim::Contradicted);
-            }
+        if !present(entry, &digest) {
+            return Ok(SummaryClaim::Contradicted);
         }
     }
     Ok(SummaryClaim::Verified)
