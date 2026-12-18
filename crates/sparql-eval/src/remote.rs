@@ -2766,24 +2766,29 @@ mod tests {
     #[test]
     fn a_forwarded_body_refusal_keeps_its_diagnostic() {
         let workspace = crate::WorkspaceCapability::resident();
-        let refused = service_evaluation_error(
-            crate::engine::EvaluationFailure::Diagnostic(purrdf_core::RdfDiagnostic::error(
-                "example-body-refusal",
-                "the body was refused",
-            )),
-            &workspace,
-        );
-        let ServiceResolutionError::Invocation(admitted) = refused else {
-            panic!("a forwarded diagnostic is an invocation failure: {refused}");
-        };
-        let RemoteError::Forwarded(error) = admitted.error() else {
-            panic!("expected the forwarded failure, got {:?}", admitted.error());
-        };
-        let EvalError::RetainedDiagnostic(diagnostic) = &**error else {
-            panic!("expected the body's diagnostic, got {error:?}");
-        };
-        assert_eq!(diagnostic.code, "example-body-refusal");
-        assert_eq!(diagnostic.message, "the body was refused");
+        let body_refusal =
+            || purrdf_core::RdfDiagnostic::error("example-body-refusal", "the body was refused");
+        // A body parse arrives retained; a bare diagnostic is retained on the way in. Both
+        // forms keep the body's code and message through the forwarded failure.
+        let retained = crate::RetainedDiagnostic::resident(body_refusal())
+            .expect("a resident diagnostic is admitted");
+        for failure in [
+            crate::engine::EvaluationFailure::Diagnostic(body_refusal()),
+            crate::engine::EvaluationFailure::RetainedDiagnostic(retained),
+        ] {
+            let refused = service_evaluation_error(failure, &workspace);
+            let ServiceResolutionError::Invocation(admitted) = refused else {
+                panic!("a forwarded diagnostic is an invocation failure: {refused}");
+            };
+            let RemoteError::Forwarded(error) = admitted.error() else {
+                panic!("expected the forwarded failure, got {:?}", admitted.error());
+            };
+            let EvalError::RetainedDiagnostic(diagnostic) = &**error else {
+                panic!("expected the body's diagnostic, got {error:?}");
+            };
+            assert_eq!(diagnostic.code, "example-body-refusal");
+            assert_eq!(diagnostic.message, "the body was refused");
+        }
 
         // A resource refusal of the outer workspace is never a forwarded decode failure:
         // it propagates as an operational error that SILENT cannot swallow.
