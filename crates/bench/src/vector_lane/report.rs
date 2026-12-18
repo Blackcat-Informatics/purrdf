@@ -93,15 +93,20 @@ purrdf_model::json_record!(PathReport as "path report" {
 /// Disagreements between the exact scan and the producer, by class.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ClassCounts {
-    /// Equal to the exact scan's boundary distance bit for bit.
+    /// A disputed row whose exact distance equals, bit for bit, the exact distance of a row
+    /// the other list holds in its place.
     pub exact_tie: u64,
-    /// Within the single-precision tolerance of a boundary distance.
+    /// A disputed row whose exact distance is within the single-precision tolerance of the
+    /// exact distance of a row the other list holds in its place.
     pub near_tie: u64,
-    /// The producer's stored distance cannot be reproduced within the tolerance.
+    /// A producer-listed row whose stored distance cannot be reproduced within the tolerance,
+    /// or an exact-scan-only row at or beyond the producer's boundary.
     pub arithmetic_mode: u64,
-    /// The producer omitted a nearer row or listed a farther one.
+    /// An exact-scan-only row strictly inside the producer's boundary, or a producer-only row
+    /// the exact scan places at or beyond its own boundary.
     pub producer_side: u64,
-    /// The exact scan omitted a row it scores strictly inside its boundary.
+    /// A producer-listed row the exact scan omitted although it scores strictly inside the
+    /// exact boundary. Never an exact-scan-only row.
     pub real_miss: u64,
 }
 purrdf_model::json_record!(ClassCounts as "class counts" {
