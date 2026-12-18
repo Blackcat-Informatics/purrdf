@@ -846,10 +846,12 @@ What the lane does, in order:
    is the shipped batch kernel and `(distance, row)` total order of the exact
    nearest-neighbour relation, called on the 10,000 held-out queries because
    that relation seeds a search from a stored row and a held-out query is not
-   one. Every disagreement in the two top-100 sets is classified: an exact tie
-   (equal to the scan's boundary distance bit for bit), a near-tie (within a
-   tolerance of 4 x (25 + 2) x 2^-24, from the rounding of a single-precision
-   dot product, two norms, a quotient and a subtraction), an
+   one. Every disagreement in the two top-100 sets is classified. The two lists
+   hold the same number of rows, so each row only one list holds is judged
+   against the rows the other list holds in its place: an exact tie (its exact
+   distance equals one of theirs bit for bit), a near-tie (within a tolerance of
+   4 x (25 + 2) x 2^-24, from the rounding of a single-precision dot product, two
+   norms, a quotient and a subtraction), an
    arithmetic-mode difference (the producer's stored distance cannot be
    reproduced within the tolerance), a producer-side difference, or a real miss.
    A real miss, or any disagreement with an independent plain
@@ -873,7 +875,7 @@ nothing in this section is a relevance claim.
 
 #### Representative vector-lane result
 
-Measured 2026-12-18T08:06:00Z on an AMD RYZEN AI MAX+ 395 (32 hardware
+Measured 2026-12-18T10:31:12Z on an AMD RYZEN AI MAX+ 395 (32 hardware
 threads, about 94 GiB memory) under Linux 7.3.8, `release` profile, rustc
 1.102.0-nightly (2026-11-16). The exhaustive scan ran on the `Avx512f` dispatch
 path under the `binary64-lane16-tree-v1` arithmetic. Latency is one query at a
@@ -887,31 +889,31 @@ top-100 (R@1, R@10, R@100):
 
 | Path | Parameters | Candidate depth | R@1 | R@10 | R@100 | Evaluations per query | p50 / p90 / p99 / max (ms) | Index MiB | Build s | Peak RSS MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
-| exact scan | every row | 1,183,514 | 1.0000 | 1.0000 | 1.0000 | 1,183,514 | 24.70 / 30.95 / 52.75 / 59.39 | 0 | 0 | 2,299 |
-| HNSW | `ef_search` 16 | 16 | 0.8408 | 0.7994 | 0.1576 | 551 | 0.13 / 0.19 / 0.29 / 2.15 | 634.7 | 115.7 | 4,064 |
-| HNSW | `ef_search` 64 | 64 | 0.9533 | 0.9388 | 0.6328 | 1,356 | 0.35 / 0.49 / 0.72 / 2.16 | 634.7 | 115.7 | 4,064 |
-| HNSW | `ef_search` 128 | 128 | 0.9786 | 0.9708 | 0.9291 | 2,293 | 0.62 / 0.90 / 1.36 / 3.88 | 634.7 | 115.7 | 4,064 |
-| HNSW | `ef_search` 256 | 256 | 0.9896 | 0.9865 | 0.9668 | 3,967 | 1.23 / 1.87 / 2.88 / 8.81 | 634.7 | 115.7 | 4,064 |
-| HNSW | `ef_search` 512 | 512 | 0.9956 | 0.9938 | 0.9855 | 6,926 | 2.21 / 3.10 / 4.39 / 10.77 | 634.7 | 115.7 | 4,064 |
-| HNSW | `ef_search` 1024 | 1,024 | 0.9973 | 0.9966 | 0.9934 | 12,097 | 4.40 / 6.61 / 9.21 / 40.38 | 634.7 | 115.7 | 4,064 |
-| prefix/rerank (control) | 12 of 25 coordinates | 200 | 0.6490 | 0.4449 | 0.2031 | 1,183,714 | 17.25 / 22.05 / 26.21 / 29.96 | 0 | 0 | 3,296 |
-| prefix/rerank (control) | 12 of 25 coordinates | 1,000 | 0.8492 | 0.7155 | 0.4688 | 1,184,514 | 16.31 / 20.63 / 23.20 / 23.55 | 0 | 0 | 3,303 |
-| prefix/rerank (control) | 12 of 25 coordinates | 5,000 | 0.9568 | 0.9032 | 0.7661 | 1,188,514 | 25.07 / 29.58 / 33.49 / 47.59 | 0 | 0 | 3,383 |
+| exact scan | every row | 1,183,514 | 1.0000 | 1.0000 | 1.0000 | 1,183,514 | 22.62 / 28.07 / 36.79 / 64.22 | 0 | 0 | 2,300 |
+| HNSW | `ef_search` 16 | 16 | 0.8408 | 0.7994 | 0.1576 | 551 | 0.12 / 0.18 / 0.31 / 1.81 | 634.7 | 127.0 | 3,997 |
+| HNSW | `ef_search` 64 | 64 | 0.9533 | 0.9388 | 0.6328 | 1,356 | 0.39 / 0.59 / 0.93 / 2.09 | 634.7 | 127.0 | 3,997 |
+| HNSW | `ef_search` 128 | 128 | 0.9786 | 0.9708 | 0.9291 | 2,293 | 0.69 / 1.03 / 1.41 / 2.85 | 634.7 | 127.0 | 3,997 |
+| HNSW | `ef_search` 256 | 256 | 0.9896 | 0.9865 | 0.9668 | 3,967 | 1.35 / 2.04 / 2.69 / 5.54 | 634.7 | 127.0 | 3,997 |
+| HNSW | `ef_search` 512 | 512 | 0.9956 | 0.9938 | 0.9855 | 6,926 | 2.40 / 3.76 / 5.00 / 10.70 | 634.7 | 127.0 | 3,997 |
+| HNSW | `ef_search` 1024 | 1,024 | 0.9973 | 0.9966 | 0.9934 | 12,097 | 4.77 / 7.44 / 10.50 / 246.73 | 634.7 | 127.0 | 3,997 |
+| prefix/rerank (control) | 12 of 25 coordinates | 200 | 0.6490 | 0.4449 | 0.2031 | 1,183,714 | 18.62 / 22.85 / 37.69 / 45.69 | 0 | 0 | 3,314 |
+| prefix/rerank (control) | 12 of 25 coordinates | 1,000 | 0.8492 | 0.7155 | 0.4688 | 1,184,514 | 19.25 / 23.18 / 25.46 / 29.60 | 0 | 0 | 3,314 |
+| prefix/rerank (control) | 12 of 25 coordinates | 5,000 | 0.9568 | 0.9032 | 0.7661 | 1,188,514 | 24.53 / 31.02 / 39.13 / 68.75 | 0 | 0 | 3,517 |
 
 Uniform control, same shape and parameters, recall against its own exact scan:
 
 | Path | Parameters | Candidate depth | R@1 | R@10 | R@100 | Evaluations per query | p50 / p90 / p99 / max (ms) | Index MiB | Build s | Peak RSS MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
-| exact scan | every row | 1,183,514 | 1.0000 | 1.0000 | 1.0000 | 1,183,514 | 24.95 / 28.87 / 33.56 / 34.82 | 0 | 0 | 3,279 |
-| HNSW | `ef_search` 16 | 16 | 0.8097 | 0.6860 | 0.1600 | 714 | 0.16 / 0.24 / 0.42 / 1.87 | 634.7 | 145.9 | 4,141 |
-| HNSW | `ef_search` 64 | 64 | 0.9819 | 0.9446 | 0.6397 | 1,946 | 0.47 / 0.68 / 1.07 / 4.90 | 634.7 | 145.9 | 4,141 |
-| HNSW | `ef_search` 128 | 128 | 0.9973 | 0.9884 | 0.9123 | 3,530 | 0.85 / 1.13 / 1.60 / 3.38 | 634.7 | 145.9 | 4,141 |
-| HNSW | `ef_search` 256 | 256 | 0.9997 | 0.9987 | 0.9779 | 6,496 | 1.69 / 2.28 / 3.25 / 10.51 | 634.7 | 145.9 | 4,141 |
-| HNSW | `ef_search` 512 | 512 | 1.0000 | 0.9999 | 0.9969 | 11,909 | 3.27 / 4.33 / 5.85 / 11.52 | 634.7 | 145.9 | 4,141 |
-| HNSW | `ef_search` 1024 | 1,024 | 1.0000 | 1.0000 | 0.9998 | 21,583 | 5.98 / 8.73 / 12.06 / 69.01 | 634.7 | 145.9 | 4,141 |
-| prefix/rerank (control) | 12 of 25 coordinates | 200 | 0.3084 | 0.1702 | 0.0747 | 1,183,714 | 14.26 / 21.70 / 34.75 / 39.27 | 0 | 0 | 3,293 |
-| prefix/rerank (control) | 12 of 25 coordinates | 1,000 | 0.6537 | 0.4409 | 0.2344 | 1,184,514 | 17.41 / 23.98 / 46.03 / 66.02 | 0 | 0 | 3,291 |
-| prefix/rerank (control) | 12 of 25 coordinates | 5,000 | 0.9252 | 0.7968 | 0.5590 | 1,188,514 | 22.27 / 28.39 / 37.97 / 118.84 | 0 | 0 | 3,294 |
+| exact scan | every row | 1,183,514 | 1.0000 | 1.0000 | 1.0000 | 1,183,514 | 20.11 / 25.09 / 28.85 / 29.93 | 0 | 0 | 3,404 |
+| HNSW | `ef_search` 16 | 16 | 0.8097 | 0.6860 | 0.1600 | 714 | 0.17 / 0.28 / 0.86 / 24.34 | 634.7 | 159.0 | 3,971 |
+| HNSW | `ef_search` 64 | 64 | 0.9819 | 0.9446 | 0.6397 | 1,946 | 0.42 / 0.77 / 4.63 / 18.74 | 634.7 | 159.0 | 3,971 |
+| HNSW | `ef_search` 128 | 128 | 0.9973 | 0.9884 | 0.9123 | 3,530 | 0.73 / 1.22 / 1.88 / 2.82 | 634.7 | 159.0 | 3,971 |
+| HNSW | `ef_search` 256 | 256 | 0.9997 | 0.9987 | 0.9779 | 6,496 | 1.26 / 1.77 / 2.68 / 54.13 | 634.7 | 159.0 | 3,971 |
+| HNSW | `ef_search` 512 | 512 | 1.0000 | 0.9999 | 0.9969 | 11,909 | 2.69 / 12.79 / 97.94 / 639.94 | 634.7 | 159.0 | 3,971 |
+| HNSW | `ef_search` 1024 | 1,024 | 1.0000 | 1.0000 | 0.9998 | 21,583 | 5.38 / 10.26 / 51.79 / 765.33 | 634.7 | 159.0 | 3,971 |
+| prefix/rerank (control) | 12 of 25 coordinates | 200 | 0.3084 | 0.1702 | 0.0747 | 1,183,714 | 13.41 / 17.29 / 22.26 / 26.56 | 0 | 0 | 2,633 |
+| prefix/rerank (control) | 12 of 25 coordinates | 1,000 | 0.6537 | 0.4409 | 0.2344 | 1,184,514 | 16.39 / 20.93 / 22.69 / 22.92 | 0 | 0 | 2,750 |
+| prefix/rerank (control) | 12 of 25 coordinates | 5,000 | 0.9252 | 0.7968 | 0.5590 | 1,188,514 | 14.14 / 17.06 / 27.25 / 149.73 | 0 | 0 | 3,265 |
 
 An HNSW search returns at most `ef_search` rows, so recall at 100 is bounded by
 `ef_search` / 100 below 100; the rows at `ef_search` 16 and 64 are short answers,
@@ -922,7 +924,7 @@ the tolerance of the truth's k-th distance) differ from these by at most 0.0003.
 
 Exact scan against the producer, 10,000 queries: 9,992 identical ordered lists,
 9,999 identical sets. One query has disputed rows (two rows, one swap at the
-100th boundary): one exact tie and one near-tie. There are no
+100th boundary): two near-ties and no exact tie. There are no
 arithmetic-mode differences, no producer-side differences and no real misses.
 The largest gap between a producer-stored distance and the scan's distance for
 the same row is 3.47e-8, against a tolerance of 6.44e-6. All 101 cross-checked
@@ -932,7 +934,8 @@ and 298 at k=100; the uniform control has 3, 22 and 179. Every one of the
 returned identifiers on every path (up to 1,000,000 per path) mapped back to its
 train row and reproduced its reported distance bit for bit.
 
-Whole lane: 1,284.5 s wall time including fetch and build, 4.0 GiB peak
+Whole lane: 1,838.3 s wall time, including a release build that waited for
+memory behind other builds and a cached, digest-verified corpus; 3.8 GiB peak
 resident set.
 
 ### SHACL validation hot paths

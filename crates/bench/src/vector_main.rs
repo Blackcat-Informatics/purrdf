@@ -69,34 +69,42 @@ fn parse_args(args: &[String]) -> LaneResult<Args> {
     })
 }
 
-fn first_line_after(path: &str, key: &str) -> String {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| text.lines().find(|l| l.starts_with(key)).map(str::to_owned))
-        .and_then(|line| line.split_once(':').map(|(_, v)| v.trim().to_owned()))
-        .unwrap_or_else(|| "unknown".to_owned())
+fn first_line_after(path: &str, key: &str) -> LaneResult<String> {
+    let text = fs::read_to_string(path).map_err(|e| LaneError::io(format!("reading {path}"), e))?;
+    text.lines()
+        .find(|l| l.starts_with(key))
+        .and_then(|line| line.split_once(':'))
+        .map(|(_, value)| value.trim().to_owned())
+        .ok_or_else(|| LaneError::shape(path, format!("has no `{key}` line")))
 }
 
-fn host() -> String {
-    let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    let threads = std::thread::available_parallelism().map_or(0, std::num::NonZero::get);
-    format!(
+/// The host the report discloses; a lane that cannot name its host refuses to report.
+fn host() -> LaneResult<String> {
+    let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map_err(|e| LaneError::io("reading /proc/sys/kernel/osrelease", e))?;
+    let threads = std::thread::available_parallelism()
+        .map_err(|e| LaneError::io("counting hardware threads", e))?;
+    Ok(format!(
         "{}, {threads} hardware threads, {} memory, Linux {}",
-        first_line_after("/proc/cpuinfo", "model name"),
-        first_line_after("/proc/meminfo", "MemTotal"),
+        first_line_after("/proc/cpuinfo", "model name")?,
+        first_line_after("/proc/meminfo", "MemTotal")?,
         kernel.trim()
-    )
+    ))
 }
 
-fn compiler() -> String {
-    Command::new("rustc")
+/// The compiler the report discloses.
+fn compiler() -> LaneResult<String> {
+    let output = Command::new("rustc")
         .arg("--version")
         .output()
-        .ok()
-        .map_or_else(
-            || "rustc unknown".into(),
-            |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
-        )
+        .map_err(|e| LaneError::io("running rustc --version", e))?;
+    if !output.status.success() {
+        return Err(LaneError::shape(
+            "rustc --version",
+            format!("exited with {}", output.status),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 fn control_space(rows: usize, dims: usize, seed: u64) -> Vec<f32> {
@@ -199,8 +207,8 @@ fn run(args: &Args) -> LaneResult<(Report, Vec<String>)> {
 
     let report = Report {
         date: args.date.clone(),
-        host: host(),
-        build: format!("{}, {}", args.profile, compiler()),
+        host: host()?,
+        build: format!("{}, {}", args.profile, compiler()?),
         corpus: format!(
             "{} ({}), producer revision {}, whole file {}",
             pins.corpus,

@@ -320,13 +320,8 @@ pub fn run_corpus(
                         ours_distances: &mine_d,
                     },
                     tol,
-                    |id| {
-                        corpus
-                            .check
-                            .distance(exact_handle, vector, id as usize)
-                            .unwrap_or(f64::NAN)
-                    },
-                );
+                    |id| corpus.check.distance(exact_handle, vector, id as usize),
+                )?;
                 identical_sets += u64::from(found.is_empty());
                 for (id, stored) in theirs.iter().zip(theirs_d) {
                     if let Some(at) = mine.iter().position(|m| m == id) {

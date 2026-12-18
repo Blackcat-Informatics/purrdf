@@ -6,22 +6,30 @@
 //! The decision is a pure function of the two lists and the exact scan's own distance for each
 //! disputed row, so it is deterministic and reproducible from the report.
 //!
+//! Both lists hold the same number of rows, so every row only one list holds has at least one
+//! counterpart only the other list holds: the rows the two lists exchanged. A tie is judged
+//! between a disputed row and those counterparts, never against a list's own boundary row,
+//! because a row only the exact scan lists may itself be that boundary row.
+//!
 //! The producer stored single-precision distances computed in single precision. A cosine distance is
-//! `1 - dot / (|a||b|)`, a quantity of magnitude at most 2, so it is reproducible in single
-//! precision only up to the rounding of a `dims`-term dot product, two `dims`-term norms, one
-//! quotient and one subtraction. Bounding each of the `dims + 2` -term roundings by one unit
-//! roundoff `2^-24` of a unit-magnitude quantity, and taking four such terms, the tolerance is
-//! `4 * (dims + 2) * 2^-24`. Two distances closer than that are not distinguishable by the
-//! producer's arithmetic.
+//! `1 - dot / (|a||b|)`, a quantity of magnitude at most 2. Its single-precision value carries the
+//! rounding of a `dims`-term dot product, two `dims`-term norms, one quotient and one subtraction:
+//! at most `dims + 2` roundings in each of four terms, each bounded by the unit roundoff `2^-24` of
+//! a unit-magnitude quantity. The tolerance is therefore `4 * (dims + 2) * 2^-24`, and two distances
+//! closer than that are not distinguishable by the producer's arithmetic.
 
 use std::collections::BTreeSet;
+
+use super::error::{LaneError, LaneResult};
 
 /// How one disputed row is explained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
-    /// Its distance equals the exact scan's boundary distance bit for bit.
+    /// Its exact distance equals the exact distance of a row the other list holds in its place,
+    /// bit for bit.
     ExactTie,
-    /// Its distance is within the tolerance of the exact scan's boundary distance, or of the producer's when the two boundaries are themselves within the tolerance.
+    /// Its exact distance is within the tolerance of the exact distance of a row the other list
+    /// holds in its place.
     NearTie,
     /// The producer's stored distance for it cannot be reproduced within the tolerance, so
     /// the two arithmetics rank it differently.
@@ -55,56 +63,79 @@ pub struct Lists<'a> {
 ///
 /// `ours_distance` is the exact scan's distance to any `train` row.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics if a list is empty or a distance list is shorter than its id list.
+/// A [`LaneError`] when `ours_distance` fails, when a list is empty or a distance list is shorter
+/// than its id list, or when the two lists differ in length.
 pub fn classify(
     lists: &Lists<'_>,
     tolerance: f64,
-    mut ours_distance: impl FnMut(u32) -> f64,
-) -> Vec<(u32, Class)> {
+    mut ours_distance: impl FnMut(u32) -> LaneResult<f64>,
+) -> LaneResult<Vec<(u32, Class)>> {
+    let shape = |detail: &str| LaneError::shape("a disputed query's two lists", detail);
+    if lists.producer_ids.len() != lists.ours_ids.len() {
+        return Err(shape(
+            "the producer's and the exact scan's lists differ in length",
+        ));
+    }
+    if lists.producer_distances.len() < lists.producer_ids.len()
+        || lists.ours_distances.len() < lists.ours_ids.len()
+    {
+        return Err(shape("a distance list is shorter than its id list"));
+    }
+    let (Some(&boundary_ours), Some(&boundary_producer)) =
+        (lists.ours_distances.last(), lists.producer_distances.last())
+    else {
+        return Err(shape("a list is empty"));
+    };
     let producer: BTreeSet<u32> = lists.producer_ids.iter().copied().collect();
     let ours: BTreeSet<u32> = lists.ours_ids.iter().copied().collect();
-    let boundary_ours = *lists.ours_distances.last().expect("a non-empty exact list");
-    let boundary_producer = *lists
-        .producer_distances
-        .last()
-        .expect("a non-empty producer list");
-    let mut found = Vec::new();
-    for (&id, from_producer) in producer
-        .difference(&ours)
-        .map(|id| (id, true))
-        .chain(ours.difference(&producer).map(|id| (id, false)))
-    {
-        let distance = ours_distance(id);
-        let class = if distance.to_bits() == boundary_ours.to_bits() {
-            Class::ExactTie
-        } else if (distance - boundary_ours).abs() <= tolerance
-            || ((distance - boundary_producer).abs() <= tolerance
-                && (boundary_ours - boundary_producer).abs() <= tolerance)
-        {
-            Class::NearTie
-        } else if from_producer {
-            let stored = lists
-                .producer_ids
-                .iter()
-                .position(|candidate| *candidate == id)
-                .map(|at| lists.producer_distances[at]);
-            if stored.is_some_and(|stored| (stored - distance).abs() > tolerance) {
-                Class::ArithmeticMode
-            } else if distance < boundary_ours {
-                Class::RealMiss
-            } else {
-                Class::ProducerSide
-            }
-        } else if distance < boundary_producer {
-            Class::ProducerSide
-        } else {
-            Class::RealMiss
-        };
-        found.push((id, class));
+    let mut producer_only = Vec::new();
+    for &id in producer.difference(&ours) {
+        producer_only.push((id, ours_distance(id)?));
     }
-    found
+    let mut ours_only = Vec::new();
+    for &id in ours.difference(&producer) {
+        ours_only.push((id, ours_distance(id)?));
+    }
+    let mut found = Vec::with_capacity(producer_only.len() + ours_only.len());
+    for (rows, counterparts, from_producer) in [
+        (&producer_only, &ours_only, true),
+        (&ours_only, &producer_only, false),
+    ] {
+        for &(id, distance) in rows {
+            let class = if counterparts
+                .iter()
+                .any(|(_, other)| other.to_bits() == distance.to_bits())
+            {
+                Class::ExactTie
+            } else if counterparts
+                .iter()
+                .any(|(_, other)| (other - distance).abs() <= tolerance)
+            {
+                Class::NearTie
+            } else if from_producer {
+                let stored = lists
+                    .producer_ids
+                    .iter()
+                    .position(|candidate| *candidate == id)
+                    .map(|at| lists.producer_distances[at]);
+                if stored.is_some_and(|stored| (stored - distance).abs() > tolerance) {
+                    Class::ArithmeticMode
+                } else if distance < boundary_ours {
+                    Class::RealMiss
+                } else {
+                    Class::ProducerSide
+                }
+            } else if distance < boundary_producer {
+                Class::ProducerSide
+            } else {
+                Class::RealMiss
+            };
+            found.push((id, class));
+        }
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -120,8 +151,10 @@ mod tests {
         }
     }
 
-    /// A row whose distance equals the boundary is a tie, a row an ulp-scale amount away is a
-    /// near-tie, and a row clearly inside our boundary that we omitted is a real miss.
+    /// A swap between rows of bit-equal exact distance is a tie, a swap within the tolerance is a
+    /// near-tie, and a row clearly inside our boundary that we omitted is a real miss. The exact
+    /// scan's own boundary row is never a tie with itself: with its counterpart far away, the swap
+    /// is not explained by a tie.
     #[test]
     fn ties_near_ties_and_real_misses_are_told_apart() {
         let tol = tolerance(25);
@@ -130,20 +163,37 @@ mod tests {
         let producer = [1, 9];
         let pd = [0.1, 0.2];
         let l = lists(&producer, &pd, &ours, &od);
+        let class_of = |found: &[(u32, Class)], id| found.iter().find(|c| c.0 == id).map(|c| c.1);
+        let tie = classify(&l, tol, |_| Ok(0.2)).expect("well-formed lists");
+        assert_eq!(class_of(&tie, 9), Some(Class::ExactTie));
+        assert_eq!(class_of(&tie, 2), Some(Class::ExactTie));
+        let near = classify(&l, tol, |id| {
+            Ok(if id == 9 { 0.2 + tol / 2.0 } else { 0.2 })
+        })
+        .expect("well-formed lists");
+        assert!(near.iter().all(|(_, class)| *class == Class::NearTie));
+        let apart =
+            classify(&l, tol, |id| Ok(if id == 9 { 0.5 } else { 0.2 })).expect("well-formed lists");
+        assert!(
+            apart
+                .iter()
+                .all(|(_, class)| !matches!(class, Class::ExactTie | Class::NearTie))
+        );
         let producer_nearer = [0.1, 0.15];
         let miss_lists = lists(&producer, &producer_nearer, &ours, &od);
-        let tie = classify(&l, tol, |_| 0.2);
-        assert_eq!(
-            tie.iter().find(|(id, _)| *id == 9).map(|c| c.1),
-            Some(Class::ExactTie)
-        );
-        let near = classify(&l, tol, |_| 0.2 + tol / 2.0);
-        assert!(near.iter().all(|(_, class)| *class == Class::NearTie));
-        let miss = classify(&miss_lists, tol, |id| if id == 9 { 0.15 } else { 0.2 });
-        assert_eq!(
-            miss.iter().find(|(id, _)| *id == 9).map(|c| c.1),
-            Some(Class::RealMiss)
-        );
+        let miss = classify(&miss_lists, tol, |id| Ok(if id == 9 { 0.15 } else { 0.2 }))
+            .expect("well-formed lists");
+        assert_eq!(class_of(&miss, 9), Some(Class::RealMiss));
+    }
+
+    /// A failing distance is the lane's failure, not a row explained away.
+    #[test]
+    fn a_failing_distance_is_refused() {
+        let l = lists(&[1, 9], &[0.1, 0.2], &[1, 2], &[0.1, 0.2]);
+        let failed = classify(&l, tolerance(25), |_| {
+            Err(LaneError::shape("a row", "no distance"))
+        });
+        assert!(failed.is_err());
     }
 
     /// Identical lists have nothing to classify, the valid neighbour of every refusal above.
@@ -152,6 +202,11 @@ mod tests {
         let ids = [4, 5, 6];
         let d = [0.1, 0.2, 0.3];
         let l = lists(&ids, &d, &ids, &d);
-        assert_eq!(classify(&l, tolerance(25), |_| 0.0).len(), 0);
+        assert_eq!(
+            classify(&l, tolerance(25), |_| Ok(0.0))
+                .expect("well-formed lists")
+                .len(),
+            0
+        );
     }
 }
