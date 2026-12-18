@@ -74,6 +74,7 @@
 use std::fs;
 
 use purrdf_shapes::engine::ValidationOptions;
+use purrdf_shapes::model::sh;
 use purrdf_shapes::report::{ConformanceDisallows, ValidationReport, ValidationResult};
 
 use std::collections::BTreeSet;
@@ -286,12 +287,44 @@ pub fn grade_rec_report_graph(
     if conforms != observed_conforms {
         return Err("the report graph and the reply disagree on conformance".to_owned());
     }
+    check_rec_result_fields(report, &root)?;
     grade(
         &case.expected,
         Ok((conforms, super::expected_multiset(report, &root))),
     )?;
     let carried = super::expected_result_messages(report, &root);
     grade_messages(&case.expected_messages, carried)
+}
+
+/// Check the single-valued fields of SHACL Recommendation §3.6.2 before
+/// the manifest tuple reducer supplies a default or selects one object.
+fn check_rec_result_fields(report: &purrdf_rdf::RdfDataset, root: &Term) -> Result<(), String> {
+    for result in super::objects(report, root, sh::RESULT) {
+        if super::objects(report, &result, sh::FOCUS_NODE).len() != 1 {
+            return Err(format!(
+                "a validation result must carry exactly one <{}>",
+                sh::FOCUS_NODE
+            ));
+        }
+        for predicate in [sh::SOURCE_CONSTRAINT_COMPONENT, sh::RESULT_SEVERITY] {
+            if !matches!(
+                super::objects(report, &result, predicate).as_slice(),
+                [Term::NamedNode(_)]
+            ) {
+                return Err(format!(
+                    "a validation result must carry exactly one IRI for <{predicate}>"
+                ));
+            }
+        }
+        for predicate in [sh::RESULT_PATH, sh::SOURCE_SHAPE, sh::VALUE] {
+            if super::objects(report, &result, predicate).len() > 1 {
+                return Err(format!(
+                    "a validation result may carry at most one <{predicate}>"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether the produced result `p` carries the expected result `e`: the same
@@ -593,7 +626,71 @@ fn multiset_diff(expected: &Multiset, produced: &Multiset) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Expected, Guarded, grade, guarded};
+    use super::{Expected, Guarded, grade, grade_rec_report_graph, guarded};
+    use crate::{file_iri, named, parse_entry, w3c_root};
+
+    #[test]
+    fn peer_report_requires_explicit_result_fields() {
+        let root = w3c_root();
+        let path = root.join("core/misc/message-001.ttl");
+        let source = std::fs::read_to_string(&path).expect("read the SHACL message fixture");
+        let graph = |turtle: &str| {
+            purrdf_rdf::parse_dataset(turtle.as_bytes(), "text/turtle", Some(&file_iri(&path)))
+                .expect("valid Turtle")
+        };
+        let expected = graph(&source);
+        let entry = named(&format!("{}/core/misc/message-001", file_iri(&root)));
+        let case = parse_entry(&expected, &entry, &path, &root).expect("validation entry");
+        assert!(grade_rec_report_graph(&case, &expected, false).is_ok());
+
+        for (authored, replacement, diagnosis) in [
+            (
+                "sh:focusNode ex:InvalidNode ;",
+                "",
+                "must carry exactly one",
+            ),
+            (
+                "sh:sourceConstraintComponent sh:DatatypeConstraintComponent ;",
+                "",
+                "must carry exactly one IRI",
+            ),
+            (
+                "sh:resultSeverity sh:Violation ;",
+                "",
+                "must carry exactly one IRI",
+            ),
+            (
+                "sh:resultSeverity sh:Violation ;",
+                "sh:resultSeverity sh:Violation, sh:Warning ;",
+                "must carry exactly one IRI",
+            ),
+            (
+                "sh:resultSeverity sh:Violation ;",
+                "sh:resultSeverity \"Violation\" ;",
+                "must carry exactly one IRI",
+            ),
+            (
+                "sh:value ex:InvalidNode ;",
+                "sh:value ex:InvalidNode, ex:TestShape ;",
+                "may carry at most one",
+            ),
+            (
+                "sh:sourceShape ex:TestShape ;",
+                "sh:sourceShape ex:TestShape, ex:InvalidNode ;",
+                "may carry at most one",
+            ),
+            (
+                "sh:value ex:InvalidNode ;",
+                "sh:resultPath ex:first, ex:second ; sh:value ex:InvalidNode ;",
+                "may carry at most one",
+            ),
+        ] {
+            let malformed = graph(&source.replacen(authored, replacement, 1));
+            let error = grade_rec_report_graph(&case, &malformed, false)
+                .expect_err("malformed required field fails");
+            assert!(error.contains(diagnosis), "{error}");
+        }
+    }
 
     /// A panic is kept apart from a returned error, so it can never stand in
     /// for the refusal an `sht:Failure` entry expects; a returned error still

@@ -403,6 +403,9 @@ conformance flag, result multiset and required message sets. A validation
 refusal can satisfy `sht:Failure`. A crash or timeout fails the
 case. If an engine does not declare validation under the dated profile, its
 case is inapplicable and the record names the missing capability.
+Each top-level result in a serialized report must carry one focus node, one
+severity IRI, and one source constraint component IRI. The result can also
+carry one path, one value and one source shape.
 
 Acquire the independent engines using the
 [pinned acquisition commands](../corpora/community/engines/README.md), then
