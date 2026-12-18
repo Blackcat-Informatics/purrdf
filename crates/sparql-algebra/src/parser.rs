@@ -48,7 +48,7 @@ use crate::ast::{
 };
 use crate::error::{ParseError, Result};
 use crate::lexer::{Spanned, Token, tokenize_with_memory};
-use crate::syntax_reason::{Expectation, LabelScope, OwnedToken, SyntaxReason};
+use crate::syntax_reason::{Expectation, LabelScope, ModifierClause, OwnedToken, SyntaxReason};
 use purrdf_lex::allocation::{Admission, Memory, OwnedText, Resident, SharedText, StorageError};
 
 /// Physical storage and immutable lexical publication for a native parser run.
@@ -498,7 +498,7 @@ impl SparqlParser {
         // somehow did not would have nowhere for a dataset to go; that is reported as
         // the parse error it is rather than guessed at.
         let dataset_at = p.dataset_slot.ok_or_else(|| {
-            ParseError::syntax("the query form carries no dataset-clause position", 0)
+            grammar_syntax("the query form carries no dataset-clause position", 0)
         })?;
         Ok(QueryDatasetSlot {
             query: q,
@@ -1548,11 +1548,14 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             }
             // `PREFIX ex:local <...>` is malformed — a prologue prefix must be a
             // bare PNAME_NS (`ex:`). Reject rather than silently dropping `local`.
-            Some(Token::PrefixedName(p, l)) => Err(native_syntax(
-                &format_args!("PREFIX declaration must be a bare namespace, found {p}:{l}"),
-                self.span(),
-                self.memory,
-            )),
+            Some(Token::PrefixedName(p, l)) => {
+                Err(reason_syntax(self.span(), self.memory, |memory| {
+                    Ok(SyntaxReason::PrefixDeclarationNotBare {
+                        prefix: memory.string(p)?,
+                        local: memory.string(&l)?,
+                    })
+                }))
+            }
             other => Err(expected_description(
                 "prefix declaration",
                 other.as_ref(),
@@ -4936,17 +4939,8 @@ fn repeated_bound_clause(
 /// 'BY' OrderCondition+` each require at least one. `clause` names the keywords,
 /// `condition` the production that must follow, and `at` is the byte offset where
 /// the first condition was expected.
-fn empty_modifier_clause(
-    clause: &str,
-    condition: &str,
-    at: usize,
-    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
-) -> ParseError {
-    native_syntax(
-        &format_args!("{clause} needs at least one {condition}"),
-        at,
-        memory,
-    )
+fn empty_modifier_clause(clause: ModifierClause, at: usize) -> ParseError {
+    syntax_error(SyntaxReason::EmptyModifierClause { clause }, at)
 }
 
 /// The `xsd:boolean` lexical form a `BooleanLiteral` keyword spells, or `None` when
@@ -5030,25 +5024,23 @@ fn split_lang_dir_with_memory<'a>(
         Some((lang, dir)) => match BaseDirection::from_str_token(dir) {
             Some(direction) => (lang, Some(direction)),
             None => {
-                return Err(ParseError::syntax(
-                    memory.format(&format_args!(
-                        "invalid base direction `--{dir}` in `@{tag}`: \
-                         must be exactly `ltr` or `rtl` (lower case)"
-                    ))?,
-                    at,
-                ));
+                return Err(reason_syntax(at, memory, |memory| {
+                    Ok(SyntaxReason::InvalidBaseDirection {
+                        direction: memory.string(dir)?,
+                        tag: memory.string(tag)?,
+                    })
+                }));
             }
         },
         None => (tag, None),
     };
     if let Err(error) = langtag::parse_with(lang, LANGTAG_PROFILE) {
-        return Err(ParseError::syntax(
-            memory.format(&format_args!(
-                "invalid language tag `@{tag}`: {error} [{code}]",
-                code = error.diagnostic_code()
-            ))?,
-            at,
-        ));
+        return Err(reason_syntax(at, memory, |memory| {
+            Ok(SyntaxReason::InvalidLanguageTag {
+                tag: memory.string(tag)?,
+                cause: error,
+            })
+        }));
     }
     Ok((lang, dir))
 }
@@ -5189,17 +5181,6 @@ fn constraint_expected(
             found: captured_token(found, memory)?,
         })
     })
-}
-
-fn native_syntax(
-    reason: &(impl std::fmt::Display + ?Sized),
-    at: usize,
-    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
-) -> ParseError {
-    match memory.format(reason) {
-        Ok(reason) => ParseError::syntax(reason, at),
-        Err(error) => ParseError::Storage(error),
-    }
 }
 
 /// The argument counts of a call, as `(min, max)` with `None` for no upper bound.

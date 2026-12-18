@@ -33,7 +33,7 @@ use crate::algebra::{
 use crate::ast::{NamedNode, NamedNodePattern, Variable};
 use crate::error::{ParseError, Result};
 use crate::lexer::Token;
-use crate::syntax_reason::{ScopeTarget, SyntaxReason};
+use crate::syntax_reason::{ModifierClause, ScopeTarget, SyntaxReason};
 use crate::tree::Child;
 
 mod bgp;
@@ -1111,11 +1111,11 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                     iri: self.memory.string(node.as_str())?,
                 }),
                 None => {
-                    return Err(super::native_syntax(
-                        &format_args!("unknown extension function <{}>", node.as_str()),
-                        self.span(),
-                        self.memory,
-                    ));
+                    return Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                        Ok(SyntaxReason::UnknownExtensionFunction {
+                            iri: memory.string(node.as_str())?,
+                        })
+                    }));
                 }
             }
         } else {
@@ -1317,14 +1317,11 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             // symmetrically, a zero-arity custom aggregate — are hard syntax errors,
             // never a silent row count.
             if func != AggregateFunction::Count {
-                return Err(super::native_syntax(
-                    &format_args!(
-                        "`*` is only valid inside COUNT(...); {name} does not accept an empty \
-                         exprlist"
-                    ),
-                    self.span(),
-                    self.memory,
-                ));
+                return Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                    Ok(SyntaxReason::StarOutsideCount {
+                        function: memory.string(name)?,
+                    })
+                }));
             }
             let agg = AggregateExpression::new(func, Vec::new(), Vec::new(), Vec::new(), distinct)
                 .expect("COUNT accepts an empty exprlist");
@@ -2222,14 +2219,11 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 // hold two values in one row. Refused here rather than resolved by a
                 // precedence rule nobody could guess.
                 if companion.as_ref() == Some(&element) {
-                    return Err(super::native_syntax(
-                        &format_args!(
-                            "UNFOLD binds ?{} twice; its two targets must be distinct variables",
-                            element.as_str()
-                        ),
-                        self.span(),
-                        self.memory,
-                    ));
+                    return Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                        Ok(SyntaxReason::RepeatedUnfoldTarget {
+                            variable: memory.string(element.as_str())?,
+                        })
+                    }));
                 }
                 for variable in std::iter::once(&element).chain(companion.as_ref()) {
                     group.scope.note(variable, self.memory)?;
@@ -3050,12 +3044,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 || self.at(&Token::LParen)
                 || self.at_bare_constraint())
             {
-                return Err(empty_modifier_clause(
-                    "GROUP BY",
-                    "GroupCondition",
-                    self.span(),
-                    self.memory,
-                ));
+                return Err(empty_modifier_clause(ModifierClause::GroupBy, self.span()));
             }
             return self.group_by();
         }
@@ -3165,12 +3154,7 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             self.expect_kw("BY")?;
             // `OrderClause ::= 'ORDER' 'BY' OrderCondition+`: at least one condition.
             if !(self.peek_kw("ASC") || self.peek_kw("DESC") || self.order_key_ahead()) {
-                return Err(empty_modifier_clause(
-                    "ORDER BY",
-                    "OrderCondition",
-                    self.span(),
-                    self.memory,
-                ));
+                return Err(empty_modifier_clause(ModifierClause::OrderBy, self.span()));
             }
             return self.order_keys();
         }

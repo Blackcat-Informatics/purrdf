@@ -191,6 +191,43 @@ impl StructuredError for ScopeTarget {
     }
 }
 
+/// The solution modifier whose keyword pair has no condition after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ModifierClause {
+    /// `GROUP BY`, which requires at least one `GroupCondition`.
+    GroupBy,
+    /// `ORDER BY`, which requires at least one `OrderCondition`.
+    OrderBy,
+}
+
+impl ModifierClause {
+    /// The clause's keywords as written in the grammar.
+    #[must_use]
+    pub const fn keywords(self) -> &'static str {
+        match self {
+            Self::GroupBy => "GROUP BY",
+            Self::OrderBy => "ORDER BY",
+        }
+    }
+
+    /// The grammar production that must follow the keywords.
+    #[must_use]
+    pub const fn condition(self) -> &'static str {
+        match self {
+            Self::GroupBy => "GroupCondition",
+            Self::OrderBy => "OrderCondition",
+        }
+    }
+}
+
+impl StructuredError for ModifierClause {
+    purrdf_hash::error_visit! {
+        GroupBy => "sparql-modifier-clause-group-by" {},
+        OrderBy => "sparql-modifier-clause-order-by" {},
+    }
+}
+
 /// Why the token stream violates the grammar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -212,6 +249,53 @@ pub enum SyntaxReason {
         /// The first token after the complete form.
         found: Option<OwnedToken>,
     },
+    /// A `PREFIX` declaration names a prefixed name with a local part instead of a
+    /// bare namespace.
+    PrefixDeclarationNotBare {
+        /// The prefix as written.
+        prefix: String,
+        /// The local part that must be absent.
+        local: String,
+    },
+    /// A `GROUP BY` or `ORDER BY` has no condition after its keywords.
+    EmptyModifierClause {
+        /// The clause that is empty.
+        clause: ModifierClause,
+    },
+    /// A call names an IRI under a configured extension namespace that no
+    /// extension function has.
+    UnknownExtensionFunction {
+        /// The function IRI as written.
+        iri: String,
+    },
+    /// `*` stands for an empty argument list in an aggregate other than `COUNT`.
+    StarOutsideCount {
+        /// The aggregate name as written.
+        function: String,
+    },
+    /// Both targets of an `UNFOLD` are one variable.
+    RepeatedUnfoldTarget {
+        /// The variable name.
+        variable: String,
+    },
+    /// A language-tagged literal names a base direction other than `ltr` or `rtl`.
+    InvalidBaseDirection {
+        /// The direction text after `--`.
+        direction: String,
+        /// The whole tag after `@`.
+        tag: String,
+    },
+    /// A language tag is refused by the language-tag grammar; the original
+    /// refusal is kept.
+    InvalidLanguageTag {
+        /// The whole tag after `@`.
+        tag: String,
+        /// The language-tag grammar's refusal.
+        cause: purrdf_iri::langtag::LanguageTagError,
+    },
+    /// An IRI in an assembled algebra is not a well-formed IRI; the original
+    /// validator refusal is kept.
+    Iri(crate::IriTermReason),
     /// A `FILTER` or `HAVING` is not followed by a constraint.
     ConstraintExpected {
         /// The keyword that requires the constraint.
@@ -348,6 +432,22 @@ impl SyntaxReason {
             Self::TrailingToken { found } | Self::ConstraintExpected { found, .. } => {
                 token(found.as_ref())
             }
+            Self::EmptyModifierClause { .. } => 0,
+            Self::PrefixDeclarationNotBare {
+                prefix: first,
+                local: second,
+            }
+            | Self::InvalidBaseDirection {
+                direction: first,
+                tag: second,
+            } => first.capacity() + second.capacity(),
+            Self::InvalidLanguageTag { tag: text, .. }
+            | Self::UnknownExtensionFunction { iri: text }
+            | Self::StarOutsideCount { function: text }
+            | Self::RepeatedUnfoldTarget { variable: text } => text.capacity(),
+            Self::Iri(reason) => reason
+                .validation_error()
+                .map_or(0, purrdf_iri::IriError::owned_text_bytes),
             Self::UndeclaredPrefix { prefix: text }
             | Self::DuplicateValuesVariable { variable: text }
             | Self::BadInteger { lexical: text }
@@ -376,6 +476,37 @@ impl fmt::Display for SyntaxReason {
                 f,
                 "{construct} expects a Constraint (a bracketed expression, a built-in call or a function call), found {found:?}"
             ),
+            Self::PrefixDeclarationNotBare { prefix, local } => write!(
+                f,
+                "PREFIX declaration must be a bare namespace, found {prefix}:{local}"
+            ),
+            Self::EmptyModifierClause { clause } => write!(
+                f,
+                "{} needs at least one {}",
+                clause.keywords(),
+                clause.condition()
+            ),
+            Self::UnknownExtensionFunction { iri } => {
+                write!(f, "unknown extension function <{iri}>")
+            }
+            Self::StarOutsideCount { function } => write!(
+                f,
+                "`*` is only valid inside COUNT(...); {function} does not accept an empty exprlist"
+            ),
+            Self::RepeatedUnfoldTarget { variable } => write!(
+                f,
+                "UNFOLD binds ?{variable} twice; its two targets must be distinct variables"
+            ),
+            Self::InvalidBaseDirection { direction, tag } => write!(
+                f,
+                "invalid base direction `--{direction}` in `@{tag}`: must be exactly `ltr` or `rtl` (lower case)"
+            ),
+            Self::InvalidLanguageTag { tag, cause } => write!(
+                f,
+                "invalid language tag `@{tag}`: {cause} [{}]",
+                cause.diagnostic_code()
+            ),
+            Self::Iri(reason) => fmt::Display::fmt(reason, f),
             Self::UndeclaredPrefix { prefix } => write!(f, "undeclared prefix {prefix:?}"),
             Self::ReusedBlankLabel {
                 label,
@@ -474,6 +605,8 @@ impl std::error::Error for SyntaxReason {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Scope(error) => Some(error),
+            Self::InvalidLanguageTag { cause, .. } => Some(cause),
+            Self::Iri(reason) => Some(reason),
             _ => None,
         }
     }
@@ -494,6 +627,20 @@ impl StructuredError for SyntaxReason {
         ConstraintExpected { construct, found } => "sparql-syntax-constraint-expected" {
             "construct" => Text(construct), "found" => Value(found_value(found.as_ref())),
         },
+        PrefixDeclarationNotBare { prefix, local } => "sparql-syntax-prefix-declaration-not-bare" {
+            "prefix" => Text(prefix), "local" => Text(local),
+        },
+        EmptyModifierClause { clause } => "sparql-syntax-empty-modifier-clause" { "clause" => Record(clause) },
+        UnknownExtensionFunction { iri } => "sparql-syntax-unknown-extension-function" { "iri" => Iri(iri) },
+        StarOutsideCount { function } => "sparql-syntax-star-outside-count" { "function" => Text(function) },
+        RepeatedUnfoldTarget { variable } => "sparql-syntax-repeated-unfold-target" { "variable" => Text(variable) },
+        InvalidBaseDirection { direction, tag } => "sparql-syntax-invalid-base-direction" {
+            "direction" => Text(direction), "tag" => Text(tag),
+        },
+        InvalidLanguageTag { tag, cause } => "sparql-syntax-invalid-language-tag" {
+            "tag" => Text(tag), "cause" => Cause(cause),
+        },
+        Iri(reason) => "sparql-syntax-iri" { "reason" => Record(reason) },
         UndeclaredPrefix { prefix } => "sparql-syntax-undeclared-prefix" { "prefix" => Text(prefix) },
         ReusedBlankLabel { label, scope } => "sparql-syntax-reused-blank-label" {
             "label" => Text(label), "scope" => Record(scope),
