@@ -80,7 +80,15 @@ impl PyMutableDataset {
                 base_ref,
                 input_options.as_deref(),
             )
-            .map_err(|e| super::presentation::value_error(format!("load parse error: {e}"), &e))?;
+            .map_err(|e| {
+                Python::attach(|py| {
+                    super::presentation::native_error_with_message(
+                        py,
+                        format!("load parse error: {e}"),
+                        &e,
+                    )
+                })
+            })?;
             insert_loaded_document(inner, &quads, declared, next_scope_ref)
                 .map_err(super::load_value_error)?;
             Ok(prefixes)
