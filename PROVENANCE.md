@@ -867,10 +867,10 @@ against the pinned signer.
 | Eclipse Temurin JDK 21.0.12+8, linux x64 | GPL-2.0-only with Classpath-exception-2.0 | `e4446ff06a276155697597cc0f1b15da004ff083f4964a35271ecee567177370` |
 | pySHACL 0.40.1, RDFLib 7.6.0 and OWL-RL 7.6.2 hash lock | Apache-2.0, BSD-3-Clause, W3C Software Notice and License | `640d0f88d19e46c6c272af87ce22904bdc0105913b71c7ec119e8d950c6446c9` |
 
-The Jena signature, the Apache release keys and the lock's wheels carry their own
-pinned digests in the pin file. The specification clauses behind each triage entry
-are the SHACL Recommendation, the SPARQL 1.1 Query Language Recommendation and the
-SHACL Advanced Features note.
+The pin file records the Jena signature, the Apache release keys and the digest of
+the hash lock. The lock file records the SHA-256 of each of its wheels. The
+specification clauses behind each triage entry are the SHACL Recommendation and the
+SPARQL 1.1 Query Language Recommendation.
 [Apache Jena 6.2.0 distribution](https://archive.apache.org/dist/jena/binaries/apache-jena-6.2.0.tar.gz) ·
 [Apache Jena release keys](https://downloads.apache.org/jena/KEYS) ·
 [Temurin 21.0.12+8 release](https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.12%2B8) ·
