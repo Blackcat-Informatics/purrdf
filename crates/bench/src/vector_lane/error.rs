@@ -10,7 +10,7 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 
-use purrdf_lex::allocation::{Memory, Resident};
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 
 /// Why the lane stopped.
 #[derive(Debug)]
@@ -55,6 +55,14 @@ pub enum LaneError {
         context: String,
         /// The native cause.
         source: Box<dyn Error + Send + Sync>,
+    },
+    /// A corpus-sized buffer the allocator refused. The storage error is held inline and the
+    /// context is a static description, so reporting the refusal allocates nothing.
+    Storage {
+        /// What the lane was reserving, as a literal.
+        context: &'static str,
+        /// The refusal.
+        source: StorageError,
     },
     /// A deterministic acceptance check failed. The lane reports and exits non-zero.
     Verification {
@@ -120,6 +128,7 @@ impl fmt::Display for LaneError {
             ),
             Self::Shape { object, detail } => write!(f, "{object} is malformed: {detail}"),
             Self::Engine { context, source } => write!(f, "{context}: {source}"),
+            Self::Storage { context, source } => write!(f, "{context}: {source}"),
             Self::Verification { check, detail } => {
                 write!(f, "verification failed ({check}): {detail}")
             }
@@ -132,6 +141,7 @@ impl Error for LaneError {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::Engine { source, .. } => Some(source.as_ref()),
+            Self::Storage { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -145,12 +155,15 @@ pub type LaneResult<T> = Result<T, LaneError>;
 ///
 /// # Errors
 ///
-/// A [`LaneError::Engine`] naming `what` when the layout overflows or the allocator refuses.
-pub fn reserve<T>(values: &mut Vec<T>, required: usize, what: &str) -> LaneResult<()> {
+/// A [`LaneError::Storage`] naming `what` when the layout overflows or the allocator refuses.
+pub fn reserve<T>(values: &mut Vec<T>, required: usize, what: &'static str) -> LaneResult<()> {
     let allocated = values.capacity().saturating_mul(size_of::<T>());
     Memory::resume(&mut Resident, allocated)
         .reserve(values, required)
-        .map_err(|cause| LaneError::engine(format!("admitting storage for {what}"), cause))
+        .map_err(|source| LaneError::Storage {
+            context: what,
+            source,
+        })
 }
 
 /// An empty vector with room for `required` elements, admitted as [`reserve`] admits it.
@@ -158,7 +171,7 @@ pub fn reserve<T>(values: &mut Vec<T>, required: usize, what: &str) -> LaneResul
 /// # Errors
 ///
 /// As [`reserve`].
-pub fn with_capacity<T>(required: usize, what: &str) -> LaneResult<Vec<T>> {
+pub fn with_capacity<T>(required: usize, what: &'static str) -> LaneResult<Vec<T>> {
     let mut values = Vec::new();
     reserve(&mut values, required, what)?;
     Ok(values)
