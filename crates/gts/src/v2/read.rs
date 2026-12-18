@@ -4297,7 +4297,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         segment,
                     )?,
                     None => self.compare_summary(
-                        frame.read_field(FrameField::Content),
+                        frame,
                         payload,
                         (offset, position),
                         checked.frame.link.effective_identifier,
@@ -4545,13 +4545,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     /// The R19 comparison of an admitted summary against the rows it covers.
     fn compare_summary(
         &mut self,
-        content: Fields<'_>,
+        frame: FrameEnvelope<'a>,
         payload: Cow<'a, [u8]>,
         (offset, position): (usize, u64),
         identifier: Option<[u8; DIGEST_LENGTH]>,
         segment: &mut Segment<'_>,
     ) -> Result<(), ReadFailure> {
-        let Some(interval) = super::summary::interval(content) else {
+        let Some(interval) = super::summary::interval(frame.read_field(FrameField::Content)) else {
             return Ok(());
         };
         let Ok(entries) = super::summary::entries(&payload, segment.registry) else {
@@ -4574,8 +4574,18 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             &self.graph.rdf,
             &segment.dictionary,
         )?;
+        // An admitted summary uses direct storage. A verified owned payload
+        // here came from zstd, so retain its exact stored bytes and release the
+        // decoded buffer before the next comparison.
+        let payload = match payload {
+            Cow::Borrowed(bytes) => super::summary::MembershipPayload::Plain(bytes),
+            Cow::Owned(decoded) => super::summary::MembershipPayload::Zstd {
+                bytes: frame.read_field(FrameField::Payload).bytes()?,
+                decoded: decoded.len() as u64,
+            },
+        };
         let evidence = super::summary::SummaryEvidence::new(
-            (segment.file_ordinal, position, identifier),
+            (segment.file_ordinal, position, offset, identifier),
             interval,
             evidence_entries,
             payload,

@@ -4,18 +4,17 @@
 //! The retained evidence of an admitted `summary` and the sparse selection by
 //! attested summary (P7 §3.9a, P7-78a).
 //!
-//! Selection reuses what the read established: the admitted entries, the
-//! comparison outcome and the signature results. It reads no input and
-//! verifies no signature.
+//! Selection reuses the admitted entries, comparison outcome and signature
+//! results of the completed read.
 
 use core::ops::Range;
 use std::{borrow::Cow, collections::TryReserveError};
 
 use super::compare::{Outcome, present};
 use super::{Entries, Typed};
-use crate::v2::FrameSignatures;
 use crate::v2::rdf::{RdfFold, SegmentDictionary, Term};
 use crate::v2::summary::{MEMBERSHIP, TermKey, VALUE_RANGE, datatype};
+use crate::v2::{FrameSignatures, ReadError, ReadFailure, SegmentCheckError};
 use crate::v2::{SummaryBound, SummaryClaim};
 
 /// The `summary_law` code of `exclusion_attested`.
@@ -50,13 +49,44 @@ struct MembershipEvidence {
 pub struct SummaryEvidence<'a> {
     segment: u64,
     position: u64,
+    offset: usize,
     first: u64,
     count: u64,
     identifier: Option<[u8; 32]>,
     range: Option<RangeEvidence>,
-    membership: Option<(MembershipEvidence, Cow<'a, [u8]>)>,
+    membership: Option<(MembershipEvidence, MembershipPayload<'a>)>,
     signer: Option<[u8; 32]>,
     complete_read: bool,
+}
+
+/// The original payload bytes of an admitted membership entry.
+#[derive(Clone, Debug)]
+pub(in crate::v2) enum MembershipPayload<'a> {
+    Plain(&'a [u8]),
+    Zstd { bytes: &'a [u8], decoded: u64 },
+}
+
+impl<'a> MembershipPayload<'a> {
+    #[expect(
+        clippy::result_large_err,
+        reason = "report a native payload allocation or decoder failure without boxing"
+    )]
+    fn decode(&self, offset: usize) -> Result<Cow<'a, [u8]>, ReadError> {
+        match *self {
+            Self::Plain(bytes) => Ok(Cow::Borrowed(bytes)),
+            Self::Zstd { bytes, decoded } => {
+                let output =
+                    crate::v2::payload::zstd_bytes(bytes, decoded).map_err(|error| ReadError {
+                        offset,
+                        failure: ReadFailure::Segment(SegmentCheckError::Payload(error)),
+                    })?;
+                output.map(Cow::Owned).map_err(|damage| ReadError {
+                    offset,
+                    failure: ReadFailure::PayloadDamage(damage),
+                })
+            }
+        }
+    }
 }
 
 pub(in crate::v2) struct EvidenceEntries {
@@ -118,14 +148,15 @@ impl EvidenceEntries {
 
 impl<'a> SummaryEvidence<'a> {
     pub(in crate::v2) fn new(
-        (segment, position, identifier): (u64, u64, Option<[u8; 32]>),
+        (segment, position, offset, identifier): (u64, u64, usize, Option<[u8; 32]>),
         (first, count): (u64, u64),
         entries: EvidenceEntries,
-        payload: Cow<'a, [u8]>,
+        payload: MembershipPayload<'a>,
     ) -> Self {
         Self {
             segment,
             position,
+            offset,
             first,
             count,
             identifier,
@@ -245,6 +276,15 @@ impl SummaryPlan {
     };
 }
 
+enum Probe<'e, 't> {
+    Range(bool),
+    Membership(
+        &'e MembershipEvidence,
+        &'e MembershipPayload<'e>,
+        TermKey<'t>,
+    ),
+}
+
 impl SummaryEvidence<'_> {
     /// Select the covered frames of this summary for `test` (P7-78a).
     ///
@@ -253,16 +293,23 @@ impl SummaryEvidence<'_> {
     /// can authorize an exclusion. Every input that does not apply yields
     /// [`SummaryPlan::FULL_SCAN`]: an unsupported or mixed-kind range, an
     /// unordered range, a foreign blank node, or an entry of another kind.
-    #[must_use]
-    pub fn select(&self, test: &SummaryTest<'_>) -> SummaryPlan {
+    ///
+    /// # Errors
+    /// Returns a storage or decoder error at the summary's byte offset if a
+    /// compressed membership filter cannot be probed.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve native failure data without allocating on the refusal path"
+    )]
+    pub fn select(&self, test: &SummaryTest<'_>) -> Result<SummaryPlan, ReadError> {
         if !self.complete_read {
-            return SummaryPlan::FULL_SCAN;
+            return Ok(SummaryPlan::FULL_SCAN);
         }
-        let Some((kind, attested, claim, negative)) = self.judge(test) else {
-            return SummaryPlan::FULL_SCAN;
+        let Some((kind, attested, claim, probe)) = self.judge(test) else {
+            return Ok(SummaryPlan::FULL_SCAN);
         };
         if claim == SummaryClaim::Contradicted {
-            return SummaryPlan::FULL_SCAN;
+            return Ok(SummaryPlan::FULL_SCAN);
         }
         let matched = SummaryPlan {
             exclude: false,
@@ -272,22 +319,34 @@ impl SummaryEvidence<'_> {
             summary_id: self.identifier,
             signer: None,
         };
-        if !(attested && claim == SummaryClaim::Verified && negative) {
-            return matched;
+        if !(attested && claim == SummaryClaim::Verified) {
+            return Ok(matched);
         }
         let (Some(signer), Some(_)) = (self.signer, self.identifier) else {
-            return matched;
+            return Ok(matched);
         };
-        SummaryPlan {
-            exclude: true,
-            signer: Some(signer),
-            ..matched
+        let negative = match probe {
+            Probe::Range(negative) => negative,
+            Probe::Membership(entry, payload, key) => {
+                Self::absent(entry, &payload.decode(self.offset)?, &key)
+            }
+        };
+        if negative {
+            Ok(SummaryPlan {
+                exclude: true,
+                signer: Some(signer),
+                ..matched
+            })
+        } else {
+            Ok(matched)
         }
     }
 
-    /// The entry kind, its attestation and claim, and whether the test is
-    /// negative against it. `None` is a full scan.
-    fn judge(&self, test: &SummaryTest<'_>) -> Option<(u64, bool, SummaryClaim, bool)> {
+    /// Find the matching entry and the probe that can establish exclusion.
+    fn judge<'t>(
+        &self,
+        test: &SummaryTest<'t>,
+    ) -> Option<(u64, bool, SummaryClaim, Probe<'_, 't>)> {
         match *test {
             SummaryTest::FullScan => None,
             SummaryTest::Range {
@@ -307,7 +366,12 @@ impl SummaryEvidence<'_> {
                     return None;
                 }
                 let disjoint = high < entry.min || low > entry.max;
-                Some((VALUE_RANGE, entry.attested, entry.claim, disjoint))
+                Some((
+                    VALUE_RANGE,
+                    entry.attested,
+                    entry.claim,
+                    Probe::Range(disjoint),
+                ))
             }
             SummaryTest::Term(TermKey::Blank(_)) => None,
             SummaryTest::Term(key) => {
@@ -316,7 +380,7 @@ impl SummaryEvidence<'_> {
                     MEMBERSHIP,
                     entry.attested,
                     entry.claim,
-                    Self::absent(entry, payload, &key),
+                    Probe::Membership(entry, payload, key),
                 ))
             }
             SummaryTest::Blank { segment, label } => {
@@ -328,7 +392,7 @@ impl SummaryEvidence<'_> {
                     MEMBERSHIP,
                     entry.attested,
                     entry.claim,
-                    Self::absent(entry, payload, &TermKey::Blank(label)),
+                    Probe::Membership(entry, payload, TermKey::Blank(label)),
                 ))
             }
         }
@@ -419,19 +483,26 @@ impl<'a> crate::v2::RdfGraph<'a> {
     /// effective identifier is `summary_id` for `test` (P7-78a), with the
     /// signature results of this read. The plan applies to `segment`. An
     /// absent segment or identifier gives [`SummaryPlan::FULL_SCAN`].
-    #[must_use]
+    ///
+    /// # Errors
+    /// Returns a storage or decoder error at the summary's byte offset if a
+    /// compressed membership filter cannot be probed.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve native failure data without allocating on the refusal path"
+    )]
     pub fn select_summary(
         &self,
         segment: u64,
         summary_id: &[u8; 32],
         test: &SummaryTest<'_>,
-    ) -> SummaryPlan {
+    ) -> Result<SummaryPlan, ReadError> {
         self.summaries()
             .iter()
             .find(|summary| {
                 summary.segment() == segment && summary.identifier.as_ref() == Some(summary_id)
             })
-            .map_or(SummaryPlan::FULL_SCAN, |summary| summary.select(test))
+            .map_or(Ok(SummaryPlan::FULL_SCAN), |summary| summary.select(test))
     }
 }
 
@@ -449,7 +520,7 @@ impl<'a> crate::v2::RdfGraph<'a> {
 /// its evidence from a whole read.
 ///
 /// # Errors
-/// Returns the read's refusal, with its byte position.
+/// Returns the read or membership probe's refusal, with its byte position.
 #[expect(
     clippy::result_large_err,
     reason = "preserve native failure data without allocating on the refusal path"
@@ -459,7 +530,7 @@ pub fn select_summaries(
     capacity: crate::v2::ReadCapacity,
     signatures: &crate::v2::SignatureInputs<'_>,
     test: &SummaryTest<'_>,
-) -> Result<Vec<SummarySelection>, crate::v2::ReadError> {
+) -> Result<Vec<SummarySelection>, ReadError> {
     let crate::v2::ReadGraph::Second(graph) =
         crate::v2::read_with_signature_inputs(bytes, capacity, signatures)?
     else {
@@ -467,13 +538,13 @@ pub fn select_summaries(
     };
     let mut plans = Vec::new();
     for summary in graph.summaries() {
-        plans.try_reserve(1).map_err(|error| crate::v2::ReadError {
+        plans.try_reserve(1).map_err(|error| ReadError {
             offset: 0,
             failure: error.into(),
         })?;
         plans.push(SummarySelection {
             segment: summary.segment(),
-            plan: summary.select(test),
+            plan: summary.select(test)?,
         });
     }
     Ok(plans)

@@ -12,6 +12,7 @@ use core::num::{NonZeroU64, NonZeroUsize};
 use core::ops::Range;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
+use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_gts::v2::forward::{
     ContentFinding, Event, FrameFold, FrameFoldChange, OpaqueReason, ResultCursor, Stream,
 };
@@ -25,6 +26,9 @@ use purrdf_gts::v2::{SummaryPlan, SummaryTest, read_with_signature_inputs};
 use purrdf_lex::cbor::{self, Value, head};
 use purrdf_lex::json;
 use purrdf_xsd::datatype::XSD_NON_NEGATIVE_INTEGER;
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator;
 
 const FROZEN: &[u8] = include_bytes!("fixtures/v2/P5/segment-summary.true.bin");
 const SUMMARY: u64 = 22;
@@ -1266,7 +1270,8 @@ fn selection_follows_the_frozen_plans() {
                 assert_eq!(test[0].as_u64(), Some(1));
                 evidence.select(&SummaryTest::Term(TermKey::Iri(test[1].as_str().unwrap())))
             }
-        };
+        }
+        .unwrap();
         assert_eq!(plan, plan_of(&case["result"]["plan"]), "{label}");
         run += 1;
     }
@@ -1329,11 +1334,13 @@ fn inapplicable_inputs_stay_on_a_full_scan() {
     let summary = &graph.summaries()[0];
     let id = summary.identifier().unwrap();
     let segment = summary.segment();
-    let exclude = graph.select_summary(
-        segment,
-        &id,
-        &urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9)),
-    );
+    let exclude = graph
+        .select_summary(
+            segment,
+            &id,
+            &urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9)),
+        )
+        .unwrap();
     assert!(exclude.exclude);
     assert_eq!(
         (exclude.first_frame, exclude.frame_count, exclude.kind),
@@ -1363,27 +1370,31 @@ fn inapplicable_inputs_stay_on_a_full_scan() {
         SummaryTest::Term(TermKey::Blank(b"b")),
     ] {
         assert_eq!(
-            graph.select_summary(segment, &id, &test),
+            graph.select_summary(segment, &id, &test).unwrap(),
             SummaryPlan::FULL_SCAN
         );
     }
     // The blank node of this segment is a membership test of the summary.
-    let own = graph.select_summary(
-        segment,
-        &id,
-        &SummaryTest::Blank {
+    let own = graph
+        .select_summary(
             segment,
-            label: b"b",
-        },
-    );
+            &id,
+            &SummaryTest::Blank {
+                segment,
+                label: b"b",
+            },
+        )
+        .unwrap();
     assert_eq!((own.kind, own.first_frame, own.frame_count), (2, 1, 1));
     // An identifier of other bytes is stale.
     assert_eq!(
-        graph.select_summary(
-            segment,
-            &[0; 32],
-            &urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9)),
-        ),
+        graph
+            .select_summary(
+                segment,
+                &[0; 32],
+                &urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9)),
+            )
+            .unwrap(),
         SummaryPlan::FULL_SCAN
     );
 }
@@ -1399,10 +1410,109 @@ fn a_contradicted_summary_selects_nothing() {
         };
         let summary = &graph.summaries()[0];
         let id = summary.identifier().unwrap();
-        let plan = graph.select_summary(summary.segment(), &id, &test);
+        let plan = graph.select_summary(summary.segment(), &id, &test).unwrap();
         assert_eq!(plan != SummaryPlan::FULL_SCAN, expected);
         assert!(!plan.exclude, "an unsigned summary excludes nothing");
     }
+}
+
+/// P5-23c and P7-78a: holding several compressed summaries does not retain
+/// their decoded filters. Both present and absent terms remain selectable.
+#[test]
+fn compressed_summary_filters_are_decoded_only_for_a_probe() {
+    use purrdf_gts::cose::{SigningKeyRef, composite};
+    use purrdf_gts::v2::{
+        CompositeSigning, FrameCompression, HeldKey, LiveLine, LiveTerm, SignatureInputs,
+        StoredState, TermTableBound,
+    };
+
+    let signer = composite::SigningKey::from_bytes(&[42; 64]).unwrap();
+    let [small, large] = [1 << 13, 1 << 18].map(|bits| {
+        let mut writer = writer(0)
+            .compressed(FrameCompression::level(3).unwrap())
+            .with_term_table(TermTableBound::new(
+                NonZeroUsize::new(16).unwrap(),
+                NonZeroUsize::new(4096).unwrap(),
+            ))
+            .unwrap();
+        let terms = ["urn:s", "urn:p", "urn:o"];
+        let row = terms.map(|term| writer.intern_term(&LiveTerm::Iri(term)).unwrap());
+        writer.add_lines(&[LiveLine::Quad(row, None)]).unwrap();
+        let mut filter = MembershipFilter::new(bits, 4, [0; 8]).unwrap();
+        for term in terms {
+            filter.insert(&TermKey::Iri(term).digest());
+        }
+        writer
+            .add_summary(&SegmentSummary {
+                first_frame: 1,
+                frame_count: 1,
+                value_range: None,
+                membership: Some(Membership {
+                    law: SummaryLaw::ExclusionAttested,
+                    filter,
+                }),
+            })
+            .unwrap();
+        writer
+            .add_signed_commit_with_mode(
+                &[SigningKeyRef::Composite(&signer)],
+                CompositeSigning::Deterministic,
+            )
+            .unwrap();
+        let segment = writer.into_inner();
+        [segment.as_slice(), segment.as_slice()].concat()
+    });
+    let ReadGraph::Second(untrusted) = read(&small, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file");
+    };
+    let key_id = untrusted.signatures[0].checks[0].key_id;
+    let public = signer.verifying_key().to_bytes();
+    let inputs = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            key_id,
+            algorithm: 2,
+            public_key: &public,
+        }],
+    );
+    let [small_retained, large_retained] = [&small, &large].map(|file| {
+        let window = CurrentThreadWindow::open();
+        let ReadGraph::Second(graph) =
+            read_with_signature_inputs(file, ReadCapacity::default(), &inputs).unwrap()
+        else {
+            panic!("a generation 2 file");
+        };
+        let retained = window.close().retained_bytes;
+        let summaries = graph
+            .frame_wire
+            .iter()
+            .filter(|frame| frame.frame_type == Some(SUMMARY));
+        assert!(
+            summaries
+                .map(|frame| frame.stored)
+                .eq([Some(StoredState::Matches); 2])
+        );
+        assert_eq!(graph.summaries().len(), 2);
+        for summary in graph.summaries() {
+            assert_eq!(summary.membership_claim(), Some(SummaryClaim::Verified));
+            let present = summary
+                .select(&SummaryTest::Term(TermKey::Iri("urn:s")))
+                .unwrap();
+            let absent = summary
+                .select(&SummaryTest::Term(TermKey::Iri("urn:z")))
+                .unwrap();
+            assert_eq!((present.kind, present.exclude), (2, false));
+            assert_eq!(
+                (absent.kind, absent.exclude, absent.signer),
+                (2, true, Some(key_id))
+            );
+        }
+        retained
+    });
+    assert!(
+        large_retained <= small_retained + 4096,
+        "decoded filters increased retention from {small_retained} to {large_retained} bytes"
+    );
 }
 
 struct RowBody {
@@ -1483,18 +1593,26 @@ fn a_verified_exclusion_fetches_no_covered_row_body() {
     assert_ne!(attested_segment, unsigned_segment);
     let id = attested.identifier().unwrap();
     assert_eq!(unsigned.identifier(), Some(id));
-    let unsigned_plan = trusted.select_summary(unsigned_segment, &id, &test);
+    let unsigned_plan = trusted
+        .select_summary(unsigned_segment, &id, &test)
+        .unwrap();
     assert_eq!(unsigned_plan.summary_id, Some(id));
     assert!(!unsigned_plan.exclude);
     assert_eq!(
-        trusted.select_summary(unsigned_segment + 1, &id, &test),
+        trusted
+            .select_summary(unsigned_segment + 1, &id, &test)
+            .unwrap(),
         SummaryPlan::FULL_SCAN
     );
     // Published signature diagnostics are mutable. Selection uses the trust
     // established by the read even if a caller moves those diagnostics.
     core::mem::swap(&mut trusted.signatures, &mut untrusted.signatures);
-    let excluded = trusted.select_summary(attested_segment, &id, &test);
-    let kept = untrusted.select_summary(attested_segment, &id, &test);
+    let excluded = trusted
+        .select_summary(attested_segment, &id, &test)
+        .unwrap();
+    let kept = untrusted
+        .select_summary(attested_segment, &id, &test)
+        .unwrap();
     assert!(excluded.exclude && !kept.exclude);
 
     let mut tail = SegmentWriter::new(Vec::new()).unwrap();
@@ -1510,7 +1628,9 @@ fn a_verified_exclusion_fetches_no_covered_row_body() {
             .any(|summary| summary.range_claim() == Some(SummaryClaim::Verified))
     );
     assert_eq!(
-        incomplete.select_summary(attested_segment, &id, &test),
+        incomplete
+            .select_summary(attested_segment, &id, &test)
+            .unwrap(),
         SummaryPlan::FULL_SCAN
     );
     let bodies = row_bodies(&file, &trusted);
@@ -1743,11 +1863,14 @@ fn a_range_operand_outside_its_wire_kind_requires_a_full_scan() {
         assert_eq!(
             graph
                 .select_summary(0, &identifier, &urn_p(bound, bound))
+                .unwrap()
                 .summary_id,
             Some(identifier)
         );
         assert_eq!(
-            graph.select_summary(0, &identifier, &urn_p(invalid, invalid)),
+            graph
+                .select_summary(0, &identifier, &urn_p(invalid, invalid))
+                .unwrap(),
             SummaryPlan::FULL_SCAN
         );
     }

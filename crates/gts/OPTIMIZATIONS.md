@@ -68,6 +68,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   The completed read attaches the first qualifying signer to each summary
   in one pass through the signature checks. Selection uses that signer and
   the verified claim to skip covered row payloads on a later scan.
+  Membership evidence borrows the stored payload and records the filter's
+  extent. A comparison releases its decoded compressed payload before the
+  next summary. Probing a verified, trusted compressed membership candidate
+  decodes at most 65,536 bytes into temporary storage.
 
 ## Opt-in
 
