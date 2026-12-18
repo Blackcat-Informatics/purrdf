@@ -222,6 +222,57 @@ fn duplicate_and_aliased_targets_report_both_positions_and_allow_a_neighbor() {
 }
 
 #[test]
+fn json_edit_refuses_a_duplicate_ancestor_before_selecting_its_child() {
+    use purrdf::model::{OrderedMap, edit::Conflict};
+    use std::error::Error;
+
+    type Record = OrderedMap<String, OrderedMap<String, OrderedMap<String, u8>>>;
+    let profile = json::Profile::standard().unwrap();
+    let source = r#"{"a/b":{"left":{"old":1}},"a\u002fb":{"right":{"old":2}}}"#;
+    let document = json::analyze(
+        json::SourceDocument {
+            id: ID,
+            bytes: source.as_bytes(),
+        },
+        &profile,
+    )
+    .unwrap();
+    let insert = Edit::Insert(&[Field("a/b"), Field("left")], "port", Scalar::Unsigned(9));
+    let replace = Edit::Set(
+        &[Field("a/b"), Field("left"), Field("old")],
+        Scalar::Unsigned(9),
+    );
+    for change in [&insert, &replace] {
+        let error = document
+            .edit::<Record>(&profile, std::slice::from_ref(change))
+            .unwrap_err();
+        let conflict = error.source().unwrap().downcast_ref::<Conflict>().unwrap();
+        assert_eq!(
+            (conflict.at, conflict.other),
+            (
+                source.find("{\"left\"").unwrap(),
+                source.find("{\"right\"").unwrap()
+            )
+        );
+    }
+
+    let adjacent = br#"{"a/b":{"left":{"old":1}},"b":{"right":{"old":2}}}"#;
+    let document = json::analyze(
+        json::SourceDocument {
+            id: ID,
+            bytes: adjacent,
+        },
+        &profile,
+    )
+    .unwrap();
+    let (text, _) = document.edit::<Record>(&profile, &[insert]).unwrap();
+    assert_eq!(
+        text,
+        r#"{"a/b":{"left":{"old":1,"port":9}},"b":{"right":{"old":2}}}"#
+    );
+}
+
+#[test]
 fn conflicts_precede_replacement_and_escaped_bytes_count_against_the_limit() {
     use std::error::Error;
     let source = br#""12345678""#;

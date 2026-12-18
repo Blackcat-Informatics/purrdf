@@ -88,35 +88,50 @@ impl Document<'_> {
     /// The one occurrence at `steps`, with each step matching its container.
     fn occurrence(&self, steps: &[PathStep<'_>]) -> Result<&crate::Value, ModelError> {
         let address = edit::pointer(steps)?;
-        let mut found = self.values().iter().filter(|item| item.path() == address);
-        let item = found
-            .next()
-            .ok_or_else(|| conflict(0, 0, "existing JSON field"))?;
-        if let Some(other) = found.next() {
-            return Err(conflict(
-                item.span().start,
-                other.span().start,
-                "unique JSON occurrence",
-            ));
-        }
-        let mut ancestor = item;
-        for step in steps.iter().rev() {
-            let Some(parent) = ancestor.parent else {
+        let values = self.values();
+        // An analyzed JSON document has exactly one root, first in preorder.
+        let mut parent = 0;
+        let mut end = 0;
+        for (step, token) in steps.iter().zip(address.split('/').skip(1)) {
+            end += 1 + token.len();
+            let container = &values[parent];
+            if !matches!(
+                (step, container.kind),
+                (PathStep::Index(_), crate::Kind::Array)
+                    | (PathStep::Field(_) | PathStep::Key(_), crate::Kind::Object)
+            ) {
                 return Err(conflict(
-                    ancestor.span.start,
-                    ancestor.span.end,
-                    "parent container",
-                ));
-            };
-            ancestor = &self.values()[parent];
-            if matches!(step, PathStep::Index(_)) != matches!(ancestor.kind, crate::Kind::Array) {
-                return Err(conflict(
-                    ancestor.span.start,
-                    ancestor.span.end,
+                    container.span.start,
+                    container.span.end,
                     "index for array or field for mapping",
                 ));
             }
+            let mut current = parent + 1;
+            let mut found: Option<usize> = None;
+            while let Some(item) = values
+                .get(current)
+                .filter(|item| item.parent == Some(parent))
+            {
+                if item.path() == &address[..end] {
+                    if let Some(first) = found {
+                        return Err(conflict(
+                            values[first].span.start,
+                            item.span.start,
+                            "unique JSON occurrence",
+                        ));
+                    }
+                    found = Some(current);
+                }
+                current += 1;
+                // Preorder and nonoverlapping sibling spans let us skip each
+                // child's descendants without revisiting unrelated paths.
+                if !item.kind.is_scalar() {
+                    current += values[current..]
+                        .partition_point(|descendant| descendant.span.start < item.span.end);
+                }
+            }
+            parent = found.ok_or_else(|| conflict(0, 0, "existing JSON field"))?;
         }
-        Ok(item)
+        Ok(&values[parent])
     }
 }
