@@ -119,9 +119,28 @@ pub struct ResolvedBindings {
 #[non_exhaustive]
 pub enum RemoteError {
     /// The endpoint was unreachable / the request failed at the transport layer.
+    ///
+    /// The text is the host transport's own message: it is data the host supplied,
+    /// not a structure this engine can inspect, so it stays text.
     Transport(String),
     /// The endpoint responded, but the body could not be decoded into bindings.
+    ///
+    /// The text is the host's or the endpoint's own message: data supplied by the
+    /// host, kept as text. A failure this engine decoded itself is
+    /// [`Self::ResultsDecode`] or [`Self::Forwarded`], which keep their native cause.
     Decode(String),
+    /// The endpoint answered with a SPARQL-results JSON document this engine refused
+    /// to decode. Keeps the native refusal rather than its rendering.
+    ResultsDecode {
+        /// The service IRI whose response was refused.
+        endpoint: String,
+        /// The original grammar, format or language-tag refusal.
+        cause: Box<ResultsDecodeCause>,
+    },
+    /// The in-process evaluation of the forwarded body failed with an error that has no
+    /// remote-specific classification. Keeps the original [`EvalError`]; `SILENT`
+    /// treats it as an undecodable answer, which is what the outer query observes.
+    Forwarded(Box<EvalError>),
     /// Federation is disabled for this source.
     Disabled,
     /// No source is configured that could reach this endpoint: the engine was given
@@ -130,6 +149,8 @@ pub enum RemoteError {
     ///
     /// Without `SILENT` this is [`EvalError::ServiceUnconfigured`], the same error as
     /// evaluating a `SERVICE` with no source at all.
+    ///
+    /// The text is the host's own explanation, kept as text.
     Unconfigured(String),
     /// The engine was given no remote query source at all, so there was nowhere to
     /// send the request. Raised by the engine itself, never by a resolver.
@@ -234,10 +255,87 @@ pub enum RemoteError {
     },
 }
 
+/// The native refusal of a SPARQL-results JSON document, as far as the JSON decoder can
+/// raise one. Every payload is the decoder's own value, kept so a reader inspects the
+/// grammar position, the refused token or the language-tag production directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResultsDecodeCause {
+    /// The JSON grammar refused the document at a byte offset.
+    Json(purrdf_lex::json::Error),
+    /// The document is JSON but violates the results grammar.
+    Format(purrdf_sparql_results::ReadRefusal),
+    /// A literal carries a language tag the grammar refuses.
+    LanguageTag {
+        /// The results format being decoded.
+        format: &'static str,
+        /// The rejected tag, verbatim.
+        language: String,
+        /// The production that refused it.
+        cause: purrdf_iri::langtag::LanguageTagError,
+    },
+}
+
+impl ResultsDecodeCause {
+    /// Keep the native refusal of a decoder error, or `None` when it is not one the JSON
+    /// decoder raises for a malformed document.
+    pub(crate) fn from_error(error: &purrdf_sparql_results::Error) -> Option<Self> {
+        match error {
+            purrdf_sparql_results::Error::Json(cause) => Some(Self::Json(*cause)),
+            purrdf_sparql_results::Error::Format(cause) => Some(Self::Format(cause.clone())),
+            purrdf_sparql_results::Error::LanguageTag {
+                format,
+                language,
+                cause,
+            } => Some(Self::LanguageTag {
+                format,
+                language: language.clone(),
+                cause: *cause,
+            }),
+            _ => None,
+        }
+    }
+
+    fn to_error(&self) -> purrdf_sparql_results::Error {
+        match self {
+            Self::Json(cause) => purrdf_sparql_results::Error::Json(*cause),
+            Self::Format(cause) => purrdf_sparql_results::Error::Format(cause.clone()),
+            Self::LanguageTag {
+                format,
+                language,
+                cause,
+            } => purrdf_sparql_results::Error::LanguageTag {
+                format,
+                language: language.clone(),
+                cause: *cause,
+            },
+        }
+    }
+}
+
+impl core::fmt::Display for ResultsDecodeCause {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&self.to_error(), f)
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ResultsDecodeCause {
+    purrdf_hash::error_visit! {
+        Json(cause) => "service-results-json" { "cause" => Cause(cause) },
+        Format(cause) => "service-results-format" { "cause" => Cause(cause) },
+        LanguageTag { format, language, cause } => "service-results-language-tag" {
+            "format" => Code(format), "language" => Text(language), "cause" => Cause(cause),
+        },
+    }
+}
+
 impl purrdf_hash::error::StructuredError for RemoteError {
     purrdf_hash::error_visit! {
         Transport(message) => "service-transport" { "message" => Message(message) },
         Decode(message) => "service-decode" { "message" => Message(message) },
+        ResultsDecode { endpoint, cause } => "service-results-decode" {
+            "endpoint" => Iri(endpoint), "cause" => Cause(&**cause),
+        },
+        Forwarded(error) => "service-forwarded-evaluation" { "cause" => Cause(&**error) },
         Disabled => "service-disabled" {},
         Unconfigured(message) => "service-unconfigured" { "message" => Message(message) },
         NoSource => "service-no-source" {},
@@ -267,6 +365,10 @@ impl core::fmt::Display for RemoteError {
         match self {
             Self::Transport(m) => write!(f, "transport: {m}"),
             Self::Decode(m) => write!(f, "decode: {m}"),
+            Self::ResultsDecode { endpoint, cause } => {
+                write!(f, "decode: SPARQL-results JSON from <{endpoint}>: {cause}")
+            }
+            Self::Forwarded(error) => write!(f, "decode: {error}"),
             Self::Disabled => write!(f, "federation disabled"),
             Self::Unconfigured(m) => write!(f, "{m}"),
             Self::NoSource => write!(f, "no remote query source configured"),
@@ -788,7 +890,9 @@ impl RetainedServiceFailure {
     }
     fn silenced_kind(&self) -> purrdf_core::SilencedKind {
         match self.error.error() {
-            RemoteError::Decode(_) => purrdf_core::SilencedKind::Decode,
+            RemoteError::Decode(_)
+            | RemoteError::ResultsDecode { .. }
+            | RemoteError::Forwarded(_) => purrdf_core::SilencedKind::Decode,
             RemoteError::Disabled => purrdf_core::SilencedKind::Disabled,
             RemoteError::Unconfigured(_) | RemoteError::NoSource => {
                 purrdf_core::SilencedKind::Unconfigured
@@ -2149,8 +2253,7 @@ fn remote_error_for(error: EvalError) -> RemoteError {
             RemoteError::UnknownStackFloor { construct, cause }
         }
         EvalError::HostStackExhausted { construct } => RemoteError::HostStackExhausted(construct),
-        EvalError::RetainedServiceFailure(error) => RemoteError::Decode(error.to_string()),
-        other => RemoteError::Decode(other.to_string()),
+        other => RemoteError::Forwarded(Box::new(other)),
     }
 }
 
@@ -2266,13 +2369,10 @@ fn service_evaluation_error(
                         workspace,
                     )
                 }
-                crate::engine::EvaluationFailure::Evaluation(error) => {
-                    AdmittedRemoteError::message(
-                        purrdf_core::SilencedKind::Decode,
-                        error,
-                        workspace,
-                    )
-                }
+                crate::engine::EvaluationFailure::Evaluation(error) => AdmittedRemoteError::native(
+                    RemoteError::Forwarded(Box::new(error)),
+                    crate::workspace::LexicalFrame::new(workspace),
+                ),
             };
             match result {
                 Ok(error) => ServiceResolutionError::Invocation(error),

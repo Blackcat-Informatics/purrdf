@@ -1084,17 +1084,30 @@ impl<T: HttpExchange> HttpRemoteQuerySource<T> {
                     ));
                 }
 
-                let live = frame.admitted_bytes();
-                let text = Memory::resume(&mut frame, live)
-                    .format(&format_args!(
-                        "SPARQL-results JSON from <{endpoint}>: {error}"
-                    ))
-                    .map_err(|error| frame.storage_error(error, "SERVICE JSON diagnostic"))?;
+                let remote = match crate::remote::ResultsDecodeCause::from_error(&error) {
+                    Some(cause) => RemoteError::ResultsDecode {
+                        endpoint: endpoint.to_string(),
+                        cause: Box::new(cause),
+                    },
+                    None => {
+                        // The JSON decoder raises no other lexical refusal for a
+                        // malformed document; an unnamed one keeps its rendering.
+                        let live = frame.admitted_bytes();
+                        let text = Memory::resume(&mut frame, live)
+                            .format(&format_args!(
+                                "SPARQL-results JSON from <{endpoint}>: {error}"
+                            ))
+                            .map_err(|error| {
+                                frame.storage_error(error, "SERVICE JSON diagnostic")
+                            })?;
+                        RemoteError::Decode(text)
+                    }
+                };
                 drop(error);
                 // Decoder error scratch has died; a conservative original
                 // grant remains until the retained invocation diagnostic dies.
                 return Err(ServiceResolutionError::Invocation(
-                    AdmittedRemoteError::native(RemoteError::Decode(text), frame)?,
+                    AdmittedRemoteError::native(remote, frame)?,
                 ));
             }
         };

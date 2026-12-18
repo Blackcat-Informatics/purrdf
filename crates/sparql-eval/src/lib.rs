@@ -349,8 +349,8 @@ pub use path_relation::{
 };
 pub use remote::{
     AdmittedRemoteError, AdmittedResolvedBindings, RemoteError, ResolvedBindings,
-    RetainedServiceFailure, ServiceBuildError, ServiceRequest, ServiceResolutionError,
-    ServiceResolver, ServiceWorkspaceCertificate,
+    ResultsDecodeCause, RetainedServiceFailure, ServiceBuildError, ServiceRequest,
+    ServiceResolutionError, ServiceResolver, ServiceWorkspaceCertificate,
 };
 pub use remote_http::{
     AdmittedHttpBody, DocumentDecoder, HttpExchange, HttpExchangeRequest, HttpFailure,

@@ -1298,6 +1298,8 @@ impl EvalError {
             }
             cause @ (RemoteError::Transport(_)
             | RemoteError::Decode(_)
+            | RemoteError::ResultsDecode { .. }
+            | RemoteError::Forwarded(_)
             | RemoteError::Disabled
             | RemoteError::OpaqueRedirect { .. }
             | RemoteError::Governed(_)
@@ -1368,6 +1370,8 @@ mod tests {
             match &cause {
                 RemoteError::Transport(_)
                 | RemoteError::Decode(_)
+                | RemoteError::ResultsDecode { .. }
+                | RemoteError::Forwarded(_)
                 | RemoteError::Disabled
                 | RemoteError::Unconfigured(_)
                 | RemoteError::NoSource

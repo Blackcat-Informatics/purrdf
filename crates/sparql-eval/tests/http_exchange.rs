@@ -22,8 +22,8 @@ use purrdf_sparql_eval::{
     CancellationFlag, GraphResolveRequest, GraphResolver, HttpExchange, HttpExchangeRequest,
     HttpFailure, HttpGraphResolver, HttpMethod, HttpOutcome, HttpRemoteQuerySource, HttpResponse,
     HttpStatus, LoadError, NativeSparqlEngine, QueryGovernors, QueryOptions, RemoteError,
-    SecureHostNetworkProfileV1, ServiceCapabilities, ServiceCapability, ServiceCatalog,
-    ServiceProfile, ServiceRequest, ServiceResolver, StopSignal,
+    ResultsDecodeCause, SecureHostNetworkProfileV1, ServiceCapabilities, ServiceCapability,
+    ServiceCatalog, ServiceProfile, ServiceRequest, ServiceResolver, StopSignal,
 };
 
 const PREDICATE: &str = "http://example.org/body";
@@ -455,6 +455,53 @@ fn each_host_failure_is_its_typed_error_for_service_and_load() {
         assert_eq!(service(&source, "https://open.example/sparql"), Ok(1));
         assert!(load(&graphs, "https://open.example/doc").is_ok());
     }
+}
+
+/// A results document the endpoint answered that is not JSON is refused with the
+/// decoder's own refusal, not with its rendering: the offset and the kind stay readable
+/// and the presentation text is unchanged. A well-formed answer from the same host still
+/// decodes.
+#[test]
+fn an_undecodable_results_document_keeps_the_decoders_native_refusal() {
+    let host = Host::new(vec![
+        (
+            "https://open.example/garbled",
+            Route::Document {
+                body: b"not json",
+                content_type: None,
+                final_url: None,
+            },
+        ),
+        (
+            "https://open.example/sparql",
+            Route::Document {
+                body: RESULTS,
+                content_type: None,
+                final_url: None,
+            },
+        ),
+    ]);
+    let source = HttpRemoteQuerySource::new(&host);
+    let refused = service(&source, "https://open.example/garbled").expect_err("refused");
+    let RemoteError::ResultsDecode { endpoint, cause } = &refused else {
+        panic!("expected a results decode refusal, got {refused:?}");
+    };
+    assert_eq!(endpoint, "https://open.example/garbled");
+    let ResultsDecodeCause::Json(json) = &**cause else {
+        panic!("expected the JSON grammar refusal, got {cause:?}");
+    };
+    assert_eq!(json.offset(), 0);
+    assert!(
+        matches!(json.kind(), purrdf_lex::json::ErrorKind::Expected(_)),
+        "{json:?}"
+    );
+    assert!(
+        refused
+            .to_string()
+            .starts_with("decode: SPARQL-results JSON from <https://open.example/garbled>: "),
+        "{refused}"
+    );
+    assert_eq!(service(&source, "https://open.example/sparql"), Ok(1));
 }
 
 /// An opaque redirect has no status to read, so neither operation guesses: `SERVICE`
