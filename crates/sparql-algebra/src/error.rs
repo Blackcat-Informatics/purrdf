@@ -117,6 +117,14 @@ pub enum ParseError {
         /// Byte offset of the aggregate call (best-effort).
         at: usize,
     },
+    /// A byte offset cannot be expressed as a source position because the line it
+    /// ends is longer than the position type admits.
+    Position {
+        /// The original position refusal.
+        cause: purrdf_iri::PositionError,
+        /// Byte offset the position was requested for.
+        at: usize,
+    },
     /// Well-formed SPARQL that uses a construct outside this crate's in-scope
     /// subset. Carries the name of the unsupported feature.
     Unsupported(String),
@@ -161,6 +169,9 @@ impl purrdf_hash::error::StructuredError for ParseError {
             "reason" => Text(reason), "at" => ByteCount(*at as u128),
         },
         Aggregate { cause, at } => "sparql-parse-aggregate" {
+            "cause" => Cause(cause), "at" => ByteCount(*at as u128),
+        },
+        Position { cause, at } => "sparql-parse-position" {
             "cause" => Cause(cause), "at" => ByteCount(*at as u128),
         },
         Unsupported(feature) => "sparql-parse-unsupported" { "feature" => Text(feature) },
@@ -331,6 +342,25 @@ impl ParseError {
                     memory.collect(native_values)
                 }?,
             ),
+            Self::Position { cause, at } => (
+                "sparql-parse-position",
+                "SPARQL syntax error at byte {at}: {reason}",
+                {
+                    let native_values = [
+                        DiagnosticParameter::try_new_with_memory(
+                            "at",
+                            Unsigned(*at as u64),
+                            memory,
+                        )?,
+                        DiagnosticParameter::try_new_with_memory(
+                            "reason",
+                            Text(memory.format(cause)?),
+                            memory,
+                        )?,
+                    ];
+                    memory.collect(native_values)
+                }?,
+            ),
             Self::Unsupported(feature) => (
                 "sparql-parse-unsupported",
                 "unsupported SPARQL construct: {feature} is outside the SPARQL 1.2 \
@@ -424,6 +454,7 @@ impl ParseError {
             ),
             Self::CdtArity { iri, .. } => Some(iri.capacity()),
             Self::Aggregate { cause, .. } => Some(cause.owned_text_bytes()),
+            Self::Position { .. } => Some(0),
         }
     }
 
@@ -451,7 +482,8 @@ impl ParseError {
             Self::Lex { at, .. }
             | Self::Syntax { at, .. }
             | Self::CdtArity { at, .. }
-            | Self::Aggregate { at, .. } => Some(*at),
+            | Self::Aggregate { at, .. }
+            | Self::Position { at, .. } => Some(*at),
             Self::Unsupported(_) | Self::Iri { .. } | Self::Storage(_) => None,
         }
     }
@@ -513,6 +545,7 @@ impl fmt::Display for ParseError {
             Self::Lex { reason, at } => write!(f, "SPARQL lex error at byte {at}: {reason}"),
             Self::Syntax { reason, at } => write!(f, "SPARQL syntax error at byte {at}: {reason}"),
             Self::Aggregate { cause, at } => write!(f, "SPARQL syntax error at byte {at}: {cause}"),
+            Self::Position { cause, at } => write!(f, "SPARQL syntax error at byte {at}: {cause}"),
             Self::Unsupported(feature) => write!(
                 f,
                 "unsupported SPARQL construct: {feature} is outside the SPARQL 1.2 query language this processor implements"
@@ -550,6 +583,7 @@ impl std::error::Error for ParseError {
             Self::Lex { reason, at: _ } => Some(reason),
             Self::Iri { reason, lexical: _ } => Some(reason),
             Self::Aggregate { cause, at: _ } => Some(cause),
+            Self::Position { cause, at: _ } => Some(cause),
             Self::Syntax { reason: _, at: _ }
             | Self::Unsupported(_)
             | Self::CdtArity {
@@ -604,6 +638,14 @@ mod tests {
                 },
                 "sparql-parse-cdt-arity",
                 "SPARQL syntax error at byte 7: <http://example.org/function> takes exactly 2 arguments, not 1",
+            ),
+            (
+                ParseError::Position {
+                    cause: purrdf_iri::PositionError::ColumnLimit,
+                    at: 3,
+                },
+                "sparql-parse-position",
+                "SPARQL syntax error at byte 3: source column exceeds u32::MAX",
             ),
         ];
         for (error, identity, english) in errors {

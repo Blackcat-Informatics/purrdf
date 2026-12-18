@@ -2118,10 +2118,10 @@ pub(crate) fn finish_user_function<D: DatasetView + Sync>(
         }
         // The declaration parser pairs `kind` with the matching body form, so a
         // mismatch is an internal invariant violation, not user input.
-        (kind, outcome) => {
-            return Err(EvalError::internal(format!(
-                "SHACL-AF function <{iri}> body kind {kind:?} produced {outcome:?}"
-            )));
+        _ => {
+            return Err(EvalError::Invariant(
+                crate::error::EvaluatorInvariant::FunctionBodyOutcomeMismatch,
+            ));
         }
     };
 

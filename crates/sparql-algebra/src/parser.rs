@@ -1522,7 +1522,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
         let index = LineIndex::new_with_memory(self.src, self.memory)?;
         let position = index.try_locate(self.src, at);
         index.release_with_memory(self.memory)?;
-        let position = position.map_err(|error| native_syntax(&error, at, self.memory))?;
+        let position = position.map_err(|cause| ParseError::Position { cause, at })?;
         Ok(BaseOrigin::Directive {
             line: position.line,
             column: position.column,
