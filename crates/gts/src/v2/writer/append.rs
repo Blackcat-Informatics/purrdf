@@ -299,8 +299,9 @@ pub enum DedicatedAppend<W> {
 /// the minimal header followed by at least one item, and
 /// [`CheckedAppendError::DedicatedIncomplete`] when an item after that header
 /// is incomplete or malformed, and [`CheckedAppendError::DedicatedSegments`]
-/// when one is another header or a resync opener; none writes. A read or allocation error
-/// leaves the sink untouched. A write that does not end at the observed end
+/// when one is another header or a resync opener; none writes. An item deeper
+/// than the format admits returns [`CheckedAppendError::Structural`] before any
+/// byte is written. A read or allocation error leaves the sink untouched. A write that does not end at the observed end
 /// plus the segment length returns a write error carrying a
 /// [`super::DisplacedAppend`] with the reported end.
 #[expect(
@@ -325,7 +326,8 @@ pub fn append_dedicated_checked<W: Write>(
     if segment.len() <= header.len() || !segment.starts_with(header) {
         return Err(CheckedAppendError::DedicatedOpener);
     }
-    if check(segment, false, None).map_err(CheckedAppendError::Structural)?
+    if check(segment, false, None, crate::v2::NESTING_LIMIT)
+        .map_err(CheckedAppendError::Structural)?
         != AppendOutcome::Appended
     {
         return Err(CheckedAppendError::DedicatedIncomplete);
@@ -339,8 +341,8 @@ pub fn append_dedicated_checked<W: Write>(
     }) {
         return Err(CheckedAppendError::SourceExtent);
     }
-    let outcome =
-        check(&bytes, source_failure.is_some(), None).map_err(CheckedAppendError::Structural)?;
+    let outcome = check(&bytes, source_failure.is_some(), None, bytes.len())
+        .map_err(CheckedAppendError::Structural)?;
     // A failed source read leaves the prefix unverified, whatever the
     // structural walk of the bytes that arrived concludes: nothing is written.
     let admitted = matches!(
@@ -519,7 +521,7 @@ fn checked_open<W: Write>(
     let mut hash = source_failure
         .is_none()
         .then(|| Hasher::new_derive_key(UNIT_CONTEXT));
-    let outcome = check(&bytes, source_failure.is_some(), hash.as_mut())
+    let outcome = check(&bytes, source_failure.is_some(), hash.as_mut(), bytes.len())
         .map_err(CheckedAppendError::Structural)?;
     if matches!(
         outcome,
@@ -694,11 +696,11 @@ fn read_tail(
 /// delimits.
 fn opens_another_segment(segment: &[u8]) -> bool {
     let registry = crate::v2::snapshot::transport::REGISTRY;
-    let Ok(Some(opener)) = Item::first(segment) else {
+    let Ok(Some(opener)) = first_item(segment) else {
         return false;
     };
     let mut rest = &segment[opener.bytes().len()..];
-    while let Ok(Some(item)) = Item::first(rest) {
+    while let Ok(Some(item)) = first_item(rest) {
         if matches!(
             item.classify(registry),
             Ok(ItemKind::Header | ItemKind::Resync)
@@ -717,10 +719,14 @@ fn tear(damage: Option<FramingDamage>) -> Option<u64> {
     }
 }
 
+/// Walks `bytes` item by item. `max_depth` bounds every item after the
+/// opener: a supplied segment is held to the format's nesting bound, so an
+/// item the reader refuses for its depth is refused before any byte is written.
 fn check(
     bytes: &[u8],
     read_failed: bool,
     mut hash: Option<&mut Hasher>,
+    max_depth: usize,
 ) -> Result<AppendOutcome, StructuralError> {
     use AppendOutcome::{Appended, AppendedResync, RefusedGeneration, RefusedRead};
     let terminal = if read_failed { RefusedRead } else { Appended };
@@ -729,7 +735,7 @@ fn check(
     } else {
         AppendedResync
     };
-    let opener = match Item::first(bytes) {
+    let opener = match first_item(bytes) {
         Ok(Some(opener)) => opener,
         Ok(None) => return Ok(terminal),
         Err(error) => {
@@ -751,9 +757,7 @@ fn check(
     let mut offset = opener.bytes().len() as u64;
     hash_bytes(hash.as_deref_mut(), opener.bytes());
     let end = bytes.len() as u64;
-    let limits = Limits {
-        max_depth: bytes.len(),
-    };
+    let limits = Limits { max_depth };
     loop {
         match StructuralRange::scan(&mut source, offset, end, limits) {
             Ok(Some(item)) => {
@@ -824,4 +828,10 @@ fn partial_opener(bytes: &[u8]) -> Result<bool, StructuralError> {
         }
     }
     Ok(true)
+}
+
+/// Delimits an item of a supplied segment under the format's nesting bound, so
+/// an item the reader refuses for its depth is refused before any byte is written.
+fn first_item(bytes: &[u8]) -> Result<Option<Item<'_>>, StructuralError> {
+    Item::first_with_depth(bytes, crate::v2::NESTING_LIMIT)
 }

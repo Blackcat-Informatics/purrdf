@@ -222,3 +222,17 @@ covers escaped output. A refusal retains the field pointer and its native
 cause for inspection before rendering. Absolute IRI validation scans the
 borrowed text. A choice between a URL and another representation uses the
 allocation-free lexical verdict, so it needs no diagnostic storage.
+
+## Rete dump export
+
+The export keeps one vector with an entry per term of the import, the
+blank-node ordinal, and one work stack. Only the terms a selected statement
+uses are spelled: a triple term is written from its components by walking the
+work stack, so nesting costs stack entries and no machine recursion, and
+nesting past `RETE_MAX_TRIPLE_TERM_DEPTH` is refused. A triple term used by
+several statements is spelled again for each, which costs time proportional to
+the bytes written and saves a cached string per triple term of the import. The
+dump grows through a sink that checks the caller's byte limit and reserves
+fallibly before it appends, so a refusal keeps its cause and an export that
+passes the limit returns no dump. A selection that names few graphs still scans
+every line of the import once.

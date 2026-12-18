@@ -283,11 +283,16 @@ The passive observed-defect controls use the unchanged
 `P1/marks-observed-judged-by-nothing.count-1.bin`,
 `P1/marks-observed-judged-by-nothing.count-7.bin` and
 `P1/marks-observed-on-scope.bin` cases from the same pin.
-The structural closing index fixtures `P7/idx-structural-index.json`,
-`P7/idx-structural-index.index.bin`, `P7/idx-structural-index.structural.bin`,
-`P7/idx-structural-index.v1-header.bin` and `P7/admission.json` are byte copies
-from the [revision d2f278cc](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/vectors/v2/P7),
-checked against its `vectors/v2/SHA256SUMS`. The frame follows
+The structural closing index fixtures `P7/idx-structural-index.index.bin`,
+`P7/idx-structural-index.structural.bin` and `P7/idx-structural-index.v1-header.bin`
+are byte copies from the [revision d2f278cc](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/vectors/v2/P7),
+and are identical at [revision 49b83964](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P7).
+The JSON fixtures `P7/idx-structural-index.json` and `P7/admission.json` are byte
+copies from the [revision 49b83964](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P7);
+revision d2f278cc holds different bytes for both. The whole-read admission rows read
+`P8/snapshot-recipient/publication.bin` and `P8/snapshot-recipient/materials.json`, byte
+copies from the [revision 49b83964](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P8/snapshot-recipient),
+checked against its `SHA256SUMS`. The frame follows
 [P5 section 4.1a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P5.md#41a-the-structural_index-frame).
 The certification admission cases `P11/admission.json` and the matching
 `P11/INDEX.md` are byte copies from the same revision, checked against the same
@@ -296,6 +301,11 @@ digest list. The generic carrier checks follow
 and dedicated appends follow
 [P1 section 2.1a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P1.md#21a-growing-a-file).
 The payload reference fixtures `P1/payload-reference.*` are byte copies from the [revision 785dbb14](https://github.com/Blackcat-Informatics/gmeow-gts/tree/785dbb14/vectors/v2/P1), checked against its `vectors/v2/SHA256SUMS`. The grammar and resolution follow P1 section 3.1a, the direct payload store and reference lookup follow P7 sections 3.8 and 3.9, and repair follows P5 section 7.2 at the same revision.
+The nesting fixtures `P1/nesting-wire.*` and `P1/nesting-payload.*` are byte copies
+from the [revision 5bcd04b0](https://github.com/Blackcat-Informatics/gmeow-gts/tree/5bcd04b02d8692021cf5b858d3981a6543700723/vectors/v2/P1).
+The depth bound and its refusal follow
+[P1 section 6.3a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/5bcd04b02d8692021cf5b858d3981a6543700723/docs/v2/P1.md#63a-nesting-depth)
+at the same revision.
 The native publication fixtures in `crates/gts/tests/fixtures/v2/proposals/snapshot-publication`
 come verbatim from the [publication corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/837b112b33694dae8951dab5ef367c5ae27a321e/vectors/v2/proposals/snapshot-publication).
 Publication, catalog selection, P4 ranges and signed assertion segments follow
@@ -832,3 +842,75 @@ lists each such difference with its reason and fails when a listed vector starts
 to agree or an unlisted one disagrees. The 68 `sigalg-*` vectors state a
 protected-header grammar that version 1 of the GTS specification does not
 contain; they are outside the conformance statement. `basic.json` agrees.
+
+## External embedding corpus (`glove-25-angular`)
+
+Vector-retrieval measurement on independent data uses the ANN-Benchmarks
+dataset `glove-25-angular`. It is fetched on demand to a path outside the
+repository and is never committed; only its pins are recorded here.
+
+| Field | Value |
+|---|---|
+| Source | `http://ann-benchmarks.com/glove-25-angular.hdf5`, 127,359,688 bytes |
+| Producer | ANN-Benchmarks, revision `2e081ad32c1eccab72dcb739ad886c310b90f715` (`ann_benchmarks/datasets.py`, function `glove`); the host object has ETag `"01faaa6b417718d616658a8c867c54ae-16"` and Last-Modified 2024-12-09 01:22:30 GMT |
+| Embeddings | GloVe Twitter 27B, 25 dimensions (`glove.twitter.27B.zip`, member `glove.twitter.27B.25d.txt`), Stanford NLP |
+| Licence | Embeddings: Public Domain Dedication and License v1.0 (`http://www.opendatacommons.org/licenses/pddl/1.0/`), as stated for the pre-trained word vectors on the GloVe project page. Producer code: MIT |
+| Metric | angular (cosine distance); the stored vectors are the raw GloVe values, not unit-normalized |
+| Precision | `float32` rows, 25 columns |
+| Split | `train` 1,183,514 rows; `test` 10,000 held-out queries, disjoint from `train` and in the same embedding space |
+| Ground truth | `neighbors` (10,000 x 100, `int32` row indexes into `train`) and `distances` (10,000 x 100, `float32`) computed by the producer by exhaustive search, independently of this repository |
+| Row identifiers | the zero-based row index into `train`; the dataset carries no tokens |
+| Fetched | 2026-12-17T19:06:02Z |
+
+Digests (SHA-256):
+
+| Object | Digest |
+|---|---|
+| whole HDF5 file | `51004cb0ae962159f0db507a51fec2b395de14b166f55976c89f16bd2f8b6391` |
+| `train` (little-endian raw) | `5879d463108e602b81f2fb431db209d4f6500d55103d8aac063a20978d2ab634` |
+| `test` (little-endian raw) | `35099372ca1f558233bda0f455996b0d8e7988215068fc5f4584ffd49082a08d` |
+| `neighbors` (little-endian raw) | `bf8f64eaa52fd9510d24fe760c0f9b45e0d6ebea742df956f2b9884600815ba2` |
+| `distances` (little-endian raw) | `2b4a1e04c1e99ab73d5695acbc5a0f3965a1fd018025951a99d334a57281039f` |
+
+The raw digests are of the bytes `h5dump -b LE -d /<name> -o <file>` writes.
+The same digests are committed as `crates/bench/pins/glove-25-angular.json`, the
+file the `vector-lane` command reads and enforces; a fetched file or extracted
+array that differs from it is refused.
+The licence statement was read from an archived copy of the GloVe project page
+and the producer repository's licence; only the technical question was sent to
+those hosts.
+
+## Rete interchange
+
+The rete export and its qualification (`crates/rdf/src/rete_export.rs`,
+`crates/rdf/tests/rete_qualification.rs`, `docs/RETE_INTERCHANGE.md`) follow
+the public specification and command documentation of `caviri/rete` at tag
+`v0.8.1` (`docs/SPEC.md`, `docs/cli.md`, `docs/hosting.md`) and the behaviour
+of the `rete` command built unmodified from that commit. No upstream source
+was copied. The export writes the RDF 1.2 N-Triples and N-Quads term syntax
+through `purrdf_lex::term_syntax`.
+
+## Independent engines for the community corpus
+
+The community corpus is run through Apache Jena and pySHACL as separate
+processes, fetched by digest into an ignored arena and never vendored. The
+acquisition refuses an artifact whose SHA-256 differs from the one recorded in
+`corpora/community/engines/pins.json` and verifies the Jena archive signature
+against the pinned signer.
+
+| Artifact | Licence | SHA-256 |
+|---|---|---|
+| Apache Jena 6.2.0 binary archive | Apache-2.0 | `14c12ef4aa2f0078a473be4b10b015e0e0b85e767d6867e8581679de8fec3f6e` |
+| Eclipse Temurin JDK 21.0.12+8, linux x64 | GPL-2.0-only with Classpath-exception-2.0 | `e4446ff06a276155697597cc0f1b15da004ff083f4964a35271ecee567177370` |
+| pySHACL 0.40.1, RDFLib 7.6.0 and OWL-RL 7.6.2 hash lock | Apache-2.0, BSD-3-Clause, W3C Software Notice and License | `640d0f88d19e46c6c272af87ce22904bdc0105913b71c7ec119e8d950c6446c9` |
+
+The pin file records the Jena signature, the Apache release keys and the digest of
+the hash lock. The lock file records the SHA-256 of each of its wheels. The
+specification clauses behind each triage entry are the SHACL Recommendation and the
+SPARQL 1.1 Query Language Recommendation.
+[Apache Jena 6.2.0 distribution](https://archive.apache.org/dist/jena/binaries/apache-jena-6.2.0.tar.gz) ·
+[Apache Jena release keys](https://downloads.apache.org/jena/KEYS) ·
+[Temurin 21.0.12+8 release](https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.12%2B8) ·
+[pySHACL](https://pypi.org/project/pyshacl/0.40.1/) ·
+[RDFLib](https://pypi.org/project/rdflib/7.6.0/) ·
+[OWL-RL](https://pypi.org/project/owlrl/7.6.2/)

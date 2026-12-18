@@ -112,7 +112,9 @@ impl<'keys> ForwardWork<'keys> {
     /// to the decision of the frame.
     ///
     /// # Errors
-    /// [`ReadFailure::Stopped`] at a failed debit or an observed signal.
+    /// [`ReadFailure::Stopped`] at a failed debit or an observed signal. A
+    /// refused allocation or another record failure is returned as the record
+    /// checks report it; a wire-format failure is left to the decision of the frame.
     pub(super) fn charge_pending(
         &mut self,
         signatures: &SignatureInputs<'_>,
@@ -145,8 +147,12 @@ impl<'keys> ForwardWork<'keys> {
             &scope,
             Some(&mut self.cryptographic),
         ) {
-            Err(stop @ ReadFailure::Stopped(_)) => Err(stop),
-            _ => Ok(()),
+            Ok(_) => Ok(()),
+            // A record that breaks the wire grammar is the frame decision's
+            // finding; every other failure, including a refused allocation or a
+            // stopped credit, is the read's own.
+            Err(ReadFailure::Wire(_)) => Ok(()),
+            Err(failure) => Err(failure),
         }
     }
 }

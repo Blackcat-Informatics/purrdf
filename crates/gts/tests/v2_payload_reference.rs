@@ -234,11 +234,12 @@ fn every_frozen_reference_case_reads_as_specified() {
     let mut judged_cases = 0;
     for case in cases() {
         if case.registry != 3 {
-            // A stated, checked difference. The frozen version-2 record is a
-            // registry-2 reader that does not know storage tag 3, so it leaves
-            // the payload unchecked as an unknown codec. This reader also
-            // states registry 2 but knows the tag, which P1-40b permits, and
-            // verifies the same payload.
+            // The frozen version-2 record states the verdict of a reader that
+            // implements registry version 2 and does not know storage tag 3:
+            // it leaves the payload unchecked as an unknown codec. This crate
+            // has one reader, which implements registry version 3, so that
+            // verdict cannot be executed here. The check below runs the same
+            // bytes through this reader and shows that it verifies them.
             assert_eq!(case.label, "version-2");
             assert_eq!(
                 (
@@ -572,6 +573,28 @@ fn reuse_keeps_every_record_and_identifier_and_shrinks_the_segment() {
     assert!(
         with_filter.lookups < counters.lookups,
         "{with_filter:?} {counters:?}"
+    );
+}
+
+/// A first occurrence the filter answers negatively still costs the probes
+/// that guard its indexing, and the public counter reports them: the filter
+/// avoids the lookup of a repeat, not the table probes of an indexing.
+#[test]
+fn a_negative_filter_answer_still_counts_the_index_probes_of_its_indexing() {
+    let mut writer = SegmentWriter::new_reusing(
+        Vec::new(),
+        PayloadReuse::new(1 << 10, 1 << 22).with_filter(1 << 12),
+    )
+    .unwrap();
+    writer
+        .add_chunked_blob(&noise(300 << 10, 0x5eed), None)
+        .unwrap();
+    let counters = writer.reuse_counters().unwrap();
+    assert_eq!(counters.reused, 0, "every payload is a first occurrence");
+    assert_eq!(counters.filter_false_positives, 0);
+    assert!(
+        counters.lookups >= counters.offered,
+        "each offered payload is probed when it is indexed: {counters:?}"
     );
 }
 

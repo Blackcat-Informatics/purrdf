@@ -4,10 +4,11 @@
 //! The nesting bound of a registry three reader: the frozen wire and payload
 //! vectors, read whole, answer byte for byte as frozen.
 
+#[path = "support/frozen_limits.rs"]
+mod frozen_limits;
+use frozen_limits::frozen_limits;
 use purrdf_gts::v2::forward::{PointChange, ResultCursor, Stream, Tail};
-use purrdf_gts::v2::{
-    Item, ReadCapacity, ReadLimits, ReadWork, SignatureInputs, read_second_only_with_file_outcome,
-};
+use purrdf_gts::v2::{Item, ReadCapacity, SignatureInputs, read_second_only_with_file_outcome};
 
 const WIRE: &str = include_str!("fixtures/v2/P1/nesting-wire.json");
 const PAYLOAD: &str = include_str!("fixtures/v2/P1/nesting-payload.json");
@@ -18,15 +19,6 @@ fn input(name: &str) -> Vec<u8> {
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap()
-}
-
-fn frozen_limits() -> ReadLimits {
-    let mut limits = ReadLimits::default();
-    limits.work = ReadWork {
-        labelling_units: u64::MAX,
-        cryptographic_units: u64::MAX,
-    };
-    limits
 }
 
 fn item_at(record: &[u8], at: usize) -> &[u8] {
@@ -95,10 +87,6 @@ fn the_payload_nesting_bound_reads_as_frozen() {
 /// file as its place.
 const NESTING_FINDING: [u8; 10] = [0x87, 0x14, 0x82, 0x02, 0x18, 0x64, 0x81, 0x01, 0x81, 0x01];
 
-fn contains(record: &[u8], needle: &[u8]) -> bool {
-    record.windows(needle.len()).any(|window| window == needle)
-}
-
 /// The forward stream ends the read at the first item at depth 1025 exactly
 /// where the whole read does, with the same refused byte and the same end of
 /// the readable bytes, whatever the size of the chunks it is fed, and reads
@@ -145,7 +133,10 @@ fn the_forward_nesting_bound_refuses_where_the_whole_read_refuses() {
                     tail = value;
                 }
             }
-            if contains(&frozen, &NESTING_FINDING) {
+            if frozen
+                .windows(NESTING_FINDING.len())
+                .any(|window| window == NESTING_FINDING)
+            {
                 let Some(Tail::NestingDepth {
                     offset,
                     boundary,
@@ -168,7 +159,10 @@ fn the_forward_nesting_bound_refuses_where_the_whole_read_refuses() {
                 );
             }
         }
-        if contains(&frozen, &NESTING_FINDING) {
+        if frozen
+            .windows(NESTING_FINDING.len())
+            .any(|window| window == NESTING_FINDING)
+        {
             refused += 1;
         } else {
             accepted += 1;
@@ -347,4 +341,164 @@ fn a_count_mismatch_decided_after_the_walk_does_not_precede_the_depth_refusal() 
         outcome("nesting-payload.plain-1024-accepted.bin"),
         (false, true)
     );
+}
+
+/// P1 section 6.3a, form 2: a forward read folds each frame of the payload
+/// vectors as the whole read does, in every chunking, so a payload with an
+/// item at depth 1025 is opaque with `exceeds_capacity` in both and the
+/// vectors at depth 1024 and 1023 fold.
+#[test]
+fn the_forward_payload_bound_folds_as_the_whole_read_folds() {
+    use purrdf_gts::v2::forward::{Event, FrameFold, OpaqueReason};
+    use purrdf_gts::v2::{ReadCapacity, ReadGraph};
+    let vectors = purrdf_lex::json::read(PAYLOAD).unwrap();
+    let mut refused = 0;
+    for case in vectors["cases"].as_array().unwrap() {
+        let label = case["label"].as_str().unwrap();
+        let bytes = input(case["input_file"].as_str().unwrap());
+        let ReadGraph::Second(graph) =
+            purrdf_gts::v2::read(&bytes, ReadCapacity::default()).unwrap()
+        else {
+            panic!("{label}: a generation 2 file")
+        };
+        let whole: Vec<FrameFold> = graph.frame_wire.iter().map(|wire| wire.fold).collect();
+        for chunk in [1, 7, bytes.len()] {
+            let mut stream = Stream::new(ReadCapacity::default());
+            let mut folds = Vec::new();
+            for part in bytes.chunks(chunk) {
+                stream
+                    .feed(part, |event| {
+                        if let Event::Fold(frame) = event {
+                            folds.push(frame.state);
+                        }
+                    })
+                    .unwrap();
+            }
+            assert_eq!(folds, whole, "{label}: chunks of {chunk}");
+        }
+        refused += whole
+            .iter()
+            .filter(|fold| **fold == FrameFold::Opaque(OpaqueReason::ExceedsCapacity))
+            .count();
+    }
+    assert_eq!(refused, 2, "the plain and the compressed 1025 vectors");
+}
+
+/// A segment whose one frame has a broken link, so framing is lost there,
+/// followed by `held`: the item that the lookahead of the loss reads.
+fn lost_frame_then(held: &[u8]) -> Vec<u8> {
+    let mut writer = purrdf_gts::v2::SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"payload", None).unwrap();
+    let mut bytes = writer.into_inner();
+    // The identifier field starts after the eight bytes that precede it.
+    bytes[11 + 8] ^= 0xff;
+    bytes.extend_from_slice(held);
+    bytes
+}
+
+/// An item of `depth` nested arrays around a zero.
+fn nested(depth: usize) -> Vec<u8> {
+    let mut item = vec![0x81; depth - 1];
+    item.push(0);
+    item
+}
+
+/// Protects P1 section 6.3a in recovery: an item deeper than the bound that
+/// a lost frame's lookahead reads ends the read as a nesting finding, in the
+/// whole read (the refusal names the item's first byte) and in the forward
+/// read (the tail records the depth), not as an error that discards the
+/// read. The neighbour, an item at the bound in the same place, is read.
+#[test]
+fn a_depth_refusal_in_the_lookahead_of_a_loss_is_a_nesting_finding() {
+    let deep = lost_frame_then(&nested(1025));
+    let at_bound = lost_frame_then(&nested(1024));
+    let whole = |bytes: &[u8]| match purrdf_gts::v2::read(bytes, ReadCapacity::default()) {
+        Ok(purrdf_gts::v2::ReadGraph::Second(graph)) => Some(graph.item_refusal),
+        other => panic!("a generation 2 read, not {:?}", other.err()),
+    };
+    assert!(
+        whole(&deep)
+            .flatten()
+            .is_some_and(|refusal| refusal.nesting),
+        "the item at depth 1025 is refused for its depth"
+    );
+    assert!(
+        whole(&at_bound).flatten().is_none(),
+        "the item at depth 1024 is not"
+    );
+    let forward_tail = |bytes: &[u8]| {
+        let mut stream = Stream::new(ReadCapacity::default());
+        stream.feed(bytes, |_| {}).unwrap();
+        let mut cursor = ResultCursor::default();
+        let changes = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+        let mut tail = None;
+        for change in changes.iter() {
+            if let PointChange::Tail(value) = change {
+                tail = value;
+            }
+        }
+        tail
+    };
+    assert!(
+        matches!(
+            forward_tail(&deep),
+            Some(Tail::NestingDepth { count: 1025, .. })
+        ),
+        "the forward read records the depth: {:?}",
+        forward_tail(&deep)
+    );
+    assert!(
+        !matches!(forward_tail(&at_bound), Some(Tail::NestingDepth { .. })),
+        "the item at the bound is read"
+    );
+}
+
+/// The first item of a file is delimited under the format's nesting limit by
+/// the convenience reader exactly as by the bounded reader: an item one level
+/// past the limit is refused as a detection depth at the same offset by both,
+/// and an item exactly at the limit is not refused for its depth by either.
+#[test]
+fn the_convenience_reader_bounds_the_first_item_as_the_bounded_reader_does() {
+    use purrdf_gts::v2::{ReadFailure, ReadLimits, read_with_limits};
+    let mut too_deep = vec![0x81; 1025];
+    too_deep.push(0x1c);
+    let whole = purrdf_gts::v2::read(&too_deep, ReadCapacity::default()).unwrap_err();
+    let bounded = read_with_limits(&too_deep, ReadLimits::default()).unwrap_err();
+    assert_eq!(whole.offset, 1024);
+    assert_eq!(bounded.offset, 1024);
+    let (
+        ReadFailure::DetectionDepth {
+            required: whole_required,
+            limit: whole_limit,
+            ..
+        },
+        ReadFailure::DetectionDepth {
+            required: bounded_required,
+            limit: bounded_limit,
+            ..
+        },
+    ) = (&whole.failure, &bounded.failure)
+    else {
+        panic!("both readers refuse the depth: {whole:?} and {bounded:?}");
+    };
+    assert_eq!(
+        (whole_required, whole_limit),
+        (bounded_required, bounded_limit)
+    );
+    assert_eq!((*whole_required, *whole_limit), (1025, 1024));
+
+    let mut at_limit = vec![0x81; 1023];
+    at_limit.push(0x00);
+    for refusal in [
+        purrdf_gts::v2::read(&at_limit, ReadCapacity::default()).err(),
+        read_with_limits(&at_limit, ReadLimits::default()).err(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        assert!(
+            !matches!(refusal.failure, ReadFailure::DetectionDepth { .. }),
+            "an item at the limit is not refused for its depth: {refusal:?}"
+        );
+    }
 }

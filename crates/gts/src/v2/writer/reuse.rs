@@ -4,7 +4,8 @@
 //! The writer half of same-segment payload references (P1 §3.1a): a
 //! bounded index of earlier direct payloads, compared byte for byte before
 //! a repeat is written as a `stored_reference`, and an optional blocked
-//! Bloom filter that answers most first occurrences without an index probe.
+//! Bloom filter that answers most first occurrences before the lookup of a
+//! repeat.
 
 use std::collections::TryReserveError;
 
@@ -53,7 +54,7 @@ impl PayloadReuse {
     }
 
     /// Consult a cache-blocked Bloom filter of at most `budget` bytes before
-    /// each index probe.
+    /// the lookup of each repeat.
     ///
     /// Each payload sets its bits inside one 64-byte block chosen by a mask
     /// of its digest, so a test reads one cache line. The block count is the
@@ -175,7 +176,9 @@ fn best_hashes(entries: usize, blocks: u64) -> (u32, f64) {
 pub struct ReuseCounters {
     /// Eligible payloads offered to the index.
     pub offered: u64,
-    /// Index probes made; the filter avoids the rest.
+    /// Index probes made: the lookup of a repeat, which the filter avoids for
+    /// a first occurrence, and the probes that guard the indexing of a
+    /// written frame.
     pub lookups: u64,
     /// Payloads written as references.
     pub reused: u64,
@@ -398,6 +401,7 @@ impl ReuseIndex {
             return Ok(None);
         }
         let key = key(frame_type, digest);
+        self.counters.lookups += 1;
         if self.map.contains_key(&key) {
             return Ok(None);
         }
@@ -432,6 +436,7 @@ impl ReuseIndex {
     /// indexed.
     pub(super) fn insert(&mut self, prepared: Prepared, position: u64) {
         let length = prepared.bytes.len() as u64;
+        self.counters.lookups += 1;
         if self.map.contains_key(&prepared.key) {
             return;
         }
@@ -683,21 +688,33 @@ mod tests {
         // the filter answers positive for a key the index lacks.
         let mut absent = held;
         absent[0] ^= 0xff;
+        let before = index.counters().lookups;
         assert_eq!(index.find(FrameType::Chunk, &absent, &payload(8)), None);
         let counters = index.counters();
         assert_eq!(
             (
-                counters.lookups,
+                counters.lookups - before,
                 counters.filter_false_positives,
                 counters.reused
             ),
             (1, 1, 0)
         );
-        // An absent digest whose bits differ is answered without a probe.
-        let mut clear = held;
-        clear[8..].fill(0x5a);
+        // An absent digest whose bits differ is answered without a lookup of
+        // a repeat; indexing the written frame then probes twice, counted.
+        let clear = [0x5a; 32];
+        let before = index.counters().lookups;
         assert_eq!(index.find(FrameType::Chunk, &clear, &payload(7)), None);
-        assert_eq!(index.counters().lookups, 1);
+        assert_eq!(index.counters().lookups, before);
+        let prepared = index
+            .prepare(FrameType::Chunk, &clear, &payload(7))
+            .unwrap()
+            .unwrap();
+        index.insert(prepared, 1);
+        assert_eq!(
+            index.counters().lookups - before,
+            2,
+            "the preparation and the insertion each probe the table, counted"
+        );
         assert_eq!(index.find(FrameType::Chunk, &held, &payload(9)), Some(0));
     }
 }

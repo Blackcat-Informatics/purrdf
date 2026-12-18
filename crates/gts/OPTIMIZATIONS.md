@@ -31,8 +31,11 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   failed item has been seen. Adjacent failed items that hold no marker
   candidate therefore cost their own bytes plus one lookahead, not one
   lookahead each; a failed item that holds a candidate still scans up to the
-  lookahead for its decision. Every decision is made at the same input
-  position, so events and results are unchanged.
+  lookahead for its decision. The charge for the held items of a loss reads
+  the opaque items of the held bytes once: a later loss continues the run of
+  opaque items its predecessor read instead of reading them again. Every
+  decision is made at the same input position, so events and results are
+  unchanged.
 - **Summary comparison from retained facts.** A registry 3 whole read keeps
   one fact per ordinary frame of a segment (the row kind counts and whether
   the frame is folded or opaque) and, for each frame, its decoded rows. A
@@ -333,7 +336,7 @@ is charged against `bytes`, so neither changes which payloads are indexed.
 and the filter as `filter_bytes`; the whole retained cost is their sum.
 
 `with_filter(budget)` adds a cache-blocked Bloom filter consulted before each
-index probe. Each payload sets its bits inside one 64-byte block, so a test
+lookup of a repeat. Each payload sets its bits inside one 64-byte block, so a test
 reads one cache line. The filter takes the smallest power-of-two block count
 whose best hash count meets `FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry
 bound, capped by the budget and the byte bound; `filter_layout` reports the
@@ -360,7 +363,8 @@ profile; write times are the central estimate over 100 samples:
 Reuse sends 448,274 bytes through the compressor in place of 2,400,467. The
 filter, capped at 64 KiB with five hashes, plans an expected false-positive
 rate of 2.31% at its entry bound of 65,536. It answered all 5,231 unique
-payloads without a probe, with no false positive, but did not shorten the
+payloads without the lookup of a repeat, with no false positive (the
+probes that guard indexing each written frame are still counted), but did not shorten the
 write on this mostly repeated input.
 
 Reading costs more allocation: the reader keeps direct payload
@@ -388,7 +392,8 @@ reader that supports registry 3 or an earlier-format copy.
 ## Trade-offs
 
 - A registry 3 read measures the nesting of the decoded payload of a frame of
-  a nesting type (terms, bindings, suppressions, snapshots) larger than 1024
+  a nesting type (bindings, suppressions, snapshots; a payload of terms is
+  walked too and gives the same result) larger than 1024
   bytes with one structural walk before its content decoder walks it again.
   A smaller payload cannot hold an item at depth 1025 and is not walked. The
   second walk is kept so that the refusal follows the order of the content

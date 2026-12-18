@@ -578,6 +578,35 @@ mod tests {
         ));
     }
 
+    /// P7 section 3.9 reference lookup: the target of a reference is read as
+    /// a direct frame, so a content value the whole reader refuses, here the
+    /// media option tag of a blob, stops the read of a referring frame even
+    /// when no unit digest is queried. The neighbour, a blob whose media option
+    /// is absent, is judged valid.
+    #[test]
+    fn a_reference_target_with_a_refused_content_value_does_not_verify() {
+        let blob = |option: &[u8]| {
+            let mut bytes = vec![0x82, 0x58, 0x20];
+            bytes.extend_from_slice(&[0x11; DIGEST_LENGTH]);
+            bytes.extend_from_slice(option);
+            let length = bytes.len();
+            super::LocalFrame {
+                bytes,
+                content: 0..length,
+                decoded: super::Decoded::Plain(length..length),
+            }
+        };
+        let registry = NonZeroU64::new(3).unwrap();
+        let judge = |option: &[u8]| {
+            super::super::judge_target_content(FrameType::Blob, &blob(option), registry)
+        };
+        assert!(judge(&[0x81, 1]).is_ok(), "an absent media option");
+        assert!(
+            matches!(judge(&[0x81, 9]), Err(Stop::Unknown(RangeReason::Payload))),
+            "an unregistered media option tag"
+        );
+    }
+
     #[test]
     fn full_frame_limits_content_before_acquiring_its_string_body() {
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();

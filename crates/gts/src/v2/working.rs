@@ -14,7 +14,8 @@
 //! A violation is a [`WireError`] whose reason is `inconsistent_counts` for
 //! unequal lengths, `unordered_or_repeated` for order or uniqueness,
 //! `out_of_range` for bounds and revision, and `forbidden_combination` for
-//! every other local violation. The offset is that of the first offending
+//! every other local violation, and `unregistered_value` for a pin algorithm
+//! that no version assigns. The offset is that of the first offending
 //! value in the frame.
 
 use core::num::NonZeroU64;
@@ -66,11 +67,7 @@ pub(super) enum Working {
     Later(usize),
 }
 
-impl From<WireError> for Working {
-    fn from(error: WireError) -> Self {
-        Self::Malformed(error)
-    }
-}
+purrdf_lex::variant_from!(Working { Malformed(WireError) });
 
 /// Judge the content record of a `state_page` against the decoded length
 /// of its frame (P12-4).
@@ -92,7 +89,7 @@ pub(super) fn check_page(
         return Err(error(MalformedReason::OutOfRange, at).into());
     }
     content.fixed_bytes::<DIGEST_LENGTH>()?;
-    pin(&mut content)?;
+    pin(&mut content, registry)?;
     let at = content.offset();
     if content.uint()? > 1 {
         return Err(error(MalformedReason::OutOfRange, at).into());
@@ -132,22 +129,22 @@ pub(super) fn check_descriptor(
         return Err(error(MalformedReason::OutOfRange, at).into());
     }
     content.finish()?;
-    Ok(read_descriptor(descriptor)?)
+    read_descriptor(descriptor, registry)
 }
 
-fn read_descriptor(mut fields: Fields<'_>) -> Result<(), WireError> {
+fn read_descriptor(mut fields: Fields<'_>, registry: NonZeroU64) -> Result<(), Working> {
     fields.record(DESCRIPTOR_FIELDS)?;
     iri(&mut fields)?;
-    asset_pin(&mut fields)?;
+    asset_pin(&mut fields, registry)?;
     label(&mut fields)?;
     label(&mut fields)?;
     let at = fields.offset();
     if fields.uint()? == 0 {
-        return Err(error(MalformedReason::OutOfRange, at));
+        return Err(error(MalformedReason::OutOfRange, at).into());
     }
-    asset_pin(&mut fields)?;
-    pin(&mut fields)?;
-    pin(&mut fields)?;
+    asset_pin(&mut fields, registry)?;
+    pin(&mut fields, registry)?;
+    pin(&mut fields, registry)?;
     parameters(&mut fields)?;
     parameters(&mut fields)?;
     label_set(&mut fields)?;
@@ -155,16 +152,25 @@ fn read_descriptor(mut fields: Fields<'_>) -> Result<(), WireError> {
     grants(&mut fields)?;
     label_set(&mut fields)?;
     limits(&mut fields)?;
-    fields.finish()
+    Ok(fields.finish()?)
 }
 
 /// A pin: the P4 qualified name of the exact object bytes with their length.
-fn pin(fields: &mut Fields<'_>) -> Result<(), WireError> {
+///
+/// The algorithm is an enumeration of P4: the value 0 and a value no version
+/// assigns are `unregistered_value`, and a value only a later registry could
+/// assign makes the frame of a later segment a frame of unknown type.
+fn pin(fields: &mut Fields<'_>, registry: NonZeroU64) -> Result<(), Working> {
     fields.record(2)?;
     fields.record(2)?;
     let at = fields.offset();
-    if fields.uint()? != PIN_ALGORITHM {
-        return Err(error(MalformedReason::ForbiddenCombination, at));
+    let algorithm = fields.uint()?;
+    if algorithm != PIN_ALGORITHM {
+        return Err(if algorithm != 0 && registry.get() > REGISTRY_VERSION {
+            Working::Later(at)
+        } else {
+            error(MalformedReason::UnregisteredValue, at).into()
+        });
     }
     fields.fixed_bytes::<DIGEST_LENGTH>()?;
     fields.uint()?;
@@ -172,10 +178,10 @@ fn pin(fields: &mut Fields<'_>) -> Result<(), WireError> {
 }
 
 /// An asset IRI paired with a pin.
-fn asset_pin(fields: &mut Fields<'_>) -> Result<(), WireError> {
+fn asset_pin(fields: &mut Fields<'_>, registry: NonZeroU64) -> Result<(), Working> {
     fields.record(2)?;
     iri(fields)?;
-    pin(fields)
+    pin(fields, registry)
 }
 
 fn iri(fields: &mut Fields<'_>) -> Result<(), WireError> {

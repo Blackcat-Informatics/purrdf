@@ -626,6 +626,7 @@ new Org text.
   stay attached to their original statements.
 - Render a graph as a deterministic SVG with `viz::render_dataset_svg` over a `VizSpec`, for documentation or review.
 - Export a graph to a property-graph or research-object format such as GraphML or RO-Crate through its carrier APIs, with a loss ledger of what did not carry.
+- Export a published GTS snapshot dataset as the RDF 1.2 N-Quads dump that `rete build` reads, with `rete_export::export_rete_dump`, under an explicit graph selection and loss policy; the interchange contract is in [the rete interchange document](RETE_INTERCHANGE.md).
 
 **Pairs with.** [`purrdf-core`](#purrdf-core) for the dataset it parses into; [`purrdf-gts`](#purrdf-gts) for the container it adapts; [`purrdf-validate`](#purrdf-validate) for turning its diagnostics into SARIF; [`purrdf-shapes`](#purrdf-shapes) for validating what it parses.
 
@@ -1054,7 +1055,7 @@ new Org text.
 
 **What it is.** The workspace's structural census and repository-hygiene tool, a host binary named `helper-census`.
 
-**Why use it.** It finds functionality written more than once: isomorphic function bodies, thin forwarders, integer constants compared by value and hex tables. It checks them against `helpers-ledger.toml`, which names the one home of each shared job. The same binary hosts other gates as modes: `--cargo-policy` (the toolchain pin, effective build profiles, banned dependencies and the dependency ledger, the crate layering and ring-fence, and the CI test shards), `--no-features`, `--non-rust-ratchet`, `--glossary-gate`, `--workflow-security`, `--wasm-imports`, `--python-binding-tests`, `--check-job-homes` and `--self-test`.
+**Why use it.** It finds functionality written more than once: isomorphic function bodies, thin forwarders, integer constants compared by value and hex tables. It checks them against `helpers-ledger.toml`, which names the one home of each shared job. The same binary hosts other gates as modes: `--cargo-policy` (the toolchain pin, effective build profiles, banned dependencies and the dependency ledger, the crate layering and ring-fence, and the CI test shards), `--no-features`, `--non-rust-ratchet`, `--glossary-gate`, `--workflow-security`, `--wasm-imports`, `--build-dir-sizes` (a report of compilation-unit artifact size per package), `--python-binding-tests`, `--check-job-homes` and `--self-test`.
 
 **Its job inside PurRDF.** It is the gate behind `make check`, the commit hooks and CI, and `scripts/check-shared-helpers.py` reads its `--index` output. It is never published, and no crate depends on it as a library.
 

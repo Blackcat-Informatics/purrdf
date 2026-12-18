@@ -74,13 +74,17 @@ fn a_sealed_frame_with_an_item_at_depth_1025_is_refused_by_the_writer() {
         Err(SealedWriteError::Nesting)
     ));
     seal(&content, &shallow).unwrap();
-    // A content record is a root item as well.
-    let mut deep_content = vec![0x81; 1024];
+    // The content record is element 2 of the inner record, so its top item
+    // stands at depth 2 and its deepest at 1025 here. The valid bindings
+    // content of the neighbour above is sealed.
+    let mut deep_content = vec![0x81; 1023];
     deep_content.push(0);
     assert!(matches!(
         seal(&deep_content, &shallow),
         Err(SealedWriteError::Nesting)
     ));
+    // One level shallower the depth bound admits it; the content grammar of
+    // bindings then refuses it for another reason.
     deep_content.remove(0);
     assert!(!matches!(
         seal(&deep_content, &shallow),
@@ -96,12 +100,14 @@ fn a_sealed_frame_with_an_item_at_depth_1025_is_refused_by_the_writer() {
 #[test]
 fn a_sealed_inner_payload_is_measured_after_the_cipher_accepts_it() {
     let key = key();
-    // The sealing step is below the writer's own refusal, which has its own test.
+    // No writer seals an over-deep record: the writer and the sealing step
+    // refuse it. The reader's refusal of such a frame is tested by sealing it
+    // through the test-only path that skips that check.
     let sealed_state = |file: &[u8]| -> (Vec<u64>, bool) {
         let (content, payload) = record(file);
         let mut writer = writer(&key);
         writer
-            .seal_record(
+            .seal_record_by(
                 &ID,
                 InnerFrame {
                     kind: InnerKind::Bindings,
@@ -109,6 +115,9 @@ fn a_sealed_inner_payload_is_measured_after_the_cipher_accepts_it() {
                     payload: &payload,
                 },
                 || Ok(0),
+                |key, address, inner, reserve| {
+                    key.seal_frame_beyond_nesting(address, inner, reserve)
+                },
             )
             .unwrap();
         let wire = writer.into_inner();
@@ -166,4 +175,79 @@ fn a_sealed_inner_payload_is_measured_after_the_cipher_accepts_it() {
     };
     assert_eq!(sealed_state(REFUSED), (vec![3, 2], true));
     assert_eq!(sealed_state(ACCEPTED), (vec![1], false));
+}
+
+/// P8-65 and P8-66: a sealed snapshot needs a registry 3 segment, reads
+/// folded and contributes nothing to the graph, and an outer frame that opens
+/// is not counted unopened.
+#[test]
+fn a_sealed_snapshot_reads_folded_and_contributes_nothing() {
+    let key = key();
+    let pair = [0x82, 1, 0x40];
+    let inner = InnerFrame {
+        kind: InnerKind::Snapshot,
+        content: &[0x80],
+        payload: &pair,
+    };
+    // The registry 2 writer refuses it.
+    let mut older = RecipientWriter::open(Vec::new(), 2).unwrap();
+    older
+        .add_audience(Audience {
+            id: ID,
+            key: &key,
+            recipients: &[],
+            context: b"snapshot",
+        })
+        .unwrap();
+    assert!(matches!(
+        older.add_sealed(&ID, inner, || Ok(0)),
+        Err(SealedWriteError::Registry)
+    ));
+    // The public constructor opens registry 3, so it writes one.
+    let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+    writer
+        .add_audience(Audience {
+            id: ID,
+            key: &key,
+            recipients: &[],
+            context: b"snapshot",
+        })
+        .unwrap();
+    writer.add_sealed(&ID, inner, || Ok(0)).unwrap();
+    let wire = writer.into_inner();
+    let raw = std::array::from_fn(|index| index as u8);
+    let direct = SealingInputs::new(&[SegmentInput { id: ID, key: &raw }], &[]).unwrap();
+    let ReadGraph::Second(graph) = read_with_inputs(
+        &wire,
+        ReadLimits::default(),
+        &SignatureInputs::default(),
+        Some(&direct),
+    )
+    .unwrap() else {
+        panic!("a generation two graph")
+    };
+    assert!(
+        graph.frame_failures.is_empty(),
+        "{:?}",
+        graph.frame_failures
+    );
+    assert_eq!(graph.left_out, 0, "the outer frame is not opaque");
+    assert!(graph.opaque_items.is_empty());
+    // A forward read folds the outer frame as the whole read does.
+    let mut stream = crate::v2::forward::Stream::with_inputs(
+        crate::v2::ReadCapacity::default(),
+        SignatureInputs::default(),
+        Some(&direct),
+    );
+    let mut folds = Vec::new();
+    stream
+        .feed(&wire, |event| {
+            if let crate::v2::forward::Event::Fold(frame) = event {
+                folds.push(frame.state);
+            }
+        })
+        .unwrap();
+    let whole: Vec<_> = graph.frame_wire.iter().map(|wire| wire.fold).collect();
+    assert_eq!(folds, whole);
+    assert!(folds.contains(&crate::v2::forward::FrameFold::Folded));
 }

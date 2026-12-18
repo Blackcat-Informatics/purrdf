@@ -69,7 +69,7 @@ pub(in crate::v2) fn check_carrier(
     (offset, length): (usize, usize),
     first: bool,
     payload: &[u8],
-    (registry, declared_end, items_left): (NonZeroU64, bool, u64),
+    (registry, declared_end, items_left, depth): (NonZeroU64, bool, u64, Option<usize>),
 ) -> Result<(), ContentError> {
     let header = &crate::v2::snapshot::transport::HEADER;
     let header_offset = offset.checked_sub(header.len()).filter(|&start| {
@@ -81,7 +81,7 @@ pub(in crate::v2) fn check_carrier(
     check_payload(payload, header_offset as u64, registry)?;
     let end = offset.saturating_add(length);
     let tail = bytes.get(end..).unwrap_or_default();
-    if closes_segment(tail, registry, declared_end, items_left) == Some(false) {
+    if closes_segment(tail, (registry, declared_end, items_left, depth)) == Some(false) {
         return Err(ContentError::Malformed(PLACEMENT));
     }
     Ok(())
@@ -93,13 +93,22 @@ pub(in crate::v2) fn check_carrier(
 /// `items_left` the read still admits: the reader stops before delimiting it.
 fn closes_segment(
     tail: &[u8],
-    registry: NonZeroU64,
-    declared_end: bool,
-    items_left: u64,
+    (registry, declared_end, items_left, depth): (NonZeroU64, bool, u64, Option<usize>),
 ) -> Option<bool> {
     use crate::v2::Item;
-    let commit = match Item::first(tail) {
-        Ok(Some(_)) if items_left == 0 => return None,
+    // An item past the budget is never delimited, so no item of the tail is
+    // decoded once the budget is spent.
+    if items_left == 0 {
+        return (tail.is_empty() && declared_end).then_some(false);
+    }
+    // No scan here stands deeper than the format admits, whatever bound the
+    // reader supplies.
+    let limit = depth.map_or(crate::v2::NESTING_LIMIT, |depth| {
+        depth.min(crate::v2::NESTING_LIMIT)
+    });
+    let first = |bytes| Item::first_with_depth(bytes, limit);
+    // A depth refusal withholds the judgement, as a torn item does.
+    let commit = match first(tail) {
         Ok(Some(item)) => item,
         Ok(None) => return declared_end.then_some(false),
         Err(_) => return None,
@@ -112,7 +121,7 @@ fn closes_segment(
     {
         return Some(false);
     }
-    match Item::first(&tail[commit.bytes().len()..]) {
+    match first(&tail[commit.bytes().len()..]) {
         Ok(Some(_)) if items_left < 2 => None,
         Ok(Some(next)) => Some(matches!(
             next.classify(registry),
@@ -438,4 +447,45 @@ fn check_rows(rows: Rows, newer: bool) -> Result<(), ContentError> {
         return Err(WireError::new(ForbiddenCombination, rows.offset).into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P1 section 6.3a and the item limit: an item of the tail that stands
+    /// deeper than the read's bound, or that lies past the items the read
+    /// still admits, is never delimited, so the placement judgement is
+    /// withheld. The neighbour, a contrary item within both bounds, is judged.
+    #[test]
+    fn the_placement_judgement_is_withheld_for_an_item_the_read_does_not_delimit() {
+        let registry = NonZeroU64::new(3).unwrap();
+        let state = |tail: &[u8], items_left, depth| {
+            closes_segment(tail, (registry, true, items_left, depth))
+        };
+        let mut deep = vec![0x81; 40];
+        deep.push(0);
+        assert_eq!(state(&deep, 8, Some(32)), None, "deeper than the bound");
+        // Past the format's nesting limit, a reader that imposes no bound of
+        // its own still withholds the judgement: 1024 arrays put the leaf at
+        // depth 1025. The neighbour of 1023 arrays stands within the limit.
+        let mut beyond = vec![0x81; 1024];
+        beyond.push(0);
+        assert_eq!(
+            state(&beyond, 8, None),
+            None,
+            "deeper than the format admits"
+        );
+        let mut within = vec![0x81; 1023];
+        within.push(0);
+        assert_eq!(state(&within, 8, None), Some(false), "within the format");
+        let shallow = [0x81, 0];
+        assert_eq!(
+            state(&shallow, 8, Some(32)),
+            Some(false),
+            "within the bound"
+        );
+        assert_eq!(state(&shallow, 0, Some(32)), None, "past the item budget");
+        assert_eq!(state(&[], 0, Some(32)), Some(false), "no item at all");
+    }
 }

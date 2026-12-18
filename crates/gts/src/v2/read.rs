@@ -799,7 +799,7 @@ pub fn read_with_signature_inputs<'a>(
     charge_key_inputs(&mut graph_limits, signatures, None, &mut evidence)?;
     let credit = graph_limits.work.cryptographic_units;
     require_next_item(bytes, capacity)?;
-    let opener = match delimit(bytes, 0) {
+    let opener = match delimit_bounded_opener(bytes) {
         Ok(Some(item)) => item,
         Ok(None) => {
             return Err(ReadError {
@@ -808,6 +808,9 @@ pub fn read_with_signature_inputs<'a>(
             });
         }
         Err(error) => {
+            if !matches!(error.failure, ReadFailure::Framing(_)) {
+                return Err(error);
+            }
             let mut result = GraphReader::new(
                 bytes,
                 capacity,
@@ -1578,6 +1581,25 @@ fn detect_opener<'a>(
             }
         }
     }
+}
+
+/// Delimit the first item under the format's nesting limit, refusing a deeper
+/// one with the same depth refusal and offset as the bounded reader.
+fn delimit_bounded_opener(bytes: &[u8]) -> Result<Option<Item<'_>>, ReadError> {
+    Item::first_with_depth(bytes, super::NESTING_LIMIT).map_err(|error| match error.kind() {
+        DecodeErrorKind::Depth { limit } => ReadError {
+            offset: usize::try_from(error.offset()).unwrap_or(usize::MAX),
+            failure: ReadFailure::DetectionDepth {
+                required: limit.saturating_add(1),
+                limit,
+                cause: error,
+            },
+        },
+        _ => ReadError {
+            offset: 0,
+            failure: ReadFailure::Framing(error),
+        },
+    })
 }
 
 fn delimit(bytes: &[u8], offset: usize) -> Result<Option<Item<'_>>, ReadError> {
@@ -2446,6 +2468,20 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     items.complete_end = offset;
                 }
                 Ok(None) => break,
+                // The first item at depth `limit + 1` ends the held run at its
+                // first byte; the read decides it as an item of the segment
+                // when it reaches it (P1 section 6.3a).
+                Err(
+                    error @ ReadError {
+                        failure: ReadFailure::ItemDepth { limit, .. },
+                        ..
+                    },
+                ) if limit >= super::NESTING_LIMIT => {
+                    if full_input {
+                        items.next = Some(Err(error));
+                    }
+                    break;
+                }
                 Err(error) => {
                     let ReadFailure::Framing(cause) = &error.failure else {
                         return Err(error);
@@ -4289,6 +4325,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         segment.registry,
                         self.source_failure.is_none(),
                         self.item_limit.saturating_sub(items_through),
+                        self.item_nesting_depth,
                     ),
                 ) {
                     Ok(()) => {}

@@ -379,10 +379,13 @@ impl<'a> Credit<'a> {
         });
     }
 
-    /// Drop every operation and outcome the ledger holds: the read has no
-    /// held frame and no pending loss, so no later boundary can reach one.
+    /// Drop every operation and outcome the live ledger holds: the read has no
+    /// held frame and no pending loss, so no later boundary can reach one. A
+    /// copy of the credit keeps its ledger: the live credit takes back what
+    /// the copy charged, and the live read charges it again if the copy drops
+    /// it.
     pub(crate) fn release_ledger(&mut self) {
-        if let Some(ledger) = &mut self.ledger {
+        if let Some(ledger) = self.ledger.as_mut().filter(|ledger| ledger.direct) {
             if !ledger.shared.is_empty() {
                 ledger.shared = Arc::default();
             }
@@ -737,5 +740,33 @@ mod tests {
             800,
             "the same operation at another record is a different operation"
         );
+    }
+
+    /// A recovery projection that settles a pending frame and then has no
+    /// frame held releases its own ledger. The operations it charged are still
+    /// taken back by the live credit, so the live read that settles the same
+    /// frame later does not charge them again, while the live ledger itself is
+    /// released to keep its memory bounded.
+    #[test]
+    fn a_released_projection_hands_its_charges_to_the_live_credit() {
+        let mut live = Credit::new(1000, None);
+        live.keep_ledger();
+        live.locate(40);
+        let mut projection = live.clone();
+        projection
+            .debit_operation((StageTag::SealedOpening, &KEY, &ID, 3), 100)
+            .unwrap();
+        projection.release_ledger();
+        live.absorb(projection.spent().unwrap()).unwrap();
+        assert_eq!(live.remaining(), 900);
+        live.debit_operation((StageTag::SealedOpening, &KEY, &ID, 3), 100)
+            .unwrap();
+        assert_eq!(
+            live.remaining(),
+            900,
+            "the live read does not charge the projection's operation again"
+        );
+        live.release_ledger();
+        assert_eq!(live.ledger_len(), 0, "the live ledger is released");
     }
 }

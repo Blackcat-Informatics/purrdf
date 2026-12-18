@@ -11,17 +11,14 @@
 //! with the neighbouring valid value that must still read. The cases are
 //! general semantics and run natively.
 
-use core::num::NonZeroU64;
-
 use purrdf_gts::v2::forward::{Event, FrameFold, Stream};
 use purrdf_gts::v2::{
-    FrameRecordFinding, Header, Item, LinkState, MalformedReason, RdfGraph, ReadCapacity,
-    ReadGraph, UnknownFrameType, read,
+    FrameRecordFinding, Header, Item, LinkState, MalformedReason, PayloadRefusal, RdfGraph,
+    ReadCapacity, ReadFailure, ReadGraph, UnknownFrameType, read,
 };
 use purrdf_lex::cbor::{self, Value, head};
 
 const HEADER: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-const CHECK_REGISTRY: NonZeroU64 = NonZeroU64::MIN.saturating_add(3);
 
 const STATE_PAGE: u64 = 23;
 const EXECUTABLE: u64 = 24;
@@ -72,19 +69,18 @@ impl Frame {
             &purrdf_hash::blake3::derive_key("gts2 payload", &covered),
         )
         .unwrap();
+        let identity_end = bytes.len();
         bytes.extend_from_slice(&self.storage);
         head::write_bytes(&mut bytes, &self.payload).unwrap();
         head::write_bytes(&mut bytes, &[0; 32]).unwrap();
         bytes.extend_from_slice(&self.signatures);
-        let computed = Item::first(&bytes)
-            .unwrap()
-            .unwrap()
-            .frame()
-            .unwrap()
-            .unwrap()
-            .check_link(predecessor, None, CHECK_REGISTRY)
-            .computed_identifier
-            .unwrap();
+        // The identity is hashed as P1 section 5.1 states it, so that a frame
+        // whose content no registry types still carries its identifier.
+        let mut hasher = purrdf_hash::blake3::Hasher::new_derive_key("gts2 frame");
+        hasher.update(&[0x87, 0x58, 0x20]);
+        hasher.update(predecessor);
+        hasher.update(&bytes[2..identity_end]);
+        let computed = *hasher.finalize().as_bytes();
         let end = bytes.len() - self.signatures.len();
         bytes[end - 32..end].copy_from_slice(&computed);
         (bytes, computed)
@@ -184,6 +180,20 @@ fn judge(file: &[u8]) -> Verdict {
     }
 }
 
+/// Whether the one frame of a file passes the framing test (P1 section 6.7).
+fn passes_framing(file: &[u8]) -> bool {
+    let opener = Item::first(file).unwrap().unwrap();
+    let header = Header::decode(opener).unwrap();
+    Item::first(&file[opener.bytes().len()..])
+        .unwrap()
+        .unwrap()
+        .passes_framing_test(
+            Some((header.registry_version(), &header.identifier().unwrap())),
+            None,
+        )
+        .unwrap()
+}
+
 fn clean(graph: &RdfGraph<'_>) -> bool {
     graph.unsupported_registries.is_empty()
         && graph.frame_failures.is_empty()
@@ -204,37 +214,32 @@ fn forward_fold(file: &[u8]) -> FrameFold {
     *folds.last().expect("the frame folds")
 }
 
-fn uint(value: u64) -> Value {
-    Value::from(value)
-}
-
-fn text(value: &str) -> Value {
-    Value::from(value)
-}
-
-fn array(values: Vec<Value>) -> Value {
-    Value::Array(values)
-}
-
 fn digest() -> Value {
     Value::Bytes(vec![7; 32])
 }
 
 /// A P4 pin: a blake3 qualified name and a byte length.
 fn pin() -> Value {
-    array(vec![array(vec![uint(1), digest()]), uint(5)])
+    pin_of(1)
+}
+
+fn pin_of(algorithm: u64) -> Value {
+    Value::Array(vec![
+        Value::Array(vec![Value::from(algorithm), digest()]),
+        Value::from(5),
+    ])
 }
 
 fn page(revision: u64, bank: u64, coordinate: u64, slot: u64, payload: usize) -> Frame {
     Frame::new(
         STATE_PAGE,
-        array(vec![
-            uint(revision),
+        Value::Array(vec![
+            Value::from(revision),
             digest(),
             pin(),
-            uint(bank),
-            uint(coordinate),
-            uint(slot),
+            Value::from(bank),
+            Value::from(coordinate),
+            Value::from(slot),
         ]),
         vec![0; payload],
     )
@@ -247,13 +252,13 @@ fn valid_page() -> Frame {
 fn string_index(scheme: u64, law: u64) -> Frame {
     Frame::new(
         STRING_INDEX,
-        array(vec![
-            uint(0),
-            array(vec![uint(1)]),
-            array(vec![uint(1), digest()]),
-            uint(4),
-            uint(scheme),
-            uint(law),
+        Value::Array(vec![
+            Value::from(0),
+            Value::Array(vec![Value::from(1)]),
+            Value::Array(vec![Value::from(1), digest()]),
+            Value::from(4),
+            Value::from(scheme),
+            Value::from(law),
         ]),
         string_filter(),
     )
@@ -270,12 +275,12 @@ fn string_filter() -> Vec<u8> {
 fn source_index(family: u64, revision: u64, law: u64) -> Frame {
     let mut frame = Frame::new(
         SOURCE_INDEX,
-        array(vec![
-            uint(family),
-            uint(revision),
-            uint(law),
-            uint(0),
-            uint(1),
+        Value::Array(vec![
+            Value::from(family),
+            Value::from(revision),
+            Value::from(law),
+            Value::from(0),
+            Value::from(1),
         ]),
         vec![0x80],
     );
@@ -283,12 +288,29 @@ fn source_index(family: u64, revision: u64, law: u64) -> Frame {
     frame
 }
 
+fn summary() -> Frame {
+    Frame::new(
+        SUMMARY,
+        Value::Array(vec![Value::from(0), Value::from(1)]),
+        vec![0x80],
+    )
+}
+
 fn parameter(label: &str, kind: &str, width: u64) -> Value {
-    array(vec![text(label), text(kind), text("one"), uint(width)])
+    Value::Array(vec![
+        Value::from(label),
+        Value::from(kind),
+        Value::from("one"),
+        Value::from(width),
+    ])
 }
 
 fn grant(id: u64, first: u64, count: u64) -> Value {
-    array(vec![uint(id), uint(first), uint(count)])
+    Value::Array(vec![
+        Value::from(id),
+        Value::from(first),
+        Value::from(count),
+    ])
 }
 
 struct Descriptor {
@@ -309,26 +331,42 @@ impl Descriptor {
     }
 
     fn frame(&self, revision: u64) -> Frame {
-        let record = array(vec![
-            text("https://example.org/operation"),
-            array(vec![text("https://example.org/code"), pin()]),
-            text("entry"),
-            text("wasm-core-1"),
-            uint(self.abi),
-            array(vec![text("https://example.org/definition"), pin()]),
+        self.frame_with(revision, 1)
+    }
+
+    /// The descriptor with `algorithm` in its first executable pin.
+    fn frame_with(&self, revision: u64, algorithm: u64) -> Frame {
+        let record = Value::Array(vec![
+            Value::from("https://example.org/operation"),
+            Value::Array(vec![Value::from("https://example.org/code"), pin()]),
+            Value::from("entry"),
+            Value::from("wasm-core-1"),
+            Value::from(self.abi),
+            Value::Array(vec![Value::from("https://example.org/definition"), pin()]),
+            pin_of(algorithm),
             pin(),
-            pin(),
-            array(self.inputs.clone()),
-            array(vec![parameter("out", "object", 32)]),
-            array(self.imports.iter().map(|label| text(label)).collect()),
-            array(self.reads.clone()),
-            array(vec![]),
-            array(vec![text("effect")]),
-            array(vec![uint(1), uint(2), uint(3), uint(4), uint(5)]),
+            Value::Array(self.inputs.clone()),
+            Value::Array(vec![parameter("out", "object", 32)]),
+            Value::Array(
+                self.imports
+                    .iter()
+                    .map(|label| Value::from(*label))
+                    .collect(),
+            ),
+            Value::Array(self.reads.clone()),
+            Value::Array(vec![]),
+            Value::Array(vec![Value::from("effect")]),
+            Value::Array(vec![
+                Value::from(1),
+                Value::from(2),
+                Value::from(3),
+                Value::from(4),
+                Value::from(5),
+            ]),
         ]);
         Frame::new(
             EXECUTABLE,
-            array(vec![uint(revision)]),
+            Value::Array(vec![Value::from(revision)]),
             cbor::encode(&record),
         )
     }
@@ -391,11 +429,18 @@ fn enumeration_values_above_the_registry_are_refused_only_at_registry_three() {
         ),
     ] {
         assert_eq!(judge(&valid.file(3)), CLEAN, "{name}: neighbour");
+        // P7 R11 judges the value of a content record: a finding of the
+        // frame's content step, not of its envelope.
         let refused = judge(&invalid.file(3));
+        assert_eq!(refused.envelope, None, "{name}");
         assert_eq!(
-            refused.envelope,
+            refused.content,
             Some(MalformedReason::UnregisteredValue),
             "{name}"
+        );
+        assert!(
+            passes_framing(&invalid.file(3)),
+            "{name}: the framing test excludes the rules of the frame type"
         );
         assert_eq!(
             standing(&invalid.file(3)).link,
@@ -419,18 +464,28 @@ fn enumeration_values_above_the_registry_are_refused_only_at_registry_three() {
     }
 }
 
-/// Protects P1 section 3.1: a registry three frame type is unregistered
-/// below registry three and a code the registry does not assign is
+/// Protects P1 section 3.1 and P2-57: a registry three frame type is a
+/// forbidden combination below registry three and a code the registry does not assign is
 /// unregistered at registry three.
 #[test]
 fn frame_type_codes_follow_the_declared_registry() {
     let mut frame = string_index(1, 2);
     assert_eq!(judge(&frame.file(3)), CLEAN);
+    // P2-57: a type the reader knows from registry three is a forbidden
+    // combination in a segment of registry one or two.
+    for registry in [1, 2] {
+        assert_eq!(
+            judge(&frame.file(registry)).envelope,
+            Some(MalformedReason::ForbiddenCombination),
+            "code 22 in a registry {registry} segment"
+        );
+    }
+    frame.code = 27;
     assert_eq!(
         judge(&frame.file(2)).envelope,
-        Some(MalformedReason::UnregisteredValue)
+        Some(MalformedReason::UnregisteredValue),
+        "a code no registry this reader implements assigns stays unregistered"
     );
-    frame.code = 27;
     assert_eq!(
         judge(&frame.file(3)).envelope,
         Some(MalformedReason::UnregisteredValue)
@@ -808,4 +863,330 @@ fn a_content_value_is_judged_last_and_only_over_a_verified_payload() {
         Some(UnknownFrameType::Noncritical(STRING_INDEX)),
         "the verified neighbour is"
     );
+}
+
+/// Protects P1 section 1.4 and P2-57, P2-62 for a pin algorithm: the value
+/// zero and a value no version assigns are `unregistered_value`, and in a
+/// segment of a later registry an unassigned value makes the frame of
+/// unknown type. Algorithm 1 is the neighbour that must read.
+#[test]
+fn a_pin_algorithm_is_an_enumeration_of_its_own() {
+    let state_page = |algorithm: u64| {
+        Frame::new(
+            STATE_PAGE,
+            Value::Array(vec![
+                Value::from(2),
+                digest(),
+                pin_of(algorithm),
+                Value::from(0),
+                Value::from(0),
+                Value::from(9),
+            ]),
+            vec![0; 9],
+        )
+    };
+    let named = |algorithm: u64| {
+        let mut frame = string_index(1, 1);
+        frame.content = Value::Array(vec![
+            Value::from(0),
+            Value::Array(vec![Value::from(1)]),
+            Value::Array(vec![Value::from(algorithm), digest()]),
+            Value::from(4),
+            Value::from(1),
+            Value::from(1),
+        ]);
+        frame
+    };
+    type Make<'a> = &'a dyn Fn(u64) -> Frame;
+    let descriptor = |algorithm: u64| Descriptor::valid().frame_with(1, algorithm);
+    for (name, make) in [
+        ("state_page", &state_page as Make<'_>),
+        ("executable", &descriptor as Make<'_>),
+    ] {
+        assert_eq!(judge(&make(1).file(3)), CLEAN, "{name}: neighbour");
+        for algorithm in [0, 2] {
+            let refused = judge(&make(algorithm).file(3));
+            assert_eq!(
+                refused.content,
+                Some(MalformedReason::UnregisteredValue),
+                "{name}: algorithm {algorithm}"
+            );
+        }
+        assert_eq!(
+            standing(&make(2).file(4)),
+            Standing {
+                link: LinkState::Linked,
+                unknown: Some(UnknownFrameType::Noncritical(if name == "state_page" {
+                    STATE_PAGE
+                } else {
+                    EXECUTABLE
+                })),
+                opaque: true,
+            },
+            "{name}: a later registry"
+        );
+        assert_eq!(
+            judge(&make(0).file(4)).content,
+            Some(MalformedReason::UnregisteredValue),
+            "{name}: zero is assigned in no registry"
+        );
+    }
+    // The qualified name of a `string_index` target is judged the same way.
+    assert_eq!(judge(&named(1).file(3)), CLEAN);
+    assert_eq!(
+        judge(&named(0).file(3)).content,
+        Some(MalformedReason::UnregisteredValue)
+    );
+    assert_eq!(
+        standing(&named(2).file(4)).unknown,
+        Some(UnknownFrameType::Noncritical(STRING_INDEX))
+    );
+}
+
+/// The payload of a `snapshot` frame whose body holds `arrays` single-element
+/// arrays around a scalar, after the two record bytes `prefix`.
+fn snapshot_payload(prefix: [u8; 2], arrays: usize) -> Vec<u8> {
+    let mut payload = prefix.to_vec();
+    payload.extend(std::iter::repeat_n(0x81, arrays));
+    payload.push(0);
+    payload
+}
+
+/// Protects P1 section 6.3a SHALLOW FINDINGS for a `snapshot`: a role that
+/// is not registered at payload byte 1 and a wrong record length at byte 0 are
+/// decided before an item at depth 1025 and keep their own finding; the
+/// payload whose first failure is the item at depth 1025 is refused for depth,
+/// and one whose deepest item stands at depth 1024 reads.
+#[test]
+fn a_snapshot_pair_is_judged_before_the_depth_refusal() {
+    use purrdf_gts::v2::{PayloadRefusal, ReadFailure};
+    let outcome = |payload: Vec<u8>| {
+        let file = Frame::new(19, Value::Array(vec![]), payload).file(3);
+        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+            panic!("a generation 2 file")
+        };
+        let depth = graph.frame_failures.iter().any(|failure| {
+            matches!(
+                failure.failure,
+                ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth)
+            )
+        });
+        (depth, judge(&file).envelope)
+    };
+    assert_eq!(
+        outcome(snapshot_payload([0x82, 7], 1023)),
+        (false, Some(MalformedReason::UnregisteredValue))
+    );
+    assert_eq!(
+        outcome(snapshot_payload([0x83, 1], 1023)),
+        (false, Some(MalformedReason::WrongLength))
+    );
+    assert_eq!(outcome(snapshot_payload([0x82, 1], 1023)), (true, None));
+    assert_eq!(outcome(snapshot_payload([0x82, 1], 1022)), (false, None));
+}
+
+/// Protects the offset contract of `working.rs`: the first offending value of
+/// a descriptor is reported at its offset in the frame, counted from the
+/// frame's first byte, not in its payload.
+#[test]
+fn a_descriptor_violation_is_reported_at_its_offset_in_the_frame() {
+    use purrdf_gts::v2::ReadFailure;
+    let file = Descriptor::valid().frame_with(1, 0).file(3);
+    let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file")
+    };
+    let offsets: Vec<usize> = graph
+        .frame_failures
+        .iter()
+        .filter_map(|failure| match &failure.failure {
+            ReadFailure::Wire(error) => Some(error.offset),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offsets.len(), 1);
+    // The algorithm 0 stands in front of the digest's byte-string head.
+    let expected = file.windows(3).position(|w| w == [0, 0x58, 0x20]).unwrap();
+    assert_eq!(offsets[0] + HEADER.len(), expected);
+}
+
+/// Protects P1 section 6.7, test 3 and P1-100: every reader judges the framing
+/// test as a reader of registry version 1 does, in the whole read and in the
+/// forward read: the type-specific rules of a type above version 1 (flags,
+/// plain storage, the empty signature list), the content of the codes 17 and
+/// 18, a content no registry types and the link as version 1 computes it
+/// never fail an item and stay findings of the frame, while a frame that breaks a version 1 envelope rule or content
+/// shape fails the test.
+#[test]
+fn the_framing_test_judges_envelope_rules_as_registry_version_one() {
+    let mut flags = summary();
+    flags.transparent = true;
+    let mut compressed = string_index(1, 1);
+    let mut stored = vec![0x83, 2, 1];
+    head::write_bytes(&mut stored, &[0; 16]).unwrap();
+    compressed.storage = stored;
+    let mut signed = valid_page();
+    let mut list = vec![0x81, 0x83, 2];
+    head::write_bytes(&mut list, &[7; 32]).unwrap();
+    head::write_bytes(&mut list, &[9; 64]).unwrap();
+    signed.signatures = list;
+    for (name, frame) in [
+        ("summary flags", flags),
+        ("string_index storage", compressed),
+        ("state_page signatures", signed),
+    ] {
+        for registry in [3, 4] {
+            let file = frame.file(registry);
+            assert!(
+                passes_framing(&file),
+                "{name}: a type above version 1 breaks no field rule of the test"
+            );
+        }
+        assert_eq!(
+            judge(&frame.file(3)).envelope,
+            Some(MalformedReason::ForbiddenCombination),
+            "{name}: the type's own finding stays"
+        );
+        // The forward read judges framing as the whole read does: the frame
+        // keeps its place and folds opaque, and no loss opens around it.
+        assert!(standing(&frame.file(3)).opaque, "{name}: whole read");
+        assert!(
+            matches!(forward_fold(&frame.file(3)), FrameFold::Opaque(_)),
+            "{name}: forward read"
+        );
+    }
+    // The test judges no rule of a type above version 1, whatever the registry
+    // of the segment: the content of the codes 17 and 18 and of a summary that
+    // no registry types is a closed value, and the link is the one a reader of
+    // version 1 computes. The storage tags a later registry assigns are judged
+    // in the test of the value of a later registry.
+    for (name, frame) in [
+        (
+            "keys code with another content",
+            Frame::new(17, Value::Array(vec![Value::from(0)]), vec![0x80]),
+        ),
+        (
+            "sealed code with another content",
+            Frame::new(18, Value::Array(vec![Value::from(0)]), vec![0x80]),
+        ),
+        (
+            "summary with a content no registry types",
+            Frame::new(SUMMARY, Value::Array(vec![Value::from(0)]), vec![0x80]),
+        ),
+    ] {
+        for registry in [1, 2, 3, 4] {
+            assert!(
+                passes_framing(&frame.file(registry)),
+                "{name}: registry {registry} breaks no field rule of version 1"
+            );
+        }
+    }
+    // The neighbour that must still fail: a type of version 1 whose content
+    // is shaped otherwise than its grammar.
+    let commit = |content| Frame::new(14, content, vec![0x80]);
+    assert!(
+        passes_framing(&commit(Value::Array(vec![Value::from(1), digest()])).file(3)),
+        "a version 1 content of its shape passes the test"
+    );
+    assert!(
+        !passes_framing(&commit(Value::Array(vec![Value::from(0)])).file(3)),
+        "a version 1 content shape fails the test"
+    );
+    // A version 1 type whose `critical` flag disagrees with its registry
+    // column fails the test, in a segment of registry version 1 and in a later
+    // one.
+    let bindings = Frame::new(6, Value::Array(vec![Value::from(0)]), vec![0x80]);
+    for registry in [1, 3] {
+        assert!(
+            !passes_framing(&bindings.file(registry)),
+            "registry {registry}: a version 1 envelope rule"
+        );
+    }
+}
+
+/// The stored compressed storage of a frame whose codec is `codec`.
+fn compressed(codec: u8) -> Vec<u8> {
+    let mut storage = vec![0x83, 2, codec];
+    head::write_bytes(&mut storage, &[0; 16]).unwrap();
+    storage
+}
+
+/// The one signature record of a frame of algorithm `algorithm`.
+fn signed_by(algorithm: u8) -> Vec<u8> {
+    let mut list = vec![0x81, 0x83, algorithm];
+    head::write_bytes(&mut list, &[7; 32]).unwrap();
+    head::write_bytes(&mut list, &[9; 64]).unwrap();
+    list
+}
+
+/// Protects P1 section 6.7 and 2.7: the framing test judges a storage tag,
+/// codec or signature algorithm as a reader of registry version 1 does in the
+/// segment's own registry, so a value of a later registry in a later segment
+/// is a value the reader leaves to the table of 3.3, never a framing failure
+/// that starts a resync scan; the same value in a registry 1 segment is
+/// unregistered and fails. The whole and the forward read of a registry 4
+/// segment hold the frame in place, with no resynchronization.
+#[test]
+fn a_value_of_a_later_registry_in_a_later_segment_does_not_fail_the_framing_test() {
+    let with = |edit: &dyn Fn(&mut Frame)| {
+        let mut frame = summary();
+        edit(&mut frame);
+        frame
+    };
+    let codec_two = with(&|frame| frame.storage = compressed(2));
+    let algorithm_three = with(&|frame| frame.signatures = signed_by(3));
+    let tag_three = with(&|frame| frame.storage = vec![0x82, 3, 0]);
+    for (name, frame) in [
+        ("codec 2", &codec_two),
+        ("signature algorithm 3", &algorithm_three),
+        ("storage tag 3", &tag_three),
+    ] {
+        for registry in [2, 3, 4] {
+            assert!(
+                passes_framing(&frame.file(registry)),
+                "{name}: registry {registry} segment, a reader of version 1 passes it"
+            );
+        }
+        // The refusal: the same value in a segment that a reader of version 1
+        // implements is unregistered.
+        assert!(
+            !passes_framing(&frame.file(1)),
+            "{name}: registry 1 segment fails the test"
+        );
+    }
+    // The neighbour of codec 2 and algorithm 3: the values registry 1 assigns.
+    let assigned = with(&|frame| {
+        frame.storage = compressed(1);
+        frame.signatures = signed_by(2);
+    });
+    assert!(passes_framing(&assigned.file(1)), "registry 1 values pass");
+    // Below the composite, no segment registers the algorithm.
+    let below = with(&|frame| frame.signatures = signed_by(1));
+    for registry in [1, 4] {
+        assert!(
+            !passes_framing(&below.file(registry)),
+            "an algorithm below the composite fails in registry {registry}"
+        );
+    }
+    // A registry 4 segment with a codec 2 frame reads clean in both readers.
+    let file = codec_two.file(4);
+    let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file")
+    };
+    // The frame passes framing, so only its payload is refused: this reader
+    // does not implement codec 2, and no failure is a broken link.
+    assert!(
+        graph.frame_failures.iter().all(|error| matches!(
+            error.failure,
+            ReadFailure::PayloadRefusal(PayloadRefusal::UnknownCodec(2))
+        )),
+        "only the unimplemented codec is refused: {:?}",
+        graph.frame_failures
+    );
+    assert!(
+        graph.resynchronizations.is_empty() && graph.recovery_refusal.is_none(),
+        "no resynchronization scan runs"
+    );
+    // `forward_fold` requires exactly one fold event: the frame is delivered
+    // in place and no loss holds it.
+    let _ = forward_fold(&file);
 }

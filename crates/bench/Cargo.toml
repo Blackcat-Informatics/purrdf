@@ -22,6 +22,10 @@ name = "bench-corpus"
 path = "src/main.rs"
 
 [[bin]]
+name = "vector-lane"
+path = "src/vector_main.rs"
+
+[[bin]]
 name = "lubm-corpus"
 path = "src/lubm_main.rs"
 
@@ -41,6 +45,13 @@ purrdf-lex = { workspace = true }
 purrdf-model = { workspace = true }
 purrdf-rdf = { workspace = true }
 purrdf-sparql-results = { workspace = true }
+# The vector-retrieval lane measures the shipped exact scan, the HNSW index and the PURREMB
+# artifact through their real crates; only its binary links them in earnest.
+purrdf = { workspace = true }
+purrdf-core = { workspace = true }
+purrdf-hnsw = { workspace = true }
+purrdf-par = { workspace = true }
+purrdf-sparql-eval = { workspace = true }
 
 [dev-dependencies]
 # Test-only: parse the --manifest JSON contract in the CLI integration tests.

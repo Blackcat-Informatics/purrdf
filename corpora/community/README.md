@@ -49,3 +49,6 @@ The complete catalog has 79 cases and 130 case/profile executions. The 64 SHACL
 cases retain their 115 executions and 535 route observations. The fifteen query
 executions add 75 route observations. EARL records describe each actual profile
 and surface separately; the scoreboard keeps SHACL and query counts distinct.
+
+[The independent-engine runs](engines/README.md) apply this corpus to Apache Jena
+and pySHACL at pinned versions, with a triage of every disagreement.

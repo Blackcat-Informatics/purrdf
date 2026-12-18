@@ -5,10 +5,13 @@
 //! forward vectors, and the indexed writer's structural close.
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+#[path = "support/frozen_limits.rs"]
+mod frozen_limits;
+use frozen_limits::frozen_limits;
 use purrdf_gts::v2::forward::{ArrivalStatus, Event, Stream};
 use purrdf_gts::v2::{
-    FrameType, Item, RangeQuery, RangeTarget, ReadCapacity, ReadGraph, ReadLimits, ReadWork,
-    SegmentWriter, read, read_range_with_limits,
+    FrameType, Item, RangeQuery, RangeTarget, ReadCapacity, ReadGraph, ReadLimits, SegmentWriter,
+    read, read_range_with_limits,
 };
 
 const ADMISSION: &str = include_str!("fixtures/v2/P7/admission.json");
@@ -31,15 +34,6 @@ fn input(name: &str) -> &'static [u8] {
 
 /// The limits of the frozen reads: the default capacities with both work
 /// credits unlimited, as the frozen records state them.
-fn frozen_limits() -> ReadLimits {
-    let mut limits = ReadLimits::default();
-    limits.work = ReadWork {
-        labelling_units: u64::MAX,
-        cryptographic_units: u64::MAX,
-    };
-    limits
-}
-
 fn sparse_record(bytes: &[u8], query: RangeQuery<'_>) -> Vec<u8> {
     let length = bytes.len() as u64;
     let answer = read_range_with_limits(length, query, frozen_limits(), |offset, into| {
@@ -112,14 +106,9 @@ enum Header {
 }
 
 /// Compare a read record with its frozen form, which a registry three reader
-/// with the shared work budget wrote. Four differences are stated and checked
-/// rather than compared:
-///
-/// * the frozen profile capability list is empty, while this reader lists
-///   the profiles whose checks it performs;
-/// * the fold state of a structural index frame: P7 "FOLD" makes it
-///   `not_content`, as this reader writes, while the frozen record states
-///   `folded`.
+/// with the shared work budget wrote. One difference is stated and checked
+/// rather than compared: the frozen profile capability list is empty, while
+/// this reader lists the profiles whose checks it performs.
 ///
 /// The reader claim, the encoded capacity record and every other byte after
 /// it are equal.
@@ -160,23 +149,6 @@ fn assert_capacity_record_matches(record: &[u8], frozen: &[u8], header: Header, 
     );
     let rest = &record[ours + capacity.len()..];
     let frozen_rest = &frozen[theirs + capacity.len()..];
-    let mut rest = rest.to_vec();
-    if matches!(header, Header::Read { .. }) {
-        // A verified, linked, unsigned structural index frame and its fold.
-        let frame = [0x82, 2, 21, 1, 0x81, 1, 0x81, 1, 0x80, 0x81];
-        let folds: Vec<usize> = rest
-            .windows(frame.len() + 1)
-            .enumerate()
-            .filter(|(_, window)| window[..frame.len()] == frame)
-            .map(|(at, _)| at + frame.len())
-            .collect();
-        let structural = usize::from(label.ends_with("-structural"));
-        assert_eq!(folds.len(), structural, "{label}: structural index frames");
-        for at in folds {
-            assert_eq!(rest[at], 2, "{label}: not_content");
-            rest[at] = 1;
-        }
-    }
     assert_eq!(rest, frozen_rest, "{label}: after the capacity");
 }
 
@@ -629,4 +601,125 @@ fn a_sealed_member_lookup_needs_no_clear_index_and_discovery_discloses_nothing()
     // The commit seals the segment at the end of the file; no locator
     // follows it.
     assert_eq!(stream.sealed_end(), Some(end));
+}
+
+/// The whole-read rows of the frozen admission cases run against the vendored
+/// recipient publication. A reader at the current registry version that holds
+/// no segment key reports the keys frame at position 2 with every seal under it
+/// unopened; holding key `R` folds the three sealed frames. The rows that name
+/// an earlier reader registry version describe a reader this engine is not:
+/// it reads at registry version 3 only.
+#[test]
+fn whole_read_admission_rows_at_the_current_registry_version() {
+    use purrdf_gts::v2::{
+        SignatureInputs, Visibility,
+        forward::{FrameFold, OpaqueReason},
+        read_with_inputs,
+        sealing::{KeyFindingReason, SealingInputs, SegmentInput},
+    };
+    let cases = purrdf_lex::json::read(ADMISSION).unwrap();
+    let materials = purrdf_lex::json::read(include_str!(
+        "fixtures/v2/P8/snapshot-recipient/materials.json"
+    ))
+    .unwrap();
+    let publication = include_bytes!("fixtures/v2/P8/snapshot-recipient/publication.bin");
+    let hex32 = |value: &purrdf_lex::json::Value| -> [u8; 32] {
+        purrdf_hash::hex::decode_32(value.as_str().unwrap()).unwrap()
+    };
+    let mut ran = Vec::new();
+    let mut earlier = Vec::new();
+    for case in cases["cases"].as_array().unwrap() {
+        if case["mode"].as_str() != Some("whole") || case.get("input_file").is_none() {
+            continue;
+        }
+        let label = case["label"].as_str().unwrap();
+        let version = case["reader_registry_version"].as_u64().unwrap();
+        if version != 3 {
+            earlier.push(label);
+            continue;
+        }
+        assert_eq!(
+            case["input_file"].as_str(),
+            Some("../P8/snapshot-recipient/publication.bin"),
+            "{label}"
+        );
+        let key = case.get("segment_key").map(|name| {
+            let entry = &materials["segment_keys"][name.as_str().unwrap()];
+            (hex32(&entry["id"]), hex32(&entry["test_key"]))
+        });
+        let direct: Vec<_> = key
+            .iter()
+            .map(|(id, key)| SegmentInput { id: *id, key })
+            .collect();
+        let keys = SealingInputs::new(&direct, &[]).unwrap();
+        let ReadGraph::Second(graph) = read_with_inputs(
+            publication,
+            ReadLimits::default(),
+            &SignatureInputs::default(),
+            Some(&keys),
+        )
+        .unwrap() else {
+            panic!("{label}: expected a generation 2 graph");
+        };
+        let unopened = match graph.visibility {
+            Visibility::Complete { .. } => 0,
+            Visibility::Incomplete {
+                unopened_sealed, ..
+            } => unopened_sealed,
+            other => panic!("{label}: unexpected visibility {other:?}"),
+        };
+        assert_eq!(
+            unopened,
+            case["unopened_sealed"].as_u64().unwrap(),
+            "{label}"
+        );
+        if let Some(count) = case.get("count") {
+            let position = case["position"].as_u64().unwrap();
+            let findings: Vec<_> = graph
+                .key_findings
+                .iter()
+                .map(|(_, finding)| (finding.position, finding.reason))
+                .collect();
+            assert_eq!(
+                findings,
+                [(
+                    position,
+                    KeyFindingReason::SegmentKeyNotHeld {
+                        count: count.as_u64().unwrap()
+                    }
+                )],
+                "{label}"
+            );
+            let opaque = graph
+                .frame_wire
+                .iter()
+                .filter(|frame| frame.fold == FrameFold::Opaque(OpaqueReason::MissingKey))
+                .count() as u64;
+            assert_eq!(opaque, unopened, "{label}");
+        }
+        if let Some(positions) = case.get("positions") {
+            for (position, state) in positions
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(case["fold_states"].as_array().unwrap())
+            {
+                assert_eq!(state.as_str(), Some("folded"), "{label}");
+                let position = position.as_u64().unwrap();
+                let frame = graph
+                    .frame_wire
+                    .iter()
+                    .find(|frame| frame.position as u64 == position)
+                    .unwrap();
+                assert_eq!(frame.fold, FrameFold::Folded, "{label} at {position}");
+            }
+            assert!(graph.key_findings.is_empty(), "{label}");
+        }
+        ran.push(label);
+    }
+    assert_eq!(ran, ["snapshot-keyless", "snapshot-open"]);
+    assert_eq!(
+        earlier,
+        ["signature-below-floor", "snapshot-earlier-reader"]
+    );
 }

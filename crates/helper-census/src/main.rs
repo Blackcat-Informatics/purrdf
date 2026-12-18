@@ -23,6 +23,7 @@
 
 mod asm_reports;
 mod book_guides;
+mod build_dir_sizes;
 mod capacity;
 mod cargo_fuzz_policy;
 mod cargo_policy;
@@ -62,6 +63,7 @@ Usage: helper-census [--root DIR] [--ledger FILE] <mode>
        helper-census [--root DIR] --cargo-policy [CHECK ... | update-metrics | report
                      | home-for CRATE ... | integration-order CRATE ... | shared-helper-evidence]
        helper-census --wasm-imports FILE
+       helper-census --build-dir-sizes DIR
        helper-census [--root DIR] --conformance-cases RESULTS_DIR
                      [--write | --export SLICE]
        helper-census [--root DIR] --non-rust-ratchet
@@ -106,6 +108,10 @@ Modes:
   --wasm-imports FILE
                      fail when the WebAssembly module FILE imports anything,
                      naming each import
+  --build-dir-sizes DIR
+                     report, per package under DIR/debug/build, the unit
+                     directories, their bytes and the largest unit; report
+                     only, failing when DIR holds no debug/build tree
   --non-rust-ratchet fail when TARGET adds a non-Rust file without a
                      `Why not Rust:` explanation, or grows a legacy one under
                      a ratcheted root, compared with BASE (see AGENTS.md)
@@ -330,6 +336,8 @@ fn main() -> ExitCode {
         return cargo_policy::run(&args);
     } else if args.iter().any(|arg| arg == "--wasm-package-hosts") {
         Some(("wasm-package", wasm_package::run(&args)))
+    } else if args.iter().any(|arg| arg == "--build-dir-sizes") {
+        Some(("build-dir-sizes", build_dir_sizes::run(&args)))
     } else if args.iter().any(|arg| arg == "--wasm-imports") {
         Some(("wasm-imports", wasm_imports::run(&args)))
     } else if args.iter().any(|arg| arg == "--glossary-gate") {

@@ -559,7 +559,7 @@ mod tests {
             );
             assert_eq!(wire.last().unwrap().frame_type, Some(21));
         }
-        // Below registry three, code 21 is unregistered and its frame stays an
+        // Below registry three, code 21 is a forbidden combination (P2-57) and its frame stays an
         // ordinary counted frame after the commit: the whole, forward and
         // secure readers all report it as the uncommitted tail. At registry
         // three the same frame is a closing index and leaves no tail.
@@ -568,11 +568,11 @@ mod tests {
             let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
                 panic!("generation two");
             };
-            let unregistered = graph.frame_failures.iter().any(|failure| {
+            let forbidden = graph.frame_failures.iter().any(|failure| {
                 matches!(failure.failure, ReadFailure::Wire(error)
-                    if error.reason == MalformedReason::UnregisteredValue)
+                    if error.reason == MalformedReason::ForbiddenCombination)
             });
-            assert_eq!(unregistered, tail.is_some(), "registry {registry}");
+            assert_eq!(forbidden, tail.is_some(), "registry {registry}");
             let whole = graph.segment_durability[0]
                 .uncommitted_tail
                 .map(|tail| (tail.position as u64, tail.count));

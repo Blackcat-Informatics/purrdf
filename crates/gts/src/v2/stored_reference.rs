@@ -417,3 +417,43 @@ pub(super) fn copy(bytes: &[u8]) -> Result<Vec<u8>, PayloadResourceError> {
     owned.extend_from_slice(bytes);
     Ok(owned)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v2::Item;
+
+    /// A repaired direct target whose envelope is malformed is not a reference
+    /// target, and the same target with a wire-valid envelope is admitted.
+    #[test]
+    fn a_malformed_envelope_is_refused_as_a_reference_target() {
+        let bytes: &[u8] = include_bytes!("../../tests/fixtures/v2/P5/parity-base.bin");
+        let mut rest = bytes;
+        let target = loop {
+            let Some(item) = Item::first(rest).unwrap() else {
+                panic!("the fixture holds no direct payload a reference may target");
+            };
+            let Some(envelope) = item.frame().unwrap() else {
+                rest = &rest[item.bytes().len()..];
+                continue;
+            };
+            let wire_valid = Observed {
+                envelope: &envelope,
+                malformed: false,
+                link: LinkState::Linked,
+                payload: ObservedPayload::Decoded(&[]),
+            };
+            if wire_valid.judge().is_some() {
+                break envelope;
+            }
+            rest = &rest[item.bytes().len()..];
+        };
+        let malformed = Observed {
+            envelope: &target,
+            malformed: true,
+            link: LinkState::Linked,
+            payload: ObservedPayload::Decoded(&[]),
+        };
+        assert!(malformed.judge().is_none());
+    }
+}

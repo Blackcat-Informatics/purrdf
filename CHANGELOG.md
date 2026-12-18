@@ -32,31 +32,64 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   A frame decided at the end of the input resolves its terms through the
   settled prefix of the segment. The writer now writes a frame code of 24 or
   more as the two bytes `0x18` and the code.
-
+- `purrdf_shapes::json_schema::SchemaCompileRequest::assemble_relation` builds the
+  surface relation of an ontology-aware schema request once, as a
+  `SchemaRelationSurface`. `SchemaRelationSurface::stream` writes the JSON Schema or
+  the OpenAPI document (`SchemaDocument`) to an `io::Write` sink one definition at a
+  time. A class definition is dropped once written, so the peak holds the relation, one
+  definition and the shared field, catalog and `Node` definitions, and grows with the
+  class count and the shared definitions, not with the number of class and property
+  pairs written; `stream_schema_relation` assembles and streams in one call. The streamed
+  document is the same schema as the materialized one, with its definitions in
+  production order rather than key order. `compile` and `compile_document` materialize
+  both documents or one. `SchemaCompileError` gains the `Sink` and `EnvelopeLayout`
+  variants; the enum is `#[non_exhaustive]`, so the additions do not break a matching
+  caller.
+- `purrdf_rdf::rete_export` exports a published, audience-filtered snapshot
+  dataset and an explicit graph selection as the RDF 1.2 N-Quads dump from
+  which the upstream `rete` builder makes a `.rete` file. It refuses a
+  lossless request the dump cannot spell, takes a loss policy and reports what
+  a projection dropped, and states publication metadata that binds the GTS
+  digest, audience, mapping version and output digest. The qualified reader
+  and the observed behaviour are in `docs/RETE_INTERCHANGE.md`.
 - A registry 3 reader of `purrdf-gts` applies the nesting bound of 1024 to
   the wire and to decoded payloads. An item at depth `d` has `d - 1`
   enclosing items, and the first item at depth 1025 is refused at its first
   byte, whatever it is. In the wire framing the read ends there with the
   finding `exceeds_capacity` and `nesting_depth`, length 1 and count 1025, and
   forms no fold; the forward stream stops at the same byte for any chunking of
-  its input. In a decoded payload of a type whose grammar nests (terms,
-  bindings, suppressions and snapshots, including the inner payload of a
-  sealed frame), measured after decompression and the cipher, the frame is
+  its input. In a decoded payload of a type whose grammar nests (bindings,
+  suppressions and snapshots, including the inner payload of a sealed
+  frame, and the content record of a sealed inner type the reader does not
+  know), measured after decompression and the cipher, the frame is
   left unchecked and opaque with `exceeds_capacity` and the same finding at
   the frame, and the read continues; a typed failure of a shallower item that
-  is decided first keeps its finding. `ReadFailure::NestingBound`,
+  is decided first keeps its finding, for a snapshot its pair and role. A
+  payload of terms is walked as well; its typed grammar fails before any item
+  at that depth, so the walk changes no outcome. `ReadFailure::NestingBound`,
   `PayloadRefusal::NestingDepth`, `forward::Tail::NestingDepth` and
   `ItemRefusal::nesting` and `ItemRefusal::boundary` report the refusal.
   `DetectionCapacity::nesting_depth` and
   `ReadLimits::second_generation_nesting_depth` default to 1024, are read as
   at most 1024, and count the deepest item depth, a scalar leaf included.
-  The reader declares registry version 3. For the frame types 22 to 26 it
-  checks the content record shape; types 23 and 24 also have local checks of
-  their content, while types 22, 25 and 26 are not admitted further. A content
+  The reader declares registry version 3, and writers emit registry 3. For the
+  frame types 22 to 26 it checks the content record shape; types 23 and 24
+  also have local checks of their content. The reader-side checks of the
+  summary (22), string-index (25) and source-index (26) frames are not yet
+  enforced: those frames are checked for their content record shape only. A content
   value that the registry does not assign is a value violation that leaves
   the frame linked, and in a segment of a later registry makes the frame a
-  frame of unknown type. It is judged after the whole envelope, and only over
-  a payload that verifies.
+  frame of unknown type. It is a finding of the frame's content step, made
+  only over a payload that verifies, and it does not fail the framing test.
+  A pin algorithm is such a value: zero and a value no version assigns are
+  `unregistered_value`. Registry 3 assigns the sealed inner type 11 for a
+  snapshot: empty content, stored plain, and the pair and role of a
+  `snapshot` frame; a registry 2 reader reports `forbidden_combination` for
+  the code, a compressed inner snapshot is refused before decompression, and
+  an admitted one is folded and contributes nothing. `InnerKind::Snapshot`
+  names it and `RecipientWriter::add_sealed` seals it in a registry 3
+  segment only (`SealedWriteError::Registry` otherwise); `RecipientWriter::new`
+  opens a registry 3 segment.
   `RecipientWriter::add_sealed` refuses an item at depth 1025 in the content
   record or the payload with `SealedWriteError::Nesting`.
 - `purrdf_gts::v2::forward::walk_structure` lists the segments and frames of a

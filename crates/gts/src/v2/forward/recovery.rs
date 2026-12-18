@@ -4,10 +4,12 @@
 use std::collections::{TryReserveError, VecDeque};
 
 use purrdf_hash::blake3::RecordHasher;
-use purrdf_lex::cbor::{DecodeErrorKind, StructuralAdvance, StructuralError, StructuralFramer};
+use purrdf_lex::cbor::{
+    BoundedStructuralFramer, DecodeErrorKind, StructuralAdvance, StructuralError, StructuralFramer,
+};
 
 use crate::v2::header::{ResyncMarker, forward_place, forward_tail};
-use crate::v2::{PayloadBudget, RESYNC_MAX_BYTES};
+use crate::v2::{NESTING_LIMIT, PayloadBudget, RESYNC_MAX_BYTES};
 
 const PREFIX_FIELDS: u8 = 5;
 const ALL_FIELDS: u8 = 8;
@@ -124,7 +126,7 @@ pub(super) struct CompleteRun {
     initial_items: u64,
     first: bool,
     witness_end: Option<u64>,
-    cursor: Option<StructuralFramer>,
+    cursor: Option<BoundedStructuralFramer>,
 }
 
 impl CompleteRun {
@@ -138,7 +140,7 @@ impl CompleteRun {
             initial_items: remaining_items,
             first: true,
             witness_end: None,
-            cursor: Some(StructuralFramer::new(failed_end)),
+            cursor: Some(BoundedStructuralFramer::new(failed_end, NESTING_LIMIT)),
         }
     }
 
@@ -159,7 +161,7 @@ impl CompleteRun {
             return None;
         }
         let bytes = held.get(usize::try_from(start.checked_sub(held_start)?).ok()?..)?;
-        let mut cursor = StructuralFramer::new(start);
+        let mut cursor = BoundedStructuralFramer::new(start, NESTING_LIMIT);
         match cursor.advance(bytes) {
             Ok(StructuralAdvance::Complete(_)) if cursor.offset() <= self.position => {
                 Some(cursor.offset())
@@ -241,7 +243,7 @@ impl CompleteRun {
     pub(super) fn hold_witness(&mut self, end: u64, delimitable: bool) {
         debug_assert!(self.first && self.position == self.failed_end && end > self.position);
         self.position = end;
-        self.cursor = delimitable.then(|| StructuralFramer::new(end));
+        self.cursor = delimitable.then(|| BoundedStructuralFramer::new(end, NESTING_LIMIT));
         if delimitable {
             self.following_start = end;
             self.witness_end = Some(end);
@@ -252,8 +254,13 @@ impl CompleteRun {
 
     /// Consume only through this run's decision point. A following region
     /// that loses framing counts once and satisfies the witness boundary.
-    pub(super) fn advance(&mut self, bytes: &[u8]) -> Result<usize, StructuralError> {
+    ///
+    /// The count is returned with the outcome. On a stop, it covers the
+    /// complete items consumed before the stop and no byte of the failing
+    /// item, so the caller retains exactly the bytes the run has moved past.
+    pub(super) fn advance(&mut self, bytes: &[u8]) -> (usize, Result<(), StructuralError>) {
         let mut taken = 0;
+        let mut completed = 0;
         while taken < bytes.len() && self.decision(false) == RunDecision::Waiting {
             let available = &bytes[taken..];
             let input = if self.first {
@@ -271,6 +278,7 @@ impl CompleteRun {
                     taken += (cursor.offset() - self.position) as usize;
                     self.position = cursor.offset();
                     self.following_start = self.position;
+                    completed = taken;
                     cursor.reset(self.position);
                 }
                 Ok(_) => {
@@ -283,12 +291,12 @@ impl CompleteRun {
                     self.position = cursor.offset();
                     self.cursor = None;
                 }
-                Err(error) => return Err(error),
+                Err(error) => return (completed, Err(error)),
             }
             self.first = false;
             self.remaining_items -= 1;
         }
-        Ok(taken)
+        (taken, Ok(()))
     }
 
     /// Test only starts before the failed item's end, with at most the
@@ -486,7 +494,9 @@ mod tests {
             });
             budget.charge_resync(18).unwrap();
             for part in bytes[failed_end..].chunks(width) {
-                assert_eq!(run.advance(part).unwrap(), part.len());
+                let (taken, outcome) = run.advance(part);
+                outcome.unwrap();
+                assert_eq!(taken, part.len());
             }
             assert_eq!(run.decision(false), RunDecision::Waiting);
             assert!(
@@ -534,10 +544,9 @@ mod tests {
         }
         let mut stopped = CompleteRun::new(failed_end as u64, 1);
         let witness = Item::first(&bytes[failed_end..]).unwrap().unwrap();
-        assert_eq!(
-            stopped.advance(&bytes[failed_end..]).unwrap(),
-            witness.bytes().len()
-        );
+        let (taken, outcome) = stopped.advance(&bytes[failed_end..]);
+        outcome.unwrap();
+        assert_eq!(taken, witness.bytes().len());
         assert_eq!(stopped.decision(false), RunDecision::ItemLimit);
         assert_eq!(stopped.remaining_items(), 0);
         let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
@@ -558,22 +567,47 @@ mod tests {
     }
 
     #[test]
+    fn a_depth_stop_reports_the_complete_items_before_it() {
+        // One complete item, then an item nested past the limit in the same
+        // call: the complete item is consumed, the nested item is not.
+        let mut bytes = vec![0x00];
+        bytes.extend(std::iter::repeat_n(0x81, NESTING_LIMIT + 1));
+        bytes.push(0x00);
+        let mut run = CompleteRun::new(2, u64::MAX);
+        let (consumed, outcome) = run.advance(&bytes);
+        assert_eq!(consumed, 1);
+        assert!(matches!(
+            outcome.unwrap_err().kind(),
+            DecodeErrorKind::Depth { .. }
+        ));
+        assert_eq!(run.last_complete_boundary(), 3);
+    }
+
+    #[test]
     fn decision_waits_for_a_long_witness_but_bounds_candidate_starts() {
         let mut witness = vec![0x59, 0x20, 0x00];
         witness.resize(8195, 0);
         witness.push(0);
         let mut run = CompleteRun::new(44, 4);
-        assert_eq!(run.advance(&witness[..4096]).unwrap(), 4096);
+        let (taken, outcome) = run.advance(&witness[..4096]);
+        outcome.unwrap();
+        assert_eq!(taken, 4096);
         assert_eq!(run.decision(false), RunDecision::Waiting);
-        assert_eq!(run.advance(&witness[4096..]).unwrap(), 4099);
+        let (taken, outcome) = run.advance(&witness[4096..]);
+        outcome.unwrap();
+        assert_eq!(taken, 4099);
         assert_eq!(run.decision(false), RunDecision::Scan);
         assert_eq!(run.remaining_items(), 3);
 
         let mut short = CompleteRun::new(44, 4);
         let lead = [0];
-        assert_eq!(short.advance(&lead).unwrap(), 1);
+        let (taken, outcome) = short.advance(&lead);
+        outcome.unwrap();
+        assert_eq!(taken, 1);
         assert_eq!(short.decision(false), RunDecision::Waiting);
-        assert_eq!(short.advance(&witness).unwrap(), 4095);
+        let (taken, outcome) = short.advance(&witness);
+        outcome.unwrap();
+        assert_eq!(taken, 4095);
         assert_eq!(short.decision(false), RunDecision::Scan);
         assert_eq!(short.remaining_items(), 3);
 
@@ -584,7 +618,7 @@ mod tests {
         // inside the failed run, even when its body extends into lookahead.
         for (failed_end, expected) in [(2, None), (3, Some(2))] {
             let mut run = CompleteRun::new(failed_end, u64::MAX);
-            run.advance(&bytes[failed_end as usize..]).unwrap();
+            run.advance(&bytes[failed_end as usize..]).1.unwrap();
             let (_, found) = run
                 .scan(
                     0,
