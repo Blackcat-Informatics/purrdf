@@ -150,11 +150,12 @@ use bound_head::{BoundHead, BoundProbe, Decision as BoundDecision};
 use general_head::{GeneralHead, HeadAtom, HeadConstants, HeadRow};
 use pending::{PendingFacts, Premises, ground};
 pub use termination::{
-    AnalysisLimits, AnalysisReport, ChaseCertificate, JA_LAW_VERSION, OwnedSourceChaseAdvance,
-    OwnedSourceChaseOutcome, OwnedSourceChaseSession, PreparedChase, RJA_LAW_VERSION,
-    SourceBinding, SourcePosition, SourcePreparedChase, TerminationCriterion, TerminationError,
-    TerminationViolation, WA_LAW_VERSION, WaCertificate, certify, certify_with, prepare_acyclic,
-    prepare_jointly_acyclic, prepare_restricted_jointly_acyclic, prepare_source_chase,
+    AnalysisLimits, AnalysisReport, ChaseCertificate, FrozenError, JA_LAW_VERSION,
+    OwnedSourceChaseAdvance, OwnedSourceChaseOutcome, OwnedSourceChaseSession, PreparedChase,
+    RJA_LAW_VERSION, SourceBinding, SourcePosition, SourcePreparedChase, TerminationCriterion,
+    TerminationError, TerminationViolation, WA_LAW_VERSION, WaCertificate, certify, certify_with,
+    prepare_acyclic, prepare_jointly_acyclic, prepare_restricted_jointly_acyclic,
+    prepare_source_chase,
 };
 
 /// Selects the execution law of a prepared restricted chase.

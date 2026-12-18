@@ -16,6 +16,7 @@ use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 
 mod joint;
 mod restricted;
+pub use restricted::FrozenError;
 mod source;
 pub use source::{
     OwnedSourceChaseAdvance, OwnedSourceChaseOutcome, OwnedSourceChaseSession, SourceBinding,
@@ -139,7 +140,7 @@ impl core::fmt::Display for TerminationViolation {
 }
 
 /// No error variant is a termination certificate or a proof of nontermination.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TerminationError {
     /// The sufficient WA criterion did not hold.
@@ -182,7 +183,34 @@ pub enum TerminationError {
     /// Unsupported law version or arity.
     LawMismatch,
     /// Missing, extra, duplicate, noncanonical positions or invalid rank inequalities.
+    ///
+    /// Reserved for violations that hold no typed operand: an internal index that
+    /// resolves to nothing. Failures with an operand have their own variants.
     InvalidEvidence,
+    /// The rank vector does not have one entry per dependency node.
+    RankCountMismatch {
+        /// Number of dependency nodes the program defines.
+        expected: usize,
+        /// Number of ranks the evidence supplies.
+        found: usize,
+    },
+    /// A dependency edge is not strictly decreasing in rank.
+    RankViolation {
+        /// Dependency node the edge leaves.
+        from: usize,
+        /// Dependency node the edge enters.
+        to: usize,
+    },
+    /// An existential origin carries no authored head position.
+    OriginWithoutPosition {
+        /// Index of the origin among the program's existential origins.
+        origin: usize,
+    },
+    /// The frozen implication dictionary refused a term; the original cause is kept.
+    FrozenDictionary(FrozenError),
+    /// The frozen-implication closure refused for a reason other than storage,
+    /// the work ceiling or cancellation; the original evaluation error is kept.
+    FrozenClosure(Box<crate::seminaive::EvalError<FrozenError>>),
 }
 purrdf_lex::variant_from!(TerminationError { Storage(StorageError), Graph(GraphError) });
 impl purrdf_hash::error::StructuredError for TerminationError {
@@ -199,6 +227,11 @@ impl purrdf_hash::error::StructuredError for TerminationError {
         ProgramMismatch => "chase-analysis-program" {},
         LawMismatch => "chase-analysis-law" {},
         InvalidEvidence => "chase-analysis-evidence" {},
+        RankCountMismatch { expected, found } => "chase-analysis-rank-count" { "expected" => Unsigned(*expected as u128), "found" => Unsigned(*found as u128) },
+        RankViolation { from, to } => "chase-analysis-rank-violation" { "from" => Unsigned(*from as u128), "to" => Unsigned(*to as u128) },
+        OriginWithoutPosition { origin } => "chase-analysis-origin-position" { "origin" => Unsigned(*origin as u128) },
+        FrozenDictionary(cause) => "chase-analysis-frozen-dictionary" { "cause" => Cause(cause) },
+        FrozenClosure(cause) => "chase-analysis-frozen-closure" { "cause" => Cause(&**cause) },
     }
 }
 impl core::fmt::Display for TerminationError {
@@ -241,13 +274,23 @@ impl core::fmt::Display for TerminationError {
             Self::LawMismatch => {
                 out.write_str("termination evidence has an unsupported law or arity")
             }
-            Self::InvalidEvidence => {
+            Self::InvalidEvidence
+            | Self::RankCountMismatch { .. }
+            | Self::RankViolation { .. }
+            | Self::OriginWithoutPosition { .. }
+            | Self::FrozenDictionary(_)
+            | Self::FrozenClosure(_) => {
                 out.write_str("termination evidence violates source position or rank obligations")
             }
         }
     }
 }
-purrdf_lex::error_source!(TerminationError { Storage, Graph });
+purrdf_lex::error_source!(TerminationError {
+    Storage,
+    Graph,
+    FrozenDictionary,
+    FrozenClosure
+});
 
 struct Meter<'a> {
     work: u64,
