@@ -26,6 +26,11 @@ use std::num::NonZeroU64;
 use super::{DIGEST_LENGTH, Line, RdfFold, ReadCapacity, ReadError, ReadGraph, Term, TermId, read};
 use crate::FastMap;
 use crate::wire::blake3_256;
+use purrdf_xsd::datatype::{
+    XSD_BYTE, XSD_DATE_TIME, XSD_DATE_TIME_STAMP, XSD_INT, XSD_INTEGER, XSD_LONG,
+    XSD_NON_NEGATIVE_INTEGER, XSD_POSITIVE_INTEGER, XSD_SHORT, XSD_UNSIGNED_BYTE, XSD_UNSIGNED_INT,
+    XSD_UNSIGNED_LONG, XSD_UNSIGNED_SHORT,
+};
 
 /// Bytes of the length prefix that opens every record.
 const PREFIX_BYTES: usize = 4;
@@ -696,7 +701,9 @@ struct PageFields {
 
 /// Recomputes a sealed unit's catalogue entry from its own pages.
 ///
-/// The bounds are the minimum first and maximum last time over the pages, the
+/// A page's record count is a literal of an integer datatype and each time is a
+/// `xsd:dateTime` or `xsd:dateTimeStamp` literal; a literal of another datatype
+/// is an unusable page field. The bounds are the minimum first and maximum last time over the pages, the
 /// record count is the sum of the pages' counts, and the digest is the BLAKE3-256
 /// digest of `unit`.
 ///
@@ -778,6 +785,30 @@ pub fn summarize_unit(
     })
 }
 
+/// Rebuilds the catalogue members from the sealed units themselves, in the order
+/// given. Each unit is a member identity, its ordinal and its bytes; every entry
+/// is derived with [`summarize_unit`] and no stored catalogue is read.
+///
+/// # Errors
+/// Returns the first error [`summarize_unit`] returns for a unit, and
+/// [`RollSetError::Duplicate`] when two units carry the same identity. No member
+/// is returned when any unit is refused.
+pub fn rebuild_catalogue<'a>(
+    units: impl IntoIterator<Item = (MemberIdentity, u64, &'a [u8])>,
+    vocabulary: &PageVocabulary,
+    capacity: ReadCapacity,
+) -> Result<Vec<RollSetMember>, RollSetError> {
+    let mut identities = BTreeSet::new();
+    let mut members = Vec::new();
+    for (identity, ordinal, unit) in units {
+        if !identities.insert(identity.clone()) {
+            return Err(RollSetError::Duplicate(identity));
+        }
+        members.push(summarize_unit(unit, vocabulary, capacity)?.into_member(identity, ordinal));
+    }
+    Ok(members)
+}
+
 fn widen(current: Option<(u64, u64)>, page: Bounds) -> (u64, u64) {
     current.map_or((page.first, page.last), |(first, last)| {
         (first.min(page.first), last.max(page.last))
@@ -833,9 +864,12 @@ fn collect_pages(
             page: page_name(rdf, subject),
             field,
         };
-        let Some(Term::Typed { lexical, .. }) = rdf.term(object) else {
+        let Some(Term::Typed { lexical, datatype }) = rdf.term(object) else {
             return Err(malformed());
         };
+        if !datatype_admits(rdf, *datatype, field) {
+            return Err(malformed());
+        }
         let value = if field == PageField::Records {
             lexical.parse::<u64>().map_err(|_| malformed())?
         } else {
@@ -850,6 +884,32 @@ fn collect_pages(
         }
     }
     Ok(pages)
+}
+
+/// Whether a literal of this datatype can state the field: a record count is an
+/// integer type and a time is `xsd:dateTime` or `xsd:dateTimeStamp`.
+fn datatype_admits(rdf: &RdfFold, datatype: TermId, field: PageField) -> bool {
+    let Some(Term::Iri(datatype)) = rdf.term(datatype) else {
+        return false;
+    };
+    let admitted: &[&str] = if field == PageField::Records {
+        &[
+            XSD_INTEGER,
+            XSD_NON_NEGATIVE_INTEGER,
+            XSD_POSITIVE_INTEGER,
+            XSD_LONG,
+            XSD_INT,
+            XSD_SHORT,
+            XSD_BYTE,
+            XSD_UNSIGNED_LONG,
+            XSD_UNSIGNED_INT,
+            XSD_UNSIGNED_SHORT,
+            XSD_UNSIGNED_BYTE,
+        ]
+    } else {
+        &[XSD_DATE_TIME, XSD_DATE_TIME_STAMP]
+    };
+    admitted.contains(&datatype.as_ref())
 }
 
 /// Whole ticks since the Unix epoch of an RFC 3339 instant, or `None` before
@@ -871,6 +931,7 @@ fn ticks(lexical: &str, tick: NonZeroU64) -> Option<u64> {
 mod tests {
     use super::*;
     use crate::v2::rdf_segment_bytes;
+    use purrdf_xsd::datatype::{XSD_HEX_BINARY, XSD_STRING};
 
     fn member(name: &str, ordinal: u64, receipt: (u64, u64), events: (u64, u64)) -> RollSetMember {
         RollSetMember::new(
@@ -1411,6 +1472,8 @@ mod tests {
     enum Object {
         Time(u64),
         Count(String),
+        /// A literal of a stated datatype, whatever the field.
+        Literal(&'static str, &'static str),
         Iri(&'static str),
     }
 
@@ -1445,9 +1508,8 @@ mod tests {
     /// A sealed unit that states each page's facts, built through the segment writer.
     fn unit_of(pages: &[Page]) -> Vec<u8> {
         let mut fold = RdfFold::default();
-        let datatype = fold
-            .intern_term(Term::Iri("urn:example:datatype:value".into()))
-            .unwrap();
+        let date_time = fold.intern_term(Term::Iri(XSD_DATE_TIME.into())).unwrap();
+        let integer = fold.intern_term(Term::Iri(XSD_INTEGER.into())).unwrap();
         for (at, facts) in pages.iter().enumerate() {
             let subject = fold
                 .intern_term(Term::Iri(format!("urn:example:page:{at}").into()))
@@ -1466,15 +1528,23 @@ mod tests {
                                 ms % 1000
                             )
                             .into(),
-                            datatype,
+                            datatype: date_time,
                         })
                         .unwrap(),
                     Object::Count(text) => fold
                         .intern_term(Term::Typed {
                             lexical: text.clone().into(),
-                            datatype,
+                            datatype: integer,
                         })
                         .unwrap(),
+                    Object::Literal(lexical, iri) => {
+                        let datatype = fold.intern_term(Term::Iri((*iri).into())).unwrap();
+                        fold.intern_term(Term::Typed {
+                            lexical: (*lexical).into(),
+                            datatype,
+                        })
+                        .unwrap()
+                    }
                     Object::Iri(iri) => fold.intern_term(Term::Iri((*iri).into())).unwrap(),
                 };
                 fold.add_line(Line::Quad([subject, predicate, object], None))
@@ -1550,6 +1620,60 @@ mod tests {
                     }
                 )
             }),
+        );
+        with(
+            "the record count is a hexBinary literal",
+            &|p| replace(&mut p[0], "records", Object::Literal("10", XSD_HEX_BINARY)),
+            Some(|e| {
+                matches!(
+                    e,
+                    RollSetError::MalformedPageField {
+                        field: PageField::Records,
+                        ..
+                    }
+                )
+            }),
+        );
+        with(
+            "the record count is an unsigned long literal",
+            &|p| {
+                replace(
+                    &mut p[0],
+                    "records",
+                    Object::Literal("2", XSD_UNSIGNED_LONG),
+                );
+            },
+            None,
+        );
+        with(
+            "a receipt time is a string literal",
+            &|p| {
+                replace(
+                    &mut p[0],
+                    "receivedTo",
+                    Object::Literal("1970-01-01T00:00:00.008Z", XSD_STRING),
+                );
+            },
+            Some(|e| {
+                matches!(
+                    e,
+                    RollSetError::MalformedPageField {
+                        field: PageField::ReceiptTo,
+                        ..
+                    }
+                )
+            }),
+        );
+        with(
+            "an event time is a dateTimeStamp literal",
+            &|p| {
+                replace(
+                    &mut p[0],
+                    "eventTo",
+                    Object::Literal("1970-01-01T00:00:00.006Z", XSD_DATE_TIME_STAMP),
+                );
+            },
+            None,
         );
         with(
             "a page states one event bound",
@@ -1653,5 +1777,39 @@ mod tests {
             Err(RollSetError::NotSecondGeneration)
         ));
         assert!(summarize(EVENT_UNIT, true).is_ok());
+    }
+
+    /// The rebuilt catalogue is derived from the sealed units alone: it equals the
+    /// members built by hand from each unit's summary, in the order given, and a
+    /// unit whose pages disagree about event bounds still rebuilds, with none.
+    /// Two units under one identity are refused beside the distinct pair.
+    #[test]
+    fn a_rebuilt_catalogue_equals_the_members_summarised_by_hand() {
+        let mixed = unit_of(&[page((7, 8), Some((5, 6)), 2), page((8, 9), None, 2)]);
+        let name = |text: &str| MemberIdentity::new(text).unwrap();
+        let units = [
+            (name("event"), 0, EVENT_UNIT),
+            (name("live"), 1, LIVE_UNIT),
+            (name("canonical"), 2, CANONICAL_UNIT),
+            (name("mixed"), 3, mixed.as_slice()),
+        ];
+        let by_hand: Vec<RollSetMember> = units
+            .iter()
+            .map(|(identity, ordinal, unit)| {
+                summarize(unit, true)
+                    .unwrap()
+                    .into_member(identity.clone(), *ordinal)
+            })
+            .collect();
+        let rebuilt =
+            rebuild_catalogue(units.clone(), &vocabulary(true), ReadCapacity::default()).unwrap();
+        assert_eq!(rebuilt, by_hand);
+        assert_eq!(rebuilt[3].events(), None);
+        assert_eq!(rebuilt[3].records().get(), 4);
+        let repeated = [units[0].clone(), (name("event"), 1, LIVE_UNIT)];
+        assert!(matches!(
+            rebuild_catalogue(repeated, &vocabulary(true), ReadCapacity::default()),
+            Err(RollSetError::Duplicate(identity)) if identity.as_str() == "event"
+        ));
     }
 }
