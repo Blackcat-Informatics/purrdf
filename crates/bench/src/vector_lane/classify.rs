@@ -25,21 +25,28 @@ use super::error::{LaneError, LaneResult};
 /// How one disputed row is explained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
-    /// Its exact distance equals the exact distance of a row the other list holds in its place,
-    /// bit for bit.
+    /// It lies at the cutoff of the list that left it out, and its exact distance equals the
+    /// exact distance of a row the other list holds in its place, bit for bit. For a row only
+    /// the producer lists, the cutoff is the exact scan's last distance, matched bit for bit;
+    /// for a row only the exact scan lists, it is the producer's last stored distance, matched
+    /// within the tolerance.
     ExactTie,
-    /// Its exact distance is within the tolerance of the exact distance of a row the other list
-    /// holds in its place.
+    /// It lies within the tolerance of the cutoff of the list that left it out, and its exact
+    /// distance is within the tolerance of the exact distance of a row the other list holds in
+    /// its place.
     NearTie,
-    /// A row the producer lists whose stored distance cannot be reproduced within the
-    /// tolerance, or a row only the exact scan lists that lies at or beyond the producer's
-    /// boundary: the two arithmetics disagree about where the cutoff falls.
+    /// A row only the producer lists, at or beyond the exact scan's cutoff, whose stored
+    /// distance cannot be reproduced within the tolerance; or a row only the exact scan lists
+    /// that lies beyond the producer's cutoff: the two arithmetics disagree about where the
+    /// cutoff falls.
     ArithmeticMode,
     /// A row only the exact scan lists that lies strictly inside the producer's boundary, so the
     /// producer omitted a row inside its own cutoff, or a row only the producer lists that the
     /// exact scan places at or beyond its own boundary.
     ProducerSide,
-    /// The exact scan omitted a row it scores strictly inside its own boundary.
+    /// The exact scan omitted a row it scores strictly inside its own boundary. This outranks
+    /// every other class: neither a tie at the same distance nor a disagreeing stored distance
+    /// explains an exhaustive scan leaving out a row inside its own cutoff.
     RealMiss,
 }
 
@@ -105,30 +112,42 @@ pub fn classify(
         (&producer_only, &ours_only, true),
         (&ours_only, &producer_only, false),
     ] {
+        // A swap is a tie only at the cutoff of the list that left the row out. The exact scan
+        // is exhaustive in its own arithmetic, so a row it scores strictly inside its own cutoff
+        // and did not return is a miss, whatever the producer stored or holds instead. The
+        // producer's cutoff is in the producer's arithmetic, so an exact-scan-only row is at it
+        // when within the tolerance.
         for &(id, distance) in rows {
-            let class = if counterparts
-                .iter()
-                .any(|(_, other)| other.to_bits() == distance.to_bits())
-            {
-                Class::ExactTie
-            } else if counterparts
-                .iter()
-                .any(|(_, other)| (other - distance).abs() <= tolerance)
-            {
-                Class::NearTie
-            } else if from_producer {
+            let tie_with = |exactly: bool| {
+                counterparts.iter().any(|(_, other)| {
+                    if exactly {
+                        other.to_bits() == distance.to_bits()
+                    } else {
+                        (other - distance).abs() <= tolerance
+                    }
+                })
+            };
+            let class = if from_producer {
                 let stored = lists
                     .producer_ids
                     .iter()
                     .position(|candidate| *candidate == id)
                     .map(|at| lists.producer_distances[at]);
-                if stored.is_some_and(|stored| (stored - distance).abs() > tolerance) {
-                    Class::ArithmeticMode
-                } else if distance < boundary_ours {
+                if distance < boundary_ours {
                     Class::RealMiss
+                } else if distance.to_bits() == boundary_ours.to_bits() && tie_with(true) {
+                    Class::ExactTie
+                } else if distance - boundary_ours <= tolerance && tie_with(false) {
+                    Class::NearTie
+                } else if stored.is_some_and(|stored| (stored - distance).abs() > tolerance) {
+                    Class::ArithmeticMode
                 } else {
                     Class::ProducerSide
                 }
+            } else if (distance - boundary_producer).abs() <= tolerance && tie_with(true) {
+                Class::ExactTie
+            } else if (distance - boundary_producer).abs() <= tolerance && tie_with(false) {
+                Class::NearTie
             } else if distance < boundary_producer {
                 Class::ProducerSide
             } else {
@@ -189,7 +208,8 @@ mod tests {
     }
 
     /// A row the exact scan returned is never a real miss, whatever the producer's cutoff: an
-    /// exact-scan-only row beyond the producer's stored cutoff is an arithmetic disagreement.
+    /// exact-scan-only row beyond the producer's stored cutoff is an arithmetic disagreement, as
+    /// is a producer-only row beyond the exact cutoff whose stored distance we cannot reproduce.
     #[test]
     fn a_row_the_exact_scan_returned_is_never_a_real_miss() {
         let tol = tolerance(25);
@@ -199,11 +219,30 @@ mod tests {
         let pd = [0.1, 0.2];
         let l = lists(&producer, &pd, &ours, &od);
         let found =
-            classify(&l, tol, |id| Ok(if id == 9 { 0.3 } else { 0.4 })).expect("well-formed lists");
+            classify(&l, tol, |id| Ok(if id == 9 { 0.5 } else { 0.4 })).expect("well-formed lists");
         let class_of = |id| found.iter().find(|c| c.0 == id).map(|c| c.1);
         assert_eq!(class_of(2), Some(Class::ArithmeticMode));
         assert_eq!(class_of(9), Some(Class::ArithmeticMode));
         assert!(found.iter().all(|(_, class)| *class != Class::RealMiss));
+    }
+
+    /// An omission strictly inside the exact scan's cutoff is a real miss even when a row the
+    /// exact scan holds instead has the same distance, and even when the producer's stored
+    /// distance disagrees with ours: neither a tie nor an arithmetic disagreement hides it.
+    #[test]
+    fn an_omission_inside_the_exact_cutoff_is_a_real_miss_whatever_else_holds() {
+        let tol = tolerance(25);
+        let ours = [1, 2, 3];
+        let od = [0.1, 0.2, 0.3];
+        let producer = [1, 9, 3];
+        let class_of = |found: &[(u32, Class)], id| found.iter().find(|c| c.0 == id).map(|c| c.1);
+        for stored in [0.2, 0.25] {
+            let pd = [0.1, stored, 0.3];
+            let l = lists(&producer, &pd, &ours, &od);
+            let found = classify(&l, tol, |_| Ok(0.2)).expect("well-formed lists");
+            assert_eq!(class_of(&found, 9), Some(Class::RealMiss));
+            assert_eq!(class_of(&found, 2), Some(Class::ProducerSide));
+        }
     }
 
     /// A failing distance is the lane's failure, not a row explained away.

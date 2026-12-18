@@ -18,7 +18,7 @@ use purrdf::{
 use purrdf_core::distance::{Arithmetic, Exact};
 
 use super::acquire::Dataset;
-use super::error::{LaneError, LaneResult};
+use super::error::{LaneError, LaneResult, with_capacity};
 use super::space::Space;
 
 const BASE: &str = "https://example.org/bench/glove-25-angular/";
@@ -254,9 +254,14 @@ pub fn reopen(built: &Built, dataset: &Dataset) -> LaneResult<Reopened> {
     let full = space(built.full)?;
     let prefix = space(built.prefix)?;
     let rows = built.order.len();
-    let mut order = Vec::with_capacity(rows);
-    let mut seen = vec![false; rows];
-    let mut full_data = Vec::with_capacity(rows * dataset.dims);
+    let mut order = with_capacity(rows, "the reopened row order")?;
+    let mut seen = with_capacity(rows, "the reopened row marks")?;
+    seen.resize(rows, false);
+    let mut full_data = with_capacity(
+        rows.checked_mul(dataset.dims)
+            .ok_or_else(|| LaneError::shape("the corpus", "rows times dimensions overflow"))?,
+        "the reopened full-width coordinates",
+    )?;
     let mut prefix_data = Vec::new();
     for (row, written) in built.order.iter().copied().enumerate() {
         let id = set.target(row).ok_or_else(|| {
@@ -316,6 +321,14 @@ pub fn reopen(built: &Built, dataset: &Dataset) -> LaneResult<Reopened> {
         let head = prefix.native_f32_row(row as u64).ok_or_else(|| {
             LaneError::verification("artifact", "a verified prefix row has no native view")
         })?;
+        if row == 0 {
+            prefix_data = with_capacity(
+                rows.checked_mul(head.len()).ok_or_else(|| {
+                    LaneError::shape("the corpus", "rows times prefix width overflow")
+                })?,
+                "the reopened prefix coordinates",
+            )?;
+        }
         prefix_data.extend_from_slice(head);
         order.push(index);
     }

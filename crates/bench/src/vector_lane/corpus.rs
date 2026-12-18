@@ -8,10 +8,10 @@ use std::time::Instant;
 use purrdf_core::DistanceMetric;
 use purrdf_core::distance::{Arithmetic, Exact};
 use purrdf_hnsw::{HnswIndex, Params, VectorMatrix};
-use purrdf_sparql_eval::knn::{Ranked, best};
+use purrdf_sparql_eval::knn::Ranked;
 
 use super::classify::{Class, Lists, classify, tolerance};
-use super::error::{LaneError, LaneResult};
+use super::error::{LaneError, LaneResult, with_capacity};
 use super::measure::{
     ExactScan, Hnsw, PrefixRerank, Run, distance_hits, id_hits, peak_rss_kib, percentile,
     reset_peak_rss, run,
@@ -111,13 +111,14 @@ fn recalls(
 }
 
 /// Recompute every returned row's distance from the producer-order vectors and require the
-/// reported bits.
+/// reported bits. Every returned row is checked, including the exact scan's row beyond the
+/// grading depth.
 fn verify_entries(found: &Answers, queries: &[f32], check: &Space) -> LaneResult<u64> {
     let exact = Exact::resolve().map_err(|e| LaneError::engine("resolving exact arithmetic", e))?;
     let mut count = 0_u64;
     for (query, list) in found.iter().enumerate() {
         let vector = &queries[query * check.dims..(query + 1) * check.dims];
-        for (id, reported) in list.iter().take(DEPTH) {
+        for (id, reported) in list {
             let recomputed = check.distance(exact, vector, *id as usize)?;
             if recomputed.to_bits() != reported.to_bits() {
                 return Err(LaneError::verification(
@@ -141,6 +142,7 @@ struct Measured<'a> {
     index_bytes: u64,
     build_seconds: f64,
     peak_rss_kib: u64,
+    build_peak_rss_kib: u64,
     run: &'a Run,
 }
 
@@ -186,6 +188,7 @@ fn path_report(
         index_bytes: measured.index_bytes,
         build_seconds: measured.build_seconds,
         peak_rss_kib: measured.peak_rss_kib,
+        build_peak_rss_kib: measured.build_peak_rss_kib,
         results_wall_seconds: measured.run.wall_seconds,
         identifier_checks,
     }
@@ -195,13 +198,17 @@ fn path_report(
 fn crosscheck(corpus: &Corpus<'_>, selected: &[usize], ours: &[Vec<Ranked>]) -> LaneResult<()> {
     let verdicts: Vec<LaneResult<()>> = purrdf_par::map(selected, |&query| {
         let vector = &corpus.queries[query * corpus.full.dims..(query + 1) * corpus.full.dims];
-        let scored: Vec<Ranked> = (0..corpus.full.rows)
-            .map(|row| Ranked {
-                distance: naive_cosine(vector, corpus.full.row(row)),
-                row,
-            })
-            .collect();
-        let independent = best(DEPTH, scored);
+        // A full sort, not the selector the exact scan ranks with, so a fault in that selector
+        // cannot reorder both lists alike.
+        let mut independent: Vec<Ranked> =
+            with_capacity(corpus.full.rows, "one cross-checked query's rows")?;
+        independent.extend((0..corpus.full.rows).map(|row| Ranked {
+            distance: naive_cosine(vector, corpus.full.row(row)),
+            row,
+        }));
+        independent
+            .sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance).then(a.row.cmp(&b.row)));
+        independent.truncate(DEPTH);
         let mine: Vec<usize> = ours[query].iter().take(DEPTH).map(|r| r.row).collect();
         if mine.len() != independent.len() {
             return Err(LaneError::verification(
@@ -337,8 +344,10 @@ pub fn run_corpus(
                 }
                 if !found.is_empty() {
                     with_disputed += 1;
-                    selected.push(query);
-                } else if query % 100 == 0 {
+                }
+                // Every query whose list differs from the producer's in any way, plus a periodic
+                // sample of agreeing ones, is re-scored independently.
+                if mine != theirs || query % 100 == 0 {
                     selected.push(query);
                 }
                 disputed += found.len() as u64;
@@ -382,12 +391,16 @@ pub fn run_corpus(
     let rows = corpus.full.rows;
     let measured = Measured {
         name: "exact scan".into(),
-        parameters: format!("every row scored, k={DEPTH}"),
+        parameters: format!(
+            "every row scored, searched to k={} and graded at k={DEPTH}",
+            DEPTH + 1
+        ),
         candidate_depth: rows as u64,
         rows,
         index_bytes: 0,
         build_seconds: 0.0,
         peak_rss_kib: exact_peak,
+        build_peak_rss_kib: 0,
         run: &exact_run,
     };
     paths.push(path_report(
@@ -408,13 +421,19 @@ pub fn run_corpus(
         settings.ef_search[0],
     )
     .map_err(|e| LaneError::engine("declaring HNSW parameters", e))?;
-    let matrix = VectorMatrix::from_f32(rows, dims, corpus.full.data.clone())
+    let mut coordinates = with_capacity(corpus.full.data.len(), "the HNSW coordinate copy")?;
+    coordinates.extend_from_slice(&corpus.full.data);
+    let matrix = VectorMatrix::from_f32(rows, dims, coordinates)
         .map_err(|e| LaneError::engine("assembling the HNSW matrix", e))?;
     let mut index = HnswIndex::build(matrix, &DistanceMetric::Cosine, params)
         .map_err(|e| LaneError::engine("building the HNSW index", e))?;
     let build_seconds = begun.elapsed().as_secs_f64();
     let index_bytes = index.canonical_image().len() as u64;
+    let build_peak = peak_rss_kib()?;
     for ef in &settings.ef_search {
+        // Each setting's peak covers its own search with the graph resident, not the build or an
+        // earlier setting's grading.
+        reset_peak_rss()?;
         index = index
             .rebind_ef_search(*ef)
             .map_err(|e| LaneError::engine("rebinding ef_search", e))?;
@@ -439,6 +458,7 @@ pub fn run_corpus(
             index_bytes,
             build_seconds,
             peak_rss_kib: peak_rss_kib()?,
+            build_peak_rss_kib: build_peak,
             run: &hnsw_run,
         };
         paths.push(path_report(
@@ -476,6 +496,7 @@ pub fn run_corpus(
             index_bytes: 0,
             build_seconds: 0.0,
             peak_rss_kib: peak_rss_kib()?,
+            build_peak_rss_kib: 0,
             run: &prefix_run,
         };
         paths.push(path_report(

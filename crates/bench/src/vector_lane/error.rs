@@ -10,6 +10,8 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 
+use purrdf_lex::allocation::{Memory, Resident};
+
 /// Why the lane stopped.
 #[derive(Debug)]
 pub enum LaneError {
@@ -137,3 +139,27 @@ impl Error for LaneError {
 
 /// The lane's result type.
 pub type LaneResult<T> = Result<T, LaneError>;
+
+/// Grow `values` to hold `required` elements through the workspace's allocation interface, so
+/// a corpus-sized buffer the allocator refuses is a [`LaneError`] and not a process abort.
+///
+/// # Errors
+///
+/// A [`LaneError::Engine`] naming `what` when the layout overflows or the allocator refuses.
+pub fn reserve<T>(values: &mut Vec<T>, required: usize, what: &str) -> LaneResult<()> {
+    let allocated = values.capacity().saturating_mul(size_of::<T>());
+    Memory::resume(&mut Resident, allocated)
+        .reserve(values, required)
+        .map_err(|cause| LaneError::engine(format!("admitting storage for {what}"), cause))
+}
+
+/// An empty vector with room for `required` elements, admitted as [`reserve`] admits it.
+///
+/// # Errors
+///
+/// As [`reserve`].
+pub fn with_capacity<T>(required: usize, what: &str) -> LaneResult<Vec<T>> {
+    let mut values = Vec::new();
+    reserve(&mut values, required, what)?;
+    Ok(values)
+}

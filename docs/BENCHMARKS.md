@@ -851,17 +851,23 @@ What the lane does, in order:
    is the shipped batch kernel and `(distance, row)` total order of the exact
    nearest-neighbour relation, called on the 10,000 held-out queries because
    that relation seeds a search from a stored row and a held-out query is not
-   one. Every disagreement in the two top-100 sets is classified. The two lists
-   hold the same number of rows, so each row only one list holds is judged
-   against the rows the other list holds in its place: an exact tie (its exact
-   distance equals one of theirs bit for bit), a near-tie (within a tolerance of
-   4 x (25 + 2) x 2^-24, from the rounding of a single-precision dot product, two
-   norms, a quotient and a subtraction), an
-   arithmetic-mode difference (the producer's stored distance cannot be
-   reproduced within the tolerance), a producer-side difference, or a real miss.
-   A real miss, or any disagreement with an independent plain
-   double-precision loop (run on every disputed query and every hundredth
-   query), fails the lane. Ties are reported, not failed.
+   one. The scan searches to depth 101 so the row beyond the 100th is visible,
+   and is graded at 100. Every disagreement in the two top-100 sets is
+   classified. The two lists hold the same number of rows, so each row only one
+   list holds is judged against the rows the other list holds in its place. A
+   row the producer lists and the scan scores strictly inside its own cutoff is
+   a real miss, whatever else holds: the scan is exhaustive in its own
+   arithmetic. Otherwise a row at the cutoff of the list that left it out is an
+   exact tie (its exact distance equals one of theirs bit for bit) or a near-tie
+   (within a tolerance of 4 x (25 + 2) x 2^-24, from the rounding of a
+   single-precision dot product, two norms, a quotient and a subtraction). The
+   rest are arithmetic-mode differences (the producer's stored distance cannot
+   be reproduced within the tolerance, or a scan-only row lies beyond the
+   producer's cutoff) or producer-side differences. A real miss fails the lane,
+   as does any disagreement with an independent plain double-precision loop
+   that ranks by a full sort. That loop runs on every query whose ordered list
+   differs from the producer's and on every hundredth query. Ties are reported,
+   not failed.
 3. Measures, on the same rows and queries, the exact scan, HNSW
    (`M` 16, `M0` 32, `ef_construction` 200, `ef_search` swept over six values;
    one graph, each `ef_search` a distinct index identity) and prefix/rerank
@@ -872,7 +878,8 @@ What the lane does, in order:
    stream in `purrdf_hash::mix`, graded against its own exact scan with the
    same parameters.
 4. Recomputes the distance of every returned identifier from the producer's own
-   row and requires the reported bits; a mismatch fails the lane.
+   row and requires the reported bits, the exact scan's 101st row included; a
+   mismatch fails the lane.
 
 Recall here is nearest-neighbour recall against exhaustive ground truth. Judged
 relevance is not measured: the corpus has no query or document judgments, so
@@ -885,9 +892,11 @@ threads, about 94 GiB memory) under Linux 7.3.8, `release` profile, rustc
 1.102.0-nightly (2026-11-16). The exhaustive scan ran on the `Avx512f` dispatch
 path under the `binary64-lane16-tree-v1` arithmetic. Latency is one query at a
 time on one thread (HNSW over all 10,000 queries; exact scan and prefix/rerank
-over every fiftieth, 200 queries); results come from the worker pool. Peak RSS
-is the process high-water mark since the path's phase began (for HNSW, from
-the start of the graph build). Timings are single-host samples and report-only.
+over every fiftieth, 200 queries); results come from the worker pool. Search
+peak is the process high-water mark during that row's own search pass, reset
+before it, with any index resident; build peak is the high-water mark from the
+start of the HNSW graph build through its serialization. Timings are
+single-host samples and report-only.
 
 GloVe (`glove-25-angular`), 10,000 queries, recall against the producer's
 top-100 (R@1, R@10, R@100):

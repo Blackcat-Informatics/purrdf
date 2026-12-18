@@ -7,7 +7,9 @@
 
 mod vector_lane;
 
+use std::ffi::OsString;
 use std::fs;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
@@ -38,20 +40,28 @@ struct Args {
     max_queries: Option<usize>,
 }
 
-fn parse_args(args: &[String]) -> LaneResult<Args> {
+/// Parse the command line. Directory arguments keep their native bytes; only the flags and the
+/// textual values must be Unicode.
+fn parse_args(args: &[OsString]) -> LaneResult<Args> {
     let usage = || LaneError::shape("the command line", USAGE);
+    let text = |flag: &str, value: &OsString| {
+        value
+            .to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| LaneError::shape(format!("the value of {flag}"), "is not valid Unicode"))
+    };
     let (mut arena, mut out, mut date, mut profile, mut max_queries) =
         (None, None, None, None, None);
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {
         let value = iter.next().ok_or_else(usage)?;
-        match flag.as_str() {
+        match flag.to_str().ok_or_else(usage)? {
             "--arena" => arena = Some(PathBuf::from(value)),
             "--out" => out = Some(PathBuf::from(value)),
-            "--date" => date = Some(value.clone()),
-            "--profile" => profile = Some(value.clone()),
+            "--date" => date = Some(text("--date", value)?),
+            "--profile" => profile = Some(text("--profile", value)?),
             "--max-queries" => {
-                let count: usize = value
+                let count: usize = text("--max-queries", value)?
                     .parse()
                     .map_err(|_| LaneError::shape("--max-queries", "is not a count"))?;
                 if count == 0 {
@@ -232,7 +242,7 @@ fn run(args: &Args) -> LaneResult<(Report, Vec<String>)> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let outcome = parse_args(&args).and_then(|parsed| {
         let (report, failures) = run(&parsed)?;
         fs::create_dir_all(&parsed.out)
@@ -243,10 +253,18 @@ fn main() -> ExitCode {
         let text = markdown(&report);
         fs::write(parsed.out.join("report.md"), &text)
             .map_err(|e| LaneError::io("writing report.md", e))?;
-        print!("{text}");
+        let printed = std::io::stdout()
+            .lock()
+            .write_all(text.as_bytes())
+            .map_err(|e| LaneError::io("writing the report to standard output", e));
         if failures.is_empty() {
-            Ok(())
+            printed
         } else {
+            // An acceptance failure outranks a closed standard output: the report files hold
+            // the measurements, and the failure is what the exit status must carry.
+            if let Err(error) = printed {
+                eprintln!("vector-lane: {error}");
+            }
             Err(LaneError::verification(
                 "lane acceptance",
                 failures.join("; "),
@@ -264,9 +282,11 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+
     use super::parse_args;
 
-    fn argv(max_queries: &str) -> Vec<String> {
+    fn argv(max_queries: &str) -> Vec<OsString> {
         [
             "--arena",
             "a",
@@ -280,7 +300,7 @@ mod tests {
             max_queries,
         ]
         .into_iter()
-        .map(str::to_owned)
+        .map(OsString::from)
         .collect()
     }
 
@@ -295,5 +315,23 @@ mod tests {
                 .max_queries,
             Some(5)
         );
+    }
+
+    /// The make target passes the report directory as raw bytes: a directory name that is not
+    /// Unicode still parses, while a textual value that is not Unicode is refused, not a panic.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_unicode_directory_parses_and_a_non_unicode_date_is_refused() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = OsString::from_vec(vec![b'o', 0xff]);
+        let mut args = argv("5");
+        args[3] = raw.clone();
+        assert_eq!(
+            parse_args(&args).expect("a raw directory").out.as_os_str(),
+            raw
+        );
+        let mut args = argv("5");
+        args[5] = raw;
+        assert!(parse_args(&args).is_err());
     }
 }

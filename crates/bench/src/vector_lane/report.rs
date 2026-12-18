@@ -68,8 +68,11 @@ pub struct PathReport {
     pub index_bytes: u64,
     /// Seconds spent building the index.
     pub build_seconds: f64,
-    /// Peak resident set during build and search, KiB.
+    /// Peak resident set during this row's search pass, with any index resident, KiB.
     pub peak_rss_kib: u64,
+    /// Peak resident set while building and serializing the index, KiB; zero for a path with
+    /// no index.
+    pub build_peak_rss_kib: u64,
     /// Wall seconds of the all-queries results pass.
     pub results_wall_seconds: f64,
     /// Returned entries whose identifier was mapped back and whose distance was recomputed
@@ -86,6 +89,7 @@ purrdf_model::json_record!(PathReport as "path report" {
     "evaluation_fraction" => evaluation_fraction: required, "latency" => latency: required,
     "index_bytes" => index_bytes: required, "build_seconds" => build_seconds: required,
     "peak_rss_kib" => peak_rss_kib: required,
+    "build_peak_rss_kib" => build_peak_rss_kib: required,
     "results_wall_seconds" => results_wall_seconds: required,
     "identifier_checks" => identifier_checks: required,
 });
@@ -93,20 +97,24 @@ purrdf_model::json_record!(PathReport as "path report" {
 /// Disagreements between the exact scan and the producer, by class.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ClassCounts {
-    /// A disputed row whose exact distance equals, bit for bit, the exact distance of a row
-    /// the other list holds in its place.
+    /// A disputed row at the cutoff of the list that left it out, whose exact distance equals,
+    /// bit for bit, the exact distance of a row the other list holds in its place.
     pub exact_tie: u64,
-    /// A disputed row whose exact distance is within the single-precision tolerance of the
-    /// exact distance of a row the other list holds in its place.
+    /// A disputed row within the tolerance of the cutoff of the list that left it out, whose
+    /// exact distance is within the tolerance of the exact distance of a row the other list
+    /// holds in its place.
     pub near_tie: u64,
-    /// A producer-listed row whose stored distance cannot be reproduced within the tolerance,
-    /// or an exact-scan-only row at or beyond the producer's boundary.
+    /// A producer-only row at or beyond the exact cutoff whose stored distance cannot be
+    /// reproduced within the tolerance, or an exact-scan-only row beyond the producer's cutoff
+    /// by more than the tolerance.
     pub arithmetic_mode: u64,
-    /// An exact-scan-only row strictly inside the producer's boundary, or a producer-only row
-    /// the exact scan places at or beyond its own boundary.
+    /// An exact-scan-only row inside the producer's cutoff by more than the tolerance, or a
+    /// producer-only row the exact scan places at or beyond its own cutoff with a reproducible
+    /// stored distance and no tie.
     pub producer_side: u64,
-    /// A producer-listed row the exact scan omitted although it scores strictly inside the
-    /// exact boundary. Never an exact-scan-only row.
+    /// A producer-only row the exact scan omitted although it scores strictly inside the exact
+    /// cutoff, whatever the other list holds or the producer stored. Never an exact-scan-only
+    /// row.
     pub real_miss: u64,
 }
 purrdf_model::json_record!(ClassCounts as "class counts" {
@@ -237,16 +245,16 @@ pub fn markdown(report: &Report) -> String {
         );
         let _ = writeln!(
             out,
-            "| Path | Parameters | Candidates | R@1 | R@10 | R@100 | Tie-tolerant R@1/10/100 | Evaluations per query | p50 / p90 / p99 / max (ms) | Index MiB | Build s | Peak RSS MiB |"
+            "| Path | Parameters | Candidates | R@1 | R@10 | R@100 | Tie-tolerant R@1/10/100 | Evaluations per query | p50 / p90 / p99 / max (ms) | Index MiB | Build s | Build peak MiB | Search peak MiB |"
         );
         let _ = writeln!(
             out,
-            "| --- | --- | ---: | ---: | ---: | ---: | --- | ---: | --- | ---: | ---: | ---: |"
+            "| --- | --- | ---: | ---: | ---: | ---: | --- | ---: | --- | ---: | ---: | ---: | ---: |"
         );
         for p in &corpus.paths {
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {:.4} | {:.4} | {:.4} | {:.4} / {:.4} / {:.4} | {:.0} ({:.2}%) | {:.2} / {:.2} / {:.2} / {:.2} | {:.1} | {:.1} | {:.0} |",
+                "| {} | {} | {} | {:.4} | {:.4} | {:.4} | {:.4} / {:.4} / {:.4} | {:.0} ({:.2}%) | {:.2} / {:.2} / {:.2} / {:.2} | {:.1} | {:.1} | {:.0} | {:.0} |",
                 p.name,
                 p.parameters,
                 p.candidate_depth,
@@ -264,6 +272,7 @@ pub fn markdown(report: &Report) -> String {
                 p.latency.max_us / 1000.0,
                 p.index_bytes as f64 / 1_048_576.0,
                 p.build_seconds,
+                p.build_peak_rss_kib as f64 / 1024.0,
                 p.peak_rss_kib as f64 / 1024.0,
             );
         }

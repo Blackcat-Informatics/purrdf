@@ -11,7 +11,7 @@
 use purrdf_core::distance::{Exact, Measure, NonFinite, Resolved, RowsRef};
 use purrdf_sparql_eval::knn::{Ranked, best};
 
-use super::error::{LaneError, LaneResult};
+use super::error::{LaneError, LaneResult, reserve, with_capacity};
 
 /// Rows, their width, their coordinates and their exact L2 norms.
 #[derive(Debug)]
@@ -83,9 +83,10 @@ impl Space {
         let rows = RowsRef::new(&self.data, self.rows, self.dims, &self.norms)
             .ok_or_else(|| LaneError::shape("a space", "norms do not describe the rows"))?;
         scratch.clear();
+        reserve(scratch, self.rows, "one query's exact distances")?;
         scratch.resize(self.rows, Ok(0.0));
         exact.distances(Measure::Cosine, query, exact.norm(query), rows, scratch);
-        let mut scored = Vec::with_capacity(self.rows);
+        let mut scored = with_capacity(self.rows, "one query's ranked rows")?;
         for (row, distance) in scratch.iter().enumerate() {
             let distance = distance.as_ref().map_err(|cause| {
                 LaneError::verification("finite distances", format!("row {row}: {cause:?}"))
