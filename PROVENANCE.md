@@ -852,3 +852,28 @@ the public specification and command documentation of `caviri/rete` at tag
 of the `rete` command built unmodified from that commit. No upstream source
 was copied. The export writes the RDF 1.2 N-Triples and N-Quads term syntax
 through `purrdf_lex::term_syntax`.
+
+## Independent engines for the community corpus
+
+The community corpus is run through Apache Jena and pySHACL as separate
+processes, fetched by digest into an ignored arena and never vendored. The
+acquisition refuses an artifact whose SHA-256 differs from the one recorded in
+`corpora/community/engines/pins.json` and verifies the Jena archive signature
+against the pinned signer.
+
+| Artifact | Licence | SHA-256 |
+|---|---|---|
+| Apache Jena 6.2.0 binary archive | Apache-2.0 | `14c12ef4aa2f0078a473be4b10b015e0e0b85e767d6867e8581679de8fec3f6e` |
+| Eclipse Temurin JDK 21.0.12+8, linux x64 | GPL-2.0-only with Classpath-exception-2.0 | `e4446ff06a276155697597cc0f1b15da004ff083f4964a35271ecee567177370` |
+| pySHACL 0.40.1, RDFLib 7.6.0 and OWL-RL 7.6.2 hash lock | Apache-2.0, BSD-3-Clause, W3C Software Notice and License | `640d0f88d19e46c6c272af87ce22904bdc0105913b71c7ec119e8d950c6446c9` |
+
+The pin file records the Jena signature, the Apache release keys and the digest of
+the hash lock. The lock file records the SHA-256 of each of its wheels. The
+specification clauses behind each triage entry are the SHACL Recommendation and the
+SPARQL 1.1 Query Language Recommendation.
+[Apache Jena 6.2.0 distribution](https://archive.apache.org/dist/jena/binaries/apache-jena-6.2.0.tar.gz) ·
+[Apache Jena release keys](https://downloads.apache.org/jena/KEYS) ·
+[Temurin 21.0.12+8 release](https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.12%2B8) ·
+[pySHACL](https://pypi.org/project/pyshacl/0.40.1/) ·
+[RDFLib](https://pypi.org/project/rdflib/7.6.0/) ·
+[OWL-RL](https://pypi.org/project/owlrl/7.6.2/)
