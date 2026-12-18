@@ -437,15 +437,10 @@ fn carrier_labels(
             nodes.insert(label, node);
         }
         let known = |quoted: &str| nodes.contains_key(quoted);
-        let without_quotes = |text: &str| {
-            split_quoted(text, &known)
-                .iter()
-                .map(|piece| match piece {
-                    Piece::Text(chunk) => chunk,
-                    Piece::Plain | Piece::Quoted(_) => "_:",
-                })
-                .collect::<String>()
-        };
+        // The literal's text in the injective encoding with every quoted label
+        // dropped: a reference stays `_:` and a plain `_:` stays `\_:`, so the
+        // text keeps where each reference stood and no producer label reaches it.
+        let without_quotes = |text: &str| rename_quoted(text, &known, &mut |_| String::new());
         for quad in part.dataset.quads() {
             // A literal that quotes blank nodes, at any depth of a triple term,
             // stands in the carrier as a holder blank node.
@@ -909,6 +904,23 @@ mod tests {
             quotes_one.iter().all(|line| !line.contains("_:a")),
             "{quotes_one:?}"
         );
+    }
+
+    /// A nested literal keeps where its reference stands: two literals that differ
+    /// only in which `_:` marker quotes the node, `"see _:p _:"` and
+    /// `"see _: _:p"`, list differently.
+    #[test]
+    fn a_nested_literal_keeps_where_its_reference_stands() {
+        let report = |literal: &str| {
+            listing(&format!(
+                "_:r {RESULT} _:x .\n\
+                 _:x {VALUE} <<( <http://example.org/s> <http://example.org/p> \"{literal}\" )>> .\n\
+                 _:p <http://example.org/n> \"1\" .\n"
+            ))
+        };
+        let reference_first = report("see _:p _:");
+        assert_ne!(reference_first, report("see _: _:p"));
+        assert_eq!(reference_first, report("see _:p _:"));
     }
 
     /// Reports that link one focus node to different source nodes, or to the same
