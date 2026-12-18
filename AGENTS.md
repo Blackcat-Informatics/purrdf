@@ -324,8 +324,8 @@ make bench      # benchmarks (report-only)
 make build-profile-hygiene  # prove the gate is compiled the way it claims
 ```
 
-`make check` stays a pure-Rust gate. `scale-corpus`, `lubm` and `watdiv` are
-report-only comparison lanes ([`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md)).
+`make check` stays a pure-Rust gate. `scale-corpus`, `lubm`, `watdiv` and
+`community-engines` are report-only comparison lanes ([`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md)).
 
 **Verification is focused.** During development select the affected behavior,
 test, crate or real consumer, with the profile, target and warnings the gate

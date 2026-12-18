@@ -60,7 +60,7 @@ override CARGO_POLICY_FUZZ := crates/gts/fuzz
 PURRDF_RATCHET_BASE ?= origin/main
 
 .PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags release-advisory-evidence w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance conformance-cases conformance-cases-regenerate iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
-	capi-header capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv miri geo-determinism geodtest
+	capi-header capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv community-engines miri geo-determinism geodtest
 
 # The changelog generator is pinned so the detailed CHANGELOG.md history stays
 # byte-reproducible across machines. GitHub uses a separately reviewed summary.
@@ -809,6 +809,14 @@ $(foreach knob,WATDIV_SCALE WATDIV_SEED WATDIV_OUT WATDIV_BIN,$(eval $(call lane
 
 watdiv: ## Run the WatDiv comparison workload end to end - acquire the frozen dataset, instantiate the 20 templates deterministically, load through the purrdf CLI, and run them (pure BGP, no entailment; report-only, never a gate). See docs/BENCHMARKS.md.
 	@bash scripts/watdiv-lane.sh
+
+# The community corpus through the pinned independent engines. The engines are
+# fetched by digest into `COMMUNITY_ENGINES_OUT` (default `target/community-engines`);
+# nothing is vendored. Its knobs follow the same refusal rules as the other lanes.
+$(foreach knob,COMMUNITY_ENGINES_OUT COMMUNITY_ENGINES_BIN,$(eval $(call lane-env,$(knob))))
+
+community-engines: ## Run the community corpus through the pinned independent engines, triage every disagreement and write EARL reports (report-only, never a gate). See corpora/community/engines/README.md.
+	@bash scripts/community-engines-lane.sh
 
 # `purrdf-bench` is unpublished tooling rather than a release crate, and it is in
 # this list anyway: its library half documents itself as portable, and a

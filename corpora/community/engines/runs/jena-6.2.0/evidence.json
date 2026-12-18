@@ -1,0 +1,194 @@
+[
+  {
+    "case": "http://example.org/community/empty-left-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/empty-left-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/anchored-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/nested-optional-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/nested-optional-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/not-exists-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/not-exists-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/nested-not-exists-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/exists-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/exists-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/union-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/union-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/path-absence-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/path-absence-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/projected-subquery-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-iri-violating",
+    "profile": "shacl-20170720",
+    "digest": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/aggregate-subquery-blank-violating",
+    "profile": "shacl-20170720",
+    "digest": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nexpected only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/select-validator-parameter-violating",
+    "profile": "shacl-20170720",
+    "digest": "f2594816ce5981faa24a3cc6415395c58a77aa1ea947a184a5caba853dbcb2f4",
+    "difference": "mismatch\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/b> returns <http://example.org/b>\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/c> returns <http://example.org/c>\"\nproduced only x1: result 1: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-iri",
+    "profile": "shacl-20170720",
+    "digest": "d14398a0fb163d88e3124b855b3288dbdf3d2eace770b60ad5abf7506278c908",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for <http://example.org/q> returns <http://example.org/q>\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/predicate-focus-blank",
+    "profile": "shacl-20170720",
+    "digest": "53bdf349b3ab414409244936d705d01b0fe096ae1dc12c21711f6c184ef2a86e",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"SPARQL SELECT constraint for _:b returns _:b\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/admission-local-values-rec",
+    "profile": "shacl-20170720",
+    "digest": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb",
+    "difference": "Mismatch: the engine produced a report where the profile requires a refusal"
+  },
+  {
+    "case": "http://example.org/community/admission-hidden-prebound-subquery-rec",
+    "profile": "shacl-20170720",
+    "digest": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb",
+    "difference": "Mismatch: the engine produced a report where the profile requires a refusal"
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-values-rec",
+    "profile": "shacl-20170720",
+    "digest": "5f04498ec3db0c77be6edf656077d163996ad8ec4223c88147c2fa617a8b2528",
+    "difference": "Crash: crash org.apache.jena.sparql.syntax.syntaxtransform.QueryScopeException Can not use ?this in this query"
+  },
+  {
+    "case": "http://example.org/community/admission-prebound-as-rec",
+    "profile": "shacl-20170720",
+    "digest": "5f04498ec3db0c77be6edf656077d163996ad8ec4223c88147c2fa617a8b2528",
+    "difference": "Crash: crash org.apache.jena.sparql.syntax.syntaxtransform.QueryScopeException Can not use ?this in this query"
+  },
+  {
+    "case": "http://example.org/community/admission-minus-rec",
+    "profile": "shacl-20170720",
+    "digest": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb",
+    "difference": "Mismatch: the engine produced a report where the profile requires a refusal"
+  },
+  {
+    "case": "http://example.org/community/admission-service-rec",
+    "profile": "shacl-20170720",
+    "digest": "7e35af69e17b1f9528bfbfda29a6b32b8a7e0cd873e1942c33e8251f7d030bb1",
+    "difference": "Crash: crash org.apache.jena.sparql.engine.http.QueryExceptionHTTP 403 - Forbidden [SERVICE requests: GET http://example.org/service -> 403 undeclared]"
+  },
+  {
+    "case": "http://example.org/community/solution-declared-failure",
+    "profile": "shacl-20170720",
+    "digest": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb",
+    "difference": "Mismatch: the engine produced a report where the profile requires a refusal"
+  },
+  {
+    "case": "http://example.org/community/solution-message-priority",
+    "profile": "shacl-20170720",
+    "digest": "3eaaf1a55030d1ac88b2401c14b5293fd0eebb93bbcca3c3217e886fa5dd304d",
+    "difference": "mismatch\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"row message\"\nexpected only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Constraint>\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#resultMessage> \"declared message\"\nproduced only x1: result 0: <http://www.w3.org/ns/shacl#sourceConstraint> <http://example.org/Shape>"
+  },
+  {
+    "case": "http://example.org/community/sparql/interactions/manifest.ttl#bnode-string-memo",
+    "profile": "sparql11-query-over-rdf12",
+    "digest": "82b8c9bc61497c1ed0de4615f682d4ed827a841e9db245b182f865848b7ca20d",
+    "difference": "solution bag: 2 expected rows, 2 actual rows\nproduced rows, canonical:\n_:3 <urn:purrdf:conformance:var:x> \"b\" .\n_:3 <urn:purrdf:conformance:var:again> _:2 .\n_:3 <urn:purrdf:conformance:var:first> _:1 .\n_:3 <urn:purrdf:conformance:var:fresh> _:0 .\n_:7 <urn:purrdf:conformance:var:x> \"a\" .\n_:7 <urn:purrdf:conformance:var:again> _:6 .\n_:7 <urn:purrdf:conformance:var:first> _:5 .\n_:7 <urn:purrdf:conformance:var:fresh> _:4 .\n"
+  }
+]

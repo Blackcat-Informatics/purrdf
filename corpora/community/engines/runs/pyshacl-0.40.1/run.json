@@ -1,0 +1,19 @@
+{
+  "engine": "pyshacl-0.40.1",
+  "label": "pySHACL 0.40.1 / RDFLib 7.6.0 / OWL-RL 7.6.2",
+  "corpusCatalogSha256": "7bdfba98eed5859ac06036b7fcd1e4f749547dcd1903820bcd03dd5c27dd8b4d",
+  "identity": {
+    "pinsSha256": "710adf044c6b41af079e703b9b532c8e4f4c53778a0d66bbd7b08b873810f9a1",
+    "jenaArchiveSha256": "14c12ef4aa2f0078a473be4b10b015e0e0b85e767d6867e8581679de8fec3f6e",
+    "jdkArchiveSha256": "e4446ff06a276155697597cc0f1b15da004ff083f4964a35271ecee567177370",
+    "requirementsSha256": "640d0f88d19e46c6c272af87ce22904bdc0105913b71c7ec119e8d950c6446c9",
+    "adapters": {
+      "jena-6.2.0": "b45ee27ccfaa69bf49551c02e2a206ffc9ecfaa57240353a1f7fc107f40b52e0",
+      "pyshacl-0.40.1": "1189b406f65e3c1b8468658a86c33be421d32ae32955a28988b67387f8c31871"
+    },
+    "shimSources": {
+      "JenaAdapter.java": "c70ba64848a9781009aa0fdaf47ed6a58d4b6dd904d56c896152424afaf1a282",
+      "pyshacl_adapter.py": "1189b406f65e3c1b8468658a86c33be421d32ae32955a28988b67387f8c31871"
+    }
+  }
+}

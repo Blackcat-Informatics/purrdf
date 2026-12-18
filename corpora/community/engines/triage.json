@@ -1,0 +1,271 @@
+{
+  "contractVersion": 1,
+  "copyright": "2026 Blackcat Informatics Inc.",
+  "license": "MIT OR Apache-2.0 OR MulanPSL-2.0",
+  "entries": [
+    {
+      "engine": "jena-6.2.0",
+      "profile": "shacl-20170720",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+      "cases": [
+        {
+          "case": "http://example.org/community/aggregate-subquery-blank-violating",
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+        },
+        {
+          "case": "http://example.org/community/aggregate-subquery-iri-violating",
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+        },
+        {
+          "case": "http://example.org/community/anchored-optional-blank-violating",
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+        },
+        {
+          "case": "http://example.org/community/anchored-optional-iri-violating",
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+        },
+        {
+          "case": "http://example.org/community/empty-left-optional-blank-violating",
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+        },
+        {
+          "case": "http://example.org/community/empty-left-optional-iri-violating",
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+        },
+        {
+          "case": "http://example.org/community/exists-absence-blank-violating",
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+        },
+        {
+          "case": "http://example.org/community/exists-absence-iri-violating",
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+        },
+        {
+          "case": "http://example.org/community/nested-not-exists-blank-violating",
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+        },
+        {
+          "case": "http://example.org/community/nested-not-exists-iri-violating",
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+        },
+        {
+          "case": "http://example.org/community/nested-optional-blank-violating",
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+        },
+        {
+          "case": "http://example.org/community/nested-optional-iri-violating",
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+        },
+        {
+          "case": "http://example.org/community/not-exists-blank-violating",
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+        },
+        {
+          "case": "http://example.org/community/not-exists-iri-violating",
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+        },
+        {
+          "case": "http://example.org/community/path-absence-blank-violating",
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+        },
+        {
+          "case": "http://example.org/community/path-absence-iri-violating",
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+        },
+        {
+          "case": "http://example.org/community/predicate-focus-blank",
+          "difference": "53bdf349b3ab414409244936d705d01b0fe096ae1dc12c21711f6c184ef2a86e"
+        },
+        {
+          "case": "http://example.org/community/predicate-focus-iri",
+          "difference": "d14398a0fb163d88e3124b855b3288dbdf3d2eace770b60ad5abf7506278c908"
+        },
+        {
+          "case": "http://example.org/community/projected-subquery-blank-violating",
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+        },
+        {
+          "case": "http://example.org/community/projected-subquery-iri-violating",
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+        },
+        {
+          "case": "http://example.org/community/union-absence-blank-violating",
+          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+        },
+        {
+          "case": "http://example.org/community/union-absence-iri-violating",
+          "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
+        }
+      ],
+      "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The recorded difference lists no focus node, value, severity, source shape, constraint component or blank-node link, so these are equal, including in the eleven blank-node cases, where each focus and value blank node is linked to the same source node as in the reviewed report. The conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The recorded difference also lists an extra sh:resultMessage; the comparison ignores a message the reviewed report does not state, so that line does not decide the result."
+    },
+    {
+      "engine": "jena-6.2.0",
+      "profile": "shacl-20170720",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+      "cases": [
+        {
+          "case": "http://example.org/community/select-validator-parameter-violating",
+          "difference": "f2594816ce5981faa24a3cc6415395c58a77aa1ea947a184a5caba853dbcb2f4"
+        }
+      ],
+      "rationale": "The constraint is a SELECT validator of a SPARQL-based constraint component, so the shape has no sh:sparql value. The result mapping of section 6.3 is identical to the mapping for SPARQL-based constraints, which defines sh:sourceConstraint only as the value of sh:sparql. Jena nevertheless emits the shape as sh:sourceConstraint, which no clause licenses. Every other compared property equals the reviewed report."
+    },
+    {
+      "engine": "jena-6.2.0",
+      "profile": "shacl-20170720",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+      "cases": [
+        {
+          "case": "http://example.org/community/solution-message-priority",
+          "difference": "3eaaf1a55030d1ac88b2401c14b5293fd0eebb93bbcca3c3217e886fa5dd304d"
+        }
+      ],
+      "rationale": "The single solution binds message to the row message. The mapping takes the binding for message before the declared sh:message. Jena reports the declared message instead, and also emits the shape as sh:sourceConstraint rather than the value of sh:sparql."
+    },
+    {
+      "engine": "jena-6.2.0",
+      "profile": "shacl-20170720",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3-validation-with-sparql-based-constraints",
+      "cases": [
+        {
+          "case": "http://example.org/community/solution-declared-failure",
+          "difference": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+        }
+      ],
+      "rationale": "A solution binds failure to true, and the clause requires a failure if and only if one solution does. Jena returns an ordinary validation report instead of reporting a failure."
+    },
+    {
+      "engine": "jena-6.2.0",
+      "profile": "shacl-20170720",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+      "cases": [
+        {
+          "case": "http://example.org/community/admission-hidden-prebound-subquery-rec",
+          "difference": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+        },
+        {
+          "case": "http://example.org/community/admission-local-values-rec",
+          "difference": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+        },
+        {
+          "case": "http://example.org/community/admission-minus-rec",
+          "difference": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+        }
+      ],
+      "rationale": "Appendix A requires a SHACL-SPARQL processor to report a failure for a query with a VALUES clause, a MINUS clause or a nested SELECT that omits a potentially pre-bound variable. Jena validates these shapes and returns an ordinary report."
+    },
+    {
+      "engine": "jena-6.2.0",
+      "profile": "shacl-20170720",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+      "cases": [
+        {
+          "case": "http://example.org/community/admission-service-rec",
+          "difference": "7e35af69e17b1f9528bfbfda29a6b32b8a7e0cd873e1942c33e8251f7d030bb1"
+        }
+      ],
+      "rationale": "Appendix A forbids a federated query and requires a failure. Jena starts the SERVICE request: the audit line shows the request reaching the loopback endpoint, which refuses it. The recorded exception is the harness refusal of the network request, not the processor's own detection of the forbidden construct."
+    },
+    {
+      "engine": "jena-6.2.0",
+      "profile": "shacl-20170720",
+      "classification": "specification-allowed",
+      "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+      "cases": [
+        {
+          "case": "http://example.org/community/admission-prebound-as-rec",
+          "difference": "5f04498ec3db0c77be6edf656077d163996ad8ec4223c88147c2fa617a8b2528"
+        },
+        {
+          "case": "http://example.org/community/admission-prebound-values-rec",
+          "difference": "5f04498ec3db0c77be6edf656077d163996ad8ec4223c88147c2fa617a8b2528"
+        }
+      ],
+      "rationale": "Appendix A requires only that the processor report a failure for these shapes, and Jena does: its pre-binding substitution throws a query-scope exception before any result is produced. The stable refusal reason the corpus asks for is a finer taxonomy than the clause states, so the difference in diagnostic is permitted."
+    },
+    {
+      "engine": "jena-6.2.0",
+      "profile": "sparql11-query-over-rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2013/REC-sparql11-query-20130321/#func-bnode",
+      "cases": [
+        {
+          "case": "http://example.org/community/sparql/interactions/manifest.ttl#bnode-string-memo",
+          "difference": "82b8c9bc61497c1ed0de4615f682d4ed827a841e9db245b182f865848b7ca20d"
+        }
+      ],
+      "rationale": "BNODE with a simple literal returns the same blank node for calls with the same literal within one solution mapping and distinct blank nodes for different literals. Jena returns different blank nodes for the two calls with the same literal in one row, so the result bag has a different blank-node identity pattern from the reviewed one."
+    },
+    {
+      "engine": "pyshacl-0.40.1",
+      "profile": "shacl-20170720",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#pre-binding",
+      "cases": [
+        {
+          "case": "http://example.org/community/union-absence-blank-conforming",
+          "difference": "5b029653c477da4f8e2c9a6e0f29582950dd6dfe00d0c8438ea1e3de2abd4937"
+        },
+        {
+          "case": "http://example.org/community/union-absence-blank-violating",
+          "difference": "e2f9f5c6449350199946f143de0e8c219aff97b9dfbda2c4225f24aba3f929c8"
+        },
+        {
+          "case": "http://example.org/community/union-absence-iri-conforming",
+          "difference": "991433d90173d7debea9e9b6192240fc2e001311f38bb43e00e47e6237143c0b"
+        },
+        {
+          "case": "http://example.org/community/union-absence-iri-violating",
+          "difference": "3710f95e5f01ed08689e781a8a45de79e104c01f8807f81673f9458f3582792d"
+        }
+      ],
+      "rationale": "The pre-binding definition inserts the focus node as a join at every basic graph pattern and property path of each UNION arm. pySHACL gives a wrong result set in both directions: the violating data yields an extra result for a focus node that has the property, and the conforming control reports all three focus nodes. The engine's initial-binding substitution does not apply the values insertion inside UNION arms. In the two blank-node cases the produced report graph also holds the data graph's triples about the focus nodes, which the reviewed report does not."
+    },
+    {
+      "engine": "pyshacl-0.40.1",
+      "profile": "shacl-20170720",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3-validation-with-sparql-based-constraints",
+      "cases": [
+        {
+          "case": "http://example.org/community/solution-declared-failure",
+          "difference": "15a582a9c6fcd8cda83f6ccb58a2566086fe1eaf4ad515db841c7e080140c5cb"
+        }
+      ],
+      "rationale": "A solution binds failure to true, and the clause requires a failure if and only if one solution does. pySHACL returns an ordinary validation report instead of reporting a failure."
+    },
+    {
+      "engine": "pyshacl-0.40.1",
+      "profile": "shacl-20170720",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2017/REC-shacl-20170720/#x5.3.2-mapping-of-solution-bindings-to-result-properties",
+      "cases": [
+        {
+          "case": "http://example.org/community/solution-message-priority",
+          "difference": "0c76fce9fe27cf9bfccd36ea52eb68cb597cfd212458d5c8faead1be7d10ebb9"
+        }
+      ],
+      "rationale": "The single solution binds message to the row message, which the mapping takes before the declared sh:message. pySHACL reports the declared message. Every other compared property equals the reviewed report."
+    },
+    {
+      "engine": "pyshacl-0.40.1",
+      "profile": "sparql11-query-over-rdf12",
+      "classification": "engine-defect",
+      "clause": "https://www.w3.org/TR/2013/REC-sparql11-query-20130321/#rDataBlockValue",
+      "cases": [
+        {
+          "case": "http://example.org/community/sparql/service/manifest.ttl#service-responses-distinct",
+          "difference": "d9f11f67d66ebc088da04ddb986da79c6c09a2ab44a7681a129e7c3a1359be3c"
+        }
+      ],
+      "rationale": "RDFLib forwards the bindings of the first SERVICE response to the second request as a VALUES clause that contains a blank-node label. The DataBlockValue production admits only IRIs, literals and UNDEF, so the request is not a valid SPARQL query, and the endpoint answers it with an error. The same request is invalid for any compliant endpoint."
+    }
+  ]
+}
