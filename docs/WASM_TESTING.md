@@ -21,6 +21,13 @@ the engine and dataset are freed. Run only this named case with
 `node --test --test-name-pattern`; native Rust owns request grammar and reasoning
 semantics.
 
+The exact package case `an unusable base IRI exposes the native IRI error's fields`
+in `codec-native-cause.test.mjs` checks that a refused base IRI crosses the
+wasm-bindgen parse boundary with a native cause whose code begins with `iri` and
+whose fields are present, and that a usable base parses the same document. Run only this named case with
+`node --test --test-name-pattern` against the built package. Native Rust owns IRI
+resolution; this selection verifies the host interface's error transport.
+
 The exact packaged case `literal_component_native_error_transport` in
 `roundtrip.test.mjs` exercises the checked and directional factory exports'
 wasm-bindgen exception transport: unchanged plain `Error.message`, native code

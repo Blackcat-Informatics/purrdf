@@ -55,6 +55,10 @@ const CASES: &[(&str, &[&str])] = &[
         &["isomorphic refusal crosses the wasm boundary as a JavaScript Error"],
     ),
     (
+        "codec-native-cause.test.mjs",
+        &["an unusable base IRI exposes the native IRI error's fields"],
+    ),
+    (
         "shacl_tools.test.mjs",
         &[
             "wasm_shacl_apply_rules: maxStoredFacts reaches the evaluator and names the host control",

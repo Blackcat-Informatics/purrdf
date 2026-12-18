@@ -434,6 +434,18 @@ pub enum EvalError {
     /// it); it is surfaced rather than panicking so callers fail cleanly.
     Internal(String),
 
+    /// A SHACL-AF function body produced an outcome that does not match its declared
+    /// kind. The declaration parser pairs the kind with the body form, so this is an
+    /// evaluator bug over valid declarations, not user input.
+    FunctionBodyOutcome {
+        /// The function's IRI.
+        function: String,
+        /// The declared body kind, as its static name (`Select` or `Ask`).
+        body: &'static str,
+        /// The produced outcome form, as its static name (`solution`, `graph` or `boolean`).
+        outcome: &'static str,
+    },
+
     /// A native virtual-machine invariant, retained without allocated diagnostic text.
     Invariant(EvaluatorInvariant),
 
@@ -731,6 +743,9 @@ impl purrdf_hash::error::StructuredError for EvalError {
         },
         Dataset(error) => "sparql-eval-dataset" { "cause" => Cause(error) },
         Internal(message) => "sparql-eval-internal" { "message" => Text(message) },
+        FunctionBodyOutcome { function, body, outcome } => "sparql-eval-function-body-outcome" {
+            "function" => Iri(function), "body" => Text(body), "outcome" => Text(outcome),
+        },
         Invariant(reason) => "sparql-eval-invariant" { "cause" => Cause(reason) },
         Remote { endpoint, cause } => "sparql-eval-remote" {
             "endpoint" => Iri(endpoint), "cause" => Cause(cause),
@@ -888,7 +903,9 @@ impl EvalError {
             Self::WorkspaceBoundOverflow => Some("native-sparql-workspace-bound-overflow"),
             Self::Capacity(_) => Some("native-sparql-capacity-exhausted"),
             Self::AllocationFailed { .. } => Some(Self::ALLOCATION_FAILED_CODE),
-            Self::Internal(_) | Self::Invariant(_) => Some(Self::INTERNAL_CODE),
+            Self::Internal(_) | Self::FunctionBodyOutcome { .. } | Self::Invariant(_) => {
+                Some(Self::INTERNAL_CODE)
+            }
             Self::CompositeBound(_) => Some(Self::COMPOSITE_BOUND_CODE),
             Self::FloatEnvironment(_) => Some(Self::FLOAT_ENVIRONMENT_CODE),
             Self::FunctionOperational(_) | Self::FunctionOperationalNative(_) => {
@@ -1114,6 +1131,14 @@ impl core::fmt::Display for EvalError {
                 diagnostic.message
             ),
             Self::Internal(msg) => write!(f, "internal evaluator error: {msg}"),
+            Self::FunctionBodyOutcome {
+                function,
+                body,
+                outcome,
+            } => write!(
+                f,
+                "internal evaluator error: SHACL-AF function <{function}> body kind {body} produced {outcome}"
+            ),
             Self::Invariant(reason) => write!(f, "internal evaluator error: {reason}"),
             Self::Remote { endpoint, cause } => {
                 write!(f, "SERVICE federation error: SERVICE <{endpoint}>: {cause}")
