@@ -16,7 +16,7 @@ use purrdf_lex::cbor::{self, Value};
 use purrdf_rdf::gts_certify::{compact_and_certify, refold_digest, verify_compaction};
 
 const TIME: &str = "2026-01-01T00:00:00Z";
-const AUTHOR: &[u8] = &[0xff, 0, 0xa5];
+const AUTHOR: &str = "author-é";
 const UTC_TIMESTAMPS: &[&str] = &[
     TIME,
     "2026-01-01T00:00:00+00:00",
@@ -66,7 +66,7 @@ fn source() -> Vec<u8> {
             Term::literal("portable composite claim", None),
         ])
         .unwrap();
-    writer.sign_ed25519_with(fixed_key(72), b"ed-author");
+    writer.sign_with(fixed_key(72), "ed-author");
     writer.add_quads(&[(0, 1, 2, None)]).unwrap();
     writer.into_bytes()
 }

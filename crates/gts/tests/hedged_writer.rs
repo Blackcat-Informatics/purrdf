@@ -123,20 +123,27 @@ fn writer_reader_mixed_algorithm_history_and_rotation() {
     ring.insert(b"old", old.verifying_key());
     ring.insert(b"next", next.verifying_key());
     ring.insert(b"composite", Box::new(composite.verifying_key().clone()));
-    ring.insert([0xff, 0, 0x80], Box::new(rotated.verifying_key().clone()));
+    let rotated_kid = "rotated-é".as_bytes();
+    ring.insert(rotated_kid, Box::new(rotated.verifying_key().clone()));
     let mut initial = Writer::new("purrdf.gts");
     initial.sign_with(old, "old");
     initial.add_blob(b"old authorship", None, None);
     let before = initial.to_bytes();
     let mut writer =
-        initial.with_composite_signer(composite, b"composite", FixtureProvider::default());
+        initial.with_composite_signer(composite, "composite", FixtureProvider::default());
     assert_eq!(writer.to_bytes(), before);
     writer
         .add_blob(b"composite authorship", None, None)
         .unwrap();
     writer.sign_with(next, "next");
     writer.add_meta(Value::Map(vec![])).unwrap();
-    writer.sign_composite_with(rotated, &[0xff, 0, 0x80]);
+    let before_rotation = writer.to_bytes();
+    let error = writer
+        .sign_composite_with(rotated.clone(), &[0xff])
+        .unwrap_err();
+    assert_eq!(error.valid_up_to(), 0);
+    assert_eq!(writer.to_bytes(), before_rotation);
+    writer.sign_composite_with(rotated, rotated_kid).unwrap();
     writer.add_index_with_mmr().unwrap();
     assert_eq!(
         writer.randomness_provider_mut().draws,
@@ -190,9 +197,9 @@ fn hedged_output_variation_and_portable_provider() {
             Ok(())
         };
         let mut first =
-            Writer::new("purrdf.gts").with_composite_signer(key.clone(), b"key", provider);
+            Writer::new("purrdf.gts").with_composite_signer(key.clone(), "key", provider);
         let mut second =
-            Writer::new("purrdf.gts").with_composite_signer(key, b"key", |out: &mut [u8; 32]| {
+            Writer::new("purrdf.gts").with_composite_signer(key, "key", |out: &mut [u8; 32]| {
                 out.fill(2);
                 Ok(())
             });
@@ -230,7 +237,7 @@ fn failed_missing_and_partial_entropy_preserve_every_append_contract() {
     let mut ring = Keyring::default();
     ring.insert(b"key", Box::new(key.verifying_key().clone()));
     let mut writer =
-        Writer::new("purrdf.gts").with_composite_signer(key, b"key", FixtureProvider::default());
+        Writer::new("purrdf.gts").with_composite_signer(key, "key", FixtureProvider::default());
     writer.add_blob(b"intact prefix", None, None).unwrap();
     writer.add_index_with_mmr().unwrap();
     writer.randomness_provider_mut().unavailable = true;
@@ -298,7 +305,7 @@ fn both_writer_produced_components_and_frame_content_are_mandatory() {
     let mut ring = Keyring::default();
     ring.insert(b"key", Box::new(key.verifying_key().clone()));
     let mut writer =
-        Writer::new("purrdf.gts").with_composite_signer(key, b"key", FixtureProvider::default());
+        Writer::new("purrdf.gts").with_composite_signer(key, "key", FixtureProvider::default());
     writer.add_blob(b"first", None, None).unwrap();
     writer.add_blob(b"second", None, None).unwrap();
     let bytes = writer.into_bytes();
@@ -419,11 +426,8 @@ impl SignatureKeyring for NoLookup {
 
 fn malformed_unsupported_unresolved_and_wrong_type_are_distinct() {
     let key = composite_key(51);
-    let mut writer = Writer::new("purrdf.gts").with_composite_signer(
-        key,
-        b"unknown",
-        FixtureProvider::default(),
-    );
+    let mut writer =
+        Writer::new("purrdf.gts").with_composite_signer(key, "unknown", FixtureProvider::default());
     writer.add_blob(b"signed", None, None).unwrap();
     let bytes = writer.into_bytes();
     let unresolved = verify_file_with_keyring(&bytes, &Keyring::default());
@@ -449,33 +453,60 @@ fn malformed_unsupported_unresolved_and_wrong_type_are_distinct() {
     assert!(!result.ok);
 }
 
-fn opaque_absent_and_empty_ids_remain_distinct_at_file_resolution() {
+fn first_generation_file_lookup_requires_a_present_utf8_id() {
     let key = EdKey::from_bytes(&[71; 32]);
     let mut empty = Keyring::default();
     empty.insert(b"", key.verifying_key());
     let mut writer = Writer::new("purrdf.gts");
-    writer.sign_ed25519_with(key, b"");
+    writer.sign_ed25519_with(key, b"").unwrap();
     writer.add_blob(b"signed", None, None);
     let bytes = writer.into_bytes();
     assert!(verify_file_with_keyring(&bytes, &empty).ok);
     let absent = alter_frame(&bytes, 1, |frame| {
         alter_envelope(frame, |parts| parts[1] = Value::Map(vec![]));
     });
-    assert_eq!(verify_file_with_keyring(&absent, &empty).unverified, 1);
+    let result = verify_file_with_keyring(&absent, &NoLookup);
+    assert_eq!((result.invalid, result.unverified), (1, 0));
     let mut no_id = Keyring::default();
     no_id.insert_without_id(EdKey::from_bytes(&[71; 32]).verifying_key());
-    assert!(verify_file_with_keyring(&absent, &no_id).ok);
+    let mut graph = reader::read(&absent, true, None);
+    cose::verify_signatures_with_resolver(&mut graph.signatures, |id, alg| no_id.resolve(id, alg));
+    assert_eq!(graph.signatures[0].status, "valid");
     assert_eq!(verify_file_with_keyring(&bytes, &no_id).unverified, 1);
     let key = EdKey::from_bytes(&[72; 32]);
     let public = key.verifying_key();
     let mut writer = Writer::new("purrdf.gts");
-    writer.sign_ed25519_with(key, &[0xff, 0, 0x80]);
-    writer.add_blob(b"binary", None, None);
-    let mut graph = reader::read(&writer.into_bytes(), true, None);
+    let before = writer.to_bytes();
+    let head = writer.head().to_vec();
+    let binary = [0xff, 0, 0x80];
+    let error = writer
+        .sign_ed25519_with(EdKey::from_bytes(&[72; 32]), &binary)
+        .unwrap_err();
+    assert_eq!(error.valid_up_to(), 0);
+    assert_eq!(writer.to_bytes(), before);
+    assert_eq!(writer.head(), head);
+    writer.add_blob(b"prefix", None, None);
+    let retry_kid = "rétry".as_bytes();
+    writer.sign_ed25519_with(key, retry_kid).unwrap();
+    writer.add_blob(b"retry", None, None);
+    let valid = writer.into_bytes();
+    let mut retry_keyring = Keyring::default();
+    retry_keyring.insert(retry_kid, public);
+    let result = verify_file_with_keyring(&valid, &retry_keyring);
+    assert!(result.ok);
+    assert_eq!((result.signed, result.valid), (1, 1));
+    let malformed = alter_frame(&valid, 2, |frame| {
+        alter_envelope(frame, |parts| {
+            parts[1] = Value::Map(vec![(4.into(), Value::Bytes(binary.to_vec()))]);
+        });
+    });
+    let result = verify_file_with_keyring(&malformed, &NoLookup);
+    assert_eq!((result.invalid, result.unverified), (1, 0));
+    let mut graph = reader::read(&malformed, true, None);
     let called = Cell::new(0);
     cose::verify_signatures_with_resolver(&mut graph.signatures, |id, alg| {
         called.set(called.get() + 1);
-        assert_eq!(id, Some([0xff, 0, 0x80].as_slice()));
+        assert_eq!(id, Some(binary.as_slice()));
         assert_eq!(alg, Algorithm::Ed25519);
         Some(VerifyingKeyRef::Ed25519(&public))
     });
@@ -690,7 +721,7 @@ purrdf_testkit::harness_main!(
     both_writer_produced_components_and_frame_content_are_mandatory,
     file_integrity_rejects_header_chain_and_torn_damage_but_allows_opaque_encryption,
     malformed_unsupported_unresolved_and_wrong_type_are_distinct,
-    opaque_absent_and_empty_ids_remain_distinct_at_file_resolution,
+    first_generation_file_lookup_requires_a_present_utf8_id,
     snapshot_signer_debug_does_not_expose_secret_seed,
     existing_openpgp_resolution_uses_the_same_integrity_core,
     unsigned_opt_in_refuses_invalid_framing_and_preserves_profile_findings,

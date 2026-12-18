@@ -32,11 +32,12 @@ const IV: i64 = 5;
 const ALG_A256GCM: i64 = 3;
 const TAG_ENCRYPT0: u64 = 16;
 
+pub(crate) use sign1::parse_sign1_v1;
 pub use sign1::{
     Algorithm, SigStatus, Sign1, Sign1Error, SigningKeyRef, VerifyingKeyRef, parse, parse_sign1,
     sig_structure, sign_id, sign_id_deterministic, sign_id_hedged, signature_kid,
     signature_refusal, verify_sig, verify_sig_with_key, verify_signatures,
-    verify_signatures_with_resolver,
+    verify_signatures_with_resolver, verify_v1_signatures,
 };
 
 // -- COSE_Encrypt0 (AES-256-GCM, keyed by kid) — GTS-SPEC §9.3 -----------------
@@ -132,7 +133,8 @@ pub fn encrypt0_with_protected(
     extra: &[(Value, Value)],
 ) -> Result<Vec<u8>, Encrypt0Error> {
     // Validate borrowed input before cloning caller-owned values.
-    headers::header_labels(extra).ok_or(Encrypt0Error::Malformed)?;
+    headers::header_labels(extra, headers::HeaderProfile::Generic)
+        .ok_or(Encrypt0Error::Malformed)?;
     if extra
         .iter()
         .any(|(label, _)| matches!(label.as_integer().map(Integer::get), Some(1 | 4..=6)))
@@ -314,7 +316,8 @@ fn decode_protected(bytes: &[u8]) -> Result<Vec<(Value, Value)>, Encrypt0Error> 
         .map_err(|_| Encrypt0Error::Malformed)?
         .into_map()
         .map_err(|_| Encrypt0Error::Malformed)?;
-    let labels = headers::header_labels(&entries).ok_or(Encrypt0Error::Malformed)?;
+    let labels = headers::header_labels(&entries, headers::HeaderProfile::Generic)
+        .ok_or(Encrypt0Error::Malformed)?;
     headers::critical_labels(&entries, &labels).ok_or(Encrypt0Error::Malformed)?;
     if headers::header_value(&entries, ALG).and_then(Value::as_integer) != Some(ALG_A256GCM.into())
         || entries

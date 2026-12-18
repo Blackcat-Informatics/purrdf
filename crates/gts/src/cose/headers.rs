@@ -6,6 +6,14 @@
 use purrdf_lex::cbor::{Integer, Value};
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeaderProfile {
+    Generic,
+    GtsV1,
+}
+
+pub(super) const V1_MAX_CONTAINERS: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum HeaderLabel<'a> {
     Integer(Integer),
@@ -21,7 +29,10 @@ impl<'a> HeaderLabel<'a> {
     }
 }
 
-pub(super) fn header_labels(headers: &[(Value, Value)]) -> Option<BTreeSet<HeaderLabel<'_>>> {
+pub(super) fn header_labels(
+    headers: &[(Value, Value)],
+    profile: HeaderProfile,
+) -> Option<BTreeSet<HeaderLabel<'_>>> {
     let mut labels = BTreeSet::new();
     for (label, value) in headers {
         if !labels.insert(HeaderLabel::from_value(label)?) {
@@ -36,27 +47,66 @@ pub(super) fn header_labels(headers: &[(Value, Value)]) -> Option<BTreeSet<Heade
             Some(2) if value.as_array().is_none_or(Vec::is_empty) => {
                 return None;
             }
-            Some(3) if !valid_content_type(value) => {
+            Some(3) if !valid_content_type(value, profile) => {
                 return None;
             }
             Some(4..=6) if value.as_bytes().is_none() => return None,
-            // These GTS envelopes implement no counter-signature layer.
-            Some(7) => return None,
+            Some(7)
+                if profile != HeaderProfile::GtsV1
+                    || !(countersignature(value)
+                        || value.as_array().is_some_and(|list| {
+                            !list.is_empty() && list.iter().all(countersignature)
+                        })) =>
+            {
+                return None;
+            }
             _ => {}
         }
     }
     Some(labels)
 }
 
+fn countersignature(value: &Value) -> bool {
+    matches!(
+        value.as_array().map(Vec::as_slice),
+        Some([Value::Bytes(_), Value::Map(_), Value::Bytes(_)])
+    )
+}
+
+/// S1 §9.2 limits both integers and container depth, including in private
+/// values. Only the surrounding header maps assign types to integer labels.
+pub(super) fn valid_v1_protected(value: &Value, containers: usize) -> bool {
+    match value {
+        Value::Integer(integer) => i64::try_from(integer.get()).is_ok(),
+        Value::Bytes(_) | Value::Text(_) | Value::Bool(_) | Value::Null => true,
+        Value::Array(items) => containers.checked_sub(1).is_some_and(|remaining| {
+            items
+                .iter()
+                .all(|item| valid_v1_protected(item, remaining))
+        }),
+        Value::Map(entries) => containers.checked_sub(1).is_some_and(|remaining| {
+            entries.iter().all(|(key, value)| {
+                (matches!(key, Value::Text(_))
+                    || matches!(key, Value::Integer(integer) if i64::try_from(integer.get()).is_ok()))
+                    && valid_v1_protected(value, remaining)
+            })
+        }),
+        Value::Float(_) | Value::Simple(_) | Value::Tag(..) => false,
+    }
+}
+
 /// RFC 9052 §3.1: a nonnegative CoAP content format, or exactly two
 /// RFC 6838 §4.2 restricted names. Parameter syntax is not part of this
-/// COSE textual pair; no trimming, case normalization or slash repair occurs.
-fn valid_content_type(value: &Value) -> bool {
+/// COSE textual pair. S1 §9.2 checks the text or unsigned integer type.
+fn valid_content_type(value: &Value, profile: HeaderProfile) -> bool {
     match value {
         Value::Integer(integer) => integer.get() >= 0,
-        Value::Text(text) => text
-            .split_once('/')
-            .is_some_and(|(kind, subtype)| restricted_name(kind) && restricted_name(subtype)),
+        Value::Text(text) => {
+            profile == HeaderProfile::GtsV1
+                || text.split_once('/').is_some_and(|(kind, subtype)| {
+                    restricted_name(kind) && restricted_name(subtype)
+                })
+        }
         _ => false,
     }
 }

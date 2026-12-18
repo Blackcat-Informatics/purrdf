@@ -427,9 +427,22 @@ the inventory holds no peer result.
 The carried GTS fold count does not include the upstream
 `13c-self-describing-triple-term` case. That oracle keeps two quads whose terms
 resolve to the same triple. The engine collapses identical value rows as
-specified by GTS version 1 sections 7.1 and 7.8. The `sigalg-*` fixtures in
-`vectors/signed/` pin a protected-header grammar outside version 1 and are
-not graded as conformance.
+specified by GTS version 1 sections 7.1 and 7.8.
+
+The `signed_corpus` harness reads first-generation signed files and checks
+status and reported key identifiers with and without the verification key.
+The immutable local snapshot carries five expectations for header values
+placed under registered labels. The harness asserts their exact invalid
+outcomes and flags stale discrepancies. The
+[migration corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/signed)
+uses private labels for those grammar cases. To qualify it, set
+`PURRDF_GTS_SIGNED_VECTORS` to the archive's `vectors/signed` directory and
+`PURRDF_GTS_SIGNED_REVISION` to its revision, then run
+`cargo test --locked -p purrdf-gts --test signed_corpus -- --nocapture`.
+The harness requires every case at the migration revision to agree. The
+[supplemental supplier revision](https://github.com/Blackcat-Informatics/gmeow-gts/tree/4358f86ef368d446a6c5ac221276bf7d903f3e75/vectors/signed)
+qualifies the eleven registered label cases for IV, Partial IV and
+countersignature.
 
 ## Native YAML-LD Basic
 

@@ -1436,7 +1436,7 @@ mod tests {
 
     fn v1_segment(signer: SigningKey, key_id: &[u8], payload: &[u8]) -> (Vec<u8>, [u8; 32]) {
         let mut writer = Writer::new("purrdf.gts");
-        writer.sign_ed25519_with(signer, key_id);
+        writer.sign_ed25519_with(signer, key_id).unwrap();
         writer.add_blob(payload, None, None);
         let head = writer.head().try_into().unwrap();
         (writer.into_bytes(), head)

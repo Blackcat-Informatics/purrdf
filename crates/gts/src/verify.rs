@@ -18,7 +18,7 @@ use purrdf_ed25519::VerifyingKey;
 use purrdf_lex::cbor::Value;
 
 use crate::FastMap;
-use crate::cose::{Algorithm, VerifyingKeyRef, verify_signatures_with_resolver};
+use crate::cose::{Algorithm, VerifyingKeyRef, verify_v1_signatures};
 use crate::emojihash::{Request, render_bytes};
 use crate::model::{Diagnostic, Graph};
 use crate::openpgp::parse_transport_key;
@@ -526,8 +526,8 @@ fn verify_against_keyring<K: SignatureKeyring + ?Sized>(
     keyring: &K,
     options: &VerifyOptions,
 ) -> KeyringVerification {
-    verify_signatures_with_resolver(&mut graph.signatures, |candidate, algorithm| {
-        keyring.resolve(candidate, algorithm)
+    let non_canonical = verify_v1_signatures(&mut graph.signatures, |candidate, algorithm| {
+        keyring.resolve(Some(candidate), algorithm)
     });
 
     let signed = graph.signatures.len();
@@ -554,14 +554,6 @@ fn verify_against_keyring<K: SignatureKeyring + ?Sized>(
     if invalid > 0 {
         errors.push(VerificationError::Invalid { count: invalid });
     }
-    let non_canonical = graph
-        .signatures
-        .iter()
-        .filter(|sig| {
-            sig.cose.as_deref().and_then(crate::cose::signature_refusal)
-                == Some(crate::cose::Sign1Error::NonCanonicalProtectedHeader)
-        })
-        .count();
     if non_canonical > 0 {
         errors.push(VerificationError::NonCanonicalProtectedHeader {
             count: non_canonical,
