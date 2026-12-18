@@ -10,6 +10,19 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ### Added
 
+- `purrdf_shapes::json_schema::SchemaCompileRequest::assemble_relation` builds the
+  surface relation of an ontology-aware schema request once, as a
+  `SchemaRelationSurface`. `SchemaRelationSurface::stream` writes the JSON Schema or
+  the OpenAPI document (`SchemaDocument`) to an `io::Write` sink one definition at a
+  time. A class definition is dropped once written, so the peak holds the relation, one
+  definition and the shared field, catalog and `Node` definitions, and grows with the
+  class count and the shared definitions, not with the number of class and property
+  pairs written; `stream_schema_relation` assembles and streams in one call. The streamed
+  document is the same schema as the materialized one, with its definitions in
+  production order rather than key order. `compile` and `compile_document` materialize
+  both documents or one. `SchemaCompileError` gains the `Sink` and `EnvelopeLayout`
+  variants; the enum is `#[non_exhaustive]`, so the additions do not break a matching
+  caller.
 - `purrdf_rdf::rete_export` exports a published, audience-filtered snapshot
   dataset and an explicit graph selection as the RDF 1.2 N-Quads dump from
   which the upstream `rete` builder makes a `.rete` file. It refuses a
