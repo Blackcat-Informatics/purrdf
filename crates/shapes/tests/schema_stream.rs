@@ -21,14 +21,15 @@ use coverage_corpus::Corpus;
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
-fn control() -> purrdf_core::CanonicalizationControl<'static> {
-    purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None)
-}
-
 fn streamed(request: &SchemaCompileRequest<'_>, document: SchemaDocument) -> (String, u64) {
     let mut sink = Vec::new();
-    let done = stream_schema_relation(request, &mut control(), document, &mut sink)
-        .expect("streamed emission");
+    let done = stream_schema_relation(
+        request,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        document,
+        &mut sink,
+    )
+    .expect("streamed emission");
     (String::from_utf8(sink).expect("UTF-8 document"), done.bytes)
 }
 
@@ -72,13 +73,13 @@ prop_test! {
     fn streamed_documents_are_the_materialized_documents(corpus in arb_corpus()) {
         let fixture = corpus.fixture();
         let request = fixture.request();
-        let built = compile_schema_relation(&request, &mut control()).expect("materialized");
+        let built = compile_schema_relation(&request, &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None)).expect("materialized");
         for (document, expected) in [
             (SchemaDocument::JsonSchema, &built.compiled.schema_json),
             (SchemaDocument::OpenApi, &built.compiled.openapi_json),
         ] {
             let mut sink = Vec::new();
-            let done = stream_schema_relation(&request, &mut control(), document, &mut sink)
+            let done = stream_schema_relation(&request, &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None), document, &mut sink)
                 .expect("streamed");
             let text = String::from_utf8(sink).expect("UTF-8");
             prop_assert_eq!(done.bytes, text.len() as u64);
@@ -124,7 +125,7 @@ fn a_refusing_sink_is_reported_and_a_sink_with_room_is_not() {
     let (text, _) = streamed(&request, SchemaDocument::JsonSchema);
     let refused = stream_schema_relation(
         &request,
-        &mut control(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
         SchemaDocument::JsonSchema,
         &mut Failing {
             room: text.len() / 2,
@@ -137,7 +138,7 @@ fn a_refusing_sink_is_reported_and_a_sink_with_room_is_not() {
     assert_eq!(cause.kind(), io::ErrorKind::StorageFull);
     let done = stream_schema_relation(
         &request,
-        &mut control(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
         SchemaDocument::JsonSchema,
         &mut Failing { room: text.len() },
     )
@@ -155,7 +156,7 @@ fn a_streamed_document_is_admitted_at_the_relation_size_that_refuses_materializi
     let fixture = Corpus::scaled(8).fixture();
     let refused = stream_schema_relation(
         &fixture.request().with_coverage_memory_limit(1 << 10),
-        &mut control(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
         SchemaDocument::OpenApi,
         &mut Vec::new(),
     )
@@ -172,7 +173,7 @@ fn a_streamed_document_is_admitted_at_the_relation_size_that_refuses_materializi
     assert!(matches!(
         stream_schema_relation(
             &under,
-            &mut control(),
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
             SchemaDocument::OpenApi,
             &mut Vec::new()
         ),
@@ -184,13 +185,16 @@ fn a_streamed_document_is_admitted_at_the_relation_size_that_refuses_materializi
     let at_relation = fixture.request().with_coverage_memory_limit(required);
     stream_schema_relation(
         &at_relation,
-        &mut control(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
         SchemaDocument::OpenApi,
         &mut Vec::new(),
     )
     .expect("the relation's own size is admitted for a streamed document");
-    let materialized = compile_schema_relation(&at_relation, &mut control())
-        .expect_err("the same limit leaves no room for the materialized schema");
+    let materialized = compile_schema_relation(
+        &at_relation,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    )
+    .expect_err("the same limit leaves no room for the materialized schema");
     assert!(matches!(
         materialized,
         SchemaCompileError::CoverageMemoryLimit { emission_bytes, .. } if emission_bytes > 0
@@ -235,12 +239,21 @@ fn a_shaped_request_with_a_value_vocabulary_streams_its_enumeration() {
         &projection,
         purrdf_shapes::json_schema::SchemaSurfaceMode::ShapedOnly,
     );
-    let built = compile_schema_relation(&request, &mut control()).expect("materialized");
+    let built = compile_schema_relation(
+        &request,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    )
+    .expect("materialized");
     assert!(
         built.compiled.schema_json.contains("\"StabilityEnum\""),
         "the fixture projects the enumeration"
     );
-    let relation = request.assemble_relation(&mut control()).expect("assembly");
+    let relation = request
+        .assemble_relation(&mut purrdf_core::CanonicalizationControl::new(
+            purrdf_core::CANON_CORPUS_POLICY,
+            None,
+        ))
+        .expect("assembly");
     for (document, expected) in [
         (SchemaDocument::JsonSchema, &built.compiled.schema_json),
         (SchemaDocument::OpenApi, &built.compiled.openapi_json),
@@ -262,7 +275,12 @@ fn a_shaped_request_with_a_value_vocabulary_streams_its_enumeration() {
 fn one_materialized_document_is_its_half_of_the_compilation() {
     let fixture = Corpus::scaled(64).fixture();
     let request = fixture.request();
-    let relation = request.assemble_relation(&mut control()).expect("assembly");
+    let relation = request
+        .assemble_relation(&mut purrdf_core::CanonicalizationControl::new(
+            purrdf_core::CANON_CORPUS_POLICY,
+            None,
+        ))
+        .expect("assembly");
     let both = relation.compile().expect("both documents");
     let json_schema = relation
         .compile_document(SchemaDocument::JsonSchema)
@@ -285,12 +303,21 @@ fn streaming_a_document_to_a_discarding_sink_peaks_below_materializing_it() {
     let mut peaks = Vec::new();
     for document in [SchemaDocument::JsonSchema, SchemaDocument::OpenApi] {
         let window = CurrentThreadWindow::open();
-        stream_schema_relation(&request, &mut control(), document, &mut io::sink())
-            .expect("streamed");
+        stream_schema_relation(
+            &request,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+            document,
+            &mut io::sink(),
+        )
+        .expect("streamed");
         peaks.push(window.close().peak_working_bytes);
     }
     let window = CurrentThreadWindow::open();
-    let built = compile_schema_relation(&request, &mut control()).expect("materialized");
+    let built = compile_schema_relation(
+        &request,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    )
+    .expect("materialized");
     let materialized = window.close().peak_working_bytes;
     drop(built);
     for streamed_peak in peaks {
@@ -309,8 +336,17 @@ fn streaming_a_document_to_a_discarding_sink_peaks_below_materializing_it() {
 fn emitting_from_an_assembly_leaves_it_as_a_fresh_one() {
     let fixture = Corpus::scaled(64).fixture();
     let request = fixture.request();
-    let fresh = compile_schema_relation(&request, &mut control()).expect("fresh assembly");
-    let relation = request.assemble_relation(&mut control()).expect("assembly");
+    let fresh = compile_schema_relation(
+        &request,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    )
+    .expect("fresh assembly");
+    let relation = request
+        .assemble_relation(&mut purrdf_core::CanonicalizationControl::new(
+            purrdf_core::CANON_CORPUS_POLICY,
+            None,
+        ))
+        .expect("assembly");
     let mut json_schema = Vec::new();
     let mut openapi = Vec::new();
     relation
