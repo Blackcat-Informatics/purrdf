@@ -872,12 +872,14 @@ fn a_held_sealed_frame_delivers_nothing_before_its_healing_frame_is_debited() {
     let mut stopped_at_commit = 0;
     for credit in 0..total {
         let read = healed.forward(&[], credit, &sealing);
+        // The held frame and its healing commit are delivered together or not at all.
+        assert_eq!(
+            read.positions.contains(&3),
+            read.positions.contains(&4),
+            "credit {credit} delivered the held sealed frame without its healing commit, or the reverse"
+        );
         if read.stop == Some(StageTag::SignatureVerification) && !read.positions.contains(&4) {
             stopped_at_commit += 1;
-            assert!(
-                !read.positions.contains(&3),
-                "credit {credit} delivered the held sealed frame before the debit that stopped"
-            );
         }
     }
     assert!(stopped_at_commit > 0, "a short credit stops at the commit");
@@ -1075,9 +1077,10 @@ fn a_held_keys_frame_delivers_nothing_before_the_next_frame_is_debited() {
         ) {
             // The keys frame is delivered with the sealed frame that heals
             // it, and only once that frame's debits are made.
-            assert!(
-                !read.positions.contains(&1) || read.positions.contains(&2),
-                "credit {credit}"
+            assert_eq!(
+                read.positions.contains(&1),
+                read.positions.contains(&2),
+                "credit {credit}: the keys frame and its healing frame are delivered together or not at all"
             );
             stops.push((stage, read.positions.contains(&1)));
         }
