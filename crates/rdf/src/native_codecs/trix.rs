@@ -335,7 +335,12 @@ fn validate_language_tag(language: &str) -> Result<(), RdfDiagnostic> {
 fn validate_iri(value: &str, base: &purrdf_iri::BaseScope) -> Result<(), RdfDiagnostic> {
     base.resolve_absolute_only(value)
         .map(|_| ())
-        .map_err(|error| RdfDiagnostic::error(error.diagnostic_code(), format!("TriX: {error}")))
+        .map_err(|error| {
+            let code = error.diagnostic_code();
+            let message = format!("TriX: {error}");
+            RdfDiagnostic::from_native_error(code, message, error)
+                .unwrap_or_else(RdfDiagnostic::from)
+        })
 }
 
 /// Blank-node label contract for `<id>` element text: the same

@@ -317,7 +317,10 @@ fn validate_iri(value: &str, base: &purrdf_iri::BaseScope) -> Result<(), RdfDiag
     base.resolve_absolute_only(value)
         .map(|_| ())
         .map_err(|error| {
-            RdfDiagnostic::error(error.diagnostic_code(), format!("HexTuples: {error}"))
+            let code = error.diagnostic_code();
+            let message = format!("HexTuples: {error}");
+            RdfDiagnostic::from_native_error(code, message, error)
+                .unwrap_or_else(RdfDiagnostic::from)
         })
 }
 

@@ -94,3 +94,26 @@ fn bundle_and_pipeline_refusals_keep_nested_owners() {
         "bundle-absolute-path"
     );
 }
+
+/// A diagnostic built from a native error keeps the rendered message for
+/// presentation and the original typed error for inspection.
+#[test]
+fn a_diagnostic_from_a_native_error_keeps_the_original_cause() {
+    use purrdf_core::{RdfDiagnostic, TermLookupError};
+    let diagnostic = RdfDiagnostic::from_native_cause(
+        "example-lookup",
+        TermLookupError::<std::convert::Infallible>::ForeignId,
+    );
+    assert_eq!(diagnostic.code, "example-lookup");
+    let capture = Capture::read(&diagnostic);
+    assert_eq!(capture.code, "rdf-diagnostic");
+    let cause = capture.child("attachments").child("native_cause");
+    assert_eq!(cause.code, "term-lookup-foreign-id");
+
+    // A diagnostic made from text alone has no attachment to inspect.
+    let plain = RdfDiagnostic::error("example-text", "text only");
+    assert!(matches!(
+        Capture::read(&plain).field("attachments"),
+        ErrorValue::Absent
+    ));
+}

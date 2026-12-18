@@ -519,6 +519,42 @@ impl RdfDiagnostic {
             .map(|cause| &***cause)
     }
 
+    /// An error diagnostic with `message` whose original native cause is
+    /// attached, so a consumer reads its typed fields
+    /// instead of recovering them from the message.
+    ///
+    /// The diagnostic and cause are resident allocations.
+    ///
+    /// # Errors
+    /// Returns the storage refusal when the cause or its attachment cannot be
+    /// allocated; the diagnostic is not returned without its cause.
+    pub fn from_native_error(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        error: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Result<Self, purrdf_lex::allocation::StorageError> {
+        let diagnostic = Self::error(code, message);
+        let mut resident = purrdf_lex::allocation::Resident;
+        let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+        let boxed: Box<dyn purrdf_hash::error::NativeError> = memory.boxed(error)?;
+        let cause = purrdf_lex::allocation::SharedOwned::try_from_admitted(
+            boxed,
+            purrdf_lex::allocation::Resident,
+        )
+        .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)?;
+        diagnostic.with_native_cause(cause, &mut memory)
+    }
+
+    /// Like [`Self::from_native_error`], with the cause's own rendering as the
+    /// message. A refused attachment is reported as that storage refusal.
+    pub fn from_native_cause(
+        code: impl Into<String>,
+        error: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Self {
+        let message = error.to_string();
+        Self::from_native_error(code, message, error).unwrap_or_else(Self::from)
+    }
+
     /// Attach an already admitted native cause through this diagnostic's owner.
     /// The cause's independent grant survives copies of the diagnostic.
     /// Existing diagnostic buffers must already belong to this memory account;

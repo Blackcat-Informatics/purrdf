@@ -811,7 +811,10 @@ pub(super) fn base_scope_for(base_iri: Option<&str>) -> Result<BaseScope, RdfDia
         None => Ok(BaseScope::empty()),
         Some(raw) => {
             let base = BaseIri::parse(raw).map_err(|e| {
-                RdfDiagnostic::error(e.diagnostic_code(), format!("invalid base IRI: {e}"))
+                let code = e.diagnostic_code();
+                let message = format!("invalid base IRI: {e}");
+                RdfDiagnostic::from_native_error(code, message, e)
+                    .unwrap_or_else(RdfDiagnostic::from)
             })?;
             Ok(BaseScope::rooted(base, BaseOrigin::Caller))
         }

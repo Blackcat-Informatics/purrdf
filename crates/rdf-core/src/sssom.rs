@@ -876,18 +876,19 @@ fn parse_body(
     let columns: Vec<String> = reader
         .headers()
         .map_err(|e| {
-            RdfDiagnostic::error("sssom-tsv-parse", format!("unreadable TSV header: {e}"))
+            let message = format!("unreadable TSV header: {e}");
+            RdfDiagnostic::from_native_error("sssom-tsv-parse", message, e)
+                .unwrap_or_else(RdfDiagnostic::from)
                 .with_location(RdfLocation::default().with_line(header_line))
         })?
         .iter()
         .map(str::to_owned)
         .collect();
     let column_layout = SssomColumnLayout::new(columns).map_err(|error| {
-        RdfDiagnostic::error(
-            "sssom-tsv-parse",
-            format!("invalid TSV column declaration: {error}"),
-        )
-        .with_location(RdfLocation::default().with_line(header_line))
+        let message = format!("invalid TSV column declaration: {error}");
+        RdfDiagnostic::from_native_error("sssom-tsv-parse", message, error)
+            .unwrap_or_else(RdfDiagnostic::from)
+            .with_location(RdfLocation::default().with_line(header_line))
     })?;
 
     let mut mappings = Vec::new();
@@ -899,7 +900,9 @@ fn parse_body(
             .copied()
             .unwrap_or(header_line);
         let record = record.map_err(|e| {
-            RdfDiagnostic::error("sssom-tsv-parse", format!("malformed TSV row: {e}"))
+            let message = format!("malformed TSV row: {e}");
+            RdfDiagnostic::from_native_error("sssom-tsv-parse", message, e)
+                .unwrap_or_else(RdfDiagnostic::from)
                 .with_location(RdfLocation::default().with_line(line_no))
         })?;
         mappings.push(parse_row(column_layout.columns(), &record, line_no)?);

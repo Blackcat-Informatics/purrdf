@@ -48,7 +48,10 @@ use purrdf_xsd::datatype::XSD_STRING;
 /// rows the projection folds over) via [`flat_rdf_quads_from_dataset`].
 fn parse_quads(ttl: &str) -> Result<Vec<RdfQuad>, RdfDiagnostic> {
     let dataset = parse_dataset(ttl.as_bytes(), NativeRdfFormat::Turtle.media_type(), None)
-        .map_err(|e| RdfDiagnostic::error("statements-turtle-parse", e.to_string()))?;
+        .map_err(|e| {
+            RdfDiagnostic::from_native_error("statements-turtle-parse", e.to_string(), e)
+                .unwrap_or_else(RdfDiagnostic::from)
+        })?;
     Ok(flat_rdf_quads_from_dataset(&dataset))
 }
 
