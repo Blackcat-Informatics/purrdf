@@ -29,6 +29,7 @@ pub struct PayloadReuse {
     entries: usize,
     bytes: u64,
     filter_budget: u64,
+    consult_filter: bool,
 }
 
 impl PayloadReuse {
@@ -36,20 +37,20 @@ impl PayloadReuse {
     /// byte budget allows: one probe in a hundred for an absent payload.
     pub const FILTER_FALSE_POSITIVE_TARGET: f64 = 0.01;
 
-    /// Index at most `entries` distinct payloads whose copies hold at most
-    /// `bytes` bytes in all. Bounds of zero elect references and reuse
-    /// nothing, which writes the direct form under the same opener.
+    /// Index at most `entries` distinct payloads with `bytes` bytes for their
+    /// copies and any filter reservation. Bounds of zero elect references
+    /// and reuse nothing, which writes the direct form under the same opener.
     ///
-    /// The index's table also reserves one slot per entry, reported with the
-    /// copies by [`super::SegmentWriter::reuse_retained`], and an elected
-    /// filter holds its own bytes beside them: neither is charged against
-    /// `bytes`, so neither changes which payloads are indexed.
+    /// The index's table slots are outside `bytes` and are reported with
+    /// the copies by [`super::SegmentWriter::reuse_retained`]. By default,
+    /// there is no filter reservation.
     #[must_use]
     pub const fn new(entries: usize, bytes: u64) -> Self {
         Self {
             entries,
             bytes,
             filter_budget: 0,
+            consult_filter: false,
         }
     }
 
@@ -61,20 +62,38 @@ impl PayloadReuse {
     /// smallest power of two whose layout meets
     /// [`Self::FILTER_FALSE_POSITIVE_TARGET`] at the `entries` bound, and at
     /// most the largest that fits both `budget` and the index's byte bound;
-    /// the hash count is the best for that layout. The filter's bytes are
-    /// held beside the index's payload copies, not charged against their
-    /// byte bound, so the filter changes neither which payloads are indexed
-    /// nor any output byte. A budget below 64 bytes, the default of zero,
-    /// keeps no filter.
+    /// the hash count is the best for that layout. The chosen layout's bytes
+    /// reduce the capacity for payload copies. Compare output with
+    /// [`Self::with_filter_reservation`] at the same budget to keep the same
+    /// insertion limit. A capped budget below 64 bytes keeps no filter.
     #[must_use]
     pub const fn with_filter(mut self, budget: u64) -> Self {
         self.filter_budget = budget;
+        self.consult_filter = true;
+        self
+    }
+
+    /// Reserve the same bytes as [`Self::with_filter`] at `budget` without
+    /// allocating or consulting a filter. Both settings index the same
+    /// payloads and produce identical bytes.
+    #[must_use]
+    pub const fn with_filter_reservation(mut self, budget: u64) -> Self {
+        self.filter_budget = budget;
+        self.consult_filter = false;
         self
     }
 
     /// The summary filter this election keeps, if any.
     #[must_use]
     pub fn filter_layout(self) -> Option<FilterLayout> {
+        if self.consult_filter {
+            self.reserved_filter_layout()
+        } else {
+            None
+        }
+    }
+
+    fn reserved_filter_layout(self) -> Option<FilterLayout> {
         FilterLayout::plan(self.entries, self.filter_budget.min(self.bytes))
     }
 }
@@ -288,7 +307,8 @@ impl Filter {
 
 /// The bounded index of one segment's direct payloads.
 pub(super) struct ReuseIndex {
-    limits: PayloadReuse,
+    entries: usize,
+    copy_limit: u64,
     held_bytes: u64,
     map: FastMap<(u8, u64), Candidate>,
     filter: Filter,
@@ -298,7 +318,8 @@ pub(super) struct ReuseIndex {
 impl core::fmt::Debug for ReuseIndex {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ReuseIndex")
-            .field("limits", &self.limits)
+            .field("entry_limit", &self.entries)
+            .field("copy_limit", &self.copy_limit)
             .field("entries", &self.map.len())
             .field("held_bytes", &self.held_bytes)
             .field("counters", &self.counters)
@@ -321,14 +342,17 @@ fn reusable(frame_type: FrameType, payload: &[u8]) -> bool {
 }
 
 impl ReuseIndex {
-    /// An empty index under `limits`, with its filter allocated.
+    /// An empty index under `limits`, with filter blocks allocated when used.
     ///
     /// # Errors
     /// Returns the allocator's refusal of the filter.
     pub(super) fn new(limits: PayloadReuse) -> Result<Self, TryReserveError> {
-        let filter = Filter::new(limits.filter_layout())?;
+        let layout = limits.reserved_filter_layout();
+        let copy_limit = limits.bytes - layout.map_or(0, |layout| layout.bytes);
+        let filter = Filter::new(layout.filter(|_| limits.consult_filter))?;
         Ok(Self {
-            limits,
+            entries: limits.entries,
+            copy_limit,
             held_bytes: 0,
             map: FastMap::default(),
             filter,
@@ -355,6 +379,10 @@ impl ReuseIndex {
             filter_bytes: self.filter.bytes(),
             index_bytes: self.held_bytes + self.map.capacity() as u64 * slot,
         }
+    }
+
+    fn has_room(&self, length: u64) -> bool {
+        self.map.len() < self.entries && length <= self.copy_limit - self.held_bytes
     }
 
     /// The ordinary position of an earlier direct frame of `frame_type`
@@ -406,9 +434,7 @@ impl ReuseIndex {
             return Ok(None);
         }
         let length = payload.len() as u64;
-        if self.map.len() >= self.limits.entries
-            || self.held_bytes.saturating_add(length) > self.limits.bytes
-        {
+        if !self.has_room(length) {
             self.counters.not_indexed += 1;
             return Ok(None);
         }
@@ -440,10 +466,7 @@ impl ReuseIndex {
         if self.map.contains_key(&prepared.key) {
             return;
         }
-        if self.map.len() >= self.limits.entries
-            || self.held_bytes.saturating_add(length) > self.limits.bytes
-            || self.map.try_reserve(1).is_err()
-        {
+        if !self.has_room(length) || self.map.try_reserve(1).is_err() {
             self.counters.not_indexed += 1;
             return;
         }
@@ -552,7 +575,8 @@ mod tests {
             Some(1)
         );
 
-        let mut bytes = ReuseIndex::new(PayloadReuse::new(8, 128)).unwrap();
+        let mut bytes =
+            ReuseIndex::new(PayloadReuse::new(8, 192).with_filter_reservation(64)).unwrap();
         let small = bytes
             .prepare(FrameType::Chunk, &[3; 32], &payload(3))
             .unwrap()
@@ -651,8 +675,8 @@ mod tests {
         let tight = PayloadReuse::new(1000, 1 << 20).with_filter(200);
         assert_eq!(tight.filter_layout().unwrap().bytes, 128);
         assert!(tight.filter_layout().unwrap().expected_false_positive_rate > target);
-        // The index's byte bound caps the filter, which holds its bytes
-        // beside the copies: a copy that fits the bound is still indexed.
+        // The index's byte bound caps the filter and the reserved layout
+        // reduces the room for payload copies.
         let capped = PayloadReuse::new(1000, 300).with_filter(1 << 16);
         assert_eq!(capped.filter_layout().unwrap().bytes, 256);
         let mut index = ReuseIndex::new(capped).unwrap();
@@ -661,8 +685,16 @@ mod tests {
             index
                 .prepare(FrameType::Chunk, &[6; 32], &payload(6))
                 .unwrap()
-                .is_some(),
-            "the 256 filter bytes are not charged against the 300-byte bound"
+                .is_none()
+        );
+        let exact = PayloadReuse::new(1000, 320).with_filter(1 << 16);
+        assert_eq!(exact.filter_layout().unwrap().bytes, 256);
+        assert!(
+            ReuseIndex::new(exact)
+                .unwrap()
+                .prepare(FrameType::Chunk, &[6; 32], &payload(6))
+                .unwrap()
+                .is_some()
         );
         assert_eq!(
             PayloadReuse::new(1000, 1 << 20)
