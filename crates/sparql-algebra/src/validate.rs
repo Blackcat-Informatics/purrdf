@@ -1004,7 +1004,7 @@ mod tests {
                     );
                     assert!(
                         std::error::Error::source(&error)
-                            .is_some_and(|cause| { cause.is::<purrdf_iri::IriError>() })
+                            .is_some_and(<dyn std::error::Error>::is::<purrdf_iri::IriError>)
                     );
                 }
                 other => panic!("unexpected result under grant {maximum}: {other:?}"),

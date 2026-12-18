@@ -139,6 +139,6 @@ fn a_relative_graph_iri_refusal_carries_the_iri_failure_as_its_cause() {
     assert!(
         refused
             .source()
-            .is_some_and(|cause| cause.is::<purrdf_iri::IriError>())
+            .is_some_and(<dyn Error>::is::<purrdf_iri::IriError>)
     );
 }
