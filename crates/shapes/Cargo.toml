@@ -199,9 +199,11 @@ harness = false
 [[bench]]
 # Relation assembly, materialized emission and each streamed document of the
 # ontology-complete schema, one phase per process, with peak resident set.
-# Report-only; `make bench` lane only — excluded from `make check`.
+# Report-only. It takes a scale divisor and a phase, so `cargo bench` does not
+# select it; it is built with `--no-run` and run as a binary, see OPTIMIZATIONS.md.
 name = "schema_emission_phases"
 harness = false
+bench = false
 
 [[bench]]
 # The JSON-LD instance projection with and without RDF lists (the list index is
