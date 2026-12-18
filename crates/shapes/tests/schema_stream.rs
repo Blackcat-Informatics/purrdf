@@ -293,14 +293,16 @@ fn one_materialized_document_is_its_half_of_the_compilation() {
     assert_eq!(json_schema.losses.entries(), both.losses.entries());
 }
 
-/// Writing a document a definition at a time holds less than building it: the
-/// streamed peak, which includes the relation both forms build, is under the
-/// materialized peak when the sink retains nothing.
+/// Writing a document a definition at a time holds less than building it. For
+/// each format, the streamed peak (relation assembly plus the streamed write to
+/// a discarding sink) is under the peak of the same format materialized (relation
+/// assembly plus one held document string). Each streamed window is compared
+/// only with its own format's baseline, so a regression that buffers one whole
+/// document cannot hide behind a baseline that materializes both.
 #[test]
 fn streaming_a_document_to_a_discarding_sink_peaks_below_materializing_it() {
     let fixture = Corpus::scaled(8).fixture();
     let request = fixture.request();
-    let mut peaks = Vec::new();
     for document in [SchemaDocument::JsonSchema, SchemaDocument::OpenApi] {
         let window = CurrentThreadWindow::open();
         stream_schema_relation(
@@ -310,20 +312,22 @@ fn streaming_a_document_to_a_discarding_sink_peaks_below_materializing_it() {
             &mut io::sink(),
         )
         .expect("streamed");
-        peaks.push(window.close().peak_working_bytes);
-    }
-    let window = CurrentThreadWindow::open();
-    let built = compile_schema_relation(
-        &request,
-        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
-    )
-    .expect("materialized");
-    let materialized = window.close().peak_working_bytes;
-    drop(built);
-    for streamed_peak in peaks {
+        let streamed_peak = window.close().peak_working_bytes;
+
+        let window = CurrentThreadWindow::open();
+        let relation = request
+            .assemble_relation(&mut purrdf_core::CanonicalizationControl::new(
+                purrdf_core::CANON_CORPUS_POLICY,
+                None,
+            ))
+            .expect("assembled");
+        let held = relation.compile_document(document).expect("materialized");
+        let materialized_peak = window.close().peak_working_bytes;
+        drop(held);
+
         assert!(
-            streamed_peak < materialized,
-            "streamed peak {streamed_peak} against materialized {materialized}"
+            streamed_peak < materialized_peak,
+            "{document:?}: streamed peak {streamed_peak} against materialized {materialized_peak}"
         );
     }
 }
