@@ -3,6 +3,11 @@
 
 # purrdf-bench
 
+`vector-lane` is the host command behind `make vector-lane`: it fetches the pinned
+`glove-25-angular` corpus (`pins/glove-25-angular.json`), qualifies the exact scan against
+the producer's ground truth and measures exact scan, HNSW and prefix/rerank. It is
+report-only; see `docs/BENCHMARKS.md`.
+
 `lubm-corpus` separately generates the original native university workload.
 Its explicit sampling and byte law is [LUBM_PROFILE.md](LUBM_PROFILE.md).
 Every option is required; the output directory must not exist:

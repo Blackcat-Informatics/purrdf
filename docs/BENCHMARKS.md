@@ -42,6 +42,7 @@ other compares two different questions.
 | **Scale corpus** | Nothing, by itself. It *generates* the deterministic mixed corpus (`purrdf-scale-mixed-v1`) that a capacity capture is measured against, and reports what it produced. | `make scale-corpus` |
 | **LUBM comparison workload** | The published LUBM generator, its 14 published queries, and the entailment regime each one needs — the workload the OWL knowledge-base literature compares engines on. | `make lubm` |
 | **WatDiv comparison workload** | A digest-pinned frozen WatDiv dataset and the 20 published query templates, instantiated deterministically — the workload the RDF-store literature compares planners on. Pure BGP, no entailment. | `make watdiv` |
+| **Vector retrieval workload** | Exact scan, HNSW and prefix/rerank nearest-neighbour recall, work and latency on the pinned independent `glove-25-angular` corpus and an uncorrelated control; the exact scan is qualified against the producer's ground truth. Not a relevance measurement. | `make vector-lane` |
 
 A further lane, `make community-engines`, measures nothing: it runs the community
 conformance corpus through pinned independent engines and triages each disagreement
@@ -816,6 +817,140 @@ the same revision and host:
 These observations are report-only. They establish reproducible workloads and
 make regressions visible; they do not impose latency, throughput, recall, or
 memory thresholds.
+
+### Vector retrieval on an independent corpus
+
+`make vector-lane` measures nearest-neighbour retrieval on data PurRDF did not
+produce. The corpus is the ANN-Benchmarks `glove-25-angular` set: 1,183,514
+GloVe Twitter word vectors of 25 `f32` coordinates, 10,000 held-out queries and
+the producer's exhaustive top-100 (`neighbors`, `distances`) under the angular
+metric. Its pins (URL, whole-file SHA-256, and SHA-256 of each raw
+little-endian array as `h5dump -b LE` writes it) are committed in
+`crates/bench/pins/glove-25-angular.json` and recorded in `PROVENANCE.md`. The
+lane fetches the file with `curl` into an ignored arena under `target/`,
+extracts the four arrays with the host `h5dump`, and refuses any digest that
+differs from the pin; no HDF5 is parsed in Rust. It is report-only, outside
+`make check`, and needs the network, `curl` and `h5dump`.
+
+```sh
+make vector-lane                                   # all 10,000 queries
+make vector-lane VECTOR_MAX_QUERIES=200            # smoke run
+make vector-lane VECTOR_ARENA=/big/arena VECTOR_OUT=/big/report
+```
+
+What the lane does, in order:
+
+1. Writes the 1,183,514 train rows to a PURREMB artifact whose target
+   identifiers are the train row index (PURREMB orders rows by target
+   identifier, so artifact order is a permutation of the producer's), reopens
+   and verifies it, decodes every row's identifier back out of the retained
+   identity bytes, and requires each decoded row's stored coordinates to equal
+   the producer's train row bit for bit. The artifact declares a two-prefix
+   Matryoshka family (12 and 25 coordinates) under the cosine metric.
+2. Qualifies the exhaustive scan against the producer's ground truth. The scan
+   is the shipped batch kernel and `(distance, row)` total order of the exact
+   nearest-neighbour relation, called on the 10,000 held-out queries because
+   that relation seeds a search from a stored row and a held-out query is not
+   one. The scan searches to depth 101 so the row beyond the 100th is visible,
+   and is graded at 100. Every disagreement in the two top-100 sets is
+   classified. The two lists hold the same number of rows, so each row only one
+   list holds is judged against the rows the other list holds in its place. A
+   row the producer lists and the scan scores strictly inside its own cutoff is
+   a real miss, whatever else holds: the scan is exhaustive in its own
+   arithmetic. Otherwise a row at the cutoff of the list that left it out is an
+   exact tie (its exact distance equals one of theirs bit for bit) or a near-tie
+   (within a tolerance of 4 x (25 + 2) x 2^-24, from the rounding of a
+   single-precision dot product, two norms, a quotient and a subtraction). The
+   rest are arithmetic-mode differences (the producer's stored distance cannot
+   be reproduced within the tolerance, or a scan-only row lies beyond the
+   producer's cutoff) or producer-side differences. A real miss fails the lane,
+   as does any disagreement with an independent plain double-precision loop
+   that ranks by a full sort. That loop runs on every query whose ordered list
+   differs from the producer's and on every hundredth query. Ties are reported,
+   not failed.
+3. Measures, on the same rows and queries, the exact scan, HNSW
+   (`M` 16, `M0` 32, `ef_construction` 200, `ef_search` swept over six values;
+   one graph, each `ef_search` a distinct index identity) and prefix/rerank
+   (exact scan of the leading 12 coordinates for 200, 1,000 or 5,000
+   candidates, exact rerank on all 25). GloVe is not a Matryoshka model, so
+   prefix/rerank is an experimental control. The control corpus is 1,183,514 x
+   25 uniform vectors in [-1, 1) and 10,000 queries from the seeded SplitMix
+   stream in `purrdf_hash::mix`, graded against its own exact scan with the
+   same parameters.
+4. Recomputes the distance of every returned identifier from the producer's own
+   row and requires the reported bits, the exact scan's 101st row included; a
+   mismatch fails the lane.
+
+Recall here is nearest-neighbour recall against exhaustive ground truth. Judged
+relevance is not measured: the corpus has no query or document judgments, so
+nothing in this section is a relevance claim.
+
+#### Representative vector-lane result
+
+Measured 2026-12-18T13:52:35Z on an AMD RYZEN AI MAX+ 395 (32 hardware
+threads, about 94 GiB memory) under Linux 7.3.8, `release` profile, rustc
+1.102.0-nightly (2026-11-16). The exhaustive scan ran on the `Avx512f` dispatch
+path under the `binary64-lane16-tree-v1` arithmetic. Latency is one query at a
+time on one thread (HNSW over all 10,000 queries; exact scan and prefix/rerank
+over every fiftieth, 200 queries); results come from the worker pool. Search
+peak is the process high-water mark during that row's own search pass, reset
+before it, with any index resident; build peak is the high-water mark from the
+start of the HNSW graph build through its serialization. Timings are
+single-host samples and report-only.
+
+GloVe (`glove-25-angular`), 10,000 queries, recall against the producer's
+top-100 (R@1, R@10, R@100):
+
+| Path | Parameters | Candidate depth | R@1 | R@10 | R@100 | Evaluations per query | p50 / p90 / p99 / max (ms) | Index MiB | Build s | Build peak MiB | Search peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| exact scan | every row | 1,183,514 | 1.0000 | 1.0000 | 1.0000 | 1,183,514 | 29.00 / 43.63 / 70.24 / 74.55 | 0.0 | 0.0 | 0 | 2,299 |
+| HNSW | `ef_search` 16 | 16 | 0.8408 | 0.7994 | 0.1576 | 551 | 0.14 / 0.21 / 0.39 / 3.60 | 634.7 | 133.8 | 4,016 | 3,389 |
+| HNSW | `ef_search` 64 | 64 | 0.9533 | 0.9388 | 0.6328 | 1,356 | 0.35 / 0.51 / 0.86 / 2.13 | 634.7 | 133.8 | 4,016 | 3,404 |
+| HNSW | `ef_search` 128 | 128 | 0.9786 | 0.9708 | 0.9291 | 2,293 | 0.61 / 0.82 / 1.21 / 2.95 | 634.7 | 133.8 | 4,016 | 3,423 |
+| HNSW | `ef_search` 256 | 256 | 0.9896 | 0.9865 | 0.9668 | 3,967 | 1.13 / 1.50 / 2.08 / 8.31 | 634.7 | 133.8 | 4,016 | 3,462 |
+| HNSW | `ef_search` 512 | 512 | 0.9956 | 0.9938 | 0.9855 | 6,926 | 2.19 / 3.07 / 4.32 / 16.20 | 634.7 | 133.8 | 4,016 | 3,541 |
+| HNSW | `ef_search` 1024 | 1,024 | 0.9973 | 0.9966 | 0.9934 | 12,097 | 4.20 / 5.83 / 8.06 / 15.42 | 634.7 | 133.8 | 4,016 | 3,694 |
+| prefix/rerank (control) | 12 of 25 coordinates | 200 | 0.6490 | 0.4449 | 0.2031 | 1,183,714 | 11.88 / 13.15 / 14.55 / 15.39 | 0.0 | 0.0 | 0 | 3,315 |
+| prefix/rerank (control) | 12 of 25 coordinates | 1,000 | 0.8492 | 0.7155 | 0.4688 | 1,184,514 | 15.98 / 25.83 / 52.39 / 786.25 | 0.0 | 0.0 | 0 | 3,108 |
+| prefix/rerank (control) | 12 of 25 coordinates | 5,000 | 0.9568 | 0.9032 | 0.7661 | 1,188,514 | 23.94 / 29.35 / 31.48 / 32.40 | 0.0 | 0.0 | 0 | 3,436 |
+
+Uniform control, same shape and parameters, recall against its own exact scan:
+
+| Path | Parameters | Candidate depth | R@1 | R@10 | R@100 | Evaluations per query | p50 / p90 / p99 / max (ms) | Index MiB | Build s | Build peak MiB | Search peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| exact scan | every row | 1,183,514 | 1.0000 | 1.0000 | 1.0000 | 1,183,514 | 21.61 / 24.53 / 32.65 / 35.81 | 0.0 | 0.0 | 0 | 3,356 |
+| HNSW | `ef_search` 16 | 16 | 0.8097 | 0.6860 | 0.1600 | 714 | 0.17 / 0.22 / 1.50 / 36.01 | 634.7 | 192.6 | 3,671 | 3,043 |
+| HNSW | `ef_search` 64 | 64 | 0.9819 | 0.9446 | 0.6397 | 1,946 | 0.49 / 0.59 / 0.96 / 10.65 | 634.7 | 192.6 | 3,671 | 3,057 |
+| HNSW | `ef_search` 128 | 128 | 0.9973 | 0.9884 | 0.9123 | 3,530 | 0.70 / 0.96 / 1.20 / 14.19 | 634.7 | 192.6 | 3,671 | 3,054 |
+| HNSW | `ef_search` 256 | 256 | 0.9997 | 0.9987 | 0.9779 | 6,496 | 1.22 / 1.71 / 2.00 / 34.36 | 634.7 | 192.6 | 3,671 | 2,986 |
+| HNSW | `ef_search` 512 | 512 | 1.0000 | 0.9999 | 0.9969 | 11,909 | 3.10 / 4.77 / 10.26 / 839.22 | 634.7 | 192.6 | 3,671 | 2,708 |
+| HNSW | `ef_search` 1024 | 1,024 | 1.0000 | 1.0000 | 0.9998 | 21,583 | 6.50 / 8.96 / 10.68 / 284.73 | 634.7 | 192.6 | 3,671 | 2,254 |
+| prefix/rerank (control) | 12 of 25 coordinates | 200 | 0.3084 | 0.1702 | 0.0747 | 1,183,714 | 15.15 / 19.22 / 20.25 / 21.17 | 0.0 | 0.0 | 0 | 2,845 |
+| prefix/rerank (control) | 12 of 25 coordinates | 1,000 | 0.6537 | 0.4409 | 0.2344 | 1,184,514 | 17.72 / 24.74 / 44.32 / 223.69 | 0.0 | 0.0 | 0 | 2,854 |
+| prefix/rerank (control) | 12 of 25 coordinates | 5,000 | 0.9252 | 0.7968 | 0.5590 | 1,188,514 | 21.87 / 27.20 / 34.60 / 37.23 | 0.0 | 0.0 | 0 | 3,329 |
+
+An HNSW search returns at most `ef_search` rows, so recall at 100 is bounded by
+`ef_search` / 100 below 100; the rows at `ef_search` 16 and 64 are short answers,
+not misranked ones. Evaluations count distance computations; prefix/rerank
+counts the 12-coordinate scan of every row plus the rerank. The tie-tolerant
+recall columns in the report (a returned row counts when its distance is within
+the tolerance of the truth's k-th distance) differ from these by at most 0.0003.
+
+Exact scan against the producer, 10,000 queries: 9,992 identical ordered lists,
+9,999 identical sets. One query has disputed rows (two rows, one swap at the
+100th boundary): two near-ties and no exact tie. There are no
+arithmetic-mode differences, no producer-side differences and no real misses.
+The largest gap between a producer-stored distance and the scan's distance for
+the same row is 3.47e-8, against a tolerance of 6.44e-6. All 108 cross-checked
+queries agree with the independent loop. Queries whose k-th and (k+1)-th exact
+distances are within the tolerance (none are bit-equal): 6 at k=1, 32 at k=10
+and 298 at k=100; the uniform control has 3, 22 and 179. Every one of the
+returned identifier on every path (up to 1,010,000 for the exact scan, which
+returns 101 rows per query, and 1,000,000 for each other path) mapped back to its
+train row and reproduced its reported distance bit for bit.
+
+Whole lane: 1,248.9 s wall time, including a release build and a cached,
+digest-verified corpus; 4.0 GiB peak resident set.
 
 ### SHACL validation hot paths
 
