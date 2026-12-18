@@ -34,15 +34,16 @@ fn a_parse_refusal_reports_the_directives_in_force() {
     use purrdf_rdf::{NativeRdfFormat, parse_dataset_controlled};
     use std::convert::Infallible;
     let refuse = |source: &'static [u8]| {
-        parse_dataset_controlled(
+        let Err(refusal) = parse_dataset_controlled(
             source,
             NativeRdfFormat::Turtle,
             None,
             purrdf_lex::allocation::Resident,
             |_| Ok::<(), Infallible>(()),
-        )
-        .err()
-        .expect("the document is not Turtle")
+        ) else {
+            panic!("the document is not Turtle");
+        };
+        refusal
     };
     let refusal = refuse(
         b"@base <https://example.org/b/> .\n@prefix ex: <https://example.org/> .\nex:a ex:b <<<<",
