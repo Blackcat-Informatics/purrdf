@@ -625,6 +625,7 @@ new Org text.
   stay attached to their original statements.
 - Render a graph as a deterministic SVG with `viz::render_dataset_svg` over a `VizSpec`, for documentation or review.
 - Export a graph to a property-graph or research-object format such as GraphML or RO-Crate through its carrier APIs, with a loss ledger of what did not carry.
+- Export a published GTS snapshot dataset as the RDF 1.2 N-Quads dump that `rete build` reads, with `rete_export::export_rete_dump`, under an explicit graph selection and loss policy; the interchange contract is in [the rete interchange document](RETE_INTERCHANGE.md).
 
 **Pairs with.** [`purrdf-core`](#purrdf-core) for the dataset it parses into; [`purrdf-gts`](#purrdf-gts) for the container it adapts; [`purrdf-validate`](#purrdf-validate) for turning its diagnostics into SARIF; [`purrdf-shapes`](#purrdf-shapes) for validating what it parses.
 
