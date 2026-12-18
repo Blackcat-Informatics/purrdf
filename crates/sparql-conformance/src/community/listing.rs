@@ -359,6 +359,15 @@ struct Part<'a> {
     graph: &'static str,
 }
 
+/// A literal of the carrier that quotes blank nodes: the blank node standing for
+/// it, the literal with the quoted labels removed, and the nodes it quoted in
+/// order.
+struct Holder {
+    label: String,
+    text: TermValue,
+    quoted: Vec<String>,
+}
+
 const REPORT_GRAPH: &str = "urn:purrdf:carrier:report";
 const DATA_GRAPH: &str = "urn:purrdf:carrier:data";
 const SHAPES_GRAPH: &str = "urn:purrdf:carrier:shapes";
@@ -388,10 +397,10 @@ fn blank_identities(dataset: &RdfDataset) -> BTreeMap<String, purrdf_core::Blank
 /// A label is a function of the whole structure, so it is the same for any
 /// relabelling or order of the producer's blank nodes, and nodes of a source
 /// graph that only symmetry separates are told apart by the report's links alone.
-/// A literal that quotes a blank node of its own graph is replaced by a node that
-/// holds the literal with the quoted labels removed and one `rdf:_N` edge to
-/// each quoted node, so the quoted names themselves never reach the
-/// canonicalization as text.
+/// A literal that quotes a blank node of its own graph, whether it is an object
+/// or nested in a triple term, is replaced by a node that holds the literal with
+/// the quoted labels removed and one `rdf:_N` edge to each quoted node, so the
+/// quoted names themselves never reach the canonicalization as text.
 fn carrier_labels(
     report: &RdfDataset,
     links: &[BlankCorrespondence],
@@ -420,7 +429,7 @@ fn carrier_labels(
     let mut nodes: [BTreeMap<String, TermId>; 3] = Default::default();
     let member_prefix = rdf::MEMBER_PREFIX;
     let value = builder.intern_iri(rdf::VALUE)?;
-    let mut synthetic = 0_usize;
+    let synthetic = std::cell::Cell::new(0_usize);
     for (part, nodes) in parts.iter().zip(nodes.iter_mut()) {
         let graph = builder.intern_iri(part.graph)?;
         for (label, scope) in blank_identities(part.dataset) {
@@ -428,33 +437,6 @@ fn carrier_labels(
             nodes.insert(label, node);
         }
         let known = |quoted: &str| nodes.contains_key(quoted);
-        let prefixed = |term: &TermValue, text: &dyn Fn(&str) -> String| {
-            term.fold(
-                |leaf| match leaf {
-                    TermValue::Blank { label, scope } => TermValue::Blank {
-                        label: format!("{}_{label}", part.prefix),
-                        scope: *scope,
-                    },
-                    TermValue::Literal {
-                        lexical_form,
-                        datatype,
-                        language,
-                        direction,
-                    } => TermValue::Literal {
-                        lexical_form: text(lexical_form),
-                        datatype: datatype.clone(),
-                        language: language.clone(),
-                        direction: *direction,
-                    },
-                    other => other.clone(),
-                },
-                |s, p, o| TermValue::Triple {
-                    s: TermBox::new(s),
-                    p: TermBox::new(p),
-                    o: TermBox::new(o),
-                },
-            )
-        };
         let without_quotes = |text: &str| {
             split_quoted(text, &known)
                 .iter()
@@ -465,40 +447,71 @@ fn carrier_labels(
                 .collect::<String>()
         };
         for quad in part.dataset.quads() {
-            let s = TermFactory::intern_value(
-                &mut builder,
-                &prefixed(&part.dataset.term_value(quad.s), &without_quotes),
-            )?;
-            let p = TermFactory::intern_value(
-                &mut builder,
-                &prefixed(&part.dataset.term_value(quad.p), &without_quotes),
-            )?;
-            let object = part.dataset.term_value(quad.o);
-            let quoted: Vec<String> = match &object {
-                TermValue::Literal { lexical_form, .. } => split_quoted(lexical_form, &known)
-                    .into_iter()
-                    .filter_map(|piece| match piece {
-                        Piece::Quoted(label) => Some(label.to_owned()),
-                        Piece::Text(_) | Piece::Plain => None,
-                    })
-                    .collect(),
-                _ => Vec::new(),
+            // A literal that quotes blank nodes, at any depth of a triple term,
+            // stands in the carrier as a holder blank node.
+            let pending = std::cell::RefCell::new(Vec::<Holder>::new());
+            let carry = |term: &TermValue| {
+                term.fold(
+                    |leaf| match leaf {
+                        TermValue::Blank { label, scope } => TermValue::Blank {
+                            label: format!("{}_{label}", part.prefix),
+                            scope: *scope,
+                        },
+                        TermValue::Literal {
+                            lexical_form,
+                            datatype,
+                            language,
+                            direction,
+                        } => {
+                            let quoted: Vec<String> = split_quoted(lexical_form, &known)
+                                .into_iter()
+                                .filter_map(|piece| match piece {
+                                    Piece::Quoted(label) => Some(label.to_owned()),
+                                    Piece::Text(_) | Piece::Plain => None,
+                                })
+                                .collect();
+                            let text = TermValue::Literal {
+                                lexical_form: without_quotes(lexical_form),
+                                datatype: datatype.clone(),
+                                language: language.clone(),
+                                direction: *direction,
+                            };
+                            if quoted.is_empty() {
+                                return text;
+                            }
+                            let label = format!("{}~{}", part.prefix, synthetic.get());
+                            synthetic.set(synthetic.get() + 1);
+                            pending.borrow_mut().push(Holder {
+                                label: label.clone(),
+                                text,
+                                quoted,
+                            });
+                            TermValue::blank(label)
+                        }
+                        other => other.clone(),
+                    },
+                    |s, p, o| TermValue::Triple {
+                        s: TermBox::new(s),
+                        p: TermBox::new(p),
+                        o: TermBox::new(o),
+                    },
+                )
             };
-            let o = TermFactory::intern_value(&mut builder, &prefixed(&object, &without_quotes))?;
-            if quoted.is_empty() {
-                builder.push_quad(s, p, o, Some(graph))?;
-                continue;
-            }
-            let holder = builder.intern_blank(
-                &format!("{}~{synthetic}", part.prefix),
-                purrdf_core::BlankScope::DEFAULT,
-            )?;
-            synthetic += 1;
-            builder.push_quad(s, p, holder, Some(graph))?;
-            builder.push_quad(holder, value, o, Some(graph))?;
-            for (index, label) in quoted.iter().enumerate() {
-                let member = builder.intern_iri(&format!("{member_prefix}{}", index + 1))?;
-                builder.push_quad(holder, member, nodes[label], Some(graph))?;
+            let s =
+                TermFactory::intern_value(&mut builder, &carry(&part.dataset.term_value(quad.s)))?;
+            let p =
+                TermFactory::intern_value(&mut builder, &carry(&part.dataset.term_value(quad.p)))?;
+            let o =
+                TermFactory::intern_value(&mut builder, &carry(&part.dataset.term_value(quad.o)))?;
+            builder.push_quad(s, p, o, Some(graph))?;
+            for holder in pending.into_inner() {
+                let node = builder.intern_blank(&holder.label, purrdf_core::BlankScope::DEFAULT)?;
+                let text = TermFactory::intern_value(&mut builder, &holder.text)?;
+                builder.push_quad(node, value, text, Some(graph))?;
+                for (index, label) in holder.quoted.iter().enumerate() {
+                    let member = builder.intern_iri(&format!("{member_prefix}{}", index + 1))?;
+                    builder.push_quad(node, member, nodes[label], Some(graph))?;
+                }
             }
         }
     }
@@ -872,5 +885,29 @@ mod tests {
             ))
         };
         assert_ne!(base, crossed);
+    }
+
+    /// A literal nested in a triple term that quotes a report blank node keeps
+    /// the edge to that node: reports that differ only in which blank node the
+    /// nested literal quotes list differently, and the same report under a
+    /// consistent renaming of its blank nodes lists identically.
+    #[test]
+    fn a_nested_literal_quoting_a_blank_node_lists_by_the_node_it_quotes() {
+        let report = |first: &str, second: &str, quoted: &str| {
+            listing(&format!(
+                "_:r {RESULT} _:x .\n\
+                 _:x {VALUE} <<( <http://example.org/s> <http://example.org/p> \"see _:{quoted}\" )>> .\n\
+                 _:{first} <http://example.org/n> \"1\" .\n\
+                 _:{second} <http://example.org/n> \"2\" .\n"
+            ))
+        };
+        let quotes_one = report("a", "b", "a");
+        assert_ne!(quotes_one, report("a", "b", "b"));
+        assert_eq!(quotes_one, report("k", "m", "k"));
+        assert_eq!(quotes_one, report("m", "k", "m"));
+        assert!(
+            quotes_one.iter().all(|line| !line.contains("_:a")),
+            "{quotes_one:?}"
+        );
     }
 }
