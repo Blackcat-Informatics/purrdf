@@ -216,15 +216,24 @@ fn the_endpoint_answers_declared_services_and_refuses_the_rest() {
             "GET http://example.org/service/a?query={query} HTTP/1.1\r\nHost: example.org\r\n\r\n"
         ),
     );
-    assert!(declared.starts_with("HTTP/1.1 200"), "{declared:?}");
-    assert!(declared.contains("\"value\":\"v\""), "{declared:?}");
+    assert!(
+        declared.starts_with("HTTP/1.1 200"),
+        "declared service not answered"
+    );
+    assert!(
+        declared.contains("\"value\":\"v\""),
+        "declared service body lacks the value"
+    );
     let undeclared = http(
         &proxy,
         &format!(
             "GET http://example.org/service/b?query={query} HTTP/1.1\r\nHost: example.org\r\n\r\n"
         ),
     );
-    assert!(undeclared.starts_with("HTTP/1.1 403"), "{undeclared:?}");
+    assert!(
+        undeclared.starts_with("HTTP/1.1 403"),
+        "undeclared service not refused"
+    );
     let audit = endpoint.finish().expect("finish");
     assert_eq!(audit.len(), 2);
 }
@@ -457,7 +466,7 @@ fn an_adapter_that_is_not_the_recorded_one_is_refused() {
             args: vec![],
             adapter: adapter.clone(),
             profiles: vec![],
-            timeout_seconds: 1,
+            timeout_seconds: std::num::NonZeroU64::MIN,
         }],
     };
     let recorded = sha256_file(&adapter).expect("digest");
@@ -472,6 +481,24 @@ fn an_adapter_that_is_not_the_recorded_one_is_refused() {
         engines.verify(directory.path()),
         Err(EngineError::Digest { .. })
     ));
+}
+
+/// A description whose request limit is zero is refused, because `timeout(1)`
+/// reads zero as no limit; the same description with a limit is accepted.
+#[test]
+fn a_zero_request_limit_is_refused() {
+    let directory = purrdf_testkit::temp_dir!("engine-limit-").expect("directory");
+    let description = |limit: u32| {
+        format!(
+            r#"{{"engines":[{{"name":"e","label":"E","program":"p","args":[],"adapter":"a",
+            "profiles":[],"timeoutSeconds":{limit}}}]}}"#
+        )
+    };
+    let path = directory.path().join(Engines::FILE);
+    std::fs::write(&path, description(0)).expect("description");
+    assert!(Engines::load(directory.path()).is_err());
+    std::fs::write(&path, description(1)).expect("description");
+    assert!(Engines::load(directory.path()).is_ok());
 }
 
 /// A ledger entry for an engine that is not in the run is refused; a ledger whose

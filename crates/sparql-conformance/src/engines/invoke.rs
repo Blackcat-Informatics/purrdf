@@ -4,6 +4,7 @@
 //! The process protocol: one JSON request on stdin, one JSON reply on stdout.
 
 use std::io::Write;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -60,8 +61,9 @@ pub struct Engine {
     pub adapter: PathBuf,
     /// The catalog profiles the engine declares it implements.
     pub profiles: Vec<String>,
-    /// Wall-clock limit for one request.
-    pub timeout_seconds: u64,
+    /// Wall-clock limit for one request. Never zero: `timeout(1)` reads zero as
+    /// no limit.
+    pub timeout_seconds: NonZeroU64,
 }
 
 /// The engines acquired into one directory.
@@ -103,7 +105,7 @@ impl Engine {
                 "profiles",
                 Value::array(self.profiles.iter().map(String::as_str)),
             ),
-            ("timeoutSeconds", Value::from(self.timeout_seconds)),
+            ("timeoutSeconds", Value::from(self.timeout_seconds.get())),
         ])
     }
 
@@ -118,7 +120,10 @@ impl Engine {
             timeout_seconds: value
                 .get("timeoutSeconds")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| EngineError::Pins("engine `timeoutSeconds` is absent".to_owned()))?,
+                .and_then(NonZeroU64::new)
+                .ok_or_else(|| {
+                    EngineError::Pins("engine `timeoutSeconds` is absent or zero".to_owned())
+                })?,
         })
     }
 }
@@ -224,9 +229,10 @@ impl Adapter for Engine {
             .take()
             .ok_or_else(|| protocol(self, "no stdin pipe"))?;
         let body = json::write_compact(request);
-        stdin
-            .write_all(body.as_bytes())
-            .map_err(|error| EngineError::io(format!("send request to {}", self.name), error))?;
+        // An engine may exit before it reads the request; its exit status and output
+        // are still collected, and the write failure is reported only when they do
+        // not explain it.
+        let sent = stdin.write_all(body.as_bytes());
         drop(stdin);
         let output = child
             .wait_with_output()
@@ -245,7 +251,16 @@ impl Adapter for Engine {
                 ]),
             });
         }
-        match json::read_slice(&output.stdout, json::Limits::DEFAULT) {
+        let parsed = json::read_slice(&output.stdout, json::Limits::DEFAULT);
+        if parsed.is_err()
+            && let Err(error) = sent
+        {
+            return Err(EngineError::io(
+                format!("send request to {}", self.name),
+                error,
+            ));
+        }
+        match parsed {
             Ok(value) => Ok(Reply { value }),
             Err(error) => Ok(Reply {
                 value: Value::object([

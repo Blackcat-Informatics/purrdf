@@ -234,9 +234,14 @@ impl Corpus {
             "query-result" => self.observe_query_reply(case, reply, control, detail)?,
             "report" => self.observe_report_reply(case, selection, reply, control, detail)?,
             "inferences" => {
-                let delta = reply.get("result").and_then(Value::as_str).unwrap_or("");
-                let parsed = purrdf::parse_dataset(delta.as_bytes(), "application/n-triples", None)
-                    .map_err(|error| malformed(error.to_string()));
+                // An empty string is a valid empty delta; an absent result is not.
+                let parsed = match reply.get("result").and_then(Value::as_str) {
+                    Some(delta) => {
+                        purrdf::parse_dataset(delta.as_bytes(), "application/n-triples", None)
+                            .map_err(|error| malformed(error.to_string()))
+                    }
+                    None => Err(malformed("the inference reply carries no string `result`")),
+                };
                 self.grade_inferences(case, parsed, control)
             }
             "refusal" => with(
@@ -296,13 +301,21 @@ impl Corpus {
             "complete query bag equals the reviewed expectation",
         );
         if observation.kind == OutcomeKind::Mismatch {
-            let rows =
-                super::listing::rows_listing(&produced.variables, &produced.rows, ordered, control)
-                    .map_err(|error| error.to_string())?;
-            *detail = Some(format!(
-                "{}\nproduced rows, canonical:\n{rows}",
-                normalize_blank_labels(&observation.message)
-            ));
+            // A listing that cannot be produced never replaces the established mismatch.
+            let message = normalize_blank_labels(&observation.message);
+            *detail = Some(
+                match super::listing::rows_listing(
+                    &produced.variables,
+                    &produced.rows,
+                    ordered,
+                    control,
+                ) {
+                    Ok(rows) => format!("{message}\nproduced rows, canonical:\n{rows}"),
+                    Err(error) => {
+                        format!("{message}\nproduced rows, canonical unavailable: {error}")
+                    }
+                },
+            );
         }
         Ok(observation)
     }
@@ -382,10 +395,12 @@ impl Corpus {
             };
             let graded = compare_produced(case, *law, &shapes_dataset, &produced, control);
             if matches!(graded, Err(GradeError::Mismatch(_))) {
-                *detail = Some(format!(
-                    "mismatch\n{}",
-                    report_difference(case, &shapes_dataset, &produced, control)?
-                ));
+                *detail = Some(
+                    match report_difference(case, &shapes_dataset, &produced, control) {
+                        Ok(difference) => format!("mismatch\n{difference}"),
+                        Err(error) => format!("mismatch\ndifference unavailable: {error}"),
+                    },
+                );
             }
             graded
         })();

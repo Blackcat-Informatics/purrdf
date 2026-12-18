@@ -5,6 +5,7 @@
 //! one new directory.
 
 use std::io::Read;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -18,6 +19,9 @@ use super::{Engine, EngineError, Engines};
 /// The shims the engines are driven through, relative to the pin directory.
 const PYTHON_SHIM: &str = "shims/pyshacl_adapter.py";
 const JAVA_SHIM: &str = "shims/JenaAdapter.java";
+
+/// The wall-clock limit for one engine request.
+const REQUEST_TIMEOUT_SECONDS: NonZeroU64 = NonZeroU64::MIN.saturating_add(119);
 
 /// The SHA-256 of a file, streamed.
 ///
@@ -300,7 +304,7 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
                 ],
                 adapter: classes.join("JenaAdapter.class"),
                 profiles: profiles(),
-                timeout_seconds: 120,
+                timeout_seconds: REQUEST_TIMEOUT_SECONDS,
             },
             Engine {
                 name: "pyshacl-0.40.1".to_owned(),
@@ -309,7 +313,7 @@ pub fn acquire(pin_directory: &Path, destination: &Path) -> Result<Engines, Engi
                 args: vec!["-I".to_owned(), path_text(&python_shim)?.to_owned()],
                 adapter: python_shim.clone(),
                 profiles: profiles(),
-                timeout_seconds: 120,
+                timeout_seconds: REQUEST_TIMEOUT_SECONDS,
             },
         ],
     };
