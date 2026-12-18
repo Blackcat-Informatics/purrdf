@@ -910,4 +910,41 @@ mod tests {
             "{quotes_one:?}"
         );
     }
+
+    /// Reports that link one focus node to different source nodes, or to the same
+    /// source node through a different property, do not list alike, so the
+    /// evidence digest taken over the listing separates different wrong links.
+    #[test]
+    fn different_wrong_links_list_differently() {
+        use purrdf_conformance_kit::report::{BlankCorrespondence, SourceRole};
+        let parse = |text: &str| {
+            purrdf::parse_dataset(text.as_bytes(), "application/n-triples", None)
+                .expect("n-triples")
+        };
+        let data = parse(
+            "<http://example.org/a> <http://example.org/p> _:n1 .\n\
+             <http://example.org/a> <http://example.org/p> _:n2 .\n\
+             _:n1 <http://example.org/q> \"x\" .\n_:n2 <http://example.org/q> \"y\" .\n",
+        );
+        let empty = parse("");
+        let listed = |property: &str, source: &str| {
+            let report = parse(&format!(
+                "_:r {RESULT} _:x .\n_:x <http://www.w3.org/ns/shacl#{property}> _:f .\n"
+            ));
+            let (emitted, sources) = (
+                super::super::blank_labels(&report),
+                super::super::blank_labels(&data),
+            );
+            let links = [BlankCorrespondence {
+                report: emitted["f"].clone(),
+                source_role: SourceRole::DataGraph,
+                source: sources[source].clone(),
+            }];
+            report_listing(&report, &links, &data, &empty, &mut control()).expect("listing")
+        };
+        let right = listed("focusNode", "n1");
+        assert_ne!(right, listed("focusNode", "n2"));
+        assert_ne!(right, listed("value", "n1"));
+        assert_eq!(right, listed("focusNode", "n1"));
+    }
 }
