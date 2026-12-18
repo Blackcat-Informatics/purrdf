@@ -20,7 +20,9 @@
 //! order, one canonical JSON array per line. HexTuples is a CLASSIC quad syntax with no
 //! RDF-1.2 triple-term surface: a triple term in a serialize request is a HARD error.
 
-use super::syntax::{ClassicRow, ClassicTerm, CodecName, check_language_tag, freeze_classic_rows};
+use super::syntax::{
+    ClassicRow, ClassicTerm, CodecName, check_absolute_iri, check_language_tag, freeze_classic_rows,
+};
 use purrdf_core::sink::{TextOut, TextSink};
 use purrdf_lex::json_escape::JsonEscapes;
 use std::borrow::Cow;
@@ -314,14 +316,7 @@ fn object_term(
 /// false for anyone who had passed `--base`, and sent them looking for a dropped
 /// parameter instead of at their document.
 fn validate_iri(value: &str, base: &purrdf_iri::BaseScope) -> Result<(), RdfDiagnostic> {
-    base.resolve_absolute_only(value)
-        .map(|_| ())
-        .map_err(|error| {
-            let code = error.diagnostic_code();
-            let message = format!("HexTuples: {error}");
-            RdfDiagnostic::from_native_error(code, message, error)
-                .unwrap_or_else(RdfDiagnostic::from)
-        })
+    check_absolute_iri(HEXTUPLES, value, base)
 }
 
 /// Blank-node label contract for a `_:`-prefixed HexTuples identifier: the same

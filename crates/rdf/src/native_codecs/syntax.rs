@@ -167,6 +167,30 @@ pub(super) fn check_language_tag_with_memory<
 
 /// The concatenated direct text children of `element`: an XML literal's
 /// lexical form, verbatim.
+/// Check that `value` is an absolute IRI under `base`, worded for `codec`.
+///
+/// A refusal carries the IRI error's own diagnostic code and keeps that error
+/// as its native cause.
+///
+/// # Errors
+///
+/// A diagnostic whose code is the IRI error's `diagnostic_code` and whose
+/// message reads `"<codec>: <detail>"`.
+pub(super) fn check_absolute_iri(
+    codec: CodecName,
+    value: &str,
+    base: &purrdf_iri::BaseScope,
+) -> Result<(), RdfDiagnostic> {
+    base.resolve_absolute_only(value)
+        .map(|_| ())
+        .map_err(|error| {
+            let code = error.diagnostic_code();
+            let message = format!("{}: {error}", codec.0);
+            RdfDiagnostic::from_native_error(code, message, error)
+                .unwrap_or_else(RdfDiagnostic::from)
+        })
+}
+
 pub(super) fn element_text(element: Node<'_, '_>) -> String {
     element
         .children()
