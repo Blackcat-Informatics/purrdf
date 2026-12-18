@@ -4,12 +4,13 @@
 //! The process protocol: one JSON request on stdin, one JSON reply on stdout.
 
 use std::io::Write;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use purrdf_lex::json::{self, Value};
 
-use super::{EngineError, sha256_file};
+use super::{EngineError, sha256_file, text};
 
 /// Every environment variable an engine's HTTP stack may read to choose a proxy.
 /// The runner sets all of them to its endpoint, or removes all of them when a
@@ -30,6 +31,9 @@ pub trait Adapter {
     fn name(&self) -> &str;
     /// True when the engine declares the catalog profile.
     fn supports(&self, profile: &str) -> bool;
+    /// True when the engine declares the operation (the case kind) it is asked
+    /// to perform.
+    fn performs(&self, operation: &str) -> bool;
     /// Send one request and return the reply.
     ///
     /// # Errors
@@ -60,8 +64,12 @@ pub struct Engine {
     pub adapter: PathBuf,
     /// The catalog profiles the engine declares it implements.
     pub profiles: Vec<String>,
-    /// Wall-clock limit for one request.
-    pub timeout_seconds: u64,
+    /// The case kinds the engine declares it can perform. A reply of
+    /// `unsupported` to an operation listed here is a disagreement.
+    pub operations: Vec<String>,
+    /// Wall-clock limit for one request. Never zero: `timeout(1)` reads zero as
+    /// no limit.
+    pub timeout_seconds: NonZeroU64,
 }
 
 /// The engines acquired into one directory.
@@ -85,14 +93,6 @@ fn strings(value: &Value, name: &str) -> Result<Vec<String>, EngineError> {
         .collect()
 }
 
-fn string(value: &Value, name: &str) -> Result<String, EngineError> {
-    value
-        .get(name)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| EngineError::Pins(format!("engine `{name}` is absent")))
-}
-
 impl Engine {
     pub(crate) fn to_json(&self) -> Value {
         Value::object([
@@ -111,22 +111,44 @@ impl Engine {
                 "profiles",
                 Value::array(self.profiles.iter().map(String::as_str)),
             ),
-            ("timeoutSeconds", Value::from(self.timeout_seconds)),
+            (
+                "operations",
+                Value::array(self.operations.iter().map(String::as_str)),
+            ),
+            ("timeoutSeconds", Value::from(self.timeout_seconds.get())),
         ])
+    }
+
+    /// The SHA-256 of the launch description: the program and every argument,
+    /// each followed by a NUL, so the digest names exactly what `invoke` runs.
+    #[must_use]
+    pub fn launch_sha256(&self) -> String {
+        let mut hasher = purrdf_hash::sha2::Sha256::new();
+        for part in std::iter::once(self.program.to_string_lossy().into_owned())
+            .chain(self.args.iter().cloned())
+        {
+            hasher.update(part.as_bytes());
+            hasher.update(&[0]);
+        }
+        purrdf_hash::hex::encode(&hasher.finalize())
     }
 
     fn from_json(value: &Value) -> Result<Self, EngineError> {
         Ok(Self {
-            name: string(value, "name")?,
-            label: string(value, "label")?,
-            program: PathBuf::from(string(value, "program")?),
+            name: text(value, "name")?,
+            label: text(value, "label")?,
+            program: PathBuf::from(text(value, "program")?),
             args: strings(value, "args")?,
-            adapter: PathBuf::from(string(value, "adapter")?),
+            adapter: PathBuf::from(text(value, "adapter")?),
             profiles: strings(value, "profiles")?,
+            operations: strings(value, "operations")?,
             timeout_seconds: value
                 .get("timeoutSeconds")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| EngineError::Pins("engine `timeoutSeconds` is absent".to_owned()))?,
+                .and_then(NonZeroU64::new)
+                .ok_or_else(|| {
+                    EngineError::Pins("engine `timeoutSeconds` is absent or zero".to_owned())
+                })?,
         })
     }
 }
@@ -158,11 +180,13 @@ impl Engines {
         Ok(Self { engines })
     }
 
-    /// Refuse an arena whose adapters are not the ones its acquisition recorded.
+    /// Refuse an arena whose adapters or launch descriptions are not the ones its
+    /// acquisition recorded.
     ///
     /// # Errors
-    /// Refuses a missing identity, an adapter with no recorded digest and an
-    /// adapter file whose digest differs from the recorded one.
+    /// Refuses a missing identity, an adapter or launch description with no
+    /// recorded digest, and an adapter file or launch description whose digest
+    /// differs from the recorded one.
     pub fn verify(&self, directory: &Path) -> Result<(), EngineError> {
         let path = directory.join("identity.json");
         let bytes = std::fs::read(&path)
@@ -185,6 +209,21 @@ impl Engines {
                     actual,
                 });
             }
+            let launch = identity
+                .get("launches")
+                .and_then(|launches| launches.get(&engine.name))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    EngineError::Pins(format!("no launch digest is recorded for {}", engine.name))
+                })?;
+            let actual = engine.launch_sha256();
+            if actual != launch {
+                return Err(EngineError::Digest {
+                    artifact: format!("the {} launch description", engine.name),
+                    expected: launch.to_owned(),
+                    actual,
+                });
+            }
         }
         Ok(())
     }
@@ -197,6 +236,10 @@ impl Adapter for Engine {
 
     fn supports(&self, profile: &str) -> bool {
         self.profiles.iter().any(|declared| declared == profile)
+    }
+
+    fn performs(&self, operation: &str) -> bool {
+        self.operations.iter().any(|declared| declared == operation)
     }
 
     /// Run the adapter process under `timeout(1)`, so a hung engine is killed and
@@ -232,9 +275,10 @@ impl Adapter for Engine {
             .take()
             .ok_or_else(|| protocol(self, "no stdin pipe"))?;
         let body = json::write_compact(request);
-        stdin
-            .write_all(body.as_bytes())
-            .map_err(|error| EngineError::io(format!("send request to {}", self.name), error))?;
+        // An engine may exit before it reads the request; its exit status and output
+        // are still collected, and the write failure is reported only when they do
+        // not explain it.
+        let sent = stdin.write_all(body.as_bytes());
         drop(stdin);
         let output = child
             .wait_with_output()
@@ -253,7 +297,16 @@ impl Adapter for Engine {
                 ]),
             });
         }
-        match json::read_slice(&output.stdout, json::Limits::DEFAULT) {
+        let parsed = json::read_slice(&output.stdout, json::Limits::DEFAULT);
+        if parsed.is_err()
+            && let Err(error) = sent
+        {
+            return Err(EngineError::io(
+                format!("send request to {}", self.name),
+                error,
+            ));
+        }
+        match parsed {
             Ok(value) => Ok(Reply { value }),
             Err(error) => Ok(Reply {
                 value: Value::object([

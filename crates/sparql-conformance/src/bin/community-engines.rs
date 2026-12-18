@@ -12,6 +12,10 @@
 //!   engine gets a subdirectory with `records.json`, `earl.nt`, `scoreboard.txt`,
 //!   `evidence.json` and `run.json`.
 //!
+//! A `run` first drives each adapter with the written integers `"01"` and `"1"`
+//! and refuses an adapter that answers them as one value, before it reads the
+//! corpus.
+//!
 //! The lane is report-only: a disagreement is evidence, not a failure. The exit
 //! status is nonzero only when acquisition or a run cannot complete, or when the
 //! triage ledger misses a disagreement or names one that did not occur.
@@ -23,11 +27,15 @@ use purrdf_conformance_kit::outcome::{AssertorDescription, DescriptionTerm, to_e
 use purrdf_iri::vocab::{earl, rdfs};
 use purrdf_lex::json::{self, Value, record::ToJson};
 use purrdf_sparql_conformance::community::{Corpus, earl_report};
-use purrdf_sparql_conformance::engines::{self, Engine, Engines, Triage, sha256_file};
+use purrdf_sparql_conformance::engines::{self, Engine, Engines, Triage};
 
 const ASSERTED_BY: &str = "http://example.org/community/runner/community-engines";
 const SUBJECT: &str = "http://example.org/community/subject/";
 
+/// Writes `bytes` to `path`, and names the path in the error.
+///
+/// The helper-census tool keeps its own copy of this one-line write: neither
+/// crate depends on the other, so no shared home serves both.
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
@@ -41,7 +49,7 @@ struct Shared<'a> {
     corpus: &'a Corpus,
     triage: &'a Triage,
     identity: &'a Value,
-    catalog_sha256: &'a str,
+    corpus_sha256: &'a str,
     output: &'a Path,
 }
 
@@ -55,7 +63,7 @@ fn run_engine(
         corpus,
         triage,
         identity,
-        catalog_sha256,
+        corpus_sha256,
         output,
     } = *shared;
     let directory = output.join(engine.name.as_str());
@@ -117,7 +125,7 @@ fn run_engine(
         json::write_pretty(&Value::object([
             ("engine", Value::from(engine.name.as_str())),
             ("label", Value::from(engine.label.as_str())),
-            ("corpusCatalogSha256", Value::from(catalog_sha256)),
+            ("corpusSha256", Value::from(corpus_sha256)),
             ("identity", identity.clone()),
         ]))
         .as_bytes(),
@@ -139,17 +147,19 @@ fn run(corpus: &Path, engine_directory: &Path, triage: &Path, output: &Path) -> 
         json::Limits::DEFAULT,
     )
     .map_err(|error| error.to_string())?;
-    let catalog_sha256 =
-        sha256_file(&corpus.join("catalog.json")).map_err(|error| error.to_string())?;
-    let corpus = Corpus::acquire(corpus)?;
     std::fs::create_dir(output).map_err(|error| format!("{}: {error}", output.display()))?;
+    for engine in &engines.engines {
+        engines::probe_lexical_forms(engine, output).map_err(|error| error.to_string())?;
+    }
+    let corpus = Corpus::acquire(corpus)?;
+    let corpus_sha256 = corpus.identity_sha256()?;
     let mut control =
         purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None);
     let shared = Shared {
         corpus: &corpus,
         triage: &triage,
         identity: &identity,
-        catalog_sha256: &catalog_sha256,
+        corpus_sha256: &corpus_sha256,
         output,
     };
     let mut refused = Vec::new();

@@ -5,7 +5,7 @@
 
 use purrdf_lex::json::{self, Value};
 
-use super::EngineError;
+use super::{EngineError, text};
 
 /// One archive pinned by URL and SHA-256.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,14 +64,6 @@ pub struct Pins {
     pub jdk: Archive,
     /// pySHACL with RDFLib and OWL-RL.
     pub python: PythonPin,
-}
-
-fn text(value: &Value, name: &str) -> Result<String, EngineError> {
-    value
-        .get(name)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| EngineError::Pins(format!("`{name}` is absent or not a string")))
 }
 
 fn section<'a>(value: &'a Value, name: &str) -> Result<&'a Value, EngineError> {

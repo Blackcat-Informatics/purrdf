@@ -470,6 +470,33 @@ impl Corpus {
             .map_err(|error| error.to_string())
     }
 
+    /// The SHA-256 that names this corpus: the catalog, every suite inventory and
+    /// the review registry, each by path and digest. The registry holds the digest
+    /// of every reviewed payload that admission checked, so a change to any case
+    /// changes this value.
+    ///
+    /// # Errors
+    /// Refuses a metadata file that cannot be read.
+    pub fn identity_sha256(&self) -> Result<String, String> {
+        let mut paths = BTreeSet::from(["catalog.json".to_owned()]);
+        paths.extend(
+            self.catalog
+                .suites
+                .iter()
+                .map(|suite| suite.inventory.clone()),
+        );
+        paths.extend(self.catalog.review_index.clone());
+        let mut hasher = purrdf_hash::sha2::Sha256::new();
+        for path in paths {
+            let digest =
+                purrdf_hash::sha2::Sha256::digest(&read(&Self::file(&self.root, ".", &path)?)?);
+            hasher.update(path.as_bytes());
+            hasher.update(&[0]);
+            hasher.update(&digest);
+        }
+        Ok(purrdf_hash::hex::encode(&hasher.finalize()))
+    }
+
     /// The admitted catalog.
     #[must_use]
     pub const fn catalog(&self) -> &inventory::Catalog {
@@ -865,6 +892,25 @@ impl Corpus {
         }
     }
 
+    /// The reviewed expected inference graph of a case.
+    fn inference_expected(&self, case: &Case<'_>) -> Result<Arc<RdfDataset>, GradeError> {
+        let inventory::Expected::Outcome(spec) = &case.case.expected else {
+            return Err(malformed("inference expectation absent"));
+        };
+        let relative = spec
+            .path
+            .as_deref()
+            .ok_or_else(|| malformed("inference expectation absent"))?;
+        let path = self.path(case, relative).map_err(malformed)?;
+        let relative = self.relative(&path).map_err(malformed)?;
+        purrdf::parse_dataset(
+            &read(&path).map_err(malformed)?,
+            "text/turtle",
+            Some(&Self::artifact_iri(&relative)),
+        )
+        .map_err(|error| malformed(error.to_string()))
+    }
+
     /// Compare an inference delta with both the reviewed expected graph and the
     /// manifest's inline triple list.
     fn grade_inferences(
@@ -874,21 +920,7 @@ impl Corpus {
         control: &mut purrdf_core::CanonicalizationControl<'_>,
     ) -> Observation {
         let graded = (|| {
-            let inventory::Expected::Outcome(spec) = &case.case.expected else {
-                return Err(malformed("inference expectation absent"));
-            };
-            let relative = spec
-                .path
-                .as_deref()
-                .ok_or_else(|| malformed("inference expectation absent"))?;
-            let path = self.path(case, relative).map_err(malformed)?;
-            let relative = self.relative(&path).map_err(malformed)?;
-            let expected = purrdf::parse_dataset(
-                &read(&path).map_err(malformed)?,
-                "text/turtle",
-                Some(&Self::artifact_iri(&relative)),
-            )
-            .map_err(|error| malformed(error.to_string()))?;
+            let expected = self.inference_expected(case)?;
             let inline = {
                 let reader = Reader {
                     dataset: &case.document.dataset,

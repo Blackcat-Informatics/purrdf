@@ -143,11 +143,18 @@ impl Corpus {
         let expected = expected_observation(case.case);
         let surface = format!("engine/{}", adapter.name());
         let mut evidence = None;
-        let observed = if !adapter.supports(profile) {
+        let undeclared = if !adapter.supports(profile) {
+            Some(format!("the profile {profile}"))
+        } else if !adapter.performs(&case.case.kind) {
+            Some(format!("the operation {}", case.case.kind))
+        } else {
+            None
+        };
+        let observed = if let Some(missing) = undeclared {
             Observation {
                 kind: OutcomeKind::Unsupported,
                 reason: None,
-                message: format!("{} does not declare the profile {profile}", adapter.name()),
+                message: format!("{} does not declare {missing}", adapter.name()),
             }
         } else {
             let (mut request, services) = self.external_request(case, profile)?;
@@ -234,10 +241,26 @@ impl Corpus {
             "query-result" => self.observe_query_reply(case, reply, control, detail)?,
             "report" => self.observe_report_reply(case, selection, reply, control, detail)?,
             "inferences" => {
-                let delta = reply.get("result").and_then(Value::as_str).unwrap_or("");
-                let parsed = purrdf::parse_dataset(delta.as_bytes(), "application/n-triples", None)
-                    .map_err(|error| malformed(error.to_string()));
-                self.grade_inferences(case, parsed, control)
+                // An empty string is a valid empty delta; an absent result is not.
+                let parsed = match reply.get("result").and_then(Value::as_str) {
+                    Some(delta) => {
+                        purrdf::parse_dataset(delta.as_bytes(), "application/n-triples", None)
+                            .map_err(|error| malformed(error.to_string()))
+                    }
+                    None => Err(malformed("the inference reply carries no string `result`")),
+                };
+                let produced = parsed.as_ref().ok().cloned();
+                let observed = self.grade_inferences(case, parsed, control);
+                // The canonical expected and produced deltas, so two different
+                // wrong deltas never share one difference.
+                if let (OutcomeKind::Mismatch, Some(produced)) = (observed.kind, produced) {
+                    *detail = Some(format!(
+                        "{}\n{}",
+                        observed.message,
+                        self.inference_difference(case, &produced, control)
+                    ));
+                }
+                observed
             }
             "refusal" => with(
                 OutcomeKind::IntendedRejection,
@@ -247,7 +270,17 @@ impl Corpus {
                     .map(str::to_owned),
                 message(),
             ),
-            "unsupported" => with(OutcomeKind::Unsupported, None, message()),
+            // Only a declaration the engine lacks exempts a case from triage; an
+            // engine that declares the profile and operation and then replies
+            // `unsupported` disagrees with the reviewed expectation.
+            "unsupported" => with(
+                OutcomeKind::Mismatch,
+                None,
+                format!(
+                    "the engine declared this operation and replied unsupported: {}",
+                    message()
+                ),
+            ),
             "syntax-rejection" => with(
                 OutcomeKind::Mismatch,
                 None,
@@ -256,6 +289,31 @@ impl Corpus {
             "timeout" => with(OutcomeKind::ResourceExhausted, None, message()),
             _ => with(OutcomeKind::Crash, None, message()),
         })
+    }
+
+    /// The expected and the produced inference delta, each as canonical N-Quads;
+    /// a delta that cannot be canonicalized is named as such.
+    fn inference_difference(
+        &self,
+        case: &Case<'_>,
+        produced: &RdfDataset,
+        control: &mut purrdf_core::CanonicalizationControl<'_>,
+    ) -> String {
+        let listing =
+            |dataset: &RdfDataset, control: &mut purrdf_core::CanonicalizationControl<'_>| {
+                purrdf_core::try_canonicalize(dataset, control).map_or_else(
+                    |error| format!("canonical form unavailable: {error}"),
+                    |canonical| canonical.nquads().to_owned(),
+                )
+            };
+        let expected = match self.inference_expected(case) {
+            Ok(expected) => listing(&expected, control),
+            Err(error) => format!("expected delta unavailable: {error}"),
+        };
+        format!(
+            "expected delta, canonical:\n{expected}\nproduced delta, canonical:\n{}",
+            listing(produced, control)
+        )
     }
 
     fn observe_query_reply(
@@ -296,13 +354,21 @@ impl Corpus {
             "complete query bag equals the reviewed expectation",
         );
         if observation.kind == OutcomeKind::Mismatch {
-            let rows =
-                super::listing::rows_listing(&produced.variables, &produced.rows, ordered, control)
-                    .map_err(|error| error.to_string())?;
-            *detail = Some(format!(
-                "{}\nproduced rows, canonical:\n{rows}",
-                normalize_blank_labels(&observation.message)
-            ));
+            // A listing that cannot be produced never replaces the established mismatch.
+            let message = normalize_blank_labels(&observation.message);
+            *detail = Some(
+                match super::listing::rows_listing(
+                    &produced.variables,
+                    &produced.rows,
+                    ordered,
+                    control,
+                ) {
+                    Ok(rows) => format!("{message}\nproduced rows, canonical:\n{rows}"),
+                    Err(error) => {
+                        format!("{message}\nproduced rows, canonical unavailable: {error}")
+                    }
+                },
+            );
         }
         Ok(observation)
     }
@@ -382,10 +448,12 @@ impl Corpus {
             };
             let graded = compare_produced(case, *law, &shapes_dataset, &produced, control);
             if matches!(graded, Err(GradeError::Mismatch(_))) {
-                *detail = Some(format!(
-                    "mismatch\n{}",
-                    report_difference(case, &shapes_dataset, &produced, control)?
-                ));
+                *detail = Some(
+                    match report_difference(case, &shapes_dataset, &produced, control) {
+                        Ok(difference) => format!("mismatch\n{difference}"),
+                        Err(error) => format!("mismatch\ndifference unavailable: {error}"),
+                    },
+                );
             }
             graded
         })();

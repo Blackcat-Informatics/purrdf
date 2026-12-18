@@ -19,11 +19,17 @@ import sys
 import traceback
 from pathlib import Path
 
+import rdflib
 from pyparsing import ParseBaseException
 from pyshacl import shacl_rules, validate
 from pyshacl.errors import ValidationFailure
 from rdflib import BNode, Dataset, Graph, URIRef
 from rdflib.plugins.sparql import prepareQuery
+
+# RDFLib rewrites a typed literal's lexical form to its canonical one by default, so
+# "01"^^xsd:integer would be read as "1"^^xsd:integer. A conformance run must see the
+# terms the case wrote, so every parse below keeps each lexical form as written.
+rdflib.NORMALIZE_LITERALS = False
 
 # The exact diagnostic prefixes of the pinned engine mapped to the corpus's stable
 # refusal reasons. An unknown failure keeps its class and message and satisfies no reason.

@@ -11,7 +11,7 @@
       "cases": [
         {
           "case": "http://example.org/community/aggregate-subquery-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "a61181cad7c185099f71a1df7e7132a2f6b36baf4cb49393356de1dc623a3a93"
         },
         {
           "case": "http://example.org/community/aggregate-subquery-iri-violating",
@@ -19,7 +19,7 @@
         },
         {
           "case": "http://example.org/community/anchored-optional-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "f6d241e5a6292f969c6de5498c1098fcc575113eb5810c8ce9ec3c1628273886"
         },
         {
           "case": "http://example.org/community/anchored-optional-iri-violating",
@@ -27,7 +27,7 @@
         },
         {
           "case": "http://example.org/community/empty-left-optional-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "f74f5d4367b425dd37c81f2cebaa481fb7d0737bb0d75fe4e2bcb4ee8bfecfef"
         },
         {
           "case": "http://example.org/community/empty-left-optional-iri-violating",
@@ -35,7 +35,7 @@
         },
         {
           "case": "http://example.org/community/exists-absence-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "26126f582cad3b1eba3baa35893c0be5cf630a6c94a419c8f161fc1ea76ce286"
         },
         {
           "case": "http://example.org/community/exists-absence-iri-violating",
@@ -43,7 +43,7 @@
         },
         {
           "case": "http://example.org/community/nested-not-exists-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "617c09ec85a0645741e8616baafc75eaa2393f89b6f67ab306c40382f2010ffc"
         },
         {
           "case": "http://example.org/community/nested-not-exists-iri-violating",
@@ -51,7 +51,7 @@
         },
         {
           "case": "http://example.org/community/nested-optional-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "0a67d301d083e39ad6072e8c5b3bc3ecc4efc5ffa249caefb684fc2aa00bcb1a"
         },
         {
           "case": "http://example.org/community/nested-optional-iri-violating",
@@ -59,7 +59,7 @@
         },
         {
           "case": "http://example.org/community/not-exists-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "51156f368c883eb379f5f8e4b157b61ccc3afb4085f1d930bf115f634bbe1d48"
         },
         {
           "case": "http://example.org/community/not-exists-iri-violating",
@@ -67,7 +67,7 @@
         },
         {
           "case": "http://example.org/community/path-absence-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "3c501d85aeea9a573bd0ef292a68ecb2abf5bf5f59a94954d8a347166545ec01"
         },
         {
           "case": "http://example.org/community/path-absence-iri-violating",
@@ -75,7 +75,7 @@
         },
         {
           "case": "http://example.org/community/predicate-focus-blank",
-          "difference": "53bdf349b3ab414409244936d705d01b0fe096ae1dc12c21711f6c184ef2a86e"
+          "difference": "974f706b3d743e47cd09106a614674d4788d30e2a4b6ffe160a6088817e16e1c"
         },
         {
           "case": "http://example.org/community/predicate-focus-iri",
@@ -83,7 +83,7 @@
         },
         {
           "case": "http://example.org/community/projected-subquery-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "0a67d301d083e39ad6072e8c5b3bc3ecc4efc5ffa249caefb684fc2aa00bcb1a"
         },
         {
           "case": "http://example.org/community/projected-subquery-iri-violating",
@@ -91,14 +91,14 @@
         },
         {
           "case": "http://example.org/community/union-absence-blank-violating",
-          "difference": "93b0835764bb94a7c25b30475f86fa71da8d91055d41812d868069baf4475740"
+          "difference": "7ff533b993bbbc6878972acba9635e696e753073585157b810020973b0d1e92b"
         },
         {
           "case": "http://example.org/community/union-absence-iri-violating",
           "difference": "1b1e409ef9e9e6a2c6b62ba7671372275852ae59fa171f4d21f50cdcc662bbc4"
         }
       ],
-      "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The recorded difference lists no focus node, value, severity, source shape, constraint component or blank-node link, so these are equal, including in the eleven blank-node cases, where each focus and value blank node is linked to the same source node as in the reviewed report. The conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The recorded difference also lists an extra sh:resultMessage; the comparison ignores a message the reviewed report does not state, so that line does not decide the result."
+      "rationale": "Every listed case differs from the reviewed expected report in one property: Jena emits the shape as sh:sourceConstraint, while the mapping defines sh:sourceConstraint as the SPARQL-based constraint, the value of sh:sparql, which is a different node. The recorded difference lists no focus node, value, severity, source shape or constraint component, so these are equal. The eleven blank-node cases do list link lines, which differ only in two carrier-local numbers: the report blank node's number by first occurrence, which follows the order of the results, and the source node's canonical number, which is assigned over each report's own carrier. With both numbers removed, the link lines of the reviewed and the produced report are equal in all eleven cases: each linked blank node names a source node with the same blank-free neighbours, its type and the referring node and property. The conforming controls of the same shapes pass, so the pre-binding behaviour itself agrees with PurRDF. The recorded difference also lists an extra sh:resultMessage; the comparison ignores a message the reviewed report does not state, so that line does not decide the result."
     },
     {
       "engine": "jena-6.2.0",
@@ -211,11 +211,11 @@
       "cases": [
         {
           "case": "http://example.org/community/union-absence-blank-conforming",
-          "difference": "5b029653c477da4f8e2c9a6e0f29582950dd6dfe00d0c8438ea1e3de2abd4937"
+          "difference": "ba14d4da28a3308e6ebdb0b243082949ee85b990ca482d39be3e114576559e07"
         },
         {
           "case": "http://example.org/community/union-absence-blank-violating",
-          "difference": "e2f9f5c6449350199946f143de0e8c219aff97b9dfbda2c4225f24aba3f929c8"
+          "difference": "572645d750c6f86f3fd46e12b35050cf0b18c146dcc7766e7f933ad0cdc315c0"
         },
         {
           "case": "http://example.org/community/union-absence-iri-conforming",
