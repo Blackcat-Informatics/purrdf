@@ -1943,6 +1943,16 @@ names = []
 
 [[distinct]]
 members = [
+    "community_engines::write",
+    "helper_census::conformance_cases::write",
+]
+kind = "body"
+criterion = "layering"
+anchor = "community_engines::write"
+reason = "Each tool writes one file and names its path in the error. The two crates share no dependency edge, so a common home would add one between a conformance binary and a host census tool."
+
+[[distinct]]
+members = [
     "purrdf_model::collection::Box::describe",
     "purrdf_rdf::resource::literal::ModelLiteral::describe",
 ]
@@ -4680,3 +4690,13 @@ kind = "body"
 criterion = "b"
 anchor = "purrdf_model::external::DocumentAccount"
 reason = "The Datalog storage owns an original supplemental admission and must refund it, failing hard otherwise, when it is destroyed after its payloads. A document account refunds and checks nothing on drop, so a codec can drop a refused document's storage in any order."
+
+[[distinct]]
+members = [
+    "purrdf_sparql_conformance::engines::EngineError::io",
+    "vector_lane::vector_lane::error::LaneError::io",
+]
+kind = "shim"
+criterion = "layering"
+anchor = "vector_lane::vector_lane::error::LaneError::io"
+reason = "The community engines lane and the vector lane are separate tools in separate crates with no dependency between them. Each error type carries its own context and source, and a shared constructor would need a crate both lanes depend on, which neither has."

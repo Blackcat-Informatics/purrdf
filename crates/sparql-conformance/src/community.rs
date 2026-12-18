@@ -38,7 +38,11 @@ use purrdf_shapes::profile::AdmissionReason;
 use purrdf_shapes::report::{CompleteValidationError, CompleteValidationReport};
 use purrdf_validate::CompleteValidationStatus;
 
+mod external;
+mod listing;
 mod query;
+
+pub use external::Evidence;
 
 /// The stable base every corpus artifact IRI is minted under: the corpus root's
 /// relative path appended to it. Copying the corpus keeps every identity.
@@ -199,21 +203,22 @@ impl Totals {
         totals
     }
 
-    /// The scoreboard lines the conformance matrix reads.
+    /// The per-profile and total lines of one lane, such as `NATIVE` or
+    /// `ENGINE jena-6.2.0`.
     #[must_use]
-    pub fn scoreboard(&self) -> String {
+    pub fn lane_lines(&self, lane: &str) -> String {
         use std::fmt::Write as _;
         let mut lines = String::new();
         for (profile, [executions, passed, failed, unsupported]) in &self.profiles {
             let _ = writeln!(
                 lines,
-                "COMMUNITY NATIVE PROFILE {profile}: executions {executions} passed {passed} \
+                "COMMUNITY {lane} PROFILE {profile}: executions {executions} passed {passed} \
                  failed {failed} unsupported {unsupported}"
             );
         }
         let _ = writeln!(
             lines,
-            "COMMUNITY NATIVE TOTAL: cases {} executions {} passed {} failed {} unsupported {} \
+            "COMMUNITY {lane} TOTAL: cases {} executions {} passed {} failed {} unsupported {} \
              observations {} passedObservations {}",
             self.cases,
             self.executions,
@@ -223,6 +228,14 @@ impl Totals {
             self.observations,
             self.passed_observations,
         );
+        lines
+    }
+
+    /// The scoreboard lines the conformance matrix reads.
+    #[must_use]
+    pub fn scoreboard(&self) -> String {
+        use std::fmt::Write as _;
+        let mut lines = self.lane_lines("NATIVE");
         let _ = writeln!(
             lines,
             "COMMUNITY-SHACL: passed {} total {}",
@@ -455,6 +468,33 @@ impl Corpus {
             .collect();
         reviews::admit(&self.catalog, &self.inventories, &index, &payloads)
             .map_err(|error| error.to_string())
+    }
+
+    /// The SHA-256 that names this corpus: the catalog, every suite inventory and
+    /// the review registry, each by path and digest. The registry holds the digest
+    /// of every reviewed payload that admission checked, so a change to any case
+    /// changes this value.
+    ///
+    /// # Errors
+    /// Refuses a metadata file that cannot be read.
+    pub fn identity_sha256(&self) -> Result<String, String> {
+        let mut paths = BTreeSet::from(["catalog.json".to_owned()]);
+        paths.extend(
+            self.catalog
+                .suites
+                .iter()
+                .map(|suite| suite.inventory.clone()),
+        );
+        paths.extend(self.catalog.review_index.clone());
+        let mut hasher = purrdf_hash::sha2::Sha256::new();
+        for path in paths {
+            let digest =
+                purrdf_hash::sha2::Sha256::digest(&read(&Self::file(&self.root, ".", &path)?)?);
+            hasher.update(path.as_bytes());
+            hasher.update(&[0]);
+            hasher.update(&digest);
+        }
+        Ok(purrdf_hash::hex::encode(&hasher.finalize()))
     }
 
     /// The admitted catalog.
@@ -752,7 +792,11 @@ impl Corpus {
                 &purrdf_shapes::rules::RuleLimits::default(),
                 purrdf_shapes::rules::LimitKnobs::new("rounds", "terms", "facts", "joins"),
             ) {
-                Ok(inference) => self.grade_inferences(case, &inference, control),
+                Ok(inference) => self.grade_inferences(
+                    case,
+                    inference.inferred_dataset().map_err(shapes_grade_error),
+                    control,
+                ),
                 Err(error) => Observation {
                     kind: if matches!(error, purrdf_shapes::ShapesError::Storage(_)) {
                         OutcomeKind::ResourceExhausted
@@ -840,45 +884,31 @@ impl Corpus {
         control: &mut purrdf_core::CanonicalizationControl<'_>,
     ) -> Observation {
         match outcome {
-            Ok(report) => match compare_report(case, law, shapes, &report, control) {
-                Ok(()) => Observation {
-                    kind: OutcomeKind::Compared,
-                    reason: None,
-                    message: "the complete report equals the reviewed expectation".to_owned(),
-                },
-                Err(GradeError::Mismatch(message)) => Observation {
-                    kind: OutcomeKind::Mismatch,
-                    reason: None,
-                    message,
-                },
-                Err(GradeError::Canonicalization(cause)) => Observation {
-                    kind: OutcomeKind::ResourceExhausted,
-                    reason: None,
-                    message: cause.to_string(),
-                },
-                Err(GradeError::ProjectionLimit(message)) => Observation {
-                    kind: OutcomeKind::ResourceExhausted,
-                    reason: None,
-                    message,
-                },
-                Err(GradeError::Storage(error)) => Observation {
-                    kind: OutcomeKind::ResourceExhausted,
-                    reason: None,
-                    message: error.to_string(),
-                },
-                Err(GradeError::Malformed(message)) => Observation {
-                    kind: OutcomeKind::Malformed,
-                    reason: None,
-                    message,
-                },
-                Err(error @ GradeError::DuplicateAssertion { .. }) => Observation {
-                    kind: OutcomeKind::Malformed,
-                    reason: None,
-                    message: error.to_string(),
-                },
-            },
+            Ok(report) => observation_of(
+                compare_report(case, law, shapes, &report, control),
+                "the complete report equals the reviewed expectation",
+            ),
             Err(error) => refusal(law, &error),
         }
+    }
+
+    /// The reviewed expected inference graph of a case.
+    fn inference_expected(&self, case: &Case<'_>) -> Result<Arc<RdfDataset>, GradeError> {
+        let inventory::Expected::Outcome(spec) = &case.case.expected else {
+            return Err(malformed("inference expectation absent"));
+        };
+        let relative = spec
+            .path
+            .as_deref()
+            .ok_or_else(|| malformed("inference expectation absent"))?;
+        let path = self.path(case, relative).map_err(malformed)?;
+        let relative = self.relative(&path).map_err(malformed)?;
+        purrdf::parse_dataset(
+            &read(&path).map_err(malformed)?,
+            "text/turtle",
+            Some(&Self::artifact_iri(&relative)),
+        )
+        .map_err(|error| malformed(error.to_string()))
     }
 
     /// Compare an inference delta with both the reviewed expected graph and the
@@ -886,25 +916,11 @@ impl Corpus {
     fn grade_inferences(
         &self,
         case: &Case<'_>,
-        inference: &purrdf_shapes::srl::Inference,
+        actual: Result<impl std::ops::Deref<Target = RdfDataset>, GradeError>,
         control: &mut purrdf_core::CanonicalizationControl<'_>,
     ) -> Observation {
         let graded = (|| {
-            let inventory::Expected::Outcome(spec) = &case.case.expected else {
-                return Err(malformed("inference expectation absent"));
-            };
-            let relative = spec
-                .path
-                .as_deref()
-                .ok_or_else(|| malformed("inference expectation absent"))?;
-            let path = self.path(case, relative).map_err(malformed)?;
-            let relative = self.relative(&path).map_err(malformed)?;
-            let expected = purrdf::parse_dataset(
-                &read(&path).map_err(malformed)?,
-                "text/turtle",
-                Some(&Self::artifact_iri(&relative)),
-            )
-            .map_err(|error| malformed(error.to_string()))?;
+            let expected = self.inference_expected(case)?;
             let inline = {
                 let reader = Reader {
                     dataset: &case.document.dataset,
@@ -920,46 +936,12 @@ impl Corpus {
                 }
                 other => other,
             })?;
-            let actual = inference.inferred_dataset().map_err(shapes_grade_error)?;
-            report::compare_graphs(&expected, &actual, control)
+            report::compare_graphs(&expected, &*actual?, control)
         })();
-        match graded {
-            Ok(()) => Observation {
-                kind: OutcomeKind::Compared,
-                reason: None,
-                message: "the inference delta equals the reviewed expectation".to_owned(),
-            },
-            Err(GradeError::Mismatch(message)) => Observation {
-                kind: OutcomeKind::Mismatch,
-                reason: None,
-                message,
-            },
-            Err(GradeError::Canonicalization(cause)) => Observation {
-                kind: OutcomeKind::ResourceExhausted,
-                reason: None,
-                message: cause.to_string(),
-            },
-            Err(GradeError::ProjectionLimit(message)) => Observation {
-                kind: OutcomeKind::ResourceExhausted,
-                reason: None,
-                message,
-            },
-            Err(GradeError::Storage(error)) => Observation {
-                kind: OutcomeKind::ResourceExhausted,
-                reason: None,
-                message: error.to_string(),
-            },
-            Err(GradeError::Malformed(message)) => Observation {
-                kind: OutcomeKind::Malformed,
-                reason: None,
-                message,
-            },
-            Err(error @ GradeError::DuplicateAssertion { .. }) => Observation {
-                kind: OutcomeKind::Malformed,
-                reason: None,
-                message: error.to_string(),
-            },
-        }
+        observation_of(
+            graded,
+            "the inference delta equals the reviewed expectation",
+        )
     }
 
     /// Execute every applicable (case, profile) pair of the admitted corpus.
@@ -1060,6 +1042,30 @@ pub fn admission_reason(
         AdmissionReason::SubqueryProjection => "subquery-projection",
         AdmissionReason::QueryForm => "query-form",
         _ => "unclassified-admission",
+    }
+}
+
+/// Classify one grading result: an established comparison, a mismatch, a
+/// physical refusal or a malformed carrier. `equal` is the evidence message of
+/// an established comparison.
+pub(crate) fn observation_of(graded: Result<(), GradeError>, equal: &str) -> Observation {
+    let (kind, message) = match graded {
+        Ok(()) => (OutcomeKind::Compared, equal.to_owned()),
+        Err(GradeError::Mismatch(message)) => (OutcomeKind::Mismatch, message),
+        Err(GradeError::Canonicalization(cause)) => {
+            (OutcomeKind::ResourceExhausted, cause.to_string())
+        }
+        Err(GradeError::ProjectionLimit(message)) => (OutcomeKind::ResourceExhausted, message),
+        Err(GradeError::Storage(error)) => (OutcomeKind::ResourceExhausted, error.to_string()),
+        Err(GradeError::Malformed(message)) => (OutcomeKind::Malformed, message),
+        Err(error @ GradeError::DuplicateAssertion { .. }) => {
+            (OutcomeKind::Malformed, error.to_string())
+        }
+    };
+    Observation {
+        kind,
+        reason: None,
+        message,
     }
 }
 
@@ -1169,6 +1175,68 @@ fn compare_report(
     actual: &CompleteValidationReport,
     control: &mut purrdf_core::CanonicalizationControl<'_>,
 ) -> Result<(), GradeError> {
+    let graph = actual.to_graph().map_err(shapes_grade_error)?;
+    let dataset = graph.dataset();
+    let context = graph.source_context();
+    if context.sources_share_identity() {
+        return Err(GradeError::Mismatch(
+            "independently acquired data and shapes were reported as one source".to_owned(),
+        ));
+    }
+    let emitted = blank_labels(dataset);
+    let links = graph
+        .blank_labels()
+        .sources()
+        .map(|(label, source)| {
+            Ok(BlankCorrespondence {
+                report: emitted
+                    .get(label)
+                    .cloned()
+                    .ok_or_else(|| malformed("a correspondence names an absent report blank"))?,
+                source_role: if source.source() == context.data() {
+                    SourceRole::DataGraph
+                } else {
+                    SourceRole::ShapesGraph
+                },
+                source: BlankIdentity {
+                    label: source.label().to_owned(),
+                    scope: source.scope(),
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, GradeError>>()?;
+    compare_produced(
+        case,
+        law,
+        shapes,
+        &ProducedReport {
+            dataset,
+            data: context.data().dataset(),
+            shapes: context.shapes().dataset(),
+            links,
+        },
+        control,
+    )
+}
+
+/// A report some producer emitted, with the two source datasets it is judged
+/// against and the producer's own record of which source blank each emitted
+/// blank is.
+struct ProducedReport<'a> {
+    dataset: &'a RdfDataset,
+    data: &'a RdfDataset,
+    shapes: &'a RdfDataset,
+    links: Vec<BlankCorrespondence>,
+}
+
+/// Grade one produced report against the case's inline expected report.
+fn compare_produced(
+    case: &Case<'_>,
+    law: ShaclProfile,
+    shapes: &RdfDataset,
+    produced: &ProducedReport<'_>,
+    control: &mut purrdf_core::CanonicalizationControl<'_>,
+) -> Result<(), GradeError> {
     let manifest_dataset = &case.document.dataset;
     let reader = Reader {
         dataset: manifest_dataset,
@@ -1204,49 +1272,21 @@ fn compare_report(
     ];
     let expected_links = report::expected_source_correspondence(&expected, &expected_sources)?;
 
-    let graph = actual.to_graph().map_err(shapes_grade_error)?;
-    let actual_dataset = graph.dataset();
+    let actual_dataset = produced.dataset;
     let actual_root = report_root(actual_dataset)?;
-    let context = graph.source_context();
-    if context.sources_share_identity() {
-        return Err(GradeError::Mismatch(
-            "independently acquired data and shapes were reported as one source".to_owned(),
-        ));
-    }
     let actual_sources = [
         SourceContext {
-            dataset: context.data().dataset(),
+            dataset: produced.data,
             role: SourceRole::DataGraph,
             domain: DATA_SOURCE,
         },
         SourceContext {
-            dataset: context.shapes().dataset(),
+            dataset: produced.shapes,
             role: SourceRole::ShapesGraph,
             domain: SHAPES_SOURCE,
         },
     ];
-    let emitted = blank_labels(actual_dataset);
-    let actual_links = graph
-        .blank_labels()
-        .sources()
-        .map(|(label, source)| {
-            Ok(BlankCorrespondence {
-                report: emitted
-                    .get(label)
-                    .cloned()
-                    .ok_or_else(|| malformed("a correspondence names an absent report blank"))?,
-                source_role: if source.source() == context.data() {
-                    SourceRole::DataGraph
-                } else {
-                    SourceRole::ShapesGraph
-                },
-                source: BlankIdentity {
-                    label: source.label().to_owned(),
-                    scope: source.scope(),
-                },
-            })
-        })
-        .collect::<Result<Vec<_>, GradeError>>()?;
+    let actual_links = &produced.links;
     let policy = ReportPolicy {
         format: if law == ShaclProfile::REC_20170720 {
             ReportFormat::Recommendation2017
@@ -1266,11 +1306,101 @@ fn compare_report(
             report: actual_dataset,
             root: Some(actual_root),
             sources: &actual_sources,
-            correspondence: &actual_links,
+            correspondence: actual_links,
         },
         policy,
         control,
     )
+}
+
+/// Replace every blank-node label in `text` with a fixed token, so a difference
+/// does not depend on the labels a producer happened to mint.
+pub(crate) fn normalize_blank_labels(text: &str) -> String {
+    let mut normalized = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("_:") {
+        normalized.push_str(&rest[..start]);
+        normalized.push_str("_:b");
+        rest = rest[start + 2..].trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    }
+    normalized.push_str(rest);
+    normalized
+}
+
+/// How a produced report differs from the case's reviewed expected report: the
+/// lines present in only one of the two listings, with their counts.
+fn report_difference(
+    case: &Case<'_>,
+    shapes: &RdfDataset,
+    produced: &ProducedReport<'_>,
+    control: &mut purrdf_core::CanonicalizationControl<'_>,
+) -> Result<String, GradeError> {
+    let manifest_dataset = &case.document.dataset;
+    let reader = Reader {
+        dataset: manifest_dataset,
+        graph: GraphMatch::Default,
+    };
+    let root = report_root_in(manifest_dataset, reader.one(case.entry, mf::RESULT)?)?;
+    let expected = report::extract_report(manifest_dataset, root)?;
+    let expected_links = report::expected_source_correspondence(
+        &expected,
+        &[
+            SourceContext {
+                dataset: manifest_dataset,
+                role: SourceRole::DataGraph,
+                domain: DATA_SOURCE,
+            },
+            SourceContext {
+                dataset: shapes,
+                role: SourceRole::ShapesGraph,
+                domain: SHAPES_SOURCE,
+            },
+        ],
+    )?;
+    let expected = listing::report_listing(
+        &expected,
+        &expected_links,
+        manifest_dataset,
+        shapes,
+        control,
+    )?;
+    let actual = listing::report_listing(
+        produced.dataset,
+        &produced.links,
+        produced.data,
+        produced.shapes,
+        control,
+    )?;
+    let count = |lines: &[String]| {
+        let mut counts = BTreeMap::new();
+        for line in lines {
+            *counts.entry(line.clone()).or_insert(0_usize) += 1;
+        }
+        counts
+    };
+    let (want, got) = (count(&expected), count(&actual));
+    let mut lines = Vec::new();
+    for key in want
+        .keys()
+        .chain(got.keys().filter(|key| !want.contains_key(*key)))
+    {
+        let (wanted, found) = (
+            want.get(key).copied().unwrap_or(0),
+            got.get(key).copied().unwrap_or(0),
+        );
+        if wanted > found {
+            lines.push(format!("expected only x{}: {key}", wanted - found));
+        } else if found > wanted {
+            lines.push(format!("produced only x{}: {key}", found - wanted));
+        }
+    }
+    if lines.is_empty() {
+        lines.push(
+            "the report listings and source links are equal; the difference lies outside them"
+                .to_owned(),
+        );
+    }
+    Ok(lines.join("\n"))
 }
 
 /// A default-graph dataset of the manifest's inline expected triples.

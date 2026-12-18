@@ -692,6 +692,12 @@ distinguishes standard Basic processing from the RDF 1.2 carrier additions.
   fixtures and the native offline resolver. The complete community catalog has
   79 cases, 130 case/profile executions and 610 route observations, reported
   separately by language and by actual profile/surface in EARL.
+- `corpora/community/engines/` — the community corpus run through Apache Jena
+  and pySHACL, pinned by digest and never vendored (`make community-engines`,
+  report-only and outside `make check`). Each engine's run records every
+  execution, an EARL report, and a triage of every disagreement with the
+  specification clause that decides it; an execution under a profile an engine
+  does not declare is counted as unsupported, never as a pass.
 - `crates/rdf-core/corpus/xsd-regex/` — PurRDF's own XSD/XPath `regExp` corpus:
   292 cases across seven `.cases` files, grading
   `purrdf_core::xsd_regex::compile` — the shared compatibility translation
