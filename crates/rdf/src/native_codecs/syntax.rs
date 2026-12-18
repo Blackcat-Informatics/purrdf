@@ -165,8 +165,6 @@ pub(super) fn check_language_tag_with_memory<
     }
 }
 
-/// The concatenated direct text children of `element`: an XML literal's
-/// lexical form, verbatim.
 /// Check that `value` is an absolute IRI under `base`, worded for `codec`.
 ///
 /// A refusal carries the IRI error's own diagnostic code and keeps that error
@@ -191,6 +189,8 @@ pub(super) fn check_absolute_iri(
         })
 }
 
+/// The concatenated direct text children of `element`: an XML literal's
+/// lexical form, verbatim.
 pub(super) fn element_text(element: Node<'_, '_>) -> String {
     element
         .children()

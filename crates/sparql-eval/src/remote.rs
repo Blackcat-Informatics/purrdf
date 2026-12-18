@@ -2354,26 +2354,23 @@ fn service_evaluation_error(
             ServiceResolutionError::Operational(error)
         }
         other => {
-            let result = match other {
+            // Every arm keeps the forwarded body's own failure, code, location and native
+            // cause included, rather than its rendering.
+            let forwarded = match other {
                 crate::engine::EvaluationFailure::Diagnostic(error) => {
-                    AdmittedRemoteError::message(
-                        purrdf_core::SilencedKind::Decode,
-                        error,
-                        workspace,
-                    )
+                    crate::RetainedDiagnostic::resident(error).map(EvalError::RetainedDiagnostic)
                 }
                 crate::engine::EvaluationFailure::RetainedDiagnostic(error) => {
-                    AdmittedRemoteError::message(
-                        purrdf_core::SilencedKind::Decode,
-                        &error.diagnostic().message,
-                        workspace,
-                    )
+                    Ok(EvalError::RetainedDiagnostic(error))
                 }
-                crate::engine::EvaluationFailure::Evaluation(error) => AdmittedRemoteError::native(
+                crate::engine::EvaluationFailure::Evaluation(error) => Ok(error),
+            };
+            let result = forwarded.and_then(|error| {
+                AdmittedRemoteError::native(
                     RemoteError::Forwarded(Box::new(error)),
                     crate::workspace::LexicalFrame::new(workspace),
-                ),
-            };
+                )
+            });
             match result {
                 Ok(error) => ServiceResolutionError::Invocation(error),
                 Err(error) => ServiceResolutionError::Operational(error),
@@ -2763,6 +2760,45 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
+
+    /// A forwarded body's refusal reaches the outer query as the body's own diagnostic,
+    /// code and message intact, not as decode text; a resource refusal propagates instead.
+    #[test]
+    fn a_forwarded_body_refusal_keeps_its_diagnostic() {
+        let workspace = crate::WorkspaceCapability::resident();
+        let refused = service_evaluation_error(
+            crate::engine::EvaluationFailure::Diagnostic(purrdf_core::RdfDiagnostic::error(
+                "example-body-refusal",
+                "the body was refused",
+            )),
+            &workspace,
+        );
+        let ServiceResolutionError::Invocation(admitted) = refused else {
+            panic!("a forwarded diagnostic is an invocation failure: {refused}");
+        };
+        let RemoteError::Forwarded(error) = admitted.error() else {
+            panic!("expected the forwarded failure, got {:?}", admitted.error());
+        };
+        let EvalError::RetainedDiagnostic(diagnostic) = &**error else {
+            panic!("expected the body's diagnostic, got {error:?}");
+        };
+        assert_eq!(diagnostic.code, "example-body-refusal");
+        assert_eq!(diagnostic.message, "the body was refused");
+
+        // A resource refusal of the outer workspace is never a forwarded decode failure:
+        // it propagates as an operational error that SILENT cannot swallow.
+        let resource = service_evaluation_error(
+            crate::engine::EvaluationFailure::Evaluation(EvalError::WorkspaceBoundOverflow),
+            &workspace,
+        );
+        assert!(
+            matches!(
+                resource,
+                ServiceResolutionError::Operational(EvalError::WorkspaceBoundOverflow)
+            ),
+            "a resource refusal must propagate: {resource}"
+        );
+    }
 
     /// A host that answers each exchange with `answer`'s body as a `200` response.
     fn answer_with(
