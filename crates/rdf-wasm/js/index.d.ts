@@ -3933,6 +3933,68 @@ export function selectGtsSummaries(
   trustedKeyIds: Uint8Array,
 ): GtsSummaryPlan[];
 
+/** An immutable binding or typed value source test. */
+export class GtsSourceProbe {
+  private constructor();
+  free(): void;
+  static bindingIri(iri: string): GtsSourceProbe;
+  static bindingBlank(segment: bigint, label: Uint8Array): GtsSourceProbe;
+  static bindingTarget(
+    kind: "blob" | "frame" | "state" | "declaration",
+    identifier: Uint8Array,
+  ): GtsSourceProbe;
+  static scalarRange(kind: "boolean", lower: boolean, upper: boolean): GtsSourceProbe;
+  static scalarRange(kind: "unsigned" | "integer", lower: bigint, upper: bigint): GtsSourceProbe;
+  static timeRange(
+    lowerSeconds: bigint,
+    lowerNanoseconds: bigint,
+    upperSeconds: bigint,
+    upperNanoseconds: bigint,
+  ): GtsSourceProbe;
+  static octetRange(lower: Uint8Array, upper: Uint8Array): GtsSourceProbe;
+}
+
+/** The requested source index coordinates and verified plan. */
+export class GtsSourceIndexPlan {
+  private constructor();
+  free(): void;
+  readonly segment: bigint;
+  readonly position: bigint;
+  readonly family: 1 | 6;
+  readonly decision: "scan" | "order" | "restrict";
+  readonly firstFrame: bigint;
+  readonly frameCount: bigint;
+  /** Flattened pairs of ordinary frame and physical record ordinal. */
+  readonly locations: BigUint64Array;
+  readonly indexId: Uint8Array | undefined;
+  readonly signer: Uint8Array | undefined;
+}
+
+/**
+ * Select a binding or typed value source index from one completed read.
+ * Supply a byte view backed by a non-shared ArrayBuffer.
+ * A probe is borrowed and can be reused. Free each plan after consuming it.
+ * Use a plan only with its exact image, probe, audience, trust and limits.
+ * Check every matching or residual record at the reported locations.
+ * Missing evidence or exceeded probe limits yield a full scan.
+ * A refused read throws a native diagnostic.
+ */
+export function selectGtsSourceIndex(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  segment: bigint,
+  position: bigint,
+  probe: GtsSourceProbe,
+  readLimits: GtsReadLimits,
+  payloadLimit: bigint,
+  locationLimit: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsSourceIndexPlan;
+
 /** An owned whole-read byte-probe result for one exact GTS occurrence. */
 export class GtsSubstringPlan {
   private constructor();
