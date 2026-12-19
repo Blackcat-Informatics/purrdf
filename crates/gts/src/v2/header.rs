@@ -37,6 +37,8 @@ pub enum Profile {
     Files = 5,
     /// Container archive.
     Container = 6,
+    /// Catalogue of rolled segment files.
+    RollSet = 7,
 }
 
 /// Canonical form claims available to the writer.

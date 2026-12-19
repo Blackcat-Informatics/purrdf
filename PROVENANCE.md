@@ -211,6 +211,10 @@ The container test inputs come unchanged from the
 Whole-file checks and ordered listings for file trees follow
 [PF-files](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-files.md)
 and the unchanged [file-tree profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/PF-files).
+Whole-file catalogue checks follow
+[PF-rollset](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/PF-rollset.md).
+The reader test inputs come unchanged from the
+[rollset profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/PF-rollset).
 Nested read ordering and shared allowances follow
 [PF-bundle](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-bundle.md).
 The Bundle test inputs come unchanged from the
