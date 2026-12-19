@@ -305,6 +305,8 @@ and [P5 sections 4.6](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b
 and [4.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P5.md#47-source-indexes).
 Whole-read unit selection applies the occurrence, probe and signature
 requirements of [P7 section 3.9b](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#39b-unit-substring-selection).
+Completed forward binding selection applies the same framing and signature
+requirements through [P7 section 3.9c](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#39c-source-occurrence-selection).
 Logical unit joins follow [P4 section 1.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P4.md#11-unit-occurrences-for-substring-search).
 The probe and exact-match controls use the
 [FX-114 examples](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/FIXTURES.md#fx-114-verified-negatives-and-necessary-scans).

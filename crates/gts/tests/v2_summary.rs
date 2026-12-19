@@ -1923,14 +1923,17 @@ fn the_indexed_blob_writer_composes_compression_signing_and_recovery() {
     };
     let key_id = untrusted.signatures[0].checks[0].key_id;
     let public = signer.verifying_key().to_bytes();
-    let inputs = SignatureInputs::new(
-        vec![key_id],
-        vec![HeldKey {
-            key_id,
-            algorithm: 2,
-            public_key: &public,
-        }],
-    );
+    let signatures = || {
+        SignatureInputs::new(
+            vec![key_id],
+            vec![HeldKey {
+                key_id,
+                algorithm: 2,
+                public_key: &public,
+            }],
+        )
+    };
+    let inputs = signatures();
     let ReadGraph::Second(graph) =
         read_with_signature_inputs(&file, ReadCapacity::default(), &inputs).unwrap()
     else {
@@ -2019,6 +2022,47 @@ fn the_indexed_blob_writer_composes_compression_signing_and_recovery() {
         panic!("a generation 2 file");
     };
     assert_eq!(repaired.repaired.as_deref(), Some(file.as_slice()));
+
+    let at = offset_of_frame(&file, SOURCE_INDEX);
+    let item = Item::first(&file[at..]).unwrap().unwrap();
+    let frame = item.frame().unwrap().unwrap();
+    let forward_plan = |image: &[u8]| {
+        let forward = BindingSourceRead::read_forward(
+            image,
+            NonZeroUsize::MIN,
+            ReadLimits::default(),
+            signatures(),
+            None,
+            b"example",
+        )
+        .unwrap();
+        forward
+            .select(
+                binding,
+                b"example",
+                BindingSourceProbe::Declaration(&blob.name.digest),
+                u64::MAX,
+                1,
+            )
+            .unwrap()
+    };
+    assert_eq!(forward_plan(&file), plan);
+    for (field, expected) in [
+        (FrameField::Payload, SourceDecision::Scan),
+        (FrameField::Identifier, SourceDecision::Restrict),
+    ] {
+        // Forward access can heal the link through the next frame and
+        // verifies posting bytes as received.
+        let encoded = frame.field(field);
+        let last = encoded.as_ptr().addr() - file.as_ptr().addr() + encoded.len() - 1;
+        let mut damaged_index = file.clone();
+        damaged_index[last] ^= 1;
+        let selected = forward_plan(&damaged_index);
+        assert_eq!(selected.decision, expected);
+        if expected == SourceDecision::Restrict {
+            assert_eq!(selected, plan);
+        }
+    }
 }
 
 /// Metadata may precede a compressed pack. Its returned ordinary position
@@ -3138,6 +3182,100 @@ fn binding_source_plans_require_complete_and_authorized_evidence() {
         assert_eq!(scan.locations, [] as [[u64; 2]; 0]);
         assert_eq!((scan.index_id, scan.signer), (None, None));
     }
+
+    let forward = |file, limits, signatures| {
+        BindingSourceRead::read_forward(file, NonZeroUsize::MIN, limits, signatures, None, audience)
+            .unwrap()
+    };
+    let held = forward(SOURCE_ALL, limits, trust(vec![key_id]));
+    assert_eq!(held.indexes(audience).next(), Some(index));
+    assert_eq!(
+        held.select(index, audience, test, payload_bytes, 2)
+            .unwrap(),
+        restrict
+    );
+    assert_eq!(
+        held.select(
+            index,
+            audience,
+            BindingSourceProbe::TermIri("urn:unrelated"),
+            payload_bytes,
+            1,
+        )
+        .unwrap(),
+        unrelated
+    );
+    for inputs in [trust(Vec::new()), SignatureInputs::default()] {
+        assert_eq!(
+            forward(SOURCE_ALL, limits, inputs)
+                .select(index, audience, test, payload_bytes, 2)
+                .unwrap(),
+            order
+        );
+    }
+    let scan = held
+        .select(index, b"other", test, payload_bytes, 2)
+        .unwrap();
+    assert_eq!(scan.decision, SourceDecision::Scan);
+    assert_eq!(held.indexes(b"other").count(), 0);
+    assert_eq!(
+        held.select(index, audience, test, payload_bytes - 1, 2)
+            .unwrap(),
+        scan
+    );
+    assert_eq!(
+        held.select(index, audience, test, payload_bytes, 1)
+            .unwrap(),
+        scan
+    );
+
+    let omitted = forward(SOURCE_OMITTED, limits, trust(vec![key_id]));
+    let contradicted = omitted.indexes(audience).next().unwrap();
+    assert_eq!(
+        omitted
+            .select(contradicted, audience, test, u64::MAX, 2)
+            .unwrap(),
+        scan
+    );
+    let torn = forward(
+        &SOURCE_ALL[..SOURCE_ALL.len() - 1],
+        limits,
+        trust(vec![key_id]),
+    );
+    assert_eq!(torn.indexes(audience).count(), 0);
+    assert_eq!(
+        torn.select(index, audience, test, payload_bytes, 2)
+            .unwrap(),
+        scan
+    );
+
+    // The complete prefix ends at the selected index, before the next family.
+    let end = offset_of_nth_frame(SOURCE_ALL, SOURCE_INDEX, 1);
+    let mut total = 0;
+    let mut items = &SOURCE_ALL[..end];
+    while let Some(item) = Item::first(items).unwrap() {
+        if let Some(frame) = item.frame().unwrap() {
+            total +=
+                head::read_argument(&mut frame.field(FrameField::DecodedLength), head::UNSIGNED)
+                    .unwrap();
+        }
+        items = &items[item.bytes().len()..];
+    }
+    let mut bounded = limits;
+    bounded.second_generation.payload.decoded_bytes_per_read = total;
+    let prefix = forward(&SOURCE_ALL[..end], bounded, trust(vec![key_id]));
+    assert_eq!(
+        prefix
+            .select(index, audience, test, payload_bytes, 2)
+            .unwrap(),
+        order
+    );
+    assert_eq!(
+        forward(SOURCE_ALL, bounded, trust(vec![key_id]))
+            .indexes(audience)
+            .count(),
+        0
+    );
 }
 
 /// Family one keeps repeated source occurrences independent of resolution,

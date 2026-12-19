@@ -153,6 +153,7 @@ impl<'a> DictionarySourceRead<'a> {
             entry.parents.as_deref(),
             entry
                 .verified
+                .as_deref()
                 .filter(|payload| payload.len() as u64 <= payload_limit),
         ) else {
             return Ok(SourcePlan::FULL_SCAN);

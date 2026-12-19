@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Whole-read selection for revision one source indexes.
+//! Selection from settled revision one source indexes.
 
+use core::num::NonZeroUsize;
+use std::borrow::Cow;
 use std::collections::TryReserveError;
 
 use purrdf_lex::cbor::head;
@@ -15,8 +17,8 @@ use crate::v2::summary::{
     external_term_digests, source_locations,
 };
 use crate::v2::{
-    DIGEST_LENGTH, RdfFold, ReadError, ReadGraph, ReadLimits, Referent, SignatureInputs,
-    SourceIndexFamily, SummaryClaim, SummaryLaw, TermId, TermKey, blob_declaration_key,
+    DIGEST_LENGTH, RdfFold, ReadError, ReadFailure, ReadGraph, ReadLimits, Referent,
+    SignatureInputs, SourceIndexFamily, SummaryLaw, TermId, TermKey, blob_declaration_key,
 };
 
 type Digest = [u8; DIGEST_LENGTH];
@@ -97,7 +99,7 @@ impl SourceDecision {
     }
 }
 
-/// Selection over one source index of a completed whole read.
+/// Selection over one source index of a completed read.
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SourcePlan {
@@ -132,7 +134,7 @@ impl SourcePlan {
 /// Binding-source evidence bound to one immutable image and audience.
 pub struct BindingSourceRead<'a>(SourceIndexRead<'a>);
 
-pub(super) struct SourceIndexRead<'a> {
+pub(in crate::v2) struct SourceIndexRead<'a> {
     audience: &'a [u8],
     limits: ReadLimits,
     entries: Vec<SourceEvidence<'a>>,
@@ -161,6 +163,35 @@ impl<'a> BindingSourceRead<'a> {
     ) -> Result<Self, ReadError> {
         SourceIndexRead::read(
             bytes,
+            limits,
+            signatures,
+            sealing,
+            audience,
+            SourceIndexFamily::Binding,
+        )
+        .map(Self)
+    }
+
+    /// Read consecutive fragments of an immutable image and retain settled
+    /// binding source evidence for the authenticated audience.
+    ///
+    /// The forward read applies the second-generation capacity and work
+    /// credits. Only complete framing yields a directory. A lookup uses
+    /// the original read's comparison, posting bytes and signature checks.
+    ///
+    /// # Errors
+    /// Returns the native forward-read or evidence allocation failure.
+    pub fn read_forward(
+        bytes: &'a [u8],
+        fragment_bytes: NonZeroUsize,
+        limits: ReadLimits,
+        signatures: SignatureInputs<'_>,
+        sealing: Option<&SealingInputs>,
+        audience: &'a [u8],
+    ) -> Result<Self, ReadFailure> {
+        crate::v2::forward::selection::read_source_indexes(
+            bytes,
+            fragment_bytes,
             limits,
             signatures,
             sealing,
@@ -204,6 +235,18 @@ impl<'a> BindingSourceRead<'a> {
 }
 
 impl<'a> SourceIndexRead<'a> {
+    pub(in crate::v2) const fn from_evidence(
+        audience: &'a [u8],
+        limits: ReadLimits,
+        entries: Vec<SourceEvidence<'a>>,
+    ) -> Self {
+        Self {
+            audience,
+            limits,
+            entries,
+        }
+    }
+
     #[expect(
         clippy::result_large_err,
         reason = "preserve the native whole-read failure"
@@ -246,14 +289,7 @@ impl<'a> SourceIndexRead<'a> {
                 ),
                 ReadGraph::First(_) => (Vec::new(), None),
             };
-        Ok((
-            Self {
-                audience,
-                limits,
-                entries,
-            },
-            fold,
-        ))
+        Ok((Self::from_evidence(audience, limits, entries), fold))
     }
 
     pub(super) fn entries(&self) -> &[SourceEvidence<'a>] {
@@ -301,6 +337,7 @@ impl<'a> SourceIndexRead<'a> {
         };
         let Some(payload) = entry
             .verified
+            .as_deref()
             .filter(|payload| payload.len() as u64 <= payload_limit)
         else {
             return Ok(SourcePlan::FULL_SCAN);
@@ -368,22 +405,20 @@ impl BindingSourceProbe<'_> {
 }
 
 #[derive(Debug)]
-pub(super) struct SourceEvidence<'a> {
+pub(in crate::v2) struct SourceEvidence<'a> {
     index: SourceIndexEntry,
     pub(super) offset: usize,
-    pub(super) verified: Option<&'a [u8]>,
+    pub(super) verified: Option<Cow<'a, [u8]>>,
     signer: Option<Digest>,
     pub(super) parents: Option<Vec<ParentDefinition>>,
 }
 
-impl<'a> SourceEvidence<'a> {
-    pub(super) fn admitted(
-        (segment, position, offset, identifier): (u64, u64, usize, Digest),
+impl SourceIndexEntry {
+    pub(in crate::v2) fn admitted(
+        (segment, position, identifier): (u64, u64, Digest),
         family: SourceIndexFamily,
         mut content: Fields<'_>,
         (first_frame, end): (u64, u64),
-        payload: &'a [u8],
-        claim: SummaryClaim,
     ) -> Option<Self> {
         content.record(5).ok()?;
         content.uint().ok()?;
@@ -394,21 +429,31 @@ impl<'a> SourceEvidence<'a> {
             _ => return None,
         };
         Some(Self {
-            index: SourceIndexEntry {
-                segment,
-                position,
-                first_frame,
-                frame_count: end - first_frame,
-                family,
-                revision,
-                law,
-                identifier,
-            },
+            segment,
+            position,
+            first_frame,
+            frame_count: end - first_frame,
+            family,
+            revision,
+            law,
+            identifier,
+        })
+    }
+}
+
+impl<'a> SourceEvidence<'a> {
+    pub(in crate::v2) const fn new(
+        index: SourceIndexEntry,
+        offset: usize,
+        verified: Option<Cow<'a, [u8]>>,
+    ) -> Self {
+        Self {
+            index,
             offset,
-            verified: (claim == SummaryClaim::Verified).then_some(payload),
+            verified,
             signer: None,
             parents: None,
-        })
+        }
     }
 
     pub(super) fn plan(&self, locations: Vec<[u64; 2]>) -> SourcePlan {
@@ -427,7 +472,7 @@ impl<'a> SourceEvidence<'a> {
     }
 }
 
-pub(super) fn authorize(entries: &mut [SourceEvidence<'_>], signatures: &[FrameSignatures]) {
+pub(in crate::v2) fn authorize(entries: &mut [SourceEvidence<'_>], signatures: &[FrameSignatures]) {
     authorize_prefixes(
         entries
             .iter_mut()

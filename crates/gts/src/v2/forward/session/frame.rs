@@ -330,33 +330,6 @@ impl Stream<'_> {
 }
 
 impl Segment {
-    /// Compare an admitted source index with the records it covers.
-    fn compare_source_index(
-        &self,
-        content: crate::v2::fields::Fields<'_>,
-        payload: &[u8],
-        position: u64,
-    ) -> Result<Option<crate::v2::SummaryClaim>, ReadFailure> {
-        let Some((family, interval)) = crate::v2::summary::source_claim(content) else {
-            return Ok(None);
-        };
-        let (dictionary, fold) = self.content.comparison_context();
-        Ok(Some(crate::v2::summary::compare_source_index(
-            &self.summary_store,
-            family,
-            interval,
-            payload,
-            position,
-            (
-                dictionary,
-                fold,
-                self.content.comparison_prefix(),
-                self.registry,
-            ),
-            &self.direct.before(position),
-        )?))
-    }
-
     /// Compare an admitted summary with the rows it covers.
     fn compare_summary(
         &mut self,
@@ -1021,10 +994,19 @@ impl Segment {
             && checked.malformed.is_none()
             && let Some(payload) = inner
         {
-            findings.index_claim = self.compare_source_index(
-                envelope.read_field(FrameField::Content),
+            let (dictionary, fold) = self.content.comparison_context();
+            (findings.index_claim, selection) = context.selection.compare_source_index(
+                &self.summary_store,
+                &envelope,
                 payload,
-                ordinary,
+                (segment, ordinary, link.effective_identifier),
+                (
+                    dictionary,
+                    fold,
+                    self.content.comparison_prefix(),
+                    self.registry,
+                ),
+                &self.direct.before(ordinary),
             )?;
         }
         if fold == FrameFold::NotContent

@@ -1384,25 +1384,21 @@ impl EndChain<'_> {
                     }
                 }
                 Some(FrameType::SourceIndex) => {
-                    if let Some((family, interval)) =
-                        crate::v2::summary::source_claim(envelope.read_field(FrameField::Content))
-                    {
-                        let (dictionary, store) = self.content.comparison_context();
-                        findings.index_claim = Some(crate::v2::summary::compare_source_index(
+                    let (dictionary, fold) = self.content.comparison_context();
+                    (findings.index_claim, selection) =
+                        budget.output.selection.compare_source_index(
                             &self.summary_store,
-                            family,
-                            interval,
+                            &envelope,
                             payload,
-                            ordinary,
+                            (self.ordinal, ordinary, link.effective_identifier),
                             (
                                 dictionary,
-                                store,
+                                fold,
                                 self.content.comparison_prefix(),
                                 self.registry,
                             ),
                             &self.direct.layered(self.base_direct, ordinary),
-                        )?);
-                    }
+                        )?;
                 }
                 Some(FrameType::StringIndex) => {
                     (findings.index_claim, selection) =

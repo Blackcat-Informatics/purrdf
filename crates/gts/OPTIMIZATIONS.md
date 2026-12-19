@@ -68,11 +68,15 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   comparison records leave the corresponding claims unverified. The reader
   releases these records at segment end. A frame decided at the end of the
   input can resolve its terms through the settled prefix.
-- **Source selection from a whole read.** The binding, statement, suppression,
+- **Source selection from settled reads.** The binding, statement, suppression,
   adjacency, dictionary and typed value selectors retain one directory entry
   per admitted index of the selected family and borrow its verified posting
   payload from the immutable image. Probes select occurrences without reading
   source frame bodies or checking signatures again.
+  The forward binding reader takes one directory entry per settled binding
+  index. It owns the payload used in each verified comparison, including
+  comparisons after link healing or replay. The item and decoded-byte
+  limits bound this retained evidence.
   External term probes admit each reachable definition once against the
   decoded size limit. Cached subtree heights check the nesting limit at
   each occurrence, including terms shared across query fields. The digest walk

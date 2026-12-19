@@ -4614,14 +4614,15 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             && *captured_family as u64 == family
         {
             let bytes = frame.read_field(FrameField::Payload).bytes()?;
-            if let Some(mut evidence) = binding_sources::SourceEvidence::admitted(
-                (segment.file_ordinal, position, offset, identifier),
+            if let Some(entry) = binding_sources::SourceIndexEntry::admitted(
+                (segment.file_ordinal, position, identifier),
                 *captured_family,
                 content,
                 interval,
-                bytes,
-                claim,
             ) {
+                let verified = (claim == super::summary::SummaryClaim::Verified)
+                    .then_some(Cow::Borrowed(bytes));
+                let mut evidence = binding_sources::SourceEvidence::new(entry, offset, verified);
                 if claim == super::summary::SummaryClaim::Verified
                     && let Some((remaining, entries)) =
                         parents.and_then(super::summary::ParentCapture::into_entries)
