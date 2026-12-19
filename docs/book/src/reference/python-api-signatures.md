@@ -824,6 +824,29 @@ _BlobRow = tuple[bytes, str, str]
 _SliceArtifactRow = tuple[str, str, str, str, bytes]
 _NamedGraphRow = tuple[bytes, RdfFormat, str | None, str | None]
 
+def select_gts_summaries(
+    data: bytes,
+    test: tuple[object, ...],
+    *,
+    held_keys: list[tuple[bytes, int, bytes]] = ...,
+    trusted_keys: list[bytes] = ...,
+) -> list[dict[str, object]]:
+    """Select the frames each admitted segment summary of ``data`` covers.
+
+    ``test`` is ``("range", predicate, kind, low, high)`` with ``kind`` one of
+    ``"boolean"``, ``"unsigned"``, ``"integer"`` or ``"time"`` (a time bound is
+    ``(seconds, nanoseconds)``), ``("iri", text)``,
+    ``("literal", lexical, form, annotation)``, ``("triple", subject_digest,
+    predicate_digest, object_digest)`` or ``("blank", segment, label)``. An
+    exclusion needs a key in ``trusted_keys`` whose material is in
+    ``held_keys``. Each plan has a zero-based file-relative ``segment`` and
+    the fields ``exclude``, ``first_frame``, ``frame_count``, ``kind``,
+    ``summary_id`` and ``signer``. Frame positions are relative to the segment.
+    Reuse a plan only for the exact immutable bytes, test, registry, limits
+    and trust inputs that produced it. An inapplicable test gives zero frames
+    and absent identifiers. A refused read raises ``ValueError``.
+    """
+
 def gts_from_quads(data: bytes, *, format: RdfFormat, profile: str=..., transform: list[str] | None=..., base: str | None=...) -> bytes:
     ...
 
