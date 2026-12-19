@@ -2371,8 +2371,8 @@ fn offset_of_nth_frame(file: &[u8], code: u64, mut skip: usize) -> usize {
     panic!("no frame of type {code}")
 }
 
-/// A compressed direct frame and a stored reference share one retained
-/// backing during forward string-index comparison.
+/// A later stored reference can still use a compressed direct frame after
+/// forward string-index comparison retires that frame's occurrence.
 #[test]
 fn forward_string_index_reuses_one_retained_payload_backing() {
     use purrdf_gts::v2::{FrameCompression, PayloadReuse};
@@ -2385,16 +2385,21 @@ fn forward_string_index_reuses_one_retained_payload_backing() {
                 .unwrap()
                 .compressed(FrameCompression::level(3).unwrap());
         let name = writer.add_blob(&bytes, None).unwrap();
+        let index = StringIndex {
+            target_position: 0,
+            member: None,
+            target_name: name,
+            target_length: bytes.len() as u64,
+            law: SummaryLaw::Candidate,
+            filter: UnitFilter::for_unit(&bytes, 7).unwrap(),
+        };
+        writer.add_string_index(&index).unwrap();
         let reused_name = writer.add_blob(&bytes, Some("text/plain")).unwrap();
         assert_eq!(reused_name, name);
         writer
             .add_string_index(&StringIndex {
-                target_position: 1,
-                member: None,
-                target_name: name,
-                target_length: bytes.len() as u64,
-                law: SummaryLaw::Candidate,
-                filter: UnitFilter::for_unit(&bytes, 7).unwrap(),
+                target_position: 2,
+                ..index
             })
             .unwrap();
         writer.add_commit().unwrap();
@@ -2407,19 +2412,19 @@ fn forward_string_index_reuses_one_retained_payload_backing() {
         }
 
         let mut stream = Stream::new(ReadCapacity::default());
-        let mut claim = None;
+        let mut claims = Vec::new();
         let window = CurrentThreadWindow::open();
         stream
             .feed(&file, |event| {
                 if let Event::Fold(frame) = event
                     && frame.frame_type == Some(STRING_INDEX)
                 {
-                    claim = frame.findings.index_claim;
+                    claims.push(frame.findings.index_claim);
                 }
             })
             .unwrap();
         let retained = window.close().retained_bytes;
-        assert_eq!(claim, Some(SummaryClaim::Verified));
+        assert_eq!(claims, [Some(SummaryClaim::Verified); 2]);
         drop(stream);
         retained
     });
@@ -2432,6 +2437,75 @@ fn forward_string_index_reuses_one_retained_payload_backing() {
         (one_payload - slack..=one_payload + slack).contains(&growth),
         "retained growth {growth}, expected one backing of {one_payload} bytes"
     );
+}
+
+/// An admitted pack index retires the member prefix while leaving later
+/// members available, and the last member retires the remaining directory.
+#[test]
+fn forward_string_indexes_release_compared_pack_members() {
+    use purrdf_gts::v2::{PackMember, PayloadReuse};
+
+    let bodies: Vec<_> = (0_u32..1024).map(u32::to_be_bytes).collect();
+    let members: Vec<_> = bodies
+        .iter()
+        .map(|bytes| PackMember::Blob {
+            bytes,
+            media_type: None,
+        })
+        .collect();
+    let mut writer =
+        SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(8, 128 * 1024)).unwrap();
+    let size = NonZeroUsize::new(bodies.len() * 4).unwrap();
+    let pack = writer.add_pack(&members, size).unwrap();
+    let index = |position, name, member: usize| StringIndex {
+        target_position: position,
+        member: Some(member as u64),
+        target_name: name,
+        target_length: 4,
+        law: SummaryLaw::Candidate,
+        filter: UnitFilter::for_unit(&bodies[member], 7).unwrap(),
+    };
+    let last = bodies.len() - 1;
+    for member in [0, last] {
+        writer
+            .add_string_index(&index(pack.position, pack.members[member], member))
+            .unwrap();
+    }
+    let reused = writer.add_pack(&members, size).unwrap();
+    assert_eq!(writer.reuse_counters().unwrap().reused, 1);
+    writer
+        .add_string_index(&index(reused.position, reused.members[last], last))
+        .unwrap();
+    writer.add_commit().unwrap();
+    let file = writer.into_inner();
+    let last_direct_index = offset_of_nth_frame(&file, STRING_INDEX, 1);
+    let reused_pack = offset_of_nth_frame(&file, FrameType::Pack as u64, 1);
+    let parts = [
+        &file[..last_direct_index],
+        &file[last_direct_index..reused_pack],
+        &file[reused_pack..],
+    ];
+    let mut stream = Stream::new(ReadCapacity::default());
+    for (part, bytes) in parts.into_iter().enumerate() {
+        let mut claim = None;
+        let window = CurrentThreadWindow::open();
+        stream
+            .feed(bytes, |event| {
+                if let Event::Fold(frame) = event
+                    && frame.frame_type == Some(STRING_INDEX)
+                {
+                    claim = frame.findings.index_claim;
+                }
+            })
+            .unwrap();
+        let change = window.close().retained_bytes;
+        assert_eq!(claim, Some(SummaryClaim::Verified));
+        if part == 1 {
+            // The input and backing remain live. The directory of 1024
+            // occurrences accounts for at least 32 bytes per name.
+            assert!(change < -16_384, "retained bytes changed by {change}");
+        }
+    }
 }
 
 /// The claim a string index gets when a damaged item sits before it, so that

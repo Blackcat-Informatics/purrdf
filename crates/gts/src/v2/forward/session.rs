@@ -1405,6 +1405,7 @@ impl EndChain<'_> {
                             (self.ordinal, ordinary, link.effective_identifier),
                             &self.direct.layered(self.base_direct, ordinary),
                         )?;
+                    self.summary_store.retire_unit_frames(&self.summaries);
                 }
                 _ => {}
             }

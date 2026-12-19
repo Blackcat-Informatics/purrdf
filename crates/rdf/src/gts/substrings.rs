@@ -340,7 +340,7 @@ mod tests {
             panic!("the exact-fit request returns one result");
         };
         assert_eq!(result.search.coverage, SubstringCoverage::Incomplete);
-        assert!(result.matches.is_empty());
+        assert_eq!(result.matches, []);
         assert_eq!(
             probe(&[], &requests).unwrap_err().code,
             "gts-substring-request-limit"

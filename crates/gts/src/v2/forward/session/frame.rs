@@ -1009,6 +1009,7 @@ impl Segment {
                 (segment, ordinary, link.effective_identifier),
                 &self.direct.before(ordinary),
             )?;
+            self.summary_store.retire_unit_frames(&self.summaries);
         }
         if fold == FrameFold::NotContent
             && kind == Some(FrameType::SourceIndex)

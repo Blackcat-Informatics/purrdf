@@ -11,10 +11,11 @@
 
 use core::num::NonZeroU64;
 use core::ops::Range;
-use std::collections::TryReserveError;
+use std::collections::{TryReserveError, VecDeque};
 
 use super::filter::{TermKey, TermKeyForm, annotation_digest, literal_digest, position_in};
-use super::{Entries, MembershipEntry, RangeEntry, Typed};
+use super::string_index::Order;
+use super::{Entries, Intervals, MembershipEntry, RangeEntry, Typed};
 use crate::FastMap;
 use crate::v2::link::FrameClass;
 use crate::v2::rdf::dictionary::DictionaryPrefix;
@@ -88,6 +89,9 @@ pub(in crate::v2) struct Store<'b> {
     first_opaque: Option<u64>,
     rows: FastMap<u64, (Vec<Row>, RowScope)>,
     units: FastMap<u64, Units>,
+    /// Forward occurrences need ranges; whole readers keep the smaller
+    /// directory above and leave this map unallocated.
+    forward_units: FastMap<u64, ForwardUnits>,
     /// The records of clear terms, bindings, suppression and blob frames.
     sources: FastMap<u64, super::source_compare::Source>,
     /// The definitions that depend on a by-reference one, by identifier.
@@ -97,16 +101,8 @@ pub(in crate::v2) struct Store<'b> {
     inline: FastMap<u64, Typed>,
     /// Reused across the summaries of this segment.
     digests: DigestCache,
-    /// Where each verified forward occurrence's body lies in a verified
-    /// direct payload, keyed by the occurrence's own position and member.
-    bodies: FastMap<(u64, u64), UnitBody>,
-}
-
-#[derive(Debug)]
-struct UnitBody {
-    origin: u64,
-    kind: FrameType,
-    range: Range<usize>,
+    /// The last string index compared by this forward store.
+    retired_units: Option<Order>,
 }
 
 impl<'b> Store<'b> {
@@ -114,6 +110,7 @@ impl<'b> Store<'b> {
     pub(in crate::v2) fn after(base: &'b Self) -> Self {
         Self {
             base: Some(base),
+            retired_units: base.retired_units,
             ..Self::default()
         }
     }
@@ -145,6 +142,12 @@ impl<'b> Store<'b> {
         self.units
             .get(&position)
             .or_else(|| self.base.and_then(|base| base.units_at(position)))
+    }
+
+    fn forward_units_at(&self, position: u64) -> Option<&ForwardUnits> {
+        self.forward_units
+            .get(&position)
+            .or_else(|| self.base.and_then(|base| base.forward_units_at(position)))
     }
 
     /// Whether a frame before `position` could hide terms or rows.
@@ -213,6 +216,54 @@ pub(in crate::v2) enum Occurrence {
 pub(in crate::v2) enum Units {
     Whole(Occurrence),
     Members(Vec<Occurrence>),
+}
+
+/// The remaining occurrences in a forward frame, with ranges in one direct
+/// payload. A pack retains the original ordinals as its prefix is retired.
+#[derive(Debug)]
+struct ForwardUnits {
+    origin: u64,
+    kind: FrameType,
+    members: ForwardMembers,
+}
+
+type ForwardMember = (Occurrence, Option<Range<usize>>);
+
+#[derive(Debug)]
+enum ForwardMembers {
+    Whole(ForwardMember),
+    Pack {
+        first: u64,
+        remaining: VecDeque<ForwardMember>,
+    },
+}
+
+impl ForwardUnits {
+    fn get(&self, member: u64) -> Option<&ForwardMember> {
+        match &self.members {
+            ForwardMembers::Whole(unit) => (member == 0).then_some(unit),
+            ForwardMembers::Pack { first, remaining } => {
+                remaining.get(usize::try_from(member.checked_sub(*first)?).ok()?)
+            }
+        }
+    }
+
+    fn retire_members(&mut self, through: u64) {
+        let ForwardMembers::Pack { first, remaining } = &mut self.members else {
+            return;
+        };
+        let count = through
+            .saturating_add(1)
+            .saturating_sub(*first)
+            .min(remaining.len() as u64) as usize;
+        *first += count as u64;
+        if count == remaining.len() {
+            // The empty pack still disproves any greater member ordinal.
+            drop(core::mem::take(remaining));
+        } else {
+            drop(remaining.drain(..count));
+        }
+    }
 }
 
 /// The outcome of resolving the target of a `string_index` claim.
@@ -337,30 +388,60 @@ impl Store<'_> {
         position: u64,
         origin: u64,
         kind: FrameType,
-        members: Vec<(Occurrence, Option<Range<usize>>)>,
+        members: Vec<ForwardMember>,
     ) -> Result<(), TryReserveError> {
-        let mut occurrences = Vec::new();
-        occurrences.try_reserve_exact(members.len())?;
-        for (member, (occurrence, range)) in members.into_iter().enumerate() {
-            occurrences.push(occurrence);
-            if let Some(range) = range {
-                self.bodies.try_reserve(1)?;
-                self.bodies.insert(
-                    (position, member as u64),
-                    UnitBody {
-                        origin,
-                        kind,
-                        range,
-                    },
-                );
+        let members = if kind == FrameType::Pack {
+            ForwardMembers::Pack {
+                first: 0,
+                remaining: members.into(),
+            }
+        } else if let Some(unit) = members.into_iter().next() {
+            ForwardMembers::Whole(unit)
+        } else {
+            return Ok(());
+        };
+        let mut units = ForwardUnits {
+            origin,
+            kind,
+            members,
+        };
+        if let Some((target, member)) = self.retired_units {
+            if position < target || (position == target && kind != FrameType::Pack) {
+                return Ok(());
+            }
+            if position == target
+                && let Some(member) = member
+            {
+                units.retire_members(member);
             }
         }
-        if kind == FrameType::Pack {
-            return self.retain_units(position, Units::Members(occurrences));
+        self.forward_units.try_reserve(1)?;
+        self.forward_units.insert(position, units);
+        Ok(())
+    }
+
+    /// Release comparison inputs through an admitted index's target. Direct
+    /// payloads and facts are owned independently. A provisional store can
+    /// retire only its own occurrences.
+    pub(in crate::v2) fn retire_unit_frames(&mut self, intervals: &Intervals) {
+        let Some(admitted) = intervals.string_order else {
+            return;
+        };
+        let (target, member) = admitted;
+        let previous = self.retired_units.replace(admitted);
+        let base = self.base_len();
+        let first = previous.map_or(base, |(position, _)| position.max(base));
+        for position in first..target.min(self.len()) {
+            self.forward_units.remove(&position);
         }
-        match occurrences.first() {
-            Some(occurrence) => self.retain_units(position, Units::Whole(*occurrence)),
-            None => Ok(()),
+        if let Some(units) = self.forward_units.get_mut(&target) {
+            if units.kind == FrameType::Pack {
+                if let Some(member) = member {
+                    units.retire_members(member);
+                }
+            } else {
+                self.forward_units.remove(&target);
+            }
         }
     }
 
@@ -370,16 +451,13 @@ impl Store<'_> {
         claim: &UnitClaim<'_>,
         targets: &'t impl ReferenceTargets,
     ) -> Option<&'t [u8]> {
-        if claim.target < self.base_len() {
-            return self.base?.body(claim, targets);
-        }
-        let body = self
-            .bodies
-            .get(&(claim.target, claim.member.unwrap_or(0)))?;
-        let TargetLookup::Verified(payload) = targets.lookup(body.origin, body.kind as u64) else {
+        let units = self.forward_units_at(claim.target)?;
+        let (_, range) = units.get(claim.member.unwrap_or(0))?;
+        let TargetLookup::Verified(payload) = targets.lookup(units.origin, units.kind as u64)
+        else {
             return None;
         };
-        payload.get(body.range.clone())
+        payload.get(range.clone()?)
     }
 
     /// Resolve the occurrence a claim at ordinary position `index` names.
@@ -393,15 +471,22 @@ impl Store<'_> {
         let occurrence = match (fact.kind, claim.member) {
             (None, _) => return Located::Unverified,
             (Some(FrameType::Blob | FrameType::Chunk), None) | (Some(FrameType::Pack), Some(_)) => {
-                match (self.units_at(claim.target), claim.member) {
-                    (Some(Units::Whole(occurrence)), None) => *occurrence,
-                    (Some(Units::Members(members)), Some(member)) => {
-                        match usize::try_from(member).ok().and_then(|at| members.get(at)) {
-                            Some(occurrence) => *occurrence,
-                            None => return Located::Contradicted,
-                        }
+                if let Some(units) = self.forward_units_at(claim.target) {
+                    match units.get(claim.member.unwrap_or(0)) {
+                        Some((occurrence, _)) => *occurrence,
+                        None => return Located::Contradicted,
                     }
-                    _ => return Located::Unverified,
+                } else {
+                    match (self.units_at(claim.target), claim.member) {
+                        (Some(Units::Whole(occurrence)), None) => *occurrence,
+                        (Some(Units::Members(members)), Some(member)) => {
+                            match usize::try_from(member).ok().and_then(|at| members.get(at)) {
+                                Some(occurrence) => *occurrence,
+                                None => return Located::Contradicted,
+                            }
+                        }
+                        _ => return Located::Unverified,
+                    }
                 }
             }
             _ => return Located::Contradicted,

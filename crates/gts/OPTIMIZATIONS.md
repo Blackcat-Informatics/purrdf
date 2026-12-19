@@ -52,7 +52,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   payload and the checked range of each verified unit, including pack members
   and units reached through stored references. String-index comparison
   resolves those ranges through the same direct payload store as stored
-  references. Substring selection copies the clear units it captures for the
+  references. After comparing an admitted index, the forward read drops
+  occurrence metadata through the index's target in position and member order.
+  It retains later pack members and keeps direct payloads available through
+  segment end. Substring selection copies the clear units it captures for the
   completed result. The read's decoded byte limit bounds the direct payload
   backing. A refused allocation returns an error.
 - **Source index comparison from retained records.** A registry 3 read keeps,
