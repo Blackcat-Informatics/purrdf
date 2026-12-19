@@ -80,7 +80,9 @@ pub use rdf::{
 };
 pub use read::binding_sources::{
     BindingSourceIndex, BindingSourcePlan, BindingSourceProbe, BindingSourceRead, SourceDecision,
+    SourceIndexEntry, SourcePlan,
 };
+pub use read::statement_sources::{StatementComponent, StatementSourceProbe, StatementSourceRead};
 pub use read::summary_read::{SummaryGraphQuery, SummaryGraphScan, SummaryRead, SummaryScanError};
 pub use read::{
     BlobEntry, BudgetResource, BundleCheck, BundleWriteProblem, DetectionCapacity, ExternalBlob,

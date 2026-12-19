@@ -62,17 +62,16 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   segment, released with the segment; a registry earlier than 3 retains
   nothing. A frame decided at the end of the input resolves its term
   identifiers through the settled prefix, so no definition is copied.
-- **Binding-source selection from a whole read.** `BindingSourceRead`
-  retains one directory entry per admitted binding index and borrows its
-  verified posting payload from the immutable image. Terms, tagged referents
-  and blob declarations select occurrences without reading source frame bodies
-  or checking signatures again. External terms admit each reachable definition
-  once against the decoded size and nesting limits. The digest walk reuses
-  component digests and borrows literal annotations from the query. Referent keys
-  stream the wire encoding directly into the posting-key digest. Writers
-  construct term, tagged referent and declaration postings with the same key
-  encoders. Only matching and residual locations are retained within the
-  caller's location limit.
+- **Source selection from a whole read.** `BindingSourceRead` and
+  `StatementSourceRead` retain one directory entry per admitted index of the
+  selected family and borrow its verified posting payload from the immutable
+  image. Probes select occurrences without reading source frame bodies or
+  checking signatures again. External terms admit each reachable definition
+  once against the decoded size and nesting limits, including terms shared
+  across a reifier and graph. The digest walk reuses component digests and
+  borrows literal annotations from the query. Posting comparison and selection
+  share tuple encoders. Only matching and residual locations are retained
+  within the caller's location limit.
   A verified claim with no qualifying signature can prioritize those
   locations. A sealed,
   unverified or unavailable comparison leaves the full interval eligible for

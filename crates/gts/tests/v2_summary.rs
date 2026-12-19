@@ -3352,6 +3352,145 @@ fn binding_source_probes_admit_literal_and_triple_definitions() {
     assert_eq!(plan(&ample, &fold, too_deep).decision, SourceDecision::Scan);
 }
 
+/// The frozen statement index selects the nested target at its immediate slot,
+/// along with reifier, exact target, component and annotation occurrences.
+#[test]
+fn statement_source_probes_select_the_frozen_occurrences() {
+    use purrdf_gts::v2::{
+        Line, SignatureInputs, SourceDecision, StatementComponent, StatementSourceProbe,
+        StatementSourceRead, Term,
+    };
+    use purrdf_hash::hex::decode_32;
+
+    let ReadGraph::Second(graph) = read(SOURCE_ALL, ReadCapacity::default()).unwrap() else {
+        panic!("the fixture is a generation two file");
+    };
+    let mut fold = graph.rdf;
+    let (reifier, target, binding_graph) = fold
+        .lines()
+        .find_map(|line| match line {
+            Line::ReifierBinding([reifier, target], graph) => Some((reifier, target, graph)),
+            _ => None,
+        })
+        .unwrap();
+    let (annotated, predicate, object, annotation_graph) = fold
+        .lines()
+        .find_map(|line| match line {
+            Line::Annotation([reifier, predicate, object], _, graph) => {
+                Some((reifier, predicate, object, graph))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let Some(Term::Triple(components)) = fold.term(target) else {
+        panic!("the reifier binds a quoted triple");
+    };
+    let [subject, relation, nested] = *components;
+    assert!(matches!(fold.term(nested), Some(Term::Triple(_))));
+    let unrelated = fold.intern_term(Term::Iri("urn:unrelated".into())).unwrap();
+
+    let audience = b"example";
+    let limits = ReadLimits::default();
+    let signatures = SignatureInputs::default();
+    let sources =
+        StatementSourceRead::read(SOURCE_ALL, limits, &signatures, None, audience).unwrap();
+    let index = sources.indexes(audience).next().unwrap();
+    assert_eq!(
+        (index.family, index.revision, index.position + 1),
+        (SourceIndexFamily::Statement, 1, 10)
+    );
+    let data = json::read(include_str!("fixtures/v2/P5/source-index.json")).unwrap();
+    let case = data["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["label"].as_str() == Some("all-families"))
+        .unwrap();
+    let frozen = case["result"]["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|plan| plan["item"].as_u64() == Some(10))
+        .unwrap();
+    assert_eq!(
+        index.identifier,
+        decode_32(frozen["plan"][4][1].as_str().unwrap()).unwrap()
+    );
+    assert_eq!(index.first_frame, frozen["plan"][1].as_u64().unwrap());
+    assert_eq!(index.frame_count, frozen["plan"][2].as_u64().unwrap());
+
+    let component = |slot, term| StatementSourceProbe::Component { slot, term };
+    let reifier_rows: &[[u64; 2]] = if (reifier, binding_graph) == (annotated, annotation_graph) {
+        &[[2, 0], [3, 0]]
+    } else {
+        &[[2, 0]]
+    };
+    let tests: &[(StatementSourceProbe, &[[u64; 2]])] = &[
+        (
+            StatementSourceProbe::Reifier {
+                reifier,
+                graph: binding_graph,
+            },
+            reifier_rows,
+        ),
+        (
+            StatementSourceProbe::Reifier {
+                reifier,
+                graph: Some(unrelated),
+            },
+            &[],
+        ),
+        (StatementSourceProbe::Target(target), &[[2, 0]]),
+        (component(StatementComponent::Subject, subject), &[[2, 0]]),
+        (component(StatementComponent::Subject, unrelated), &[]),
+        (
+            component(StatementComponent::Predicate, relation),
+            &[[2, 0]],
+        ),
+        (component(StatementComponent::Object, nested), &[[2, 0]]),
+        (
+            StatementSourceProbe::AnnotationPredicate(predicate),
+            &[[3, 0]],
+        ),
+        (StatementSourceProbe::AnnotationObject(object), &[[3, 0]]),
+    ];
+    for (probe, expected) in tests {
+        let plan = sources
+            .select(
+                index,
+                audience,
+                &fold,
+                *probe,
+                u64::MAX,
+                expected.len() as u64,
+            )
+            .unwrap();
+        assert_eq!(plan.decision, SourceDecision::Order);
+        assert_eq!(plan.locations, *expected);
+        assert_eq!(plan.index_id, Some(index.identifier));
+    }
+    let nested = component(StatementComponent::Object, nested);
+    for (probe, payload, locations) in [
+        (nested, 0, 1),
+        (nested, u64::MAX, 0),
+        (StatementSourceProbe::Target(relation), u64::MAX, 1),
+        (component(StatementComponent::Subject, target), u64::MAX, 1),
+    ] {
+        let scan = sources
+            .select(index, audience, &fold, probe, payload, locations)
+            .unwrap();
+        assert_eq!(scan.decision, SourceDecision::Scan);
+        assert!(scan.locations.is_empty());
+    }
+    let rejected =
+        StatementSourceRead::read(SOURCE_OMITTED, limits, &signatures, None, audience).unwrap();
+    let contradicted = rejected.indexes(audience).next().unwrap();
+    let scan = rejected
+        .select(contradicted, audience, &fold, nested, u64::MAX, 1)
+        .unwrap();
+    assert_eq!(scan.decision, SourceDecision::Scan);
+}
+
 /// The source index claim findings of a whole read, by item position.
 fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {

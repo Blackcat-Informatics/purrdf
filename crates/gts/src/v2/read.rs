@@ -62,6 +62,7 @@ mod report_records;
 mod resync;
 mod sealing;
 mod state;
+pub(super) mod statement_sources;
 pub(super) mod substrings;
 pub(super) mod summary_read;
 mod work;
@@ -402,7 +403,10 @@ pub struct RdfGraph<'a> {
     pub(super) summaries: Vec<super::summary::SummaryEvidence<'a>>,
     substrings: Option<Box<substrings::Substrings<'a>>>,
     summary_rows: Option<Vec<summary_read::SummaryRow>>,
-    binding_sources: Option<Vec<binding_sources::BindingEvidence<'a>>>,
+    source_indexes: Option<(
+        super::SourceIndexFamily,
+        Vec<binding_sources::SourceEvidence<'a>>,
+    )>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -957,7 +961,7 @@ enum SelectionCapture {
     None,
     SummaryRows,
     Substrings,
-    BindingSources,
+    SourceIndexes(super::SourceIndexFamily),
 }
 
 #[derive(Default)]
@@ -1984,7 +1988,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     })?,
                 );
             }
-            SelectionCapture::BindingSources => self.graph.binding_sources = Some(Vec::new()),
+            SelectionCapture::SourceIndexes(family) => {
+                self.graph.source_indexes = Some((family, Vec::new()));
+            }
         }
         Ok(self)
     }
@@ -3214,13 +3220,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             if let Some(substrings) = &mut self.graph.substrings {
                 substrings.authorize(&self.graph.signatures);
             }
-            if let Some(bindings) = &mut self.graph.binding_sources {
-                binding_sources::authorize(bindings, &self.graph.signatures);
+            if let Some((_, sources)) = &mut self.graph.source_indexes {
+                binding_sources::authorize(sources, &self.graph.signatures);
             }
         } else {
             self.graph.substrings = None;
             self.graph.summary_rows = None;
-            self.graph.binding_sources = None;
+            self.graph.source_indexes = None;
         }
         Ok(self.graph)
     }
@@ -4588,19 +4594,20 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             self.graph
                 .record_content_finding(offset, FrameRecordFinding::SourceIndex)?;
         }
-        if family == super::SourceIndexFamily::Binding as u64
-            && let (Some(bindings), Some(identifier)) =
-                (&mut self.graph.binding_sources, identifier)
+        if let (Some((captured_family, sources)), Some(identifier)) =
+            (&mut self.graph.source_indexes, identifier)
+            && *captured_family as u64 == family
         {
             let bytes = frame.read_field(FrameField::Payload).bytes()?;
-            if let Some(evidence) = binding_sources::BindingEvidence::admitted(
+            if let Some(evidence) = binding_sources::SourceEvidence::admitted(
                 (segment.file_ordinal, position, offset, identifier),
+                *captured_family,
                 content,
                 interval,
                 bytes,
                 claim,
             ) {
-                super::fields::push(bindings, evidence)?;
+                super::fields::push(sources, evidence)?;
             }
         }
         Ok(())

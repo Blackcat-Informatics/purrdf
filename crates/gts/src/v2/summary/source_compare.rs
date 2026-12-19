@@ -255,23 +255,49 @@ pub fn binding_term_key(term: &[u8; DIGEST_LENGTH]) -> [u8; DIGEST_LENGTH] {
     tuple_key(&[Part::Text("term"), Part::Bytes(term)])
 }
 
+/// The fields of a revision one statement posting.
+pub(in crate::v2) enum StatementKey<'a> {
+    Reifier(&'a [u8], &'a [u8; DIGEST_LENGTH]),
+    Target(&'a [u8; DIGEST_LENGTH]),
+    Component(u64, &'a [u8; DIGEST_LENGTH]),
+    AnnotationPredicate(&'a [u8; DIGEST_LENGTH]),
+    AnnotationObject(&'a [u8; DIGEST_LENGTH]),
+}
+
+impl StatementKey<'_> {
+    pub(in crate::v2) fn digest(self) -> [u8; DIGEST_LENGTH] {
+        match self {
+            Self::Reifier(graph, reifier) => {
+                tuple_key(&[Part::Text("r"), Part::Bytes(graph), Part::Bytes(reifier)])
+            }
+            Self::Target(term) => tuple_key(&[Part::Text("target"), Part::Bytes(term)]),
+            Self::Component(index, term) => {
+                tuple_key(&[Part::Text("part"), Part::Uint(index), Part::Bytes(term)])
+            }
+            Self::AnnotationPredicate(term) => tuple_key(&[Part::Text("ap"), Part::Bytes(term)]),
+            Self::AnnotationObject(term) => tuple_key(&[Part::Text("ao"), Part::Bytes(term)]),
+        }
+    }
+}
+
 /// Admit the reachable external term definitions before hashing them (P7-78c).
-pub(in crate::v2) fn external_binding_term_key(
+pub(in crate::v2) fn external_term_digests<const N: usize>(
     fold: &RdfFold,
-    root: TermId,
+    roots: [Option<TermId>; N],
     segment: u64,
     limits: ReadLimits,
-) -> Result<Option<[u8; DIGEST_LENGTH]>, TryReserveError> {
-    // The key is ["term", D(term)]. External definitions have no copied prefixes.
+    tuple_bytes: u64,
+) -> Result<Option<[Option<[u8; DIGEST_LENGTH]>; N]>, TryReserveError> {
+    // External definitions have no copied prefixes.
     let decoded = u128::from(limits.second_generation.payload.decoded_bytes_per_frame);
-    let Some(mut remaining) = decoded.checked_sub(40) else {
+    let Some(mut remaining) = decoded.checked_sub(u128::from(tuple_bytes)) else {
         return Ok(None);
     };
     let nesting = limits.second_generation_nesting_depth.min(NESTING_LIMIT);
     let mut seen = FastSet::default();
     let mut pending = Vec::new();
-    pending.try_reserve(1)?;
-    pending.push((root, 1));
+    pending.try_reserve(N)?;
+    pending.extend(roots.iter().flatten().map(|&root| (root, 1)));
     let string = |len: usize| super::head_length_wide(len as u128) + len as u128;
     while let Some((id, depth)) = pending.pop() {
         // Each definition is an array whose fields stand one level deeper.
@@ -306,11 +332,17 @@ pub(in crate::v2) fn external_binding_term_key(
         seen.try_reserve(1)?;
         seen.insert(id);
     }
-    match Digests::of_external(fold, root) {
-        Ok(digest) => Ok(Some(binding_term_key(&digest))),
-        Err(Unavailable) => Ok(None),
-        Err(ComparisonError::Resource(error)) => Err(error),
+    let mut digests = Digests::external(fold);
+    let mut resolved = [None; N];
+    for (term, result) in roots.into_iter().zip(&mut resolved) {
+        let Some(term) = term else { continue };
+        match digests.of(term) {
+            Ok(digest) => *result = Some(digest),
+            Err(Unavailable) => return Ok(None),
+            Err(ComparisonError::Resource(error)) => return Err(error),
+        }
     }
+    Ok(Some(resolved))
 }
 
 /// The revision one binding posting key for an exact tagged P3 referent.
@@ -394,23 +426,15 @@ impl Derivation<'_, '_> {
                     };
                     let components = *components;
                     self.push(
-                        &tuple_key(&[Part::Text("r"), Part::Bytes(&graph), Part::Bytes(&reifier)]),
+                        &StatementKey::Reifier(&graph, &reifier).digest(),
                         position,
                         ordinal,
                     )?;
-                    self.push(
-                        &tuple_key(&[Part::Text("target"), Part::Bytes(&target)]),
-                        position,
-                        ordinal,
-                    )?;
+                    self.push(&StatementKey::Target(&target).digest(), position, ordinal)?;
                     for (index, component) in components.into_iter().enumerate() {
                         let component = self.digest(component)?;
                         self.push(
-                            &tuple_key(&[
-                                Part::Text("part"),
-                                Part::Uint(index as u64),
-                                Part::Bytes(&component),
-                            ]),
+                            &StatementKey::Component(index as u64, &component).digest(),
                             position,
                             ordinal,
                         )?;
@@ -420,17 +444,17 @@ impl Derivation<'_, '_> {
                     let graph = self.graph(graph)?;
                     let (reifier, p, o) = (self.digest(reifier)?, self.digest(p)?, self.digest(o)?);
                     self.push(
-                        &tuple_key(&[Part::Text("r"), Part::Bytes(&graph), Part::Bytes(&reifier)]),
+                        &StatementKey::Reifier(&graph, &reifier).digest(),
                         position,
                         ordinal,
                     )?;
                     self.push(
-                        &tuple_key(&[Part::Text("ap"), Part::Bytes(&p)]),
+                        &StatementKey::AnnotationPredicate(&p).digest(),
                         position,
                         ordinal,
                     )?;
                     self.push(
-                        &tuple_key(&[Part::Text("ao"), Part::Bytes(&o)]),
+                        &StatementKey::AnnotationObject(&o).digest(),
                         position,
                         ordinal,
                     )?;
@@ -766,8 +790,8 @@ fn walk_postings(
     fields.finish().map_err(|_| Unavailable)
 }
 
-/// Select the matching and residual locations of one verified binding payload.
-pub(in crate::v2) fn binding_locations(
+/// Select the matching and residual locations of a verified digest-key payload.
+pub(in crate::v2) fn source_locations(
     payload: &[u8],
     key: &[u8; DIGEST_LENGTH],
     limit: u64,

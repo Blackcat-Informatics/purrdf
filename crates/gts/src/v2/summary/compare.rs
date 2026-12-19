@@ -675,13 +675,10 @@ impl<'a> Digests<'a> {
         }
     }
 
-    pub(super) fn of_external(
-        fold: &'a RdfFold,
-        term: TermId,
-    ) -> Result<[u8; 32], ComparisonError> {
+    pub(super) fn external(fold: &'a RdfFold) -> Self {
         let mut digests = Self::new(fold, None);
         digests.borrowed_languages = Some(FastMap::default());
-        digests.of(term)
+        digests
     }
 
     pub(super) fn of(&mut self, term: TermId) -> Result<[u8; 32], ComparisonError> {
