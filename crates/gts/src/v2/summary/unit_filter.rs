@@ -129,7 +129,21 @@ impl core::fmt::Display for UnitFilterError {
     }
 }
 
-impl std::error::Error for UnitFilterError {}
+impl std::error::Error for UnitFilterError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Allocation(error) => Some(error),
+            Self::Construction => None,
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for UnitFilterError {
+    purrdf_hash::error_visit! {
+        Allocation(error) => "gts-v2-unit-filter-allocation" { "cause" => Cause(error) },
+        Construction => "gts-v2-unit-filter-construction" {},
+    }
+}
 
 /// The seeds the construction tries after the caller's, each a larger filter
 /// every fourth attempt.

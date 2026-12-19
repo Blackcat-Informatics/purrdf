@@ -1878,6 +1878,173 @@ fn a_range_operand_outside_its_wire_kind_requires_a_full_scan() {
 
 const TEXT: &[u8] = b"the quick brown fox jumps over the lazy dog";
 
+/// Both content indexes describe the actual occurrence in the compressed,
+/// signed segment. Closing verifies and its parity restores the original bytes.
+#[test]
+fn the_indexed_blob_writer_composes_compression_signing_and_recovery() {
+    use purrdf_gts::cose::{SigningKeyRef, composite};
+    use purrdf_gts::v2::{
+        BlobIndex, BlobIndexes, BlobSegmentOptions, CompositeSigning, FrameCompression, HeldKey,
+        SignatureInputs, StoredState, write_indexed_blob_segment,
+    };
+
+    let bytes = TEXT.repeat(256);
+    let signer = composite::SigningKey::from_bytes(&[42; 64]).unwrap();
+    let signers = [SigningKeyRef::Composite(&signer)];
+    let emit = |indexes| {
+        write_indexed_blob_segment(
+            &bytes,
+            Vec::new(),
+            BlobSegmentOptions {
+                media_type: Some("text/plain"),
+                compression: Some(FrameCompression::level(3).unwrap()),
+                indexes,
+                law: SummaryLaw::ExclusionAttested,
+                signers: &signers,
+                signing: CompositeSigning::Deterministic,
+                parity: true,
+            },
+        )
+        .unwrap()
+    };
+    let file = emit(BlobIndexes::AllApplicable);
+    let pair = [BlobIndex::Declaration, BlobIndex::Substring];
+    assert_eq!(file, emit(BlobIndexes::Explicit(&pair)));
+
+    let ReadGraph::Second(untrusted) = read(&file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file");
+    };
+    let key_id = untrusted.signatures[0].checks[0].key_id;
+    let public = signer.verifying_key().to_bytes();
+    let inputs = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            key_id,
+            algorithm: 2,
+            public_key: &public,
+        }],
+    );
+    let ReadGraph::Second(graph) =
+        read_with_signature_inputs(&file, ReadCapacity::default(), &inputs).unwrap()
+    else {
+        panic!("a generation 2 file");
+    };
+    let [blob] = graph.blobs.as_slice() else {
+        panic!("one verified blob");
+    };
+    assert_eq!(blob.media_type.as_deref(), Some("text/plain"));
+    assert_eq!(blob.bytes.as_ref(), bytes);
+    let payload = graph
+        .frame_wire
+        .iter()
+        .find(|frame| frame.frame_type == Some(FrameType::Blob as u64))
+        .unwrap();
+    assert_eq!(payload.stored, Some(StoredState::Matches));
+    assert!(payload.payload_length < bytes.len() as u64);
+    let indexes: Vec<_> = graph
+        .frame_wire
+        .iter()
+        .filter(|frame| matches!(frame.frame_type, Some(25 | 26)))
+        .collect();
+    assert!(
+        indexes
+            .iter()
+            .map(|frame| frame.frame_type)
+            .eq([Some(25), Some(26)])
+    );
+    for frame in indexes {
+        let item = Item::first(&file[frame.offset..]).unwrap().unwrap();
+        let wire = item.frame().unwrap().unwrap();
+        assert_eq!(wire.field(FrameField::Storage), &[0x81, 1]);
+        assert_eq!(
+            graph
+                .frame_content_findings(frame.segment, frame.position)
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+    let check = &graph.signatures[0].checks[0];
+    assert!(check.authenticated && check.coverage_first == 0 && check.coverage_end >= 3);
+    let [index] = graph.index_checks.as_slice() else {
+        panic!("one closing index");
+    };
+    assert!(graph.frame_wire.iter().any(|frame| {
+        frame.offset == index.offset && frame.frame_type == Some(FrameType::StructuralIndex as u64)
+    }));
+    let prefix = index.prefix.as_ref().unwrap();
+    assert!(prefix.head_matches && prefix.root_matches && prefix.type_runs_match);
+    assert_eq!(graph.index_storage_findings, []);
+
+    let mut claims = Vec::new();
+    Stream::new(ReadCapacity::default())
+        .feed(&file, |event| {
+            if let Event::Fold(frame) = event
+                && matches!(frame.frame_type, Some(25 | 26))
+            {
+                claims.push(frame.findings.index_claim);
+            }
+        })
+        .unwrap();
+    assert_eq!(claims, [Some(SummaryClaim::Verified); 2]);
+
+    let item = Item::first(&file[payload.offset..]).unwrap().unwrap();
+    let frame = item.frame().unwrap().unwrap();
+    let stored = frame.field(FrameField::Payload);
+    let last = stored.as_ptr().addr() - file.as_ptr().addr() + stored.len() - 1;
+    let mut damaged = file.clone();
+    damaged[last] ^= 1;
+    let ReadGraph::Second(repaired) = read(&damaged, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file");
+    };
+    assert_eq!(repaired.repaired.as_deref(), Some(file.as_slice()));
+}
+
+/// A repeated index request fails before the opener. Selecting it once writes
+/// just that content index, and the empty signer and parity choices stay in effect.
+#[test]
+fn the_indexed_blob_writer_rejects_duplicate_selection_before_writing() {
+    use purrdf_gts::v2::{
+        BlobIndex, BlobIndexes, BlobSegmentOptions, CompositeSigning, write_indexed_blob_segment,
+    };
+
+    let options = |indexes| BlobSegmentOptions {
+        media_type: None,
+        compression: None,
+        indexes,
+        law: SummaryLaw::Candidate,
+        signers: &[],
+        signing: CompositeSigning::Deterministic,
+        parity: false,
+    };
+    let mut file = Vec::new();
+    assert!(matches!(
+        write_indexed_blob_segment(
+            TEXT,
+            &mut file,
+            options(BlobIndexes::Explicit(&[BlobIndex::Substring; 2])),
+        ),
+        Err(SegmentWriteError::DuplicateBlobIndex(BlobIndex::Substring))
+    ));
+    assert_eq!(file, [] as [u8; 0]);
+    write_indexed_blob_segment(
+        TEXT,
+        &mut file,
+        options(BlobIndexes::Explicit(&[BlobIndex::Substring])),
+    )
+    .unwrap();
+    let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file");
+    };
+    assert!(graph.frame_wire.iter().map(|frame| frame.frame_type).eq([
+        Some(FrameType::Blob as u64),
+        Some(FrameType::StringIndex as u64),
+        Some(FrameType::Commit as u64),
+        Some(FrameType::StructuralIndex as u64),
+    ]));
+    assert!(graph.signatures.is_empty());
+}
+
 /// The whole read's findings and the forward read's claim for the one string
 /// index of a segment with the blob `TEXT` at position 0 and a commit at
 /// position 1, whose binding and filter the arguments set.

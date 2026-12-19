@@ -110,18 +110,19 @@ pub use terms::{
     TermReservation, TermText, TermsHeader, TypedValue, ValueReference,
 };
 pub use writer::{
-    AppendOutcome, CanonicalBlob, CheckedAppend, CheckedAppendError, CoSignError, Compaction,
-    CompactionOutcome, CompactionStop, CompositeSigning, CompressionLevelError, ContainerBlob,
-    ContainerExportCommits, ContainerWriteError, DedicatedAppend, DisplacedAppend,
-    FilesAppendError, FilesBlob, FilesWriteProblem, FilterLayout, FrameCompression, FramePosition,
-    LiveLine, LiveTerm, Membership, OrphanClose, OrphanCloseError, PackMember, PackWritten,
-    PayloadReuse, PostingGroup, ReuseCounters, ReuseRetained, SegmentSummary, SegmentWriteError,
-    SegmentWriter, SignatureWriteError, SourceIndex, SourceIndexFamily, StringIndex, SummaryBound,
-    SummaryLaw, TermHandle, TermTableBound, ValueRange, append_checked, append_checked_with,
+    AppendOutcome, BlobIndex, BlobIndexes, BlobSegmentOptions, CanonicalBlob, CheckedAppend,
+    CheckedAppendError, CoSignError, Compaction, CompactionOutcome, CompactionStop,
+    CompositeSigning, CompressionLevelError, ContainerBlob, ContainerExportCommits,
+    ContainerWriteError, DedicatedAppend, DisplacedAppend, FilesAppendError, FilesBlob,
+    FilesWriteProblem, FilterLayout, FrameCompression, FramePosition, LiveLine, LiveTerm,
+    Membership, OrphanClose, OrphanCloseError, PackMember, PackWritten, PayloadReuse, PostingGroup,
+    ReuseCounters, ReuseRetained, SegmentSummary, SegmentWriteError, SegmentWriter,
+    SignatureWriteError, SourceIndex, SourceIndexFamily, StringIndex, SummaryBound, SummaryLaw,
+    TermHandle, TermTableBound, ValueRange, append_checked, append_checked_with,
     append_container_export, append_cosigned_commit, append_cosigned_commit_with_mode,
     append_dedicated_checked, append_files_segment, close_orphan, compact, compact_segment,
-    compact_with, rdf_segment_bytes, write_canonical_segment, write_indexed_rdf_segment,
-    write_live_indexed_rdf_segment, write_rdf_segment,
+    compact_with, rdf_segment_bytes, write_canonical_segment, write_indexed_blob_segment,
+    write_indexed_rdf_segment, write_live_indexed_rdf_segment, write_rdf_segment,
 };
 
 /// The reason a wire value violates the GTS v2 grammar.

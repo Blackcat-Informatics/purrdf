@@ -34,6 +34,7 @@ mod dictionary;
 mod files;
 mod index;
 mod index_frames;
+mod indexed_blob;
 mod live_terms;
 mod orphan;
 mod packs;
@@ -67,6 +68,7 @@ pub(super) use dictionary::Dictionary;
 pub use files::{FilesAppendError, FilesBlob, FilesWriteProblem, append_files_segment};
 pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
 pub use index_frames::{PostingGroup, SourceIndex, SourceIndexFamily, StringIndex};
+pub use indexed_blob::{BlobIndex, BlobIndexes, BlobSegmentOptions, write_indexed_blob_segment};
 pub use live_terms::{LiveLine, LiveTerm, TermHandle, TermTableBound};
 pub use orphan::{OrphanClose, OrphanCloseError, close_orphan};
 pub use packs::{PackMember, PackWritten};
@@ -171,6 +173,10 @@ pub enum SegmentWriteError {
     /// The summary, string index or source index violates a rule that a
     /// reader judges at admission: an interval, a bound, an order or a field.
     Summary(super::WireError),
+    /// The same kind of index was requested more than once for a single blob.
+    DuplicateBlobIndex(BlobIndex),
+    /// The requested substring filter could not be constructed.
+    UnitFilter(super::UnitFilterError),
 }
 
 impl fmt::Display for SegmentWriteError {
@@ -231,6 +237,8 @@ impl fmt::Display for SegmentWriteError {
                 "a GTS v2 summary or index frame needs a segment whose opener declares registry version 3",
             ),
             Self::Summary(error) => write!(f, "the GTS v2 summary or index frame is refused ({error})"),
+            Self::DuplicateBlobIndex(index) => write!(f, "the GTS v2 blob {} index was requested more than once", index.name()),
+            Self::UnitFilter(error) => error.fmt(f),
             Self::DistributionSize {
                 frame_type,
                 field,
@@ -251,6 +259,7 @@ impl std::error::Error for SegmentWriteError {
             Self::Signature(error) => Some(error),
             Self::TermTime(error) => Some(error),
             Self::Summary(error) => Some(error),
+            Self::UnitFilter(error) => Some(error),
             Self::Files(error) => Some(error),
             Self::Bundle(error) => Some(error),
             Self::ReferenceTerm(error) => Some(error),
@@ -265,6 +274,7 @@ impl std::error::Error for SegmentWriteError {
             | Self::TermTimeRange { .. }
             | Self::Closed
             | Self::DuplicateBlob(_)
+            | Self::DuplicateBlobIndex(_)
             | Self::ClosingIndexAbsent
             | Self::UncoveredContent { .. }
             | Self::ReuseElection
@@ -316,6 +326,8 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         ReuseElection => "gts-v2-payload-reuse-election" {},
         SummaryRegistry => "gts-v2-summary-registry" {},
         Summary(cause) => "gts-v2-summary-refused" { "cause" => Cause(cause) },
+        DuplicateBlobIndex(index) => "gts-v2-duplicate-blob-index" { "index" => Text(index.name()) },
+        UnitFilter(cause) => "gts-v2-unit-filter" { "cause" => Cause(cause) },
         DistributionSize { frame_type, field, length } => "gts-v2-distribution-size" {
             "frame_type" => Unsigned(*frame_type as u128),
             "field" => Unsigned(*field as u128),

@@ -218,6 +218,7 @@ enum Part<'a> {
     Uint(u64),
     /// An already encoded value.
     Encoded(&'a [u8]),
+    BlobName(&'a [u8; DIGEST_LENGTH]),
 }
 
 fn tuple_key(parts: &[Part<'_>]) -> [u8; 32] {
@@ -230,9 +231,14 @@ fn tuple_key(parts: &[Part<'_>]) -> [u8; 32] {
             Part::Bytes(bytes) => head::write_bytes(&mut sink, bytes),
             Part::Uint(value) => head::write_head(&mut sink, head::UNSIGNED, value),
             Part::Encoded(bytes) => io::Write::write_all(&mut sink, bytes),
+            Part::BlobName(digest) => crate::v2::references::write_blob_name(&mut sink, digest),
         };
     }
     sink.0.finalize()
+}
+
+pub(in crate::v2) fn blob_declaration_key(digest: &[u8; DIGEST_LENGTH]) -> [u8; 32] {
+    tuple_key(&[Part::Text("decl"), Part::BlobName(digest)])
 }
 
 /// A posting: the key, the ordinary position and the ordinal in the frame.
@@ -455,13 +461,7 @@ impl Derivation<'_, '_> {
 
     fn blobs(&mut self, position: u64, names: &[(u64, [u8; DIGEST_LENGTH])]) -> Comparison<()> {
         for (ordinal, digest) in names {
-            let mut name = Vec::new();
-            crate::v2::references::write_blob_name(&mut name, digest).map_err(|_| Unavailable)?;
-            self.push(
-                &tuple_key(&[Part::Text("decl"), Part::Encoded(&name)]),
-                position,
-                *ordinal,
-            )?;
+            self.push(&blob_declaration_key(digest), position, *ordinal)?;
         }
         Ok(())
     }
