@@ -9,10 +9,9 @@ use std::borrow::Cow;
 
 use std::collections::TryReserveError;
 
-use purrdf_lex::allocation::try_boxed;
-
 use super::{
-    GraphReader, InitialReadEvidence, Segment, Unit, VerifiedBlob, read_with_observations,
+    GraphReader, InitialReadEvidence, Segment, SelectionCapture, Unit, VerifiedBlob,
+    read_with_observations,
 };
 use crate::v2::fields::{Fields, push};
 use crate::v2::summary::{
@@ -156,7 +155,7 @@ impl<'a> WholeSubstringRead<'a> {
             retained_units: Vec::new(),
         };
         let observations = InitialReadEvidence {
-            substrings: true,
+            selection: SelectionCapture::Substrings,
             ..InitialReadEvidence::default()
         };
         if let ReadGraph::Second(mut graph) =
@@ -618,21 +617,6 @@ impl<'a> GraphReader<'a, '_> {
                 .get(*index)
                 .map(Cow::as_ref),
         }
-    }
-
-    #[expect(
-        clippy::result_large_err,
-        reason = "preserve the native allocation cause without another allocation"
-    )]
-    pub(super) fn with_substrings(mut self, enabled: bool) -> Result<Self, ReadError> {
-        if enabled {
-            self.graph.substrings =
-                Some(try_boxed(Substrings::default()).map_err(|error| ReadError {
-                    offset: 0,
-                    failure: error.into(),
-                })?);
-        }
-        Ok(self)
     }
 
     pub(super) fn compare_string_index(

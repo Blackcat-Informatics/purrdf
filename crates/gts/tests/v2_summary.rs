@@ -1883,8 +1883,9 @@ const TEXT: &[u8] = b"the quick brown fox jumps over the lazy dog";
 fn the_indexed_blob_writer_composes_compression_signing_and_recovery() {
     use purrdf_gts::cose::{SigningKeyRef, composite};
     use purrdf_gts::v2::{
-        BlobIndex, BlobIndexes, BlobSegmentOptions, CompositeSigning, FrameCompression, HeldKey,
-        SignatureInputs, StoredState, write_indexed_blob_segment,
+        BindingSourceProbe, BindingSourceRead, BlobIndex, BlobIndexes, BlobSegmentOptions,
+        CompositeSigning, FrameCompression, HeldKey, SignatureInputs, SourceDecision, StoredState,
+        write_indexed_blob_segment,
     };
 
     let bytes = TEXT.repeat(256);
@@ -1933,6 +1934,20 @@ fn the_indexed_blob_writer_composes_compression_signing_and_recovery() {
     };
     assert_eq!(blob.media_type.as_deref(), Some("text/plain"));
     assert_eq!(blob.bytes.as_ref(), bytes);
+    let bindings =
+        BindingSourceRead::read(&file, ReadLimits::default(), &inputs, None, b"example").unwrap();
+    let binding = bindings.indexes(b"example").next().unwrap();
+    let plan = bindings
+        .select(
+            binding,
+            b"example",
+            BindingSourceProbe::Declaration(&blob.name.digest),
+            u64::MAX,
+            1,
+        )
+        .unwrap();
+    assert_eq!(plan.decision, SourceDecision::Restrict);
+    assert_eq!(plan.locations, [[0, 0]]);
     let payload = graph
         .frame_wire
         .iter()
@@ -2814,6 +2829,114 @@ fn whole_substrings_reopen_the_compacted_image() {
 const SOURCE_ALL: &[u8] = include_bytes!("fixtures/v2/P5/source-index.all.bin");
 const SOURCE_ERRORS: &[u8] = include_bytes!("fixtures/v2/P5/source-index.errors.bin");
 const SOURCE_OMITTED: &[u8] = include_bytes!("fixtures/v2/P5/source-index.omitted.bin");
+
+/// The frozen family one term probe proves all three plan decisions.
+#[test]
+fn binding_source_plans_require_complete_and_authorized_evidence() {
+    use purrdf_gts::v2::{
+        BindingSourceProbe, BindingSourceRead, HeldKey, SignatureInputs, SourceDecision,
+    };
+    use purrdf_hash::hex::{decode, decode_32};
+
+    let data = json::read(include_str!("fixtures/v2/P5/source-index.json")).unwrap();
+    let cases = data["cases"].as_array().unwrap();
+    let named = |label| {
+        cases
+            .iter()
+            .find(|case| case["label"].as_str() == Some(label))
+            .unwrap()
+    };
+    let clear = named("all-families");
+    let author = &clear["read"]["held_keys"][0];
+    let key_id = decode_32(author[0].as_str().unwrap()).unwrap();
+    let public_key = decode(author[2].as_str().unwrap()).unwrap();
+    let trust = |trusted| {
+        SignatureInputs::new(
+            trusted,
+            vec![HeldKey {
+                key_id,
+                algorithm: author[1].as_u64().unwrap(),
+                public_key: &public_key,
+            }],
+        )
+    };
+    let limits = ReadLimits::default();
+    let audience = b"example";
+    let test = BindingSourceProbe::TermIri("urn:s");
+    let expected = &clear["result"]["plans"][0]["plan"];
+    assert_eq!(
+        TermKey::Iri("urn:s").digest(),
+        decode_32(clear["result"]["plans"][0]["test"][1].as_str().unwrap()).unwrap()
+    );
+    let trusted =
+        BindingSourceRead::read(SOURCE_ALL, limits, &trust(vec![key_id]), None, audience).unwrap();
+    let untrusted =
+        BindingSourceRead::read(SOURCE_ALL, limits, &trust(vec![]), None, audience).unwrap();
+    let index = trusted.indexes(audience).next().unwrap();
+    let payload_bytes = fixture_frame(SOURCE_ALL, FrameType::SourceIndex)
+        .payload
+        .len() as u64;
+    let restrict = trusted
+        .select(index, audience, test, payload_bytes, 2)
+        .unwrap();
+    let order = untrusted
+        .select(index, audience, test, u64::MAX, 2)
+        .unwrap();
+    let identifier = decode_32(expected[4][1].as_str().unwrap()).unwrap();
+    assert_eq!(restrict.decision, SourceDecision::Restrict);
+    assert_eq!(order.decision, SourceDecision::Order);
+    assert_eq!(restrict.signer, Some(key_id));
+    assert_eq!(order.signer, None);
+    for plan in [&restrict, &order] {
+        assert_eq!(plan.index_id, Some(identifier));
+        assert_eq!(plan.first_frame, expected[1].as_u64().unwrap());
+        assert_eq!(plan.frame_count, expected[2].as_u64().unwrap());
+        assert!(
+            plan.locations.iter().copied().eq(expected[3]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|location| [location[0].as_u64().unwrap(), location[1].as_u64().unwrap()]))
+        );
+    }
+
+    let sealed_case = named("sealed-prefix");
+    assert_eq!(sealed_case["result"]["plan"][0].as_str(), Some("scan"));
+    assert_eq!(
+        TermKey::Iri("urn:s").digest(),
+        decode_32(sealed_case["test"][1].as_str().unwrap()).unwrap()
+    );
+    let sealed = BindingSourceRead::read(
+        include_bytes!("fixtures/v2/P5/source-index.sealed.bin"),
+        limits,
+        &SignatureInputs::default(),
+        None,
+        audience,
+    )
+    .unwrap();
+    let sealed_position = sealed_case["result"]["item"].as_u64().unwrap() - 1;
+    let sealed_index = sealed
+        .indexes(audience)
+        .find(|entry| entry.position == sealed_position)
+        .unwrap();
+    for scan in [
+        sealed
+            .select(sealed_index, audience, test, u64::MAX, u64::MAX)
+            .unwrap(),
+        trusted.select(index, audience, test, u64::MAX, 1).unwrap(),
+        trusted
+            .select(index, audience, test, payload_bytes - 1, u64::MAX)
+            .unwrap(),
+        trusted
+            .select(index, b"other", test, u64::MAX, u64::MAX)
+            .unwrap(),
+    ] {
+        assert_eq!(scan.decision, SourceDecision::Scan);
+        assert_eq!((scan.first_frame, scan.frame_count), (0, 0));
+        assert_eq!(scan.locations, [] as [[u64; 2]; 0]);
+        assert_eq!((scan.index_id, scan.signer), (None, None));
+    }
+}
 
 /// The source index claim findings of a whole read, by item position.
 fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {

@@ -17,7 +17,6 @@ use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError};
 
 use super::canonical::{ReadContentLabelling, ReadLabellingError};
-use super::fields::Fields;
 use super::forward::{FrameFold, OpaqueReason, OpenerState};
 use super::index::{IndexContent, PredicateCounts, StorageIndex};
 use super::parity::{ParityResumption, ParityStream};
@@ -54,6 +53,7 @@ mod orphan;
 mod outcome;
 mod own_segment;
 pub(super) use orphan::read_for_orphan_close;
+pub(super) mod binding_sources;
 mod references;
 pub(in crate::v2) mod report_file;
 mod report_frame;
@@ -402,6 +402,7 @@ pub struct RdfGraph<'a> {
     pub(super) summaries: Vec<super::summary::SummaryEvidence<'a>>,
     substrings: Option<Box<substrings::Substrings<'a>>>,
     summary_rows: Option<Vec<summary_read::SummaryRow>>,
+    binding_sources: Option<Vec<binding_sources::BindingEvidence<'a>>>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -950,10 +951,18 @@ fn evaluate_bundle<'a>(
     Ok(result)
 }
 
+#[derive(Clone, Copy, Default)]
+enum SelectionCapture {
+    #[default]
+    None,
+    SummaryRows,
+    Substrings,
+    BindingSources,
+}
+
 #[derive(Default)]
 struct InitialReadEvidence<'a> {
-    substrings: bool,
-    summary_rows: bool,
+    selection: SelectionCapture,
     first_item_bytes: Option<usize>,
     recovery: Option<(FileFinding, CandidateRefusal)>,
     source_failure: Option<SourceReadFailure>,
@@ -1461,8 +1470,7 @@ fn read_whole_graph<'a>(
             .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
             .with_closing_read(evidence.closing_read)
-            .with_substrings(evidence.substrings)?
-            .with_summary_rows(evidence.summary_rows)
+            .with_selection(evidence.selection)?
             .recover_initial(error, None, evidence)
             .map(ReadGraph::Second);
         }
@@ -1509,8 +1517,7 @@ fn read_whole_graph<'a>(
             .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
             .with_closing_read(evidence.closing_read)
-            .with_substrings(evidence.substrings)?
-            .with_summary_rows(evidence.summary_rows)
+            .with_selection(evidence.selection)?
             .read_first(opener, generation, evidence)
             .map(ReadGraph::Second)
         }
@@ -1961,6 +1968,27 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     }
 
     /// Give the file the cryptographic credit its read has left.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve the native allocation cause without another allocation"
+    )]
+    fn with_selection(mut self, capture: SelectionCapture) -> Result<Self, ReadError> {
+        match capture {
+            SelectionCapture::None => {}
+            SelectionCapture::SummaryRows => self.graph.summary_rows = Some(Vec::new()),
+            SelectionCapture::Substrings => {
+                self.graph.substrings = Some(
+                    try_boxed(substrings::Substrings::default()).map_err(|error| ReadError {
+                        offset: 0,
+                        failure: error.into(),
+                    })?,
+                );
+            }
+            SelectionCapture::BindingSources => self.graph.binding_sources = Some(Vec::new()),
+        }
+        Ok(self)
+    }
+
     fn with_cryptographic_credit(mut self, units: u64) -> Self {
         self.cryptographic = Credit::new(units, self.signature_inputs.stop());
         self.cryptographic_initial = units;
@@ -3186,9 +3214,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             if let Some(substrings) = &mut self.graph.substrings {
                 substrings.authorize(&self.graph.signatures);
             }
+            if let Some(bindings) = &mut self.graph.binding_sources {
+                binding_sources::authorize(bindings, &self.graph.signatures);
+            }
         } else {
             self.graph.substrings = None;
             self.graph.summary_rows = None;
+            self.graph.binding_sources = None;
         }
         Ok(self.graph)
     }
@@ -4322,9 +4354,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 ) {
                     None if kind == FrameType::SourceIndex => {
                         self.compare_source_index(
-                            frame.read_field(FrameField::Content),
+                            &frame,
                             &payload,
-                            (offset, position),
+                            (offset, position, checked.frame.link.effective_identifier),
                             segment,
                         )?;
                     }
@@ -4535,11 +4567,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     /// the family and interval it covers.
     fn compare_source_index(
         &mut self,
-        content: Fields<'_>,
+        frame: &FrameEnvelope<'a>,
         payload: &[u8],
-        (offset, position): (usize, u64),
+        (offset, position, identifier): (usize, u64, Option<[u8; DIGEST_LENGTH]>),
         segment: &Segment<'a>,
     ) -> Result<(), ReadFailure> {
+        let content = frame.read_field(FrameField::Content);
         let Some((family, interval)) = super::summary::source_claim(content) else {
             return Ok(());
         };
@@ -4554,6 +4587,21 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         if claim == super::summary::SummaryClaim::Contradicted {
             self.graph
                 .record_content_finding(offset, FrameRecordFinding::SourceIndex)?;
+        }
+        if family == super::SourceIndexFamily::Binding as u64
+            && let (Some(bindings), Some(identifier)) =
+                (&mut self.graph.binding_sources, identifier)
+        {
+            let bytes = frame.read_field(FrameField::Payload).bytes()?;
+            if let Some(evidence) = binding_sources::BindingEvidence::admitted(
+                (segment.file_ordinal, position, offset, identifier),
+                content,
+                interval,
+                bytes,
+                claim,
+            ) {
+                super::fields::push(bindings, evidence)?;
+            }
         }
         Ok(())
     }

@@ -245,6 +245,10 @@ pub fn blob_declaration_key(digest: &[u8; DIGEST_LENGTH]) -> [u8; 32] {
     tuple_key(&[Part::Text("decl"), Part::BlobName(digest)])
 }
 
+pub(in crate::v2) fn binding_term_key(term: &[u8; DIGEST_LENGTH]) -> [u8; DIGEST_LENGTH] {
+    tuple_key(&[Part::Text("term"), Part::Bytes(term)])
+}
+
 /// A posting: the key, the ordinary position and the ordinal in the frame.
 type Posting = (Vec<u8>, u64, u64);
 
@@ -501,11 +505,7 @@ impl Derivation<'_, '_> {
                     }
                     let term = self.digest(term.ok_or(Unavailable)?)?;
                     let referent = Self::referent(&binding.referent);
-                    self.push(
-                        &tuple_key(&[Part::Text("term"), Part::Bytes(&term)]),
-                        position,
-                        ordinal,
-                    )?;
+                    self.push(&binding_term_key(&term), position, ordinal)?;
                     self.push(
                         &tuple_key(&[Part::Text("ref"), Part::Encoded(&referent)]),
                         position,
@@ -655,19 +655,29 @@ fn ordered_key(value: Typed, octets: Option<&[u8]>) -> Option<[u8; 17]> {
 /// The postings an admitted `source_index` payload states, sorted, or `None`
 /// when a group cannot be expanded.
 fn stated(payload: &[u8]) -> Comparison<Vec<Posting>> {
+    let mut postings = Vec::new();
+    walk_postings(payload, |key, position, ordinal| {
+        let key = crate::v2::fields::copy_bytes(key)?;
+        crate::v2::fields::push(&mut postings, (key, position, ordinal))?;
+        Ok(())
+    })?;
+    postings.sort_unstable();
+    postings.dedup();
+    Ok(postings)
+}
+
+fn walk_postings(
+    payload: &[u8],
+    mut emit: impl FnMut(&[u8], u64, u64) -> Comparison<()>,
+) -> Comparison<()> {
     let mut fields = Fields::new(payload);
     let count = fields.array().map_err(|_| Unavailable)?;
-    let mut postings: Vec<Posting> = Vec::new();
     for _ in 0..count {
         fields.record(5).map_err(|_| Unavailable)?;
         let key = fields.bytes().map_err(|_| Unavailable)?;
         let position = fields.uint().map_err(|_| Unavailable)?;
         let base = fields.uint().map_err(|_| Unavailable)?;
-        let mut push = |ordinal: u64| -> Comparison<()> {
-            let key = crate::v2::fields::copy_bytes(key)?;
-            crate::v2::fields::push(&mut postings, (key, position, ordinal))?;
-            Ok(())
-        };
+        let mut push = |ordinal: u64| emit(key, position, ordinal);
         if fields.boolean().map_err(|_| Unavailable)? {
             let bits = fields.bytes().map_err(|_| Unavailable)?;
             for (index, byte) in bits.iter().enumerate() {
@@ -692,9 +702,38 @@ fn stated(payload: &[u8]) -> Comparison<Vec<Posting>> {
             }
         }
     }
-    postings.sort_unstable();
-    postings.dedup();
-    Ok(postings)
+    fields.finish().map_err(|_| Unavailable)
+}
+
+/// Select the matching and residual locations of one verified binding payload.
+pub(in crate::v2) fn binding_locations(
+    payload: &[u8],
+    key: &[u8; DIGEST_LENGTH],
+    limit: u64,
+) -> Result<Option<Vec<[u64; 2]>>, TryReserveError> {
+    let residual = tuple_key(&[]);
+    let mut locations = crate::FastSet::default();
+    match walk_postings(payload, |posting, position, ordinal| {
+        let location = [position, ordinal];
+        if (posting == key || posting == residual) && !locations.contains(&location) {
+            if locations.len() as u64 >= limit {
+                return Err(Unavailable);
+            }
+            locations.try_reserve(1)?;
+            locations.insert(location);
+        }
+        Ok(())
+    }) {
+        Ok(()) => {
+            let mut ordered = Vec::new();
+            ordered.try_reserve_exact(locations.len())?;
+            ordered.extend(locations);
+            ordered.sort_unstable();
+            Ok(Some(ordered))
+        }
+        Err(Unavailable) => Ok(None),
+        Err(ComparisonError::Resource(error)) => Err(error),
+    }
 }
 
 /// The family and covered interval of an admitted `source_index` content

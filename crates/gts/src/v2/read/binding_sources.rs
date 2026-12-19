@@ -1,0 +1,270 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Whole-read selection for revision one binding source indexes.
+
+use purrdf_lex::cbor::head;
+
+use super::{FrameSignatures, InitialReadEvidence, SelectionCapture, read_with_observations};
+use crate::v2::fields::Fields;
+use crate::v2::sealing::SealingInputs;
+use crate::v2::summary::{authorize_prefixes, binding_locations, binding_term_key};
+use crate::v2::{
+    DIGEST_LENGTH, ReadError, ReadGraph, ReadLimits, SignatureInputs, SummaryClaim, SummaryLaw,
+    TermKey, blob_declaration_key,
+};
+
+type Digest = [u8; DIGEST_LENGTH];
+
+/// One admitted revision one directory entry for binding occurrences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BindingSourceIndex {
+    /// File-relative segment ordinal.
+    pub segment: u64,
+    /// Ordinary position of the source index.
+    pub position: u64,
+    /// First ordinary position covered by the index.
+    pub first_frame: u64,
+    /// Number of consecutive ordinary positions covered by the index.
+    pub frame_count: u64,
+    /// Authority the index claims.
+    pub law: SummaryLaw,
+    /// Effective frame identifier of the index.
+    pub identifier: Digest,
+}
+
+/// A supported test for binding occurrences.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum BindingSourceProbe<'a> {
+    /// The term arm of a binding whose term is the supplied absolute IRI.
+    TermIri(&'a str),
+    /// A blob declaration of the supplied unit name.
+    Declaration(&'a Digest),
+}
+
+/// How the holder may use the returned locations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SourceDecision {
+    /// Scan the original records.
+    Scan,
+    /// Prioritize these locations and scan all others.
+    Order,
+    /// Scan only these locations within the covered interval for this test.
+    Restrict,
+}
+
+/// Selection over one binding source index of a completed whole read.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BindingSourcePlan {
+    /// Authority of this plan.
+    pub decision: SourceDecision,
+    /// First ordinary position in the selected interval.
+    pub first_frame: u64,
+    /// Number of ordinary positions in the selected interval.
+    pub frame_count: u64,
+    /// Ascending pairs of ordinary position and zero-based record ordinal.
+    pub locations: Vec<[u64; 2]>,
+    /// Effective frame identifier of the verified index.
+    pub index_id: Option<Digest>,
+    /// First authenticated signer covering the entire prefix through the index.
+    pub signer: Option<Digest>,
+}
+
+impl BindingSourcePlan {
+    const FULL_SCAN: Self = Self {
+        decision: SourceDecision::Scan,
+        first_frame: 0,
+        frame_count: 0,
+        locations: Vec::new(),
+        index_id: None,
+        signer: None,
+    };
+}
+
+/// Binding-source evidence bound to one immutable image and audience.
+pub struct BindingSourceRead<'a> {
+    audience: &'a [u8],
+    limits: ReadLimits,
+    entries: Vec<BindingEvidence<'a>>,
+}
+
+purrdf_hash::debug_non_exhaustive!(['a] BindingSourceRead<'a> {});
+
+impl<'a> BindingSourceRead<'a> {
+    /// Read an immutable image, retaining its admitted binding source indexes.
+    /// The caller authenticates the audience that the opaque label names.
+    /// An incomplete read yields no usable directory.
+    ///
+    /// # Errors
+    /// Returns the underlying whole-read or allocation failure.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve the native whole-read failure"
+    )]
+    pub fn read(
+        bytes: &'a [u8],
+        limits: ReadLimits,
+        signatures: &SignatureInputs<'_>,
+        sealing: Option<&'a SealingInputs>,
+        audience: &'a [u8],
+    ) -> Result<Self, ReadError> {
+        let observations = InitialReadEvidence {
+            selection: SelectionCapture::BindingSources,
+            ..InitialReadEvidence::default()
+        };
+        let entries =
+            match read_with_observations(bytes, limits, signatures, sealing, observations)? {
+                ReadGraph::Second(graph) => graph.binding_sources.unwrap_or_default(),
+                ReadGraph::First(_) => Vec::new(),
+            };
+        Ok(Self {
+            audience,
+            limits,
+            entries,
+        })
+    }
+
+    /// List admitted binding indexes in file order for the original audience.
+    pub fn indexes(&self, audience: &[u8]) -> impl Iterator<Item = BindingSourceIndex> + '_ {
+        let count = if audience == self.audience {
+            self.entries.len()
+        } else {
+            0
+        };
+        self.entries.iter().take(count).map(|entry| entry.index)
+    }
+
+    /// Select matching and residual locations without reading the source bodies
+    /// or repeating signature checks. An unavailable claim, mismatched audience
+    /// or exceeded limit returns a full scan. The location limit is exact.
+    ///
+    /// # Errors
+    /// Returns an allocation refusal at the index position.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve the native allocation failure"
+    )]
+    pub fn select(
+        &self,
+        index: BindingSourceIndex,
+        audience: &[u8],
+        probe: BindingSourceProbe<'_>,
+        payload_limit: u64,
+        location_limit: u64,
+    ) -> Result<BindingSourcePlan, ReadError> {
+        if audience != self.audience {
+            return Ok(BindingSourcePlan::FULL_SCAN);
+        }
+        let Some(entry) = self.entries.iter().find(|entry| entry.index == index) else {
+            return Ok(BindingSourcePlan::FULL_SCAN);
+        };
+        let Some(payload) = entry
+            .verified
+            .filter(|payload| payload.len() as u64 <= payload_limit)
+        else {
+            return Ok(BindingSourcePlan::FULL_SCAN);
+        };
+        let Some(key) = probe.key(self.limits) else {
+            return Ok(BindingSourcePlan::FULL_SCAN);
+        };
+        let Some(locations) =
+            binding_locations(payload, &key, location_limit).map_err(|error| ReadError {
+                offset: entry.offset,
+                failure: error.into(),
+            })?
+        else {
+            return Ok(BindingSourcePlan::FULL_SCAN);
+        };
+        let signer = entry.signer;
+        Ok(BindingSourcePlan {
+            decision: if signer.is_some() {
+                SourceDecision::Restrict
+            } else {
+                SourceDecision::Order
+            },
+            first_frame: index.first_frame,
+            frame_count: index.frame_count,
+            locations,
+            index_id: Some(index.identifier),
+            signer,
+        })
+    }
+}
+
+impl BindingSourceProbe<'_> {
+    fn key(self, limits: ReadLimits) -> Option<Digest> {
+        let capacity = limits.second_generation;
+        let ceiling = u128::from(capacity.payload.decoded_bytes_per_frame);
+        match self {
+            Self::TermIri(iri) => {
+                let len = iri.len() as u64;
+                // The external [1, iri] definition followed by ["term", D(iri)].
+                let encoded = 42 + head::head_len(len) as u128 + u128::from(len);
+                (encoded <= ceiling
+                    && len <= capacity.formed_bytes
+                    && matches!(purrdf_iri::is_absolute(iri), Ok(true)))
+                .then(|| binding_term_key(&TermKey::Iri(iri).digest()))
+            }
+            Self::Declaration(digest) => {
+                // ["decl", [1, digest]].
+                (ceiling >= 42).then(|| blob_declaration_key(digest))
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct BindingEvidence<'a> {
+    index: BindingSourceIndex,
+    offset: usize,
+    verified: Option<&'a [u8]>,
+    signer: Option<Digest>,
+}
+
+impl<'a> BindingEvidence<'a> {
+    pub(super) fn admitted(
+        (segment, position, offset, identifier): (u64, u64, usize, Digest),
+        mut content: Fields<'_>,
+        (first_frame, end): (u64, u64),
+        payload: &'a [u8],
+        claim: SummaryClaim,
+    ) -> Option<Self> {
+        content.record(5).ok()?;
+        content.uint().ok()?;
+        content.uint().ok()?;
+        let law = match content.uint().ok()? {
+            1 => SummaryLaw::Candidate,
+            2 => SummaryLaw::ExclusionAttested,
+            _ => return None,
+        };
+        Some(Self {
+            index: BindingSourceIndex {
+                segment,
+                position,
+                first_frame,
+                frame_count: end - first_frame,
+                law,
+                identifier,
+            },
+            offset,
+            verified: (claim == SummaryClaim::Verified).then_some(payload),
+            signer: None,
+        })
+    }
+}
+
+pub(super) fn authorize(entries: &mut [BindingEvidence<'_>], signatures: &[FrameSignatures]) {
+    authorize_prefixes(
+        entries
+            .iter_mut()
+            .filter(|entry| {
+                entry.verified.is_some() && entry.index.law == SummaryLaw::ExclusionAttested
+            })
+            .map(|entry| (entry.index.segment, entry.index.position, &mut entry.signer)),
+        signatures,
+    );
+}
