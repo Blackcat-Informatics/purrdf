@@ -1205,30 +1205,20 @@ impl<R: Read, W: Write> FrameCompressor<R, W, MatchGeneratorDriver> {
 
             return total_uncompressed;
         }
-        // SAFETY: the caller retains the shared input slice throughout
-        // this call. The active matcher stays installed for the loop;
-        // the guard clears its input window before the borrow ends.
-        unsafe {
-            self.state.matcher.set_borrowed_window(input);
-        }
-        // Panic-safety: clear the borrowed `(ptr, len)` on EVERY exit,
-        // including an unwind from an `assert!` inside the block loop, so
-        // a caught-and-reused compressor never retains a dangling window.
-        // (The next frame's `reset()` also clears it before any read, but
-        // this guard makes the invariant local and unwind-proof.)
-        struct ClearBorrowedOnDrop(*mut MatchGeneratorDriver);
-        impl Drop for ClearBorrowedOnDrop {
+        struct ClearBorrowedOnDrop<'a>(&'a mut CompressState<MatchGeneratorDriver>);
+        impl Drop for ClearBorrowedOnDrop<'_> {
             fn drop(&mut self) {
-                // SAFETY: at drop (normal return or unwind) the loop's
-                // borrows of the matcher have ended, so this is the only
-                // access. `addr_of_mut!` produced this pointer without an
-                // intermediate `&mut`, so the interleaved `&mut` uses in
-                // the loop did not invalidate it.
-                unsafe { (*self.0).clear_borrowed_window() };
+                self.0.matcher.clear_borrowed_window();
             }
         }
-        let _clear_guard = ClearBorrowedOnDrop(core::ptr::addr_of_mut!(self.state.matcher));
         let block_capacity = self.block_capacity();
+        let clear_guard = ClearBorrowedOnDrop(&mut self.state);
+        let state = &mut *clear_guard.0;
+        // SAFETY: the input is shared throughout the call and the guard
+        // clears the installed matcher's window before returning or unwinding.
+        unsafe {
+            state.matcher.set_borrowed_window(input);
+        }
         let mut start = 0usize;
         while start < input.len() {
             reserve_for_next_block(
@@ -1276,9 +1266,9 @@ impl<R: Read, W: Write> FrameCompressor<R, W, MatchGeneratorDriver> {
                 self.hasher.write(block);
             }
             let dict_active =
-                self.dictionary.is_some() && self.state.matcher.supports_dictionary_priming();
+                self.dictionary.is_some() && state.matcher.supports_dictionary_priming();
             compress_block_encoded_borrowed(
-                &mut self.state,
+                state,
                 self.compression_level,
                 last_block,
                 block,
@@ -1289,7 +1279,6 @@ impl<R: Read, W: Write> FrameCompressor<R, W, MatchGeneratorDriver> {
             );
             start = end;
         }
-        // `_clear_guard` drops here, clearing the borrowed window.
         total_uncompressed
     }
 }
