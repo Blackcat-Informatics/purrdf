@@ -11,7 +11,6 @@ use std::io::{self, Write};
 
 use purrdf_hash::error::ErrorValue;
 use purrdf_iri::vocab::rdf;
-use purrdf_lex::allocation::try_boxed;
 use purrdf_xsd::datatype::XSD_NON_NEGATIVE_INTEGER;
 
 use crate::FastSet;
@@ -25,7 +24,9 @@ use crate::v2::{
     TermId, TypedValue, read_with_inputs,
 };
 
-use super::{MemberIdentity, PageVocabulary, RollSetError, RollSetMember, summarize_fold};
+use super::{
+    MemberIdentity, PageVocabulary, RollSetError, RollSetMember, boxed_read_error, summarize_fold,
+};
 
 const BIND_CONTENT: &str = "https://w3id.org/gts/pf/rollset#content";
 const BIND_HEAD: &str = "https://w3id.org/gts/pf/rollset#head";
@@ -261,10 +262,7 @@ impl purrdf_hash::error::StructuredError for CatalogueError {
 
 impl CatalogueError {
     pub(super) fn read(error: ReadError) -> Self {
-        match try_boxed(error) {
-            Ok(error) => Self::Read(error),
-            Err(error) => Self::Resource(error),
-        }
+        boxed_read_error(error, Self::Read, Self::Resource)
     }
 }
 
