@@ -285,10 +285,12 @@ impl<W: Write> SegmentWriter<W> {
     ///
     /// # Errors
     /// Returns [`SegmentWriteError::EmptyPack`] for no members,
+    /// [`SegmentWriteError::EmptyPackChunk`] for a chunk with no bytes,
     /// [`SegmentWriteError::PackTooLarge`] when the member bytes exceed
     /// `target_size`, and [`SegmentWriteError::IncompleteFrame`] after a failed
-    /// write. A refused call writes nothing. A range or sink error may leave a
-    /// partial frame.
+    /// write. Input refusals leave the sink unchanged. A sink failure can leave
+    /// a partial frame. Failure to record an already written pack leaves the
+    /// writer unusable for appending or closing.
     pub fn add_pack(
         &mut self,
         members: &[PackMember<'_>],
@@ -299,6 +301,12 @@ impl<W: Write> SegmentWriter<W> {
         }
         if self.head.is_none() {
             return Err(SegmentWriteError::IncompleteFrame);
+        }
+        if let Some(member) = members
+            .iter()
+            .position(|member| matches!(member, PackMember::Chunk(bytes) if bytes.is_empty()))
+        {
+            return Err(SegmentWriteError::EmptyPackChunk { member });
         }
         // A saturated total still exceeds every target, so the refusal holds.
         let required = members.iter().fold(0_u64, |sum, member| {

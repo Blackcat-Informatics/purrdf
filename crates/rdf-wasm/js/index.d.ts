@@ -3932,3 +3932,47 @@ export function selectGtsSummaries(
   heldPublicKeyLengths: Uint32Array,
   trustedKeyIds: Uint8Array,
 ): GtsSummaryPlan[];
+
+/** An owned whole-read byte-probe result for one exact GTS occurrence. */
+export class GtsSubstringPlan {
+  private constructor();
+  free(): void;
+  readonly segment: bigint;
+  readonly position: bigint;
+  readonly member: bigint | undefined;
+  readonly targetDigest: Uint8Array;
+  readonly targetLength: bigint;
+  readonly decision: "unknown" | "possible" | "exclude";
+  readonly indexId: Uint8Array | undefined;
+  readonly signer: Uint8Array | undefined;
+  readonly coverage: "excluded" | "scanned" | "incomplete";
+  readonly bodyBytes: bigint;
+  readonly matches: BigUint64Array;
+}
+
+/**
+ * Probe one immutable file in request order under one audience, read and
+ * trust policy. The coordinate table has five values per request in order:
+ * segment, ordinary position, member, decoded length, and probe limit.
+ * Set the member-present flag to one for a verified blob or chunk member of a
+ * clear pack and to zero for a standalone blob or chunk frame. The digest
+ * and literal tables concatenate each request's bytes in the same order.
+ * An error, including exceeding maxMatches across the batch, throws without
+ * returning partial results. Free each result after consuming it.
+ */
+export function probeGtsSubstrings(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  coordinates: BigUint64Array,
+  memberPresent: Uint8Array,
+  targetDigests: Uint8Array,
+  literalLengths: Uint32Array,
+  literals: Uint8Array,
+  readLimits: GtsReadLimits,
+  maxMatches: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsSubstringPlan[];

@@ -16,9 +16,34 @@ use purrdf_gts::v2::{
     TermKeyForm, select_summaries,
 };
 
-fn digest(bytes: &[u8], what: &str) -> PyResult<[u8; 32]> {
+use crate::py_gts::native_gts_error;
+
+pub(crate) fn digest(bytes: &[u8], what: &str) -> PyResult<[u8; 32]> {
     <[u8; 32]>::try_from(bytes)
         .map_err(|_| PyValueError::new_err(format!("{what} must be 32 bytes")))
+}
+
+pub(crate) type HeldKeyRow = (Vec<u8>, u64, Vec<u8>);
+
+pub(crate) fn signature_inputs<'a>(
+    held_keys: &'a [HeldKeyRow],
+    trusted_keys: &[Vec<u8>],
+) -> PyResult<SignatureInputs<'a>> {
+    let held = held_keys
+        .iter()
+        .map(|(key_id, algorithm, public_key)| {
+            Ok(HeldKey {
+                key_id: digest(key_id, "a held key identifier")?,
+                algorithm: *algorithm,
+                public_key,
+            })
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let trusted = trusted_keys
+        .iter()
+        .map(|key| digest(key, "a trusted key identifier"))
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(SignatureInputs::new(trusted, held))
 }
 
 /// A test the caller states, owning the text and bytes a borrowed
@@ -217,41 +242,23 @@ fn plan_dict<'py>(py: Python<'py>, selection: &SummarySelection) -> PyResult<Bou
     clippy::needless_pass_by_value,
     reason = "pyo3 extracts each argument by value"
 )]
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve the native read error across detachment without another allocation"
+)]
 #[pyo3(signature = (data, test, *, held_keys=Vec::new(), trusted_keys=Vec::new()))]
-fn select_gts_summaries<'py>(
+pub(crate) fn select_gts_summaries<'py>(
     py: Python<'py>,
     data: &Bound<'py, PyBytes>,
     test: &Bound<'py, PyAny>,
-    held_keys: Vec<(Vec<u8>, u64, Vec<u8>)>,
+    held_keys: Vec<HeldKeyRow>,
     trusted_keys: Vec<Vec<u8>>,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
     let spec = spec(test)?;
-    let held = held_keys
-        .iter()
-        .map(|(key_id, algorithm, public_key)| {
-            Ok(HeldKey {
-                key_id: digest(key_id, "a held key identifier")?,
-                algorithm: *algorithm,
-                public_key,
-            })
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    let trusted = trusted_keys
-        .iter()
-        .map(|key| digest(key, "a trusted key identifier"))
-        .collect::<PyResult<Vec<_>>>()?;
-    let inputs = SignatureInputs::new(trusted, held);
+    let inputs = signature_inputs(&held_keys, &trusted_keys)?;
     let raw = data.as_bytes();
     let plans = py
-        .detach(|| {
-            select_summaries(raw, ReadCapacity::default(), &inputs, &spec.test())
-                .map_err(|error| error.to_string())
-        })
-        .map_err(PyValueError::new_err)?;
+        .detach(|| select_summaries(raw, ReadCapacity::default(), &inputs, &spec.test()))
+        .map_err(native_gts_error)?;
     plans.iter().map(|plan| plan_dict(py, plan)).collect()
-}
-
-pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(select_gts_summaries, m)?)?;
-    Ok(())
 }

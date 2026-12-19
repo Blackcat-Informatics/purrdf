@@ -847,6 +847,37 @@ def select_gts_summaries(
     and absent identifiers. A refused read raises ``ValueError``.
     """
 
+_GtsSubstringTarget = tuple[int, int, int | None, bytes, int]
+
+class _GtsSubstringPlan(TypedDict):
+    target: _GtsSubstringTarget
+    decision: TypingLiteral["unknown", "possible", "exclude"]
+    index_id: bytes | None
+    signer: bytes | None
+    coverage: TypingLiteral["excluded", "scanned", "incomplete"]
+    body_bytes: int
+    matches: list[int]
+
+def probe_gts_substrings(
+    data: bytes,
+    audience: bytes,
+    requests: list[tuple[_GtsSubstringTarget, bytes, int]],
+    *,
+    read_limits: GtsReadLimits,
+    max_matches: int,
+    held_keys: list[tuple[bytes, int, bytes]] = ...,
+    trusted_keys: list[bytes] = ...,
+) -> list[_GtsSubstringPlan]:
+    """Probe one immutable GTS image in request order under one audience.
+
+    Requests hold the exact target, literal bytes and probe limit. Each target
+    holds the segment, ordinary position, member, unit digest and decoded
+    byte length. Supply the member position for a verified blob or chunk in a
+    clear pack and ``None`` for a standalone blob or chunk frame. The aggregate
+    match limit bounds the number of offsets in the returned batch. Read and
+    limit failures return no results and raise a native GTS error.
+    """
+
 def gts_from_quads(data: bytes, *, format: RdfFormat, profile: str=..., transform: list[str] | None=..., base: str | None=...) -> bytes:
     ...
 
@@ -1721,6 +1752,8 @@ _gts_columnar_parquet_from_bytes = gts_columnar_parquet_from_bytes
 _gts_to_sqlite = gts_to_sqlite
 _gts_to_duckdb = gts_to_duckdb
 _gts_to_parquet = gts_to_parquet
+_select_gts_summaries = select_gts_summaries
+_probe_gts_substrings = probe_gts_substrings
 _RdfDataset = RdfDataset
 _GtsFoldViewNative = GtsFoldViewNative
 _GtsReadLimits = GtsReadLimits
@@ -1754,6 +1787,8 @@ class gts:
     gts_to_sqlite = _gts_to_sqlite
     gts_to_duckdb = _gts_to_duckdb
     gts_to_parquet = _gts_to_parquet
+    select_gts_summaries = _select_gts_summaries
+    probe_gts_substrings = _probe_gts_substrings
     RdfDataset: TypeAlias = _RdfDataset
     GtsFoldViewNative: TypeAlias = _GtsFoldViewNative
 

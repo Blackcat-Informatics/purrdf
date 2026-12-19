@@ -829,8 +829,13 @@ impl<'a> EndExtent<'a> {
 impl EndChain<'_> {
     /// Keep the rows and unit occurrences the frame just checked
     /// contributed, for the comparison of a later index.
-    fn retain_comparison_inputs(&mut self, ordinary: u64) -> Result<Option<u64>, ReadFailure> {
+    fn retain_comparison_inputs(
+        &mut self,
+        ordinary: u64,
+        capture_units: bool,
+    ) -> Result<(Option<u64>, Option<FrameSelection>), ReadFailure> {
         let mut count = None;
+        let mut selection = None;
         if let Some((rows, scope)) = self.content.take_rows() {
             count = Some(rows.len() as u64);
             self.summary_store
@@ -843,11 +848,15 @@ impl EndChain<'_> {
                 .map_err(ReadFailure::from)?;
         }
         if let Some(units) = self.content.take_units() {
-            self.summary_store
-                .retain_unit_frame(ordinary, units.packed, units.members)
-                .map_err(ReadFailure::from)?;
+            selection = FrameSelection::retain_units(
+                &mut self.summary_store,
+                units,
+                self.ordinal,
+                ordinary,
+                capture_units,
+            )?;
         }
-        Ok(count)
+        Ok((count, selection))
     }
 
     fn project_progress(&self, output: &mut EndOutput<'_>, damage: Option<Tail>) {
@@ -1228,10 +1237,14 @@ impl EndChain<'_> {
         if fold == FrameFold::Folded
             && let (Some(kind), Some(bytes)) = (kind, decoded)
         {
+            let capture_units = budget.output.selection.clear_units(kind);
             let mut check = |input: Input<'_>| {
-                let checks = self
-                    .content
-                    .check(input, &mut budget.values, &mut budget.formed)?;
+                let checks = self.content.check(
+                    input,
+                    capture_units,
+                    &mut budget.values,
+                    &mut budget.formed,
+                )?;
                 let units = checks.unit_count;
                 Ok((checks, units))
             };
@@ -1279,7 +1292,8 @@ impl EndChain<'_> {
             };
             match result {
                 Ok(Some(mut checks)) => {
-                    let count = self.retain_comparison_inputs(ordinary)?;
+                    let (count, units) = self.retain_comparison_inputs(ordinary, capture_units)?;
+                    selection = units;
                     if budget.output.selection == Capture::Summary {
                         selection =
                             FrameSelection::rows(kind, ordinary, count, &envelope, self.registry);
@@ -1377,13 +1391,13 @@ impl EndChain<'_> {
                     }
                 }
                 Some(FrameType::StringIndex) => {
-                    findings.index_claim = crate::v2::summary::compare_string_index_frame(
-                        &self.summary_store,
-                        envelope.read_field(FrameField::Content),
-                        payload,
-                        ordinary,
-                        |claim, _| self.summary_store.body(claim),
-                    );
+                    (findings.index_claim, selection) =
+                        budget.output.selection.compare_string_index(
+                            &self.summary_store,
+                            &envelope,
+                            payload,
+                            (self.ordinal, ordinary, link.effective_identifier),
+                        )?;
                 }
                 _ => {}
             }

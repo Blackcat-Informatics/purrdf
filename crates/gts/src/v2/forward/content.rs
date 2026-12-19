@@ -180,26 +180,36 @@ impl Content<'_> {
         &mut self,
         position: u64,
         input: Input<'_>,
+        capture_units: bool,
         values: &mut Values<'_>,
         formed: &mut FormedBudget,
         emit: impl FnMut(Arrival, Value<'_>),
     ) -> Result<ContentChecks, ReadFailure> {
-        self.admit(position, input, values, formed, Some(emit))
+        self.admit(position, input, capture_units, values, formed, Some(emit))
     }
 
     pub(super) fn check(
         &mut self,
         input: Input<'_>,
+        capture_units: bool,
         values: &mut Values<'_>,
         formed: &mut FormedBudget,
     ) -> Result<ContentChecks, ReadFailure> {
-        self.admit(0, input, values, formed, None::<fn(Arrival, Value<'_>)>)
+        self.admit(
+            0,
+            input,
+            capture_units,
+            values,
+            formed,
+            None::<fn(Arrival, Value<'_>)>,
+        )
     }
 
     fn admit(
         &mut self,
         position: u64,
         input: Input<'_>,
+        capture_units: bool,
         values: &mut Values<'_>,
         formed: &mut FormedBudget,
         mut emit: Option<impl FnMut(Arrival, Value<'_>)>,
@@ -391,7 +401,7 @@ impl Content<'_> {
                 let packed = kind == FrameType::Pack;
                 let collect_sources = self.registry >= crate::v2::snapshot::transport::REGISTRY;
                 let mut blob_names = Vec::new();
-                let mut retained = (collect_sources
+                let mut retained = ((collect_sources || capture_units)
                     && matches!(kind, FrameType::Chunk | FrameType::Blob | FrameType::Pack))
                 .then(|| RetainedUnits {
                     packed,

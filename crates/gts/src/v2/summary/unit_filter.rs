@@ -10,35 +10,22 @@
 
 use std::collections::TryReserveError;
 
+use purrdf_hash::mix::splitmix64_finalize;
+
 use super::string_index::SEGMENT_LENGTH;
+use crate::FastSet;
 
 /// A window of the unit and the six-byte grams inside it.
 const WINDOW: usize = 16;
 /// The overlapping six-byte grams of one window.
 const SIX_PER_WINDOW: usize = 11;
 
-const fn mix(x: u64, shifts: (u32, u32, u32), multipliers: (u64, u64)) -> u64 {
-    let x = (x ^ (x >> shifts.0)).wrapping_mul(multipliers.0);
-    let x = (x ^ (x >> shifts.1)).wrapping_mul(multipliers.1);
-    x ^ (x >> shifts.2)
-}
-
-/// The rank order of six-byte grams: the `SplitMix64` finalizer.
-const fn rank(key: u64) -> u64 {
-    mix(
-        key,
-        (30, 27, 31),
-        (0xbf58_476d_1ce4_e5b9, 0x94d0_49bb_1331_11eb),
-    )
-}
-
 /// The hash of a key under a seed.
 const fn hash(key: u64, seed: u64) -> u64 {
-    mix(
-        key.wrapping_add(seed),
-        (33, 33, 33),
-        (0xff51_afd7_ed55_8ccd, 0xc4ce_b9fe_1a85_ec53),
-    )
+    let x = key.wrapping_add(seed);
+    let x = (x ^ (x >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    let x = (x ^ (x >> 33)).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^ (x >> 33)
 }
 
 const fn mulhi(x: u64, y: u64) -> u64 {
@@ -54,27 +41,23 @@ fn key_of(bytes: &[u8]) -> u64 {
 }
 
 /// Call `visit` with every key of `unit`, trigrams first, then the least
-/// six-byte gram of each window; stop and return `false` at the first `false`.
+/// six-byte gram of each window, propagating the visitor's first error.
 /// A key can repeat.
-fn visit_keys(unit: &[u8], mut visit: impl FnMut(u64) -> bool) -> bool {
+fn visit_keys<E>(unit: &[u8], mut visit: impl FnMut(u64) -> Result<(), E>) -> Result<(), E> {
     for window in unit.windows(3) {
-        if !visit(key_of(window)) {
-            return false;
-        }
+        visit(key_of(window))?;
     }
     for window in unit.windows(WINDOW) {
         let least = window
             .windows(6)
             .take(SIX_PER_WINDOW)
             .map(key_of)
-            .min_by_key(|key| (rank(*key), *key));
-        if let Some(key) = least
-            && !visit(key)
-        {
-            return false;
+            .min_by_key(|key| (splitmix64_finalize(*key), *key));
+        if let Some(key) = least {
+            visit(key)?;
         }
     }
-    true
+    Ok(())
 }
 
 /// Work charged for every possible filter test before probing a literal.
@@ -87,16 +70,16 @@ pub(in crate::v2) const fn literal_probe_work(length: usize) -> u128 {
 /// # Errors
 /// Returns the allocator's refusal.
 pub fn unit_keys(unit: &[u8]) -> Result<Vec<u64>, TryReserveError> {
-    let mut keys = Vec::new();
-    let trigrams = unit.len().saturating_sub(2);
-    let windows = unit.len().saturating_sub(WINDOW - 1);
-    keys.try_reserve_exact(trigrams + windows)?;
+    let mut distinct = FastSet::default();
     visit_keys(unit, |key| {
-        keys.push(key);
-        true
-    });
+        distinct.try_reserve(1)?;
+        distinct.insert(key);
+        Ok::<(), TryReserveError>(())
+    })?;
+    let mut keys = Vec::new();
+    keys.try_reserve_exact(distinct.len())?;
+    keys.extend(distinct);
     keys.sort_unstable();
-    keys.dedup();
     Ok(keys)
 }
 
@@ -119,11 +102,7 @@ pub enum UnitFilterError {
     Construction,
 }
 
-impl From<TryReserveError> for UnitFilterError {
-    fn from(error: TryReserveError) -> Self {
-        Self::Allocation(error)
-    }
-}
+purrdf_lex::variant_from!(UnitFilterError { Allocation(TryReserveError) });
 
 impl core::fmt::Display for UnitFilterError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -321,12 +300,17 @@ pub(in crate::v2) fn payload_holds_unit(payload: &[u8], unit: &[u8]) -> Option<b
     if !length.is_power_of_two() || fingerprints.len() as u64 != slots.checked_mul(2)? {
         return None;
     }
-    Some(visit_keys(unit, |key| {
-        let h = hash(key, seed);
-        let [i, j, k] = slots_of(length, count, h);
-        slot_of(fingerprints, i) ^ slot_of(fingerprints, j) ^ slot_of(fingerprints, k)
-            == fingerprint(h)
-    }))
+    Some(
+        visit_keys(unit, |key| {
+            let h = hash(key, seed);
+            let [i, j, k] = slots_of(length, count, h);
+            (slot_of(fingerprints, i) ^ slot_of(fingerprints, j) ^ slot_of(fingerprints, k)
+                == fingerprint(h))
+            .then_some(())
+            .ok_or(())
+        })
+        .is_ok(),
+    )
 }
 
 /// The low sixteen bits of `h XOR (h >> 32)`.

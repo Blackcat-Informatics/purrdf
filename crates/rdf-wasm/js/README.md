@@ -383,6 +383,17 @@ ownership, and all limits. Complete examples are in
   and `signer`. Frame positions are relative to the segment. Reuse a plan only
   for the exact immutable bytes, test, registry, limits and trust inputs that
   produced it. An unusable test operand gives a full scan. A refused read throws.
+- `probeGtsSubstrings` runs a batch of literal byte probes on one immutable
+  whole read under the supplied audience, read limits and signature inputs.
+  Each `BigUint64Array` coordinate row holds the segment, position, member,
+  decoded length and probe limit. Set the member flag to one for a verified
+  blob or chunk member of a clear pack and to zero for a standalone blob or
+  chunk frame.
+  The target digest and literal arrays concatenate the requests in
+  row order. Each owned `GtsSubstringPlan` exposes its requested coordinates,
+  decision, optional index and signer, scan coverage, decoded bytes accessed
+  at query time, and exact offsets. Call `free()` after consuming each result.
+  A read or aggregate match-limit refusal throws before returning results.
 - `shaclValidateToSarif(shapesTtl, dataNt, shapesBase?)` /
   `shaclEntail(shapesTtl, dataNt, shapesBase?)` — SHACL validation to a SARIF
   2.1.0 report and SHACL-AF `sh:rule` entailment, returned as a

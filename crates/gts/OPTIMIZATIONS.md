@@ -50,8 +50,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   every key of the unit it names against the filter in place, with no key set
   allocated. The forward read moves each verified unit's retained bytes into
   comparison storage until its segment ends. The direct payload store for
-  reference resolution has separate ownership. A refused allocation returns
-  an error.
+  reference resolution has separate ownership. Each verified unit body is a
+  disjoint part of its admitted decoded payload, including inside a pack.
+  The read's decoded byte limit therefore bounds the body bytes retained for
+  comparison. A refused allocation returns an error.
 - **Source index comparison from retained records.** A registry 3 read keeps,
   for each frame a source index can cover, the records its keys derive from:
   the term range of a `terms` frame, the bindings, suppressions and blob
@@ -89,8 +91,11 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Write a stream to a sink | `v2::SegmentWriter::new(sink)` (also `new_with_parity`, `new_live`) |
 | Compress live generation 2 frames | `v2::SegmentWriter::new_live(sink)?.compressed(v2::FrameCompression::level(3)?)` (also on `new`, `new_with_parity`) |
 | Close a direct blob with selected content indexes | `v2::write_indexed_blob_segment` accepts blob compression and parity choices and derives the requested substring and declaration indexes. The index frames use plain storage. |
-| Author indexes for packed blobs | `SegmentWriter::add_pack` returns the ordinary frame position and the member digests in input order. Use these with `UnitFilter::for_unit` and `blob_declaration_key` to index the members. |
-| Search verified direct and packed blobs in one immutable image | `v2::WholeSubstringRead` keeps the verified decoded blob bodies and borrows the admitted plain filters from the input. An authenticated exclusion skips body access during a query. Other decisions scan the retained body when available. |
+| Author indexes for packed units | `SegmentWriter::add_pack` returns the ordinary frame position and the member digests in input order. Use these with `UnitFilter::for_unit` for blob and chunk members, and with `blob_declaration_key` for blob members. |
+| Build a substring filter for a repeated payload | `UnitFilter::for_unit` retains distinct keys and sorts them before construction. Probing still charges every gram occurrence. |
+| Search verified clear units in one immutable image | `v2::WholeSubstringRead` retains the decoded blob and chunk bodies for standalone, compressed, referenced and packed occurrences. It borrows the admitted plain filters, shares a verified chunk body with recipe rebuilding, and can reuse equal packed chunk bytes across occurrences. An authenticated exclusion skips body access during a query. |
+| Search after fragmented input | `WholeSubstringRead::read_forward` captures verified clear unit bodies and admitted filters during the normal forward pass and settles them at end of input. It retains an additional copy of a captured body while the forward reader can still use that body to compare an index. |
+| Scan joins across verified clear units | `WholeSubstringRead::search_joined` accepts exact targets in the caller's logical order, including repeats. It resolves all targets before emitting results and carries one exact matcher across the unit bodies without concatenating them. |
 | Append rows over a repeating vocabulary | `v2::SegmentWriter::new_live(sink)?.with_term_table(v2::TermTableBound::new(terms, bytes))?`, then `intern_term` and `add_lines` |
 | Close an incrementally written segment with an index | `v2::SegmentWriter::new_indexed(sink)?` (also `new_indexed_with_parity`, `new_indexed_live`), append, then `close_indexed(limit, &mut capacity)`; sparse `read_range` then serves it |
 | Skip attested row intervals in a closed segment | Complete `SummaryRead::read` or `SummaryRead::read_forward` with the original image and signature inputs, then call `scan` with a `SummaryGraphQuery`. |

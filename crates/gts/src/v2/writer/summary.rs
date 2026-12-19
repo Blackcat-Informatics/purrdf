@@ -80,7 +80,7 @@ pub struct SegmentSummary {
     pub membership: Option<Membership>,
 }
 
-fn refused(reason: MalformedReason) -> SegmentWriteError {
+pub(super) fn refused(reason: MalformedReason) -> SegmentWriteError {
     SegmentWriteError::Summary(WireError::new(reason, 0))
 }
 

@@ -9,17 +9,15 @@ use std::io::{self, Write};
 
 use purrdf_lex::cbor::head;
 
-use super::summary::SummaryLaw;
-use super::{Digest, FrameType, SegmentWriteError, SegmentWriter, StoredForm, payload_digest};
+use super::summary::{SummaryLaw, refused};
+use super::{
+    Buffer, Digest, FrameType, SegmentWriteError, SegmentWriter, StoredForm, payload_digest,
+};
 use crate::v2::fields::{Fields, write_option, write_uint};
 use crate::v2::snapshot::transport::REGISTRY;
-use crate::v2::summary::{self, UnitFilter};
+use crate::v2::summary::{self, UnitFilter, head_length, head_length_wide};
 use crate::v2::working::Working;
 use crate::v2::{BLAKE3_256, MalformedReason, WireError};
-
-fn refused(reason: MalformedReason) -> SegmentWriteError {
-    SegmentWriteError::Summary(WireError::new(reason, 0))
-}
 
 /// A filter over the keys of one unit occurrence (P5-23d).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,42 +80,34 @@ pub struct SourceIndex {
 }
 
 fn string_index_payload(filter: &UnitFilter) -> Result<Vec<u8>, SegmentWriteError> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(filter.fingerprints().len() + 32)
-        .map_err(io::Error::other)?;
-    head::push_head(&mut out, head::ARRAY, 4);
-    head::push_head(&mut out, head::UNSIGNED, filter.seed());
-    head::push_head(&mut out, head::UNSIGNED, filter.segment_length());
-    head::push_head(&mut out, head::UNSIGNED, filter.segment_count());
+    let mut out = Buffer::default();
+    head::write_head(&mut out, head::ARRAY, 4)?;
+    write_uint(&mut out, filter.seed())?;
+    write_uint(&mut out, filter.segment_length())?;
+    write_uint(&mut out, filter.segment_count())?;
     head::write_bytes(&mut out, filter.fingerprints())?;
-    Ok(out)
+    Ok(out.0)
 }
 
 fn string_index_content(index: &StringIndex) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(64).map_err(io::Error::other)?;
-    out.push(0x86);
+    let mut out = Buffer::default();
+    head::write_head(&mut out, head::ARRAY, 6)?;
     write_uint(&mut out, index.target_position)?;
     write_option(&mut out, index.member, |out, member| {
         write_uint(out, member)
     })?;
-    out.push(0x82);
+    head::write_head(&mut out, head::ARRAY, 2)?;
     write_uint(&mut out, BLAKE3_256)?;
     head::write_bytes(&mut out, &index.target_name)?;
     write_uint(&mut out, index.target_length)?;
     write_uint(&mut out, 1)?;
     write_uint(&mut out, index.law as u64)?;
-    Ok(out)
-}
-
-/// The encoded length of the head of `value`.
-fn head_length(value: u64) -> u128 {
-    head::head_len(value) as u128
+    Ok(out.0)
 }
 
 /// Encode one group deterministically: a list of differences unless a bitmap
 /// is strictly shorter.
-fn group(out: &mut Vec<u8>, group: &PostingGroup) -> Result<(), SegmentWriteError> {
+fn group(out: &mut Buffer, group: &PostingGroup) -> Result<(), SegmentWriteError> {
     let ([base, .., last] | [base @ last]) = group.ordinals.as_slice() else {
         return Err(refused(MalformedReason::WrongLength));
     };
@@ -132,28 +122,28 @@ fn group(out: &mut Vec<u8>, group: &PostingGroup) -> Result<(), SegmentWriteErro
         list += head_length(after - before);
     }
     let bytes = u128::from(last - base) / 8 + 1;
-    let bitmap = u64::try_from(bytes).map_or(9, head_length) + bytes;
-    head::push_head(out, head::ARRAY, 5);
+    let bitmap = head_length_wide(bytes) + bytes;
+    head::write_head(out, head::ARRAY, 5)?;
     head::write_bytes(out, &group.key)?;
-    head::push_head(out, head::UNSIGNED, group.position);
-    head::push_head(out, head::UNSIGNED, *base);
+    write_uint(out, group.position)?;
+    write_uint(out, *base)?;
     if bitmap < list {
-        out.push(0xf5);
+        out.write_all(&[0xf5])?;
+        let size = usize::try_from(bytes).map_err(io::Error::other)?;
         let mut bits = Vec::new();
-        bits.try_reserve_exact(bytes as usize)
-            .map_err(io::Error::other)?;
-        bits.resize(bytes as usize, 0_u8);
+        bits.try_reserve_exact(size).map_err(io::Error::other)?;
+        bits.resize(size, 0_u8);
         for ordinal in &group.ordinals {
             let offset = ordinal - base;
             bits[(offset / 8) as usize] |= 1 << (offset % 8);
         }
         head::write_bytes(out, &bits)?;
     } else {
-        out.push(0xf4);
-        head::push_head(out, head::ARRAY, group.ordinals.len() as u64 - 1);
+        out.write_all(&[0xf4])?;
+        head::write_head(out, head::ARRAY, group.ordinals.len() as u64 - 1)?;
         for pair in group.ordinals.windows(2) {
             if let [before, after] = pair {
-                head::push_head(out, head::UNSIGNED, after - before);
+                write_uint(out, after - before)?;
             }
         }
     }
@@ -161,13 +151,12 @@ fn group(out: &mut Vec<u8>, group: &PostingGroup) -> Result<(), SegmentWriteErro
 }
 
 fn source_index_payload(index: &SourceIndex) -> Result<Vec<u8>, SegmentWriteError> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(64).map_err(io::Error::other)?;
-    head::push_head(&mut out, head::ARRAY, index.groups.len() as u64);
+    let mut out = Buffer::default();
+    head::write_head(&mut out, head::ARRAY, index.groups.len() as u64)?;
     for entry in &index.groups {
         group(&mut out, entry)?;
     }
-    Ok(out)
+    Ok(out.0)
 }
 
 fn failure(failure: &Working) -> SegmentWriteError {
@@ -195,7 +184,9 @@ impl<W: Write> SegmentWriter<W> {
     /// Returns [`SegmentWriteError::SummaryRegistry`] for a segment below
     /// registry version three, [`SegmentWriteError::Summary`] for a frame a
     /// reader refuses at admission and a sink or allocation error otherwise.
-    /// A refused frame writes nothing and leaves the writer usable.
+    /// An admission refusal leaves the index order unchanged and the writer
+    /// usable. It may flush pending term definitions before checking the
+    /// index. The refused index frame itself is not written.
     pub fn add_string_index(&mut self, index: &StringIndex) -> Result<Digest, SegmentWriteError> {
         if !self.references {
             return Err(SegmentWriteError::SummaryRegistry);

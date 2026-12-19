@@ -329,23 +329,6 @@ impl Stream<'_> {
 }
 
 impl Segment {
-    /// The R19 comparison of an admitted `string_index` against the unit
-    /// occurrence it names, over the bytes retained as the unit arrived.
-    fn compare_string_index(
-        &self,
-        content: crate::v2::fields::Fields<'_>,
-        payload: &[u8],
-        position: u64,
-    ) -> Option<crate::v2::SummaryClaim> {
-        crate::v2::summary::compare_string_index_frame(
-            &self.summary_store,
-            content,
-            payload,
-            position,
-            |claim, _| self.summary_store.body(claim),
-        )
-    }
-
     /// Compare an admitted source index with the records it covers.
     fn compare_source_index(
         &self,
@@ -445,7 +428,7 @@ impl Segment {
         let mut values = context.values.suffix();
         let mut formed = context.formed.clone();
         let mut check = |input: Input<'_>| {
-            let checks = content.check(input, &mut values, &mut formed)?;
+            let checks = content.check(input, false, &mut values, &mut formed)?;
             let units = checks.unit_count;
             Ok((checks, units))
         };
@@ -1015,11 +998,12 @@ impl Segment {
             && checked.malformed.is_none()
             && let Some(payload) = inner
         {
-            findings.index_claim = self.compare_string_index(
-                envelope.read_field(FrameField::Content),
+            (findings.index_claim, selection) = context.selection.compare_string_index(
+                &self.summary_store,
+                &envelope,
                 payload,
-                ordinary,
-            );
+                (segment, ordinary, link.effective_identifier),
+            )?;
         }
         if fold == FrameFold::NotContent
             && kind == Some(FrameType::SourceIndex)
@@ -1073,10 +1057,12 @@ impl Segment {
         if fold == FrameFold::Folded
             && let (Some(kind), Some(bytes)) = (kind, inner)
         {
+            let capture_units = context.selection.clear_units(kind);
             let mut observe = |input: Input<'_>| {
                 let checks = self.content.observe(
                     position,
                     input,
+                    capture_units,
                     &mut context.values,
                     &mut context.formed,
                     |arrival, value| emit(Event::Arrival(arrival, value)),
@@ -1141,9 +1127,16 @@ impl Segment {
                             .map_err(ReadFailure::from)?;
                     }
                     if let Some(units) = self.content.take_units() {
-                        self.summary_store
-                            .retain_unit_frame(ordinary, units.packed, units.members)
-                            .map_err(ReadFailure::from)?;
+                        let units = FrameSelection::retain_units(
+                            &mut self.summary_store,
+                            units,
+                            segment,
+                            ordinary,
+                            capture_units,
+                        )?;
+                        if units.is_some() {
+                            selection = units;
+                        }
                     }
                     if suppression {
                         self.authentication.count_folded_suppression(authenticates);

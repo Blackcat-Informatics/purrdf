@@ -78,6 +78,13 @@ fn whole_substring_selection_confirms_only_after_deciding_whether_to_scan() {
     assert_eq!(unknown.coverage, SubstringCoverage::Scanned { body_bytes });
     assert_eq!(fetched.get(), body_bytes);
 
+    let short_budget = read.probe(target, audience, b"kayakayak", 4);
+    assert_eq!(short_budget.decision, SubstringDecision::Unknown);
+    assert_eq!(short_budget.index_id, None);
+    let exact_budget = read.probe(target, audience, b"kayakayak", 7);
+    assert_eq!(exact_budget.decision, SubstringDecision::Possible);
+    assert_eq!(exact_budget.index_id, negative.plan.index_id);
+
     let mut offsets = Vec::new();
     let present = read
         .search(target, audience, b"kayak", 3, |offset| offsets.push(offset))

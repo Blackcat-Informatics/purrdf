@@ -364,6 +364,7 @@ fn read<R: Read + Seek>(
                 content: envelope.read_field(FrameField::Content),
                 bytes: &decoded,
             },
+            false,
             values,
             formed,
             emit,

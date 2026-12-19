@@ -11,7 +11,10 @@ use purrdf::gts::v2::{
     HeldKey, ReadCapacity, SignatureInputs, SummaryBound, SummarySelection, SummaryTest, TermKey,
     TermKeyForm, select_summaries,
 };
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use wasm_bindgen::prelude::*;
+
+use crate::operation::native_diagnostic_to_js;
 
 /// The plan of one admitted summary: the interval to skip when `exclude`,
 /// the summary kind, and the identifiers the exclusion is conditional on.
@@ -60,26 +63,92 @@ impl GtsSummaryPlan {
     }
 
     /// The effective identifier of the summary, when the plan has one.
+    /// # Errors
+    /// Throws the allocator's refusal if the identifier cannot be copied.
     #[wasm_bindgen(getter, js_name = summaryId)]
-    #[must_use]
-    pub fn summary_id(&self) -> Option<Vec<u8>> {
-        self.selection.plan.summary_id.map(|id| id.to_vec())
+    pub fn summary_id(&self) -> Result<Option<Vec<u8>>, JsValue> {
+        self.selection
+            .plan
+            .summary_id
+            .as_ref()
+            .map(copy_identifier)
+            .transpose()
     }
 
     /// The key identifier that authorizes the exclusion, when it does.
+    /// # Errors
+    /// Throws the allocator's refusal if the identifier cannot be copied.
     #[wasm_bindgen(getter)]
-    #[must_use]
-    pub fn signer(&self) -> Option<Vec<u8>> {
-        self.selection.plan.signer.map(|id| id.to_vec())
+    pub fn signer(&self) -> Result<Option<Vec<u8>>, JsValue> {
+        self.selection
+            .plan
+            .signer
+            .as_ref()
+            .map(copy_identifier)
+            .transpose()
     }
+}
+
+pub(crate) fn copy_identifier(identifier: &[u8; 32]) -> Result<Vec<u8>, JsValue> {
+    let mut output = Vec::new();
+    Memory::new(&mut Resident)
+        .reserve(&mut output, identifier.len())
+        .map_err(|cause| native_diagnostic_to_js(cause.into()))?;
+    output.extend_from_slice(identifier);
+    Ok(output)
 }
 
 fn refuse(message: &str) -> JsError {
     JsError::new(message)
 }
 
-fn digest(bytes: &[u8], what: &str) -> Result<[u8; 32], JsError> {
-    <[u8; 32]>::try_from(bytes).map_err(|_| refuse(&format!("{what} must be 32 bytes")))
+pub(crate) fn signature_inputs<'a>(
+    held_key_ids: &[u8],
+    held_algorithms: &[u8],
+    held_public_keys: &'a [u8],
+    held_public_key_lengths: &[u32],
+    trusted_key_ids: &[u8],
+) -> Result<SignatureInputs<'a>, JsError> {
+    let (held_ids, held_tail) = held_key_ids.as_chunks::<32>();
+    if !held_tail.is_empty()
+        || held_algorithms.len() != held_ids.len()
+        || held_public_key_lengths.len() != held_ids.len()
+    {
+        return Err(refuse("the held key columns disagree in length"));
+    }
+    let mut remaining = held_public_keys;
+    let mut held = Vec::new();
+    held.try_reserve_exact(held_ids.len())
+        .map_err(|error| refuse(&error.to_string()))?;
+    for ((&key_id, &algorithm), &length) in held_ids
+        .iter()
+        .zip(held_algorithms)
+        .zip(held_public_key_lengths)
+    {
+        let length = usize::try_from(length).map_err(|_| refuse("a key is too long"))?;
+        let (public_key, rest) = remaining
+            .split_at_checked(length)
+            .ok_or_else(|| refuse("the public key lengths exceed the key bytes"))?;
+        remaining = rest;
+        held.push(HeldKey {
+            key_id,
+            algorithm: u64::from(algorithm),
+            public_key,
+        });
+    }
+    if !remaining.is_empty() {
+        return Err(refuse("the public key lengths leave key bytes unused"));
+    }
+    let (trusted_ids, trusted_tail) = trusted_key_ids.as_chunks::<32>();
+    if !trusted_tail.is_empty() {
+        return Err(refuse("a trusted key id must be 32 bytes"));
+    }
+    let mut trusted = Vec::new();
+    trusted
+        .try_reserve_exact(trusted_ids.len())
+        .map_err(|error| refuse(&error.to_string()))?;
+    trusted.extend_from_slice(trusted_ids);
+    Ok(SignatureInputs::new(trusted, held))
 }
 
 fn bound(kind: &str, value: &str) -> Option<SummaryBound> {
@@ -118,7 +187,8 @@ fn bound(kind: &str, value: &str) -> Option<SummaryBound> {
 /// `trustedKeyIds` are 32 bytes each. An exclusion needs a trusted key.
 /// Reuse a plan only for the exact immutable bytes, test, registry, limits and trust
 /// inputs that produced it. An unusable test operand gives a full scan.
-/// A refused read throws.
+/// # Errors
+/// Throws for a refused read, an invalid argument or an allocation refusal.
 #[wasm_bindgen(js_name = selectGtsSummaries)]
 #[allow(
     clippy::too_many_arguments,
@@ -139,35 +209,14 @@ pub fn select_gts_summaries(
     held_public_keys: &[u8],
     held_public_key_lengths: &[u32],
     trusted_key_ids: &[u8],
-) -> Result<Vec<GtsSummaryPlan>, JsError> {
-    let held_count = held_key_ids.len() / 32;
-    if held_key_ids.len() % 32 != 0
-        || held_algorithms.len() != held_count
-        || held_public_key_lengths.len() != held_count
-    {
-        return Err(refuse("the held key columns disagree in length"));
-    }
-    let mut remaining = held_public_keys;
-    let mut held = Vec::new();
-    for (index, length) in held_public_key_lengths.iter().enumerate() {
-        let length = usize::try_from(*length).map_err(|_| refuse("a key is too long"))?;
-        let (public_key, rest) = remaining
-            .split_at_checked(length)
-            .ok_or_else(|| refuse("the public key lengths exceed the key bytes"))?;
-        remaining = rest;
-        held.push(HeldKey {
-            key_id: digest(&held_key_ids[index * 32..index * 32 + 32], "a held key id")?,
-            algorithm: u64::from(held_algorithms[index]),
-            public_key,
-        });
-    }
-    if !remaining.is_empty() {
-        return Err(refuse("the public key lengths leave key bytes unused"));
-    }
-    if trusted_key_ids.len() % 32 != 0 {
-        return Err(refuse("a trusted key id must be 32 bytes"));
-    }
-    let trusted = trusted_key_ids.as_chunks::<32>().0.to_vec();
+) -> Result<Vec<GtsSummaryPlan>, JsValue> {
+    let inputs = signature_inputs(
+        held_key_ids,
+        held_algorithms,
+        held_public_keys,
+        held_public_key_lengths,
+        trusted_key_ids,
+    )?;
     let literal_form = match form {
         "typed" => Some(TermKeyForm::Typed),
         "language" => Some(TermKeyForm::Language),
@@ -201,7 +250,7 @@ pub fn select_gts_summaries(
         },
         "blank" => {
             if !segment.is_bigint() {
-                return Err(refuse("a blank test segment must be a bigint"));
+                return Err(refuse("a blank test segment must be a bigint").into());
             }
             match u64::try_from(segment) {
                 Ok(segment) => SummaryTest::Blank {
@@ -214,16 +263,15 @@ pub fn select_gts_summaries(
         other => {
             return Err(refuse(&format!(
                 "unknown summary test {other:?}: use range, iri, literal, triple or blank"
-            )));
+            ))
+            .into());
         }
     };
-    let inputs = SignatureInputs::new(trusted, held);
-    select_summaries(bytes, ReadCapacity::default(), &inputs, &selection)
-        .map(|plans| {
-            plans
-                .into_iter()
-                .map(|selection| GtsSummaryPlan { selection })
-                .collect()
+    let plans = select_summaries(bytes, ReadCapacity::default(), &inputs, &selection)
+        .map_err(|error| refuse(&error.to_string()))?;
+    Memory::new(&mut Resident)
+        .try_map(plans, |selection, _| {
+            Ok::<_, StorageError>(GtsSummaryPlan { selection })
         })
-        .map_err(|error| refuse(&error.to_string()))
+        .map_err(|cause| native_diagnostic_to_js(cause.into()))
 }

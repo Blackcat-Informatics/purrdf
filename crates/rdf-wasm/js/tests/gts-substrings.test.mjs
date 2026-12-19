@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+// Why not Rust: exercise the actual wasm-bindgen BigInt, typed arrays and error transport.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import { GtsReadLimits, probeGtsSubstrings, ready } from "../index.mjs";
+
+await ready();
+
+test("GTS substring batches preserve BigInt targets and typed host refusals", () => {
+  const image = readFileSync(new URL("../../../gts/tests/fixtures/v2/P5/parity-base.bin", import.meta.url));
+  const digest = Buffer.from("768d616e09d0ebde2228f7a5611507825fe8c0b8468dc65fbc7195129d8093bf", "hex");
+  const missing = (1n << 64n) - 1n;
+  const limits = GtsReadLimits.defaults();
+  const none = new Uint8Array();
+  const probe = maxMatches => probeGtsSubstrings(
+    image, Uint8Array.of(65), BigUint64Array.of(0n, 0n, 0n, 38n, 2n, 0n, missing, 0n, 38n, 2n),
+    Uint8Array.of(0, 0), Buffer.concat([digest, digest]), Uint32Array.of(4, 1),
+    Uint8Array.of(98, 108, 111, 98, 70), limits, maxMatches, none, none, none, new Uint32Array(), none,
+  );
+  try {
+    const results = probe(1n);
+    try {
+      const [first, second] = results;
+      assert.equal(results.length, 2);
+      assert.equal(first.segment, 0n);
+      assert.equal(first.position, 0n);
+      assert.equal(first.member, undefined);
+      assert.equal(first.targetLength, 38n);
+      assert.deepEqual(first.targetDigest, Uint8Array.from(digest));
+      assert.deepEqual(first.matches, BigUint64Array.of(8n));
+      assert.equal(first.coverage, "scanned");
+      assert.equal(first.bodyBytes, 38n);
+      assert.equal(second.position, missing);
+      assert.equal(second.coverage, "incomplete");
+      assert.equal(second.indexId, undefined);
+      assert.equal(second.signer, undefined);
+    } finally {
+      results.forEach(result => result.free());
+    }
+    assert.throws(() => probe(0n), error => (
+      error instanceof Error && error.code === "gts-substring-match-limit"
+    ));
+
+    const pack = readFileSync(new URL(
+      "../../../gts/tests/fixtures/v2/P4/pack-compressed.one-frame.bin", import.meta.url,
+    ));
+    const memberDigest = Buffer.from("fd333553fcd5a9a21f2f02d8975a121d076261ab21681b642bd99ce82fb597ab", "hex");
+    const members = probeGtsSubstrings(
+      pack, Uint8Array.of(65), BigUint64Array.of(0n, 0n, 0n, 3n, 1n),
+      Uint8Array.of(1), memberDigest, Uint32Array.of(3), Buffer.from("abc"),
+      limits, 1n, none, none, none, new Uint32Array(), none,
+    );
+    try {
+      assert.equal(members.length, 1);
+      assert.equal(members[0].member, 0n);
+      assert.equal(members[0].coverage, "scanned");
+      assert.deepEqual(members[0].matches, BigUint64Array.of(0n));
+    } finally {
+      members.forEach(result => result.free());
+    }
+  } finally {
+    limits.free();
+  }
+});

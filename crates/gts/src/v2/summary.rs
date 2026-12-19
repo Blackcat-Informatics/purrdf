@@ -36,8 +36,8 @@ use super::{MalformedReason, REGISTRY_VERSION, WireError};
 
 pub use compare::SummaryClaim;
 pub(super) use compare::{
-    ComparedSummary, Fact, Occurrence, Store, Units, compare, compare_string_index_frame,
-    compare_summary_frame,
+    ComparedSummary, Fact, Occurrence, Store, UnitClaim, Units, compare,
+    compare_string_index_frame, compare_summary_frame,
 };
 pub(super) use evidence::authorize_prefixes;
 pub(super) use evidence::{EvidenceEntries, MembershipPayload};
@@ -47,7 +47,7 @@ pub use source_compare::blob_declaration_key;
 pub(super) use source_compare::{
     Mark, Source, claim as source_claim, compare_source_index, reference_source, term_marks,
 };
-pub(super) use source_index::check as check_source_index;
+pub(super) use source_index::{check as check_source_index, head_length, head_length_wide};
 pub(super) use string_index::check as check_string_index;
 pub use unit_filter::{UnitFilter, UnitFilterError, unit_keys};
 pub(super) use unit_filter::{literal_probe_work, payload_holds_unit};

@@ -17,6 +17,10 @@ const CASES: &[(&str, &[&str])] = &[
         &["selectGtsSummaries follows the frozen plans and refuses unreadable input"],
     ),
     (
+        "gts-substrings.test.mjs",
+        &["GTS substring batches preserve BigInt targets and typed host refusals"],
+    ),
+    (
         "reasoning-positive-host.test.mjs",
         &["positive world proofs preserve frozen native bytes and retained cause handles"],
     ),

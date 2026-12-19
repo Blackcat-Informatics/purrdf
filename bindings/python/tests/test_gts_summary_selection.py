@@ -99,8 +99,12 @@ def test_the_plan_identifies_its_segment() -> None:
 
 def test_a_file_that_is_not_gts_is_refused_not_scanned() -> None:
     """A refused read raises; the neighbouring frozen file reads."""
-    with pytest.raises(ValueError, match="byte 0: Empty"):
-        purrdf.select_gts_summaries(b"", ("iri", "urn:z"))
+    with pytest.raises(ValueError, match="byte 0: Empty") as refused:
+        purrdf.gts.select_gts_summaries(b"", ("iri", "urn:z"))
+    cause = refused.value.native_cause
+    assert cause["code"] == "gts-v2-read-error"
+    assert cause["fields"]["offset"]["value"] == 0
+    assert cause["fields"]["failure"]["value"]["code"] == "gts-v2-read-empty"
     with pytest.raises(ValueError, match="byte 0: Empty"):
         purrdf.select_gts_summaries(b"", ("range", "urn:p", "float", 8, 9))
     data = (VECTORS / "segment-summary.true.bin").read_bytes()

@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Exact-occurrence substring selection following a whole GTS read.
+//! Exact-occurrence substring selection following a completed GTS read.
+
+use std::borrow::Cow;
 
 use std::collections::TryReserveError;
 
@@ -31,7 +33,7 @@ pub struct SubstringTarget {
     pub segment: u64,
     /// Ordinary frame position within the segment.
     pub position: u64,
-    /// Member position, absent for a direct blob.
+    /// Member position, absent for a standalone blob or chunk frame.
     pub member: Option<u64>,
     /// The unit-domain digest and exact decoded length, both checked on a request.
     pub name: ValueName,
@@ -84,22 +86,39 @@ pub struct SubstringSearch {
     pub coverage: SubstringCoverage,
 }
 
-/// Substring evidence owned by one completed, immutable whole read.
+/// Substring evidence owned by a completed read of an immutable input.
 ///
-/// Verified direct blobs and blob members of clear packs expose exact bodies.
+/// Verified clear blob and chunk occurrences expose their exact decoded bodies.
 /// The reader retains their decoded bytes once during the whole read.
 /// Selection cannot switch to another input or accept a replacement body.
 /// The caller authenticates the audience whose opaque label it supplies.
 pub struct WholeSubstringRead<'a> {
     audience: &'a [u8],
     literal_limit: u64,
-    occurrences: Vec<BlobOccurrence<'a>>,
+    occurrences: Vec<UnitOccurrence<'a>>,
     blobs: Vec<VerifiedBlob<'a>>,
+    retained_units: Vec<Cow<'a, [u8]>>,
 }
 
 purrdf_hash::debug_non_exhaustive!(['a] WholeSubstringRead<'a> {});
 
 impl<'a> WholeSubstringRead<'a> {
+    pub(in crate::v2) fn from_forward(
+        audience: &'a [u8],
+        limits: ReadLimits,
+        mut evidence: Substrings<'a>,
+        signatures: &[FrameSignatures],
+    ) -> Self {
+        evidence.authorize(signatures);
+        Self {
+            audience,
+            literal_limit: limits.second_generation.payload.decoded_bytes_per_frame,
+            occurrences: evidence.occurrences,
+            blobs: Vec::new(),
+            retained_units: evidence.retained_units,
+        }
+    }
+
     /// Read the supplied image under the given bounds, trust and audience.
     ///
     /// The original read checks the actual frame boundaries, filters and
@@ -123,6 +142,7 @@ impl<'a> WholeSubstringRead<'a> {
             literal_limit: limits.second_generation.payload.decoded_bytes_per_frame,
             occurrences: Vec::new(),
             blobs: Vec::new(),
+            retained_units: Vec::new(),
         };
         let observations = InitialReadEvidence {
             substrings: true,
@@ -132,15 +152,23 @@ impl<'a> WholeSubstringRead<'a> {
             read_with_observations(bytes, limits, signatures, None, observations)?
             && let Some(substrings) = graph.substrings
         {
-            checked.occurrences = substrings.blobs;
-            let mut records = checked.occurrences.iter_mut().peekable();
+            checked.occurrences = substrings.occurrences;
+            checked.retained_units = substrings.retained_units;
+            let mut blobs = checked
+                .occurrences
+                .iter_mut()
+                .filter_map(|record| match &mut record.body {
+                    BodyLocation::Blob(index) => Some(index),
+                    BodyLocation::Retained(_) => None,
+                })
+                .peekable();
             let mut original = 0;
             let mut retained = 0;
             graph.blobs.retain(|_| {
-                let selected = records.next_if(|record| record.blob == original);
+                let selected = blobs.next_if(|index| **index == original);
                 original += 1;
                 if let Some(record) = selected {
-                    record.blob = retained;
+                    *record = retained;
                     retained += 1;
                     true
                 } else {
@@ -152,7 +180,7 @@ impl<'a> WholeSubstringRead<'a> {
         Ok(checked)
     }
 
-    /// List the verified clear blob occurrences for the authorized audience.
+    /// List the verified clear unit occurrences for the authorized audience.
     pub fn occurrences(&self, audience: &[u8]) -> impl Iterator<Item = SubstringTarget> + '_ {
         let allowed = audience == self.audience;
         self.occurrences
@@ -191,6 +219,62 @@ impl<'a> WholeSubstringRead<'a> {
         self.search_observed(target, audience, literal, probe_limit, emit, |_| {})
     }
 
+    /// Scan a caller-authorized logical stream of exact occurrences in order.
+    ///
+    /// Matches include overlaps and may cross any number of joins. Repeated
+    /// targets contribute their bytes at each logical position. An empty
+    /// literal matches every byte boundary. The stream consists only of the
+    /// supplied targets.
+    ///
+    /// Returns the number of decoded bytes inspected, or `None` for a
+    /// mismatched audience or unavailable target. The read resolves all
+    /// targets before emitting any match. A unit's filter applies only to
+    /// matches within that unit.
+    ///
+    /// # Errors
+    /// Returns an allocation refusal for the resolved bodies or matcher.
+    pub fn search_joined(
+        &self,
+        targets: &[SubstringTarget],
+        audience: &[u8],
+        literal: &[u8],
+        mut emit: impl FnMut(u128),
+    ) -> Result<Option<u128>, TryReserveError> {
+        if audience != self.audience {
+            return Ok(None);
+        }
+        let mut bodies = Vec::new();
+        bodies.try_reserve_exact(targets.len())?;
+        let mut length = 0;
+        for &target in targets {
+            let Some(bytes) = self
+                .occurrence(target)
+                .and_then(|record| record.body.bytes(&self.blobs, &self.retained_units))
+            else {
+                return Ok(None);
+            };
+            length += bytes.len() as u128;
+            bodies.push(bytes);
+        }
+        if literal.is_empty() {
+            for boundary in 0..=length {
+                emit(boundary);
+            }
+            return Ok(Some(0));
+        }
+        let needle_length = literal.len() as u128;
+        if needle_length > length {
+            return Ok(Some(0));
+        }
+        let mut matcher = Matcher::new(literal)?;
+        let mut base = 0;
+        for bytes in bodies {
+            matcher.visit_ends(bytes, |end| emit(base + end as u128 - needle_length));
+            base += bytes.len() as u128;
+        }
+        Ok(Some(base))
+    }
+
     fn search_observed(
         &self,
         target: SubstringTarget,
@@ -203,8 +287,9 @@ impl<'a> WholeSubstringRead<'a> {
         let (plan, occurrence) = self.select(target, audience, literal, probe_limit);
         let coverage = if plan.decision == SubstringDecision::Exclude {
             SubstringCoverage::Excluded
-        } else if let Some(blob) = occurrence.and_then(|record| self.blobs.get(record.blob)) {
-            let bytes = blob.bytes.as_ref();
+        } else if let Some(bytes) =
+            occurrence.and_then(|record| record.body.bytes(&self.blobs, &self.retained_units))
+        {
             let body_bytes = bytes.len() as u64;
             body_access(body_bytes);
             visit_matches(bytes, literal, emit)?;
@@ -221,7 +306,7 @@ impl<'a> WholeSubstringRead<'a> {
         audience: &[u8],
         literal: &[u8],
         probe_limit: u64,
-    ) -> (SubstringPlan, Option<&BlobOccurrence<'a>>) {
+    ) -> (SubstringPlan, Option<&UnitOccurrence<'a>>) {
         let mut plan = SubstringPlan {
             decision: SubstringDecision::Unknown,
             target,
@@ -231,14 +316,7 @@ impl<'a> WholeSubstringRead<'a> {
         if audience != self.audience {
             return (plan, None);
         }
-        let occurrence = locate_blob(
-            &self.occurrences,
-            target.segment,
-            target.position,
-            target.member,
-        )
-        .map(|at| &self.occurrences[at])
-        .filter(|occurrence| occurrence.target == target);
+        let occurrence = self.occurrence(target);
         if literal.len() < 3
             || literal.len() as u64 > self.literal_limit
             || literal_probe_work(literal.len()) > u128::from(probe_limit)
@@ -258,6 +336,17 @@ impl<'a> WholeSubstringRead<'a> {
         }
         (plan, occurrence)
     }
+
+    fn occurrence(&self, target: SubstringTarget) -> Option<&UnitOccurrence<'a>> {
+        locate_occurrence(
+            &self.occurrences,
+            target.segment,
+            target.position,
+            target.member,
+        )
+        .map(|at| &self.occurrences[at])
+        .filter(|occurrence| occurrence.target == target)
+    }
 }
 
 /// Advance a Knuth–Morris–Pratt state in a nonempty literal.
@@ -273,32 +362,52 @@ fn visit_matches(
     literal: &[u8],
     mut emit: impl FnMut(u64),
 ) -> Result<(), TryReserveError> {
-    let [_, tail @ ..] = literal else {
+    if literal.is_empty() {
         for boundary in 0..=body.len() {
             emit(boundary as u64);
         }
         return Ok(());
-    };
+    }
     if literal.len() > body.len() {
         return Ok(());
     }
-    let mut prefixes = Vec::new();
-    prefixes.try_reserve_exact(literal.len())?;
-    prefixes.push(0);
-    let mut matched = 0;
-    for &byte in tail {
-        matched = advance(literal, &prefixes, matched, byte);
-        prefixes.push(matched);
+    Matcher::new(literal)?.visit_ends(body, |end| emit((end - literal.len()) as u64));
+    Ok(())
+}
+
+struct Matcher<'a> {
+    literal: &'a [u8],
+    prefixes: Vec<usize>,
+    matched: usize,
+}
+
+impl<'a> Matcher<'a> {
+    /// The caller handles the empty literal before constructing the matcher.
+    fn new(literal: &'a [u8]) -> Result<Self, TryReserveError> {
+        let mut prefixes = Vec::new();
+        prefixes.try_reserve_exact(literal.len())?;
+        prefixes.push(0);
+        let mut matched = 0;
+        for &byte in &literal[1..] {
+            matched = advance(literal, &prefixes, matched, byte);
+            prefixes.push(matched);
+        }
+        Ok(Self {
+            literal,
+            prefixes,
+            matched: 0,
+        })
     }
-    matched = 0;
-    for (offset, &byte) in body.iter().enumerate() {
-        matched = advance(literal, &prefixes, matched, byte);
-        if matched == literal.len() {
-            emit((offset + 1 - matched) as u64);
-            matched = prefixes[matched - 1];
+
+    fn visit_ends(&mut self, body: &[u8], mut emit: impl FnMut(usize)) {
+        for (offset, &byte) in body.iter().enumerate() {
+            self.matched = advance(self.literal, &self.prefixes, self.matched, byte);
+            if self.matched == self.literal.len() {
+                emit(offset + 1);
+                self.matched = self.prefixes[self.matched - 1];
+            }
         }
     }
-    Ok(())
 }
 
 #[derive(Debug)]
@@ -311,19 +420,38 @@ struct IndexEvidence<'a> {
 }
 
 #[derive(Debug)]
-struct BlobOccurrence<'a> {
+struct UnitOccurrence<'a> {
     target: SubstringTarget,
-    blob: usize,
+    body: BodyLocation,
     index: Option<IndexEvidence<'a>>,
 }
 
-fn locate_blob(
-    blobs: &[BlobOccurrence<'_>],
+#[derive(Clone, Copy, Debug)]
+pub(super) enum BodyLocation {
+    Blob(usize),
+    Retained(usize),
+}
+
+impl BodyLocation {
+    fn bytes<'b>(
+        self,
+        blobs: &'b [VerifiedBlob<'_>],
+        retained_units: &'b [Cow<'_, [u8]>],
+    ) -> Option<&'b [u8]> {
+        match self {
+            Self::Blob(index) => blobs.get(index).map(|blob| blob.bytes.as_ref()),
+            Self::Retained(index) => retained_units.get(index).map(Cow::as_ref),
+        }
+    }
+}
+
+fn locate_occurrence(
+    occurrences: &[UnitOccurrence<'_>],
     segment: u64,
     position: u64,
     member: Option<u64>,
 ) -> Option<usize> {
-    blobs
+    occurrences
         .binary_search_by_key(&(segment, position, member), |record| {
             (
                 record.target.segment,
@@ -334,42 +462,61 @@ fn locate_blob(
         .ok()
 }
 
-/// One record per verified clear blob occurrence and at most one filter per record.
+/// One record per verified clear unit occurrence and at most one filter per record.
 /// The whole read charges the decoded bodies, and charges each index item
 /// and its plain payload before retaining the borrowed filter bytes.
 #[derive(Debug, Default)]
-pub(super) struct Substrings<'a> {
-    blobs: Vec<BlobOccurrence<'a>>,
+pub(in crate::v2) struct Substrings<'a> {
+    occurrences: Vec<UnitOccurrence<'a>>,
+    retained_units: Vec<Cow<'a, [u8]>>,
 }
 
-impl Substrings<'_> {
-    pub(super) fn record_blob(
+impl<'a> Substrings<'a> {
+    pub(super) fn record(
         &mut self,
-        segment: u64,
-        position: u64,
-        member: Option<u64>,
-        name: ValueName,
-        blob: usize,
+        target: SubstringTarget,
+        body: BodyLocation,
     ) -> Result<(), TryReserveError> {
         push(
-            &mut self.blobs,
-            BlobOccurrence {
-                target: SubstringTarget {
-                    segment,
-                    position,
-                    member,
-                    name,
-                },
-                blob,
+            &mut self.occurrences,
+            UnitOccurrence {
+                target,
+                body,
                 index: None,
             },
         )
     }
 
+    pub(in crate::v2) fn record_retained_unit(
+        &mut self,
+        target: SubstringTarget,
+        bytes: Cow<'a, [u8]>,
+    ) -> Result<usize, TryReserveError> {
+        let index = self.retained_units.len();
+        push(&mut self.retained_units, bytes)?;
+        self.record(target, BodyLocation::Retained(index))?;
+        Ok(index)
+    }
+
+    pub(super) fn reuse_chunk(
+        &mut self,
+        target: SubstringTarget,
+        bytes: &[u8],
+        existing: &Unit<'_>,
+    ) -> Result<bool, TryReserveError> {
+        if let Unit::ObservedChunk(index) = *existing
+            && self.retained_units[index].as_ref() == bytes
+        {
+            self.record(target, BodyLocation::Retained(index))?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub(super) fn authorize(&mut self, signatures: &[FrameSignatures]) {
         // Admission orders a segment's indexes by target position.
         authorize_prefixes(
-            self.blobs.iter_mut().filter_map(|record| {
+            self.occurrences.iter_mut().filter_map(|record| {
                 record
                     .index
                     .as_mut()
@@ -378,9 +525,48 @@ impl Substrings<'_> {
             signatures,
         );
     }
+
+    pub(in crate::v2) fn record_index(
+        &mut self,
+        target: SubstringTarget,
+        position: u64,
+        identifier: Digest,
+        payload: &'a [u8],
+        attested: bool,
+    ) {
+        if let Some(at) = locate_occurrence(
+            &self.occurrences,
+            target.segment,
+            target.position,
+            target.member,
+        ) && self.occurrences[at].target == target
+        {
+            self.occurrences[at].index = Some(IndexEvidence {
+                position,
+                identifier,
+                payload,
+                attested,
+                signer: None,
+            });
+        }
+    }
 }
 
 impl<'a> GraphReader<'a, '_> {
+    pub(super) fn unit_bytes<'b>(&'b self, unit: &'b Unit<'_>) -> Option<&'b [u8]> {
+        match unit {
+            Unit::Blob(index) => self.graph.blobs.get(*index).map(|blob| blob.bytes.as_ref()),
+            Unit::Chunk(bytes) => Some(bytes.as_ref()),
+            Unit::ObservedChunk(index) => self
+                .graph
+                .substrings
+                .as_ref()?
+                .retained_units
+                .get(*index)
+                .map(Cow::as_ref),
+        }
+    }
+
     #[expect(
         clippy::result_large_err,
         reason = "preserve the native allocation cause without another allocation"
@@ -411,25 +597,19 @@ impl<'a> GraphReader<'a, '_> {
             position,
             |claim, digest| {
                 if let Some(read) = &self.graph.substrings
-                    && let Some(at) = locate_blob(
-                        &read.blobs,
+                    && let Some(at) = locate_occurrence(
+                        &read.occurrences,
                         segment.file_ordinal,
                         claim.target,
                         claim.member,
                     )
                 {
                     exact = Some((at, claim.attested));
-                    return self
-                        .graph
-                        .blobs
-                        .get(read.blobs[at].blob)
-                        .map(|blob| blob.bytes.as_ref());
+                    return read.occurrences[at]
+                        .body
+                        .bytes(&self.graph.blobs, &read.retained_units);
                 }
-                match segment.units.get(digest) {
-                    Some(Unit::Blob(index)) => Some(self.graph.blobs[*index].bytes.as_ref()),
-                    Some(Unit::Chunk(bytes)) => Some(bytes.as_ref()),
-                    None => None,
-                }
+                self.unit_bytes(segment.units.get(digest)?)
             },
         );
         if claim == Some(SummaryClaim::Contradicted) {
@@ -441,7 +621,7 @@ impl<'a> GraphReader<'a, '_> {
             && let Some(identifier) = identifier
             && let Some(read) = &mut self.graph.substrings
         {
-            read.blobs[at].index = Some(IndexEvidence {
+            read.occurrences[at].index = Some(IndexEvidence {
                 position,
                 identifier,
                 payload,

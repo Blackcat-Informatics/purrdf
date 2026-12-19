@@ -62,7 +62,7 @@ mod report_records;
 mod resync;
 mod sealing;
 mod state;
-mod substrings;
+pub(super) mod substrings;
 pub(super) mod summary_read;
 mod work;
 
@@ -1694,6 +1694,7 @@ struct Segment<'a> {
 enum Unit<'a> {
     Blob(usize),
     Chunk(Cow<'a, [u8]>),
+    ObservedChunk(usize),
 }
 
 struct GraphFrame<'a> {

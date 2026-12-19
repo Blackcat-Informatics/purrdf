@@ -5,23 +5,59 @@
 
 use core::num::{NonZeroU64, NonZeroUsize};
 use core::ops::Range;
+use std::borrow::Cow;
 
 use purrdf_lex::allocation::try_boxed;
 
+use super::content::RetainedUnits;
 use super::session::{EndEvent, EndOutput};
 use super::{Event, FrameFoldResult, SegmentOpener, Stream, Tail};
-use crate::v2::fields::push;
+use crate::v2::fields::{copy_bytes, push};
+use crate::v2::read::substrings::Substrings;
 use crate::v2::read::summary_read::{SummaryRow, SummarySegment};
-use crate::v2::summary::{EvidenceEntries, MembershipPayload};
+use crate::v2::summary::{
+    EvidenceEntries, MembershipPayload, Occurrence, Store, UnitClaim, compare_string_index_frame,
+};
 use crate::v2::{
     DIGEST_LENGTH, FrameEnvelope, FrameField, FrameSignatures, FrameType, ReadFailure, ReadLimits,
-    SignatureCheck, SignatureInputs, SummaryEvidence, SummaryRead,
+    SignatureCheck, SignatureInputs, SubstringTarget, SummaryClaim, SummaryEvidence, SummaryRead,
+    ValueName, WholeSubstringRead,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Capture {
     None,
     Summary,
+    Substring,
+}
+
+impl Capture {
+    pub(super) fn clear_units(self, kind: FrameType) -> bool {
+        self == Self::Substring
+            && matches!(kind, FrameType::Blob | FrameType::Chunk | FrameType::Pack)
+    }
+
+    pub(super) fn compare_string_index(
+        self,
+        store: &Store<'_>,
+        envelope: &FrameEnvelope<'_>,
+        payload: &[u8],
+        (segment, position, identifier): (u64, u64, Option<[u8; DIGEST_LENGTH]>),
+    ) -> Result<(Option<SummaryClaim>, Option<FrameSelection>), ReadFailure> {
+        let claim = compare_string_index_frame(
+            store,
+            envelope.read_field(FrameField::Content),
+            payload,
+            position,
+            |claim, _| store.body(claim),
+        );
+        let selection = if self == Self::Substring {
+            FrameSelection::string_index(envelope, claim, segment, position, identifier)?
+        } else {
+            None
+        };
+        Ok((claim, selection))
+    }
 }
 
 /// Metadata produced by the fold before the retained frame bytes are released.
@@ -34,9 +70,84 @@ pub(super) enum FrameSelection {
         reference: Option<u64>,
     },
     Summary(Box<PendingSummary>),
+    Units(Vec<(SubstringTarget, Vec<u8>)>),
+    StringIndex(Box<PendingStringIndex>),
 }
 
 impl FrameSelection {
+    pub(super) fn retain_units(
+        store: &mut Store<'_>,
+        units: RetainedUnits,
+        segment: u64,
+        position: u64,
+        capture: bool,
+    ) -> Result<Option<Self>, ReadFailure> {
+        let selection = if capture {
+            Self::units(&units, segment, position)?
+        } else {
+            None
+        };
+        store.retain_unit_frame(position, units.packed, units.members)?;
+        Ok(selection)
+    }
+
+    fn units(
+        units: &RetainedUnits,
+        segment: u64,
+        position: u64,
+    ) -> Result<Option<Self>, ReadFailure> {
+        let mut bodies = Vec::new();
+        for (member, (occurrence, bytes)) in units.members.iter().enumerate() {
+            if let Occurrence::Verified { digest, length } = *occurrence {
+                let target = SubstringTarget {
+                    segment,
+                    position,
+                    member: units.packed.then_some(member as u64),
+                    name: ValueName { digest, length },
+                };
+                push(&mut bodies, (target, copy_bytes(bytes)?))?;
+            }
+        }
+        Ok((!bodies.is_empty()).then_some(Self::Units(bodies)))
+    }
+
+    fn string_index(
+        envelope: &FrameEnvelope<'_>,
+        claim: Option<SummaryClaim>,
+        segment: u64,
+        position: u64,
+        identifier: Option<[u8; DIGEST_LENGTH]>,
+    ) -> Result<Option<Self>, ReadFailure> {
+        let (Some(SummaryClaim::Verified), Some(identifier)) = (claim, identifier) else {
+            return Ok(None);
+        };
+        let claim = UnitClaim::read(envelope.read_field(FrameField::Content))
+            .ok_or(ReadFailure::MissingContent)?;
+        let digest = claim
+            .digest
+            .try_into()
+            .map_err(|_| ReadFailure::MissingContent)?;
+        let field = FrameField::Payload;
+        let admitted = envelope.read_field(field).bytes()?;
+        let end = envelope.start(field) + envelope.field(field).len();
+        Ok(Some(Self::StringIndex(try_boxed(PendingStringIndex {
+            target: SubstringTarget {
+                segment,
+                position: claim.target,
+                member: claim.member,
+                name: ValueName {
+                    digest,
+                    length: claim.length,
+                },
+            },
+            position,
+            identifier,
+            attested: claim.attested,
+            stored: end - admitted.len()..end,
+            admitted: copy_bytes(admitted)?,
+        })?)))
+    }
+
     pub(super) fn rows(
         kind: FrameType,
         position: u64,
@@ -83,6 +194,16 @@ impl FrameSelection {
             compressed: envelope.payload_wire(registry).compressed_length(),
         })?)))
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PendingStringIndex {
+    target: SubstringTarget,
+    position: u64,
+    identifier: [u8; DIGEST_LENGTH],
+    attested: bool,
+    stored: Range<usize>,
+    admitted: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -227,7 +348,7 @@ impl SettledSelection {
                         summary.bind(bytes, segment, offset as usize)?,
                     )?;
                 }
-                None => {}
+                Some(FrameSelection::Units(_) | FrameSelection::StringIndex(_)) | None => {}
             }
             if !checks.is_empty() {
                 push(
@@ -248,6 +369,60 @@ impl SettledSelection {
             summaries,
             self.segments,
             rows,
+        ))
+    }
+
+    fn into_substrings<'a>(
+        self,
+        bytes: &'a [u8],
+        limits: ReadLimits,
+        audience: &'a [u8],
+    ) -> Result<WholeSubstringRead<'a>, ReadFailure> {
+        let mut evidence = Substrings::default();
+        let mut signatures = Vec::new();
+        for record in self.frames {
+            match record.selection {
+                Some(FrameSelection::Units(units)) => {
+                    for (target, body) in units {
+                        evidence.record_retained_unit(target, Cow::Owned(body))?;
+                    }
+                }
+                Some(FrameSelection::StringIndex(index)) => {
+                    let offset = record.offset as usize;
+                    let start = offset.checked_add(index.stored.start);
+                    let end = offset.checked_add(index.stored.end);
+                    let payload = start
+                        .zip(end)
+                        .and_then(|(start, end)| bytes.get(start..end));
+                    if let Some(payload) = payload.filter(|payload| *payload == index.admitted) {
+                        evidence.record_index(
+                            index.target,
+                            index.position,
+                            index.identifier,
+                            payload,
+                            index.attested,
+                        );
+                    }
+                }
+                _ => {}
+            }
+            if !record.signatures.is_empty() {
+                push(
+                    &mut signatures,
+                    FrameSignatures {
+                        segment: record.segment,
+                        position: record.position as usize,
+                        offset: record.offset as usize,
+                        checks: record.signatures,
+                    },
+                )?;
+            }
+        }
+        Ok(WholeSubstringRead::from_forward(
+            audience,
+            limits,
+            evidence,
+            &signatures,
         ))
     }
 }
@@ -330,5 +505,34 @@ impl<'a> SummaryRead<'a> {
     ) -> Result<Self, ReadFailure> {
         SettledSelection::read(bytes, fragment_bytes, limits, signatures, Capture::Summary)?
             .into_summary(bytes, limits)
+    }
+}
+
+impl<'a> WholeSubstringRead<'a> {
+    /// Read the immutable input in consecutive fragments and retain verified
+    /// clear unit occurrences and the final observation's search evidence.
+    ///
+    /// An incomplete or legacy read grants no occurrence evidence. The stream
+    /// applies the second-generation capacity and work credit fields of
+    /// `limits`. Selection reuses the read's signature checks and binds to
+    /// the caller's authenticated `audience` label.
+    ///
+    /// # Errors
+    /// Returns a native forward-read or evidence allocation failure.
+    pub fn read_forward(
+        bytes: &'a [u8],
+        fragment_bytes: NonZeroUsize,
+        limits: ReadLimits,
+        signatures: SignatureInputs<'_>,
+        audience: &'a [u8],
+    ) -> Result<Self, ReadFailure> {
+        SettledSelection::read(
+            bytes,
+            fragment_bytes,
+            limits,
+            signatures,
+            Capture::Substring,
+        )?
+        .into_substrings(bytes, limits, audience)
     }
 }

@@ -32,6 +32,14 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   A frame decided at the end of the input resolves its terms through the
   settled prefix of the segment. The writer now writes a frame code of 24 or
   more as the two bytes `0x18` and the code.
+- `write_indexed_blob_segment` writes a clear blob with optional Zstandard
+  compression, selected content indexes, commit signing and erasure parity.
+  `BlobIndexes::AllApplicable` emits a substring filter and a blob declaration
+  posting in separate plain frames. `SummaryRead::scan` skips covered row bodies
+  when the completed whole or forward read authenticates the exclusion.
+  `WholeSubstringRead` searches verified clear units and ordered joins after
+  a whole or fragmented read. Python `probe_gts_substrings` and JavaScript
+  `probeGtsSubstrings` expose batched occurrence probes and exact matches.
 - `purrdf_shapes::json_schema::SchemaCompileRequest::assemble_relation` builds the
   surface relation of an ontology-aware schema request once, as a
   `SchemaRelationSurface`. `SchemaRelationSurface::stream` writes the JSON Schema or

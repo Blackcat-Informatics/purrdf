@@ -119,7 +119,7 @@ fn groups(payload: &[u8], family: u64, interval: (u64, u64)) -> Result<(), Worki
 }
 
 /// The encoded length of `value`'s head in bytes.
-fn head_length(value: u64) -> u128 {
+pub(in crate::v2) fn head_length(value: u64) -> u128 {
     head::head_len(value) as u128
 }
 
@@ -151,7 +151,7 @@ fn differences(fields: &mut Fields<'_>, base: u64, at_base: usize) -> Result<(),
 }
 
 /// The length of the head of a length that may exceed a `u64`.
-fn head_length_wide(value: u128) -> u128 {
+pub(in crate::v2) fn head_length_wide(value: u128) -> u128 {
     u64::try_from(value).map_or(9, head_length)
 }
 

@@ -112,6 +112,11 @@ pub enum SegmentWriteError {
     EmptyValue,
     /// A pack needs at least one member.
     EmptyPack,
+    /// A packed chunk has no bytes.
+    EmptyPackChunk {
+        /// Zero-based position of the empty chunk in the pack.
+        member: usize,
+    },
     /// The members' bytes exceed the pack's target size.
     PackTooLarge {
         /// Total member bytes the call supplied, saturated on overflow.
@@ -196,6 +201,9 @@ impl fmt::Display for SegmentWriteError {
             Self::ReferenceTerm(error) => error.fmt(f),
             Self::EmptyValue => f.write_str("GTS v2 value declarations require a nonempty value"),
             Self::EmptyPack => f.write_str("GTS v2 packs require at least one member"),
+            Self::EmptyPackChunk { member } => {
+                write!(f, "GTS v2 pack member {member} is an empty chunk")
+            }
             Self::PackTooLarge { required, target } => write!(
                 f,
                 "GTS v2 pack members total {required} bytes, above the {target}-byte target"
@@ -282,6 +290,7 @@ impl std::error::Error for SegmentWriteError {
             | Self::IncompleteFold
             | Self::EmptyValue
             | Self::EmptyPack
+            | Self::EmptyPackChunk { .. }
             | Self::PackTooLarge { .. }
             | Self::DistributionSize { .. } => None,
         }
@@ -302,6 +311,7 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         ReferenceTerm(cause) => "gts-v2-reference-write-term" { "cause" => Cause(cause) },
         EmptyValue => "gts-v2-empty-value-declaration" {},
         EmptyPack => "gts-v2-empty-pack" {},
+        EmptyPackChunk { member } => "gts-v2-empty-pack-chunk" { "member" => Unsigned(*member as u128) },
         PackTooLarge { required, target } => "gts-v2-pack-too-large" {
             "required" => ByteCount(u128::from(*required)),
             "target" => ByteCount(u128::from(*target))

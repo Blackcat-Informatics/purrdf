@@ -512,13 +512,13 @@ impl<'a> GraphReader<'a, '_> {
                     UnitKind::Chunk => UnitKind::Chunk,
                     UnitKind::Blob(media) => UnitKind::Blob(media.map(Cow::Borrowed)),
                 };
-                let index = self.graph.blobs.len();
-                self.store_unit(name, media, bytes, segment)?;
-                if kind == FrameType::Blob
-                    && let Some(substrings) = &mut self.graph.substrings
-                {
-                    substrings.record_blob(segment.file_ordinal, location.1, None, name, index)?;
-                }
+                let target = super::SubstringTarget {
+                    segment: segment.file_ordinal,
+                    position: location.1,
+                    member: None,
+                    name,
+                };
+                self.store_unit(target, media, bytes, segment)?;
             }
             FrameType::Recipe | FrameType::Value => {
                 let recipe = RecipeDeclaration::read(&mut content, kind == FrameType::Recipe)?;
@@ -658,18 +658,21 @@ impl<'a> GraphReader<'a, '_> {
 
     fn store_unit(
         &mut self,
-        name: ValueName,
+        target: super::SubstringTarget,
         kind: UnitKind<Cow<'a, str>>,
         bytes: Cow<'a, [u8]>,
         segment: &mut Segment<'a>,
     ) -> Result<(), ReadFailure> {
-        if segment.opening_pack.is_none() {
+        let name = target.name;
+        let clear = segment.opening_pack.is_none();
+        if clear {
             segment.sealed_only_units.remove(&name.digest);
         } else if !segment.units.contains_key(&name.digest) {
             segment.sealed_only_units.try_reserve(1)?;
             segment.sealed_only_units.insert(name.digest);
         }
         segment.units.try_reserve(1)?;
+        let substrings = self.graph.substrings.as_mut().filter(|_| clear);
         let unit = match kind {
             UnitKind::Blob(media_type) => {
                 let index = self.graph.blobs.len();
@@ -681,9 +684,17 @@ impl<'a> GraphReader<'a, '_> {
                         bytes,
                     },
                 )?;
+                if let Some(substrings) = substrings {
+                    substrings.record(target, super::substrings::BodyLocation::Blob(index))?;
+                }
                 Unit::Blob(index)
             }
-            UnitKind::Chunk => Unit::Chunk(bytes),
+            UnitKind::Chunk => match substrings {
+                Some(substrings) => {
+                    Unit::ObservedChunk(substrings.record_retained_unit(target, bytes)?)
+                }
+                None => Unit::Chunk(bytes),
+            },
         };
         segment.units.entry(name.digest).or_insert(unit);
         Ok(())
@@ -749,11 +760,10 @@ impl<'a> GraphReader<'a, '_> {
             if segment.opening_pack.is_none() && segment.sealed_only_units.contains(digest) {
                 return current_pack;
             }
-            match segment.units.get(digest) {
-                Some(Unit::Blob(index)) => Some(self.graph.blobs[*index].bytes.as_ref()),
-                Some(Unit::Chunk(bytes)) => Some(bytes.as_ref()),
-                None => current_pack,
-            }
+            segment
+                .units
+                .get(digest)
+                .map_or(current_pack, |unit| self.unit_bytes(unit))
         };
         let mut missing = FastSet::default();
         let (result, has_all_units) = if refused.is_some() {
@@ -950,35 +960,25 @@ impl<'a> GraphReader<'a, '_> {
             match member {
                 Member::DamagedUnit(..) => {}
                 Member::Unit(unit, bytes) => {
+                    let target = super::SubstringTarget {
+                        segment: segment.file_ordinal,
+                        position,
+                        member: Some(member_index as u64),
+                        name: ValueName {
+                            digest: unit.digest,
+                            length: bytes.len() as u64,
+                        },
+                    };
                     let kind = match unit.kind {
-                        UnitKind::Chunk if segment.units.contains_key(&unit.digest) => {
-                            if segment.opening_pack.is_none() {
-                                segment.sealed_only_units.remove(&unit.digest);
+                        UnitKind::Chunk => {
+                            if self.reuse_pack_chunk(target, bytes, segment)? {
+                                continue;
                             }
-                            continue;
+                            UnitKind::Chunk
                         }
-                        UnitKind::Chunk => UnitKind::Chunk,
                         UnitKind::Blob(media) => UnitKind::Blob(media.map(copy_text).transpose()?),
                     };
-                    let name = ValueName {
-                        digest: unit.digest,
-                        length: bytes.len() as u64,
-                    };
-                    let blob = matches!(kind, UnitKind::Blob(_));
-                    let index = self.graph.blobs.len();
-                    self.store_unit(name, kind, retain(bytes)?, segment)?;
-                    if blob
-                        && segment.opening_pack.is_none()
-                        && let Some(substrings) = &mut self.graph.substrings
-                    {
-                        substrings.record_blob(
-                            segment.file_ordinal,
-                            position,
-                            Some(member_index as u64),
-                            name,
-                            index,
-                        )?;
-                    }
+                    self.store_unit(target, kind, retain(bytes)?, segment)?;
                 }
                 Member::Recipe(recipe, entries) => {
                     self.rebuild_and_store(
@@ -993,6 +993,28 @@ impl<'a> GraphReader<'a, '_> {
             }
         }
         Ok(())
+    }
+
+    fn reuse_pack_chunk(
+        &mut self,
+        target: super::SubstringTarget,
+        bytes: &[u8],
+        segment: &mut Segment<'a>,
+    ) -> Result<bool, TryReserveError> {
+        let digest = &target.name.digest;
+        let Some(previous) = segment.units.get(digest) else {
+            return Ok(false);
+        };
+        if segment.opening_pack.is_some() {
+            return Ok(true);
+        }
+        segment.sealed_only_units.remove(digest);
+        self.graph
+            .substrings
+            .as_mut()
+            .map_or(Ok(true), |substrings| {
+                substrings.reuse_chunk(target, bytes, previous)
+            })
     }
 }
 
