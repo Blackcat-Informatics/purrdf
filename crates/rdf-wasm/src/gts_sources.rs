@@ -36,7 +36,7 @@ pub struct GtsSourceProbe {
 
 #[wasm_bindgen]
 impl GtsSourceProbe {
-    /// Test for a binding of an absolute IRI.
+    /// Test for a binding of the exact GTS IRI text.
     #[wasm_bindgen(js_name = bindingIri)]
     #[must_use]
     pub fn binding_iri(iri: String) -> Self {

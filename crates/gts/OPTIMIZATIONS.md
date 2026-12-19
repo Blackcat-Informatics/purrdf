@@ -87,6 +87,8 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   The walk visits each parent identity once, keeps its physical aliases, and
   charges each posting lookup against the shared payload limit.
   Typed value probes admit the encoded range before deriving ordered keys.
+  Typed value comparison hashes each covered octet value once per index and
+  retains a posting for every physical definition of that value.
   Selection includes residual definitions and keeps octet digests as candidates
   for exact byte comparison.
   A verified claim with no qualifying signature can prioritize those

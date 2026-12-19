@@ -50,7 +50,7 @@ pub type BindingSourceIndex = SourceIndexEntry;
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum BindingSourceProbe<'a> {
-    /// The term arm of a binding whose term is the supplied absolute IRI.
+    /// The term arm of a binding whose term has the supplied GTS IRI text.
     TermIri(&'a str),
     /// A blank term within one segment of this immutable image.
     TermBlank {
@@ -329,17 +329,13 @@ impl BindingSourceProbe<'_> {
         index_segment: u64,
         limits: ReadLimits,
     ) -> Result<Option<Digest>, TryReserveError> {
-        let capacity = limits.second_generation;
-        let ceiling = u128::from(capacity.payload.decoded_bytes_per_frame);
+        let ceiling = u128::from(limits.second_generation.payload.decoded_bytes_per_frame);
         Ok(match self {
             Self::TermIri(iri) => {
                 let len = iri.len() as u64;
                 // The external [1, iri] definition followed by ["term", D(iri)].
                 let encoded = 42 + head::head_len(len) as u128 + u128::from(len);
-                (encoded <= ceiling
-                    && len <= capacity.formed_bytes
-                    && matches!(purrdf_iri::is_absolute(iri), Ok(true)))
-                .then(|| binding_term_key(&TermKey::Iri(iri).digest()))
+                (encoded <= ceiling).then(|| binding_term_key(&TermKey::Iri(iri).digest()))
             }
             Self::TermBlank { segment, label } => {
                 let len = label.len() as u64;

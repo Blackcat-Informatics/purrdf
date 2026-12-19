@@ -627,11 +627,29 @@ struct Derivation<'a, 'b> {
     fold: &'a RdfFold,
     prefix: Option<DictionaryPrefix<'a>>,
     digests: Digests<'a>,
-    octets: FastMap<TermId, &'a [u8]>,
+    octets: FastMap<TermId, OctetsKey<'a>>,
     postings: Vec<Posting>,
     /// Whether the entry being encoded holds a residual leaf.
     residual: bool,
     parents: Option<&'a mut ParentCapture>,
+}
+
+enum OctetsKey<'a> {
+    Bytes(&'a [u8]),
+    Derived([u8; 17]),
+}
+
+impl OctetsKey<'_> {
+    fn derive(&mut self) -> [u8; 17] {
+        match self {
+            Self::Derived(key) => *key,
+            Self::Bytes(bytes) => {
+                let key = octets_key(bytes);
+                *self = Self::Derived(key);
+                key
+            }
+        }
+    }
 }
 
 impl Derivation<'_, '_> {
@@ -806,8 +824,12 @@ impl Derivation<'_, '_> {
                 }
                 _ => {
                     if let Some(value) = self.store.inline(id) {
-                        let key = ordered_key(value, self.octets.get(&term).copied())
-                            .ok_or(Unavailable)?;
+                        let key = match value {
+                            Typed::Octets => {
+                                self.octets.get_mut(&term).ok_or(Unavailable)?.derive()
+                            }
+                            _ => ordered_key(value).ok_or(Unavailable)?,
+                        };
                         self.push(&key, position, ordinal)?;
                     }
                 }
@@ -887,7 +909,7 @@ impl Derivation<'_, '_> {
 }
 
 /// The ordered key of a typed value: its value kind byte and a 16-byte body.
-fn ordered_key(value: Typed, octets: Option<&[u8]>) -> Option<[u8; 17]> {
+fn ordered_key(value: Typed) -> Option<[u8; 17]> {
     let mut key = [0; 17];
     key[0] = value.kind() as u8;
     match value {
@@ -906,12 +928,16 @@ fn ordered_key(value: Typed, octets: Option<&[u8]>) -> Option<[u8; 17]> {
             key[1..13].copy_from_slice(&shifted.to_be_bytes()[4..]);
             key[13..].copy_from_slice(&u32::try_from(nanoseconds).ok()?.to_be_bytes());
         }
-        Typed::Octets => {
-            let digest = Sha256::digest(octets?);
-            key[1..].copy_from_slice(&digest[..16]);
-        }
+        Typed::Octets => return None,
     }
     Some(key)
+}
+
+fn octets_key(bytes: &[u8]) -> [u8; 17] {
+    let mut key = [0; 17];
+    key[0] = Typed::Octets.kind() as u8;
+    key[1..].copy_from_slice(&Sha256::digest(bytes)[..16]);
+    key
 }
 
 /// A verified source payload test after encoding its query terms.
@@ -949,15 +975,15 @@ pub(in crate::v2) fn typed_source_key(
         if bytes != other {
             return None;
         }
-        let key = ordered_key(first, Some(bytes))?;
+        let key = octets_key(bytes);
         return Some(SourceKey::TypedRange {
             first: key,
             last: key,
         });
     }
     Some(SourceKey::TypedRange {
-        first: ordered_key(first, None)?,
-        last: ordered_key(last, None)?,
+        first: ordered_key(first)?,
+        last: ordered_key(last)?,
     })
 }
 
@@ -1156,7 +1182,7 @@ pub(in crate::v2) fn compare_source_index_with_parents(
         {
             if let LiteralValue::Octets(bytes) = value {
                 octets.try_reserve(1)?;
-                octets.insert(*term, bytes.as_ref());
+                octets.insert(*term, OctetsKey::Bytes(bytes.as_ref()));
             }
         }
     }

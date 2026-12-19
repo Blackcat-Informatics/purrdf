@@ -3153,7 +3153,7 @@ fn binding_source_plans_keep_repeated_bindings_and_suppressed_declarations() {
     let bytes = b"bound blob";
     let name = ValueName::of(bytes);
     let referent = Referent::Blob(name.digest);
-    let iri = "urn:bound";
+    let iri = "bound name";
     let mut rdf = RdfFold::default();
     let term = rdf.intern_term(Term::Iri(iri.into())).unwrap();
     let binding = Binding {
@@ -3223,14 +3223,11 @@ fn binding_source_plans_keep_repeated_bindings_and_suppressed_declarations() {
     assert!(graph.references.visible.hides_blob(&name.digest));
 
     let audience = b"example";
-    let sources = BindingSourceRead::read(
-        &file,
-        ReadLimits::default(),
-        &SignatureInputs::default(),
-        None,
-        audience,
-    )
-    .unwrap();
+    let mut limits = ReadLimits::default();
+    limits.second_generation.formed_bytes = 0;
+    let sources =
+        BindingSourceRead::read(&file, limits, &SignatureInputs::default(), None, audience)
+            .unwrap();
     let index = sources.indexes(audience).next().unwrap();
     for (probe, expected) in [
         (BindingSourceProbe::TermIri(iri), [[3, 0], [5, 0]]),
@@ -3470,7 +3467,7 @@ fn binding_source_probes_admit_literal_and_triple_definitions() {
         .unwrap();
     let absent = plan(&sources, &fold, shared_datatype);
     assert_eq!(absent.decision, SourceDecision::Order);
-    assert!(absent.locations.is_empty());
+    assert_eq!(absent.locations, [] as [[u64; 2]; 0]);
     // The 40-byte tuple and 39-byte literal leave 112 bytes for the
     // datatype IRI definition whose two headers and tag take four bytes.
     for (len, expected) in [(108, SourceDecision::Order), (109, SourceDecision::Scan)] {
@@ -3484,7 +3481,7 @@ fn binding_source_probes_admit_literal_and_triple_definitions() {
             .unwrap();
         let selected = plan(&sources, &fold, typed);
         assert_eq!(selected.decision, expected);
-        assert!(selected.locations.is_empty());
+        assert_eq!(selected.locations, [] as [[u64; 2]; 0]);
     }
     assert_eq!(plan(&shorter, &fold, triple).decision, SourceDecision::Scan);
     assert_eq!(plan(&shorter, &fold, literal).locations, [[position, 0]]);
@@ -3506,7 +3503,7 @@ fn binding_source_probes_admit_literal_and_triple_definitions() {
             .unwrap();
         let absent = plan(&sources, &fold, other);
         assert_eq!(absent.decision, SourceDecision::Order);
-        assert!(absent.locations.is_empty());
+        assert_eq!(absent.locations, [] as [[u64; 2]; 0]);
     }
     let ample = source(4096, 20);
     for (segment, expected) in [(0, SourceDecision::Order), (1, SourceDecision::Scan)] {
@@ -3521,7 +3518,7 @@ fn binding_source_probes_admit_literal_and_triple_definitions() {
             .unwrap();
         let absent = plan(&ample, &fold, nested);
         assert_eq!(absent.decision, expected);
-        assert!(absent.locations.is_empty());
+        assert_eq!(absent.locations, [] as [[u64; 2]; 0]);
     }
     let mut deep = literal;
     for _ in 0..18 {
@@ -3664,7 +3661,7 @@ fn statement_source_probes_select_the_frozen_occurrences() {
             .select(index, audience, &fold, probe, payload, locations)
             .unwrap();
         assert_eq!(scan.decision, SourceDecision::Scan);
-        assert!(scan.locations.is_empty());
+        assert_eq!(scan.locations, [] as [[u64; 2]; 0]);
     }
     let rejected =
         StatementSourceRead::read(SOURCE_OMITTED, limits, &signatures, None, audience).unwrap();
@@ -3797,7 +3794,7 @@ fn suppression_source_probes_select_the_frozen_entries() {
             .select(index, audience, &fold, probe, u64::MAX, 0)
             .unwrap();
         assert_eq!(plan.decision, expected);
-        assert!(plan.locations.is_empty());
+        assert_eq!(plan.locations, [] as [[u64; 2]; 0]);
     }
     for (audience, payload, locations) in [
         (audience.as_slice(), 0, 1),
@@ -3808,7 +3805,7 @@ fn suppression_source_probes_select_the_frozen_entries() {
             .select(index, audience, &fold, exact, payload, locations)
             .unwrap();
         assert_eq!(plan.decision, SourceDecision::Scan);
-        assert!(plan.locations.is_empty());
+        assert_eq!(plan.locations, [] as [[u64; 2]; 0]);
     }
     let rejected =
         SuppressionSourceRead::read(SOURCE_OMITTED, limits, &signatures, None, audience).unwrap();
@@ -3893,7 +3890,7 @@ fn typed_value_source_probes_select_the_frozen_range() {
             .unwrap()
     };
     assert_eq!(plan([Integer(7); 2], 1).locations, [[0, 5]]);
-    assert!(plan([Integer(8); 2], 1).locations.is_empty());
+    assert_eq!(plan([Integer(8); 2], 1).locations, [] as [[u64; 2]; 0]);
     assert_eq!(plan([Integer(7); 2], 0).decision, SourceDecision::Scan);
     let max_integer = i128::from(u64::MAX);
     let last_time = Time {
@@ -3918,6 +3915,67 @@ fn typed_value_source_probes_select_the_frozen_range() {
     ] {
         assert_eq!(plan(invalid, 1).decision, SourceDecision::Scan);
     }
+}
+
+/// Equal inline octet values retain every physical definition in the postings.
+#[test]
+fn typed_value_sources_keep_all_inline_octet_aliases() {
+    use purrdf_gts::v2::{
+        LiveTerm, SignatureInputs, TermTableBound, TypedValue, TypedValueSourceRead,
+    };
+
+    let mut writer = writer(0)
+        .with_term_table(TermTableBound::new(
+            NonZeroUsize::MIN,
+            NonZeroUsize::new(1024).unwrap(),
+        ))
+        .unwrap();
+    let value = TypedValue::Octets(b"abc");
+    let first = writer.intern_term(&LiveTerm::Value(value)).unwrap();
+    writer.flush_terms().unwrap();
+    writer.intern_term(&LiveTerm::Iri("urn:between")).unwrap();
+    writer.flush_terms().unwrap();
+    let second = writer.intern_term(&LiveTerm::Value(value)).unwrap();
+    writer.flush_terms().unwrap();
+    assert_ne!(first, second);
+
+    let key = purrdf_hash::hex::decode("05ba7816bf8f01cfea414140de5dae2223").unwrap();
+    writer
+        .add_source_index(&SourceIndex {
+            family: SourceIndexFamily::TypedValue,
+            law: SummaryLaw::Candidate,
+            first_frame: 0,
+            frame_count: 3,
+            groups: [0, 2]
+                .into_iter()
+                .map(|position| PostingGroup {
+                    key: key.clone(),
+                    position,
+                    ordinals: vec![0],
+                })
+                .collect(),
+        })
+        .unwrap();
+    let file = writer.into_inner();
+    assert_eq!(
+        source_claims_forward(&file),
+        [(4, Some(SummaryClaim::Verified))]
+    );
+
+    let audience = b"example";
+    let read = TypedValueSourceRead::read(
+        &file,
+        ReadLimits::default(),
+        &SignatureInputs::default(),
+        None,
+        audience,
+    )
+    .unwrap();
+    let index = read.indexes(audience).next().unwrap();
+    let plan = read
+        .select(index, audience, [value; 2], u64::MAX, 2)
+        .unwrap();
+    assert_eq!(plan.locations, [[0, 0], [2, 0]]);
 }
 
 /// The frozen adjacency index preserves the four dense ordinals and indexes
@@ -4110,7 +4168,7 @@ fn adjacency_source_probes_select_the_frozen_edges() {
             .select(index, audience, &fold, probe, payload, locations)
             .unwrap();
         assert_eq!(plan.decision, SourceDecision::Scan);
-        assert!(plan.locations.is_empty());
+        assert_eq!(plan.locations, [] as [[u64; 2]; 0]);
     }
     let unbound = sources
         .select(index, audience, &RdfFold::default(), outgoing, u64::MAX, 4)
@@ -4197,7 +4255,7 @@ fn adjacency_source_probes_admit_explicit_empty_graphs() {
             .unwrap();
         let plan = select(&exact, &fold, blank);
         assert_eq!(plan.decision, expected);
-        assert!(plan.locations.is_empty());
+        assert_eq!(plan.locations, [] as [[u64; 2]; 0]);
     }
 }
 
@@ -4336,7 +4394,7 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
             .unwrap(),
     ] {
         assert_eq!(plan.decision, SourceDecision::Scan);
-        assert!(plan.locations.is_empty());
+        assert_eq!(plan.locations, [] as [[u64; 2]; 0]);
     }
     for (segment, expected) in [(0, SourceDecision::Restrict), (1, SourceDecision::Scan)] {
         let blank = fold
@@ -4347,7 +4405,7 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
             .unwrap();
         let plan = select(&fold, term(blank), 0);
         assert_eq!(plan.decision, expected);
-        assert!(plan.locations.is_empty());
+        assert_eq!(plan.locations, [] as [[u64; 2]; 0]);
     }
 
     let offset = offset_of_nth_frame(SOURCE_ALL, 26, 4);
@@ -4376,7 +4434,7 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
     assert_eq!(ancestors.signer, Some(key_id));
     for refused in [walk(exact - 1, 2), walk(exact, 1)] {
         assert_eq!(refused.decision, SourceDecision::Scan);
-        assert!(refused.locations.is_empty());
+        assert_eq!(refused.locations, [] as [[u64; 2]; 0]);
     }
     let different = sources
         .select_ancestors(
@@ -4389,7 +4447,7 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
         )
         .unwrap();
     assert_eq!(different.decision, SourceDecision::Restrict);
-    assert!(different.locations.is_empty());
+    assert_eq!(different.locations, [] as [[u64; 2]; 0]);
 }
 
 /// The source index claim findings of a whole read, by item position.
