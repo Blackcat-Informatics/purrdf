@@ -1020,7 +1020,7 @@ mod tests {
                             }]
                         );
                     } else {
-                        assert!(layout.is_empty());
+                        assert_eq!(layout, []);
                     }
 
                     let mut encoded = Vec::new();

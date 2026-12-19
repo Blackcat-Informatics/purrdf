@@ -2930,13 +2930,13 @@ fn whole_substrings_join_only_the_supplied_occurrences() {
     }
 }
 
-/// A stored reference is independently searchable at the referring chunk's
-/// coordinates, and keeping its bytes does not change the recipe rebuild.
+/// A stored reference is searchable at the referring chunk's coordinates
+/// and contributes source bytes at both single-unit and joined boundaries.
 #[test]
 fn whole_substrings_resolve_the_referring_chunk_position() {
     use purrdf_gts::v2::{
         FrameCompression, PayloadReuse, ReadLimits, SignatureInputs, SubstringCoverage,
-        SubstringTarget, WholeSubstringRead,
+        SubstringTarget, ValueName, WholeSubstringRead,
     };
 
     let bytes = vec![b'z'; 1 << 20];
@@ -2945,6 +2945,8 @@ fn whole_substrings_resolve_the_referring_chunk_position() {
         .compressed(FrameCompression::level(3).unwrap());
     let recipe = writer.add_chunked_blob(&bytes, None).unwrap();
     assert!(writer.reuse_counters().unwrap().reused > 0);
+    let clear = b"ya";
+    writer.add_blob(clear, None).unwrap();
     writer.add_commit().unwrap();
     let file = writer.into_inner();
     let audience = b"attachments";
@@ -2985,6 +2987,31 @@ fn whole_substrings_resolve_the_referring_chunk_position() {
         }
     );
     assert_eq!(last, Some(reference.name.length - 3));
+
+    let clear_name = ValueName::of(clear);
+    let intervening = units.find(|target| target.name == clear_name).unwrap();
+    let chunk = &bytes[..usize::try_from(reference.name.length).unwrap()];
+    let joined = [chunk, clear, chunk].concat();
+    let literal = b"zyaz";
+    let exhaustive: Vec<_> = joined
+        .windows(literal.len())
+        .enumerate()
+        .filter_map(|(offset, window)| (window == literal).then_some(offset as u128))
+        .collect();
+    let mut offsets = Vec::new();
+    let scanned = checked
+        .search_joined(
+            &[first, intervening, reference],
+            audience,
+            literal,
+            |offset| {
+                offsets.push(offset);
+            },
+        )
+        .unwrap();
+    assert_eq!(scanned, Some(joined.len() as u128));
+    assert_eq!(exhaustive, [chunk.len() as u128 - 1]);
+    assert_eq!(offsets, exhaustive);
 }
 
 fn substring_fixture(name: &str) -> &'static [u8] {
