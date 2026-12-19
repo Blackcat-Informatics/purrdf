@@ -6893,6 +6893,40 @@ fn live_log(compression: Option<purrdf_gts::v2::FrameCompression>) -> Vec<u8> {
     writer.into_inner()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_compressed_writer_continues_on_another_thread() {
+    use purrdf_gts::v2::{FrameCompression, FrameType};
+
+    let begin = || {
+        let mut writer = SegmentWriter::new_live(Vec::new())
+            .unwrap()
+            .compressed(FrameCompression::level(1).unwrap());
+        let payload = b"first frame payload\n".repeat(512);
+        writer.add_blob(&payload, None).unwrap();
+        writer
+    };
+    let finish = |mut writer: SegmentWriter<Vec<u8>>| {
+        let payload = b"second frame payload\n".repeat(512);
+        writer.add_blob(&payload, None).unwrap();
+        writer.add_commit().unwrap();
+        writer.into_inner()
+    };
+    // The first input has already dropped when the initialized compressor
+    // moves. The receiving thread provides and compresses a different input.
+    let writer = begin();
+    let moved = std::thread::spawn(move || finish(writer)).join().unwrap();
+    assert_eq!(moved, finish(begin()));
+    let blob_forms: Vec<_> = storage_forms(&moved)
+        .into_iter()
+        .filter_map(|(kind, packed)| (kind == FrameType::Blob as u64).then_some(packed))
+        .collect();
+    assert_eq!(blob_forms, [true, true]);
+    let graph = second(&moved);
+    assert!(graph.frame_failures.is_empty());
+    assert_eq!(graph.blobs.len(), 2);
+}
+
 #[test]
 fn compressed_live_segment_folds_like_its_plain_equivalent_and_passes_the_stream_profile() {
     use purrdf_gts::v2::FrameCompression;
