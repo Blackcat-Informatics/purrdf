@@ -101,6 +101,22 @@ fn cold_and_forward_open_preserve_the_publication_during_relocation() {
     }
 }
 
+/// Public discovery reads only the terminal locator of a sealed publication.
+#[test]
+fn cold_discovery_leaves_the_private_publication_unavailable() {
+    let file = include_bytes!("fixtures/v2/P8/snapshot-recipient/publication.bin");
+    let mut requests = Vec::new();
+    let mut reader = SnapshotReader::new(file.len() as u64, BOUNDS, |at: u64, out: &mut [u8]| {
+        requests.push((at, out.len()));
+        transport(file, at, out)
+    });
+    assert!(matches!(
+        reader.open(BootstrapRead::Exact, None),
+        Err(SnapshotError::NotPublished)
+    ));
+    assert_eq!(requests, [(file.len() as u64 - 11, 11)]);
+}
+
 #[test]
 fn native_writer_reproduces_the_reference_close_from_existing_layout_receipts() {
     let mut read = SnapshotReader::new(FILE.len() as u64, BOUNDS, |at: u64, out: &mut [u8]| {
