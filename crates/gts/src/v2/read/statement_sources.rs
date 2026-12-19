@@ -30,6 +30,17 @@ pub enum TripleComponent {
 pub type StatementComponent = TripleComponent;
 
 impl TripleComponent {
+    /// Convert a GTS immediate component slot to its RDF position.
+    #[must_use]
+    pub const fn from_slot(slot: u64) -> Option<Self> {
+        match slot {
+            0 => Some(Self::Subject),
+            1 => Some(Self::Predicate),
+            2 => Some(Self::Object),
+            _ => None,
+        }
+    }
+
     pub(super) fn admits(self, term: Option<&Term<'_>>) -> bool {
         match self {
             Self::Subject => matches!(term, Some(Term::Iri(_) | Term::Blank { .. })),
@@ -42,31 +53,58 @@ impl TripleComponent {
 /// One revision one statement test over term handles from the supplied fold.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
-pub enum StatementSourceProbe {
+pub enum StatementSourceProbe<T = TermId> {
     /// Reifier of a quoted triple or annotation in the indicated graph.
     Reifier {
         /// The IRI or scoped blank that names the reifier.
-        reifier: TermId,
+        reifier: T,
         /// The named graph or the default graph when absent.
-        graph: Option<TermId>,
+        graph: Option<T>,
     },
     /// The complete quoted triple from a reifier binding.
-    Target(TermId),
+    Target(T),
     /// One immediate component of the quoted triple in a reifier binding.
     Component {
         /// Which slot of the quoted triple to test.
         slot: StatementComponent,
         /// The term from the query fold.
-        term: TermId,
+        term: T,
     },
     /// The predicate of an annotation.
-    AnnotationPredicate(TermId),
+    AnnotationPredicate(T),
     /// The object of an annotation.
-    AnnotationObject(TermId),
+    AnnotationObject(T),
+}
+
+impl<T> StatementSourceProbe<T> {
+    /// Resolve the probe's operands without changing its test or graph scope.
+    ///
+    /// # Errors
+    /// Returns the caller's first operand-resolution error.
+    pub fn try_map<U, E>(
+        self,
+        mut term_id: impl FnMut(T) -> Result<U, E>,
+    ) -> Result<StatementSourceProbe<U>, E> {
+        Ok(match self {
+            Self::Reifier { reifier, graph } => StatementSourceProbe::Reifier {
+                reifier: term_id(reifier)?,
+                graph: graph.map(term_id).transpose()?,
+            },
+            Self::Target(term) => StatementSourceProbe::Target(term_id(term)?),
+            Self::Component { slot, term } => StatementSourceProbe::Component {
+                slot,
+                term: term_id(term)?,
+            },
+            Self::AnnotationPredicate(term) => {
+                StatementSourceProbe::AnnotationPredicate(term_id(term)?)
+            }
+            Self::AnnotationObject(term) => StatementSourceProbe::AnnotationObject(term_id(term)?),
+        })
+    }
 }
 
 /// Statement index evidence bound to one immutable image and audience.
-pub struct StatementSourceRead<'a>(SourceIndexRead<'a>);
+pub struct StatementSourceRead<'a>(pub(super) SourceIndexRead<'a>);
 
 purrdf_hash::debug_non_exhaustive!(['a] StatementSourceRead<'a> {});
 

@@ -64,7 +64,12 @@ mod report_records;
 mod resync;
 mod sealing;
 pub(super) mod source_selection;
+pub(super) mod source_terms;
+pub use statement_query::{
+    StatementMatches, StatementOccurrence, StatementPattern, StatementQuery, StatementQueryRead,
+};
 mod state;
+pub(super) mod statement_query;
 pub(super) mod statement_sources;
 pub(super) mod substrings;
 pub(super) mod summary_read;
@@ -412,6 +417,7 @@ pub struct RdfGraph<'a> {
         super::SourceIndexFamily,
         Vec<binding_sources::SourceEvidence<'a>>,
     )>,
+    statement_rows: Option<statement_query::StatementRows>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -967,6 +973,7 @@ enum SelectionCapture {
     SummaryRows,
     Substrings,
     SourceIndexes(super::SourceIndexFamily),
+    StatementRows,
 }
 
 #[derive(Default)]
@@ -1743,9 +1750,17 @@ impl From<ResyncRefusal> for CandidateRefusal {
 }
 
 struct PendingRows {
-    offset: usize,
+    origin: RowOrigin,
     scope: RowScope,
     rows: Vec<Row>,
+}
+
+#[derive(Clone, Copy)]
+struct RowOrigin {
+    offset: usize,
+    segment: u64,
+    position: u64,
+    sealed: bool,
 }
 
 enum Recovery<'a> {
@@ -1997,6 +2012,10 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             SelectionCapture::SourceIndexes(family) => {
                 self.graph.source_indexes = Some((family, Vec::new()));
+            }
+            SelectionCapture::StatementRows => {
+                self.graph.source_indexes = Some((super::SourceIndexFamily::Statement, Vec::new()));
+                self.graph.statement_rows = Some(statement_query::StatementRows::default());
             }
         }
         Ok(self)
@@ -4755,6 +4774,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 .record_content_finding(offset, FrameRecordFinding::DeclaredOrder)?;
         }
         let scope = segment.dictionary.row_scope();
+        let origin = RowOrigin {
+            offset,
+            segment: segment.file_ordinal,
+            position,
+            sealed: clear_frame.is_none(),
+        };
         let compares_summaries = segment.registry >= super::snapshot::transport::REGISTRY;
         if scope.waits_for_commit() || !segment.pending_rows.is_empty() {
             if compares_summaries {
@@ -4772,7 +4797,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             return super::fields::push(
                 &mut segment.pending_rows,
                 PendingRows {
-                    offset,
+                    origin,
                     scope,
                     rows: decoded.rows,
                 },
@@ -4784,7 +4809,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             &mut segment.index_content.predicates,
             &decoded.rows,
             scope,
-            offset,
+            origin,
         )?;
         if compares_summaries {
             segment
@@ -4854,7 +4879,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     fn flush_rows(&mut self, segment: &mut Segment<'_>, committed: bool) -> Result<(), ReadError> {
         segment.index_content.pending_predicates.clear();
         for PendingRows {
-            offset,
+            origin,
             scope,
             rows,
         } in segment.pending_rows.drain(..)
@@ -4869,9 +4894,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 &mut segment.index_content.predicates,
                 &rows,
                 scope,
-                offset,
+                origin,
             )
-            .map_err(|failure| ReadError { offset, failure })?;
+            .map_err(|failure| ReadError {
+                offset: origin.offset,
+                failure,
+            })?;
         }
         Ok(())
     }
@@ -4882,24 +4910,39 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         predicates: &mut PredicateCounts,
         rows: &[Row],
         scope: RowScope,
-        offset: usize,
+        origin: RowOrigin,
     ) -> Result<(), ReadFailure> {
         if self.source_failure.is_some() {
             // The structural index still compares the prefix. Admit row
             // predicates for it without constructing the file RDF lines.
             return record_admitted_predicates(dictionary, predicates, rows, scope);
         }
+        let captured = &mut self.graph.statement_rows;
         let findings = dictionary
-            .fold_scoped_rows(&mut self.graph.rdf, rows, scope, |predicate| {
-                predicates.record(predicate).map_err(FoldError::from)
+            .fold_scoped_rows(&mut self.graph.rdf, rows, scope, |ordinal, row, line| {
+                if let Row::Quad([_, predicate, _], _) = row {
+                    predicates.record(predicate)?;
+                }
+                if let Some(captured) = captured {
+                    captured.push(StatementOccurrence {
+                        segment: origin.segment,
+                        location: [origin.position, ordinal as u64],
+                        sealed: origin.sealed,
+                        line,
+                        hidden: false,
+                    })?;
+                }
+                Ok(())
             })
             .map_err(ReadFailure::Fold)?;
         if findings.forward_reference || findings.position_constraint || findings.opaque_term {
             self.graph
-                .retain_content_failure(offset, ReadFailure::Rows(findings))?;
+                .retain_content_failure(origin.offset, ReadFailure::Rows(findings))?;
         }
         if self.graph.rdf.annotation_width_exceeded() {
-            self.graph.annotation_width_offset.get_or_insert(offset);
+            self.graph
+                .annotation_width_offset
+                .get_or_insert(origin.offset);
         }
         Ok(())
     }

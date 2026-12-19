@@ -803,8 +803,8 @@ fn frozen_source_term_digest(
 #[test]
 fn statement_source_probes_select_the_frozen_occurrences() {
     use purrdf_gts::v2::{
-        HeldKey, Line, SignatureInputs, SourceDecision, StatementComponent, StatementSourceProbe,
-        StatementSourceRead, Term,
+        HeldKey, Line, SignatureInputs, SourceDecision, SourceIndexRequest, SourceSelectionProbe,
+        StatementComponent, StatementSourceProbe, StatementSourceRead, Term, select_source_index,
     };
     use purrdf_hash::hex::{decode, decode_32};
 
@@ -924,6 +924,23 @@ fn statement_source_probes_select_the_frozen_occurrences() {
             .select(index, audience, &fold, probe, u64::MAX, location_limit)
             .unwrap();
         assert_frozen_source_plan(&trusted, &frozen["plan"]);
+        let request = SourceIndexRequest {
+            segment: index.segment,
+            position: index.position,
+            probe: SourceSelectionProbe::Statement(&fold, probe),
+            payload_limit: u64::MAX,
+            location_limit,
+        };
+        let selected =
+            select_source_index(SOURCE_ALL, limits, &inputs(), None, audience, request).unwrap();
+        assert_eq!(selected.plan, trusted);
+        let unbound = SourceIndexRequest {
+            probe: SourceSelectionProbe::Unbound(SourceIndexFamily::Statement),
+            ..request
+        };
+        let scan =
+            select_source_index(SOURCE_ALL, limits, &inputs(), None, audience, unbound).unwrap();
+        assert_eq!(scan.plan.decision, SourceDecision::Scan);
         assert_eq!(
             trusted_forward
                 .select(index, audience, &fold, probe, u64::MAX, location_limit)
@@ -1013,6 +1030,496 @@ fn statement_source_probes_select_the_frozen_occurrences() {
         .select(contradicted, audience, &fold, nested, u64::MAX, 1)
         .unwrap();
     assert_eq!(scan.decision, SourceDecision::Scan);
+}
+
+/// Compare signed component intersection and reifier joins with the full fold.
+#[test]
+fn statement_selection_retains_the_hidden_count_and_nested_target() {
+    use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+    use purrdf_gts::v2::sealing::{SealingInputs, SegmentInput, SegmentKey};
+    use purrdf_gts::v2::snapshot::ProjectionVariant;
+    use purrdf_gts::v2::{
+        Audience, HeldKey, Line, RdfFold, ReadFailure, RecipientWriter, SignatureInputs,
+        SourceDecision, StatementPattern, StatementQuery, StatementQueryRead, StatementSourceProbe,
+        StatementSourceRead, Term, TripleComponent,
+    };
+    use purrdf_hash::hex::{decode, decode_32};
+
+    let data = json::read(include_str!("../fixtures/v2/P5/source-index.json")).unwrap();
+    let case = data["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["label"].as_str() == Some("all-families"))
+        .unwrap();
+    let author = &case["read"]["held_keys"][0];
+    let key_id = decode_32(author[0].as_str().unwrap()).unwrap();
+    let public_key = decode(author[2].as_str().unwrap()).unwrap();
+    let signatures = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            key_id,
+            algorithm: author[1].as_u64().unwrap(),
+            public_key: &public_key,
+        }],
+    );
+    let ReadGraph::Second(graph) = read(SOURCE_ALL, ReadCapacity::default()).unwrap() else {
+        panic!("the fixture is a generation two file");
+    };
+    let statements: Vec<_> = graph
+        .rdf
+        .lines()
+        .filter(|line| matches!(line, Line::ReifierBinding(..) | Line::Annotation(..)))
+        .collect();
+    let [
+        Line::ReifierBinding([reifier, target], _),
+        Line::Annotation([annotated, predicate, object], occurrences, _),
+    ] = statements.as_slice()
+    else {
+        panic!("the fixture holds a binding and an annotation");
+    };
+    assert_eq!(reifier, annotated);
+    assert_eq!(
+        Some(occurrences.get()),
+        case["result"]["annotation_count"].as_u64()
+    );
+    let Some(Term::Triple([s, p, o])) = graph.rdf.term(*target) else {
+        panic!("the target is a triple term");
+    };
+    let pattern = StatementPattern {
+        components: [Some(*s), Some(*p), Some(*o)],
+        annotation_predicate: Some(*predicate),
+        annotation_object: Some(*object),
+    };
+    let query = StatementQuery {
+        operands: &graph.rdf,
+        pattern,
+        include_hidden: true,
+        payload_limit: u64::MAX,
+        location_limit: 16,
+    };
+    let prepare = |image| {
+        StatementQueryRead::read(image, ReadLimits::default(), &signatures, None, b"example")
+            .unwrap()
+            .unwrap()
+    };
+    let source = prepare(SOURCE_ALL);
+    let contradicted = prepare(SOURCE_OMITTED);
+    let expected = source.select(query).unwrap();
+    assert!(
+        expected
+            .rows()
+            .iter()
+            .map(|row| row.line)
+            .eq(statements.iter().copied())
+    );
+    assert_eq!(
+        expected
+            .rows()
+            .iter()
+            .map(|row| (row.location, row.hidden))
+            .collect::<Vec<_>>(),
+        [([2, 0], false), ([3, 0], true)]
+    );
+    for mask in 0..8 {
+        let components =
+            core::array::from_fn(|slot| (mask & (1 << slot) != 0).then_some([*s, *p, *o][slot]));
+        let partial = StatementQuery {
+            pattern: StatementPattern {
+                components,
+                ..pattern
+            },
+            ..query
+        };
+        let indexed = source.select(partial).unwrap();
+        let exhaustive = source
+            .select(StatementQuery {
+                payload_limit: 0,
+                ..partial
+            })
+            .unwrap();
+        assert_eq!(
+            indexed.rows(),
+            exhaustive.rows(),
+            "component mask {mask:03b}"
+        );
+        assert_eq!(indexed.rows(), expected.rows(), "component mask {mask:03b}");
+    }
+    for fallback in [
+        source
+            .select(StatementQuery {
+                payload_limit: 0,
+                ..query
+            })
+            .unwrap(),
+        source
+            .select(StatementQuery {
+                location_limit: 0,
+                ..query
+            })
+            .unwrap(),
+        contradicted.select(query).unwrap(),
+    ] {
+        assert_eq!(fallback.rows(), expected.rows());
+    }
+    let wrong_slot = StatementPattern {
+        components: [Some(*predicate), Some(*p), Some(*o)],
+        ..pattern
+    };
+    let wrong_slot = StatementQuery {
+        pattern: wrong_slot,
+        ..query
+    };
+    let pruned = source.select(wrong_slot).unwrap();
+    let exhaustive = source
+        .select(StatementQuery {
+            payload_limit: 0,
+            ..wrong_slot
+        })
+        .unwrap();
+    assert_eq!(pruned.rows(), exhaustive.rows());
+    assert_eq!(pruned.rows(), []);
+    assert_eq!((pruned.examined_rows(), exhaustive.examined_rows()), (1, 2));
+
+    let visible = StatementQuery {
+        include_hidden: false,
+        ..query
+    };
+    assert_eq!(source.select(visible).unwrap().rows(), []);
+    let without_annotation = StatementPattern {
+        annotation_predicate: None,
+        annotation_object: None,
+        ..pattern
+    };
+    assert_eq!(
+        source
+            .select(StatementQuery {
+                pattern: without_annotation,
+                ..visible
+            })
+            .unwrap()
+            .rows(),
+        &expected.rows()[..1]
+    );
+
+    let mut appended_fold = RdfFold::default();
+    let Some(Term::Iri(annotation_iri)) = graph.rdf.term(*predicate) else {
+        panic!("the annotation predicate is an IRI");
+    };
+    let appended_subject = appended_fold
+        .intern_term(Term::Iri(annotation_iri.as_ref().into()))
+        .unwrap();
+    let appended_reifier = appended_fold
+        .intern_term(Term::Iri("urn:appended".into()))
+        .unwrap();
+    let appended_target = appended_fold
+        .intern_term(Term::Triple([appended_subject; 3]))
+        .unwrap();
+    appended_fold
+        .add_line(Line::ReifierBinding(
+            [appended_reifier, appended_target],
+            None,
+        ))
+        .unwrap();
+    let mut writer = SegmentWriter::new(SOURCE_ALL.to_vec()).unwrap();
+    writer.add_rdf(&appended_fold).unwrap();
+    writer.add_commit().unwrap();
+    let image = writer.into_inner();
+    let fresh =
+        StatementQueryRead::read(&image, ReadLimits::default(), &signatures, None, b"example")
+            .unwrap()
+            .unwrap();
+    let appended_query = StatementQuery {
+        pattern: StatementPattern {
+            components: [Some(*predicate), None, None],
+            ..StatementPattern::default()
+        },
+        ..visible
+    };
+    let admitted = fresh.select(appended_query).unwrap();
+    let fallback = fresh
+        .select(StatementQuery {
+            payload_limit: 0,
+            ..appended_query
+        })
+        .unwrap();
+    assert_eq!(admitted.rows(), fallback.rows());
+    let [appended_row] = admitted.rows() else {
+        panic!("the signed empty posting cannot exclude a row in the appended segment");
+    };
+    assert_eq!(appended_row.segment, 1);
+    assert!(admitted.examined_rows() < fallback.examined_rows());
+
+    let raw = [0x29; 32];
+    let key = SegmentKey::from_bytes(raw);
+    let id = [0x52; 32];
+    let mut writer = RecipientWriter::new(SOURCE_ALL.to_vec()).unwrap();
+    writer
+        .add_audience(Audience {
+            id,
+            context: b"statement test",
+            key: &key,
+            recipients: &[],
+        })
+        .unwrap();
+    let mut uses = 0;
+    writer
+        .add_private_rdf(&id, &appended_fold, || {
+            let used = uses;
+            uses += 1;
+            Ok(used)
+        })
+        .unwrap();
+    let mixed = writer.into_inner();
+    let limits = ReadLimits::default();
+    let denied =
+        StatementQueryRead::read(&mixed, limits, &signatures, None, b"example").unwrap_err();
+    assert!(matches!(denied.failure, ReadFailure::OmittedContent));
+    assert!(denied.offset > SOURCE_ALL.len());
+    let keys = SealingInputs::new(&[SegmentInput { id, key: &raw }], &[]).unwrap();
+    let opened = StatementQueryRead::read(&mixed, limits, &signatures, Some(&keys), b"example")
+        .unwrap()
+        .unwrap();
+    let sealed = opened.select(appended_query).unwrap();
+    let [sealed_row] = sealed.rows() else {
+        panic!("the opened statement remains eligible outside the signed interval");
+    };
+    assert!(sealed_row.sealed);
+    assert_eq!(
+        (sealed_row.segment, sealed_row.line),
+        (appended_row.segment, appended_row.line)
+    );
+
+    let repeated = [SOURCE_ALL, SOURCE_ALL].concat();
+    let postings =
+        StatementSourceRead::read(&repeated, limits, &signatures, None, b"example").unwrap();
+    let indexes: Vec<_> = postings.indexes(b"example").collect();
+    assert_eq!(indexes.len(), 2);
+    for index in indexes {
+        let selected = postings
+            .select(
+                index,
+                b"example",
+                &graph.rdf,
+                StatementSourceProbe::Component {
+                    slot: TripleComponent::Object,
+                    term: *o,
+                },
+                u64::MAX,
+                1,
+            )
+            .unwrap();
+        assert_eq!(selected.decision, SourceDecision::Restrict);
+        assert_eq!(selected.locations, [[2, 0]]);
+    }
+    let duplicate_source =
+        StatementQueryRead::read(&repeated, limits, &signatures, None, b"example")
+            .unwrap()
+            .unwrap();
+    let duplicate_query = StatementQuery {
+        pattern: StatementPattern {
+            components: [None, None, Some(*o)],
+            ..StatementPattern::default()
+        },
+        ..query
+    };
+    let duplicates = duplicate_source.select(duplicate_query).unwrap();
+    let exhaustive = duplicate_source
+        .select(StatementQuery {
+            payload_limit: 0,
+            ..duplicate_query
+        })
+        .unwrap();
+    assert_eq!(duplicates.rows(), exhaustive.rows());
+    let bindings: Vec<_> = duplicates
+        .rows()
+        .iter()
+        .filter(|row| matches!(row.line, Line::ReifierBinding(..)))
+        .collect();
+    let [first, second] = bindings.as_slice() else {
+        panic!("the signed postings retain both physical reifier occurrences");
+    };
+    assert_eq!(first.line, second.line);
+    assert_eq!((first.segment, first.location), (0, [2, 0]));
+    assert_eq!((second.segment, second.location), (1, [2, 0]));
+
+    let state = decode_32(case["result"]["commits"][1].as_str().unwrap()).unwrap();
+    let projected = graph
+        .snapshot_projection(
+            state,
+            ProjectionVariant::Visible,
+            Limit::new(1 << 24),
+            &mut LabellingCapacity::new(1 << 24, 1 << 26),
+        )
+        .unwrap();
+    assert_eq!(
+        Some(projected.loss().annotation_lines as u64),
+        case["result"]["visible_annotations"].as_u64()
+    );
+    let import = projected.import();
+    let target_parts = import
+        .lines()
+        .find_map(|line| {
+            let Line::Quad([_, predicate, target], _) = line else {
+                return None;
+            };
+            let Some(Term::Iri(iri)) = import.term(predicate) else {
+                return None;
+            };
+            if iri != purrdf_iri::vocab::rdf::REIFIES {
+                return None;
+            }
+            match import.term(target) {
+                Some(Term::Triple(parts)) => Some(*parts),
+                _ => None,
+            }
+        })
+        .unwrap();
+    let asserts_target = |fold: &RdfFold, target| {
+        fold.lines()
+            .any(|line| matches!(line, Line::Quad(parts, _) if parts == target))
+    };
+    assert_eq!(
+        asserts_target(import, target_parts),
+        asserts_target(&graph.rdf, [*s, *p, *o])
+    );
+    assert_eq!(
+        Some(
+            graph
+                .rdf
+                .lines()
+                .filter(|line| matches!(line, Line::Quad(..)))
+                .count() as u64
+        ),
+        case["result"]["folded_quad_count"].as_u64()
+    );
+}
+
+/// An IRI reifier can join duplicate bindings across frames. Each component
+/// conjunction must still be satisfied on one physical reifier binding.
+#[test]
+fn statement_selection_intersects_one_row_and_preserves_duplicate_occurrences() {
+    use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+    use purrdf_gts::v2::snapshot::ProjectionVariant;
+    use purrdf_gts::v2::{
+        Line, RdfFold, SignatureInputs, StatementPattern, StatementQuery, StatementQueryRead, Term,
+    };
+
+    let mut operands = RdfFold::default();
+    let [subject, predicate, object, reifier, other] =
+        ["urn:s", "urn:p", "urn:o", "urn:r", "urn:other"]
+            .map(|iri| operands.intern_term(Term::Iri(iri.into())).unwrap());
+    let target = operands
+        .intern_term(Term::Triple([subject, predicate, object]))
+        .unwrap();
+    let other_target = operands
+        .intern_term(Term::Triple([other, predicate, other]))
+        .unwrap();
+    operands
+        .add_line(Line::ReifierBinding([reifier, target], None))
+        .unwrap();
+    operands
+        .add_line(Line::ReifierBinding([reifier, other_target], None))
+        .unwrap();
+    operands
+        .add_line(Line::Annotation(
+            [reifier, predicate, object],
+            core::num::NonZeroU64::MIN,
+            Some(other),
+        ))
+        .unwrap();
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_rdf(&operands).unwrap();
+    writer.add_rdf(&operands).unwrap();
+    let state = writer.add_commit().unwrap();
+    let image = writer.into_inner();
+    let source = StatementQueryRead::read(
+        &image,
+        ReadLimits::default(),
+        &SignatureInputs::default(),
+        None,
+        b"example",
+    )
+    .unwrap()
+    .unwrap();
+    let select = |components| {
+        source
+            .select(StatementQuery {
+                operands: &operands,
+                pattern: StatementPattern {
+                    components,
+                    annotation_predicate: Some(predicate),
+                    annotation_object: Some(object),
+                },
+                include_hidden: false,
+                payload_limit: u64::MAX,
+                location_limit: u64::MAX,
+            })
+            .unwrap()
+    };
+    let selected = select([Some(subject), Some(predicate), Some(object)]);
+    let [first, annotation, duplicate, repeated_annotation] = selected.rows() else {
+        panic!("two physical copies each of the matching binding and joined annotation");
+    };
+    assert_eq!(first.line, duplicate.line);
+    assert_eq!(annotation.line, repeated_annotation.line);
+    assert_ne!(first.location, duplicate.location);
+    assert_ne!(annotation.location, repeated_annotation.location);
+    assert_eq!(
+        select([Some(subject), Some(predicate), Some(other)]).rows(),
+        []
+    );
+    let ReadGraph::Second(graph) = read(&image, ReadCapacity::default()).unwrap() else {
+        panic!("the writer emits a generation two file");
+    };
+    let projected = graph
+        .snapshot_projection(
+            state,
+            ProjectionVariant::Whole,
+            Limit::new(1 << 24),
+            &mut LabellingCapacity::new(1 << 24, 1 << 26),
+        )
+        .unwrap();
+    // Two reifier bindings and one annotation project once each. Neither
+    // quoted target contributes a quad of its own.
+    assert_eq!(projected.quad_count(), 3);
+    assert_eq!(projected.loss().annotation_multiplicity, 2);
+}
+
+/// External operands apply count and text admission before UTF-8 validation.
+#[test]
+fn statement_source_operands_admit_exact_capacity_and_keep_handles_after_refusal() {
+    use purrdf_gts::reader::GtsReadLimits;
+    use purrdf_gts::v2::{SourceQueryTerms, SourceTermsError, Term};
+
+    let mut terms = SourceQueryTerms::new(GtsReadLimits {
+        terms: 2,
+        total_decoded_bytes: 5,
+        ..GtsReadLimits::default()
+    });
+    assert!(matches!(
+        terms.add_iri(&[0xff; 6]),
+        Err(SourceTermsError::Capacity(_))
+    ));
+    assert!(matches!(
+        terms.add_iri(&[0xff; 5]),
+        Err(SourceTermsError::Utf8(_))
+    ));
+    let first = terms.add_iri(b"urn:s").unwrap();
+    let second = terms.add_blank(7, b"").unwrap();
+    assert!(matches!(
+        terms.add_blank(8, b""),
+        Err(SourceTermsError::Capacity(_))
+    ));
+    assert!(matches!(
+        terms.fold().term(terms.handle(first).unwrap()),
+        Some(Term::Iri(text)) if text == "urn:s"
+    ));
+    assert!(matches!(
+        terms.fold().term(terms.handle(second).unwrap()),
+        Some(Term::Blank { segment: 7, label }) if label.is_empty()
+    ));
 }
 
 /// A hidden annotation still occurs in the frozen suppression index.

@@ -87,6 +87,7 @@ pub use read::dictionary_sources::{DictionarySourceProbe, DictionarySourceRead};
 pub use read::source_selection::{
     SourceIndexRequest, SourceSelection, SourceSelectionProbe, select_source_index,
 };
+pub use read::source_terms::{SourceQueryTerms, SourceTermsError};
 pub use read::statement_sources::{
     StatementComponent, StatementSourceProbe, StatementSourceRead, TripleComponent,
 };
@@ -110,6 +111,9 @@ pub use read::{
     read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
 pub(crate) use read::{ConversionRead, ReportError};
+pub use read::{
+    StatementMatches, StatementOccurrence, StatementPattern, StatementQuery, StatementQueryRead,
+};
 pub use rows::{DecodedRows, Row, RowHeader, RowOrder};
 pub use segment::{SegmentCheckError, SegmentFrame, SegmentVerifier};
 pub use signature::{

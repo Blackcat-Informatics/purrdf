@@ -32,6 +32,18 @@ pub(crate) struct CapturedBytes {
 }
 impl CapturedBytes {
     pub(crate) fn capture(value: &JsValue, maximum: usize) -> Result<Self, ByteCaptureError> {
+        ByteView::capture(value)?.copy(maximum)
+    }
+}
+
+/// An intrinsic host view whose bytes have not been copied into Wasm.
+pub(crate) struct ByteView {
+    source: JsValue,
+    pub(crate) length: usize,
+}
+
+impl ByteView {
+    pub(crate) fn capture(value: &JsValue) -> Result<Self, ByteCaptureError> {
         let captured = capture_bytes(value).map_err(ByteCaptureError::Host)?;
         let length = byte_length(&captured).map_err(ByteCaptureError::Host)?;
         if !length.is_finite()
@@ -42,7 +54,14 @@ impl CapturedBytes {
             return Err(ByteCaptureError::Length);
         }
         // The finite integral nonnegative length is bounded by u32::MAX.
-        let length = length as u32 as usize;
+        Ok(Self {
+            source: captured,
+            length: length as u32 as usize,
+        })
+    }
+
+    pub(crate) fn copy(self, maximum: usize) -> Result<CapturedBytes, ByteCaptureError> {
+        let length = self.length;
         if length > maximum {
             return Err(ByteCaptureError::Limit {
                 maximum,
@@ -55,8 +74,8 @@ impl CapturedBytes {
             .reserve(&mut bytes, length)
             .map_err(ByteCaptureError::Storage)?;
         bytes.resize(length, 0);
-        copy_bytes(&captured, &mut bytes).map_err(ByteCaptureError::Host)?;
-        Ok(Self {
+        copy_bytes(&self.source, &mut bytes).map_err(ByteCaptureError::Host)?;
+        Ok(CapturedBytes {
             bytes,
             _admission: admission,
         })
