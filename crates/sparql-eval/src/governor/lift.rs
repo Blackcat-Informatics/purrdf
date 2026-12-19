@@ -683,7 +683,7 @@ impl<'p> Lift<'p> {
             Evaluated::Complete(seq) => Some(seq),
             Evaluated::Truncated(truncation) => {
                 let (rows, mut certificate) = truncation.split();
-                certificate.ascend(self.edges.at(ordinal), self.node);
+                certificate.ascend(self.crossed_edge(ordinal, &certificate), self.node);
                 let barred = certificate.spine().class() == SpineClass::Unknown;
                 self.schema = Some(rows.schema.clone());
                 self.certificate = Some(certificate);
@@ -703,10 +703,21 @@ impl<'p> Lift<'p> {
     /// [`Lift::withheld`].
     pub(crate) fn absorb_certificate(&mut self, ordinal: usize, certificate: Certificate) -> bool {
         let mut certificate = certificate;
-        certificate.ascend(self.edges.at(ordinal), self.node);
+        certificate.ascend(self.crossed_edge(ordinal, &certificate), self.node);
         let survives = certificate.spine().class() != SpineClass::Unknown;
         self.certificate = Some(certificate);
         survives
+    }
+
+    fn crossed_edge(&self, ordinal: usize, certificate: &Certificate) -> ChildEdge {
+        if matches!(self.node, GraphPattern::Union { arms } if ordinal + 1 < arms.len())
+            && certificate.spine().class() == SpineClass::Possible
+        {
+            // The unseen later arms may contain answers outside this upper bound.
+            ChildEdge::OPAQUE
+        } else {
+            self.edges.at(ordinal)
+        }
     }
 
     /// Whether a child has truncated.
@@ -725,6 +736,27 @@ impl<'p> Lift<'p> {
         match self.certificate {
             None => Evaluated::Complete(rows),
             Some(certificate) => Evaluated::Truncated(Truncation::new(rows, certificate)),
+        }
+    }
+
+    /// Withhold an upper bound when a collection refused some of its rows.
+    pub(crate) fn cut_upper_bound(&mut self) {
+        if let Some(certificate) = &mut self.certificate
+            && certificate.spine().class() == SpineClass::Possible
+        {
+            certificate.ascend(ChildEdge::OPAQUE, self.node);
+        }
+    }
+
+    /// Re-root a child trip at this operator after discarding that child's
+    /// output. The supplied rows must be an independently committed prefix,
+    /// such as the completed earlier arms of a sequential UNION.
+    pub(crate) fn committed_prefix<I: ViewTermId>(self, rows: SolutionSeq<I>) -> Evaluated<I> {
+        match self.certificate {
+            Some(certificate) => {
+                Evaluated::Truncated(Truncation::origin(rows, certificate.tripped))
+            }
+            None => Evaluated::Complete(rows),
         }
     }
 
@@ -1128,6 +1160,20 @@ mod tests {
             "an upper bound must never be readable as answers"
         );
         assert_eq!(lifted.rows().len(), 1, "but it is not a black hole either");
+
+        let union = GraphPattern::union(plan.clone(), bgp());
+        let before_last = ascend(&union, 0, lifted.clone());
+        assert_eq!(before_last.bound(), SpineClass::Unknown);
+        assert!(before_last.rows().is_empty());
+        assert_eq!(
+            before_last.barrier().map(NonMonotoneBarrier::operator),
+            Some("Union")
+        );
+
+        let union = GraphPattern::union(bgp(), plan);
+        let last = ascend(&union, 1, lifted);
+        assert_eq!(last.bound(), SpineClass::Possible);
+        assert_eq!(last.rows().len(), 1);
     }
 
     #[test]

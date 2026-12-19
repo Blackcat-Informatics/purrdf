@@ -1333,6 +1333,12 @@ pub(crate) fn eval_positive_union_parallel<D: DatasetView + Sync>(
     Ok(lift.finish(SolutionSeq::empty(united.schema)))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum UnionTail {
+    Absorbed,
+    Withheld,
+}
+
 /// The sequential `UNION` body: concatenate the evaluated arms, in order, over the
 /// ordered union of their schemas (the first arm's columns first, then each later
 /// arm's new columns). Documents the exact row shape the parallel path in
@@ -1342,41 +1348,121 @@ pub(crate) fn eval_positive_union_parallel<D: DatasetView + Sync>(
 /// capped at the intermediate-cell ceiling for the output's width — the one bag this
 /// node materializes.
 pub(crate) fn concat_union<D: DatasetView + Sync>(
-    arms: impl IntoIterator<Item = SolutionSeq<D::Id>>,
+    mut arms: crate::AdmittedVec<SolutionSeq<D::Id>>,
     ctx: &EvalCtx<'_, D>,
-) -> Result<SolutionSeq<D::Id>, EvalError> {
-    let mut incoming = arms.into_iter();
-    let first = incoming.next();
-    let second = incoming.next();
-    let (first, second) = match (first, second) {
-        (Some(first), None) => return Ok(first),
-        pair => pair,
+    mut lift: Lift<'_>,
+    tail: UnionTail,
+) -> Result<Evaluated<D::Id>, EvalError> {
+    let complete_count = arms.len().saturating_sub(usize::from(
+        lift.is_truncated() && matches!(tail, UnionTail::Absorbed),
+    ));
+    let finish = |rows, cut| match tail {
+        UnionTail::Absorbed => {
+            if cut {
+                lift.cut_upper_bound();
+            }
+            lift.finish(rows)
+        }
+        UnionTail::Withheld => lift.committed_prefix(rows),
     };
-    let mut arms = crate::AdmittedVec::new(&ctx.growth);
-    if let Some(first) = first {
-        arms.push(first)?;
+    if arms.len() == 1 {
+        return Ok(finish(arms.remove(0), false));
     }
-    if let Some(second) = second {
-        arms.push(second)?;
+    let schema = union_schema(&arms, ctx);
+    let width = schema.as_ref().ok().map(VarSchema::len);
+    match schema.and_then(|schema| assemble_union(&arms, schema, ctx)) {
+        Ok((rows, cut)) => Ok(finish(rows, cut)),
+        Err(error) => recover_union_prefix(arms, complete_count, width, ctx, error),
     }
-    for arm in incoming {
-        arms.push(arm)?;
+}
+
+/// Keep a committed prefix when the live account refuses more UNION state.
+pub(crate) fn recover_completed_union<D: DatasetView + Sync>(
+    arms: crate::AdmittedVec<SolutionSeq<D::Id>>,
+    ctx: &EvalCtx<'_, D>,
+    error: EvalError,
+) -> Result<Evaluated<D::Id>, EvalError> {
+    let complete_count = arms.len();
+    recover_union_prefix(arms, complete_count, None, ctx, error)
+}
+
+fn recover_union_prefix<D: DatasetView + Sync>(
+    mut arms: crate::AdmittedVec<SolutionSeq<D::Id>>,
+    complete_count: usize,
+    width: Option<usize>,
+    ctx: &EvalCtx<'_, D>,
+    error: EvalError,
+) -> Result<Evaluated<D::Id>, EvalError> {
+    if matches!(error, EvalError::WorkspaceStopped)
+        && let Some(state) = ctx.governor_state()
+        && let Some(tripped) = state.record_live_denial()
+        && let Some(first) = arms[..complete_count]
+            .iter()
+            .position(|arm| !arm.rows.is_empty())
+    {
+        // Read the exact merged width without another admission if building the
+        // schema itself was the refused operation.
+        let ceiling = if state
+            .caller_ceiling(purrdf_core::ResourceDimension::IntermediateCells)
+            .is_some()
+        {
+            let width = width.unwrap_or_else(|| {
+                arms.iter()
+                    .enumerate()
+                    .map(|(ordinal, arm)| {
+                        arm.schema
+                            .vars()
+                            .iter()
+                            .filter(|column| {
+                                !arms[..ordinal]
+                                    .iter()
+                                    .any(|earlier| earlier.schema.index_of(column).is_some())
+                            })
+                            .count()
+                    })
+                    .sum()
+            });
+            ctx.cell_row_ceiling(width)
+        } else {
+            None
+        };
+        let mut prefix = arms.remove(first);
+        if let Some(ceiling) = ceiling {
+            prefix.rows.truncate(ceiling);
+        }
+        return Ok(Evaluated::Truncated(Truncation::origin(prefix, tripped)));
     }
+    Err(error)
+}
+
+fn union_schema<D: DatasetView + Sync>(
+    arms: &[SolutionSeq<D::Id>],
+    ctx: &EvalCtx<'_, D>,
+) -> Result<VarSchema, EvalError> {
     let mut out = VarSchema::default();
-    for arm in &arms {
+    for arm in arms {
         for v in arm.schema.vars() {
             out.push_admitted(v.clone(), &ctx.growth)?;
         }
     }
-    let out_len = out.len();
+    Ok(out)
+}
 
+fn assemble_union<D: DatasetView + Sync>(
+    arms: &[SolutionSeq<D::Id>],
+    out: VarSchema,
+    ctx: &EvalCtx<'_, D>,
+) -> Result<(SolutionSeq<D::Id>, bool), EvalError> {
+    let out_len = out.len();
     let cell_ceiling = ctx.cell_row_ceiling(out_len);
     let mut rows = RowsBuilder::new(&ctx.growth);
+    let mut cut = false;
     'arms: for (ordinal, arm) in arms.iter().enumerate() {
         if ordinal == 0 {
             for lrow in &arm.rows {
                 if cell_ceiling.is_some_and(|cap| rows.len() >= cap) {
                     let _ = ctx.observe_cells(rows.len().saturating_add(1), out_len);
+                    cut = true;
                     break 'arms;
                 }
                 // The first arm's columns are out[0..len] in order; pad the rest with
@@ -1396,6 +1482,7 @@ pub(crate) fn concat_union<D: DatasetView + Sync>(
         for rrow in &arm.rows {
             if cell_ceiling.is_some_and(|cap| rows.len() >= cap) {
                 let _ = ctx.observe_cells(rows.len().saturating_add(1), out_len);
+                cut = true;
                 break 'arms;
             }
             let row = RetainedRow::try_build(out_len, &ctx.growth, |row| {
@@ -1408,10 +1495,13 @@ pub(crate) fn concat_union<D: DatasetView + Sync>(
         }
     }
 
-    Ok(SolutionSeq {
-        schema: out.shared_admitted(&ctx.growth)?,
-        rows: rows.finish()?,
-    })
+    Ok((
+        SolutionSeq {
+            schema: out.shared_admitted(&ctx.growth)?,
+            rows: rows.finish()?,
+        },
+        cut,
+    ))
 }
 
 /// One `UNION` branch's forked-child result: its output schema plus every result row
