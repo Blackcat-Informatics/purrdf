@@ -1254,7 +1254,7 @@ fn live_point_replaces_a_complete_failed_item_without_delivering_recovery() {
     assert_eq!(stream.context.payload.charged(), charged);
 }
 
-fn rebased_resync(offset: u64) -> Vec<u8> {
+pub(super) fn rebased_resync(offset: u64) -> Vec<u8> {
     use crate::v2::header::HEADER_CONTEXT;
     use purrdf_lex::cbor::{Limits, Value, decode_deterministic, encode};
 
@@ -1267,7 +1267,7 @@ fn rebased_resync(offset: u64) -> Vec<u8> {
     encode(&Value::Array(fields))
 }
 
-fn projected_resync_offsets(stream: &Stream<'_>, end: bool) -> Vec<u64> {
+pub(super) fn projected_resync_offsets(stream: &Stream<'_>, end: bool) -> Vec<u64> {
     use crate::v2::forward::OpenerChange;
 
     stream

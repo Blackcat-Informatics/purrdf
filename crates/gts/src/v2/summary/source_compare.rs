@@ -603,7 +603,7 @@ type Posting = (Vec<u8>, u64, u64);
 type Comparison<T> = Result<T, ComparisonError>;
 
 /// The resolved value of one physical, clear triple definition.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(in crate::v2) struct ParentDefinition {
     pub(in crate::v2) location: [u64; 2],
     pub(in crate::v2) term: TermId,
@@ -1152,31 +1152,6 @@ pub(in crate::v2) fn claim(mut content: Fields<'_>) -> Option<(u64, (u64, u64))>
 
 /// Compare the postings an admitted `source_index` states with those the
 /// retained records derive for its family and interval (P5-23h).
-pub(in crate::v2) fn compare_source_index(
-    store: &Store<'_>,
-    family: u64,
-    interval: (u64, u64),
-    payload: &[u8],
-    position: u64,
-    context: (
-        &SegmentDictionary,
-        &RdfFold,
-        Option<DictionaryPrefix<'_>>,
-        NonZeroU64,
-    ),
-    targets: &dyn ReferenceTargets,
-) -> Result<SummaryClaim, TryReserveError> {
-    compare_source_index_with_parents(
-        store,
-        family,
-        interval,
-        payload,
-        position,
-        context,
-        (targets, None),
-    )
-}
-
 pub(in crate::v2) fn compare_source_index_with_parents(
     store: &Store<'_>,
     family: u64,
