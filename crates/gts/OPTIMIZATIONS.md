@@ -315,10 +315,12 @@ explicit trusted-input choice.
   writer also holds the open span, up to four MiB, until close. `close_indexed`
   writes held-back definitions, a commit unless the last frame is one, then the
   index, the final span's parity frame, `offsets` and the locator, in that
-  order. Only RDF frames, whole-blob frames, external blob declarations and commits
-  are accepted; other frame types are refused before they are written. A writer
-  that does not need a closing index uses `new`, `new_with_parity` or `new_live`
-  and keeps no mirror.
+  order. The full writer accepts RDF frames, whole blobs, external blob
+  declarations, summaries, string and source indexes, and commits. A
+  structural closing writer also accepts packs and writes no fold claim.
+  Both refuse uncovered content before writing it. A writer that does not
+  need a closing index uses `new`, `new_with_parity` or `new_live` and keeps
+  no mirror.
 - **Process blobs through the reader.** `BlobContent::reader` reads a payload
   without concatenating its chunks.
 - **Snapshot page sizes.** `benches/v2_native_snapshot.rs` records writer
