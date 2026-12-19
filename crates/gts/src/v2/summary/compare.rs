@@ -18,7 +18,7 @@ use super::string_index::Order;
 use super::{Entries, Intervals, MembershipEntry, RangeEntry, Typed};
 use crate::FastMap;
 use crate::v2::link::FrameClass;
-use crate::v2::rdf::dictionary::DictionaryPrefix;
+use crate::v2::rdf::dictionary::{ByReferenceTerms, DictionaryPrefix};
 use crate::v2::rdf::{
     Line, LiteralDirection, RdfFold, RowDisposition, RowScope, SegmentDictionary, Term, TermId,
 };
@@ -650,6 +650,7 @@ pub(in crate::v2) fn compare(
     interval: (u64, u64),
     summary_position: u64,
     context: (&SegmentDictionary, &RdfFold, Option<DictionaryPrefix<'_>>),
+    references: Option<&ByReferenceTerms>,
     targets: &dyn ReferenceTargets,
 ) -> Result<Outcome, TryReserveError> {
     let (dictionary, fold, prefix) = context;
@@ -675,7 +676,7 @@ pub(in crate::v2) fn compare(
     let mut range = entries
         .range
         .as_ref()
-        .map(|entry| RangeComparison::new(entry, context));
+        .map(|entry| RangeComparison::new(entry, context, references));
     let mut membership = entries
         .membership
         .as_ref()
@@ -734,6 +735,7 @@ struct RangeComparison<'a> {
     entry: &'a RangeEntry,
     dictionary: &'a SegmentDictionary,
     prefix: Option<DictionaryPrefix<'a>>,
+    references: Option<&'a ByReferenceTerms>,
     predicate: Result<TermId, SummaryClaim>,
     finding: Option<SummaryClaim>,
     least: Option<Typed>,
@@ -748,24 +750,32 @@ impl<'a> RangeComparison<'a> {
             &RdfFold,
             Option<DictionaryPrefix<'a>>,
         ),
+        references: Option<&'a ByReferenceTerms>,
     ) -> Self {
-        let predicate = dictionary
-            .readable_after(entry.predicate, prefix)
-            .ok_or(SummaryClaim::Unverified)
-            .and_then(|predicate| {
+        let predicate = match dictionary.readable_after(entry.predicate, prefix) {
+            Some(predicate)
                 if matches!(
                     fold.term_after(predicate, prefix.map(|prefix| prefix.fold)),
                     Some(Term::Iri(_))
-                ) {
-                    Ok(predicate)
-                } else {
-                    Err(SummaryClaim::Contradicted)
-                }
-            });
+                ) =>
+            {
+                Ok(predicate)
+            }
+            Some(_) => Err(SummaryClaim::Contradicted),
+            // A forward-admitted literal or triple identifies a non-IRI
+            // without needing the referenced octets.
+            None if references
+                .is_some_and(|terms| terms.contains_after(entry.predicate, prefix)) =>
+            {
+                Err(SummaryClaim::Contradicted)
+            }
+            None => Err(SummaryClaim::Unverified),
+        };
         Self {
             entry,
             dictionary,
             prefix,
+            references,
             predicate,
             finding: None,
             least: None,
@@ -782,27 +792,33 @@ impl<'a> RangeComparison<'a> {
         if finding == Some(SummaryClaim::Unverified) {
             return;
         }
-        let readable = |id| {
-            (scope.defines(id) && scope.admits(id))
-                .then(|| self.dictionary.readable_after(id, self.prefix))
-                .flatten()
+        let in_scope = |id| scope.defines(id) && scope.admits(id);
+        let readable = |id| self.dictionary.readable_after(id, self.prefix);
+        let by_reference = |id| {
+            self.references
+                .is_some_and(|references| references.contains_after(id, self.prefix))
         };
-        let Some(p) = readable(written_predicate) else {
+        if !in_scope(written_predicate) {
             self.finding = Some(SummaryClaim::Unverified);
+            return;
+        }
+        let Some(p) = readable(written_predicate) else {
+            if !by_reference(written_predicate) {
+                self.finding = Some(SummaryClaim::Unverified);
+            }
             return;
         };
         if p != predicate {
             return;
         }
-        let inline = store.inline(object);
-        if !scope.defines(object)
-            || !scope.admits(object)
-            || (inline.is_none() && store.taint(object).is_none() && readable(object).is_none())
-        {
+        if !in_scope(object) || (readable(object).is_none() && !by_reference(object)) {
             self.finding = Some(SummaryClaim::Unverified);
             return;
         }
-        let Some(value) = inline.filter(|value| value.kind() == self.entry.kind) else {
+        let Some(value) = store
+            .inline(object)
+            .filter(|value| value.kind() == self.entry.kind)
+        else {
             self.finding = Some(SummaryClaim::Contradicted);
             return;
         };
@@ -1044,10 +1060,11 @@ pub(in crate::v2) fn compare_summary_frame(
     content: crate::v2::fields::Fields<'_>,
     payload: &[u8],
     position: u64,
-    (dictionary, fold, prefix, registry): (
+    (dictionary, fold, prefix, references, registry): (
         &SegmentDictionary,
         &RdfFold,
         Option<DictionaryPrefix<'_>>,
+        &ByReferenceTerms,
         NonZeroU64,
     ),
     capture_selection: bool,
@@ -1059,7 +1076,15 @@ pub(in crate::v2) fn compare_summary_frame(
         return Ok(None);
     };
     let context = (dictionary, fold, prefix);
-    let outcome = compare(store, &entries, interval, position, context, targets)?;
+    let outcome = compare(
+        store,
+        &entries,
+        interval,
+        position,
+        context,
+        Some(references),
+        targets,
+    )?;
     let selection = if capture_selection {
         Some((
             interval,

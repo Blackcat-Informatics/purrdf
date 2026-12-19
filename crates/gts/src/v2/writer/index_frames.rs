@@ -462,12 +462,13 @@ mod tests {
         assert_eq!(judged(segment(), typed, stated(3)), CONTRADICTED);
     }
 
-    /// Protects P5-23b and P5-23c. A readable tag 5 object contradicts a range
-    /// that requires an inline value and leaves membership unverified.
+    /// Protects P5-23b and P5-23c. An admitted tag 5 definition contradicts a
+    /// range when named as its predicate or used as a matching quad's object.
+    /// An undeclared tag 5 definition leaves the corresponding range unverified.
     /// The matching inline value verifies the range independently, even
     /// when a row with a different predicate has a missing object.
     #[test]
-    fn a_by_reference_object_contradicts_a_range_and_leaves_membership_unverified() {
+    fn range_distinguishes_admitted_and_unavailable_reference_terms() {
         use SummaryClaim::{Contradicted, Unverified, Verified};
 
         let mut writer =
@@ -486,6 +487,14 @@ mod tests {
         definitions.extend(dense.iter().map(Definition::Value));
         let other_predicate = definitions.len() as u64;
         definitions.push(Definition::Iri("https://example.org/other-predicate"));
+        let undeclared = definitions.len() as u64;
+        definitions.push(Definition::LiteralRef(
+            crate::v2::ValueName {
+                length: lexical.length + 1,
+                ..lexical
+            },
+            Form::Typed(2),
+        ));
         writer
             .write_term_batch(&definitions, 0, TermOrder::Arrival, 1)
             .unwrap();
@@ -494,27 +503,31 @@ mod tests {
         let inline = Row::Quad([0, 1, 4], None);
         let missing_match = Row::Quad([0, 1, missing], None);
         let missing_other = Row::Quad([0, other_predicate, missing], None);
-        let row_batches: [&[Row]; 5] = [
-            &[by_reference],
-            &[inline],
-            &[by_reference, missing_match],
-            &[missing_match, by_reference],
-            &[inline, missing_other],
+        let missing_reference = Row::Quad([0, 1, undeclared], None);
+        let cases: [(&[Row], u64); 8] = [
+            (&[by_reference], 1),
+            (&[inline], 1),
+            (&[by_reference, missing_match], 1),
+            (&[missing_match, by_reference], 1),
+            (&[inline, missing_other], 1),
+            (&[inline], 3),
+            (&[inline], undeclared),
+            (&[missing_reference], 1),
         ];
         let first = writer.range.count().get() - 1;
-        for rows in row_batches {
+        for (rows, _) in cases {
             writer
                 .write_row_batch(FrameType::Quads, rows, RowOrder::Unordered)
                 .unwrap();
         }
-        for first_frame in first..first + row_batches.len() as u64 {
+        for (offset, (_, predicate)) in cases.into_iter().enumerate() {
             writer
                 .add_summary(&SegmentSummary {
-                    first_frame,
+                    first_frame: first + offset as u64,
                     frame_count: 1,
                     value_range: Some(ValueRange {
                         law: SummaryLaw::Candidate,
-                        predicate: 1,
+                        predicate,
                         min: SummaryBound::Integer(0),
                         max: SummaryBound::Integer(0),
                     }),
@@ -562,6 +575,9 @@ mod tests {
             (Unverified, Unverified),
             (Unverified, Unverified),
             (Verified, Unverified),
+            (Contradicted, Contradicted),
+            (Unverified, Contradicted),
+            (Unverified, Unverified),
         ]
         .map(|(range, membership)| (Some(range), Some(membership)));
         assert_eq!(claims, expected);

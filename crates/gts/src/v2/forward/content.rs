@@ -5,6 +5,7 @@ use core::num::NonZeroU64;
 use core::ops::Range;
 
 use crate::v2::fields::Fields;
+use crate::v2::rdf::dictionary::ByReferenceTerms;
 use crate::v2::read::blob::forward::{self as blobs, Record};
 use crate::v2::references::{
     EntryAdmission, Leaf, LeafNode, LocalTerms, decode_bindings, decode_suppressions,
@@ -136,6 +137,11 @@ impl Content<'_> {
         &self,
     ) -> (&crate::v2::rdf::SegmentDictionary, &crate::v2::RdfFold) {
         (self.dictionary.terms(), &self.dictionary.fold)
+    }
+
+    /// Earlier definitions admitted by reference under forward access.
+    pub(super) fn comparison_references(&self) -> &ByReferenceTerms {
+        &self.dictionary.references
     }
 
     /// The settled prefix a suffix content resolves identifiers in.

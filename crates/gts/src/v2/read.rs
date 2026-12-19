@@ -4580,6 +4580,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             interval,
             position,
             (&segment.dictionary, &self.graph.rdf, None),
+            None,
             &super::stored_reference::NoTargets,
         )?;
         for finding in report_frame::summary_findings(outcome.claims()) {

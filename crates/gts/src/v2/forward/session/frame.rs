@@ -375,6 +375,7 @@ impl Segment {
                 dictionary,
                 fold,
                 self.content.comparison_prefix(),
+                self.content.comparison_references(),
                 self.registry,
             ),
             capture_selection,

@@ -2616,8 +2616,12 @@ fn whole_substrings_join_only_the_supplied_occurrences() {
     let mut writer = writer(0).compressed(FrameCompression::level(3).unwrap());
     let pack = writer
         .add_pack(
-            &[PackMember::Chunk(b"a"), PackMember::Chunk(b"a")],
-            NonZeroUsize::new(2).unwrap(),
+            &[
+                PackMember::Chunk(b"a"),
+                PackMember::Chunk(b"a"),
+                PackMember::Chunk(b"b"),
+            ],
+            NonZeroUsize::new(3).unwrap(),
         )
         .unwrap();
     writer.add_commit().unwrap();
@@ -2630,14 +2634,14 @@ fn whole_substrings_join_only_the_supplied_occurrences() {
         audience,
     )
     .unwrap();
-    let [first, second] = checked.occurrences(audience).collect::<Vec<_>>()[..] else {
-        panic!("two equal units at distinct member positions");
+    let [first, second, third] = checked.occurrences(audience).collect::<Vec<_>>()[..] else {
+        panic!("three units at distinct member positions");
     };
     assert_eq!(first.name, second.name);
     assert_eq!(first.position, pack.position);
     assert_eq!([first.member, second.member], [Some(0), Some(1)]);
     let missing = SubstringTarget {
-        member: Some(2),
+        member: Some(3),
         ..first
     };
     let search = checked
@@ -2660,6 +2664,17 @@ fn whole_substrings_join_only_the_supplied_occurrences() {
         .unwrap();
     assert_eq!(joined, Some(4));
     assert_eq!(offsets, [0, 1]);
+    offsets.clear();
+    let joined = checked
+        .search_joined(
+            &[third, first, third, second],
+            audience,
+            b"baba",
+            |offset| offsets.push(offset),
+        )
+        .unwrap();
+    assert_eq!(joined, Some(4));
+    assert_eq!(offsets, [0]);
     for (targets, requested_audience, literal) in [
         (
             [first, missing, second],

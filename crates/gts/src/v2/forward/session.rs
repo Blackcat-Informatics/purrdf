@@ -1367,6 +1367,7 @@ impl EndChain<'_> {
                             dictionary,
                             store,
                             self.content.comparison_prefix(),
+                            self.content.comparison_references(),
                             self.registry,
                         ),
                         budget.output.selection == Capture::Summary,
