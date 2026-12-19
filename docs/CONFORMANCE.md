@@ -182,6 +182,15 @@ do
 done
 ```
 
+The strict checker matches zero of these ten native records. PurRDF declares
+both reader generations and PF-stream checks. The frozen records declare a
+second-generation-only reader and an empty profile list. These declarations
+change the encoded final reports and their intermediate digests. Under PurRDF's
+declarations, the pinned supplier reference matches all ten native records,
+including the encoded reports, ordered arrivals and plain observations at
+all 87 stream points.
+[Supplier forward reader](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/python/src/gts/v2/stream.py)
+
 ## Single conformance matrix
 
 The native Rust W3C harnesses **and** the Python rdflib drop-in gate are
