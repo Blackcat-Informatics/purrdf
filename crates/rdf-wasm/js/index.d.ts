@@ -4062,3 +4062,54 @@ export function searchGtsJoinedSubstrings(
   heldPublicKeyLengths: Uint32Array,
   trustedKeyIds: Uint8Array,
 ): GtsJoinedSubstringResult[];
+
+/** An owned filter decision for one requested GTS occurrence. */
+export class GtsSubstringDecision {
+  private constructor();
+  free(): void;
+  readonly segment: bigint;
+  readonly position: bigint;
+  readonly member: bigint | undefined;
+  readonly targetDigest: Uint8Array;
+  readonly targetLength: bigint;
+  readonly decision: "unknown" | "possible" | "exclude";
+  readonly indexId: Uint8Array | undefined;
+  readonly signer: Uint8Array | undefined;
+}
+
+/** Check plan-only column counts, output grant and transfer sizes before copying. */
+export function admitGtsSubstringPlanRequests(
+  coordinates: bigint,
+  memberPresent: bigint,
+  targetDigests: bigint,
+  outputLimit: bigint,
+  encodedBytes: bigint,
+  literalBytes: bigint,
+  readLimits: GtsReadLimits,
+  maxLiteralBytes: bigint,
+): void;
+
+/**
+ * Return ordered occurrence decisions for one literal and one GTS read.
+ * Coordinates and member flags use the layout of `probeGtsSubstrings`.
+ * The read item limit counts repeated rows. The unsigned output limit counts
+ * all encoded decision records. Exact fit succeeds. An exceeded item or
+ * output limit throws without a partial list. The package checks key column
+ * shape and transfer sizes before copying. Free each result after use.
+ */
+export function probeGtsSubstringPlans(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  coordinates: BigUint64Array,
+  memberPresent: Uint8Array,
+  targetDigests: Uint8Array,
+  literal: Uint8Array,
+  readLimits: GtsReadLimits,
+  outputLimit: bigint,
+  maxLiteralBytes: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsSubstringDecision[];

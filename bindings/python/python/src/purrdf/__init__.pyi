@@ -1309,11 +1309,13 @@ def select_gts_summaries(
 
 _GtsSubstringTarget = tuple[int, int, int | None, bytes, int]
 
-class _GtsSubstringPlan(TypedDict):
+class _GtsSubstringDecision(TypedDict):
     target: _GtsSubstringTarget
     decision: TypingLiteral["unknown", "possible", "exclude"]
     index_id: bytes | None
     signer: bytes | None
+
+class _GtsSubstringPlan(_GtsSubstringDecision):
     coverage: TypingLiteral["excluded", "scanned", "incomplete"]
     body_bytes: int
     matches: list[int]
@@ -1322,6 +1324,25 @@ class _GtsJoinedSubstringResult(TypedDict):
     coverage: TypingLiteral["scanned", "incomplete"]
     body_bytes: int
     matches: list[int]
+
+def probe_gts_substring_plans(
+    data: bytes,
+    audience: bytes,
+    requests: Sequence[tuple[_GtsSubstringTarget, int]],
+    literal: bytes,
+    *,
+    read_limits: GtsReadLimits,
+    output_limit: int,
+    held_keys: Sequence[tuple[bytes, int, bytes]] | None = ...,
+    trusted_keys: Sequence[bytes] | None = ...,
+) -> list[_GtsSubstringDecision]:
+    """Probe ordered occurrences of one literal on one immutable GTS read.
+
+    Each request supplies the exact target and its filter test limit. The
+    read item ceiling counts repeats. The unsigned output limit counts the
+    encoded decision records and accepts exact fit. An exceeded limit raises
+    a native error without a partial list.
+    """
 
 def search_gts_joined_substrings(
     data: bytes,
@@ -3062,6 +3083,7 @@ _gts_to_duckdb = gts_to_duckdb
 _gts_to_parquet = gts_to_parquet
 _select_gts_summaries = select_gts_summaries
 _probe_gts_substrings = probe_gts_substrings
+_probe_gts_substring_plans = probe_gts_substring_plans
 _search_gts_joined_substrings = search_gts_joined_substrings
 _RdfDataset = RdfDataset
 _GtsFoldViewNative = GtsFoldViewNative
@@ -3100,6 +3122,7 @@ class gts:
     gts_to_parquet = _gts_to_parquet
     select_gts_summaries = _select_gts_summaries
     probe_gts_substrings = _probe_gts_substrings
+    probe_gts_substring_plans = _probe_gts_substring_plans
     search_gts_joined_substrings = _search_gts_joined_substrings
     # The two TYPES of this namespace, so spelled with an explicit `TypeAlias`: the
     # function re-exports above are values a caller CALLS, but these are written in

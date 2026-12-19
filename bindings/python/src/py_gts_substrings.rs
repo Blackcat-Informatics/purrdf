@@ -4,10 +4,11 @@
 use purrdf::gts::{
     GtsJoinedSubstringRequest, GtsJoinedSubstringResult, GtsSubstringBatchLimits,
     GtsSubstringRequest, GtsSubstringResult, admit_gts_joined_substring_occurrences,
-    admit_gts_substring_input, probe_gts_substrings as search_batch,
+    admit_gts_substring_input, admit_gts_substring_probes,
+    probe_gts_substring_plans as probe_plan_batch, probe_gts_substrings as search_batch,
     search_gts_joined_substrings as search_joined_batch,
 };
-use purrdf_gts::v2::{SubstringTarget, ValueName};
+use purrdf_gts::v2::{SubstringPlan, SubstringProbe, SubstringTarget, ValueName};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PySequence};
 
@@ -18,6 +19,7 @@ use crate::py_store::presentation::native_error;
 
 type TargetRow = (u64, u64, Option<u64>, [u8; 32], u64);
 type RequestRow<'py> = (TargetRow, Bound<'py, PyBytes>, u64);
+type SignatureRows = (Vec<HeldKeyRow>, Vec<Vec<u8>>);
 
 fn target_from_row((segment, position, member, digest, length): TargetRow) -> SubstringTarget {
     SubstringTarget {
@@ -28,8 +30,7 @@ fn target_from_row((segment, position, member, digest, length): TargetRow) -> Su
     }
 }
 
-fn result_dict(py: Python<'_>, result: GtsSubstringResult) -> PyResult<Bound<'_, PyDict>> {
-    let plan = result.search.plan;
+fn plan_dict(py: Python<'_>, plan: SubstringPlan) -> PyResult<Bound<'_, PyDict>> {
     let target = plan.target;
     let out = PyDict::new(py);
     out.set_item(
@@ -42,13 +43,93 @@ fn result_dict(py: Python<'_>, result: GtsSubstringResult) -> PyResult<Bound<'_,
             target.name.length,
         ),
     )?;
-    out.set_item("decision", result.decision())?;
+    out.set_item("decision", plan.decision.as_str())?;
     out.set_item("index_id", plan.index_id.map(|id| PyBytes::new(py, &id)))?;
     out.set_item("signer", plan.signer.map(|id| PyBytes::new(py, &id)))?;
+    Ok(out)
+}
+
+fn result_dict(py: Python<'_>, result: GtsSubstringResult) -> PyResult<Bound<'_, PyDict>> {
+    let out = plan_dict(py, result.search.plan)?;
     out.set_item("coverage", result.coverage())?;
     out.set_item("body_bytes", result.body_bytes())?;
     out.set_item("matches", result.matches)?;
     Ok(out)
+}
+
+fn signature_rows(
+    held: Option<&Bound<'_, PySequence>>,
+    trusted: Option<&Bound<'_, PySequence>>,
+) -> PyResult<SignatureRows> {
+    let held = held
+        .map(|keys| keys.as_any().extract())
+        .transpose()?
+        .unwrap_or_default();
+    let trusted = trusted
+        .map(|keys| keys.as_any().extract())
+        .transpose()?
+        .unwrap_or_default();
+    Ok((held, trusted))
+}
+
+/// Return ordered filter decisions for one literal and one immutable GTS image.
+///
+/// Each request supplies an exact target and its filter test limit. The read's
+/// item ceiling counts all requests, including repetitions. The output limit
+/// counts P1 encoded decision bytes. Exact fit succeeds. A read, item or output
+/// refusal raises a native error without a partial list.
+#[pyfunction]
+#[pyo3(signature = (data, audience, requests, literal, *, read_limits, output_limit, held_keys=None, trusted_keys=None))]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::needless_pass_by_value,
+    reason = "PyO3 supplies the public keyword arguments and read-limit class guard"
+)]
+pub(crate) fn probe_gts_substring_plans<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyBytes>,
+    audience: &Bound<'py, PyBytes>,
+    requests: &Bound<'py, PySequence>,
+    literal: &Bound<'py, PyBytes>,
+    read_limits: PyRef<'_, PyGtsReadLimits>,
+    output_limit: u64,
+    held_keys: Option<&Bound<'py, PySequence>>,
+    trusted_keys: Option<&Bound<'py, PySequence>>,
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let (data, audience, literal, limits) = (
+        data.as_bytes(),
+        audience.as_bytes(),
+        literal.as_bytes(),
+        read_limits.inner,
+    );
+    let count = requests.len()?;
+    admit_gts_substring_probes(count, limits).map_err(|error| native_error(py, &error))?;
+    admit_gts_substring_input(data.len(), limits).map_err(|error| native_error(py, &error))?;
+    let (held, trusted) = signature_rows(held_keys, trusted_keys)?;
+    let signatures = signature_inputs(&held, &trusted)?;
+    let mut probes = Vec::new();
+    probes.try_reserve_exact(count).map_err(native_gts_error)?;
+    for index in 0..count {
+        let (row, probe_limit) = requests.get_item(index)?.extract()?;
+        probes.push(SubstringProbe {
+            target: target_from_row(row),
+            probe_limit,
+        });
+    }
+    let plans = py
+        .detach(|| {
+            probe_plan_batch(
+                data,
+                audience,
+                &probes,
+                literal,
+                limits,
+                &signatures,
+                output_limit,
+            )
+        })
+        .map_err(|error| native_error(py, &error))?;
+    plans.into_iter().map(|plan| plan_dict(py, plan)).collect()
 }
 
 /// Probe verified clear blobs and chunks in one GTS image under the caller's
@@ -90,14 +171,7 @@ pub(crate) fn probe_gts_substrings<'py>(
     batch_limits
         .admit_requests(count)
         .map_err(|diagnostic| native_error(py, &diagnostic))?;
-    let held_keys: Vec<HeldKeyRow> = held_keys
-        .map(|keys| keys.as_any().extract())
-        .transpose()?
-        .unwrap_or_default();
-    let trusted_keys: Vec<Vec<u8>> = trusted_keys
-        .map(|keys| keys.as_any().extract())
-        .transpose()?
-        .unwrap_or_default();
+    let (held_keys, trusted_keys) = signature_rows(held_keys, trusted_keys)?;
     let signatures = signature_inputs(&held_keys, &trusted_keys)?;
     let mut rows = Vec::new();
     rows.try_reserve_exact(count).map_err(native_gts_error)?;
@@ -198,14 +272,7 @@ pub(crate) fn search_gts_joined_substrings<'py>(
         }
         rows.push((occurrences, literal));
     }
-    let held_keys: Vec<HeldKeyRow> = held_keys
-        .map(|keys| keys.as_any().extract())
-        .transpose()?
-        .unwrap_or_default();
-    let trusted_keys: Vec<Vec<u8>> = trusted_keys
-        .map(|keys| keys.as_any().extract())
-        .transpose()?
-        .unwrap_or_default();
+    let (held_keys, trusted_keys) = signature_rows(held_keys, trusted_keys)?;
     let signatures = signature_inputs(&held_keys, &trusted_keys)?;
     let mut batch = Vec::new();
     batch.try_reserve_exact(count).map_err(native_gts_error)?;
