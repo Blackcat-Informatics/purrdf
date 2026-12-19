@@ -58,7 +58,7 @@ struct Declaration {
     module: String,
     file: String,
     path: Vec<String>,
-    arguments: String,
+    arguments: Vec<Argument>,
     error: bool,
     inspection: bool,
 }
@@ -152,7 +152,7 @@ impl Facts {
             let path = &item.mac.path.segments;
             let shared = path.len() == 2 && path[0].ident == "purrdf_lex";
             for owner in defined_types(&item.mac.tokens) {
-                record(vec![owner], String::new(), true, shared);
+                record(vec![owner], Vec::new(), true, shared);
             }
         } else {
             let error = DECLARING_MACROS.contains(&name.as_str());
@@ -285,9 +285,9 @@ fn type_target(
     path: &syn::Path,
     source: &str,
     generics: &syn::Generics,
-) -> Option<(Vec<String>, String)> {
+) -> Option<(Vec<String>, Vec<Argument>)> {
     let owner = path.segments.last()?;
-    let mut arguments = String::new();
+    let mut arguments = Vec::new();
     if !owner.arguments.is_empty() {
         let parameters: Vec<_> = generics
             .params
@@ -312,26 +312,88 @@ fn type_target(
     Some((written, arguments))
 }
 
-fn signature(tokens: TokenStream, parameters: &[String], output: &mut String) {
-    use std::fmt::Write as _;
+/// An argument retains names until the workspace's module index is complete.
+#[derive(Debug, Clone)]
+enum Argument {
+    Syntax(String),
+    Path(Vec<String>),
+}
 
-    for token in tokens {
+fn signature(tokens: TokenStream, parameters: &[String], output: &mut Vec<Argument>) {
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    let mut remaining = tokens.as_slice();
+    while let Some((token, tail)) = remaining.split_first() {
+        remaining = tail;
         match token {
             Ident(name) => {
                 if let Some(index) = parameters.iter().position(|p| name == p) {
-                    let _ = write!(output, "\0{index} ");
-                } else {
-                    let _ = write!(output, "{name} ");
+                    output.push(Argument::Syntax(format!("\0parameter {index}")));
+                    continue;
+                }
+                let mut path = vec![name.to_string()];
+                while let [Punct(first), Punct(second), Ident(segment), rest @ ..] = remaining {
+                    if first.as_char() != ':' || second.as_char() != ':' {
+                        break;
+                    }
+                    path.push(segment.to_string());
+                    remaining = rest;
+                }
+                output.push(Argument::Path(path));
+            }
+            Punct(punct) if punct.as_char() == '\'' => {
+                if let Some((Ident(lifetime), rest)) = remaining.split_first() {
+                    let name = parameters.iter().position(|p| lifetime == p).map_or_else(
+                        || lifetime.to_string(),
+                        |index| format!("\0parameter {index}"),
+                    );
+                    output.push(Argument::Syntax(format!("'{name}")));
+                    remaining = rest;
                 }
             }
             Group(group) => {
-                let _ = write!(output, "{:?} ", group.delimiter());
+                output.push(Argument::Syntax(format!("\0{:?}", group.delimiter())));
                 signature(group.stream(), parameters, output);
-                output.push_str("\0end ");
+                output.push(Argument::Syntax("\0end".to_owned()));
             }
-            token => {
-                let _ = write!(output, "{token} ");
-            }
+            token => output.push(Argument::Syntax(token.to_string())),
+        }
+    }
+}
+
+fn argument_identity(workspace: &Workspace, module: &str, argument: &Argument) -> String {
+    match argument {
+        Argument::Syntax(token) => token.clone(),
+        Argument::Path(path) => {
+            let name = workspace
+                .resolve_error_path(module, path)
+                .or_else(|| {
+                    let [primitive] = path.as_slice() else {
+                        return None;
+                    };
+                    matches!(
+                        primitive.as_str(),
+                        "bool"
+                            | "char"
+                            | "str"
+                            | "u8"
+                            | "u16"
+                            | "u32"
+                            | "u64"
+                            | "u128"
+                            | "usize"
+                            | "i8"
+                            | "i16"
+                            | "i32"
+                            | "i64"
+                            | "i128"
+                            | "isize"
+                            | "f32"
+                            | "f64"
+                    )
+                    .then(|| primitive.clone())
+                })
+                .unwrap_or_else(|| format!("{module}::{}", path.join("::")));
+            format!("\0path {name}")
         }
     }
 }
@@ -396,7 +458,12 @@ pub(crate) fn check(workspace: &Workspace, tree: &dyn Tree) -> Vec<String> {
         };
         let root = format!("{}::", declaration.package.replace('-', "_"));
         let name = owner.strip_prefix(&root).unwrap_or(&owner).to_owned();
-        let key = ((declaration.package.clone(), name), &declaration.arguments);
+        let arguments: Vec<_> = declaration
+            .arguments
+            .iter()
+            .map(|argument| argument_identity(workspace, &declaration.module, argument))
+            .collect();
+        let key = ((declaration.package.clone(), name), arguments);
         if declaration.inspection {
             *inspected.entry(key.clone()).or_default() += 1;
         }
@@ -565,6 +632,30 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert!(found[0].contains("alpha::first::Same"));
         let matching = format!("{source}\nimpl StructuredError for first::Same<u8> {{}}");
+        assert_eq!(problems(&matching, ""), NONE);
+    }
+
+    /// A nested argument follows its defining type through local imports.
+    #[test]
+    fn nested_concrete_arguments_are_resolved_in_the_impl_module() {
+        let source = "
+            pub struct Wrapper<T>(pub T);
+            pub struct Payload<T>(pub T);
+            mod first {
+                pub struct Arg;
+                impl std::error::Error for crate::Wrapper<crate::Payload<Arg>> {}
+            }
+            mod second {
+                pub struct Arg;
+                impl StructuredError for crate::Wrapper<crate::Payload<Arg>> {}
+            }
+        ";
+        let found = problems(source, "");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("alpha::Wrapper"));
+        let matching = format!(
+            "{source}\nmod third {{\nuse crate::first::Arg as Alias;\nimpl StructuredError for crate::Wrapper<crate::Payload<Alias>> {{}}\n}}"
+        );
         assert_eq!(problems(&matching, ""), NONE);
     }
 

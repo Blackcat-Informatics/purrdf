@@ -828,12 +828,17 @@ impl Workspace {
         self.resolve(&absolute)
     }
 
+    /// Resolve an error type or argument through the module's definitions and imports.
+    pub(crate) fn resolve_error_path(&self, module: &str, written: &[String]) -> Option<String> {
+        self.resolve_written(module, written)
+            .or_else(|| self.resolve(&format!("{module}::{}", written.join("::"))))
+    }
+
     /// Resolve an error type, retaining the written qualification for a type
     /// defined by an item macro whose generated declaration is absent.
     pub(crate) fn error_owner(&self, module: &str, written: &[String]) -> Option<String> {
         let local = format!("{module}::{}", written.join("::"));
-        self.resolve_written(module, written)
-            .or_else(|| self.resolve(&local))
+        self.resolve_error_path(module, written)
             .or_else(|| match written.first()?.as_str() {
                 "crate" | "self" | "super" => self.absolutise(module, written),
                 first if self.crates.contains(first) => self.absolutise(module, written),
