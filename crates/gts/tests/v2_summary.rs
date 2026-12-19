@@ -3816,6 +3816,47 @@ fn suppression_source_probes_select_the_frozen_entries() {
     assert_eq!(scan.decision, SourceDecision::Scan);
 }
 
+/// Every use of a shared external subtree fits the probe nesting limit.
+#[test]
+fn suppression_probes_admit_shared_terms_at_each_depth() {
+    use purrdf_gts::v2::{
+        RdfFold, SignatureInputs, SourceDecision, Suppression, SuppressionSourceRead, Term,
+    };
+
+    let mut fold = RdfFold::default();
+    let iri = fold.intern_term(Term::Iri("urn:term".into())).unwrap();
+    let shared = fold.intern_term(Term::Triple([iri, iri, iri])).unwrap();
+    let mut nested = shared;
+    let mut limits = ReadLimits::default();
+    limits.second_generation_nesting_depth = 20;
+    // The shared triple, its leaf and the leaf's fields occupy three levels.
+    for _ in 0..(limits.second_generation_nesting_depth - 3) {
+        nested = fold.intern_term(Term::Triple([iri, iri, nested])).unwrap();
+    }
+    let too_deep = fold.intern_term(Term::Triple([iri, iri, nested])).unwrap();
+
+    let audience = b"example";
+    let sources = SuppressionSourceRead::read(
+        SOURCE_ALL,
+        limits,
+        &SignatureInputs::default(),
+        None,
+        audience,
+    )
+    .unwrap();
+    let index = sources.indexes(audience).next().unwrap();
+    for (subject, expected) in [
+        (nested, SourceDecision::Order),
+        (too_deep, SourceDecision::Scan),
+    ] {
+        let probe = Suppression::Quad([subject, iri, shared], None);
+        let plan = sources
+            .select(index, audience, &fold, probe, u64::MAX, 0)
+            .unwrap();
+        assert_eq!(plan.decision, expected);
+    }
+}
+
 /// The frozen typed value index restricts an authenticated signed range.
 #[test]
 fn typed_value_source_probes_select_the_frozen_range() {
@@ -3854,12 +3895,13 @@ fn typed_value_source_probes_select_the_frozen_range() {
     .unwrap();
     let index = sources.indexes(audience).next().unwrap();
     assert_eq!(index.position + 1, 14);
-    for frozen in case["result"]["plans"]
+    let frozen_plans = case["result"]["plans"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|plan| plan["item"].as_u64() == Some(index.position + 1))
-    {
+        .filter(|plan| plan["item"].as_u64() == Some(index.position + 1));
+    assert_eq!(frozen_plans.clone().count(), 2);
+    for frozen in frozen_plans {
         let expected = &frozen["plan"];
         let range = [0, 1].map(|i| {
             let endpoint = &frozen["test"][i];

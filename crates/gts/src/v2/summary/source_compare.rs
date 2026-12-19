@@ -409,51 +409,78 @@ pub(in crate::v2) fn external_term_digests<const N: usize>(
         return Ok(None);
     };
     let nesting = limits.second_generation_nesting_depth.min(NESTING_LIMIT);
-    let mut seen = FastSet::default();
+    enum Visit {
+        Enter(TermId, usize),
+        LeaveTriple(TermId, [TermId; 3]),
+    }
+    let mut heights = FastMap::<TermId, usize>::default();
     let mut pending = Vec::new();
     let starting_terms = roots.iter().flatten();
     pending.try_reserve(starting_terms.clone().count())?;
-    pending.extend(starting_terms.map(|&root| (root, 1)));
+    pending.extend(starting_terms.map(|&root| Visit::Enter(root, 1)));
     let string = |len: usize| super::head_length_wide(len as u128) + len as u128;
-    while let Some((id, depth)) = pending.pop() {
-        // Each definition is an array whose fields stand one level deeper.
-        if depth >= nesting {
-            return Ok(None);
-        }
-        if seen.contains(&id) {
-            continue;
-        }
-        let size = match fold.term(id) {
-            Some(Term::Iri(text)) => 2 + string(text.len()),
-            Some(Term::Blank {
-                segment: scope,
-                label,
-            }) if *scope == segment => 2 + string(label.len()),
-            Some(Term::Typed { lexical, datatype }) => {
-                // P3 §2.4 points to a separate IRI definition. Its fields
-                // have their own root, outside the nesting of this term.
-                pending.try_reserve(1)?;
-                pending.push((*datatype, 1));
-                37 + string(lexical.len())
+    while let Some(visit) = pending.pop() {
+        let (id, height) = match visit {
+            Visit::LeaveTriple(id, components) => {
+                let [Some(subject), Some(predicate), Some(object)] =
+                    components.map(|component| heights.get(&component).copied())
+                else {
+                    return Ok(None);
+                };
+                (id, 1 + subject.max(predicate).max(object))
             }
-            Some(Term::Language { lexical, .. }) => {
-                // [2, lexical, form, SHA-256(E(annotation))]
-                37 + string(lexical.len())
+            Visit::Enter(id, depth) => {
+                // The last definition's array fields stand one level deeper.
+                // A later use rechecks the cached height without charging bytes again.
+                let height = heights.get(&id).copied();
+                if depth + height.unwrap_or(0) >= nesting {
+                    return Ok(None);
+                }
+                if height.is_some() {
+                    continue;
+                }
+                let term = fold.term(id);
+                let size = match term {
+                    Some(Term::Iri(text)) => 2 + string(text.len()),
+                    Some(Term::Blank {
+                        segment: scope,
+                        label,
+                    }) if *scope == segment => 2 + string(label.len()),
+                    Some(Term::Typed { lexical, datatype }) => {
+                        // P3 §2.4 defines the datatype IRI at a separate root.
+                        pending.try_reserve(1)?;
+                        pending.push(Visit::Enter(*datatype, 1));
+                        37 + string(lexical.len())
+                    }
+                    Some(Term::Language { lexical, .. }) => {
+                        // [2, lexical, form, SHA-256(E(annotation))]
+                        37 + string(lexical.len())
+                    }
+                    Some(Term::Triple(components)) => {
+                        pending.try_reserve(1 + components.len())?;
+                        pending.push(Visit::LeaveTriple(id, *components));
+                        pending.extend(
+                            components
+                                .iter()
+                                .map(|&component| Visit::Enter(component, depth + 1)),
+                        );
+                        // [3, D(s), D(p), D(o)]
+                        104
+                    }
+                    Some(Term::Blank { .. }) | None => return Ok(None),
+                };
+                let Some(available) = remaining.checked_sub(size) else {
+                    return Ok(None);
+                };
+                remaining = available;
+                if matches!(term, Some(Term::Triple(_))) {
+                    continue;
+                }
+                (id, 0)
             }
-            Some(Term::Triple(components)) => {
-                pending.try_reserve(components.len())?;
-                pending.extend(components.iter().map(|&component| (component, depth + 1)));
-                // [3, D(s), D(p), D(o)]
-                104
-            }
-            Some(Term::Blank { .. }) | None => return Ok(None),
         };
-        let Some(available) = remaining.checked_sub(size) else {
-            return Ok(None);
-        };
-        remaining = available;
-        seen.try_reserve(1)?;
-        seen.insert(id);
+        heights.try_reserve(1)?;
+        heights.insert(id, height);
     }
     let mut digests = Digests::external(fold);
     let mut resolved = [None; N];
