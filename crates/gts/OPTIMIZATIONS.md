@@ -60,6 +60,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Index for random access | `Writer::add_index`, `add_index_with_mmr` |
 | Write a canonical segment from a fold | `v2::write_canonical_segment(&fold, &references, &[v2::CanonicalBlob::stored(bytes, media)], v2::FrameCompression::level(12)?, limit, &mut capacity, sink)` (one labelling pass; no read) |
 | Compact a read at a chosen zstd level | `v2::compact_with(&graph, profile, v2::FrameCompression::level(n)?, limit, &mut capacity, sink)`; `v2::compact` is the level-12 form |
+| Catalogue and reconcile sealed rolls | `v2::roll_set::CatalogueWriter::append_sealed` and `rebuild_catalogue` derive the receipt and event bounds from each unit's checked whole fold. The writer stages one catalogue segment before each append. The holder procedure requests whole-fold labelling for content bindings. |
 
 ```rust,ignore
 use purrdf_gts::reader::{GtsReadLimits, ReadOptions, read_with_limits};

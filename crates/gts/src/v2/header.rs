@@ -37,6 +37,8 @@ pub enum Profile {
     Files = 5,
     /// Container archive.
     Container = 6,
+    /// Catalogue of rolled segment files.
+    RollSet = 7,
 }
 
 /// Canonical form claims available to the writer.
@@ -55,6 +57,16 @@ pub struct Lineage<D> {
     pub previous_head: D,
     /// The declared lineage ordinal.
     pub ordinal: NonZeroU64,
+}
+
+impl<D> Lineage<D> {
+    pub(super) fn next(previous_head: D, previous_ordinal: Option<u64>) -> Option<Self> {
+        let ordinal = previous_ordinal.unwrap_or(0).checked_add(1)?;
+        Some(Self {
+            previous_head,
+            ordinal: NonZeroU64::new(ordinal)?,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

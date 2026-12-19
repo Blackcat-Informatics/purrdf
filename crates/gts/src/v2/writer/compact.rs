@@ -22,7 +22,9 @@ use super::index::IndexObservations;
 use super::packs::{write_blobs, write_values};
 use super::rdf::BlankLabel;
 use super::references::ReferenceRecords;
-use super::{CANONICAL_LEVEL, Digest, FrameCompression, SegmentWriteError, SegmentWriter};
+use super::{
+    CANONICAL_LEVEL, Digest, FrameCompression, SegmentDeclaration, SegmentWriteError, SegmentWriter,
+};
 
 /// The outcome and coverage of the source read used for compaction.
 #[derive(Debug)]
@@ -359,8 +361,11 @@ fn write_canonical_parts<W: Write>(
         1,
         Some(parity),
         Some(index),
-        profile,
-        Some(CanonicalForm::V1),
+        SegmentDeclaration {
+            profile,
+            canonical: Some(CanonicalForm::V1),
+            lineage: None,
+        },
         Some(compression),
     )?;
     write_prefix(rdf, references, dictionary, blobs, &mut writer, |_, _| {})?;
