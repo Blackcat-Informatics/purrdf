@@ -243,8 +243,52 @@ fn closable_writer_refuses_uncovered_content_and_stays_open() {
     ));
 }
 
-/// A closable writer refuses a pack before writing anything, and the writer
-/// still closes afterwards.
+/// A structural pack rejects empty chunks without advancing output, then
+/// closes and verifies a nonempty chunk and an empty blob.
+#[test]
+fn structural_pack_refuses_an_empty_chunk_before_writing() {
+    let mut writer = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
+    let capacity = NonZeroUsize::new(64).unwrap();
+    let start = writer.position();
+    assert!(matches!(
+        writer.add_pack(
+            &[PackMember::Chunk(b"ok"), PackMember::Chunk(b"")],
+            capacity
+        ),
+        Err(SegmentWriteError::EmptyPackChunk { member: 1 })
+    ));
+    assert_eq!(writer.position(), start);
+    writer
+        .add_pack(
+            &[
+                PackMember::Chunk(b"ok"),
+                PackMember::Blob {
+                    bytes: b"",
+                    media_type: None,
+                },
+            ],
+            capacity,
+        )
+        .unwrap();
+    writer
+        .close_indexed(Limit::new(0), &mut LabellingCapacity::new(0, 0))
+        .unwrap();
+    let bytes = writer.into_inner();
+    let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file");
+    };
+    assert_eq!(graph.unreferenced_units.len(), 1);
+    assert_eq!(graph.blobs[0].bytes.as_ref(), b"");
+    let [closing] = graph.index_checks.as_slice() else {
+        panic!("one structural closing index");
+    };
+    assert_eq!(
+        closing.prefix.as_ref().unwrap().pack_members_match,
+        Some(true)
+    );
+}
+
+/// The full-index writer refuses a pack before writing and still closes afterwards.
 #[test]
 fn closable_writer_refuses_a_pack_before_writing_and_closes() {
     let mut writer = SegmentWriter::new_indexed(Vec::new()).unwrap();

@@ -113,10 +113,12 @@ impl Pack {
         })?;
         if let Some(index) = &mut writer.index {
             for (digest, member) in self.units.drain(..) {
-                index
-                    .content
-                    .record_unit(digest, position, member)
-                    .map_err(io::Error::other)?;
+                if let Err(error) = index.content.record_unit(digest, position, member) {
+                    // The frame is already written, so closing could now
+                    // publish an incomplete member directory.
+                    writer.head = None;
+                    return Err(io::Error::other(error).into());
+                }
             }
         }
         self.directory.0.clear();
@@ -264,6 +266,8 @@ pub struct PackWritten {
     /// no map from digest to frame; a caller that reads members back by
     /// digest keeps this list with [`Self::offset`].
     pub members: Vec<Digest>,
+    /// Ordinary frame position within the segment, for indexes over this pack.
+    pub position: u64,
     /// Byte offset of the pack frame, with the origin of [`SegmentWriter::position`].
     pub offset: u64,
     /// Encoded length of the pack frame in bytes, excluding any parity frame
@@ -274,17 +278,18 @@ pub struct PackWritten {
 impl<W: Write> SegmentWriter<W> {
     /// Append one pack holding `members` in the order given.
     ///
-    /// The members' bytes may total at most `target_size`; the frame adds its
-    /// directory around them. The pack is assembled in memory, so `target_size`
-    /// also bounds that buffer. A canonical writer cuts packs at a fixed bound
-    /// instead, and a segment written this way is not canonical.
+    /// `target_size` bounds the sum of member body bytes. Member labels,
+    /// digests and the directory add to the in-memory and encoded sizes.
+    /// A segment written by this operation uses caller-directed pack boundaries.
     ///
     /// # Errors
     /// Returns [`SegmentWriteError::EmptyPack`] for no members,
+    /// [`SegmentWriteError::EmptyPackChunk`] for a chunk with no bytes,
     /// [`SegmentWriteError::PackTooLarge`] when the member bytes exceed
     /// `target_size`, and [`SegmentWriteError::IncompleteFrame`] after a failed
-    /// write. A refused call writes nothing. A range or sink error may leave a
-    /// partial frame.
+    /// write. Input refusals leave the sink unchanged. A sink failure can leave
+    /// a partial frame. Failure to record an already written pack leaves the
+    /// writer unusable for appending or closing.
     pub fn add_pack(
         &mut self,
         members: &[PackMember<'_>],
@@ -296,6 +301,12 @@ impl<W: Write> SegmentWriter<W> {
         if self.head.is_none() {
             return Err(SegmentWriteError::IncompleteFrame);
         }
+        if let Some(member) = members
+            .iter()
+            .position(|member| matches!(member, PackMember::Chunk(bytes) if bytes.is_empty()))
+        {
+            return Err(SegmentWriteError::EmptyPackChunk { member });
+        }
         // A saturated total still exceeds every target, so the refusal holds.
         let required = members.iter().fold(0_u64, |sum, member| {
             sum.saturating_add(member_bytes(member).len() as u64)
@@ -306,6 +317,7 @@ impl<W: Write> SegmentWriter<W> {
             return Err(SegmentWriteError::PackTooLarge { required, target });
         }
         let offset = self.position();
+        let position = self.range.count().get() - 1;
         let mut pack = Pack::unbounded();
         let mut digests = Vec::new();
         digests
@@ -326,6 +338,7 @@ impl<W: Write> SegmentWriter<W> {
         pack.flush(self)?;
         Ok(PackWritten {
             members: digests,
+            position,
             offset,
             length: self.positions.last_pack_length(),
         })

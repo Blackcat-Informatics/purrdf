@@ -36,6 +36,53 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   opaque items its predecessor read instead of reading them again. Every
   decision is made at the same input position, so events and results are
   unchanged.
+- **Summary comparison from retained facts.** A registry 3 whole or forward
+  read keeps one fact per ordinary frame of a segment, recording its kind and
+  whether the frame folded. The read retains the decoded rows of clear row
+  frames. A segment summary is judged against those facts in one read. The cost is the retained rows of one segment,
+  released with the segment. Inline values are retained by wire definition
+  so a range check visits only its covered quads. The membership comparison
+  reuses term and annotation digests across intervals. A single recorded
+  position tells whether an earlier opaque frame prevents comparison.
+  A registry earlier than 3 retains no summary inputs.
+- **String index comparison without a second read.** A registry 3 whole read
+  records, for each blob, chunk and pack member, its name and length, and tests
+  every key of the unit it names against the filter in place, with no key set
+  allocated. The forward read records the position and type of the direct
+  payload and the checked range of each verified unit, including pack members
+  and units reached through stored references. String-index comparison
+  resolves those ranges through the same direct payload store as stored
+  references. After comparing an admitted index, the forward read drops
+  occurrence metadata through the index's target in position and member order.
+  It retains later pack members and keeps direct payloads available through
+  segment end. Substring selection copies the clear units it captures for the
+  completed result. The read's decoded byte limit bounds the direct payload
+  backing. A refused allocation returns an error.
+- **Source index comparison from retained records.** In a registry 3 forward
+  read, each admitted row frame records its column and run boundaries and
+  original dictionary scope. Summary and source-index comparisons walk the
+  verified payload from the direct store without retaining a second row
+  buffer. The forward store keeps at most one comparison record for each
+  admitted binding, suppression, term definition or blob declaration.
+  The item and decoded-byte limits bound the number of records. Unavailable
+  comparison records leave the corresponding claims unverified. The reader
+  releases these records at segment end. A frame decided at the end of the
+  input can resolve its terms through the settled prefix.
+- **Unit filters built once.** A unit's membership filter is built by peeling
+  from the keys of the unit with a fixed seed and integer-only geometry, so
+  the same unit gives the same filter bytes on every target.
+- **Summary selection skips row bodies.** `SummaryRead` retains one record
+  per verified row frame when requested by a whole read or a final forward
+  observation. A completed read attaches the first qualifying signer to
+  each summary in one pass through its signature checks. The filtered
+  graph scan binds the summary to the original immutable image and checks
+  row placement against the closing index. The stored row counts advance
+  the graph directory without fetching excluded row bodies. A remaining
+  reference into the excluded interval requires a full scan. Membership
+  evidence borrows the stored payload and records the filter's extent.
+  A comparison releases its decoded compressed payload before the next
+  summary. Probing a verified, trusted compressed membership candidate
+  decodes at most 65,536 bytes into temporary storage.
 
 ## Opt-in
 
@@ -49,8 +96,15 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Write a log | `writer::Writer` (`add_quads`, `add_blob_owned`, `add_blob_transformed`, `into_bytes`) |
 | Write a stream to a sink | `v2::SegmentWriter::new(sink)` (also `new_with_parity`, `new_live`) |
 | Compress live generation 2 frames | `v2::SegmentWriter::new_live(sink)?.compressed(v2::FrameCompression::level(3)?)` (also on `new`, `new_with_parity`) |
+| Close a direct blob with selected content indexes | `v2::write_indexed_blob_segment` accepts blob compression and parity choices and derives the requested substring and declaration indexes. The index frames use plain storage. |
+| Author indexes for packed units | `SegmentWriter::add_pack` returns the ordinary frame position and the member digests in input order. Use these with `UnitFilter::for_unit` for blob and chunk members, and with `blob_declaration_key` for blob members. A structural writer retains one entry per packed unit, including identical digests, and allocates a temporary list to sort the entries at close. |
+| Build a substring filter for a repeated payload | `UnitFilter::for_unit` retains distinct keys and sorts them before construction. Probing still charges every gram occurrence. |
+| Search verified clear units in one immutable image | `v2::WholeSubstringRead` retains the decoded blob and chunk bodies for standalone, compressed, referenced and packed occurrences. It borrows the admitted plain filters, shares a verified chunk body with recipe rebuilding, and can reuse equal packed chunk bytes across occurrences. An authenticated exclusion skips body access during a query. |
+| Search after fragmented input | `WholeSubstringRead::read_forward` captures verified clear unit bodies and admitted filters during the normal forward pass and settles them at end of input. It retains an additional copy of a captured body while the forward reader can still use that body to compare an index. |
+| Scan joins across verified clear units | `WholeSubstringRead::search_joined` accepts exact targets in the caller's logical order, including repeats. It resolves all targets before emitting results and carries one exact matcher across the unit bodies without concatenating them. |
 | Append rows over a repeating vocabulary | `v2::SegmentWriter::new_live(sink)?.with_term_table(v2::TermTableBound::new(terms, bytes))?`, then `intern_term` and `add_lines` |
 | Close an incrementally written segment with an index | `v2::SegmentWriter::new_indexed(sink)?` (also `new_indexed_with_parity`, `new_indexed_live`), append, then `close_indexed(limit, &mut capacity)`; sparse `read_range` then serves it |
+| Skip attested row intervals in a closed segment | Complete `SummaryRead::read` or `SummaryRead::read_forward` with the original image and signature inputs, then call `scan` with a `SummaryGraphQuery`. |
 | Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | List the segments and frames of a large unindexed generation 2 file | `v2::forward::walk_structure(&mut source, length, capacity, emit)`: heads and identifiers only, payloads skipped by seek |
 | Store repeated payloads once in a generation 2 segment | `v2::SegmentWriter::new_reusing(sink, v2::PayloadReuse::new(entries, bytes))?` (or `reusing_payloads` before the first frame, on a registry 3 opener). `.with_filter(budget)` reserves space within `bytes` for a blocked Bloom filter. `.with_filter_reservation(budget)` keeps the same insertion limit with filter lookups disabled. `reuse_counters()` reports offered, lookups, reused, collisions and not-indexed frames. |
@@ -277,10 +331,12 @@ explicit trusted-input choice.
   writer also holds the open span, up to four MiB, until close. `close_indexed`
   writes held-back definitions, a commit unless the last frame is one, then the
   index, the final span's parity frame, `offsets` and the locator, in that
-  order. Only RDF frames, whole-blob frames, external blob declarations and commits
-  are accepted; other frame types are refused before they are written. A writer
-  that does not need a closing index uses `new`, `new_with_parity` or `new_live`
-  and keeps no mirror.
+  order. The full writer accepts RDF frames, whole blobs, external blob
+  declarations, summaries, string and source indexes, and commits. A
+  structural closing writer also accepts packs and writes no fold claim.
+  Both refuse uncovered content before writing it. A writer that does not
+  need a closing index uses `new`, `new_with_parity` or `new_live` and keeps
+  no mirror.
 - **Process blobs through the reader.** `BlobContent::reader` reads a payload
   without concatenating its chunks.
 - **Snapshot page sizes.** `benches/v2_native_snapshot.rs` records writer

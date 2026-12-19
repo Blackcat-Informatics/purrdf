@@ -29,7 +29,7 @@ use crate::v2::{
 
 use super::arrival::{Arrival, ArrivalFinality, ArrivalKind, ArrivalStatus};
 use super::chain::{AdjacentLinks, Chain};
-use super::content::{Content, ContentChecks, Input, Value};
+use super::content::{Content, ContentChecks, ContentOptions, Input, Value};
 use super::dictionary::Values;
 use super::index::{self, Claim, PrefixClaim};
 use super::offsets::Lengths;
@@ -41,6 +41,7 @@ use super::result::{
     Observation, OpaqueReason, PayloadVerdict, PointChanges, RecoveryFinding, ResultCursor,
 };
 use super::sealing::{self, Seals};
+use super::selection::{Capture, FrameSelection};
 use super::storage::{Finding as StorageFinding, Storage};
 use super::wire::{FrameCapture, InputItem, InputStep, Predecessors};
 use super::{
@@ -49,6 +50,7 @@ use super::{
 };
 
 mod dispatch_report;
+mod end_output;
 mod frame;
 mod segment_frame;
 use super::work::ForwardWork;
@@ -492,6 +494,7 @@ struct Context<'keys> {
     visibility: VisibilityProgress,
     signatures: Arc<SignatureInputs<'keys>>,
     work: ForwardWork<'keys>,
+    selection: Capture,
 }
 
 #[derive(Debug)]
@@ -733,6 +736,7 @@ pub(super) enum EndEvent {
 pub(super) struct EndOutput<'a> {
     deliver: &'a mut dyn FnMut(EndEvent),
     project_storage: bool,
+    selection: Capture,
     end: bool,
     /// The input ends here by declaration: no source failed and no item is
     /// torn or incomplete.
@@ -740,44 +744,6 @@ pub(super) struct EndOutput<'a> {
     /// What the projection of the point spent from a copy of the live
     /// credit, for a stream that adopts the projection.
     spent: Option<Spent>,
-}
-
-impl<'a> EndOutput<'a> {
-    pub(super) fn new(deliver: &'a mut dyn FnMut(EndEvent)) -> Self {
-        Self::at_point(true, deliver)
-    }
-
-    fn at_point(end: bool, deliver: &'a mut dyn FnMut(EndEvent)) -> Self {
-        Self {
-            deliver,
-            project_storage: true,
-            end,
-            declared: false,
-            spent: None,
-        }
-    }
-
-    fn nested(&mut self, project_storage: bool) -> EndOutput<'_> {
-        EndOutput {
-            deliver: self.deliver,
-            project_storage: self.project_storage && project_storage,
-            end: self.end,
-            declared: self.declared,
-            spent: None,
-        }
-    }
-
-    fn storage(&mut self, finding: StorageFinding) {
-        if self.project_storage {
-            (self.deliver)(EndEvent::Storage(finding));
-        }
-    }
-
-    fn uncommitted_tail(&mut self, segment: u64, chain: &Chain) {
-        if let Some(tail) = chain.tail() {
-            (self.deliver)(EndEvent::UncommittedTail(segment, tail));
-        }
-    }
 }
 
 fn segment_progress(
@@ -821,6 +787,8 @@ struct EndChain<'a> {
     base_direct: &'a DirectPayloads<'static>,
     direct: DirectPayloads<'static>,
     carrier: crate::v2::certification::admission::Carrier,
+    summaries: crate::v2::summary::Intervals,
+    summary_store: crate::v2::summary::Store<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -859,6 +827,44 @@ impl<'a> EndExtent<'a> {
 }
 
 impl EndChain<'_> {
+    /// Keep the rows and unit occurrences the frame just checked
+    /// contributed, for the comparison of a later index.
+    fn retain_comparison_inputs(
+        &mut self,
+        (kind, ordinary, origin): (FrameType, u64, u64),
+        capture: Option<&[u8]>,
+    ) -> Result<(Option<u64>, Option<FrameSelection>), ReadFailure> {
+        let mut count = None;
+        let mut selection = None;
+        if let Some(rows) = self.content.take_rows()
+            && rows.layout.frame_type() == kind
+        {
+            count = rows.complete.then_some(rows.layout.count());
+            self.summary_store.retain_direct_rows(
+                (ordinary, origin, kind),
+                rows.layout,
+                rows.scope,
+                rows.complete,
+            );
+        }
+        if self.registry >= crate::v2::snapshot::transport::REGISTRY {
+            self.summary_store
+                .retain_forward_source(ordinary, kind, self.content.take_source());
+        }
+        if let Some(units) = self.content.take_units()
+            && units.kind == kind
+        {
+            selection = FrameSelection::retain_units(
+                &mut self.summary_store,
+                units,
+                (self.ordinal, ordinary),
+                origin,
+                capture,
+            )?;
+        }
+        Ok((count, selection))
+    }
+
     fn project_progress(&self, output: &mut EndOutput<'_>, damage: Option<Tail>) {
         (output.deliver)(EndEvent::SegmentProgress(segment_progress(
             self.ordinal,
@@ -979,6 +985,7 @@ impl EndChain<'_> {
                 1
             });
         let wire = envelope.check_wire_with_link(link, self.registry);
+        let reference = wire.payload.reference_position();
         budget
             .visibility
             .observe(wire.frame_type, Some(self.registry));
@@ -1232,14 +1239,20 @@ impl EndChain<'_> {
             authenticates,
         );
         let mut pending_key = None;
+        let mut selection = None;
         let mut suppression = kind == Some(FrameType::Suppress);
         if fold == FrameFold::Folded
             && let (Some(kind), Some(bytes)) = (kind, decoded)
         {
+            let capture_units = budget.output.selection.clear_units(kind);
+            let options = ContentOptions {
+                capture_units,
+                compare_sources: true,
+            };
             let mut check = |input: Input<'_>| {
-                let checks = self
-                    .content
-                    .check(input, &mut budget.values, &mut budget.formed)?;
+                let checks =
+                    self.content
+                        .check(input, options, &mut budget.values, &mut budget.formed)?;
                 let units = checks.unit_count;
                 Ok((checks, units))
             };
@@ -1287,6 +1300,15 @@ impl EndChain<'_> {
             };
             match result {
                 Ok(Some(mut checks)) => {
+                    let (count, units) = self.retain_comparison_inputs(
+                        (kind, ordinary, reference.unwrap_or(ordinary)),
+                        capture_units.then_some(bytes),
+                    )?;
+                    selection = units;
+                    if budget.output.selection == Capture::Summary {
+                        selection =
+                            FrameSelection::rows(kind, ordinary, count, &envelope, self.registry);
+                    }
                     skipped_rebuilds = findings.retain_content(&mut checks);
                 }
                 Ok(None) => {}
@@ -1316,11 +1338,98 @@ impl EndChain<'_> {
         }
         if fold == FrameFold::NotContent
             && let Some(
-                kind @ (FrameType::StatePage
-                | FrameType::Executable
-                | FrameType::StringIndex
-                | FrameType::SourceIndex),
+                kind @ (FrameType::Summary | FrameType::StringIndex | FrameType::SourceIndex),
             ) = kind
+            && malformed.is_none()
+            && link.state != LinkState::Broken
+            && let Some(payload) = decoded
+            && let Some(failure) =
+                envelope.index_error(kind, payload, ordinary, self.registry, &mut self.summaries)
+        {
+            let finding = ContentFinding::read(failure, false)?;
+            findings.content = Some(finding);
+            fold = FrameFold::Opaque(finding.reason());
+        }
+        if fold == FrameFold::NotContent
+            && malformed.is_none()
+            && link.state != LinkState::Broken
+            && let Some(payload) = decoded
+        {
+            match kind {
+                Some(FrameType::Summary) => {
+                    let (dictionary, store) = self.content.comparison_context();
+                    if let Some(compared) = crate::v2::summary::compare_summary_frame(
+                        &mut self.summary_store,
+                        envelope.read_field(FrameField::Content),
+                        payload,
+                        ordinary,
+                        (
+                            dictionary,
+                            store,
+                            self.content.comparison_prefix(),
+                            self.content.comparison_references(),
+                            self.registry,
+                        ),
+                        budget.output.selection == Capture::Summary,
+                        &self.direct.layered(self.base_direct, ordinary),
+                    )? {
+                        findings.summary_claims = compared.claims;
+                        selection = FrameSelection::summary(
+                            compared.selection,
+                            ordinary,
+                            link.effective_identifier,
+                            &envelope,
+                            self.registry,
+                        )?;
+                    }
+                }
+                Some(FrameType::SourceIndex) => {
+                    if let Some((family, interval)) =
+                        crate::v2::summary::source_claim(envelope.read_field(FrameField::Content))
+                    {
+                        let (dictionary, store) = self.content.comparison_context();
+                        findings.index_claim = Some(crate::v2::summary::compare_source_index(
+                            &self.summary_store,
+                            family,
+                            interval,
+                            payload,
+                            ordinary,
+                            (
+                                dictionary,
+                                store,
+                                self.content.comparison_prefix(),
+                                self.registry,
+                            ),
+                            &self.direct.layered(self.base_direct, ordinary),
+                        )?);
+                    }
+                }
+                Some(FrameType::StringIndex) => {
+                    (findings.index_claim, selection) =
+                        budget.output.selection.compare_string_index(
+                            &self.summary_store,
+                            &envelope,
+                            payload,
+                            (self.ordinal, ordinary, link.effective_identifier),
+                            &self.direct.layered(self.base_direct, ordinary),
+                        )?;
+                    self.summary_store.retire_unit_frames(&self.summaries);
+                }
+                _ => {}
+            }
+        }
+        if self.registry >= crate::v2::snapshot::transport::REGISTRY {
+            let usable = fold == FrameFold::Folded && link.state != LinkState::Broken;
+            self.summary_store
+                .frame(
+                    ordinary,
+                    class,
+                    crate::v2::summary::Fact::of(kind, kind.is_none(), usable),
+                )
+                .map_err(ReadFailure::from)?;
+        }
+        if fold == FrameFold::NotContent
+            && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind
             && malformed.is_none()
             && link.state != LinkState::Broken
             && (kind == FrameType::StatePage || decoded.is_some())
@@ -1372,6 +1481,7 @@ impl EndChain<'_> {
             findings,
             signatures: signature_checks,
             skipped_rebuilds,
+            selection,
         };
         if armed {
             self.carrier.arm(result.clone());
@@ -1474,6 +1584,8 @@ struct Segment {
     cadence: Option<Cadence>,
     profile_parity: Option<ParityCadence>,
     carrier: crate::v2::certification::admission::Carrier,
+    summaries: crate::v2::summary::Intervals,
+    summary_store: crate::v2::summary::Store<'static>,
     direct: DirectPayloads<'static>,
 }
 
@@ -1713,6 +1825,7 @@ impl<'keys> Stream<'keys> {
                 visibility: VisibilityProgress::default(),
                 signatures,
                 work,
+                selection: Capture::None,
             },
             stop: None,
             feed_failed: false,
@@ -2554,6 +2667,8 @@ impl<'keys> Stream<'keys> {
                 base_direct: &NO_PAYLOADS,
                 direct: DirectPayloads::new(header.registry_version(), 0),
                 carrier: crate::v2::certification::admission::Carrier::default(),
+                summaries: crate::v2::summary::Intervals::default(),
+                summary_store: crate::v2::summary::Store::default(),
             })
         } else {
             None
@@ -2634,6 +2749,7 @@ impl<'keys> Stream<'keys> {
                 );
                 projection.origin = self.origin;
                 projection.context.failures = self.context.failures.try_clone()?;
+                projection.context.selection = output.selection;
                 projection.context.payload = budget.clone();
                 projection.context.formed = self.context.formed.clone();
                 projection.context.values = self.context.values.suffix();
@@ -3055,6 +3171,10 @@ impl<'keys> Stream<'keys> {
 
     pub(super) const fn has_legacy_input(&self) -> bool {
         self.legacy.is_some()
+    }
+
+    pub(super) const fn capture_selection(&mut self, capture: Capture) {
+        self.context.selection = capture;
     }
 
     pub(super) const fn omit_legacy_bytes(&mut self) {
@@ -4792,6 +4912,8 @@ impl<'keys> Stream<'keys> {
             cadence: stream.then(Cadence::default),
             profile_parity: stream.then(ParityCadence::default),
             carrier: crate::v2::certification::admission::Carrier::default(),
+            summaries: crate::v2::summary::Intervals::default(),
+            summary_store: crate::v2::summary::Store::default(),
             direct: DirectPayloads::new(registry, 0),
         };
         self.segment = Some(try_boxed(segment)?);

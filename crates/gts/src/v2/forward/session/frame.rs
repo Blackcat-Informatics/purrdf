@@ -41,6 +41,7 @@ pub(super) struct Decided<'e, 'p> {
     parity_check: Option<ParityCheck<'e>>,
     fold: FrameFold,
     ordinary: u64,
+    payload_origin: u64,
     unsealed: Option<Result<sealing::Unsealed, ReadFailure>>,
     prepared_key: Option<Result<Prepared, ReadFailure>>,
     /// The payload budget as it stood before the decoded length of the inner
@@ -329,6 +330,60 @@ impl Stream<'_> {
 }
 
 impl Segment {
+    /// Compare an admitted source index with the records it covers.
+    fn compare_source_index(
+        &self,
+        content: crate::v2::fields::Fields<'_>,
+        payload: &[u8],
+        position: u64,
+    ) -> Result<Option<crate::v2::SummaryClaim>, ReadFailure> {
+        let Some((family, interval)) = crate::v2::summary::source_claim(content) else {
+            return Ok(None);
+        };
+        let (dictionary, fold) = self.content.comparison_context();
+        Ok(Some(crate::v2::summary::compare_source_index(
+            &self.summary_store,
+            family,
+            interval,
+            payload,
+            position,
+            (
+                dictionary,
+                fold,
+                self.content.comparison_prefix(),
+                self.registry,
+            ),
+            &self.direct.before(position),
+        )?))
+    }
+
+    /// Compare an admitted summary with the rows it covers.
+    fn compare_summary(
+        &mut self,
+        content: crate::v2::fields::Fields<'_>,
+        payload: &[u8],
+        position: u64,
+        capture_selection: bool,
+    ) -> Result<Option<crate::v2::summary::ComparedSummary>, ReadFailure> {
+        let (dictionary, fold) = self.content.comparison_context();
+        crate::v2::summary::compare_summary_frame(
+            &mut self.summary_store,
+            content,
+            payload,
+            position,
+            (
+                dictionary,
+                fold,
+                self.content.comparison_prefix(),
+                self.content.comparison_references(),
+                self.registry,
+            ),
+            capture_selection,
+            &self.direct.before(position),
+        )
+        .map_err(ReadFailure::from)
+    }
+
     /// Charge the decoded length of a held sealed frame's inner frame to the
     /// read's payload budget before the payload of the frame decided with it
     /// at one item boundary, as the whole read charges them. The fold decodes
@@ -377,7 +432,8 @@ impl Segment {
         let mut values = context.values.suffix();
         let mut formed = context.formed.clone();
         let mut check = |input: Input<'_>| {
-            let checks = content.check(input, &mut values, &mut formed)?;
+            let checks =
+                content.check(input, ContentOptions::default(), &mut values, &mut formed)?;
             let units = checks.unit_count;
             Ok((checks, units))
         };
@@ -467,6 +523,7 @@ impl Segment {
             span_start,
         } = location;
         let wire = envelope.check_wire_with_link(link, self.registry);
+        let reference = wire.payload.reference_position();
         let payload = match evidence {
             FramePayload::Checked(prepared) => prepared.restore(&envelope)?,
             FramePayload::Stored(stored) => {
@@ -588,6 +645,7 @@ impl Segment {
             parity_check,
             fold,
             ordinary,
+            payload_origin: reference.unwrap_or(ordinary),
             unsealed,
             prepared_key,
             inner_budget: None,
@@ -657,6 +715,7 @@ impl Segment {
             parity_check,
             mut fold,
             ordinary,
+            payload_origin,
             unsealed,
             prepared_key,
             inner_budget,
@@ -907,11 +966,69 @@ impl Segment {
         }
         if fold == FrameFold::NotContent
             && let Some(
-                kind @ (FrameType::StatePage
-                | FrameType::Executable
-                | FrameType::StringIndex
-                | FrameType::SourceIndex),
+                kind @ (FrameType::Summary | FrameType::StringIndex | FrameType::SourceIndex),
             ) = kind
+            && link.state != LinkState::Broken
+            && checked.malformed.is_none()
+            && let Some(payload) = inner
+            && let Some(failure) =
+                envelope.index_error(kind, payload, ordinary, self.registry, &mut self.summaries)
+        {
+            let finding = self.reject_content(&envelope, position, failure, emit)?;
+            findings.content = Some(finding);
+            fold = FrameFold::Opaque(finding.reason());
+        }
+        let mut selection = if fold == FrameFold::NotContent
+            && kind == Some(FrameType::Summary)
+            && link.state != LinkState::Broken
+            && checked.malformed.is_none()
+            && let Some(payload) = inner
+            && let Some(compared) = self.compare_summary(
+                envelope.read_field(FrameField::Content),
+                payload,
+                ordinary,
+                context.selection == Capture::Summary,
+            )? {
+            findings.summary_claims = compared.claims;
+            FrameSelection::summary(
+                compared.selection,
+                ordinary,
+                link.effective_identifier,
+                &envelope,
+                self.registry,
+            )?
+        } else {
+            None
+        };
+        if fold == FrameFold::NotContent
+            && kind == Some(FrameType::StringIndex)
+            && link.state != LinkState::Broken
+            && checked.malformed.is_none()
+            && let Some(payload) = inner
+        {
+            (findings.index_claim, selection) = context.selection.compare_string_index(
+                &self.summary_store,
+                &envelope,
+                payload,
+                (segment, ordinary, link.effective_identifier),
+                &self.direct.before(ordinary),
+            )?;
+            self.summary_store.retire_unit_frames(&self.summaries);
+        }
+        if fold == FrameFold::NotContent
+            && kind == Some(FrameType::SourceIndex)
+            && link.state != LinkState::Broken
+            && checked.malformed.is_none()
+            && let Some(payload) = inner
+        {
+            findings.index_claim = self.compare_source_index(
+                envelope.read_field(FrameField::Content),
+                payload,
+                ordinary,
+            )?;
+        }
+        if fold == FrameFold::NotContent
+            && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind
             && (kind == FrameType::StatePage || inner.is_some())
             && link.state != LinkState::Broken
             && checked.malformed.is_none()
@@ -950,10 +1067,16 @@ impl Segment {
         if fold == FrameFold::Folded
             && let (Some(kind), Some(bytes)) = (kind, inner)
         {
+            let capture_units = context.selection.clear_units(kind);
+            let options = ContentOptions {
+                capture_units,
+                compare_sources: true,
+            };
             let mut observe = |input: Input<'_>| {
                 let checks = self.content.observe(
                     position,
                     input,
+                    options,
                     &mut context.values,
                     &mut context.formed,
                     |arrival, value| emit(Event::Arrival(arrival, value)),
@@ -998,6 +1121,46 @@ impl Segment {
             };
             match result {
                 Ok(checks) => {
+                    if let Some(rows) = self.content.take_rows()
+                        && rows.layout.frame_type() == kind
+                    {
+                        if context.selection == Capture::Summary && rows.complete {
+                            selection = FrameSelection::rows(
+                                kind,
+                                ordinary,
+                                Some(rows.layout.count()),
+                                &envelope,
+                                self.registry,
+                            );
+                        }
+                        self.summary_store.retain_direct_rows(
+                            (ordinary, payload_origin, kind),
+                            rows.layout,
+                            rows.scope,
+                            rows.complete,
+                        );
+                    }
+                    if self.registry >= crate::v2::snapshot::transport::REGISTRY {
+                        self.summary_store.retain_forward_source(
+                            ordinary,
+                            kind,
+                            self.content.take_source(),
+                        );
+                    }
+                    if let Some(units) = self.content.take_units()
+                        && units.kind == kind
+                    {
+                        let units = FrameSelection::retain_units(
+                            &mut self.summary_store,
+                            units,
+                            (segment, ordinary),
+                            payload_origin,
+                            capture_units.then_some(bytes),
+                        )?;
+                        if units.is_some() {
+                            selection = units;
+                        }
+                    }
                     if suppression {
                         self.authentication.count_folded_suppression(authenticates);
                     }
@@ -1026,6 +1189,16 @@ impl Segment {
         if kind == Some(FrameType::Sealed) {
             emit(event(verdict.outcome()));
         }
+        if self.registry >= crate::v2::snapshot::transport::REGISTRY {
+            let usable = fold == FrameFold::Folded && link.state != LinkState::Broken;
+            self.summary_store
+                .frame(
+                    ordinary,
+                    class,
+                    crate::v2::summary::Fact::of(kind, kind.is_none(), usable),
+                )
+                .map_err(ReadFailure::from)?;
+        }
         let result = FrameFoldResult {
             class,
             closing_index: kind.is_some_and(FrameType::is_closing_index),
@@ -1046,6 +1219,7 @@ impl Segment {
             findings,
             signatures: signature_checks,
             skipped_rebuilds,
+            selection,
         };
         if armed {
             self.carrier.arm(result.clone());

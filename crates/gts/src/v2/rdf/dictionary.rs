@@ -811,13 +811,24 @@ impl SegmentDictionary {
     }
 
     pub(in crate::v2) fn resolve_scoped_row(&self, row: Row, scope: RowScope) -> RowDisposition {
-        if let Err(disposition) = self.admit_row(row_references(row), scope, None, |id| {
-            self.readable_term(id).is_some()
+        self.resolve_scoped_row_after(row, scope, None)
+    }
+
+    /// Resolve a retained row of a suffix, whose definitions may lie in the
+    /// settled prefix.
+    pub(in crate::v2) fn resolve_scoped_row_after(
+        &self,
+        row: Row,
+        scope: RowScope,
+        prefix: Option<DictionaryPrefix<'_>>,
+    ) -> RowDisposition {
+        if let Err(disposition) = self.admit_row(row_references(row), scope, prefix, |id| {
+            self.readable_after(id, prefix).is_some()
         }) {
             return disposition;
         }
         let resolve = |id| {
-            self.readable_term(id)
+            self.readable_after(id, prefix)
                 .expect("row definitions were admitted")
         };
         RowDisposition::Accepted(match row {

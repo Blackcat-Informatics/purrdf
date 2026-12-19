@@ -36,11 +36,15 @@ pub use segment_set::{PersistedSegmentSet, SegmentSetError, SegmentSetIndex, Seg
 
 mod shard_view;
 mod snapshot;
+mod substrings;
 pub use shard_view::{
     ShardDatasetView, ShardQueryError, ShardQueryEvidence, ShardQueryLimits, ShardTermGuard,
     ShardTermId, StrictShardProjection,
 };
 pub use snapshot::{SnapshotDataset, dataset_from_gts_v2_snapshot};
+pub use substrings::{
+    GtsSubstringBatchLimits, GtsSubstringRequest, GtsSubstringResult, probe_gts_substrings,
+};
 
 use crate::RdfDiagnostic;
 use crate::gts_resolve::ensure_terms_terminate;

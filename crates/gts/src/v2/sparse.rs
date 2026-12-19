@@ -14,11 +14,12 @@ use crate::FastMap;
 use crate::v2::fields::{Fields, push};
 use crate::v2::frame::check_content_shape;
 use crate::v2::read::blob::{Pack, RecipeDeclaration, UnitDeclaration};
+use crate::v2::read::summary_read::{SummaryGraphQuery, SummaryRow};
 use crate::v2::rows::RowHeader;
 use crate::v2::stored_reference::{self, OneTarget};
 use crate::v2::{
     ContentError, DIGEST_LENGTH, FoldError, FrameField, FrameType, Header, Item, ItemKind,
-    PayloadResourceError, ReadCapacity, ReadFailure, WireError,
+    PayloadResourceError, ReadCapacity, ReadFailure, SummaryPlan, WireError,
 };
 
 mod claims;
@@ -312,15 +313,7 @@ pub fn read_range_with_limits(
         query,
         scope: None,
     };
-    let (outcome, read_error) = match read.answer() {
-        Ok(content) => (Ok(content), None),
-        Err(Stop::Unknown(reason)) => (Err(reason), None),
-        Err(Stop::Read(cause)) => (Err(RangeReason::Read), Some(cause)),
-        Err(Stop::AddressSpace) => return Err(RangeReadError::AddressSpace),
-        Err(Stop::Structure(cause)) => return Err(RangeReadError::Structure(cause)),
-        Err(Stop::DecodeResource(cause)) => return Err(RangeReadError::DecodeResource(cause)),
-        Err(Stop::Reserve(cause)) => return Err(RangeReadError::Resource(cause)),
-    };
+    let (outcome, read_error) = range_outcome(read.answer())?;
     Ok(RangeAnswer {
         registry_version: crate::v2::REGISTRY_VERSION,
         capacity,
@@ -331,6 +324,101 @@ pub fn read_range_with_limits(
         outcome,
         read_error,
     })
+}
+
+type RangeOutcome<T> = (Result<T, RangeReason>, Option<io::Error>);
+
+fn range_outcome<T>(result: Result<T, Stop>) -> Result<RangeOutcome<T>, RangeReadError> {
+    Ok(match result {
+        Ok(content) => (Ok(content), None),
+        Err(Stop::Unknown(reason)) => (Err(reason), None),
+        Err(Stop::Read(cause)) => (Err(RangeReason::Read), Some(cause)),
+        Err(Stop::AddressSpace) => return Err(RangeReadError::AddressSpace),
+        Err(Stop::Structure(cause)) => return Err(RangeReadError::Structure(cause)),
+        Err(Stop::DecodeResource(cause)) => return Err(RangeReadError::DecodeResource(cause)),
+        Err(Stop::Reserve(cause)) => return Err(RangeReadError::Resource(cause)),
+    })
+}
+
+pub(super) struct SummaryPruning<'a> {
+    pub segment_start: u64,
+    pub rows: &'a [SummaryRow],
+    pub plan: &'a mut SummaryPlan,
+}
+
+impl SummaryPruning<'_> {
+    fn row(&self, position: u64) -> Option<&SummaryRow> {
+        self.rows
+            .binary_search_by_key(&position, |row| row.position)
+            .ok()
+            .map(|index| &self.rows[index])
+    }
+
+    fn validates(&self, placed: &PlacedIndex, scope: Option<RangeScope>) -> bool {
+        if !self.plan.exclude
+            || scope.is_none_or(|scope| scope.header_offset != self.segment_start)
+            || self.plan.first_frame + self.plan.frame_count > placed.covered.len() as u64
+        {
+            return false;
+        }
+
+        // Verify the ordinary positions against the retained read facts.
+        // A kept stored_reference into the interval would fetch a skipped body.
+        let mut rows = self.rows.iter().peekable();
+        for (position, frame) in placed.covered.iter().enumerate() {
+            let position = position as u64;
+            let skipped = self.plan.skips(position);
+            let row = rows.next_if(|row| row.position == position);
+            if !graph::is_row(frame.kind) {
+                if skipped && row.is_some() {
+                    return false;
+                }
+                continue;
+            }
+            let Some(row) = row else {
+                return false;
+            };
+            if row.offset != placed.layout.items[frame.item].start
+                || row.kind != frame.kind
+                || (!skipped && row.reference.is_some_and(|target| self.plan.skips(target)))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn skipped_rows(&self, position: u64) -> Option<u64> {
+        if self.plan.skips(position) {
+            self.row(position).map(|row| row.count)
+        } else {
+            None
+        }
+    }
+}
+
+pub(super) type SummaryRangeOutcome = (Option<RangeScope>, RangeOutcome<RangeGraph>);
+
+pub(super) fn scan_summary_graph(
+    length: u64,
+    query: SummaryGraphQuery<'_>,
+    capacity: ReadCapacity,
+    reader: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
+    pruning: Option<SummaryPruning<'_>>,
+) -> Result<SummaryRangeOutcome, RangeReadError> {
+    let mut read = QueryRead {
+        input: Input::new(reader, capacity.payload.decoded_bytes_per_read),
+        length,
+        capacity,
+        query: RangeQuery {
+            segment_end: query.segment_end,
+            target: RangeTarget::Graph(query.graph),
+            suppression: false,
+        },
+        scope: None,
+    };
+    let result = read.summary_graph(query.graph, pruning);
+    Ok((read.scope, range_outcome(result)?))
 }
 
 struct QueryRead<'a, R> {
@@ -399,7 +487,7 @@ where
         let mut placed = self.verify_index(open)?;
         match self.query.target {
             RangeTarget::Graph(target) => {
-                let graph = self.graph(&mut placed, target)?;
+                let graph = self.graph(&mut placed, target, None)?;
                 Ok(RangeContent::Graph(try_boxed(graph)?))
             }
             RangeTarget::Unit(digest) => {
@@ -409,6 +497,22 @@ where
                 self.units(&mut placed, digest).map(RangeContent::Units)
             }
         }
+    }
+
+    fn summary_graph(
+        &mut self,
+        target: Option<&str>,
+        mut pruning: Option<SummaryPruning<'_>>,
+    ) -> Result<RangeGraph, Stop> {
+        let open = self.open_segment()?;
+        let mut placed = self.verify_index(open)?;
+        if let Some(candidate) = &mut pruning
+            && candidate.plan.exclude
+            && !candidate.validates(&placed, self.scope)
+        {
+            *candidate.plan = SummaryPlan::FULL_SCAN;
+        }
+        self.graph(&mut placed, target, pruning.as_ref())
     }
 
     fn open_segment(&mut self) -> Result<OpenSegment, Stop> {
