@@ -461,6 +461,10 @@ impl<'a> SourceEvidence<'a> {
         self.index
     }
 
+    pub(super) const fn restricts(&self) -> bool {
+        self.signer.is_some()
+    }
+
     pub(in crate::v2) const fn new(
         index: SourceIndexEntry,
         offset: usize,
@@ -478,7 +482,7 @@ impl<'a> SourceEvidence<'a> {
 
     pub(super) fn plan(&self, locations: Vec<[u64; 2]>) -> SourcePlan {
         SourcePlan {
-            decision: if self.signer.is_some() {
+            decision: if self.restricts() {
                 SourceDecision::Restrict
             } else {
                 SourceDecision::Order

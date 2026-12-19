@@ -215,13 +215,31 @@ impl<'a> StatementQueryRead<'a> {
         let probes = query.pattern.probes();
         let mut bindings = RowRanges::all(&self.rows.bindings).map_err(query_allocation)?;
         let mut annotations = RowRanges::all(&self.rows.annotations).map_err(query_allocation)?;
+        let mut segment = None;
+        let mut keys = [None; 5];
         for evidence in self.sources.entries() {
-            for probe in probes.into_iter().flatten() {
+            if !evidence.restricts() {
+                continue;
+            }
+            let index = evidence.index();
+            if segment != Some(index.segment) {
+                segment = Some(index.segment);
+                keys.fill(None);
+            }
+            for (probe, cached) in probes.into_iter().zip(&mut keys) {
+                let Some(probe) = probe else { continue };
                 let plan = self.sources.select_retained(
                     evidence,
                     query.payload_limit,
                     query.location_limit,
-                    |segment, limits| probe.key(query.operands, segment, limits),
+                    |segment, limits| {
+                        if let Some(key) = *cached {
+                            return Ok(key);
+                        }
+                        let key = probe.key(query.operands, segment, limits)?;
+                        *cached = Some(key);
+                        Ok(key)
+                    },
                 )?;
                 if plan.decision == SourceDecision::Restrict {
                     let candidates = if matches!(probe, StatementSourceProbe::Component { .. }) {
@@ -230,7 +248,7 @@ impl<'a> StatementQueryRead<'a> {
                         &mut annotations
                     };
                     candidates
-                        .intersect(evidence.index(), &plan.locations)
+                        .intersect(index, &plan.locations)
                         .map_err(query_allocation)?;
                 }
             }
