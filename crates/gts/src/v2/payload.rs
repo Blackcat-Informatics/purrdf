@@ -869,27 +869,39 @@ pub(super) fn matches_zstd_header(length: u64, payload: &[u8]) -> bool {
 }
 
 pub(super) fn decode_zstd<'a>(
-    mut input: &[u8],
+    input: &[u8],
     length: u64,
     expected: &[u8; DIGEST_LENGTH],
 ) -> Result<PayloadState<'a>, PayloadResourceError> {
+    Ok(match zstd_bytes(input, length)? {
+        Ok(output) => check_digest(Cow::Owned(output), expected),
+        Err(damage) => PayloadState::Damaged(damage),
+    })
+}
+
+/// Decode a direct zstd payload of the admitted length. A caller probing
+/// previously verified immutable bytes can reuse the original digest result.
+pub(super) fn zstd_bytes(
+    mut input: &[u8],
+    length: u64,
+) -> Result<Result<Vec<u8>, PayloadDamage>, PayloadResourceError> {
     let length = usize::try_from(length).map_err(|_| PayloadResourceError::AddressSpace(length))?;
     let mut output = Vec::new();
     output
         .try_reserve_exact(length)
         .map_err(PayloadResourceError::Reserve)?;
     output.resize(length, 0);
-    match FrameDecoder::new().decode_frame(&mut input, &mut output) {
-        Ok(_) if !input.is_empty() => Ok(PayloadState::Damaged(
-            PayloadDamage::TrailingCompressedBytes,
-        )),
-        Ok(produced) if produced == length => Ok(check_digest(Cow::Owned(output), expected)),
-        Ok(produced) => Ok(PayloadState::Damaged(PayloadDamage::DecodeFailed(
-            FrameDecoderError::FrameContentSizeMismatch {
-                declared: length as u64,
-                produced: produced as u64,
-            },
-        ))),
-        Err(cause) => Ok(PayloadState::Damaged(PayloadDamage::DecodeFailed(cause))),
-    }
+    Ok(
+        match FrameDecoder::new().decode_frame(&mut input, &mut output) {
+            Ok(_) if !input.is_empty() => Err(PayloadDamage::TrailingCompressedBytes),
+            Ok(produced) if produced == length => Ok(output),
+            Ok(produced) => Err(PayloadDamage::DecodeFailed(
+                FrameDecoderError::FrameContentSizeMismatch {
+                    declared: length as u64,
+                    produced: produced as u64,
+                },
+            )),
+            Err(cause) => Err(PayloadDamage::DecodeFailed(cause)),
+        },
+    )
 }

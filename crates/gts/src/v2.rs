@@ -36,6 +36,7 @@ mod signature;
 pub mod snapshot;
 mod sparse;
 mod stored_reference;
+mod summary;
 mod terms;
 mod working;
 mod writer;
@@ -77,6 +78,7 @@ pub use rdf::{
     LiteralValue, RdfFold, RowDisposition, RowFindings, SegmentDictionary, Term, TermId, ValueName,
     ValueStore,
 };
+pub use read::summary_read::{SummaryGraphQuery, SummaryGraphScan, SummaryRead, SummaryScanError};
 pub use read::{
     BlobEntry, BudgetResource, BundleCheck, BundleWriteProblem, DetectionCapacity, ExternalBlob,
     FileEnd, FileFinding, FrameRecordFinding, FrameRecordParts, FrameSignatures, FrameWireFindings,
@@ -86,10 +88,12 @@ pub use read::{
     ReadLabellingLimits, ReadLimits, ReadStop, ReadStopped, ReadWork, RebuildResult, RebuildState,
     RecoveryRefusal, ResyncOpener, ResyncPast, ResyncReach, Resynchronization, SegmentDurability,
     SegmentExtent, SkippedSegment, SourceReadFailure, StageTag, StateFold, StoppedChild,
-    UncommittedTail, UnopenedFile, UnprotectedTail, UnreferencedUnit, VerifiedBlob, Visibility,
-    WholeFileRead, detect_generation_with_capacity, read, read_second_only_with_file_outcome,
-    read_v2_with_failed_source, read_with_file_outcome, read_with_inputs, read_with_limits,
-    read_with_limits_and_signature_inputs, read_with_signature_inputs,
+    SubstringCoverage, SubstringDecision, SubstringPlan, SubstringSearch, SubstringTarget,
+    SubstringVisit, UncommittedTail, UnopenedFile, UnprotectedTail, UnreferencedUnit, VerifiedBlob,
+    Visibility, WholeFileRead, WholeSubstringRead, detect_generation_with_capacity, read,
+    read_second_only_with_file_outcome, read_v2_with_failed_source, read_with_file_outcome,
+    read_with_inputs, read_with_limits, read_with_limits_and_signature_inputs,
+    read_with_signature_inputs,
 };
 pub(crate) use read::{ConversionRead, ReportError};
 pub use rows::{DecodedRows, Row, RowHeader, RowOrder};
@@ -102,22 +106,29 @@ pub use sparse::{
     RangeAnswer, RangeContent, RangeGraph, RangeQuery, RangeReadError, RangeReason, RangeRow,
     RangeScope, RangeTarget, RangeTerm, RangeUnit, read_range, read_range_with_limits,
 };
+pub use summary::{
+    MembershipFilter, SummaryClaim, SummaryEvidence, SummaryPlan, SummarySelection, SummaryTest,
+    TermKey, TermKeyForm, UnitFilter, UnitFilterError, blob_declaration_key, select_summaries,
+    unit_keys,
+};
 pub use terms::{
     ContentError, DecodedTerms, FormedBudget, LiteralForm, TermDefinition, TermOrder,
     TermReservation, TermText, TermsHeader, TypedValue, ValueReference,
 };
 pub use writer::{
-    AppendOutcome, CanonicalBlob, CheckedAppend, CheckedAppendError, CoSignError, Compaction,
-    CompactionOutcome, CompactionStop, CompositeSigning, CompressionLevelError, ContainerBlob,
-    ContainerExportCommits, ContainerWriteError, DedicatedAppend, DisplacedAppend,
-    FilesAppendError, FilesBlob, FilesWriteProblem, FilterLayout, FrameCompression, FramePosition,
-    LiveLine, LiveTerm, OrphanClose, OrphanCloseError, PackMember, PackWritten, PayloadReuse,
-    ReuseCounters, ReuseRetained, SegmentWriteError, SegmentWriter, SignatureWriteError,
-    TermHandle, TermTableBound, append_checked, append_checked_with, append_container_export,
-    append_cosigned_commit, append_cosigned_commit_with_mode, append_dedicated_checked,
-    append_files_segment, close_orphan, compact, compact_segment, compact_with, rdf_segment_bytes,
-    write_canonical_segment, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
-    write_rdf_segment,
+    AppendOutcome, BlobIndex, BlobIndexes, BlobSegmentOptions, CanonicalBlob, CheckedAppend,
+    CheckedAppendError, CoSignError, Compaction, CompactionOutcome, CompactionStop,
+    CompositeSigning, CompressionLevelError, ContainerBlob, ContainerExportCommits,
+    ContainerWriteError, DedicatedAppend, DisplacedAppend, FilesAppendError, FilesBlob,
+    FilesWriteProblem, FilterLayout, FrameCompression, FramePosition, LiveLine, LiveTerm,
+    Membership, OrphanClose, OrphanCloseError, PackMember, PackWritten, PayloadReuse, PostingGroup,
+    ReuseCounters, ReuseRetained, SegmentSummary, SegmentWriteError, SegmentWriter,
+    SignatureWriteError, SourceIndex, SourceIndexFamily, StringIndex, SummaryBound, SummaryLaw,
+    TermHandle, TermTableBound, ValueRange, append_checked, append_checked_with,
+    append_container_export, append_cosigned_commit, append_cosigned_commit_with_mode,
+    append_dedicated_checked, append_files_segment, close_orphan, compact, compact_segment,
+    compact_with, rdf_segment_bytes, write_canonical_segment, write_indexed_blob_segment,
+    write_indexed_rdf_segment, write_live_indexed_rdf_segment, write_rdf_segment,
 };
 
 /// The reason a wire value violates the GTS v2 grammar.

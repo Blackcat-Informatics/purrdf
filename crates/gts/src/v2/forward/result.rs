@@ -34,6 +34,7 @@ pub struct FrameFoldResult {
     pub(in crate::v2) closing_index: bool,
     pub(super) authenticated: u64,
     pub(super) skipped_rebuilds: Vec<Option<u64>>,
+    pub(super) selection: Option<super::selection::FrameSelection>,
     /// Segment ordinal, counted from the first segment the stream reads; see
     /// [`Stream::starting_at`](crate::v2::forward::Stream::starting_at).
     pub segment: u64,
@@ -73,6 +74,12 @@ pub struct FrameFindings {
     pub content: Option<ContentFinding>,
     /// Mismatches of checked prefix claims in claim order.
     pub index_mismatches: [Option<PrefixClaim>; 3],
+    /// The comparison outcomes of a summary's value range and membership
+    /// entries with the rows they cover, when the summary was compared.
+    pub summary_claims: [Option<crate::v2::SummaryClaim>; 2],
+    /// The comparison outcome of a `string_index` or `source_index` claim with
+    /// the sources it names, when the frame was compared.
+    pub index_claim: Option<crate::v2::SummaryClaim>,
     // A table can be damaged, report both shard mismatches, and report
     // stale or unexplained placement evidence.
     /// Parity findings in check order.
@@ -290,6 +297,8 @@ impl FrameFoldResult {
             findings: self.findings,
             signatures,
             skipped_rebuilds,
+            // Selection consumes the original settlement, never a report copy.
+            selection: None,
         })
     }
     pub(in crate::v2) const fn key(&self) -> (u64, u64) {

@@ -265,7 +265,7 @@ pub(crate) struct MatchTable {
     /// instead of the owned `history` mirror, so an over-window one-shot
     /// input is matched in place (no input->mirror memmove). Raw pointer:
     /// live until `clear_borrowed_window` / `reset`.
-    pub(crate) borrowed_input: Option<(*const u8, usize)>,
+    borrowed_input: Option<super::super::history::BorrowedWindow>,
     /// Active borrowed block range `[start, end)` within `borrowed_input`,
     /// staged before each borrowed scan.
     pub(crate) borrowed_block: Option<(usize, usize)>,
@@ -1018,12 +1018,15 @@ impl MatchTable {
     /// `buffer` must stay live and unmodified until `clear_borrowed_window`
     /// or `reset`.
     pub(crate) unsafe fn set_borrowed_window(&mut self, buffer: &[u8]) {
-        super::super::history::set_borrowed_window(
-            buffer,
-            &mut self.borrowed_input,
-            &mut self.borrowed_block,
-            &mut self.history_abs_start,
-        );
+        // SAFETY: the caller retains the immutable buffer until clearing.
+        unsafe {
+            super::super::history::set_borrowed_window(
+                buffer,
+                &mut self.borrowed_input,
+                &mut self.borrowed_block,
+                &mut self.history_abs_start,
+            );
+        }
     }
 
     pub(crate) fn clear_borrowed_window(&mut self) {

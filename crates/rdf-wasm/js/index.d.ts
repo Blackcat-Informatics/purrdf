@@ -3882,3 +3882,121 @@ export function xsdValueCompare(
   rightLexical: string,
   rightDatatype: string,
 ): -1 | 0 | 1 | undefined;
+
+/**
+ * The plan of one admitted GTS segment summary for one test: the covered
+ * ordinary frames, and whether a scan may skip their row bodies.
+ */
+export class GtsSummaryPlan {
+  free(): void;
+  /** Zero-based file-relative segment ordinal. */
+  readonly segment: bigint;
+  /** Whether the covered row frames are excluded from the scan. */
+  readonly exclude: boolean;
+  /** The first covered ordinary frame within this segment. */
+  readonly firstFrame: bigint;
+  /** The number of covered ordinary frames. */
+  readonly frameCount: bigint;
+  /** 1 for a value range, 2 for a membership filter, 0 for a full scan. */
+  readonly kind: bigint;
+  /** The effective identifier of the summary, when the plan has one. */
+  readonly summaryId: Uint8Array | undefined;
+  /** The key identifier that authorizes the exclusion, when it does. */
+  readonly signer: Uint8Array | undefined;
+}
+
+/**
+ * Select the covered frames of every admitted segment summary of `bytes` for
+ * one test, in file order. `test` is `range`, `iri`, `literal`, `triple` or
+ * `blank`; the other arguments carry that test's operands and are ignored
+ * when it does not use them. Held keys are three parallel columns (32-byte
+ * identifiers concatenated, one algorithm code each, public keys
+ * concatenated and split by their lengths). An exclusion needs a trusted key.
+ * Reuse a plan only for the exact immutable bytes, test, registry, limits and
+ * trust inputs that produced it. An unusable test operand gives a full scan.
+ * A refused read throws.
+ */
+export function selectGtsSummaries(
+  bytes: Uint8Array,
+  test: "range" | "iri" | "literal" | "triple" | "blank",
+  text: string,
+  annotation: string,
+  form: string,
+  low: string,
+  high: string,
+  octets: Uint8Array,
+  segment: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsSummaryPlan[];
+
+/** An owned whole-read byte-probe result for one exact GTS occurrence. */
+export class GtsSubstringPlan {
+  private constructor();
+  free(): void;
+  readonly segment: bigint;
+  readonly position: bigint;
+  readonly member: bigint | undefined;
+  readonly targetDigest: Uint8Array;
+  readonly targetLength: bigint;
+  readonly decision: "unknown" | "possible" | "exclude";
+  readonly indexId: Uint8Array | undefined;
+  readonly signer: Uint8Array | undefined;
+  readonly coverage: "excluded" | "scanned" | "incomplete";
+  readonly bodyBytes: bigint;
+  readonly matches: BigUint64Array;
+}
+
+/**
+ * Check substring request column counts and the image and literal transfer
+ * sizes before copying any arrays. Throws for inconsistent dimensions,
+ * invalid ceilings or an exceeded limit.
+ */
+export function admitGtsSubstringRequests(
+  coordinates: bigint,
+  memberPresent: bigint,
+  targetDigests: bigint,
+  literalLengths: bigint,
+  maxRequests: bigint,
+  maxMatches: bigint,
+  encodedBytes: bigint,
+  literalBytes: bigint,
+  readLimits: GtsReadLimits,
+  maxLiteralBytes: bigint,
+): void;
+
+/**
+ * Probe one immutable file in request order under one audience, read and
+ * trust policy. The coordinate table has five values per request in order:
+ * segment, ordinary position, member, decoded length, and probe limit.
+ * Set the member-present flag to one for a verified blob or chunk member of a
+ * clear pack and to zero for a standalone blob or chunk frame. The digest
+ * and literal tables concatenate each request's bytes in the same order.
+ * Before copying arrays into WASM, the package checks request column and
+ * literal lengths, maxRequests, maxLiteralBytes and the encoded input
+ * limit in readLimits. The total decoded byte limit also bounds
+ * cumulative exact scans. Exceeding any batch
+ * limit throws without returning partial results. Free each result after
+ * consuming it.
+ */
+export function probeGtsSubstrings(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  coordinates: BigUint64Array,
+  memberPresent: Uint8Array,
+  targetDigests: Uint8Array,
+  literalLengths: Uint32Array,
+  literals: Uint8Array,
+  readLimits: GtsReadLimits,
+  maxRequests: bigint,
+  maxMatches: bigint,
+  maxLiteralBytes: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsSubstringPlan[];

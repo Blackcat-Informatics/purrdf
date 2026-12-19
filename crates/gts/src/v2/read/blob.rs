@@ -129,6 +129,79 @@ pub struct RebuildResult {
     pub(in crate::v2) has_all_units: bool,
 }
 
+impl Segment<'_> {
+    /// Keep what the reader holds of a clear blob or chunk body, for the
+    /// comparison of a later `string_index`.
+    fn retain_whole_unit(
+        &mut self,
+        position: u64,
+        (digest, length): (Digest, u64),
+        verified: bool,
+    ) -> Result<(), TryReserveError> {
+        if self.registry < crate::v2::snapshot::transport::REGISTRY {
+            return Ok(());
+        }
+        let occurrence = unit_occurrence(digest, length, verified);
+        self.summary_store
+            .retain_units(position, crate::v2::summary::Units::Whole(occurrence))
+    }
+
+    /// Keep what the reader holds of each member of a clear pack.
+    fn retain_pack_units<E>(
+        &mut self,
+        position: u64,
+        members: &[Member<'_, E>],
+    ) -> Result<(), TryReserveError> {
+        if self.registry < crate::v2::snapshot::transport::REGISTRY {
+            return Ok(());
+        }
+        let mut occurrences = Vec::new();
+        occurrences.try_reserve_exact(members.len())?;
+        for member in members {
+            occurrences.push(match member {
+                Member::Unit(unit, bytes) => unit_occurrence(unit.digest, bytes.len() as u64, true),
+                Member::DamagedUnit(..) => crate::v2::summary::Occurrence::Unavailable,
+                Member::Recipe(..) => crate::v2::summary::Occurrence::Ineligible,
+            });
+        }
+        self.summary_store
+            .retain_units(position, crate::v2::summary::Units::Members(occurrences))
+    }
+}
+
+fn unit_occurrence(digest: Digest, length: u64, verified: bool) -> crate::v2::summary::Occurrence {
+    if verified {
+        crate::v2::summary::Occurrence::Verified { digest, length }
+    } else {
+        crate::v2::summary::Occurrence::Unavailable
+    }
+}
+
+/// The blob declarations of a clear unit frame by ordinal: the blob frame, the
+/// blob recipes and external declarations, and the blob members of a pack,
+/// each with the digest it names. `None` when the frame does not read.
+pub(in crate::v2) fn blob_declarations(
+    kind: FrameType,
+    content: Fields<'_>,
+    bytes: &[u8],
+    registry: NonZeroU64,
+) -> Option<Vec<(u64, Digest)>> {
+    let mut names = Vec::new();
+    forward::inspect(kind, content, bytes, registry, |index, record| {
+        if let forward::Record::Declaration {
+            kind: FrameType::Blob | FrameType::Recipe | FrameType::External,
+            name,
+            ..
+        } = record
+        {
+            push(&mut names, (index, name.digest))?;
+        }
+        Ok(())
+    })
+    .ok()?;
+    Some(names)
+}
+
 pub(super) struct RefusedStateRecipe {
     result: usize,
     missing: FastSet<Digest>,
@@ -426,14 +499,26 @@ impl<'a> GraphReader<'a, '_> {
                         location.0,
                     )?;
                 }
-                let Some(name) = self.verify_blob_unit(declared, &bytes, location.0)? else {
+                let verified = self.verify_blob_unit(declared, &bytes, location.0)?;
+                segment.retain_whole_unit(
+                    location.1,
+                    (declared.digest, bytes.len() as u64),
+                    verified.is_some(),
+                )?;
+                let Some(name) = verified else {
                     return Ok(());
                 };
                 let media = match declared.kind {
                     UnitKind::Chunk => UnitKind::Chunk,
                     UnitKind::Blob(media) => UnitKind::Blob(media.map(Cow::Borrowed)),
                 };
-                self.store_unit(name, media, bytes, segment)?;
+                let target = super::SubstringTarget {
+                    segment: segment.file_ordinal,
+                    position: location.1,
+                    member: None,
+                    name,
+                };
+                self.store_unit(target, media, bytes, segment)?;
             }
             FrameType::Recipe | FrameType::Value => {
                 let recipe = RecipeDeclaration::read(&mut content, kind == FrameType::Recipe)?;
@@ -573,18 +658,21 @@ impl<'a> GraphReader<'a, '_> {
 
     fn store_unit(
         &mut self,
-        name: ValueName,
+        target: super::SubstringTarget,
         kind: UnitKind<Cow<'a, str>>,
         bytes: Cow<'a, [u8]>,
         segment: &mut Segment<'a>,
     ) -> Result<(), ReadFailure> {
-        if segment.opening_pack.is_none() {
+        let name = target.name;
+        let clear = segment.opening_pack.is_none();
+        if clear {
             segment.sealed_only_units.remove(&name.digest);
         } else if !segment.units.contains_key(&name.digest) {
             segment.sealed_only_units.try_reserve(1)?;
             segment.sealed_only_units.insert(name.digest);
         }
         segment.units.try_reserve(1)?;
+        let substrings = self.graph.substrings.as_mut().filter(|_| clear);
         let unit = match kind {
             UnitKind::Blob(media_type) => {
                 let index = self.graph.blobs.len();
@@ -596,9 +684,17 @@ impl<'a> GraphReader<'a, '_> {
                         bytes,
                     },
                 )?;
+                if let Some(substrings) = substrings {
+                    substrings.record(target, super::substrings::BodyLocation::Blob(index))?;
+                }
                 Unit::Blob(index)
             }
-            UnitKind::Chunk => Unit::Chunk(bytes),
+            UnitKind::Chunk => match substrings {
+                Some(substrings) => {
+                    Unit::ObservedChunk(substrings.record_retained_unit(target, bytes)?)
+                }
+                None => Unit::Chunk(bytes),
+            },
         };
         segment.units.entry(name.digest).or_insert(unit);
         Ok(())
@@ -664,11 +760,10 @@ impl<'a> GraphReader<'a, '_> {
             if segment.opening_pack.is_none() && segment.sealed_only_units.contains(digest) {
                 return current_pack;
             }
-            match segment.units.get(digest) {
-                Some(Unit::Blob(index)) => Some(self.graph.blobs[*index].bytes.as_ref()),
-                Some(Unit::Chunk(bytes)) => Some(bytes.as_ref()),
-                None => current_pack,
-            }
+            segment
+                .units
+                .get(digest)
+                .map_or(current_pack, |unit| self.unit_bytes(unit))
         };
         let mut missing = FastSet::default();
         let (result, has_all_units) = if refused.is_some() {
@@ -858,25 +953,32 @@ impl<'a> GraphReader<'a, '_> {
         if segment.opening_pack.is_some() {
             segment.members.layout.pack_count(private_unit_count);
         }
+        if segment.opening_pack.is_none() {
+            segment.retain_pack_units(position, &members)?;
+        }
         for (member_index, member) in members.into_iter().enumerate() {
             match member {
                 Member::DamagedUnit(..) => {}
                 Member::Unit(unit, bytes) => {
+                    let target = super::SubstringTarget {
+                        segment: segment.file_ordinal,
+                        position,
+                        member: Some(member_index as u64),
+                        name: ValueName {
+                            digest: unit.digest,
+                            length: bytes.len() as u64,
+                        },
+                    };
                     let kind = match unit.kind {
-                        UnitKind::Chunk if segment.units.contains_key(&unit.digest) => {
-                            if segment.opening_pack.is_none() {
-                                segment.sealed_only_units.remove(&unit.digest);
+                        UnitKind::Chunk => {
+                            if self.reuse_pack_chunk(target, bytes, segment)? {
+                                continue;
                             }
-                            continue;
+                            UnitKind::Chunk
                         }
-                        UnitKind::Chunk => UnitKind::Chunk,
                         UnitKind::Blob(media) => UnitKind::Blob(media.map(copy_text).transpose()?),
                     };
-                    let name = ValueName {
-                        digest: unit.digest,
-                        length: bytes.len() as u64,
-                    };
-                    self.store_unit(name, kind, retain(bytes)?, segment)?;
+                    self.store_unit(target, kind, retain(bytes)?, segment)?;
                 }
                 Member::Recipe(recipe, entries) => {
                     self.rebuild_and_store(
@@ -891,6 +993,28 @@ impl<'a> GraphReader<'a, '_> {
             }
         }
         Ok(())
+    }
+
+    fn reuse_pack_chunk(
+        &mut self,
+        target: super::SubstringTarget,
+        bytes: &[u8],
+        segment: &mut Segment<'a>,
+    ) -> Result<bool, TryReserveError> {
+        let digest = &target.name.digest;
+        let Some(previous) = segment.units.get(digest) else {
+            return Ok(false);
+        };
+        if segment.opening_pack.is_some() {
+            return Ok(true);
+        }
+        segment.sealed_only_units.remove(digest);
+        self.graph
+            .substrings
+            .as_mut()
+            .map_or(Ok(true), |substrings| {
+                substrings.reuse_chunk(target, bytes, previous)
+            })
     }
 }
 

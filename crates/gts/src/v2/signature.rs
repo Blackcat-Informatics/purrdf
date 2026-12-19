@@ -84,13 +84,47 @@ pub(super) struct SignatureScope<'a> {
 impl<'a> SignatureInputs<'a> {
     /// Sort the two sets by their encodings and remove exact duplicates.
     #[must_use]
-    pub fn new(mut trusted: Vec<Digest>, mut held: Vec<HeldKey<'a>>) -> Self {
+    pub fn new(trusted: Vec<Digest>, held: Vec<HeldKey<'a>>) -> Self {
         let bytes = |length: u64| head_length(length) + length;
         let offered_trusted = trusted
             .iter()
             .map(|_| bytes(DIGEST_LENGTH as u64))
             .collect();
         let offered_held = held.iter().map(held_entry_length).collect();
+        Self::from_offers(trusted, held, offered_trusted, offered_held)
+    }
+
+    /// Record the offered key lengths, then sort and deduplicate the lookup tables.
+    ///
+    /// # Errors
+    /// Returns the allocator's refusal to retain the offered key lengths.
+    pub fn try_new(
+        trusted: Vec<Digest>,
+        held: Vec<HeldKey<'a>>,
+    ) -> Result<Self, std::collections::TryReserveError> {
+        let mut offered_trusted = Vec::new();
+        offered_trusted.try_reserve_exact(trusted.len())?;
+        offered_trusted.resize(
+            trusted.len(),
+            head_length(DIGEST_LENGTH as u64) + DIGEST_LENGTH as u64,
+        );
+        let mut offered_held = Vec::new();
+        offered_held.try_reserve_exact(held.len())?;
+        offered_held.extend(held.iter().map(held_entry_length));
+        Ok(Self::from_offers(
+            trusted,
+            held,
+            offered_trusted,
+            offered_held,
+        ))
+    }
+
+    fn from_offers(
+        mut trusted: Vec<Digest>,
+        mut held: Vec<HeldKey<'a>>,
+        offered_trusted: Vec<u64>,
+        offered_held: Vec<u64>,
+    ) -> Self {
         trusted.sort_unstable();
         trusted.dedup();
         // Deterministic CBOR orders uint heads by value and byte strings by
