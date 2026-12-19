@@ -1241,7 +1241,7 @@ pub(crate) struct RowMatchGenerator {
     /// over-window one-shot input is matched in place (no input->mirror copy).
     /// Raw pointer: the slice must stay live until `clear_borrowed_window` /
     /// `reset` (same contract as the Dfast/Simple borrowed backends).
-    pub(crate) borrowed_input: Option<(*const u8, usize)>,
+    borrowed_input: Option<super::history::BorrowedWindow>,
     /// Active borrowed block range `[start, end)` within `borrowed_input`,
     /// staged before each borrowed scan so `live_history()` exposes
     /// `[0, end)` and the parse loop scans `[start, end)`.
@@ -1677,12 +1677,15 @@ impl RowMatchGenerator {
     /// `buffer` must stay live and unmodified until `clear_borrowed_window`
     /// or `reset` — the matcher stores a raw pointer into it.
     pub(crate) unsafe fn set_borrowed_window(&mut self, buffer: &[u8]) {
-        super::history::set_borrowed_window(
-            buffer,
-            &mut self.borrowed_input,
-            &mut self.borrowed_block,
-            &mut self.history_abs_start,
-        );
+        // SAFETY: the caller retains the immutable buffer until clearing.
+        unsafe {
+            super::history::set_borrowed_window(
+                buffer,
+                &mut self.borrowed_input,
+                &mut self.borrowed_block,
+                &mut self.history_abs_start,
+            );
+        }
     }
 
     pub(crate) fn clear_borrowed_window(&mut self) {

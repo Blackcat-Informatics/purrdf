@@ -102,11 +102,12 @@ explicit trusted-input choice.
   each payload of at least 64 bytes that saves more than 16 bytes as one
   independent zstd frame; parity frames and empty payloads stay plain, and the
   segment reads to the same fold and the same frame identifiers as its plain
-  equivalent. One compressor and its output buffer live as long as the writer,
-  so a frame costs its compression work, not a rebuilt match finder. On the
-  `gts_v2_live_compression` bench (4,000 log lines of about 150 bytes, 592 KB of
-  payload, about 117 bytes of envelope and parity per frame) the whole segment
-  is 1,062,373 bytes plain, 858,192 at level 1 and 3, 858,065 at level 6 and 12,
+  equivalent. One compressor and its output buffer live as long as the writer.
+  A writer with a `Send` sink can move between threads with that workspace
+  intact. The `gts_v2_live_compression` bench uses 4,000 log lines of about
+  150 bytes, with 592 KB of payload and about 117 bytes of envelope and parity
+  per frame. The whole segment is 1,062,373 bytes plain, 858,192 at levels 1
+  and 3, 858,065 at levels 6 and 12,
   and 852,883 at level 19, so short records leave a level choice little to gain;
   larger records gain more. Writer time on a loaded host (report-only): plain
   11 ms, level 1 32 ms, level 3 34 ms, level 6 36 ms, level 12 42 ms, level 19

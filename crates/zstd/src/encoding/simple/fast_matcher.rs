@@ -239,7 +239,7 @@ pub(crate) struct FastKernelMatcher {
     /// pointed-to buffer must stay live and unmodified for as long as
     /// the window is set, and the window must be cleared before the
     /// buffer is dropped or the matcher is reused for another frame.
-    borrowed: Option<(*const u8, usize)>,
+    borrowed: Option<crate::encoding::history::BorrowedWindow>,
     /// Absolute `[start, end)` range of the block most recently scanned
     /// by [`Self::start_matching_borrowed`], in the borrowed window's
     /// coordinate space. `Some` only while a borrowed window is active
@@ -684,7 +684,10 @@ impl FastKernelMatcher {
     /// directly.
     #[inline(always)]
     fn history_bytes(&self) -> &[u8] {
-        match self.borrowed {
+        match self
+            .borrowed
+            .map(crate::encoding::history::BorrowedWindow::parts)
+        {
             // SAFETY: the (ptr, len) pair was registered via
             // `set_borrowed_window`, whose contract guarantees the
             // buffer stays live and unmodified until the window is
@@ -732,7 +735,8 @@ impl FastKernelMatcher {
             self.borrowed.is_none(),
             "set_borrowed_window called without a preceding reset()/clear_borrowed_window",
         );
-        self.borrowed = Some((buffer.as_ptr(), buffer.len()));
+        // SAFETY: the caller retains the immutable buffer until clearing.
+        self.borrowed = Some(unsafe { crate::encoding::history::BorrowedWindow::new(buffer) });
         self.last_borrowed_block = None;
         // Stale hash-table entries from a prior window are invalidated by the
         // `reset()` the caller (`run_borrowed_block_loop` via
@@ -1174,7 +1178,8 @@ impl FastKernelMatcher {
     ) {
         let (ptr, total_len) = self
             .borrowed
-            .expect("start_matching_borrowed requires a registered borrowed window");
+            .expect("start_matching_borrowed requires a registered borrowed window")
+            .parts();
         // Always-on (not debug_assert): the bounds feed the unsafe
         // `from_raw_parts` below, so they must be validated even in
         // release / `cargo test --release` where debug_assert is
@@ -1253,7 +1258,8 @@ impl FastKernelMatcher {
         use super::fast_kernel::kernel::{PrefixBounds, compress_block_fast_dict_borrowed};
         let (ptr, total_len) = self
             .borrowed
-            .expect("start_matching_borrowed_dict requires a registered borrowed window");
+            .expect("start_matching_borrowed_dict requires a registered borrowed window")
+            .parts();
         assert!(
             block_start <= block_end && block_end <= total_len,
             "borrowed block bounds out of range: start={block_start} end={block_end} total={total_len}",
@@ -1385,7 +1391,8 @@ impl FastKernelMatcher {
     pub(crate) fn stage_borrowed_block(&mut self, block_start: usize, block_end: usize) {
         let (_ptr, total_len) = self
             .borrowed
-            .expect("stage_borrowed_block requires a registered borrowed window");
+            .expect("stage_borrowed_block requires a registered borrowed window")
+            .parts();
         // Always-on (not debug_assert): the staged range is later sliced by
         // `last_committed_space` as `history_bytes()[start..end]`, so an
         // out-of-range or inverted range would panic deep in the emit path
@@ -1469,7 +1476,8 @@ impl FastKernelMatcher {
     ) {
         let (_ptr, total_len) = self
             .borrowed
-            .expect("skip_matching_borrowed requires a registered borrowed window");
+            .expect("skip_matching_borrowed requires a registered borrowed window")
+            .parts();
         // Always-on (not debug_assert): the recorded range is later sliced
         // by `last_committed_space` for the emit path, and the priming
         // path below does unsafe pointer reads up to `block_end - 8`. An
@@ -1508,7 +1516,8 @@ impl FastKernelMatcher {
         }
         let (base, _len) = self
             .borrowed
-            .expect("prime_hash_table_for_range_borrowed requires a registered borrowed window");
+            .expect("prime_hash_table_for_range_borrowed requires a registered borrowed window")
+            .parts();
         // Store primed input positions in VIRTUAL `[dict][input]` coords so they
         // match what the dual-base dict kernel reads from the main table; 0 when
         // no dict is attached.
