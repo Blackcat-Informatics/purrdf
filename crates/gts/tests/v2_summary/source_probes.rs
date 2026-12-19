@@ -260,6 +260,85 @@ fn binding_source_plans_require_complete_and_authorized_evidence() {
     );
 }
 
+/// A caller depth cap refuses the enclosing frame before it can supply
+/// selection evidence. The format bound still ends the read with an empty
+/// directory, and first-generation dispatch ignores the v2 ceiling.
+#[test]
+fn forward_selection_honors_the_caller_item_depth() {
+    use purrdf_gts::v2::{BindingSourceRead, ReadFailure, SignatureInputs};
+
+    let limits = |depth| {
+        let mut limits = ReadLimits::default();
+        limits.second_generation_nesting_depth = depth;
+        limits
+    };
+    let read = |file, depth, fragment| {
+        BindingSourceRead::read_forward(
+            file,
+            fragment,
+            limits(depth),
+            SignatureInputs::default(),
+            None,
+            b"example",
+        )
+    };
+    let signatures = SignatureInputs::default();
+    let exact_whole =
+        BindingSourceRead::read(SOURCE_ALL, limits(5), &signatures, None, b"example").unwrap();
+    assert_eq!(exact_whole.indexes(b"example").count(), 1);
+    for limit in [4, 0] {
+        let refusal =
+            BindingSourceRead::read(SOURCE_ALL, limits(limit), &signatures, None, b"example")
+                .unwrap_err();
+        assert!(matches!(
+            refusal.failure,
+            ReadFailure::ItemDepth { required, limit: admitted, .. }
+                if admitted == limit && required == limit + 1
+        ));
+    }
+    for fragment in [
+        NonZeroUsize::MIN,
+        NonZeroUsize::new(SOURCE_ALL.len()).unwrap(),
+    ] {
+        // The terms frame's envelope reaches depth five.
+        let exact = read(SOURCE_ALL, 5, fragment).unwrap();
+        assert!(
+            exact
+                .indexes(b"example")
+                .eq(exact_whole.indexes(b"example"))
+        );
+        for (limit, offset) in [(4, 11..166), (0, 0..1)] {
+            assert!(matches!(
+                read(SOURCE_ALL, limit, fragment),
+                Err(ReadFailure::ItemDepth { required, limit: admitted, cause })
+                    if admitted == limit && required == limit + 1 && offset.contains(&cause.offset())
+            ));
+        }
+    }
+
+    let mut beyond_wire_depth = SOURCE_ALL.to_vec();
+    let wire_depth = ReadLimits::default().second_generation_nesting_depth;
+    beyond_wire_depth.extend(std::iter::repeat_n(0x81, wire_depth));
+    beyond_wire_depth.push(0);
+    assert_eq!(
+        read(&beyond_wire_depth, wire_depth, NonZeroUsize::MIN)
+            .unwrap()
+            .indexes(b"example")
+            .count(),
+        0
+    );
+
+    // The first map announces generation one and uses separate admission.
+    let legacy = [0xa1, 0x61, b'v', 1];
+    assert_eq!(
+        read(&legacy, 0, NonZeroUsize::MIN)
+            .unwrap()
+            .indexes(b"example")
+            .count(),
+        0
+    );
+}
+
 /// Family one keeps repeated source occurrences independent of resolution,
 /// duplicate reduction and suppression in the file fold.
 #[test]
@@ -349,6 +428,16 @@ fn binding_source_plans_keep_repeated_bindings_and_suppressed_declarations() {
         BindingSourceRead::read(&file, limits, &SignatureInputs::default(), None, audience)
             .unwrap();
     let index = sources.indexes(audience).next().unwrap();
+    let forward = BindingSourceRead::read_forward(
+        &file,
+        NonZeroUsize::MIN,
+        ReadLimits::default(),
+        SignatureInputs::default(),
+        None,
+        audience,
+    )
+    .unwrap();
+    assert!(sources.indexes(audience).eq(forward.indexes(audience)));
     for (probe, expected) in [
         (BindingSourceProbe::TermIri(iri), [[3, 0], [5, 0]]),
         (BindingSourceProbe::Referent(&referent), [[3, 0], [5, 0]]),
@@ -358,9 +447,17 @@ fn binding_source_plans_keep_repeated_bindings_and_suppressed_declarations() {
         ),
     ] {
         let plan = sources.select(index, audience, probe, u64::MAX, 2).unwrap();
+        assert_eq!(
+            forward.select(index, audience, probe, u64::MAX, 2).unwrap(),
+            plan
+        );
         assert_eq!(plan.decision, SourceDecision::Order);
         assert_eq!(plan.locations, expected);
         let scan = sources.select(index, audience, probe, u64::MAX, 1).unwrap();
+        assert_eq!(
+            forward.select(index, audience, probe, u64::MAX, 1).unwrap(),
+            scan
+        );
         assert_eq!(scan.decision, SourceDecision::Scan);
         assert_eq!((scan.first_frame, scan.frame_count), (0, 0));
         assert_eq!(scan.locations, [] as [[u64; 2]; 0]);

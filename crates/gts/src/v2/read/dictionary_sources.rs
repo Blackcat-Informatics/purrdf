@@ -89,8 +89,8 @@ impl<'a> DictionarySourceRead<'a> {
     /// Read consecutive fragments of an immutable image and retain settled
     /// dictionary source evidence for the authenticated audience.
     ///
-    /// The forward read applies the second-generation capacity and work
-    /// credits. Only complete framing yields a directory. The settled parent
+    /// The forward read applies the second-generation capacity, caller
+    /// nesting ceiling and work credits. Only complete framing yields a directory. The settled parent
     /// evidence and each candidate under comparison have separate logical
     /// bounds, both set by the read's decoded byte limit. A candidate that
     /// exceeds the available settled bound still supports direct probes with

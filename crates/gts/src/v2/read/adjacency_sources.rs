@@ -85,8 +85,8 @@ impl<'a> AdjacencySourceRead<'a> {
     /// Read consecutive fragments of an immutable image and retain settled
     /// adjacency source evidence for the authenticated audience.
     ///
-    /// The forward read applies the second-generation capacity and work
-    /// credits. Only complete framing yields a directory.
+    /// The forward read applies the second-generation capacity, caller
+    /// nesting ceiling and work credits. Only complete framing yields a directory.
     ///
     /// # Errors
     /// Returns the native forward-read or evidence allocation failure.

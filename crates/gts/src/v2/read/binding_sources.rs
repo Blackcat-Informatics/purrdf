@@ -175,8 +175,8 @@ impl<'a> BindingSourceRead<'a> {
     /// Read consecutive fragments of an immutable image and retain settled
     /// binding source evidence for the authenticated audience.
     ///
-    /// The forward read applies the second-generation capacity and work
-    /// credits. Only complete framing yields a directory. A lookup uses
+    /// The forward read applies the second-generation capacity, caller
+    /// nesting ceiling and work credits. Only complete framing yields a directory. A lookup uses
     /// the original read's comparison, posting bytes and signature checks.
     ///
     /// # Errors

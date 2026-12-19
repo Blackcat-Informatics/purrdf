@@ -588,7 +588,8 @@ impl SettledSelection {
         capture: Capture,
     ) -> Result<Self, ReadFailure> {
         let mut stream =
-            Stream::with_work(limits.second_generation, limits.work, signatures, sealing);
+            Stream::with_work(limits.second_generation, limits.work, signatures, sealing)
+                .with_nesting_depth(limits.second_generation_nesting_depth);
         stream.omit_legacy_bytes();
         stream.capture_selection(capture);
 
@@ -667,8 +668,8 @@ impl<'a> SummaryRead<'a> {
     /// The stream receives consecutive fragments of this exact immutable
     /// image, each limited to `fragment_bytes`. The final observation
     /// settles any held frame and reuses the signature checks from that
-    /// read. The stream applies the second-generation capacity and work
-    /// credit fields of `limits`. An incomplete or legacy read grants no
+    /// read. The stream applies the second-generation capacity, caller nesting
+    /// ceiling and work credits in `limits`. An incomplete or legacy read grants no
     /// selection evidence.
     ///
     /// # Errors
@@ -696,8 +697,8 @@ impl<'a> WholeSubstringRead<'a> {
     /// clear unit occurrences and the final observation's search evidence.
     ///
     /// An incomplete or legacy read grants no occurrence evidence. The stream
-    /// applies the second-generation capacity and work credit fields of
-    /// `limits`. Selection reuses the read's signature checks and binds to
+    /// applies the second-generation capacity, caller nesting ceiling and
+    /// work credits in `limits`. Selection reuses the read's signature checks and binds to
     /// the caller's authenticated `audience` label.
     ///
     /// # Errors

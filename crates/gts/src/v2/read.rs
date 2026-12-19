@@ -2139,8 +2139,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 let start = candidate.offset;
                 let end = start + candidate.bytes.len();
                 self.admit_body_nesting(candidate.bytes, start)?;
-                self.finish_detection();
+                // Classify the rejected initial prefix under dispatch bounds.
                 let segment = self.resume_segment(initial, &candidate, None)?;
+                self.finish_detection();
                 return self.read_segment(segment, start, end, HeldItems::default());
             }
             Ok(None) => None,

@@ -946,10 +946,12 @@ fn a_summary_reported_at_the_declared_end_is_judged_by_its_interval() {
             })
             .unwrap();
         assert_eq!(seen, Some((finding, fold)));
+        let mut limits = ReadLimits::default();
+        limits.second_generation_nesting_depth = 16;
         let read = SummaryRead::read_forward(
             &file,
             NonZeroUsize::MIN,
-            ReadLimits::default(),
+            limits,
             purrdf_gts::v2::SignatureInputs::default(),
         )
         .unwrap();

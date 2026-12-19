@@ -69,15 +69,15 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   releases these records at segment end. A frame decided at the end of the
   input can resolve its terms through the settled prefix.
 - **Source selection from settled reads.** The binding, statement, suppression,
-  adjacency, dictionary and typed value selectors retain one directory entry
-  per admitted index of the selected family and borrow its verified posting
-  payload from the immutable image. Probes select occurrences without reading
-  source frame bodies or checking signatures again.
-  Forward selection keeps one directory entry per settled index of the
-  selected family.
-  They own the payload used in each verified comparison, including
-  comparisons after link healing or replay. The item and decoded-byte limits
-  bound this retained evidence.
+  adjacency, dictionary and typed value selectors retain at most one
+  directory entry per admitted index of the selected family. Whole reads
+  borrow verified posting payloads from the immutable image. Forward reads
+  own the payloads used in verified comparisons, including after link healing
+  or replay. The item and decoded-byte limits bound this retained evidence.
+  Incomplete forward framing or a read-wide decoded or formed capacity
+  refusal withholds the directory. A caller nesting limit below the wire
+  limit is a typed read failure. Probes use retained evidence without
+  reading source frame bodies or checking signatures again.
   External term probes admit each reachable definition once against the
   decoded size limit. Cached subtree heights check the nesting limit at
   each occurrence, including terms shared across query fields. The digest walk
