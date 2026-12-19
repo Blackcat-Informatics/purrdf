@@ -27,6 +27,121 @@ the portable and AES trials together. Both targets require every named case
 to execute. Hosted CI runs portable qualification on x86-64 and Arm, and
 both functions on AES-enabled Arm.
 
+## GTS v2 work-credit comparison
+
+The registry 3 work-credit runner consumes the pinned supplier jobs for
+forward fragmentation and pending signatures. It feeds each case twice,
+using the widest chunk that preserves the observation points and using
+one-byte chunks. It records the debits, ordered arrivals, terminal stops
+and encoded reports from the native reader. The nested runner observes the
+separate PF-bundle work-credit operations. The sealed-forward and
+cancellation probes reuse frozen whole-read inputs under a forward
+invocation and write a separate observation file. They use a registry 3
+reader on sealed input with a registry 2 segment and cancellation input
+with a registry 1 segment. See the
+[pinned GTS conformance handbook](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/GTS-CONFORMANCE.md).
+
+Use the checker and corpus at that specification revision. Set `GTS` to
+the absolute path of the supplier checkout and `OUT` to a fresh directory
+under the PurRDF checkout's `.stage/`. Verify the selected inputs and build
+the native job list.
+
+```sh
+for name in stream-budget-fragmentation stream-pending-signature-budget
+do
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+    --entry "P7/$name.json" --verify
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+    --entry "P7/$name.json" --list > "$OUT/$name.jobs.jsonl"
+done
+cat "$OUT/stream-budget-fragmentation.jobs.jsonl" \
+  "$OUT/stream-pending-signature-budget.jobs.jsonl" > "$OUT/forward-jobs.jsonl"
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry P7/read__budget__sealed-example.json --verify
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry P7/read__budget__cancelled.json --verify
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry PF-bundle/work.json --verify
+```
+
+Run the observers from the PurRDF worktree.
+
+```sh
+export PURRDF_GTS_QUALIFICATION_VECTORS="$GTS/vectors/v2"
+export PURRDF_GTS_QUALIFICATION_JOBS="$OUT/forward-jobs.jsonl"
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/observed-forward.jsonl"
+export PURRDF_GTS_QUALIFICATION_SUPPLEMENTAL="$OUT/observed-supplemental.json"
+export PURRDF_GTS_QUALIFICATION_NESTED="$OUT/observed-nested.jsonl"
+cargo test --locked -p purrdf-gts --lib v2::forward::session::qualification:: \
+  -- --ignored
+cargo test --locked -p purrdf-gts --test v2_work_budget \
+  registry_three_nested_work_observations -- --exact --ignored
+```
+
+Compare each forward description with its selected observations and compare
+the nested operation descriptions separately.
+
+```sh
+for name in stream-budget-fragmentation stream-pending-signature-budget
+do
+  jq -c --arg prefix "P7/$name.json#" 'select(.id | startswith($prefix))' \
+    "$OUT/observed-forward.jsonl" > "$OUT/$name.observed.jsonl"
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+    --entry "P7/$name.json" --compare "$OUT/$name.observed.jsonl"
+done
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry PF-bundle/work.json --compare "$OUT/observed-nested.jsonl"
+```
+
+The three current forward work-credit rows require a second-generation-only
+reader and an empty profile-check declaration. The native forward reports
+declare both reader generations and PF-stream checks. The strict comparison
+matches zero of three complete observations. Among the encoded final and
+work-boundary reports supplied by the jobs, only fields 0 and 2 differ.
+Those fields state the implementation's reader and profile declarations.
+The stop record matches byte for byte. The observed debit sequences and
+arrival listings match at every recorded point.
+[GTS P7 reader claims](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#5-conformance)
+
+The supplier Python reference reproduces all three published rows with
+`SECOND_ONLY` and an empty profile declaration. Run its `stream_point`
+at each authored observation point with a recording `WorkBudget`. With
+`FIRST_AND_SECOND`, registry 3 and `profiles=((STREAM_PROFILE, 2),)`, the
+reference matches all three native observations, including the encoded
+reports. The corpus inputs, credits, keys and observation points are the
+same in both reference runs.
+[Supplier reference](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/python/src/gts/v2/stream.py)
+
+| Forward case | Cryptographic units spent | Outcome |
+| --- | ---: | --- |
+| Fragmentation with 633 credits | 566 | Stops at signature verification, stage 5 |
+| Fragmentation with 634 credits | 634 | Completes |
+| Pending signature with 708 credits | 708 | Completes after checking both subjects |
+
+Two other pending signature rows and all three recovered sealed forward rows
+carry historical registry declarations.
+
+The separate forward observation file covers eight sealed credit settings
+and two cancellation settings. The sealed stops match the frozen whole-read
+stop records. A one-byte feed and a single-chunk feed give identical forward
+observations.
+
+| Sealed credits | Cryptographic units spent | First refused stage |
+| ---: | ---: | --- |
+| 0 | 0 | 9, key input |
+| 643 | 576 | 9, key input |
+| 644 or 681 | 644 | 1, key resolution |
+| 682 or 703 | 682 | 2, sealed opening |
+| 839 | 772 | 5, signature verification |
+| 840 | 840 | Completes |
+
+The cancellation signal stops the forward read at stage 9 before any
+debit or arrival. The control with no signal completes.
+
+All 11 current PF-bundle work-credit operations match the strict comparison.
+The observations cover stops before and inside child reads, the credits
+reported at child entry, and cancellation at the named child boundary.
+
 ## Single conformance matrix
 
 The native Rust W3C harnesses **and** the Python rdflib drop-in gate are

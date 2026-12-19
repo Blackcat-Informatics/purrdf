@@ -175,6 +175,8 @@ impl<'a> SignatureInputs<'a> {
             if list == 1 {
                 for key in self.held.iter().filter(|key| key.algorithm == COMPOSITE) {
                     credit.debit(64 + (key.public_key.len() as u128).div_ceil(8), stage)?;
+                    #[cfg(test)]
+                    credit.name_last_debit("held_key_identifier");
                 }
             }
         }
