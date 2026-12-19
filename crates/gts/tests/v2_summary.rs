@@ -69,6 +69,212 @@ fn covering(first_frame: u64, frame_count: u64) -> SegmentSummary {
     }
 }
 
+/// Query indexes after a commit are ordinary tail frames. Both closing
+/// forms cover them after the next commit and leave the earlier state named.
+#[test]
+fn both_closing_indexes_cover_query_frames_after_an_earlier_commit() {
+    use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+    use purrdf_gts::v2::{LinkState, OrphanClose, SignatureInputs, close_orphan};
+
+    let (writer, first_commit, blob) = query_index_tail();
+    let bytes = writer.into_inner();
+    let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+        panic!("a generation two file")
+    };
+    let durability = &graph.segment_durability[0];
+    assert_eq!(durability.committed_frames, 3);
+    let tail = durability.uncommitted_tail.unwrap();
+    assert_eq!((tail.position, tail.count), (4, 4));
+    assert_eq!(
+        graph
+            .read_state(&first_commit)
+            .unwrap()
+            .unwrap()
+            .blobs
+            .len(),
+        0
+    );
+    for structural in [false, true] {
+        let (mut writer, _, _) = query_index_tail();
+        let second_commit = writer.add_commit().unwrap();
+        let bytes = if structural {
+            writer
+                .close_indexed(Limit::new(0), &mut LabellingCapacity::new(0, 0))
+                .unwrap();
+            writer.into_inner()
+        } else {
+            let prefix = writer.into_inner();
+            let mut file = prefix.clone();
+            let outcome = close_orphan(
+                &mut file,
+                &prefix,
+                ReadLimits::default(),
+                &SignatureInputs::default(),
+                None,
+                |file, at, suffix| {
+                    if file.len() as u64 != at {
+                        return Ok(false);
+                    }
+                    file.extend_from_slice(suffix);
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            assert_eq!(outcome, OrphanClose::Closed);
+            file
+        };
+        let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+            panic!("a generation two file")
+        };
+        let [index] = graph.index_checks.as_slice() else {
+            panic!("exactly one closing index")
+        };
+        let close = if structural {
+            FrameType::StructuralIndex
+        } else {
+            FrameType::Index
+        };
+        assert!(
+            graph
+                .frame_wire
+                .iter()
+                .all(|frame| frame.link == LinkState::Linked)
+        );
+        assert_eq!(graph.segment_durability[0].committed_frames, 8);
+        assert!(graph.segment_durability[0].uncommitted_tail.is_none());
+        assert_eq!(
+            graph
+                .read_state(&first_commit)
+                .unwrap()
+                .unwrap()
+                .blobs
+                .len(),
+            0
+        );
+        let after = graph.read_state(&second_commit).unwrap().unwrap();
+        assert_eq!(after.blobs.len(), 1);
+        assert_eq!(after.blobs[0].name.digest, blob);
+        let prefix = index.prefix.as_ref().unwrap();
+        assert!(prefix.head_matches && prefix.root_matches && prefix.type_runs_match);
+        assert_eq!(prefix.graph_directory_matches, Some(true));
+        let item = Item::first(&bytes[index.offset..]).unwrap().unwrap();
+        let frame = item.frame().unwrap().unwrap();
+        assert_eq!(
+            head::read_argument(&mut frame.field(FrameField::FrameType), head::UNSIGNED),
+            Some(close as u64)
+        );
+        let mut payload = head::read_bytes(&mut frame.field(FrameField::Payload)).unwrap();
+        assert_eq!(
+            head::read_argument(&mut payload, head::ARRAY),
+            Some(if structural { 4 } else { 6 })
+        );
+        let covered = [
+            FrameType::Terms,
+            FrameType::Quads,
+            FrameType::Commit,
+            FrameType::Blob,
+            FrameType::Summary,
+            FrameType::StringIndex,
+            FrameType::SourceIndex,
+            FrameType::Commit,
+        ];
+        assert_eq!(
+            head::read_argument(&mut payload, head::ARRAY),
+            Some(covered.len() as u64)
+        );
+        for kind in covered {
+            assert_eq!(head::read_argument(&mut payload, head::ARRAY), Some(2));
+            assert_eq!(
+                head::read_argument(&mut payload, head::UNSIGNED),
+                Some(kind as u64)
+            );
+            assert_eq!(head::read_argument(&mut payload, head::UNSIGNED), Some(1));
+        }
+
+        for width in [1, bytes.len()] {
+            let mut stream = Stream::new(ReadCapacity::default());
+            let mut claims = Vec::new();
+            for chunk in bytes.chunks(width) {
+                stream
+                    .feed(chunk, |event| {
+                        if let Event::Fold(frame) = event {
+                            let claim = match frame.frame_type {
+                                Some(SUMMARY) => frame.findings.summary_claims[0],
+                                Some(STRING_INDEX | SOURCE_INDEX) => frame.findings.index_claim,
+                                _ => return,
+                            };
+                            claims.push((frame.frame_type, claim));
+                        }
+                    })
+                    .unwrap();
+            }
+            assert_eq!(
+                claims,
+                [SUMMARY, STRING_INDEX, SOURCE_INDEX]
+                    .map(|kind| (Some(kind), Some(SummaryClaim::Verified)))
+            );
+            assert_eq!(stream.sealed_end(), Some(bytes.len() as u64));
+        }
+    }
+}
+
+fn query_index_tail() -> (SegmentWriter<Vec<u8>>, [u8; 32], [u8; 32]) {
+    use purrdf_gts::v2::{LiveLine, LiveTerm, TermTableBound, TypedValue, blob_declaration_key};
+
+    let mut writer = writer(0)
+        .with_term_table(TermTableBound::new(
+            NonZeroUsize::new(16).unwrap(),
+            NonZeroUsize::new(4096).unwrap(),
+        ))
+        .unwrap();
+    let subject = writer.intern_term(&LiveTerm::Iri("urn:s")).unwrap();
+    let predicate = writer.intern_term(&LiveTerm::Iri("urn:p")).unwrap();
+    let object = writer
+        .intern_term(&LiveTerm::Value(TypedValue::Unsigned(7)))
+        .unwrap();
+    writer
+        .add_lines(&[LiveLine::Quad([subject, predicate, object], None)])
+        .unwrap();
+    let first_commit = writer.add_commit().unwrap();
+    let bytes = b"another committed payload";
+    let blob = writer.add_blob(bytes, None).unwrap();
+    writer
+        .add_summary(&SegmentSummary {
+            first_frame: 1,
+            frame_count: 1,
+            value_range: Some(ValueRange {
+                predicate: predicate.id(),
+                ..range(SummaryBound::Unsigned(7), SummaryBound::Unsigned(7))
+            }),
+            membership: None,
+        })
+        .unwrap();
+    writer
+        .add_string_index(&StringIndex {
+            target_position: 3,
+            member: None,
+            target_name: blob,
+            target_length: bytes.len() as u64,
+            law: SummaryLaw::Candidate,
+            filter: UnitFilter::for_unit(bytes, 0).unwrap(),
+        })
+        .unwrap();
+    writer
+        .add_source_index(&SourceIndex {
+            family: SourceIndexFamily::Binding,
+            law: SummaryLaw::Candidate,
+            first_frame: 3,
+            frame_count: 1,
+            groups: vec![PostingGroup {
+                key: blob_declaration_key(&blob).to_vec(),
+                position: 3,
+                ordinals: vec![0],
+            }],
+        })
+        .unwrap();
+    (writer, first_commit, blob)
+}
+
 fn with_range(range: ValueRange) -> SegmentSummary {
     SegmentSummary {
         value_range: Some(range),
@@ -1787,7 +1993,7 @@ fn summary_range_checks_the_rows_own_definition() {
     let file = writer.into_inner();
     assert_eq!(source_findings(&file), [(6, false, FrameFold::NotContent)]);
     assert_eq!(
-        source_claims_forward(&file),
+        source_claims_forward(&file, file.len()),
         [(6, Some(SummaryClaim::Verified))]
     );
     let expected = [
@@ -4104,7 +4310,7 @@ fn typed_value_sources_keep_all_inline_octet_aliases() {
         .unwrap();
     let file = writer.into_inner();
     assert_eq!(
-        source_claims_forward(&file),
+        source_claims_forward(&file, file.len()),
         [(4, Some(SummaryClaim::Verified))]
     );
 
@@ -4596,6 +4802,75 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
     assert_eq!(different.locations, [] as [[u64; 2]; 0]);
 }
 
+/// A sealed prefix withholds source-index authority, and a recognized sealed
+/// target contradicts the string index even without an opening key.
+#[test]
+fn sealed_query_sources_grant_no_index_authority() {
+    let source = include_bytes!("fixtures/v2/P5/source-index.sealed.bin").as_slice();
+    let string = substring_fixture("string-index.sealed.bin");
+    for (file, kind, position, finding, expected) in [
+        (
+            source,
+            SOURCE_INDEX,
+            13,
+            FrameRecordFinding::SourceIndex,
+            SummaryClaim::Unverified,
+        ),
+        (
+            string,
+            STRING_INDEX,
+            12,
+            FrameRecordFinding::StringIndex,
+            SummaryClaim::Contradicted,
+        ),
+    ] {
+        let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
+            panic!("a generation two file")
+        };
+        assert!(
+            graph
+                .frame_wire
+                .iter()
+                .any(|frame| { frame.position == position && frame.frame_type == Some(kind) })
+        );
+        assert_eq!(
+            graph
+                .frame_content_findings(0, position)
+                .unwrap()
+                .filter(|candidate| *candidate == finding)
+                .count(),
+            usize::from(expected == SummaryClaim::Contradicted)
+        );
+        for width in [1, file.len()] {
+            let mut stream = Stream::new(ReadCapacity::default());
+            let mut cursor = ResultCursor::default();
+            let mut claim = None;
+            let mut observe = |frame: &purrdf_gts::v2::forward::FrameFoldResult| {
+                if frame.position == position as u64 && frame.frame_type == Some(kind) {
+                    claim = frame.findings.index_claim;
+                }
+            };
+            for bytes in file.chunks(width) {
+                stream
+                    .feed(bytes, |event| {
+                        if let Event::Fold(frame) = event {
+                            observe(&frame);
+                        }
+                    })
+                    .unwrap();
+            }
+            stream
+                .result_delta(true, &mut cursor, |change| {
+                    if let FrameFoldChange::Set(frame) = change {
+                        observe(frame);
+                    }
+                })
+                .unwrap();
+            assert_eq!(claim, Some(expected));
+        }
+    }
+}
+
 /// The source index claim findings of a whole read, by item position.
 fn source_findings(file: &[u8]) -> Vec<(usize, bool, FrameFold)> {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
@@ -4656,18 +4931,20 @@ fn each_source_index_family_is_derived_and_compared() {
 }
 
 /// The claim the forward read gives each source index of a file, by position.
-fn source_claims_forward(file: &[u8]) -> Vec<(u64, Option<SummaryClaim>)> {
+fn source_claims_forward(file: &[u8], width: usize) -> Vec<(u64, Option<SummaryClaim>)> {
     let mut stream = Stream::new(ReadCapacity::default());
     let mut claims = Vec::new();
-    stream
-        .feed(file, |event| {
-            if let Event::Fold(frame) = event
-                && frame.frame_type == Some(26)
-            {
-                claims.push((frame.position, frame.findings.index_claim));
-            }
-        })
-        .unwrap();
+    for chunk in file.chunks(width) {
+        stream
+            .feed(chunk, |event| {
+                if let Event::Fold(frame) = event
+                    && frame.frame_type == Some(SOURCE_INDEX)
+                {
+                    claims.push((frame.position, frame.findings.index_claim));
+                }
+            })
+            .unwrap();
+    }
     claims
 }
 
@@ -4676,7 +4953,11 @@ fn source_claims_forward(file: &[u8]) -> Vec<(u64, Option<SummaryClaim>)> {
 /// that omits a posting contradicts every family.
 #[test]
 fn the_forward_read_compares_each_source_index_family() {
-    let matching = source_claims_forward(SOURCE_ALL);
+    let [matching, omitted, errors] = [SOURCE_ALL, SOURCE_OMITTED, SOURCE_ERRORS].map(|file| {
+        let whole = source_claims_forward(file, file.len());
+        assert_eq!(source_claims_forward(file, 1), whole);
+        whole
+    });
     assert_eq!(matching.len(), 6);
     assert!(
         matching
@@ -4684,13 +4965,24 @@ fn the_forward_read_compares_each_source_index_family() {
             .all(|(_, claim)| *claim == Some(SummaryClaim::Verified)),
         "{matching:?}"
     );
-    let omitted = source_claims_forward(SOURCE_OMITTED);
     assert_eq!(omitted.len(), 6);
     assert!(
         omitted
             .iter()
             .all(|(_, claim)| *claim == Some(SummaryClaim::Contradicted)),
         "{omitted:?}"
+    );
+    assert_eq!(
+        errors
+            .into_iter()
+            .filter(|(position, _)| *position >= 15)
+            .collect::<Vec<_>>(),
+        [
+            (15, Some(SummaryClaim::Verified)),
+            (16, None),
+            (17, Some(SummaryClaim::Contradicted)),
+            (18, Some(SummaryClaim::Contradicted)),
+        ]
     );
 }
 
@@ -4727,7 +5019,10 @@ fn a_chunk_only_pack_has_no_blob_declaration_postings() {
             })
             .unwrap();
         let file = writer.into_inner();
-        assert_eq!(source_claims_forward(&file), [(2, Some(expected))]);
+        assert_eq!(
+            source_claims_forward(&file, file.len()),
+            [(2, Some(expected))]
+        );
         assert_eq!(
             source_findings(&file),
             [(
@@ -4751,7 +5046,7 @@ fn projected_reference_sources_resolve_the_settled_dictionary() {
         ]);
         let before = offset_of_nth_frame(&file, kind as u64, 0);
         assert_eq!(
-            source_claims_forward(&file),
+            source_claims_forward(&file, file.len()),
             [(3, Some(SummaryClaim::Contradicted))]
         );
         file.insert(before, 0x00);
