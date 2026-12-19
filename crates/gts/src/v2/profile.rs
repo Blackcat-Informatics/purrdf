@@ -15,8 +15,10 @@ use super::{FrameType, Profile, RdfGraph, ReadError, TermId, Visibility};
 
 pub(in crate::v2) mod container;
 pub(in crate::v2) mod files;
+pub(in crate::v2) mod roll_set;
 pub use container::{ContainerCheck, ContainerListing};
 pub use files::{FilePermission, FilesCheck, FilesEntry};
+pub use roll_set::RollSetCheck;
 
 pub(super) fn slot<K: Eq + std::hash::Hash + Copy, V: Default>(
     map: &mut FastMap<K, V>,
@@ -94,6 +96,10 @@ pub const WHOLE_PROFILE_CAPABILITIES: &[ProfileCapability] = &[
     ProfileCapability {
         profile: Profile::Container,
         checks: 17,
+    },
+    ProfileCapability {
+        profile: Profile::RollSet,
+        checks: 6,
     },
 ];
 
@@ -206,6 +212,8 @@ pub enum ProfileCheck {
     Files(FilesCheck),
     /// Container archive profile.
     Container(ContainerCheck),
+    /// Catalogue of rolled segment files.
+    RollSet(RollSetCheck),
 }
 
 impl ProfileCheck {
@@ -219,6 +227,7 @@ impl ProfileCheck {
             Self::Bundle(_) => Profile::Bundle,
             Self::Files(_) => Profile::Files,
             Self::Container(_) => Profile::Container,
+            Self::RollSet(_) => Profile::RollSet,
         }
     }
 
@@ -232,6 +241,7 @@ impl ProfileCheck {
             Self::Bundle(check) => check as u64,
             Self::Files(check) => check as u64,
             Self::Container(check) => check as u64,
+            Self::RollSet(check) => check as u64,
         }
     }
 }
@@ -330,6 +340,7 @@ pub(super) const fn implemented_whole(profile: NonZeroU64) -> Option<Profile> {
         value if value == Profile::Bundle as u64 => Some(Profile::Bundle),
         value if value == Profile::Files as u64 => Some(Profile::Files),
         value if value == Profile::Container as u64 => Some(Profile::Container),
+        value if value == Profile::RollSet as u64 => Some(Profile::RollSet),
         _ => None,
     }
 }
@@ -356,6 +367,7 @@ pub(super) fn evaluate_whole(graph: &mut RdfGraph<'_>, offset: usize) -> Result<
     }
     files::evaluate(graph, &mut findings).map_err(storage)?;
     container::evaluate(graph, &mut findings, offset)?;
+    roll_set::evaluate(graph, &mut findings).map_err(storage)?;
     if graph.source_read_failure().is_none()
         && let Some(segment) = graph
             .profile_declarations
