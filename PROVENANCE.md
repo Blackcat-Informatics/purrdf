@@ -211,6 +211,10 @@ The container test inputs come unchanged from the
 Whole-file checks and ordered listings for file trees follow
 [PF-files](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-files.md)
 and the unchanged [file-tree profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/PF-files).
+Catalogue authoring, whole-file checks and holder reconciliation follow
+[PF-rollset](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/PF-rollset.md).
+The reader test inputs come unchanged from the
+[rollset profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/PF-rollset).
 Nested read ordering and shared allowances follow
 [PF-bundle](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-bundle.md).
 The Bundle test inputs come unchanged from the
@@ -855,6 +859,18 @@ lists each such difference with its reason and fails when a listed vector starts
 to agree or an unlisted one disagrees. The 68 `sigalg-*` vectors state a
 protected-header grammar that version 1 of the GTS specification does not
 contain; they are outside the conformance statement. `basic.json` agrees.
+
+The three files in `crates/gts/tests/fixtures/v2/roll-set/` are sealed units written by
+the Sparrow consumer's segment writer, supplied as byte copies that are never regenerated.
+Each unit carries one page per flush, stated as RDF lines under the consumer's own vocabulary
+for receipt bounds, optional event bounds and record count. The catalogue rebuild
+tests recompute those values from sealed members and project them from the checked catalogue.
+
+| File | SHA-256 | Content |
+|---|---|---|
+| `segment-event-writer.gts` | `50d81d93a56b2ad220729e9ad39a2fb1c0dddee8187e8f0a6b3b0a44ca851ce2` | 1,842 bytes: two pages, four records, receipt bounds 7 to 9 ms, event bounds 5 to 9 ms |
+| `segment-writer.gts` | `2ca480ab3ab23143223c373463a9234008fc27b6f634179e7f466625cad77696` | The same writer without source times: five records, receipt bounds only |
+| `segment-canonical.gts` | `e279fbfc573237a39338c1f875f2de833498040b62e0f8422f892d88e006b69f` | The live-segment records compacted to canonical form with a closing index |
 
 ## External embedding corpus (`glove-25-angular`)
 
