@@ -684,6 +684,162 @@ mod partial_runs;
 mod tests {
     use super::*;
 
+    /// Opening private RDF leaves public metadata claims scoped to clear sources.
+    #[test]
+    fn authorized_sealing_keys_preserve_public_query_eligibility() {
+        use crate::v2::forward::{Event, Stream};
+        use crate::v2::sealing::{SealingInputs, SegmentInput};
+        use crate::v2::{
+            BindingSourceProbe, BindingSourceRead, CompositeSigning, Line, Membership,
+            MembershipFilter, PostingGroup, ReadCapacity, ReadGraph, ReadLimits, SegmentSummary,
+            SignatureInputs, SourceDecision, SourceIndex, SourceIndexFamily, StringIndex,
+            SummaryClaim, SummaryLaw, Term, TermKey, UnitFilter, blob_declaration_key,
+            read_with_inputs,
+        };
+
+        let public_iri = "urn:example:public";
+        let private_iri = "urn:example:private";
+        let mut public = RdfFold::default();
+        let term = public.intern_term(Term::Iri(public_iri.into())).unwrap();
+        public.add_line(Line::Quad([term; 3], None)).unwrap();
+        let mut private = RdfFold::default();
+        let graph = private.intern_term(Term::Iri(private_iri.into())).unwrap();
+        private.add_line(Line::EmptyGraph(graph)).unwrap();
+
+        let id = [0x31; 32];
+        let key_bytes = [0x5a; 32];
+        let key = SegmentKey::from_bytes(key_bytes);
+        let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+        writer.add_public_rdf(&public).unwrap();
+        let clear = b"clear unit for the public query";
+        let blob = writer.writer.add_blob(clear, None).unwrap();
+        writer
+            .add_audience(Audience {
+                id,
+                key: &key,
+                recipients: &[],
+                context: b"public-query-evidence",
+            })
+            .unwrap();
+        let mut reserve = 0..;
+        writer
+            .add_private_rdf(&id, &private, || Ok(reserve.next().unwrap()))
+            .unwrap();
+
+        let mut filter = MembershipFilter::new(64, 1, [0; 8]).unwrap();
+        filter.insert(&TermKey::Iri(public_iri).digest());
+        let summary_id = writer
+            .writer
+            .add_summary(&SegmentSummary {
+                first_frame: 1,
+                frame_count: 1,
+                value_range: None,
+                membership: Some(Membership {
+                    law: SummaryLaw::Candidate,
+                    filter,
+                }),
+            })
+            .unwrap();
+        writer
+            .writer
+            .add_source_index(&SourceIndex {
+                family: SourceIndexFamily::Binding,
+                law: SummaryLaw::Candidate,
+                first_frame: 2,
+                frame_count: 1,
+                groups: vec![PostingGroup {
+                    key: blob_declaration_key(&blob).to_vec(),
+                    position: 2,
+                    ordinals: vec![0],
+                }],
+            })
+            .unwrap();
+        writer
+            .writer
+            .add_string_index(&StringIndex {
+                target_position: 2,
+                member: None,
+                target_name: blob,
+                target_length: clear.len() as u64,
+                law: SummaryLaw::Candidate,
+                filter: UnitFilter::for_unit(clear, 0).unwrap(),
+            })
+            .unwrap();
+        writer
+            .add_signed_commit_with_mode(&[], CompositeSigning::Deterministic)
+            .unwrap();
+        let bytes = writer.into_inner();
+        let held = SealingInputs::new(
+            &[SegmentInput {
+                id,
+                key: &key_bytes,
+            }],
+            &[],
+        )
+        .unwrap();
+        let signatures = SignatureInputs::default();
+        let limits = ReadLimits::default();
+        let audience = b"public";
+        for (sealing, private_visible) in [(None, false), (Some(&held), true)] {
+            let ReadGraph::Second(graph) =
+                read_with_inputs(&bytes, limits, &signatures, sealing).unwrap()
+            else {
+                panic!("a generation two file");
+            };
+            assert_eq!(
+                graph.rdf.lines().any(|line| {
+                    matches!(line, Line::EmptyGraph(term)
+                        if matches!(graph.rdf.term(term), Some(Term::Iri(iri)) if iri == private_iri))
+                }),
+                private_visible
+            );
+            let [summary] = graph.summaries() else {
+                panic!("one clear summary");
+            };
+            assert_eq!(summary.identifier(), Some(summary_id));
+            assert_eq!(summary.membership_claim(), Some(SummaryClaim::Unverified));
+
+            let sources =
+                BindingSourceRead::read(&bytes, limits, &signatures, sealing, audience).unwrap();
+            let index = sources.indexes(audience).next().unwrap();
+            let plan = sources
+                .select(
+                    index,
+                    audience,
+                    BindingSourceProbe::Declaration(&blob),
+                    u64::MAX,
+                    1,
+                )
+                .unwrap();
+            assert_eq!(plan.decision, SourceDecision::Scan);
+
+            let mut stream =
+                Stream::with_inputs(ReadCapacity::default(), SignatureInputs::default(), sealing);
+            let mut claims = Vec::new();
+            stream
+                .feed(&bytes, |event| {
+                    if let Event::Fold(frame) = event
+                        && let Some(claim) =
+                            frame.findings.summary_claims[1].or(frame.findings.index_claim)
+                    {
+                        claims.push((frame.frame_type, claim));
+                    }
+                })
+                .unwrap();
+            assert_eq!(
+                claims,
+                [
+                    (Some(FrameType::Summary as u64), SummaryClaim::Unverified),
+                    (
+                        Some(FrameType::SourceIndex as u64),
+                        SummaryClaim::Unverified
+                    ),
+                    (Some(FrameType::StringIndex as u64), SummaryClaim::Verified),
+                ]
+            );
+        }
+    }
+
     #[test]
     fn mandatory_member_index_size_is_refused_without_materializing_its_table() {
         let count = 3_700_000;
