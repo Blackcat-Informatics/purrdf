@@ -132,7 +132,7 @@ fn mixed_capture<'a>(
                 assert_eq!(frame.frame_type, Some(FrameType::Sealed as u64));
                 sealed_state = Some(frame.state);
             }
-            selection.frame(frame, replacement).unwrap();
+            selection.frame(frame, replacement, capture).unwrap();
         };
     for fragment in bytes.chunks(17) {
         stream
