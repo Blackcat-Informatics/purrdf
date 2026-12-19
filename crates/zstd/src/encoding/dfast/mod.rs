@@ -155,7 +155,7 @@ pub(crate) struct DfastMatchGenerator {
     /// copying each block into the owned `history` concat — the dfast analog
     /// of the Fast backend's borrowed window. `None` = owned (history-copying)
     /// path. Cleared on `reset()`.
-    pub(crate) borrowed_input: Option<(*const u8, usize)>,
+    borrowed_input: Option<super::history::BorrowedWindow>,
     /// Active borrowed block range `[block_start, block_end)` (absolute input
     /// offsets), re-staged before each block scan so `scan_source` bounds the
     /// readable length to `block_end` (byte-identical match window to the
@@ -476,9 +476,10 @@ impl DfastMatchGenerator {
     /// usage and avoids a panic-vs-gate divergence that would
     /// surprise a future refactor consolidating the call sites.
     pub(crate) fn get_last_space(&self) -> &[u8] {
-        if let (Some((ptr, _total)), Some((block_start, block_end))) =
+        if let (Some(window), Some((block_start, block_end))) =
             (self.borrowed_input, self.borrowed_block)
         {
+            let (ptr, _) = window.parts();
             // Borrowed window: the active block is the in-place input range
             // `[block_start, block_end)`, staged before the scan so the emit
             // pipeline's pre-scan `get_last_space().len()` reserve is correct.
@@ -867,7 +868,8 @@ impl DfastMatchGenerator {
     /// (or [`Self::reset`]) — the matcher stores a raw pointer into it and
     /// dereferences it during every staged block scan.
     pub(crate) unsafe fn set_borrowed_window(&mut self, buffer: &[u8]) {
-        self.borrowed_input = Some((buffer.as_ptr(), buffer.len()));
+        // SAFETY: the caller retains the immutable buffer until clearing.
+        self.borrowed_input = Some(unsafe { super::history::BorrowedWindow::new(buffer) });
         self.borrowed_block = None;
     }
 
@@ -1267,9 +1269,10 @@ impl DfastMatchGenerator {
     /// the loop stays sound.
     #[inline(always)]
     fn scan_source(&self) -> (*const u8, usize, usize, usize, usize) {
-        if let (Some((ptr, _total)), Some((_block_start, block_end))) =
+        if let (Some(window), Some((_block_start, block_end))) =
             (self.borrowed_input, self.borrowed_block)
         {
+            let (ptr, _) = window.parts();
             // Borrowed one-shot window: positions are absolute input
             // offsets, so the rebase coordinates collapse to zero
             // (`start_offset = abs_start = position_base = 0`) and the
@@ -1300,7 +1303,8 @@ impl DfastMatchGenerator {
     fn borrowed_scan_descriptor(&self) -> (*const u8, usize) {
         let (ptr, _total) = self
             .borrowed_input
-            .expect("BORROWED kernel dispatched without a borrowed window");
+            .expect("BORROWED kernel dispatched without a borrowed window")
+            .parts();
         let (_block_start, block_end) = self
             .borrowed_block
             .expect("BORROWED kernel dispatched without a staged block");
@@ -1330,9 +1334,10 @@ impl DfastMatchGenerator {
     /// the slice locally and still take `&mut self` for `offset_hist`.
     #[inline]
     fn current_block_ptr_len(&self, current_abs_start: usize) -> (*const u8, usize) {
-        if let (Some((ptr, _total)), Some((_block_start, block_end))) =
+        if let (Some(window), Some((_block_start, block_end))) =
             (self.borrowed_input, self.borrowed_block)
         {
+            let (ptr, _) = window.parts();
             // SAFETY: borrowed liveness contract; `current_abs_start` =
             // block_start <= block_end <= buffer len (entry-validated).
             (
