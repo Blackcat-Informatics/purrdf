@@ -454,6 +454,8 @@ pub enum ReadFailure {
     ForwardStopped,
     /// The total byte length of the forward source exceeds the wire position range.
     ForwardInputTooLong,
+    /// The allocator refused a shared dictionary selection entry.
+    DictionarySelectionAllocation(purrdf_lex::allocation::SharedAllocError),
 }
 
 impl fmt::Display for ReadError {
@@ -537,6 +539,7 @@ impl fmt::Display for ReadFailure {
             Self::ForwardInputTooLong => {
                 f.write_str("the forward source exceeds the 64-bit GTS byte position range")
             }
+            Self::DictionarySelectionAllocation(cause) => cause.fmt(f),
             Self::SegmentOwnFold(segment) => {
                 write!(
                     f,
@@ -565,6 +568,7 @@ impl std::error::Error for ReadFailure {
             Self::Fold(error) => Some(error),
             Self::Labelling(error) => Some(error.as_ref()),
             Self::BundleReport(error) => Some(error),
+            Self::DictionarySelectionAllocation(error) => Some(error),
             Self::Signature(error) => Some(error),
             Self::Seal(error) => Some(error),
             Self::DetectionDepth { cause, .. } | Self::ItemDepth { cause, .. } => Some(cause),

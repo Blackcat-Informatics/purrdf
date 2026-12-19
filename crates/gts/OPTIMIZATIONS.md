@@ -68,11 +68,16 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   comparison records leave the corresponding claims unverified. The reader
   releases these records at segment end. A frame decided at the end of the
   input can resolve its terms through the settled prefix.
-- **Source selection from a whole read.** The binding, statement, suppression,
-  adjacency, dictionary and typed value selectors retain one directory entry
-  per admitted index of the selected family and borrow its verified posting
-  payload from the immutable image. Probes select occurrences without reading
-  source frame bodies or checking signatures again.
+- **Source selection from settled reads.** The binding, statement, suppression,
+  adjacency, dictionary and typed value selectors retain at most one
+  directory entry per admitted index of the selected family. Whole reads
+  borrow verified posting payloads from the immutable image. Forward reads
+  own the payloads used in verified comparisons, including after link healing
+  or replay. The item and decoded-byte limits bound this retained evidence.
+  Incomplete forward framing or a read-wide decoded or formed capacity
+  refusal withholds the directory. A caller nesting limit below the wire
+  limit is a typed read failure. Probes use retained evidence without
+  reading source frame bodies or checking signatures again.
   External term probes admit each reachable definition once against the
   decoded size limit. Cached subtree heights check the nesting limit at
   each occurrence, including terms shared across query fields. The digest walk
@@ -82,8 +87,17 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   Dictionary probes retain every physical alias of a definition and the
   locations of immediate parents and residual definitions. Selection retains
   matching and residual locations within the caller's location limit.
-  For ancestor selection, the whole read keeps only verified physical triple
-  mappings and the terms reachable from them within the decoded read budget.
+  For ancestor selection, each read keeps only verified physical triple
+  mappings and the terms reachable from them. The decoded read limit caps
+  the logical size of retained parent evidence. In a forward read, one
+  candidate can use an additional allowance of that size while its final
+  frame verdict is pending. When the verdict replaces an earlier record,
+  its earlier charge is released before admitting the candidate. If the
+  candidate does not fit, ancestor lookup scans and direct lookup can still
+  use the verified postings. An allocator refusal while preparing a
+  candidate returns an error. The forward read copies each index's reachable
+  terms from its comparison arena, including terms from an earlier
+  dictionary prefix. Term handles stay local to that index.
   The walk visits each parent identity once, keeps its physical aliases, and
   charges each posting lookup against the shared payload limit.
   Typed value probes admit the encoded range before deriving ordered keys.

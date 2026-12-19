@@ -3,14 +3,69 @@
 
 use std::collections::TryReserveError;
 
-use purrdf_lex::walk::WorkList;
+use purrdf_lex::{allocation::Shared, walk::WorkList};
 
 use crate::v2::read::binding_sources::SourceEvidence;
 use crate::v2::summary::{ParentDefinition, component_source_key, source_locations};
-use crate::v2::{DIGEST_LENGTH, RdfFold, Term, TermId, TripleComponent};
+use crate::v2::{DIGEST_LENGTH, RdfFold, ReadFailure, Term, TermId, TripleComponent};
 use crate::{FastMap, FastSet};
 
 pub(super) type ParentTerms = FastMap<TermId, Term<'static>>;
+
+/// One index's resolved parent evidence in the arena used for comparison.
+#[derive(Clone, Debug)]
+pub(in crate::v2) struct ForwardParents(Shared<ParentIndex>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct ParentIndex {
+    definitions: Vec<ParentDefinition>,
+    terms: ParentTerms,
+    bytes: u64,
+}
+
+impl PartialEq for ForwardParents {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_ref() == other.0.as_ref()
+    }
+}
+
+impl Eq for ForwardParents {}
+
+impl ForwardParents {
+    pub(in crate::v2) fn capture(
+        definitions: Vec<ParentDefinition>,
+        (fold, prefix): (&RdfFold, Option<&RdfFold>),
+        budget: u64,
+    ) -> Result<Option<Self>, ReadFailure> {
+        let term = |id| fold.term_after(id, prefix);
+        let Some((needed, bytes)) = needed_terms(definitions.iter(), term, budget)? else {
+            return Ok(None);
+        };
+        let mut terms = ParentTerms::default();
+        terms.try_reserve(needed.len())?;
+        for id in needed {
+            let value = term(id).ok_or(ReadFailure::MissingContent)?;
+            terms.insert(id, value.try_copy().map_err(ReadFailure::Fold)?);
+        }
+        let index = ParentIndex {
+            definitions,
+            terms,
+            bytes,
+        };
+        Shared::try_new(index)
+            .map(Self)
+            .map(Some)
+            .map_err(ReadFailure::DictionarySelectionAllocation)
+    }
+
+    pub(in crate::v2) fn bytes(&self) -> u64 {
+        self.0.bytes
+    }
+
+    pub(super) fn evidence(&self) -> (&[ParentDefinition], &ParentTerms) {
+        (&self.0.definitions, &self.0.terms)
+    }
+}
 
 // A retained term's metadata uses a fixed charge on every supported target.
 const TERM_RECORD_BYTES: u128 = 8 * size_of::<u64>() as u128;
@@ -108,24 +163,43 @@ pub(super) fn retain(
     entries: &[SourceEvidence<'_>],
     budget: u64,
 ) -> Result<Option<ParentTerms>, TryReserveError> {
-    let lists = || entries.iter().filter_map(|entry| entry.parents.as_deref());
-    let mut remaining = u128::from(budget);
-    let bytes = lists()
-        .map(|parents| parents.len() as u128 * u128::from(ParentDefinition::BYTES))
-        .sum();
-    let Some(after_parents) = remaining.checked_sub(bytes) else {
+    let parents = entries
+        .iter()
+        .filter_map(|entry| entry.parents.as_deref())
+        .flatten();
+    let Some((needed, _)) = needed_terms(parents, |id| fold.term(id), budget)? else {
         return Ok(None);
     };
-    remaining = after_parents;
+    let mut retained = ParentTerms::default();
+    retained.try_reserve(needed.len())?;
+    for (index, term) in fold.into_terms().enumerate() {
+        let id = TermId::from_index(index);
+        if needed.contains(&id) {
+            retained.insert(id, term);
+        }
+    }
+    Ok(Some(retained))
+}
+
+fn needed_terms<'a, 'fold>(
+    parents: impl Iterator<Item = &'a ParentDefinition>,
+    term: impl Fn(TermId) -> Option<&'fold Term<'fold>>,
+    budget: u64,
+) -> Result<Option<(FastSet<TermId>, u64)>, TryReserveError> {
+    let mut remaining = u128::from(budget);
     let mut needed = FastSet::default();
     let mut pending = WorkList::<_, 8>::new();
-    for parent in lists().flatten() {
+    for parent in parents {
+        let Some(after_parent) = remaining.checked_sub(u128::from(ParentDefinition::BYTES)) else {
+            return Ok(None);
+        };
+        remaining = after_parent;
         pending.try_push(parent.term)?;
         while let Some(id) = pending.pop() {
             if needed.contains(&id) {
                 continue;
             }
-            let Some(term) = fold.term(id) else {
+            let Some(term) = term(id) else {
                 return Ok(None);
             };
             let text_bytes = match term {
@@ -154,15 +228,8 @@ pub(super) fn retain(
             needed.insert(id);
         }
     }
-    let mut retained = ParentTerms::default();
-    retained.try_reserve(needed.len())?;
-    for (index, term) in fold.into_terms().enumerate() {
-        let id = TermId::from_index(index);
-        if needed.contains(&id) {
-            retained.insert(id, term);
-        }
-    }
-    Ok(Some(retained))
+    // The remaining balance never exceeds the u64 budget.
+    Ok(Some((needed, budget - remaining as u64)))
 }
 
 /// Compare the actual external term with a retained component.
@@ -205,4 +272,113 @@ fn exact_component(
         seen.insert((left, right));
     }
     Ok(Some(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroUsize;
+
+    use super::*;
+    use crate::v2::summary::definition_source_key;
+    use crate::v2::{
+        DictionarySourceProbe, DictionarySourceRead, Line, PayloadReuse, PostingGroup, ReadLimits,
+        SegmentWriter, SignatureInputs, SourceDecision, SourceIndex, SourceIndexFamily, SummaryLaw,
+        TermKey,
+    };
+
+    #[test]
+    fn forward_ancestor_retention_is_bounded_across_segments() {
+        let spellings = ["urn:a", "urn:b", "urn:c"];
+        let mut fold = RdfFold::default();
+        let terms = spellings.map(|iri| fold.intern_term(Term::Iri(iri.into())).unwrap());
+        let triple = fold.intern_term(Term::Triple(terms)).unwrap();
+        fold.add_line(Line::Quad([terms[0], terms[1], triple], None))
+            .unwrap();
+
+        let segments = spellings.map(|iri| TermKey::Iri(iri).digest());
+        let triple_digest = TermKey::Triple(segments).digest();
+        let posting = |key: [u8; DIGEST_LENGTH], ordinal| PostingGroup {
+            key: key.to_vec(),
+            position: 0,
+            ordinals: vec![ordinal],
+        };
+        let mut groups: Vec<_> = segments
+            .iter()
+            .enumerate()
+            .flat_map(|(slot, digest)| {
+                [
+                    posting(definition_source_key(digest), slot as u64),
+                    posting(component_source_key(slot as u64, digest), 3),
+                ]
+            })
+            .collect();
+        groups.push(posting(definition_source_key(&triple_digest), 3));
+        groups.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+        let mut writer = SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(0, 0)).unwrap();
+        writer.add_rdf(&fold).unwrap();
+        writer
+            .add_source_index(&SourceIndex {
+                family: SourceIndexFamily::Dictionary,
+                law: SummaryLaw::Candidate,
+                first_frame: 0,
+                frame_count: 1,
+                groups,
+            })
+            .unwrap();
+        let segment = writer.into_inner();
+        let file = [segment.as_slice(), segment.as_slice()].concat();
+        let audience = b"example";
+        let read = |bytes| {
+            let mut limits = ReadLimits::default();
+            limits.second_generation.payload.decoded_bytes_per_read = bytes;
+            DictionarySourceRead::read_forward(
+                &file,
+                NonZeroUsize::MIN,
+                limits,
+                SignatureInputs::default(),
+                None,
+                audience,
+            )
+            .unwrap()
+        };
+        let count = 2 * (ParentDefinition::BYTES + 4 * TERM_RECORD_BYTES as u64 + 15);
+        for (budget, second) in [
+            (count, SourceDecision::Order),
+            (count - 1, SourceDecision::Scan),
+        ] {
+            let sources = read(budget);
+            let indexes: Vec<_> = sources.indexes(audience).collect();
+            assert_eq!(indexes.len(), 2);
+            for (index, expected) in indexes.into_iter().zip([SourceDecision::Order, second]) {
+                let direct = sources
+                    .select(
+                        index,
+                        audience,
+                        &fold,
+                        DictionarySourceProbe::Definition(triple),
+                        u64::MAX,
+                        1,
+                    )
+                    .unwrap();
+                assert_eq!(direct.locations, [[0, 3]]);
+                let plan = sources
+                    .select_ancestors(
+                        index,
+                        audience,
+                        &fold,
+                        (TripleComponent::Object, terms[2]),
+                        u64::MAX,
+                        1,
+                    )
+                    .unwrap();
+                assert_eq!(plan.decision, expected);
+                let locations: &[[u64; 2]] = if expected == SourceDecision::Scan {
+                    &[]
+                } else {
+                    &[[0, 3]]
+                };
+                assert_eq!(plan.locations, locations);
+            }
+        }
+    }
 }

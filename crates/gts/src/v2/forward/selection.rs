@@ -11,18 +11,24 @@ use purrdf_lex::allocation::try_boxed;
 
 use super::content::RetainedUnits;
 use super::session::{EndEvent, EndOutput};
-use super::{Event, FrameFoldResult, SegmentOpener, Stream, Tail};
+use super::{ContentFinding, Event, FrameFoldResult, PayloadVerdict, SegmentOpener, Stream, Tail};
 use crate::v2::fields::{copy_bytes, push};
+use crate::v2::rdf::dictionary::DictionaryPrefix;
+use crate::v2::read::binding_sources::{SourceEvidence, SourceIndexRead, authorize};
+use crate::v2::read::dictionary_sources::ForwardParents;
 use crate::v2::read::substrings::Substrings;
 use crate::v2::read::summary_read::{SummaryRow, SummarySegment};
+use crate::v2::sealing::SealingInputs;
 use crate::v2::stored_reference::ReferenceTargets;
 use crate::v2::summary::{
-    EvidenceEntries, MembershipPayload, Occurrence, Store, UnitClaim, compare_string_index_frame,
+    EvidenceEntries, MembershipPayload, Occurrence, ParentCapture, Store, UnitClaim,
+    compare_source_index_with_parents, compare_string_index_frame, source_claim,
 };
 use crate::v2::{
-    DIGEST_LENGTH, FrameEnvelope, FrameField, FrameSignatures, FrameType, ReadFailure, ReadLimits,
-    SignatureCheck, SignatureInputs, SubstringTarget, SummaryClaim, SummaryEvidence, SummaryRead,
-    ValueName, WholeSubstringRead,
+    DIGEST_LENGTH, FrameEnvelope, FrameField, FrameSignatures, FrameType, PayloadRefusal, RdfFold,
+    ReadFailure, ReadLimits, SegmentDictionary, SignatureCheck, SignatureInputs, SourceIndexEntry,
+    SourceIndexFamily, SubstringTarget, SummaryClaim, SummaryEvidence, SummaryRead, ValueName,
+    WholeSubstringRead,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,6 +36,7 @@ pub(super) enum Capture {
     None,
     Summary,
     Substring,
+    SourceIndex(SourceIndexFamily, u64),
 }
 
 impl Capture {
@@ -60,6 +67,76 @@ impl Capture {
         };
         Ok((claim, selection))
     }
+
+    pub(super) fn compare_source_index(
+        self,
+        store: &Store<'_>,
+        envelope: &FrameEnvelope<'_>,
+        payload: &[u8],
+        (segment, position, identifier): (u64, u64, Option<[u8; DIGEST_LENGTH]>),
+        context: (
+            &SegmentDictionary,
+            &RdfFold,
+            Option<DictionaryPrefix<'_>>,
+            NonZeroU64,
+        ),
+        targets: &impl ReferenceTargets,
+    ) -> Result<(Option<SummaryClaim>, Option<FrameSelection>), ReadFailure> {
+        let content = envelope.read_field(FrameField::Content);
+        let Some((family, interval)) = source_claim(content) else {
+            return Ok((None, None));
+        };
+        let admitted = if let (Self::SourceIndex(requested, bytes), Some(identifier)) =
+            (self, identifier)
+            && requested as u64 == family
+        {
+            SourceIndexEntry::admitted(
+                (segment, position, identifier),
+                requested,
+                content,
+                interval,
+            )
+            .map(|entry| (entry, bytes))
+        } else {
+            None
+        };
+        let mut parents = admitted
+            .filter(|(entry, _)| entry.family == SourceIndexFamily::Dictionary)
+            .map(|(_, bytes)| ParentCapture::new(bytes));
+        let claim = compare_source_index_with_parents(
+            store,
+            family,
+            interval,
+            payload,
+            position,
+            context,
+            (targets, parents.as_mut()),
+        )?;
+        let evidence = if let Some((entry, bytes)) = admitted {
+            // Keep the payload checked at settlement, including after link
+            // healing or a replay.
+            let verified = (claim == SummaryClaim::Verified)
+                .then(|| copy_bytes(payload))
+                .transpose()?;
+            let parents = if verified.is_some()
+                && let Some((_, definitions)) = parents.and_then(ParentCapture::into_entries)
+            {
+                ForwardParents::capture(definitions, (context.1, context.2.map(|p| p.fold)), bytes)?
+            } else {
+                None
+            };
+            Some(FrameSelection::SourceIndex(try_boxed(
+                PendingSourceIndex {
+                    entry,
+                    verified,
+                    parents,
+                },
+            )?))
+        } else {
+            None
+        };
+        Ok((Some(claim), evidence))
+    }
 }
 
 /// Metadata produced by the fold before the retained frame bytes are released.
@@ -74,6 +151,7 @@ pub(super) enum FrameSelection {
     Summary(Box<PendingSummary>),
     Units(Vec<(SubstringTarget, Vec<u8>)>),
     StringIndex(Box<PendingStringIndex>),
+    SourceIndex(Box<PendingSourceIndex>),
 }
 
 impl FrameSelection {
@@ -212,6 +290,19 @@ pub(super) struct PendingStringIndex {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PendingSourceIndex {
+    entry: SourceIndexEntry,
+    verified: Option<Vec<u8>>,
+    parents: Option<ForwardParents>,
+}
+
+impl PendingSourceIndex {
+    fn parent_bytes(&self) -> u64 {
+        self.parents.as_ref().map_or(0, ForwardParents::bytes)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct PendingSummary {
     position: u64,
     identifier: Option<[u8; DIGEST_LENGTH]>,
@@ -255,12 +346,34 @@ pub(super) struct SelectionRecord {
     pub(super) offset: u64,
     pub(super) selection: Option<FrameSelection>,
     pub(super) signatures: Vec<SignatureCheck>,
+    capacity_refused: bool,
+}
+
+impl SelectionRecord {
+    fn keep_signatures(
+        &mut self,
+        signatures: &mut Vec<FrameSignatures>,
+    ) -> Result<(), ReadFailure> {
+        if !self.signatures.is_empty() {
+            push(
+                signatures,
+                FrameSignatures {
+                    segment: self.segment,
+                    position: self.position as usize,
+                    offset: self.offset as usize,
+                    checks: std::mem::take(&mut self.signatures),
+                },
+            )?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
 pub(super) struct SettledSelection {
     pub(super) segments: Vec<SummarySegment>,
     pub(super) frames: Vec<SelectionRecord>,
+    parent_bytes: u64,
 }
 
 impl SettledSelection {
@@ -282,8 +395,21 @@ impl SettledSelection {
         Ok(())
     }
 
-    fn frame(&mut self, frame: FrameFoldResult, replacement: bool) -> Result<(), ReadFailure> {
-        let take = frame.selection.is_some() || !frame.signatures.is_empty();
+    fn frame(
+        &mut self,
+        frame: FrameFoldResult,
+        replacement: bool,
+        capture: Capture,
+    ) -> Result<(), ReadFailure> {
+        let capacity_refused = matches!(capture, Capture::SourceIndex(..))
+            && (matches!(
+                frame.checks.payload,
+                PayloadVerdict::Unchecked(PayloadRefusal::TotalDecoded(_))
+            ) || matches!(
+                frame.findings.content,
+                Some(ContentFinding::FormedCapacity(_))
+            ));
+        let take = frame.selection.is_some() || !frame.signatures.is_empty() || capacity_refused;
         let retained = replacement
             .then(|| {
                 self.frames
@@ -291,19 +417,34 @@ impl SettledSelection {
                     .rposition(|old| (old.segment, old.position) == (frame.segment, frame.position))
             })
             .flatten();
+        if let Some(index) = retained
+            && let Some(FrameSelection::SourceIndex(source)) = &self.frames[index].selection
+        {
+            self.parent_bytes -= source.parent_bytes();
+        }
         if !take {
             if let Some(index) = retained {
                 self.frames.swap_remove(index);
             }
             return Ok(());
         }
-        let record = SelectionRecord {
+        let mut record = SelectionRecord {
             segment: frame.segment,
             position: frame.position,
             offset: frame.offset,
             selection: frame.selection,
             signatures: frame.signatures,
+            capacity_refused,
         };
+        if let Capture::SourceIndex(SourceIndexFamily::Dictionary, limit) = capture
+            && let Some(FrameSelection::SourceIndex(source)) = &mut record.selection
+        {
+            if source.parent_bytes() <= limit - self.parent_bytes {
+                self.parent_bytes += source.parent_bytes();
+            } else {
+                source.parents = None;
+            }
+        }
         if let Some(index) = retained {
             self.frames[index] = record;
         } else {
@@ -320,13 +461,13 @@ impl SettledSelection {
         let mut summaries = Vec::new();
         let mut rows = Vec::new();
         let mut signatures = Vec::new();
-        for record in self.frames {
+        for mut record in self.frames {
+            record.keep_signatures(&mut signatures)?;
             let SelectionRecord {
                 segment,
-                position,
                 offset,
                 selection,
-                signatures: checks,
+                ..
             } = record;
             match selection {
                 Some(FrameSelection::Rows {
@@ -353,18 +494,7 @@ impl SettledSelection {
                         summary.bind(bytes, segment, offset as usize)?,
                     )?;
                 }
-                Some(FrameSelection::Units(_) | FrameSelection::StringIndex(_)) | None => {}
-            }
-            if !checks.is_empty() {
-                push(
-                    &mut signatures,
-                    FrameSignatures {
-                        segment,
-                        position: position as usize,
-                        offset: offset as usize,
-                        checks,
-                    },
-                )?;
+                _ => {}
             }
         }
         SummaryEvidence::authorize(&mut summaries, &signatures);
@@ -385,7 +515,8 @@ impl SettledSelection {
     ) -> Result<WholeSubstringRead<'a>, ReadFailure> {
         let mut evidence = Substrings::default();
         let mut signatures = Vec::new();
-        for record in self.frames {
+        for mut record in self.frames {
+            record.keep_signatures(&mut signatures)?;
             match record.selection {
                 Some(FrameSelection::Units(units)) => {
                     for (target, body) in units {
@@ -411,17 +542,6 @@ impl SettledSelection {
                 }
                 _ => {}
             }
-            if !record.signatures.is_empty() {
-                push(
-                    &mut signatures,
-                    FrameSignatures {
-                        segment: record.segment,
-                        position: record.position as usize,
-                        offset: record.offset as usize,
-                        checks: record.signatures,
-                    },
-                )?;
-            }
         }
         Ok(WholeSubstringRead::from_forward(
             audience,
@@ -429,6 +549,32 @@ impl SettledSelection {
             evidence,
             &signatures,
         ))
+    }
+
+    fn into_sources(
+        self,
+        limits: ReadLimits,
+        audience: &[u8],
+    ) -> Result<SourceIndexRead<'_>, ReadFailure> {
+        if self.frames.iter().any(|record| record.capacity_refused) {
+            return Ok(SourceIndexRead::from_evidence(audience, limits, Vec::new()));
+        }
+        let mut entries = Vec::new();
+        let mut signatures = Vec::new();
+        for mut record in self.frames {
+            record.keep_signatures(&mut signatures)?;
+            if let Some(FrameSelection::SourceIndex(index)) = record.selection {
+                let mut evidence = SourceEvidence::new(
+                    index.entry,
+                    record.offset as usize,
+                    index.verified.map(Cow::Owned),
+                );
+                evidence.forward_parents = index.parents;
+                push(&mut entries, evidence)?;
+            }
+        }
+        authorize(&mut entries, &signatures);
+        Ok(SourceIndexRead::from_evidence(audience, limits, entries))
     }
 }
 
@@ -438,9 +584,12 @@ impl SettledSelection {
         fragment_bytes: NonZeroUsize,
         limits: ReadLimits,
         signatures: SignatureInputs<'_>,
+        sealing: Option<&SealingInputs>,
         capture: Capture,
     ) -> Result<Self, ReadFailure> {
-        let mut stream = Stream::with_work(limits.second_generation, limits.work, signatures, None);
+        let mut stream =
+            Stream::with_work(limits.second_generation, limits.work, signatures, sealing)
+                .with_nesting_depth(limits.second_generation_nesting_depth);
         stream.omit_legacy_bytes();
         stream.capture_selection(capture);
 
@@ -451,8 +600,8 @@ impl SettledSelection {
                 if admission.is_ok() {
                     admission = match event {
                         Event::Opener(opener) => selection.opener(opener),
-                        Event::Fold(frame) => selection.frame(frame, false),
-                        Event::FoldReplaced(frame) => selection.frame(frame, true),
+                        Event::Fold(frame) => selection.frame(frame, false, capture),
+                        Event::FoldReplaced(frame) => selection.frame(frame, true, capture),
                         _ => Ok(()),
                     };
                 }
@@ -467,8 +616,8 @@ impl SettledSelection {
             if admission.is_ok() {
                 admission = match event {
                     EndEvent::Opener(opener) => selection.opener(opener),
-                    EndEvent::Frame(frame) => selection.frame(frame, false),
-                    EndEvent::Replaced(frame) => selection.frame(frame, true),
+                    EndEvent::Frame(frame) => selection.frame(frame, false, capture),
+                    EndEvent::Replaced(frame) => selection.frame(frame, true, capture),
                     _ => Ok(()),
                 };
             }
@@ -490,14 +639,37 @@ impl SettledSelection {
     }
 }
 
+pub(in crate::v2) fn read_source_indexes<'a>(
+    bytes: &'a [u8],
+    fragment_bytes: NonZeroUsize,
+    limits: ReadLimits,
+    signatures: SignatureInputs<'_>,
+    sealing: Option<&SealingInputs>,
+    audience: &'a [u8],
+    family: SourceIndexFamily,
+) -> Result<SourceIndexRead<'a>, ReadFailure> {
+    SettledSelection::read(
+        bytes,
+        fragment_bytes,
+        limits,
+        signatures,
+        sealing,
+        Capture::SourceIndex(
+            family,
+            limits.second_generation.payload.decoded_bytes_per_read,
+        ),
+    )?
+    .into_sources(limits, audience)
+}
+
 impl<'a> SummaryRead<'a> {
     /// Obtain reusable selection evidence from a completed forward read.
     ///
     /// The stream receives consecutive fragments of this exact immutable
     /// image, each limited to `fragment_bytes`. The final observation
     /// settles any held frame and reuses the signature checks from that
-    /// read. The stream applies the second-generation capacity and work
-    /// credit fields of `limits`. An incomplete or legacy read grants no
+    /// read. The stream applies the second-generation capacity, caller nesting
+    /// ceiling and work credits in `limits`. An incomplete or legacy read grants no
     /// selection evidence.
     ///
     /// # Errors
@@ -508,8 +680,15 @@ impl<'a> SummaryRead<'a> {
         limits: ReadLimits,
         signatures: SignatureInputs<'_>,
     ) -> Result<Self, ReadFailure> {
-        SettledSelection::read(bytes, fragment_bytes, limits, signatures, Capture::Summary)?
-            .into_summary(bytes, limits)
+        SettledSelection::read(
+            bytes,
+            fragment_bytes,
+            limits,
+            signatures,
+            None,
+            Capture::Summary,
+        )?
+        .into_summary(bytes, limits)
     }
 }
 
@@ -518,8 +697,8 @@ impl<'a> WholeSubstringRead<'a> {
     /// clear unit occurrences and the final observation's search evidence.
     ///
     /// An incomplete or legacy read grants no occurrence evidence. The stream
-    /// applies the second-generation capacity and work credit fields of
-    /// `limits`. Selection reuses the read's signature checks and binds to
+    /// applies the second-generation capacity, caller nesting ceiling and
+    /// work credits in `limits`. Selection reuses the read's signature checks and binds to
     /// the caller's authenticated `audience` label.
     ///
     /// # Errors
@@ -536,6 +715,7 @@ impl<'a> WholeSubstringRead<'a> {
             fragment_bytes,
             limits,
             signatures,
+            None,
             Capture::Substring,
         )?
         .into_substrings(bytes, limits, audience)

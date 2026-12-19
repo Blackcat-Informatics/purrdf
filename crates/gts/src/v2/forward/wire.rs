@@ -74,18 +74,20 @@ pub(super) struct ItemFramer {
     walk: Walk,
     first_map: Option<MapGeneration>,
     origin: u64,
+    nesting_depth: usize,
     identifier: Digest,
     identifier_length: usize,
     indefinite_identifier: Option<bool>,
 }
 
 impl ItemFramer {
-    pub(super) const fn new(offset: u64, origin: u64) -> Self {
+    const fn new(offset: u64, origin: u64, nesting_depth: usize) -> Self {
         Self {
-            framer: BoundedStructuralFramer::new(offset, crate::v2::NESTING_LIMIT),
+            framer: BoundedStructuralFramer::new(offset, nesting_depth),
             walk: Walk::Prefix { array: false },
             first_map: None,
             origin,
+            nesting_depth,
             identifier: [0; DIGEST_LENGTH],
             identifier_length: 0,
             indefinite_identifier: None,
@@ -93,8 +95,7 @@ impl ItemFramer {
     }
 
     pub(super) fn reset(&mut self, offset: u64) {
-        self.framer
-            .reset_with_limit(offset, crate::v2::NESTING_LIMIT);
+        self.framer.reset_with_limit(offset, self.nesting_depth);
         self.walk = Walk::Prefix { array: false };
         self.first_map = None;
         self.identifier_length = 0;
@@ -158,7 +159,7 @@ impl ItemFramer {
                             self.walk = Walk::Frame { index: 0 };
                             // The envelope array is depth one.
                             self.framer
-                                .reset_with_limit(self.offset(), crate::v2::NESTING_LIMIT - 1);
+                                .reset_with_limit(self.offset(), self.nesting_depth - 1);
                         } else {
                             self.walk = Walk::Other;
                         }
@@ -176,7 +177,7 @@ impl ItemFramer {
                 item_end = *index == FIELDS.len();
                 if !item_end {
                     self.framer
-                        .reset_with_limit(self.offset(), crate::v2::NESTING_LIMIT - 1);
+                        .reset_with_limit(self.offset(), self.nesting_depth - 1);
                 }
             }
             _ => {}
@@ -439,6 +440,7 @@ impl FrameCapture {
 #[derive(Debug)]
 pub(super) struct InputItem {
     framer: ItemFramer,
+    initial_nesting: InitialNesting,
     frame: Option<Box<FrameCapture>>,
     uncertain_span: Option<Box<SpanHistory<'static>>>,
     pub(super) prefix: KeptPrefix,
@@ -446,6 +448,22 @@ pub(super) struct InputItem {
     offsets: Option<Result<OffsetClaim, WireError>>,
     header: Option<Result<ElidedHeader, WireError>>,
     resync: Option<OversizedResync>,
+}
+
+/// A caller depth check for a possible initial v2 opener. Dispatch and
+/// recovery continue under the format bound until the opener is recognized.
+#[derive(Debug)]
+enum InitialNesting {
+    Disabled,
+    Pending(usize),
+    Checking(Box<OpenerDepth>),
+}
+
+#[derive(Debug)]
+struct OpenerDepth {
+    framer: BoundedStructuralFramer,
+    limit: usize,
+    cause: Option<StructuralError>,
 }
 
 #[derive(Debug)]
@@ -463,13 +481,28 @@ pub(super) enum SpanInclusion {
 
 impl InputItem {
     pub(super) const fn new(start: u64, stored_limit: u64) -> Self {
-        Self::starting_at(start, stored_limit, 0)
+        Self::starting_at(start, stored_limit, 0, crate::v2::NESTING_LIMIT)
     }
 
     /// An item at `start` in a stream whose first byte is at `origin`.
-    pub(super) const fn starting_at(start: u64, stored_limit: u64, origin: u64) -> Self {
+    pub(super) const fn starting_at(
+        start: u64,
+        stored_limit: u64,
+        origin: u64,
+        nesting_depth: usize,
+    ) -> Self {
+        let (framing_depth, initial_nesting) =
+            if start == origin && nesting_depth < crate::v2::NESTING_LIMIT {
+                (
+                    crate::v2::NESTING_LIMIT,
+                    InitialNesting::Pending(nesting_depth),
+                )
+            } else {
+                (nesting_depth, InitialNesting::Disabled)
+            };
         Self {
-            framer: ItemFramer::new(start, origin),
+            framer: ItemFramer::new(start, origin, framing_depth),
+            initial_nesting,
             frame: None,
             uncertain_span: None,
             prefix: KeptPrefix::new(start, stored_limit.saturating_add(RESYNC_MAX_BYTES as u64)),
@@ -478,6 +511,29 @@ impl InputItem {
             header: None,
             resync: None,
         }
+    }
+
+    pub(super) const fn nesting_depth(&self) -> usize {
+        self.framer.nesting_depth
+    }
+
+    pub(super) fn admit_initial_opener(&self) -> Result<(), crate::v2::ReadFailure> {
+        use crate::v2::ReadFailure;
+        use purrdf_lex::cbor::DecodeErrorKind;
+
+        if let InitialNesting::Checking(depth) = &self.initial_nesting
+            && let Some(cause) = &depth.cause
+        {
+            return Err(match cause.kind() {
+                DecodeErrorKind::Depth { .. } => ReadFailure::ItemDepth {
+                    limit: depth.limit,
+                    required: depth.limit + 1,
+                    cause: cause.clone(),
+                },
+                _ => ReadFailure::Framing(cause.clone()),
+            });
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -495,6 +551,19 @@ impl InputItem {
         predecessors: impl Fn() -> Predecessors,
         lengths: Option<Lengths<'_>>,
     ) -> Result<InputStep, crate::v2::ReadFailure> {
+        if let InitialNesting::Pending(limit) = self.initial_nesting
+            && let Some(&first) = bytes.first()
+        {
+            self.initial_nesting = if first >> 5 == purrdf_lex::cbor::head::ARRAY {
+                InitialNesting::Checking(try_boxed(OpenerDepth {
+                    framer: BoundedStructuralFramer::new(self.prefix.start(), limit),
+                    limit,
+                    cause: None,
+                })?)
+            } else {
+                InitialNesting::Disabled
+            };
+        }
         let mut consumed = 0;
         while consumed < bytes.len() {
             let at = self.framer.offset();
@@ -507,6 +576,11 @@ impl InputItem {
                 }
             };
             let part = &bytes[consumed..consumed + step.taken];
+            if let InitialNesting::Checking(depth) = &mut self.initial_nesting
+                && depth.cause.is_none()
+            {
+                depth.cause = depth.framer.advance(part).err();
+            }
             self.prefix.append(part)?;
             if let Part::Field(field) = step.part {
                 if self.frame.is_none() {
@@ -767,7 +841,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let mut walk = ItemFramer::new(0, 0);
+        let mut walk = ItemFramer::new(0, 0, crate::v2::NESTING_LIMIT);
         let mut at = 0;
         loop {
             let step = walk.advance(&bytes[at..]).unwrap();

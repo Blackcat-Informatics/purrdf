@@ -3,9 +3,9 @@
 
 # `purrdf-sparql-governors` — SPARQL 执行 governor profile
 
-[English](SPARQL-GOVERNOR-PROFILE.md) | 简体中文（profile v25）
+[English](SPARQL-GOVERNOR-PROFILE.md) | 简体中文（profile v26）
 
-**Profile 标识符：** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile 版本：** 25
+**Profile 标识符：** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile 版本：** 26
 
 本文中的各个值都可以从库中读取，而不只是出现在文档里：`purrdf_sparql_eval::GOVERNOR_PROFILE_ID`、`GOVERNOR_PROFILE_VERSION`、`GOVERNOR_PROFILE_DIGEST`、`GOVERNOR_CORPUS_DIGEST`、`CHARGE_SCHEDULE`、`STOP_POLL_FUEL`。使用方因此可以断言，自己链接的构建实现的正是所固定的 profile，而不必仅凭文档判断。
 
@@ -213,6 +213,8 @@
 
 完整结果报告查询生成的列。部分结果报告**实际求值**的算子分支的列。四个算子在这里有所不同：当 `JOIN`、`OPTIONAL`、`LATERAL` 或 `UNION` 的**左**分支截断时，只报告左分支的列。右分支刻意不求值：预算耗尽后启动新子树会允许无界工作，而 governor 不能这样做。本引擎在求值期间选择列**顺序**，因此不执行刚刚被拒绝的工作，就无法导出右分支的列。行本身不受影响，只是报告的列列表更窄；比较完整路径与部分路径列列表的调用方必须考虑这一点。
 
+即使后续分支无法提供界限，已经完成的 UNION 分支仍可证明结果前缀。合并结果时若工作区拒绝继续分配，可以保留第一个非空的已提交分支作为独立前缀。
+
 ### 7.3 `UPDATE` 在结构上没有部分结果分支
 
 `GovernedUpdateOutcome` 刻意不同于 `GovernedOutcome`。部分**修改**无法认证：若 `INSERT`／`DELETE` 只落地一半，却报告“预算耗尽”，那不是不完整结果，而是损坏的存储；之后每个查询都会确信地从中读取，因而这种损坏是隐蔽的。
@@ -258,7 +260,7 @@ governor 状态**仅属于一次操作**。每次执行都应创建一个：消�
 | 常量 | 值／读取方式 |
 |---|---|
 | `GOVERNOR_PROFILE_ID` | `purrdf-sparql-governors` |
-| `GOVERNOR_PROFILE_VERSION` | `25` |
+| `GOVERNOR_PROFILE_VERSION` | `26` |
 | `GOVERNOR_PROFILE_DIGEST` | 由内容导出，见下文 |
 | `STOP_POLL_FUEL` | `4093` |
 
@@ -267,7 +269,7 @@ governor 状态**仅属于一次操作**。每次执行都应创建一个：消�
 摘要是逐行编码原像的 SHA-256，以小写十六进制表示：先是 profile 标识符，再是版本，然后按表格顺序为 `CHARGE_SCHEDULE` 的每一项写入一行 `label\tcost`，每行均以 `\n` 结尾。标签不能包含制表符和换行，因此一项不会有多种编码，不同规则也不会得到同一编码。使用方仅凭本文即可重新计算：
 
 ```sh
-{ printf 'purrdf-sparql-governors\n25\n'
+{ printf 'purrdf-sparql-governors\n26\n'
   printf '%s\t1\n' algebra-node-entry committed-output-row bgp-candidate-quad \
     path-frontier-expansion row-expression-evaluation user-function-invocation \
     remote-request-issued remote-row-ingested update-mutated-quad \
@@ -276,7 +278,7 @@ governor 状态**仅属于一次操作**。每次执行都应创建一个：消�
     exists-probe-answered exists-definition-answered \
     exists-inner-solutions-consumed property-function-work native-function-work
 } | sha256sum
-# eeca9661a1161aa0f0f36da4d5fceef09d12b9ea09cbf3bd975296eab93e8a20
+# 94a3d18fae1a173b208dccdc5055d7e89220b5b12d048dca9635659ff479c050
 ```
 
 PurRDF 使用 `purrdf_hash::sha2::Sha256` 推导此标识。摘要计算不依赖宿主熵源，在包括 `wasm32-unknown-unknown` 在内的所有目标上均可复现。
@@ -360,6 +362,7 @@ sha256sum scripts/conformance-frozen/vectors-sparql-governors.sha256
 | **23** | 计费点名称和价格不变。逻辑 UDF 深度由调用方设置，普通查询和 `METERED` 默认限制为 32；`UNBOUNDED` 或显式取消策略移除此限制。挂起的函数和算子在堆上保留已准入的延续状态。应根据重新生成的语料证据重新测量临时内存及截断边界，并显式选择较大或无限深度来测量深递归。 |
 | **24** | 规则不变。`live-bytes` 加入受管控的维度：在 live-byte 上限下运行的原生预备 `SELECT`，按包含边界的上限准入其求值器工作区，涉及分配的工作按顺序执行，并报告已授予的峰值；触发是带类型的不完整结果。未设置 live-byte 上限的查询，其计费和触发位置与 v23 完全相同。应根据同一预备查询重复执行所报告的峰值来确定上限。 |
 | **25** | 计费规则不变。笛卡尔连接在准入每一行乘积结果前检查宿主的停止信号。中间单元格上限为无限时，受管控的 SELECT 游标可以在开始求值下一个 UNION 分支前交付已提交的行。 |
+| **26** | 计费规则不变。代数确定 UNION 合并后的列数时，受管控的 SELECT 游标按已提交行的到达顺序应用有限的中间单元格上限。后续工作耗尽 governor 时，已经完成的 UNION 分支仍可证明结果前缀。 |
 
 版本 **15** 保持计费规则不变。携带证据的 `EXISTS`／`NOT EXISTS` 求值原始主体，保留每个备选见证，以及归一化时可能丢失声明的代数节点。它不进入普通定义路径中合成的首次见证 `Slice`；节点进入与输出计费描述实际执行的主体。在两个固定的空属性函数用例中，答案、提供方调用、临时内存和输出计费不变，而 fuel 从 11 降为 10，因为不再进入一个合成节点。仅仅安装了但未使用的关系注册表，不会选择这条执行路径。应重新测量携带证据查询的 fuel 上限和停止截断点。
 
@@ -367,12 +370,12 @@ sha256sum scripts/conformance-frozen/vectors-sparql-governors.sha256
 
 版本递增不能直接当作无需迁移的升级。下面清单的每项，都涉及一个固定数字可能悄悄失去原有含义的情况：
 
-1. **重新读取 `GOVERNOR_PROFILE_VERSION`**，确认它现在为 `25`，即本节描述、下列步骤针对的版本；然后**重新读取 `GOVERNOR_PROFILE_DIGEST`**，确认它匹配预期采用的计费规则。如果摘要变化而版本未变，这个构建的声明就是不实的，必须拒绝，不能自行调和。
+1. **重新读取 `GOVERNOR_PROFILE_VERSION`**，确认它现在为 `26`，即本节描述、下列步骤针对的版本；然后**重新读取 `GOVERNOR_PROFILE_DIGEST`**，确认它匹配预期采用的计费规则。如果摘要变化而版本未变，这个构建的声明就是不实的，必须拒绝，不能自行调和。
 2. 针对自己的代表性查询，在 `QueryGovernors::METERED` 下**重新测量每个 fuel 上限**。旧版本设定的上限针对的工作，当前构建可能不再执行（v3、v11）、现在才执行（v4、v5、v6、v7、v8、v13），或改用不同顺序执行（v9、v11）。**也要重新测量中间单元格上限**：v11 携带传入列，并预测带传入绑定的执行及关系局部连接域。**也要重新测量临时内存上限**：v10 独立计算保留量，并立即检查具体身份分配；v13 对每次任意精度操作的工作字节作准入。应根据同一预备查询重复执行所报告的峰值来确定 `live-bytes` 上限（v24）。不要按比例缩放旧数字。
 3. **重新检查设在边界处或接近边界的上限。** 上限包含边界，因此过去恰好等于实测成本的上限可以完成；版本递增后可能差一个单位。
 4. **重新读取 `GOVERNOR_CORPUS_DIGEST`**，并针对链接的构建重新执行语料库。没有语料证据的 profile 版本只是声明，不是执行记录。
 5. 若 §6 变化，**重新检查同时触发的处理**：查询同时超过两个上限时，调用方观察到哪个 governor，也是本契约的一部分。
-6. **重新检查调用方定义的停止检查点。** profile v25 在笛卡尔乘积的行之间轮询。确定性信号可以在连接生成下一行前停止执行。
+6. **重新检查调用方定义的停止检查点。** 笛卡尔连接在生成行之间轮询。代数确定 UNION 合并后的列数时，游标可在首个超过中间单元格上限的行停止。
 7. **挂钟时间截止期限没有需要重新验证的固定结果**，因为原本就未对它作此类保证（§1）。不要把截止期限触发点变化当作回归。
 
 `answer-rows`、`intermediate-cells`、`scratch-bytes` 和 `remote-requests` 上限**通常**不受版本递增影响，因为它们计量结果而非事件；但“通常”不是保证，第 2 步的重新测量会同时覆盖它们，无须额外执行。
@@ -382,7 +385,7 @@ sha256sum scripts/conformance-frozen/vectors-sparql-governors.sha256
 | 字段 | 来源 |
 |---|---|
 | profile 标识符 | `purrdf_sparql_eval::GOVERNOR_PROFILE_ID` → `purrdf-sparql-governors` |
-| profile 版本 | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `25` |
+| profile 版本 | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `26` |
 | profile 摘要 | `purrdf_sparql_eval::GOVERNOR_PROFILE_DIGEST`（§10） |
 | 停止轮询间隔 | `purrdf_sparql_eval::STOP_POLL_FUEL` → `4093` |
 | 语料库摘要 | `purrdf_sparql_eval::GOVERNOR_CORPUS_DIGEST`（§11.1） |
