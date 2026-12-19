@@ -3,10 +3,9 @@
 
 # `purrdf-sparql-governors` — SPARQL 执行 governor profile
 
-[English](SPARQL-GOVERNOR-PROFILE.md) | 简体中文（profile v24）
+[English](SPARQL-GOVERNOR-PROFILE.md) | 简体中文（profile v25）
 
-**Profile 标识符：** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile 版本：** 24
-&nbsp;·&nbsp; **编辑：** Patrick Audley，Blackcat Informatics® Inc.
+**Profile 标识符：** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile 版本：** 25
 
 本文中的各个值都可以从库中读取，而不只是出现在文档里：`purrdf_sparql_eval::GOVERNOR_PROFILE_ID`、`GOVERNOR_PROFILE_VERSION`、`GOVERNOR_PROFILE_DIGEST`、`GOVERNOR_CORPUS_DIGEST`、`CHARGE_SCHEDULE`、`STOP_POLL_FUEL`。使用方因此可以断言，自己链接的构建实现的正是所固定的 profile，而不必仅凭文档判断。
 
@@ -259,7 +258,7 @@ governor 状态**仅属于一次操作**。每次执行都应创建一个：消�
 | 常量 | 值／读取方式 |
 |---|---|
 | `GOVERNOR_PROFILE_ID` | `purrdf-sparql-governors` |
-| `GOVERNOR_PROFILE_VERSION` | `24` |
+| `GOVERNOR_PROFILE_VERSION` | `25` |
 | `GOVERNOR_PROFILE_DIGEST` | 由内容导出，见下文 |
 | `STOP_POLL_FUEL` | `4093` |
 
@@ -268,7 +267,7 @@ governor 状态**仅属于一次操作**。每次执行都应创建一个：消�
 摘要是逐行编码原像的 SHA-256，以小写十六进制表示：先是 profile 标识符，再是版本，然后按表格顺序为 `CHARGE_SCHEDULE` 的每一项写入一行 `label\tcost`，每行均以 `\n` 结尾。标签不能包含制表符和换行，因此一项不会有多种编码，不同规则也不会得到同一编码。使用方仅凭本文即可重新计算：
 
 ```sh
-{ printf 'purrdf-sparql-governors\n24\n'
+{ printf 'purrdf-sparql-governors\n25\n'
   printf '%s\t1\n' algebra-node-entry committed-output-row bgp-candidate-quad \
     path-frontier-expansion row-expression-evaluation user-function-invocation \
     remote-request-issued remote-row-ingested update-mutated-quad \
@@ -360,6 +359,7 @@ sha256sum scripts/conformance-frozen/vectors-sparql-governors.sha256
 | **22** | 规则不变。`SECONDS` 按原样复制参数词法形式中的秒字段（`05.500`），而不呈现解析后的值，因此计入该字段的字节，不再计十进制呈现工作。一元加号按原样返回操作数项，不为该一元操作或呈现计费。计算出的十进制数若取整数值且超出内联表示，其呈现计费包含 `.0`，比以前多两个字节。即使答案不变，也应重新测量 fuel 和临时内存上限。 |
 | **23** | 计费点名称和价格不变。逻辑 UDF 深度由调用方设置，普通查询和 `METERED` 默认限制为 32；`UNBOUNDED` 或显式取消策略移除此限制。挂起的函数和算子在堆上保留已准入的延续状态。应根据重新生成的语料证据重新测量临时内存及截断边界，并显式选择较大或无限深度来测量深递归。 |
 | **24** | 规则不变。`live-bytes` 加入受管控的维度：在 live-byte 上限下运行的原生预备 `SELECT`，按包含边界的上限准入其求值器工作区，涉及分配的工作按顺序执行，并报告已授予的峰值；触发是带类型的不完整结果。未设置 live-byte 上限的查询，其计费和触发位置与 v23 完全相同。应根据同一预备查询重复执行所报告的峰值来确定上限。 |
+| **25** | 计费规则不变。笛卡尔连接在准入每一行乘积结果前检查宿主的停止信号。中间单元格上限为无限时，受管控的 SELECT 游标可以在开始求值下一个 UNION 分支前交付已提交的行。 |
 
 版本 **15** 保持计费规则不变。携带证据的 `EXISTS`／`NOT EXISTS` 求值原始主体，保留每个备选见证，以及归一化时可能丢失声明的代数节点。它不进入普通定义路径中合成的首次见证 `Slice`；节点进入与输出计费描述实际执行的主体。在两个固定的空属性函数用例中，答案、提供方调用、临时内存和输出计费不变，而 fuel 从 11 降为 10，因为不再进入一个合成节点。仅仅安装了但未使用的关系注册表，不会选择这条执行路径。应重新测量携带证据查询的 fuel 上限和停止截断点。
 
@@ -367,12 +367,12 @@ sha256sum scripts/conformance-frozen/vectors-sparql-governors.sha256
 
 版本递增不能直接当作无需迁移的升级。下面清单的每项，都涉及一个固定数字可能悄悄失去原有含义的情况：
 
-1. **重新读取 `GOVERNOR_PROFILE_VERSION`**，确认它现在为 `24`，即本节描述、下列步骤针对的版本；然后**重新读取 `GOVERNOR_PROFILE_DIGEST`**，确认它匹配预期采用的计费规则。如果摘要变化而版本未变，这个构建的声明就是不实的，必须拒绝，不能自行调和。
+1. **重新读取 `GOVERNOR_PROFILE_VERSION`**，确认它现在为 `25`，即本节描述、下列步骤针对的版本；然后**重新读取 `GOVERNOR_PROFILE_DIGEST`**，确认它匹配预期采用的计费规则。如果摘要变化而版本未变，这个构建的声明就是不实的，必须拒绝，不能自行调和。
 2. 针对自己的代表性查询，在 `QueryGovernors::METERED` 下**重新测量每个 fuel 上限**。旧版本设定的上限针对的工作，当前构建可能不再执行（v3、v11）、现在才执行（v4、v5、v6、v7、v8、v13），或改用不同顺序执行（v9、v11）。**也要重新测量中间单元格上限**：v11 携带传入列，并预测带传入绑定的执行及关系局部连接域。**也要重新测量临时内存上限**：v10 独立计算保留量，并立即检查具体身份分配；v13 对每次任意精度操作的工作字节作准入。应根据同一预备查询重复执行所报告的峰值来确定 `live-bytes` 上限（v24）。不要按比例缩放旧数字。
 3. **重新检查设在边界处或接近边界的上限。** 上限包含边界，因此过去恰好等于实测成本的上限可以完成；版本递增后可能差一个单位。
 4. **重新读取 `GOVERNOR_CORPUS_DIGEST`**，并针对链接的构建重新执行语料库。没有语料证据的 profile 版本只是声明，不是执行记录。
 5. 若 §6 变化，**重新检查同时触发的处理**：查询同时超过两个上限时，调用方观察到哪个 governor，也是本契约的一部分。
-6. **重新检查调用方定义的停止检查点。** v12 新增声明工作和冻结后的 UPDATE 检查点；即使每行 fuel 成本不变，确定性信号也可能在不同边界停止。
+6. **重新检查调用方定义的停止检查点。** profile v25 在笛卡尔乘积的行之间轮询。确定性信号可以在连接生成下一行前停止执行。
 7. **挂钟时间截止期限没有需要重新验证的固定结果**，因为原本就未对它作此类保证（§1）。不要把截止期限触发点变化当作回归。
 
 `answer-rows`、`intermediate-cells`、`scratch-bytes` 和 `remote-requests` 上限**通常**不受版本递增影响，因为它们计量结果而非事件；但“通常”不是保证，第 2 步的重新测量会同时覆盖它们，无须额外执行。
@@ -382,7 +382,7 @@ sha256sum scripts/conformance-frozen/vectors-sparql-governors.sha256
 | 字段 | 来源 |
 |---|---|
 | profile 标识符 | `purrdf_sparql_eval::GOVERNOR_PROFILE_ID` → `purrdf-sparql-governors` |
-| profile 版本 | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `24` |
+| profile 版本 | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `25` |
 | profile 摘要 | `purrdf_sparql_eval::GOVERNOR_PROFILE_DIGEST`（§10） |
 | 停止轮询间隔 | `purrdf_sparql_eval::STOP_POLL_FUEL` → `4093` |
 | 语料库摘要 | `purrdf_sparql_eval::GOVERNOR_CORPUS_DIGEST`（§11.1） |

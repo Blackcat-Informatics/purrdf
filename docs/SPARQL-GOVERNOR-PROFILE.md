@@ -3,9 +3,9 @@
 
 # `purrdf-sparql-governors` — SPARQL Execution Governor Profile
 
-English | [简体中文（profile v24）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
+English | [简体中文（profile v25）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
 
-**Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 24
+**Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 25
 
 Every value in this document is readable from the library rather than only from
 here — `purrdf_sparql_eval::GOVERNOR_PROFILE_ID`, `GOVERNOR_PROFILE_VERSION`,
@@ -587,7 +587,7 @@ next and produce an intermittent, essentially undiscoverable bug.
 | Constant | Value / how to read it |
 |---|---|
 | `GOVERNOR_PROFILE_ID` | `purrdf-sparql-governors` |
-| `GOVERNOR_PROFILE_VERSION` | `24` |
+| `GOVERNOR_PROFILE_VERSION` | `25` |
 | `GOVERNOR_PROFILE_DIGEST` | derived — see below |
 | `STOP_POLL_FUEL` | `4093` |
 
@@ -604,7 +604,7 @@ no entry encodes two ways and no two distinct schedules encode alike. A consumer
 therefore recompute it from this document alone:
 
 ```sh
-{ printf 'purrdf-sparql-governors\n24\n'
+{ printf 'purrdf-sparql-governors\n25\n'
   printf '%s\t1\n' algebra-node-entry committed-output-row bgp-candidate-quad \
     path-frontier-expansion row-expression-evaluation user-function-invocation \
     remote-request-issued remote-row-ingested update-mutated-quad \
@@ -762,6 +762,7 @@ increment it. That restraint is what makes the number worth pinning.
 | **22** | The schedule is unchanged. `SECONDS` copies the seconds field of its argument's lexical form as written (`05.500`) instead of rendering the parsed value, so it charges the bytes of that field and no decimal rendering work. Unary plus returns its operand term as written and charges nothing. The render charge of a computed whole decimal wider than the inline representation prices its `.0`, two bytes more than before. Remeasure fuel and scratch ceilings even when answers are unchanged. |
 | **23** | Charge labels and prices are unchanged. Logical UDF depth is caller-settable: ordinary queries and `METERED` default to 32; `UNBOUNDED` or explicit removal eliminates that limit. Suspended functions and operators retain admitted continuations on the heap. Remeasure scratch and truncation boundaries against the regenerated corpus, and explicitly select a larger or unlimited depth when measuring deep recursion. |
 | **24** | The schedule is unchanged. `live-bytes` joins the governed dimensions: a native prepared `SELECT` run under a live-byte ceiling admits its evaluator workspace against an inclusive ceiling, runs allocation-bearing work sequentially and reports the granted peak; a trip is a typed incomplete outcome. A query that sets no live-byte ceiling charges and trips exactly as under v23. Size a ceiling from the peak a repeat execution reports. |
+| **25** | The charge schedule is unchanged. Cartesian joins check the host stop signal before admitting each product row. Governed SELECT cursors can deliver committed UNION rows before starting the next arm when the intermediate-cell ceiling is unbounded. |
 
 Version **15** keeps the charge schedule unchanged. Evidence-bearing
 `EXISTS`/`NOT EXISTS` evaluates the original body, retaining every alternative
@@ -779,7 +780,7 @@ ceilings and stop cut points.
 A version bump is not a drop-in upgrade, and the list is short because each item is
 a thing a pinned number can silently stop meaning:
 
-1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `24` — the version
+1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `25` — the version
    this section describes, and the one every other step below re-verifies against —
    then **re-read `GOVERNOR_PROFILE_DIGEST`** and confirm it matches the schedule you
    intend to price against. If the digest moved but the version did not, the build is
@@ -801,9 +802,8 @@ a thing a pinned number can silently stop meaning:
    build. A profile version without corpus evidence is a claim, not a receipt.
 5. **Re-check any simultaneous-trip handling** if §6 moved: which governor a caller
    sees for a query that breaches two ceilings at once is part of this contract.
-6. **Re-check caller-defined stop checkpoints.** v12 adds declaration-work and
-   post-freeze UPDATE checkpoints; a deterministic signal can stop at a different
-   boundary even though every row fuel cost is unchanged.
+6. **Re-check caller-defined stop checkpoints.** Profile v25 polls between Cartesian
+   product rows. A deterministic signal can stop inside the join at the next row.
 7. **Nothing needs re-verifying for the wall deadline**, because nothing was
    guaranteed about it in the first place (§1). Do not treat a changed deadline trip
    point as a regression.
@@ -818,7 +818,7 @@ them at no extra cost.
 | Field | Source |
 |---|---|
 | profile id | `purrdf_sparql_eval::GOVERNOR_PROFILE_ID` → `purrdf-sparql-governors` |
-| profile version | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `24` |
+| profile version | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `25` |
 | profile digest | `purrdf_sparql_eval::GOVERNOR_PROFILE_DIGEST` (§10) |
 | stop-poll interval | `purrdf_sparql_eval::STOP_POLL_FUEL` → `4093` |
 | corpus digest | `purrdf_sparql_eval::GOVERNOR_CORPUS_DIGEST` (§11.1) |
