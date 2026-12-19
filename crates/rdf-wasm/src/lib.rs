@@ -100,7 +100,21 @@ mod dataset;
 pub mod entail;
 mod factory;
 mod fixed_state;
+mod gts_sources;
+mod gts_substrings;
+mod gts_summary;
 pub use fixed_state::FixedState;
+pub use gts_sources::{
+    GtsSourceIndexPlan, GtsSourceProbe, GtsSourceTerms, GtsStatementPattern, GtsStatementSelection,
+    select_gts_source_index, select_gts_statements,
+};
+pub use gts_substrings::{
+    GtsJoinedSubstringResult, GtsSubstringDecision, GtsSubstringPlan,
+    admit_gts_joined_substring_requests, admit_gts_substring_plan_requests,
+    admit_gts_substring_requests, probe_gts_substring_plans, probe_gts_substrings,
+    search_gts_joined_substrings,
+};
+pub use gts_summary::{GtsSummaryPlan, select_gts_summaries};
 pub mod geo;
 #[doc(hidden)]
 pub mod host;

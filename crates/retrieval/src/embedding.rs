@@ -181,6 +181,16 @@ fn canonical_digit(byte: u8) -> Option<u8> {
     }
 }
 
+impl purrdf_hash::error::StructuredError for EmbeddingError {
+    purrdf_hash::error_visit! {
+        Empty => "embedding-empty" {},
+        MalformedComponent { index, token } => "embedding-malformed-component" {
+            "index" => Unsigned(*index as u128),
+            "token" => Text(token),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{EmbeddingError, decode_embedding, encode_embedding};

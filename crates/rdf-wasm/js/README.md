@@ -375,6 +375,34 @@ ownership, and all limits. Complete examples are in
   decimals are exact at any length, where a JavaScript `number` keeps 53 bits; each
   returns `undefined` for an unmapped datatype, a lexical form outside its datatype's
   lexical space, or (comparison only) incomparable values.
+- `selectGtsSummaries(bytes, test, text, annotation, form, low, high, octets, segment,
+  heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds)` — for
+  one range, term or blank-node test, the covered frames of every admitted GTS segment
+  summary as `GtsSummaryPlan` objects. Each object holds the file-relative `segment`
+  ordinal and the fields `exclude`, `firstFrame`, `frameCount`, `kind`, `summaryId`
+  and `signer`. Frame positions are relative to the segment. Reuse a plan only
+  for the exact immutable bytes, test, registry, limits and trust inputs that
+  produced it. An unusable test operand gives a full scan. A refused read throws.
+- `admitGtsSubstringRequests` checks the element counts of the coordinate,
+  member flag, digest and literal length columns. It also checks the image and
+  literal byte counts against their transfer ceilings. It throws for invalid
+  or inconsistent dimensions, invalid ceilings or an exceeded limit.
+  `probeGtsSubstrings` performs this check automatically.
+- `probeGtsSubstrings` runs a batch of literal byte probes on one immutable
+  whole read under the supplied audience, read limits and signature inputs.
+  Each `BigUint64Array` coordinate row holds the segment, position, member,
+  decoded length and probe limit. Set the member flag to one for a verified
+  blob or chunk member of a clear pack and to zero for a standalone blob or
+  chunk frame.
+  The target digest and literal arrays concatenate the requests in
+  row order. Each owned `GtsSubstringPlan` exposes its requested coordinates,
+  decision, optional index and signer, scan coverage, decoded bytes accessed
+  at query time, and exact offsets. Call `free()` after consuming each result.
+  The package checks request column and literal lengths, `maxRequests`,
+  `maxLiteralBytes` and the encoded input limit before copying arrays into
+  WASM. The total decoded byte limit also bounds
+  cumulative exact scans, and `maxMatches` caps the
+  aggregate offsets. A read or limit refusal throws before returning results.
 - `shaclValidateToSarif(shapesTtl, dataNt, shapesBase?)` /
   `shaclEntail(shapesTtl, dataNt, shapesBase?)` — SHACL validation to a SARIF
   2.1.0 report and SHACL-AF `sh:rule` entailment, returned as a

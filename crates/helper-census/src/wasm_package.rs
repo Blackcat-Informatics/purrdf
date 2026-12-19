@@ -13,6 +13,30 @@ const CASES: &[(&str, &[&str])] = &[
         &["GTS dataset methods authenticate before publishing owned datasets"],
     ),
     (
+        "gts-summary.test.mjs",
+        &["selectGtsSummaries follows the frozen plans and refuses unreadable input"],
+    ),
+    (
+        "gts-sources.test.mjs",
+        &["GTS source plans preserve full-width coordinates and native read refusals"],
+    ),
+    (
+        "gts-statement-sources.test.mjs",
+        &["GTS statement probes keep nested operands after the Wasm arena wrapper is freed"],
+    ),
+    (
+        "gts-substrings.test.mjs",
+        &["GTS substring batches preserve BigInt targets and typed host refusals"],
+    ),
+    (
+        "gts-joined-substrings.test.mjs",
+        &["joined GTS substring columns preserve occurrence order across the WASM boundary"],
+    ),
+    (
+        "gts-substring-plans.test.mjs",
+        &["GTS substring plans enforce the frozen encoded decision grant through WASM"],
+    ),
+    (
         "reasoning-positive-host.test.mjs",
         &["positive world proofs preserve frozen native bytes and retained cause handles"],
     ),
@@ -53,6 +77,10 @@ const CASES: &[(&str, &[&str])] = &[
     (
         "canonicalization-host-error.test.mjs",
         &["isomorphic refusal crosses the wasm boundary as a JavaScript Error"],
+    ),
+    (
+        "codec-native-cause.test.mjs",
+        &["an unusable base IRI exposes the native IRI error's fields"],
     ),
     (
         "shacl_tools.test.mjs",
@@ -154,6 +182,10 @@ const CASES: &[(&str, &[&str])] = &[
     (
         "fixed-state.test.mjs",
         &["fixed state 64-bit fields cross the host boundary exactly as BigInt"],
+    ),
+    (
+        "fixed-state-native-cause.test.mjs",
+        &["a refused host value keeps its structured fields in the native cause"],
     ),
     (
         "trap-poison.test.mjs",

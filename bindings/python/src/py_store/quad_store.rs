@@ -132,7 +132,7 @@ impl PyQuadStore {
         match self.inner.create_named_graph(rdf_term_to_value(&graph)) {
             Ok(_) => Ok(()),
             Err(error) if silent && error.code == "rdf-ir-graph-already-exists" => Ok(()),
-            Err(error) => Err(presentation::value_error(
+            Err(error) => Err(presentation::native_value_error(
                 format!("{}: {error}", error.code),
                 &error,
             )),
@@ -462,7 +462,7 @@ impl PyQuadStore {
                         governors,
                     )
                     .map_err(|e| {
-                        presentation::value_error(format!("query evaluation error: {e}"), &e)
+                        presentation::native_value_error(format!("query evaluation error: {e}"), &e)
                     })
             });
             let (outcome, _) = presentation::observed_result(py, capture, outcome)?;
@@ -809,7 +809,10 @@ impl PyQuadStore {
                         ),
                     )
                     .map_err(|e| {
-                        presentation::value_error(format!("update evaluation error: {e}"), &e)
+                        presentation::native_value_error(
+                            format!("update evaluation error: {e}"),
+                            &e,
+                        )
                     })?;
                 Ok::<_, PyErr>(dataset)
             });
@@ -953,7 +956,10 @@ impl PyQuadStore {
                         governors,
                     )
                     .map_err(|e| {
-                        presentation::value_error(format!("update evaluation error: {e}"), &e)
+                        presentation::native_value_error(
+                            format!("update evaluation error: {e}"),
+                            &e,
+                        )
                     })?;
                 Ok((outcome, dataset))
             });
@@ -1085,7 +1091,7 @@ impl PyQuadStore {
         let native = format.to_native();
         py.detach(|| {
             dump_quads_with_loss(&self.collect_all_quads(), &self.declared_graphs(), native)
-                .map_err(|e| presentation::value_error(format!("dump error: {e}"), &e))
+                .map_err(|e| presentation::native_value_error(format!("dump error: {e}"), &e))
         })
     }
 }
@@ -1298,7 +1304,7 @@ impl PyQuadStore {
                     engine.query_with_options_view(&*dataset, request, &options)
                 };
                 result.map_err(|e| {
-                    presentation::value_error(format!("query evaluation error: {e}"), &e)
+                    presentation::native_value_error(format!("query evaluation error: {e}"), &e)
                 })
             });
             let receipt = capture

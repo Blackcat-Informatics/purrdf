@@ -9,7 +9,7 @@ use purrdf_lex::cbor::{
 };
 
 use crate::v2::header::{ResyncMarker, forward_place, forward_tail};
-use crate::v2::{NESTING_LIMIT, PayloadBudget, RESYNC_MAX_BYTES};
+use crate::v2::{PayloadBudget, RESYNC_MAX_BYTES};
 
 const PREFIX_FIELDS: u8 = 5;
 const ALL_FIELDS: u8 = 8;
@@ -124,13 +124,14 @@ pub(super) struct CompleteRun {
     following_start: u64,
     remaining_items: u64,
     initial_items: u64,
+    nesting_depth: usize,
     first: bool,
     witness_end: Option<u64>,
     cursor: Option<BoundedStructuralFramer>,
 }
 
 impl CompleteRun {
-    pub(super) const fn new(failed_end: u64, remaining_items: u64) -> Self {
+    pub(super) const fn new(failed_end: u64, remaining_items: u64, nesting_depth: usize) -> Self {
         Self {
             failed_end,
             scan_end: failed_end.saturating_add(RESYNC_MAX_BYTES as u64),
@@ -138,9 +139,10 @@ impl CompleteRun {
             following_start: failed_end,
             remaining_items,
             initial_items: remaining_items,
+            nesting_depth,
             first: true,
             witness_end: None,
-            cursor: Some(BoundedStructuralFramer::new(failed_end, NESTING_LIMIT)),
+            cursor: Some(BoundedStructuralFramer::new(failed_end, nesting_depth)),
         }
     }
 
@@ -161,7 +163,7 @@ impl CompleteRun {
             return None;
         }
         let bytes = held.get(usize::try_from(start.checked_sub(held_start)?).ok()?..)?;
-        let mut cursor = BoundedStructuralFramer::new(start, NESTING_LIMIT);
+        let mut cursor = BoundedStructuralFramer::new(start, self.nesting_depth);
         match cursor.advance(bytes) {
             Ok(StructuralAdvance::Complete(_)) if cursor.offset() <= self.position => {
                 Some(cursor.offset())
@@ -201,6 +203,7 @@ impl CompleteRun {
             following_start: self.following_start,
             remaining_items,
             initial_items: next.initial_items,
+            nesting_depth: next.nesting_depth,
             first: false,
             witness_end: next.witness_end,
             cursor: self.cursor,
@@ -243,7 +246,7 @@ impl CompleteRun {
     pub(super) fn hold_witness(&mut self, end: u64, delimitable: bool) {
         debug_assert!(self.first && self.position == self.failed_end && end > self.position);
         self.position = end;
-        self.cursor = delimitable.then(|| BoundedStructuralFramer::new(end, NESTING_LIMIT));
+        self.cursor = delimitable.then(|| BoundedStructuralFramer::new(end, self.nesting_depth));
         if delimitable {
             self.following_start = end;
             self.witness_end = Some(end);
@@ -487,7 +490,7 @@ mod tests {
         let mut hash = past;
         hash.update(&bytes[..failed]);
         for width in [1, 21, bytes.len()] {
-            let mut run = CompleteRun::new(failed_end as u64, 3);
+            let mut run = CompleteRun::new(failed_end as u64, 3, crate::v2::NESTING_LIMIT);
             let mut budget = PayloadBudget::new(PayloadCapacity {
                 decoded_bytes_per_read: 4114,
                 ..ReadCapacity::default().payload
@@ -542,7 +545,7 @@ mod tests {
             assert_eq!(budget.charged(), 4114);
             assert_eq!(run.decision(false), RunDecision::Waiting);
         }
-        let mut stopped = CompleteRun::new(failed_end as u64, 1);
+        let mut stopped = CompleteRun::new(failed_end as u64, 1, crate::v2::NESTING_LIMIT);
         let witness = Item::first(&bytes[failed_end..]).unwrap().unwrap();
         let (taken, outcome) = stopped.advance(&bytes[failed_end..]);
         outcome.unwrap();
@@ -571,9 +574,9 @@ mod tests {
         // One complete item, then an item nested past the limit in the same
         // call: the complete item is consumed, the nested item is not.
         let mut bytes = vec![0x00];
-        bytes.extend(std::iter::repeat_n(0x81, NESTING_LIMIT + 1));
+        bytes.extend(std::iter::repeat_n(0x81, crate::v2::NESTING_LIMIT + 1));
         bytes.push(0x00);
-        let mut run = CompleteRun::new(2, u64::MAX);
+        let mut run = CompleteRun::new(2, u64::MAX, crate::v2::NESTING_LIMIT);
         let (consumed, outcome) = run.advance(&bytes);
         assert_eq!(consumed, 1);
         assert!(matches!(
@@ -588,7 +591,7 @@ mod tests {
         let mut witness = vec![0x59, 0x20, 0x00];
         witness.resize(8195, 0);
         witness.push(0);
-        let mut run = CompleteRun::new(44, 4);
+        let mut run = CompleteRun::new(44, 4, crate::v2::NESTING_LIMIT);
         let (taken, outcome) = run.advance(&witness[..4096]);
         outcome.unwrap();
         assert_eq!(taken, 4096);
@@ -599,7 +602,7 @@ mod tests {
         assert_eq!(run.decision(false), RunDecision::Scan);
         assert_eq!(run.remaining_items(), 3);
 
-        let mut short = CompleteRun::new(44, 4);
+        let mut short = CompleteRun::new(44, 4, crate::v2::NESTING_LIMIT);
         let lead = [0];
         let (taken, outcome) = short.advance(&lead);
         outcome.unwrap();
@@ -617,7 +620,7 @@ mod tests {
         // The same marker at offset two is admitted only if its start is
         // inside the failed run, even when its body extends into lookahead.
         for (failed_end, expected) in [(2, None), (3, Some(2))] {
-            let mut run = CompleteRun::new(failed_end, u64::MAX);
+            let mut run = CompleteRun::new(failed_end, u64::MAX, crate::v2::NESTING_LIMIT);
             run.advance(&bytes[failed_end as usize..]).1.unwrap();
             let (_, found) = run
                 .scan(

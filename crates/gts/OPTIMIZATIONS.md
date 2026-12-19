@@ -36,6 +36,103 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   opaque items its predecessor read instead of reading them again. Every
   decision is made at the same input position, so events and results are
   unchanged.
+- **Summary comparison from retained facts.** A registry 3 whole or forward
+  read keeps one fact per ordinary frame of a segment, recording its kind and
+  whether the frame folded. The read retains the decoded rows of clear row
+  frames. A segment summary is judged against those facts in one read. The cost is the retained rows of one segment,
+  released with the segment. Inline values are retained by wire definition
+  so a range check visits only its covered quads. The membership comparison
+  reuses term and annotation digests across intervals. A single recorded
+  position tells whether an earlier opaque frame prevents comparison.
+  A registry earlier than 3 retains no summary inputs.
+- **String index comparison without a second read.** A registry 3 whole read
+  records, for each blob, chunk and pack member, its name and length, and tests
+  every key of the unit it names against the filter in place, with no key set
+  allocated. The forward read records the position and type of the direct
+  payload and the checked range of each verified unit, including pack members
+  and units reached through stored references. String-index comparison
+  resolves those ranges through the same direct payload store as stored
+  references. After comparing an admitted index, the forward read drops
+  occurrence metadata through the index's target in position and member order.
+  It retains later pack members and keeps direct payloads available through
+  segment end. Substring selection copies the clear units it captures for the
+  completed result. The read's decoded byte limit bounds the direct payload
+  backing. A refused allocation returns an error.
+- **Source index comparison from retained records.** In a registry 3 forward
+  read, each admitted row frame records its column and run boundaries and
+  original dictionary scope. Summary and source-index comparisons walk the
+  verified payload from the direct store without retaining a second row
+  buffer. The forward store keeps at most one comparison record for each
+  admitted binding, suppression, term definition or blob declaration.
+  The item and decoded-byte limits bound the number of records. Unavailable
+  comparison records leave the corresponding claims unverified. The reader
+  releases these records at segment end. A frame decided at the end of the
+  input can resolve its terms through the settled prefix.
+- **Source selection from settled reads.** The binding, statement, suppression,
+  adjacency, dictionary and typed value selectors retain at most one
+  directory entry per admitted index of the selected family. Whole reads
+  borrow verified posting payloads from the immutable image. Forward reads
+  own the payloads used in verified comparisons, including after link healing
+  or replay. The item and decoded-byte limits bound this retained evidence.
+  Incomplete forward framing or a read-wide decoded or formed capacity
+  refusal withholds the directory. A caller nesting limit below the wire
+  limit is a typed read failure. Probes use retained evidence without
+  reading source frame bodies or checking signatures again.
+  External term probes admit each reachable definition once against the
+  decoded size limit. Cached subtree heights check the nesting limit at
+  each occurrence, including terms shared across query fields. The digest walk
+  reuses component digests and borrows literal annotations from the query. Posting
+  comparison and selection share tuple encoders. Suppression tuples stream
+  into the digest and the same encoder measures their decoded charge.
+  A prepared statement read retains admitted reifier and annotation
+  occurrences and their suppression verdicts. Each selection walks the
+  retained directory once, reads signed postings in physical row order and
+  intersects only the covered ranges. It computes each admitted probe key
+  once per segment, where blank-node operands are scoped.
+  The exact matcher visits the remaining occurrences, including gaps in
+  coverage, and joins by resolved reifier. Visible selection discards
+  suppressed rows before the join. Whole selection keeps their original
+  counts and verdicts.
+  Dictionary probes retain every physical alias of a definition and the
+  locations of immediate parents and residual definitions. Selection retains
+  matching and residual locations within the caller's location limit.
+  For ancestor selection, each read keeps only verified physical triple
+  mappings and the terms reachable from them. The decoded read limit caps
+  the logical size of retained parent evidence. In a forward read, one
+  candidate can use an additional allowance of that size while its final
+  frame verdict is pending. When the verdict replaces an earlier record,
+  its earlier charge is released before admitting the candidate. If the
+  candidate does not fit, ancestor lookup scans and direct lookup can still
+  use the verified postings. An allocator refusal while preparing a
+  candidate returns an error. The forward read copies each index's reachable
+  terms from its comparison arena, including terms from an earlier
+  dictionary prefix. Term handles stay local to that index.
+  The walk visits each parent identity once, keeps its physical aliases, and
+  charges each posting lookup against the shared payload limit.
+  Typed value probes admit the encoded range before deriving ordered keys.
+  Typed value comparison hashes each covered octet value once per index and
+  retains a posting for every physical definition of that value.
+  Selection includes residual definitions and keeps octet digests as candidates
+  for exact byte comparison.
+  A verified claim with no qualifying signature can prioritize those
+  locations. A sealed,
+  unverified or unavailable comparison leaves the full interval eligible for
+  scanning.
+- **Unit filters built once.** A unit's membership filter is built by peeling
+  from the keys of the unit with a fixed seed and integer-only geometry, so
+  the same unit gives the same filter bytes on every target.
+- **Summary selection skips row bodies.** `SummaryRead` retains one record
+  per verified row frame when requested by a whole read or a final forward
+  observation. A completed read attaches the first qualifying signer to
+  each summary in one pass through its signature checks. The filtered
+  graph scan binds the summary to the original immutable image and checks
+  row placement against the closing index. The stored row counts advance
+  the graph directory without fetching excluded row bodies. A remaining
+  reference into the excluded interval requires a full scan. Membership
+  evidence borrows the stored payload and records the filter's extent.
+  A comparison releases its decoded compressed payload before the next
+  summary. Probing a verified, trusted compressed membership candidate
+  decodes at most 65,536 bytes into temporary storage.
 
 ## Opt-in
 
@@ -49,17 +146,26 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Write a log | `writer::Writer` (`add_quads`, `add_blob_owned`, `add_blob_transformed`, `into_bytes`) |
 | Write a stream to a sink | `v2::SegmentWriter::new(sink)` (also `new_with_parity`, `new_live`) |
 | Compress live generation 2 frames | `v2::SegmentWriter::new_live(sink)?.compressed(v2::FrameCompression::level(3)?)` (also on `new`, `new_with_parity`) |
+| Close a direct blob with selected content indexes | `v2::write_indexed_blob_segment` accepts blob compression and parity choices and derives the requested substring and declaration indexes. The index frames use plain storage. |
+| Author indexes for packed units | `SegmentWriter::add_pack` returns the ordinary frame position and the member digests in input order. Use these with `UnitFilter::for_unit` for blob and chunk members, and with `blob_declaration_key` for blob members. A structural writer retains one entry per packed unit, including identical digests, and allocates a temporary list to sort the entries at close. |
+| Build a substring filter for a repeated payload | `UnitFilter::for_unit` retains distinct keys and sorts them before construction. Probing still charges every gram occurrence. |
+| Plan a batch of substring probes on one completed read | `WholeSubstringRead::probe_plans` reuses the verified occurrence evidence. It charges each decision's encoded byte length without serializing the record or scanning the occurrence body. |
+| Search verified clear units in one immutable image | `v2::WholeSubstringRead` retains the decoded blob and chunk bodies for standalone, compressed, referenced and packed occurrences. It borrows the admitted plain filters, shares a verified chunk body with recipe rebuilding, and can reuse equal packed chunk bytes across occurrences. An authenticated exclusion skips body access during a query. |
+| Search after fragmented input | `WholeSubstringRead::read_forward` captures verified clear unit bodies and admitted filters during the normal forward pass and settles them at end of input. It retains an additional copy of a captured body while the forward reader can still use that body to compare an index. |
+| Scan joins across verified clear units | `WholeSubstringRead::search_joined` accepts exact targets in the caller's logical order, including repeats. It resolves all targets before emitting results and carries one exact matcher across the unit bodies without concatenating them. `search_joined_visiting` allows a caller to refuse the scan before bytes are inspected or stop at the first offset beyond an output ceiling. |
 | Append rows over a repeating vocabulary | `v2::SegmentWriter::new_live(sink)?.with_term_table(v2::TermTableBound::new(terms, bytes))?`, then `intern_term` and `add_lines` |
 | Close an incrementally written segment with an index | `v2::SegmentWriter::new_indexed(sink)?` (also `new_indexed_with_parity`, `new_indexed_live`), append, then `close_indexed(limit, &mut capacity)`; sparse `read_range` then serves it |
+| Skip attested row intervals in a closed segment | Complete `SummaryRead::read` or `SummaryRead::read_forward` with the original image and signature inputs, then call `scan` with a `SummaryGraphQuery`. |
 | Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | List the segments and frames of a large unindexed generation 2 file | `v2::forward::walk_structure(&mut source, length, capacity, emit)`: heads and identifiers only, payloads skipped by seek |
-| Store repeated payloads once in a generation 2 segment | `v2::SegmentWriter::new_reusing(sink, v2::PayloadReuse::new(entries, bytes))?` (or `reusing_payloads` before the first frame, on a registry 3 opener); `.with_filter(bytes)` adds a blocked Bloom filter within a byte budget of at least 64 bytes; `reuse_counters()` reports offered, lookups, reused, collisions and not-indexed frames |
+| Store repeated payloads once in a generation 2 segment | `v2::SegmentWriter::new_reusing(sink, v2::PayloadReuse::new(entries, bytes))?` (or `reusing_payloads` before the first frame, on a registry 3 opener). `.with_filter(budget)` reserves space within `bytes` for a blocked Bloom filter. `.with_filter_reservation(budget)` keeps the same insertion limit with filter lookups disabled. `reuse_counters()` reports offered, lookups, reused, collisions and not-indexed frames. |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Larger `zstd-rsyncable` units or window | `Writer::set_rsyncable_layout(RsyncableLayout::default().with_unit(n)?.with_window_log(w)?)` (also on `StreamWriter`; `codec::encode_chain_with_layout`; `MediumPlan::rsyncable_layout` in `purrdf-rdf`) |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
 | Index for random access | `Writer::add_index`, `add_index_with_mmr` |
 | Write a canonical segment from a fold | `v2::write_canonical_segment(&fold, &references, &[v2::CanonicalBlob::stored(bytes, media)], v2::FrameCompression::level(12)?, limit, &mut capacity, sink)` (one labelling pass; no read) |
 | Compact a read at a chosen zstd level | `v2::compact_with(&graph, profile, v2::FrameCompression::level(n)?, limit, &mut capacity, sink)`; `v2::compact` is the level-12 form |
+| Catalogue and reconcile sealed rolls | `v2::roll_set::CatalogueWriter::append_sealed` and `rebuild_catalogue` derive the receipt and event bounds from each unit's checked whole fold. The writer stages one catalogue segment before each append. The holder procedure requests whole-fold labelling for content bindings. |
 
 ```rust,ignore
 use purrdf_gts::reader::{GtsReadLimits, ReadOptions, read_with_limits};
@@ -101,11 +207,12 @@ explicit trusted-input choice.
   each payload of at least 64 bytes that saves more than 16 bytes as one
   independent zstd frame; parity frames and empty payloads stay plain, and the
   segment reads to the same fold and the same frame identifiers as its plain
-  equivalent. One compressor and its output buffer live as long as the writer,
-  so a frame costs its compression work, not a rebuilt match finder. On the
-  `gts_v2_live_compression` bench (4,000 log lines of about 150 bytes, 592 KB of
-  payload, about 117 bytes of envelope and parity per frame) the whole segment
-  is 1,062,373 bytes plain, 858,192 at level 1 and 3, 858,065 at level 6 and 12,
+  equivalent. One compressor and its output buffer live as long as the writer.
+  A writer with a `Send` sink can move between threads with that workspace
+  intact. The `gts_v2_live_compression` bench uses 4,000 log lines of about
+  150 bytes, with 592 KB of payload and about 117 bytes of envelope and parity
+  per frame. The whole segment is 1,062,373 bytes plain, 858,192 at levels 1
+  and 3, 858,065 at levels 6 and 12,
   and 852,883 at level 19, so short records leave a level choice little to gain;
   larger records gain more. Writer time on a loaded host (report-only): plain
   11 ms, level 1 32 ms, level 3 34 ms, level 6 36 ms, level 12 42 ms, level 19
@@ -276,10 +383,12 @@ explicit trusted-input choice.
   writer also holds the open span, up to four MiB, until close. `close_indexed`
   writes held-back definitions, a commit unless the last frame is one, then the
   index, the final span's parity frame, `offsets` and the locator, in that
-  order. Only RDF frames, whole-blob frames, external blob declarations and commits
-  are accepted; other frame types are refused before they are written. A writer
-  that does not need a closing index uses `new`, `new_with_parity` or `new_live`
-  and keeps no mirror.
+  order. The full writer accepts RDF frames, whole blobs, external blob
+  declarations, summaries, string and source indexes, and commits. A
+  structural closing writer also accepts packs and writes no fold claim.
+  Both refuse uncovered content before writing it. A writer that does not
+  need a closing index uses `new`, `new_with_parity` or `new_live` and keeps
+  no mirror.
 - **Process blobs through the reader.** `BlobContent::reader` reads a payload
   without concatenating its chunks.
 - **Snapshot page sizes.** `benches/v2_native_snapshot.rs` records writer
@@ -298,32 +407,39 @@ reference) by frame type and the first 8 bytes of its payload digest. It
 compares the full bytes before it writes a reference in place of the payload,
 and writes the frame in full on any key collision.
 
-The index is bounded by `PayloadReuse::new(entries, bytes)`: at most `entries`
-distinct payloads whose copies hold at most `bytes` bytes. Past either bound a
-frame is written directly and counted as not indexed, never refused; a frame
-written between a payload's preparation and its insertion, such as a cadence
-commit, can fill the bound, and the payload is then not indexed. The table
-also reserves one slot per entry, and the filter holds its own bytes. Neither
-is charged against `bytes`, so neither changes which payloads are indexed.
-`reuse_retained` reports the copies with the table slots as `index_bytes`
-and the filter as `filter_bytes`; the whole retained cost is their sum.
+The index admits at most `entries` distinct payloads under
+`PayloadReuse::new(entries, bytes)`. The copy limit is `bytes` minus any
+filter reservation. The writer stores a frame in full and counts it as not
+indexed if either limit is reached during preparation or at insertion, when
+an intervening frame such as a cadence commit may have taken room. The
+table's slots are outside the copy and filter budget. `reuse_retained`
+reports the copies and table slots as `index_bytes` and the actual filter
+allocation as `filter_bytes`. Their sum is the full retained cost.
 
-`with_filter(budget)` adds a cache-blocked Bloom filter consulted before each
-lookup of a repeat. Each payload sets its bits inside one 64-byte block, so a test
-reads one cache line. The filter takes the smallest power-of-two block count
-whose best hash count meets `FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry
-bound, capped by the budget and the byte bound; `filter_layout` reports the
+`with_filter(budget)` adds a blocked Bloom filter consulted before the
+index lookup for each eligible payload. A negative answer skips that
+lookup. The writer checks the table before inserting a written frame, to
+preserve the first candidate for its key. The filter mixes the frame type and
+digest prefix used by the index and probes one aligned 64-byte block. It takes
+the smallest power-of-two block count whose best hash count meets
+`FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry bound, capped by the filter
+budget and the byte bound. `filter_layout` reports the
 chosen bytes, hash count and expected false-positive rate. A positive answer
 for an absent payload costs one index probe and is counted as
-`filter_false_positives`. Because the filter's bytes are held beside the
-copies rather than charged against their bound, enabling it never changes
-which payloads are indexed or any output byte. The filter is off by default
-because it only pays when most payloads are unique.
+`filter_false_positives`. Use `with_filter_reservation(budget)` to charge the
+same planned bytes against the copy limit with zero filter allocation and
+unchanged output. The default has zero reservation. Keep filter lookups
+disabled for mostly repeated input, where the writer spends more time
+consulting the filter than it saves in index probes.
 
 The report-only bench `v2_payload_reuse` writes a log of 20,000 records
-(2,400,467 payload bytes; three in four repeat one of 231 status lines) on a
-live writer. Measured on an AMD Ryzen AI MAX+ 395 (32 threads), `bench`
-profile; write times are the central estimate over 100 samples:
+(2,400,467 payload bytes, with three in four drawn from 231 repeated status
+lines) on a live writer. It gives both compressed reuse variants the same
+64 KiB reservation within a 64 MiB bound, for a copy limit of 63.9375 MiB.
+The earlier measurements below used a separate filter allowance outside the
+64 MiB copy budget. They were collected on an AMD Ryzen AI MAX+ 395
+(32 threads) using the `bench` profile. Write times are the central
+estimates over 100 samples.
 
 | Writer | Stored bytes | Reused | Index bytes | Peak working bytes | Write time |
 |---|---|---|---|---|---|
@@ -333,12 +449,13 @@ profile; write times are the central estimate over 100 samples:
 | reuse and zstd | 3,026,363 | 14,769 | 734,994 | 5,298,259 | 92.4 ms |
 | reuse, zstd and a 64 KiB filter | 3,026,363 | 14,769 | 734,994 | 5,363,795 | 106.5 ms |
 
-Reuse sends 448,274 bytes through the compressor in place of 2,400,467. The
-filter, capped at 64 KiB with five hashes, plans an expected false-positive
-rate of 2.31% at its entry bound of 65,536. It answered all 5,231 unique
-payloads without the lookup of a repeat, with no false positive (the
-probes that guard indexing each written frame are still counted), but did not shorten the
-write on this mostly repeated input.
+The bench in test mode on x86-64 reports 25,231 index probes with only the
+reservation and 20,000 with the filter. Both variants send 448,274 bytes
+through the compressor and retain 734,994 index bytes. The active filter
+retains 65,536 bytes and reports zero false positives on the fixture. Its
+five-hash layout has an expected false-positive rate of 2.31% at the
+65,536-entry bound. The timing above shows the cost of consulting the
+filter on this mostly repeated input.
 
 Reading costs more allocation: the reader keeps direct payload
 bytes until the end of their segment so a reference can resolve (borrowed for a

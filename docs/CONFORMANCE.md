@@ -27,6 +27,170 @@ the portable and AES trials together. Both targets require every named case
 to execute. Hosted CI runs portable qualification on x86-64 and Arm, and
 both functions on AES-enabled Arm.
 
+## GTS v2 work-credit comparison
+
+The registry 3 work-credit runner consumes the pinned supplier jobs for
+forward fragmentation and pending signatures. It feeds each case twice,
+using the widest chunk that preserves the observation points and using
+one-byte chunks. It records the debits, ordered arrivals, terminal stops
+and encoded reports from the native reader. The nested runner observes the
+separate PF-bundle work-credit operations. The sealed-forward and
+cancellation probes reuse frozen whole-read inputs under a forward
+invocation and write a separate observation file. They use a registry 3
+reader on sealed input with a registry 2 segment and cancellation input
+with a registry 1 segment. See the
+[pinned GTS conformance handbook](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/GTS-CONFORMANCE.md).
+
+Use the checker and corpus at that specification revision. Set `GTS` to
+the absolute path of the supplier checkout and `OUT` to a fresh directory
+under the PurRDF checkout's `.stage/`. Verify the selected inputs and build
+the native job list.
+
+```sh
+for name in stream-budget-fragmentation stream-pending-signature-budget
+do
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+    --entry "P7/$name.json" --verify
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+    --entry "P7/$name.json" --list > "$OUT/$name.jobs.jsonl"
+done
+cat "$OUT/stream-budget-fragmentation.jobs.jsonl" \
+  "$OUT/stream-pending-signature-budget.jobs.jsonl" > "$OUT/forward-jobs.jsonl"
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry P7/read__budget__sealed-example.json --verify
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry P7/read__budget__cancelled.json --verify
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry PF-bundle/work.json --verify
+```
+
+Run the observers from the PurRDF worktree.
+
+```sh
+export PURRDF_GTS_QUALIFICATION_VECTORS="$GTS/vectors/v2"
+export PURRDF_GTS_QUALIFICATION_JOBS="$OUT/forward-jobs.jsonl"
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/observed-forward.jsonl"
+export PURRDF_GTS_QUALIFICATION_SUPPLEMENTAL="$OUT/observed-supplemental.json"
+export PURRDF_GTS_QUALIFICATION_NESTED="$OUT/observed-nested.jsonl"
+cargo test --locked -p purrdf-gts --lib v2::forward::session::qualification:: \
+  -- --ignored
+cargo test --locked -p purrdf-gts --test v2_work_budget \
+  registry_three_nested_work_observations -- --exact --ignored
+```
+
+Compare each forward description with its selected observations and compare
+the nested operation descriptions separately.
+
+```sh
+for name in stream-budget-fragmentation stream-pending-signature-budget
+do
+  jq -c --arg prefix "P7/$name.json#" 'select(.id | startswith($prefix))' \
+    "$OUT/observed-forward.jsonl" > "$OUT/$name.observed.jsonl"
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+    --entry "P7/$name.json" --compare "$OUT/$name.observed.jsonl"
+done
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry PF-bundle/work.json --compare "$OUT/observed-nested.jsonl"
+```
+
+The three current forward work-credit rows require a second-generation-only
+reader and an empty profile-check declaration. The native forward reports
+declare both reader generations and PF-stream checks. The strict comparison
+matches zero of three complete observations. Among the encoded final and
+work-boundary reports supplied by the jobs, only fields 0 and 2 differ.
+Those fields state the implementation's reader and profile declarations.
+The stop record matches byte for byte. The observed debit sequences and
+arrival listings match at every recorded point.
+[GTS P7 reader claims](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#5-conformance)
+
+The supplier Python reference reproduces all three published rows with
+`SECOND_ONLY` and an empty profile declaration. Run its `stream_point`
+at each authored observation point with a recording `WorkBudget`. With
+`FIRST_AND_SECOND`, registry 3 and `profiles=((STREAM_PROFILE, 2),)`, the
+reference matches all three native observations, including the encoded
+reports. The corpus inputs, credits, keys and observation points are the
+same in both reference runs.
+[Supplier reference](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/python/src/gts/v2/stream.py)
+
+| Forward case | Cryptographic units spent | Outcome |
+| --- | ---: | --- |
+| Fragmentation with 633 credits | 566 | Stops at signature verification, stage 5 |
+| Fragmentation with 634 credits | 634 | Completes |
+| Pending signature with 708 credits | 708 | Completes after checking both subjects |
+
+Two other pending signature rows and all three recovered sealed forward rows
+carry historical registry declarations.
+
+The separate forward observation file covers eight sealed credit settings
+and two cancellation settings. The sealed stops match the frozen whole-read
+stop records. A one-byte feed and a single-chunk feed give identical forward
+observations.
+
+| Sealed credits | Cryptographic units spent | First refused stage |
+| ---: | ---: | --- |
+| 0 | 0 | 9, key input |
+| 643 | 576 | 9, key input |
+| 644 or 681 | 644 | 1, key resolution |
+| 682 or 703 | 682 | 2, sealed opening |
+| 839 | 772 | 5, signature verification |
+| 840 | 840 | Completes |
+
+The cancellation signal stops the forward read at stage 9 before any
+debit or arrival. The control with no signal completes.
+
+All 11 current PF-bundle work-credit operations match the strict comparison.
+The observations cover stops before and inside child reads, the credits
+reported at child entry, and cancellation at the named child boundary.
+
+## GTS v2 forward prefix comparison
+
+The native prefix observer covers the current P7 chunking, declared end,
+every-prefix and prefix-guarantee descriptions. It reports each job identity,
+the measured input and suite digests, the encoded final report, and the
+ordered arrivals, report digest and plain file, segment and frame
+observations at each requested point. It requires the
+complete ten-job selection without duplicates. Each job compares one-byte
+feeds with the widest feeds that preserve the scheduled boundaries. The
+chunking job also compares feeds capped at seven and 4,096 bytes, with every
+feed ending at or before the next observation point. For the every-prefix
+jobs, a fresh native read declares end at each prefix and must reproduce
+the live point's encoded report and arrival listing.
+
+Use the same pinned supplier checkout `GTS` and a fresh output directory
+`OUT` as in the work-credit comparison.
+
+```sh
+for name in stream-chunking stream-end-declared stream-every-prefix stream-prefix-guarantee
+do
+  entry="P7/$name.json"
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current --entry "$entry" --verify
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current --entry "$entry" --list \
+    >> "$OUT/prefix-jobs.jsonl"
+done
+export PURRDF_GTS_QUALIFICATION_VECTORS="$GTS/vectors/v2"
+export PURRDF_GTS_QUALIFICATION_JOBS="$OUT/prefix-jobs.jsonl"
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/observed-prefix.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::forward::session::tests::registry_three_forward_prefix_observations
+for name in stream-chunking stream-end-declared stream-every-prefix stream-prefix-guarantee
+do
+  entry="P7/$name.json"
+  jq -c --arg prefix "$entry#" 'select(.id | startswith($prefix))' \
+    "$OUT/observed-prefix.jsonl" > "$OUT/$name.observed.jsonl"
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current --entry "$entry" \
+    --compare "$OUT/$name.observed.jsonl"
+done
+```
+
+The strict checker matches zero of these ten native records. PurRDF declares
+both reader generations and PF-stream checks. The frozen records declare a
+second-generation-only reader and an empty profile list. These declarations
+change the encoded final reports and their intermediate digests. Under PurRDF's
+declarations, the pinned supplier reference matches all ten native records,
+including the encoded reports, ordered arrivals and plain observations at
+all 87 stream points.
+[Supplier forward reader](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/python/src/gts/v2/stream.py)
+
 ## Single conformance matrix
 
 The native Rust W3C harnesses **and** the Python rdflib drop-in gate are
@@ -86,13 +250,15 @@ change with `python3 scripts/conformance-matrix.py --write-doc`:
 | JSON Schema draft-07 (official suite) | JSON-Schema-Test-Suite 5b0ee16 | 1841 | 0 | 0 | 0 | GREEN |
 | GTS transport (frozen vectors) | gmeow-gts frozen corpus, vectors/ | 38 | 1 | 1 | 0 | GREEN |
 | rdflib LSP drop-in gate | rdflib 7.6 own tests | 79 | 7 | 7 | 0 | GREEN |
-| Python binding suite | first-party (incl. compat differential vs rdflib) | 1582 | 4 | 4 | 0 | GREEN |
+| Python binding suite | first-party (incl. compat differential vs rdflib) | 1594 | 4 | 4 | 0 | GREEN |
 <!-- END GENERATED: conformance-matrix -->
 
 The RDFLib row states the required scoreboard under native XSD string-subtype
-value equality, including seven explicit semantic differences checked by strict
-xfail. The Python binding row counts the first-party suite, including its
-rdflib differential. Contextual SPARQL
+value equality. The Python binding row counts the first-party suite, including
+its RDFLib differential. The
+[RDFLib migration table](book/src/interop/rdflib.md#case-by-case-behaviour)
+links each ledgered case to its public behaviour and migration options.
+Contextual SPARQL
 semantics are checked by the Rust `rdflib_contextual` target. Focused Python
 checks cover receiver dispatch, keyword extraction, term and result carriers,
 exceptions and shadow imports; their totals do not refresh the broad-suite rows.
@@ -238,7 +404,7 @@ Counts by slice. A case is discovered when the harness reports it, applicable un
 | `matrix/sparql-embedding-knn-first-party` | SPARQL embedding kNN (first-party) | test function | case | 15 | 15 | 15 | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | `owl2/dl-consistency` | Entailment (OWL 2 DL consistency) | W3C OWL 2 census entry | case | 489 | 482 | 262 | 262 | 0 | 0 | 0 | 0 | 220 | 7 | 0 | 3 |
 | `owl2/rl-entailment` | Entailment (OWL 2 RL, W3C entailment tests) | W3C OWL 2 census entry | case | 489 | 50 | 50 | 50 | 0 | 0 | 0 | 0 | 0 | 439 | 0 | 6 |
-| `python/binding-suite` | Python binding suite | pytest test node | case | 1587 | 1587 | 1586 | 1582 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 90 |
+| `python/binding-suite` | Python binding suite | pytest test node | case | 1599 | 1599 | 1598 | 1594 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 94 |
 | `python/rdflib-gate` | rdflib LSP drop-in gate | pytest test node | case | 86 | 86 | 86 | 79 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 21 |
 | `rdfc10/w3c` | RDFC-1.0 canonicalization | vendored input | group | 66 | 66 | 66 | 66 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 6 |
 | `rdfc12/profile-corpus` | RDF 1.2 canonicalization profile | manifest entry | apart | 26 | 26 | 26 | 26 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 2 |
@@ -351,7 +517,7 @@ Cases not passed or failed, by reason.
 | `python/binding-suite` | unattempted | skipped by pytest: SPARQLWrapper's live-query transport needs a running SPARQL endpoint; the offline acceptance environment has none, so only the rdflib-backed result-conversion path is exercised (see test_sparqlwrapper_result_conversion). Not a shim gap. | 1 |
 | `python/rdflib-gate` | xfail | PurRDF compares xsd:string and xsd:normalizedString in their shared native character-sequence value space after whitespace replacement; RDFLib 7.6 requires Literal.eq to reject this cross-datatype equality. RDF term identity remains distinct. | 1 |
 | `python/rdflib-gate` | xfail | PurRDF compares xsd:string and xsd:token in their shared native character-sequence value space after whitespace collapse; RDFLib 7.6 requires Literal.eq to reject this cross-datatype equality. RDF term identity remains distinct. | 1 |
-| `python/rdflib-gate` | xfail | upstream test typo 'SELECT ?p' 'WHERE ...' concatenates to 'SELECT ?pWHERE ...', projecting the non-group-key variable ?pWHERE under GROUP BY; PurRDF correctly rejects per SPARQL 1.1 §11.3 while rdflib leniently returns it unbound | 1 |
+| `python/rdflib-gate` | xfail | The misspelled projection returns two unbound rows in RDFLib 7.6 and zero rows in the PurRDF shadow. Inserting the missing space returns both bound group keys in each engine. | 1 |
 | `python/rdflib-gate` | xfail | upstream uses relative URIRef('a')/('b%d')/('c%d') as throwaway names; PurRDF refuses a relative IRI as an RDF term (iri-relative-no-base) because the IR carries no base to resolve it against, while rdflib's URIRef is an unvalidated str subclass | 2 |
 | `python/rdflib-gate` | xfail | upstream uses relative URIRef('a')/('b')/('c') as throwaway names; PurRDF refuses a relative IRI as an RDF term (iri-relative-no-base) because the IR carries no base to resolve it against, while rdflib's URIRef is an unvalidated str subclass | 2 |
 | `shacl/product-equivalence` | inapplicable | the corpus declares the shapes graph a validation failure, so no product lane can compare it | 8 |
@@ -421,7 +587,7 @@ the inventory holds no peer result.
 | GeoSPARQL 1.1 determinism corpus | first-party, `purrdf_geo::determinism::CORPUS` | **20 / 20** geometries · 0 ledgered. Counts corpus geometries, not test functions. Their WKT/GeoJSON bytes, DE-9IM matrices, exact planar measures and IEEE encodings fold into the single `GOLDEN_DIGEST` in `crates/geo/tests/determinism.rs`; the conformance matrix compares the printed digest with that frozen source value. The polygon/mixed-collection length correction includes polygon boundaries and selects the greatest dimension-total; its deliberate byte change is documented beside the golden. This row grades deterministic planar output, not independent OGC semantic conformance or the geographic numerical corpus. No OGC GeoSPARQL conformance suite is vendored or claimed. The twelve first-party SHACL cases mirror the published validator using caller-selected `example.org` vocabulary; nine query-rewrite, nine scalar-function and four layout cases run separately in `make check`. The explicit carrier-only scalar adapter registers twelve construction/serialization refusals and checks representative named errors rather than plausible default answers. The standard geographic adapter additionally implements `transform`, `buffer` and `metricBuffer` through its selected operation/profile law; nine construction/serialization functions remain named hard errors. The neutral geographic kernel's numerical, geometry, cover, ownership and host cases are separate acceptance, not additional entries in this twenty-geometry row. Native digest execution, release WASM compilation and actual portable/SIMD geographic transcript execution are distinct checks (`make check`, `make wasm`, `make geo-determinism`). |
 | RDFC-1.0 canonicalization | W3C fixtures, `crates/rdf/tests/fixtures/rdfc/` | **65** vectors (64 eval + 1 negative), green |
 | rdflib drop-in (LSP) gate | rdflib 7.6 own vendored tests | Required current-gate scoreboard: **79** pass · 7 strict-xfail (ledgered) |
-| Python binding suite | first-party, compat differential vs rdflib 7.6 included | **1582** pass · 4 strict-xfail (ledgered in the rdflib differential). Counts the first-party binding suite, including entailment, GTS, projections and shapes. The vendored suite reports its own row. |
+| Python binding suite | first-party, compat differential vs rdflib 7.6 included | **1594** pass · 4 strict-xfail (ledgered in the rdflib differential). Counts the first-party binding suite, including entailment, GTS, projections and shapes. The vendored suite reports its own row. |
 | GTS transport | frozen cross-language vectors, `vectors/` | **38 / 39** folds match their committed `<id>.expected.json` byte-for-byte. The sole ledgered vector, `15b-anon-bnode-union`, differs only in anonymous blank-node spelling. Its N-Quads must be RDF-isomorphic and all other oracle fields must match exactly. The harness rejects any unlisted difference or stale ledger entry. This count excludes the signed corpus, whose differences the `signed_corpus` harness lists separately. |
 
 The carried GTS fold count does not include the upstream
@@ -884,27 +1050,12 @@ A harness never skips silently. The four mechanisms:
 The ledgers themselves (each entry = one node id + a concrete, self-describing
 reason):
 
-- `bindings/python/tests/xfail_ledger.toml` — the first-party
-  `purrdf.compat` parity ledger (**4** strict xfails).
-- `bindings/python/tests/rdflib_suite/xfail_ledger.toml` — the rdflib
-  drop-in (LSP) gate ledger governing rdflib's own vendored tests (**7** strict
-  xfails). Both are applied as **strict** xfails, so an XPASS or a stale key
-  fails the run.
-
-  Five entries are PurRDF being **stricter** than rdflib. One is an upstream
-  test typo that projects a non-group-key variable under `GROUP BY`. Four are
-  `BatchAddGraph` tests that name terms with bare
-  relative `URIRef`s: rdflib's `URIRef` is an unvalidated `str` subclass, while
-  the PurRDF IR carries no base, so a relative reference has no knowable identity
-  there and is refused with `iri-relative-no-base`. Closing them would mean either
-  inventing a base — which would differ per machine and leak local paths into
-  published RDF — or admitting unrepresentable terms into the store, so unlike
-  implementation gaps these four are **not** expected to shrink. Two further
-  entries concern value equality across `xsd:string`, `xsd:normalizedString`
-  and `xsd:token`: the native engine compares their shared character-sequence
-  values after whitespace mapping, while RDFLib expects different datatype IRIs
-  to make `Literal.eq` false. `Literal.__eq__` retains distinct RDF term identity.
-  All seven cases still execute; unexpected passes and stale keys fail the gate.
+- `bindings/python/tests/xfail_ledger.toml` governs the first-party
+  `purrdf.compat` differential against genuine RDFLib.
+- `bindings/python/tests/rdflib_suite/xfail_ledger.toml` governs the drop-in
+  gate that runs RDFLib's own vendored tests against the shadow package.
+  Both suites treat an XPASS as a failure. The vendored runner also refuses
+  ledger keys that match no collected test.
 - The Rust harnesses embed their ledgers in-code (e.g. the SHACL `w3c_conformance`
   xfail table, the SPARQL `purrdf-sparql-conformance` `xfail` module, the codec
   allowlist) and assert each entry still fails.
@@ -1515,15 +1666,11 @@ The node-expression kinds split into two tiers:
   (`NodeExpr::sequence_contract`), and `crates/shapes/tests/node_expr_reference.rs`
   holds the evaluator to a clause-by-clause reference interpreter over generated
   expressions.
-- **rdflib drop-in residuals** — 5 rdflib-suite + 4 compat-parity strict
-  xfails. All 5 rdflib-suite entries are PurRDF being **stricter** than rdflib
-  rather than PurRDF gaps: 1 upstream test typo that projects a non-group-key
-  variable under `GROUP BY`, and 4 `BatchAddGraph` tests naming terms with bare
-  relative `URIRef`s, which the PurRDF IR refuses as `iri-relative-no-base`
-  (those four are permanent, not expected to shrink). The 4 compat-parity
-  entries cover the RDF 1.2 triple term rdflib has no counterpart for,
-  registered custom SPARQL functions, `SERVICE` federation, and parse-time
-  string-datatype collapse. See the two ledgers above for the per-test reasons.
+- **rdflib drop-in residuals** — 7 rdflib-suite + 4 compat-parity strict
+  xfails. The vendored tests cover an invalid grouped projection, batch writes
+  with relative IRIs, and value equality across `xsd:string`,
+  `xsd:normalizedString` and `xsd:token`. The first-party differential covers
+  triple terms, Python SPARQL callbacks, `SERVICE` and parsed string identity.
 
 ### GTS blob payloads: structure at fold, content on first request
 

@@ -150,6 +150,24 @@ import init, {
   version,
   xsdCanonicalLexical,
   xsdValueCompare,
+  selectGtsSummaries,
+  GtsSummaryPlan,
+  selectGtsSourceIndex as wasmSelectGtsSourceIndex,
+  selectGtsStatements as wasmSelectGtsStatements,
+  GtsSourceIndexPlan,
+  GtsSourceProbe,
+  admitGtsJoinedSubstringRequests,
+  admitGtsSubstringPlanRequests,
+  GtsSourceTerms,
+  GtsStatementPattern,
+  GtsStatementSelection,
+  admitGtsSubstringRequests,
+  probeGtsSubstringPlans as probeGtsSubstringPlansNative,
+  probeGtsSubstrings as probeGtsSubstringsNative,
+  searchGtsJoinedSubstrings as searchGtsJoinedSubstringsNative,
+  GtsJoinedSubstringResult,
+  GtsSubstringDecision,
+  GtsSubstringPlan,
   yamlSourceExport,
   yamlSourceReconstruct,
   YamlSourceCause,
@@ -159,6 +177,7 @@ import init, {
   flattenDocument,
   frameDocument,
 } from "./pkg/purrdf_wasm.js";
+import { captureGtsColumn } from "./pkg/purrdf_bytes.mjs";
 import {
   assertAsyncQueries,
   assertNotPoisoned,
@@ -170,6 +189,36 @@ import {
 } from "./pkg/purrdf_jspi.mjs";
 
 let _ready = false;
+
+function selectGtsSourceIndex(...args) {
+  assertNotPoisoned();
+  return wasmSelectGtsSourceIndex(...args);
+}
+
+function selectGtsStatements(...args) {
+  assertNotPoisoned();
+  return wasmSelectGtsStatements(...args);
+}
+
+// The generated argument conversions can run before the native poison gate.
+for (const name of [
+  "bindingIri", "bindingBlank", "bindingTarget", "scalarRange", "timeRange", "octetRange",
+  "statementReifier", "statementTarget", "statementComponent", "annotationPredicate", "annotationObject",
+]) {
+  const buildProbe = GtsSourceProbe[name];
+  GtsSourceProbe[name] = (...args) => {
+    assertNotPoisoned();
+    return buildProbe(...args);
+  };
+}
+
+for (const name of ["addIri", "addBlank", "addTyped", "addLanguage", "addTriple"]) {
+  const add = GtsSourceTerms.prototype[name];
+  GtsSourceTerms.prototype[name] = function (...args) {
+    assertNotPoisoned();
+    return add.apply(this, args);
+  };
+}
 
 function isNamedNodeTerm(value) {
   return (
@@ -1723,6 +1772,123 @@ export async function streamToDataset(quadStream) {
   return sink.finish();
 }
 
+function probeGtsSubstrings(
+  bytes, audience, coordinates, memberPresent, targetDigests, literalLengths,
+  literals, readLimits, maxRequests, maxMatches, maxLiteralBytes, heldKeyIds, heldAlgorithms,
+  heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+) {
+  assertNotPoisoned();
+  const [imageView, imageBytes] = captureGtsColumn(bytes, "Uint8Array");
+  const [coordinateView, coordinateCount] = captureGtsColumn(coordinates, "BigUint64Array");
+  const [memberView, memberCount] = captureGtsColumn(memberPresent, "Uint8Array");
+  const [digestView, digestCount] = captureGtsColumn(targetDigests, "Uint8Array");
+  const [lengthView, lengthCount] = captureGtsColumn(literalLengths, "Uint32Array");
+  const [literalView, literalBytes] = captureGtsColumn(literals, "Uint8Array");
+  admitGtsSubstringRequests(
+    BigInt(coordinateCount), BigInt(memberCount), BigInt(digestCount), BigInt(lengthCount),
+    maxRequests, maxMatches, BigInt(imageBytes), BigInt(literalBytes), readLimits, maxLiteralBytes,
+  );
+  checkGtsPartitions(lengthView, lengthCount, literalBytes,
+    "the substring literal lengths exceed the literal bytes",
+    "the substring literal lengths leave unused bytes");
+  return probeGtsSubstringsNative(
+    imageView, audience, coordinateView, memberView, digestView, lengthView,
+    literalView, readLimits, maxRequests, maxMatches, heldKeyIds, heldAlgorithms,
+    heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  );
+}
+
+function searchGtsJoinedSubstrings(
+  bytes, audience, coordinates, memberPresent, targetDigests, occurrenceCounts, literalLengths,
+  literals, readLimits, maxRequests, maxMatches, maxLiteralBytes, heldKeyIds, heldAlgorithms,
+  heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+) {
+  assertNotPoisoned();
+  const [imageView, imageBytes] = captureGtsColumn(bytes, "Uint8Array");
+  const [coordinateView, coordinateCount] = captureGtsColumn(coordinates, "BigUint64Array");
+  const [memberView, memberCount] = captureGtsColumn(memberPresent, "Uint8Array");
+  const [digestView, digestCount] = captureGtsColumn(targetDigests, "Uint8Array");
+  const [occurrenceView, requestCount] = captureGtsColumn(occurrenceCounts, "Uint32Array");
+  const [lengthView, lengthCount] = captureGtsColumn(literalLengths, "Uint32Array");
+  const [literalView, literalBytes] = captureGtsColumn(literals, "Uint8Array");
+  admitGtsJoinedSubstringRequests(
+    BigInt(coordinateCount), BigInt(memberCount), BigInt(digestCount), BigInt(requestCount),
+    BigInt(lengthCount), maxRequests, maxMatches, BigInt(imageBytes), BigInt(literalBytes),
+    readLimits, maxLiteralBytes,
+  );
+  checkGtsPartitions(occurrenceView, requestCount, memberCount,
+    "the joined substring occurrence counts exceed the target rows",
+    "the joined substring occurrence counts leave unused target rows");
+  checkGtsPartitions(lengthView, lengthCount, literalBytes,
+    "the substring literal lengths exceed the literal bytes",
+    "the substring literal lengths leave unused bytes");
+  const [audienceView, ...keyViews] = captureGtsAudienceAndKeys(
+    audience, heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  );
+  return searchGtsJoinedSubstringsNative(
+    imageView, audienceView, coordinateView, memberView, digestView, occurrenceView, lengthView,
+    literalView, readLimits, maxRequests, maxMatches, ...keyViews,
+  );
+}
+
+function probeGtsSubstringPlans(
+  bytes, audience, coordinates, memberPresent, targetDigests, literal, readLimits,
+  outputLimit, maxLiteralBytes, heldKeyIds, heldAlgorithms, heldPublicKeys,
+  heldPublicKeyLengths, trustedKeyIds,
+) {
+  assertNotPoisoned();
+  const [imageView, imageBytes] = captureGtsColumn(bytes, "Uint8Array");
+  const [coordinateView, coordinateCount] = captureGtsColumn(coordinates, "BigUint64Array");
+  const [memberView, memberCount] = captureGtsColumn(memberPresent, "Uint8Array");
+  const [digestView, digestCount] = captureGtsColumn(targetDigests, "Uint8Array");
+  const [literalView, literalBytes] = captureGtsColumn(literal, "Uint8Array");
+  admitGtsSubstringPlanRequests(
+    BigInt(coordinateCount), BigInt(memberCount), BigInt(digestCount), outputLimit,
+    BigInt(imageBytes), BigInt(literalBytes), readLimits, maxLiteralBytes,
+  );
+  const [audienceView, ...keyViews] = captureGtsAudienceAndKeys(
+    audience, heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  );
+  return probeGtsSubstringPlansNative(
+    imageView, audienceView, coordinateView, memberView, digestView, literalView,
+    readLimits, outputLimit, ...keyViews,
+  );
+}
+
+function captureGtsAudienceAndKeys(
+  audience, heldKeyIds, heldAlgorithms, heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+) {
+  const [audienceView] = captureGtsColumn(audience, "Uint8Array");
+  const [heldIdView, heldIdBytes] = captureGtsColumn(heldKeyIds, "Uint8Array");
+  const [algorithmView, algorithmCount] = captureGtsColumn(heldAlgorithms, "Uint8Array");
+  const [publicKeyView, publicKeyBytes] = captureGtsColumn(heldPublicKeys, "Uint8Array");
+  const [keyLengthView, keyLengthCount] = captureGtsColumn(heldPublicKeyLengths, "Uint32Array");
+  const [trustedIdView, trustedIdBytes] = captureGtsColumn(trustedKeyIds, "Uint8Array");
+  const heldCount = heldIdBytes / 32;
+  if (heldIdBytes % 32 !== 0 || algorithmCount !== heldCount || keyLengthCount !== heldCount) {
+    throw new Error("the held key columns disagree in length");
+  }
+  checkGtsPartitions(keyLengthView, keyLengthCount, publicKeyBytes,
+    "the public key lengths exceed the key bytes",
+    "the public key lengths leave key bytes unused");
+  if (trustedIdBytes % 32 !== 0) {
+    throw new Error("a trusted key id must be 32 bytes");
+  }
+  return [audienceView, heldIdView, algorithmView, publicKeyView, keyLengthView, trustedIdView];
+}
+
+function checkGtsPartitions(lengths, count, remaining, excess, unused) {
+  for (let index = 0; index < count; index += 1) {
+    remaining -= lengths[index];
+    if (remaining < 0) {
+      throw new Error(excess);
+    }
+  }
+  if (remaining !== 0) {
+    throw new Error(unused);
+  }
+}
+
 export {
   AuthenticatedGtsImportV1,
   GtsReadLimits,
@@ -1809,6 +1975,24 @@ export {
   version,
   xsdCanonicalLexical,
   xsdValueCompare,
+  selectGtsSummaries,
+  GtsSummaryPlan,
+  selectGtsSourceIndex,
+  selectGtsStatements,
+  GtsSourceIndexPlan,
+  GtsSourceProbe,
+  admitGtsJoinedSubstringRequests,
+  admitGtsSubstringPlanRequests,
+  GtsSourceTerms,
+  GtsStatementPattern,
+  GtsStatementSelection,
+  admitGtsSubstringRequests,
+  probeGtsSubstringPlans,
+  probeGtsSubstrings,
+  searchGtsJoinedSubstrings,
+  GtsJoinedSubstringResult,
+  GtsSubstringDecision,
+  GtsSubstringPlan,
   yamlSourceExport,
   yamlSourceReconstruct,
   YamlSourceCause,

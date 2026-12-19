@@ -906,7 +906,7 @@ fn invalid_key<S: Admission + ?Sized>(
     )
 }
 
-fn policy_error<S: Admission + ?Sized>(
+pub(super) fn policy_error<S: Admission + ?Sized>(
     memory: &mut Memory<'_, S>,
     code: &'static str,
     message: impl fmt::Display,

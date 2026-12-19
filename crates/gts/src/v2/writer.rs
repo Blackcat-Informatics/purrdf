@@ -21,7 +21,7 @@ use super::profile::DIST_SIZE_CEILING;
 use super::rdf::{unit_digest, unit_digest_parts};
 use super::{
     BLAKE3_256, CanonicalForm, DIGEST_LENGTH, FRAME_FIELDS, FRAME_KIND, FoldError, FrameField,
-    FrameType, Profile, Range, RangeFull, ReadLabellingError, ValueName,
+    FrameType, Lineage, Profile, Range, RangeFull, ReadLabellingError, ValueName,
 };
 
 mod append;
@@ -33,6 +33,8 @@ mod cosign;
 mod dictionary;
 mod files;
 mod index;
+mod index_frames;
+mod indexed_blob;
 mod live_terms;
 mod orphan;
 mod packs;
@@ -44,6 +46,7 @@ mod retained;
 mod reuse;
 mod sealing;
 mod signature;
+mod summary;
 
 pub use append::{
     AppendOutcome, CheckedAppend, CheckedAppendError, DedicatedAppend, append_checked,
@@ -64,6 +67,8 @@ pub use cosign::{CoSignError, append_cosigned_commit, append_cosigned_commit_wit
 pub(super) use dictionary::Dictionary;
 pub use files::{FilesAppendError, FilesBlob, FilesWriteProblem, append_files_segment};
 pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
+pub use index_frames::{PostingGroup, SourceIndex, SourceIndexFamily, StringIndex};
+pub use indexed_blob::{BlobIndex, BlobIndexes, BlobSegmentOptions, write_indexed_blob_segment};
 pub use live_terms::{LiveLine, LiveTerm, TermHandle, TermTableBound};
 pub use orphan::{OrphanClose, OrphanCloseError, close_orphan};
 pub use packs::{PackMember, PackWritten};
@@ -75,6 +80,7 @@ pub use reuse::{FilterLayout, PayloadReuse, ReuseCounters, ReuseRetained};
 pub use sealing::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
 pub(super) use signature::prepare_snapshot_authority;
 pub use signature::{CompositeSigning, SignatureWriteError};
+pub use summary::{Membership, SegmentSummary, SummaryBound, SummaryLaw, ValueRange};
 
 type Digest = [u8; DIGEST_LENGTH];
 
@@ -106,6 +112,11 @@ pub enum SegmentWriteError {
     EmptyValue,
     /// A pack needs at least one member.
     EmptyPack,
+    /// A packed chunk has no bytes.
+    EmptyPackChunk {
+        /// Zero-based position of the empty chunk in the pack.
+        member: usize,
+    },
     /// The members' bytes exceed the pack's target size.
     PackTooLarge {
         /// Total member bytes the call supplied, saturated on overflow.
@@ -161,6 +172,16 @@ pub enum SegmentWriteError {
     /// Payload reuse is elected only before the first frame of a segment
     /// whose opener declares registry version three or later.
     ReuseElection,
+    /// A summary, string index or source index is written only to a segment
+    /// whose opener declares registry version three or later.
+    SummaryRegistry,
+    /// The summary, string index or source index violates a rule that a
+    /// reader judges at admission: an interval, a bound, an order or a field.
+    Summary(super::WireError),
+    /// The same kind of index was requested more than once for a single blob.
+    DuplicateBlobIndex(BlobIndex),
+    /// The requested substring filter could not be constructed.
+    UnitFilter(super::UnitFilterError),
 }
 
 impl fmt::Display for SegmentWriteError {
@@ -180,6 +201,9 @@ impl fmt::Display for SegmentWriteError {
             Self::ReferenceTerm(error) => error.fmt(f),
             Self::EmptyValue => f.write_str("GTS v2 value declarations require a nonempty value"),
             Self::EmptyPack => f.write_str("GTS v2 packs require at least one member"),
+            Self::EmptyPackChunk { member } => {
+                write!(f, "GTS v2 pack member {member} is an empty chunk")
+            }
             Self::PackTooLarge { required, target } => write!(
                 f,
                 "GTS v2 pack members total {required} bytes, above the {target}-byte target"
@@ -217,6 +241,12 @@ impl fmt::Display for SegmentWriteError {
             Self::ReuseElection => f.write_str(
                 "GTS v2 payload reuse needs a registry version 3 opener and no earlier frame",
             ),
+            Self::SummaryRegistry => f.write_str(
+                "a GTS v2 summary or index frame needs a segment whose opener declares registry version 3",
+            ),
+            Self::Summary(error) => write!(f, "the GTS v2 summary or index frame is refused ({error})"),
+            Self::DuplicateBlobIndex(index) => write!(f, "the GTS v2 blob {} index was requested more than once", index.name()),
+            Self::UnitFilter(error) => error.fmt(f),
             Self::DistributionSize {
                 frame_type,
                 field,
@@ -236,6 +266,8 @@ impl std::error::Error for SegmentWriteError {
             Self::RangeFull(error) => Some(error),
             Self::Signature(error) => Some(error),
             Self::TermTime(error) => Some(error),
+            Self::Summary(error) => Some(error),
+            Self::UnitFilter(error) => Some(error),
             Self::Files(error) => Some(error),
             Self::Bundle(error) => Some(error),
             Self::ReferenceTerm(error) => Some(error),
@@ -250,12 +282,15 @@ impl std::error::Error for SegmentWriteError {
             | Self::TermTimeRange { .. }
             | Self::Closed
             | Self::DuplicateBlob(_)
+            | Self::DuplicateBlobIndex(_)
             | Self::ClosingIndexAbsent
             | Self::UncoveredContent { .. }
             | Self::ReuseElection
+            | Self::SummaryRegistry
             | Self::IncompleteFold
             | Self::EmptyValue
             | Self::EmptyPack
+            | Self::EmptyPackChunk { .. }
             | Self::PackTooLarge { .. }
             | Self::DistributionSize { .. } => None,
         }
@@ -276,6 +311,7 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         ReferenceTerm(cause) => "gts-v2-reference-write-term" { "cause" => Cause(cause) },
         EmptyValue => "gts-v2-empty-value-declaration" {},
         EmptyPack => "gts-v2-empty-pack" {},
+        EmptyPackChunk { member } => "gts-v2-empty-pack-chunk" { "member" => Unsigned(*member as u128) },
         PackTooLarge { required, target } => "gts-v2-pack-too-large" {
             "required" => ByteCount(u128::from(*required)),
             "target" => ByteCount(u128::from(*target))
@@ -298,6 +334,10 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
             "frame_type" => Unsigned(*frame_type as u128)
         },
         ReuseElection => "gts-v2-payload-reuse-election" {},
+        SummaryRegistry => "gts-v2-summary-registry" {},
+        Summary(cause) => "gts-v2-summary-refused" { "cause" => Cause(cause) },
+        DuplicateBlobIndex(index) => "gts-v2-duplicate-blob-index" { "index" => Text(index.name()) },
+        UnitFilter(cause) => "gts-v2-unit-filter" { "cause" => Cause(cause) },
         DistributionSize { frame_type, field, length } => "gts-v2-distribution-size" {
             "frame_type" => Unsigned(*frame_type as u128),
             "field" => Unsigned(*field as u128),
@@ -315,6 +355,13 @@ impl From<io::Error> for SegmentWriteError {
 
 /// The zstd level of canonical segments written without an explicit choice.
 pub(crate) const CANONICAL_LEVEL: i32 = 12;
+
+#[derive(Clone, Copy)]
+struct SegmentDeclaration<'a> {
+    profile: Option<Profile>,
+    canonical: Option<CanonicalForm>,
+    lineage: Option<Lineage<&'a Digest>>,
+}
 
 /// Stream a registry version 1 GTS v2 segment to a caller-owned sink.
 #[derive(Debug)]
@@ -335,6 +382,8 @@ pub struct SegmentWriter<W> {
     /// Whether the opener declares a registry that holds references.
     references: bool,
     reuse: Option<Box<reuse::ReuseIndex>>,
+    /// The intervals the summaries written so far cover.
+    summaries: super::summary::Intervals,
 }
 
 /// The decoded length below which a payload is stored plain and never
@@ -432,8 +481,9 @@ impl<W: Write> SegmentWriter<W> {
     /// structural index. The closing index states the type runs, graph
     /// directory, range root and pack members of the covered frames and no
     /// statistics or content digest, so closing labels nothing. The retained
-    /// bounds and the refusal of uncovered content are those of
-    /// [`Self::new_indexed`].
+    /// bounds are those of [`Self::new_indexed`], plus one digest, frame
+    /// and member entry for every packed unit. Equal digests retain their
+    /// separate entries. Closing allocates temporary storage for sorting them.
     ///
     /// # Errors
     /// Returns an error if allocation or the header write fails.
@@ -571,6 +621,24 @@ impl<W: Write> SegmentWriter<W> {
         Self::open_registry(sink, 1, parity, index, profile, canonical)
     }
 
+    pub(in crate::v2) fn new_roll_set(
+        sink: W,
+        lineage: Option<Lineage<&Digest>>,
+    ) -> io::Result<Self> {
+        Self::open_with(
+            sink,
+            super::REGISTRY_VERSION,
+            None,
+            None,
+            SegmentDeclaration {
+                profile: Some(Profile::RollSet),
+                canonical: None,
+                lineage,
+            },
+            None,
+        )
+    }
+
     fn open_registry(
         sink: W,
         registry: u64,
@@ -588,24 +656,28 @@ impl<W: Write> SegmentWriter<W> {
             registry,
             parity,
             index,
-            profile,
-            canonical,
+            SegmentDeclaration {
+                profile,
+                canonical,
+                lineage: None,
+            },
             compression,
         )
     }
 
-    /// Open a segment whose payloads use the given compression. `canonical`
-    /// declares the canonical form; `compression` is the per-frame encoder
-    /// selection, independent of it.
     fn open_with(
         mut sink: W,
         registry: u64,
         mut parity: Option<Box<Recorder>>,
         mut index: Option<Box<index::IndexObservations>>,
-        profile: Option<Profile>,
-        canonical: Option<CanonicalForm>,
+        declaration: SegmentDeclaration<'_>,
         compression: Option<FrameCompression>,
     ) -> io::Result<Self> {
+        let SegmentDeclaration {
+            profile,
+            canonical,
+            lineage,
+        } = declaration;
         let compression = compression.map(FrameCompression::encoder);
         let mut hasher = Hasher::new_derive_key(HEADER_CONTEXT);
         let mut length = 0;
@@ -621,7 +693,7 @@ impl<W: Write> SegmentWriter<W> {
             registry,
             profile,
             canonical,
-            None,
+            lineage,
         )?;
         let head = *hasher.finalize().as_bytes();
         if let Some(parity) = &mut parity {
@@ -646,6 +718,7 @@ impl<W: Write> SegmentWriter<W> {
             positions: positions::Positions::new(length),
             references: registry >= super::snapshot::transport::REGISTRY.get(),
             reuse: None,
+            summaries: super::summary::Intervals::default(),
         })
     }
 
@@ -777,6 +850,7 @@ impl<W: Write> SegmentWriter<W> {
             positions: positions::Positions::new(at),
             references: false,
             reuse: None,
+            summaries: super::summary::Intervals::default(),
         }
     }
 
@@ -797,6 +871,7 @@ impl<W: Write> SegmentWriter<W> {
             positions,
             references,
             reuse,
+            summaries,
         } = self;
         (
             previous,
@@ -816,6 +891,7 @@ impl<W: Write> SegmentWriter<W> {
                 positions,
                 references,
                 reuse,
+                summaries,
             },
         )
     }
@@ -1032,8 +1108,8 @@ impl<W: Write> SegmentWriter<W> {
         self.check_distribution_size(frame_type, FrameField::DecodedLength, payload.len() as u64)?;
         let digest = payload_digest(payload);
         let prepared = match self.reuse.as_deref_mut() {
-            Some(index) => {
-                if let Some(target) = index.find(frame_type, &digest, payload) {
+            Some(index) => match index.lookup(frame_type, &digest, payload) {
+                reuse::Lookup::Reference(target) => {
                     let result = self.append_stored(
                         frame_type,
                         core::iter::empty(),
@@ -1049,10 +1125,11 @@ impl<W: Write> SegmentWriter<W> {
                     }
                     return result;
                 }
-                index
+                reuse::Lookup::Prepare => index
                     .prepare(frame_type, &digest, payload)
-                    .map_err(io::Error::other)?
-            }
+                    .map_err(io::Error::other)?,
+                reuse::Lookup::Direct => None,
+            },
             None => None,
         };
         let position = self.range.count().get() - 1;
@@ -1162,8 +1239,16 @@ impl<W: Write> SegmentWriter<W> {
         write: impl FnOnce(&mut RecordingWriter<'_, W>, &Digest) -> io::Result<Digest>,
     ) -> Result<Digest, SegmentWriteError> {
         let predecessor = self.append_head()?;
-        if let Some(retained) = self.retained() {
-            retained.admit(frame_type)?;
+        if let Some(index) = &self.index
+            && let Some(retained) = &index.retained
+        {
+            if frame_type == FrameType::Pack && index.structural {
+                // The structural close records pack membership without
+                // making any claim about the retained blob fold.
+                retained.ensure_open()?;
+            } else {
+                retained.admit(frame_type)?;
+            }
         }
         let code = Some(u64::from(frame_type as u8));
         if let Some(index) = &mut self.index {
@@ -1358,11 +1443,17 @@ fn write_stored_frame_parts<'a, W: Write, P>(
 where
     P: IntoIterator<Item = &'a [u8]>,
 {
-    let prefix = [
-        frame_type as u8,
+    let flags = [
         0xf4 + u8::from(frame_type.critical()),
         0xf4 + u8::from(frame_type.transparent()),
     ];
+    // A code of 24 or more takes the one-byte argument form of its head.
+    let code = frame_type as u8;
+    let (long, short) = (
+        [0x18, code, flags[0], flags[1]],
+        [code, flags[0], flags[1], 0],
+    );
+    let prefix = if code < 24 { &short[..3] } else { &long[..] };
     write_envelope_body(
         sink,
         predecessor,
@@ -1395,7 +1486,7 @@ fn write_blob_content<W: Write + ?Sized>(
 fn write_envelope_body<'a, W: Write, P>(
     sink: &mut W,
     predecessor: &Digest,
-    prefix: [u8; 3],
+    prefix: &[u8],
     parts: P,
     length: u64,
     digest: &Digest,
@@ -1413,7 +1504,7 @@ where
             sink,
             hasher: &mut hasher,
         };
-        identity.write_all(&prefix)?;
+        identity.write_all(prefix)?;
         content(&mut identity)?;
         head::write_head(&mut identity, head::UNSIGNED, length)?;
         head::write_bytes(&mut identity, digest)?;
@@ -1482,7 +1573,7 @@ fn snapshot_frame_body(
     let identifier = write_envelope_body(
         sink,
         predecessor,
-        prefix,
+        &prefix,
         core::iter::once(payload),
         payload.len() as u64,
         &digest,

@@ -300,6 +300,47 @@ impl fmt::Display for ReteExportError {
 
 purrdf_hash::error_sources!(ReteExportError, Storage);
 
+impl purrdf_hash::error::StructuredError for ReteExportError {
+    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        match self {
+            Self::UnknownGraph(graph) => {
+                visitor.variant("rete-unknown-graph");
+                visitor.value(Some("graph"), purrdf_hash::error::ErrorValue::Text(graph));
+            }
+            Self::Unrepresentable { class, count } => {
+                visitor.variant("rete-unrepresentable");
+                visitor.value(
+                    Some("class"),
+                    purrdf_hash::error::ErrorValue::Code(class.code()),
+                );
+                visitor.value(
+                    Some("count"),
+                    purrdf_hash::error::ErrorValue::Unsigned(u128::from(*count)),
+                );
+            }
+            Self::DumpTooLarge { limit } => {
+                visitor.variant("rete-dump-too-large");
+                visitor.value(
+                    Some("limit"),
+                    purrdf_hash::error::ErrorValue::Unsigned(*limit as u128),
+                );
+            }
+            Self::TripleTermTooDeep { limit } => {
+                visitor.variant("rete-triple-term-too-deep");
+                visitor.value(
+                    Some("limit"),
+                    purrdf_hash::error::ErrorValue::Unsigned(*limit as u128),
+                );
+            }
+            Self::Storage(cause) => {
+                visitor.variant("rete-storage");
+                visitor.value(Some("cause"), purrdf_hash::error::ErrorValue::Cause(cause));
+            }
+            Self::NotRdf => visitor.variant("rete-not-rdf"),
+        }
+    }
+}
+
 /// Export the selected graphs of a published dataset as a rete dump.
 ///
 /// # Errors

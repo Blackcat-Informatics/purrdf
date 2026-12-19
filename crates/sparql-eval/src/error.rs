@@ -434,6 +434,18 @@ pub enum EvalError {
     /// it); it is surfaced rather than panicking so callers fail cleanly.
     Internal(String),
 
+    /// A SHACL-AF function body produced an outcome that does not match its declared
+    /// kind. The declaration parser pairs the kind with the body form, so this is an
+    /// evaluator bug over valid declarations, not user input.
+    FunctionBodyOutcome {
+        /// The function's IRI.
+        function: String,
+        /// The declared body kind, as its static name (`Select` or `Ask`).
+        body: &'static str,
+        /// The produced outcome form, as its static name (`solution`, `graph` or `boolean`).
+        outcome: &'static str,
+    },
+
     /// A native virtual-machine invariant, retained without allocated diagnostic text.
     Invariant(EvaluatorInvariant),
 
@@ -444,7 +456,9 @@ pub enum EvalError {
     /// failure on the execution's evidence.
     ///
     /// `cause` is one of [`Transport`](crate::RemoteError::Transport),
-    /// [`Decode`](crate::RemoteError::Decode), [`Disabled`](crate::RemoteError::Disabled),
+    /// [`Decode`](crate::RemoteError::Decode),
+    /// [`ResultsDecode`](crate::RemoteError::ResultsDecode),
+    /// [`Forwarded`](crate::RemoteError::Forwarded), [`Disabled`](crate::RemoteError::Disabled),
     /// [`OpaqueRedirect`](crate::RemoteError::OpaqueRedirect),
     /// [`Governed`](crate::RemoteError::Governed) or
     /// [`GovernedAfterCompletion`](crate::RemoteError::GovernedAfterCompletion); every
@@ -731,6 +745,9 @@ impl purrdf_hash::error::StructuredError for EvalError {
         },
         Dataset(error) => "sparql-eval-dataset" { "cause" => Cause(error) },
         Internal(message) => "sparql-eval-internal" { "message" => Text(message) },
+        FunctionBodyOutcome { function, body, outcome } => "sparql-eval-function-body-outcome" {
+            "function" => Iri(function), "body" => Text(body), "outcome" => Text(outcome),
+        },
         Invariant(reason) => "sparql-eval-invariant" { "cause" => Cause(reason) },
         Remote { endpoint, cause } => "sparql-eval-remote" {
             "endpoint" => Iri(endpoint), "cause" => Cause(cause),
@@ -888,7 +905,9 @@ impl EvalError {
             Self::WorkspaceBoundOverflow => Some("native-sparql-workspace-bound-overflow"),
             Self::Capacity(_) => Some("native-sparql-capacity-exhausted"),
             Self::AllocationFailed { .. } => Some(Self::ALLOCATION_FAILED_CODE),
-            Self::Internal(_) | Self::Invariant(_) => Some(Self::INTERNAL_CODE),
+            Self::Internal(_) | Self::FunctionBodyOutcome { .. } | Self::Invariant(_) => {
+                Some(Self::INTERNAL_CODE)
+            }
             Self::CompositeBound(_) => Some(Self::COMPOSITE_BOUND_CODE),
             Self::FloatEnvironment(_) => Some(Self::FLOAT_ENVIRONMENT_CODE),
             Self::FunctionOperational(_) | Self::FunctionOperationalNative(_) => {
@@ -1114,6 +1133,14 @@ impl core::fmt::Display for EvalError {
                 diagnostic.message
             ),
             Self::Internal(msg) => write!(f, "internal evaluator error: {msg}"),
+            Self::FunctionBodyOutcome {
+                function,
+                body,
+                outcome,
+            } => write!(
+                f,
+                "internal evaluator error: SHACL-AF function <{function}> body kind {body} produced {outcome}"
+            ),
             Self::Invariant(reason) => write!(f, "internal evaluator error: {reason}"),
             Self::Remote { endpoint, cause } => {
                 write!(f, "SERVICE federation error: SERVICE <{endpoint}>: {cause}")
@@ -1238,7 +1265,7 @@ impl EvalError {
     /// and [`GovernedAfterCompletion`](crate::RemoteError::GovernedAfterCompletion)),
     /// which give [`Self::Remote`]. The variant is the one the engine raises for that
     /// cause. [`Self::Remote`] holds
-    /// transport, decode, disabled, opaque-redirect and governor causes (the engine
+    /// transport, decode, results-decode, forwarded-evaluation, disabled, opaque-redirect and governor causes (the engine
     /// answers a governor with a truncated result rather than an error, so only this
     /// constructor builds that pairing, and it classifies as a failed `SERVICE`);
     /// [`Self::ServiceUnconfigured`] holds
@@ -1273,6 +1300,8 @@ impl EvalError {
             }
             cause @ (RemoteError::Transport(_)
             | RemoteError::Decode(_)
+            | RemoteError::ResultsDecode { .. }
+            | RemoteError::Forwarded(_)
             | RemoteError::Disabled
             | RemoteError::OpaqueRedirect { .. }
             | RemoteError::Governed(_)
@@ -1298,6 +1327,11 @@ mod tests {
         use purrdf_core::{StopCause, TrippedGovernor};
         let stopped = TrippedGovernor::Stopped {
             cause: StopCause::Cancelled,
+        };
+        let purrdf_sparql_results::Error::Json(decoder_refusal) =
+            purrdf_sparql_results::from_json(b"{").unwrap_err()
+        else {
+            panic!("expected a JSON grammar refusal");
         };
         let causes = [
             RemoteError::Transport("t".into()),
@@ -1332,6 +1366,11 @@ mod tests {
             RemoteError::OpaqueRedirect {
                 endpoint: "https://example.org/s".into(),
             },
+            RemoteError::ResultsDecode {
+                endpoint: "https://example.org/s".into(),
+                cause: Box::new(crate::remote::ResultsDecodeCause::Json(decoder_refusal)),
+            },
+            RemoteError::Forwarded(Box::new(EvalError::internal("forwarded failure"))),
         ];
         for cause in causes {
             let expected = FailureCode::from(&cause);
@@ -1343,6 +1382,8 @@ mod tests {
             match &cause {
                 RemoteError::Transport(_)
                 | RemoteError::Decode(_)
+                | RemoteError::ResultsDecode { .. }
+                | RemoteError::Forwarded(_)
                 | RemoteError::Disabled
                 | RemoteError::Unconfigured(_)
                 | RemoteError::NoSource

@@ -64,13 +64,13 @@ fn is_regex_resource_code(code: &str) -> bool {
 /// Map a SPARQL request's diagnostic onto the C error channel: a native XPath
 /// operational refusal as [`PurrdfStatus::RegexResourceError`], everything else as
 /// [`PurrdfStatus::QueryError`]. Both keep the diagnostic's code and presentation.
-pub(crate) fn query_error(diagnostic: &RdfDiagnostic) -> PurrdfError {
+pub(crate) fn query_error(diagnostic: RdfDiagnostic) -> PurrdfError {
     let status = if is_regex_resource_code(&diagnostic.code) {
         PurrdfStatus::RegexResourceError
     } else {
         PurrdfStatus::QueryError
     };
-    PurrdfError::from_diagnostic(status, diagnostic)
+    PurrdfError::from_owned_diagnostic(status, diagnostic)
 }
 
 /// Map a selected-law SHACL validation's error onto the C error channel.

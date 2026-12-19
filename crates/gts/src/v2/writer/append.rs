@@ -5,7 +5,7 @@
 
 use std::collections::TryReserveError;
 use std::io::{self, Cursor, Write};
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::NonZeroUsize;
 
 use purrdf_hash::blake3::Hasher;
 use purrdf_lex::cbor::{DecodeErrorKind, Limits, StructuralError, StructuralRange, head};
@@ -606,15 +606,7 @@ impl Tail {
     fn lineage(&self) -> Result<Option<Lineage<Digest>>, CheckedAppendError> {
         self.last_segment
             .map(|(previous_head, ordinal)| {
-                let ordinal = ordinal
-                    .unwrap_or(0)
-                    .checked_add(1)
-                    .and_then(NonZeroU64::new)
-                    .ok_or(CheckedAppendError::Ordinal)?;
-                Ok(Lineage {
-                    previous_head,
-                    ordinal,
-                })
+                Lineage::next(previous_head, ordinal).ok_or(CheckedAppendError::Ordinal)
             })
             .transpose()
     }

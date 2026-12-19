@@ -10,6 +10,36 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ### Added
 
+- `purrdf-gts` judges a registry 3 segment summary against the frames it
+  covers: a range or membership summary that contradicts its frames is the
+  finding `summary_range` (reason 101) or `summary_membership` (reason 102),
+  in the whole read and in the forward stream. `string_index` and
+  `source_index` frames are admitted at their wire grammar and written by
+  `SegmentWriter::add_string_index` and `add_source_index`. A new
+  `v2::select_summaries` (Python `select_gts_summaries`, WebAssembly
+  `selectGtsSummaries`) returns the frames a scan may skip for one range,
+  term or blank-node test, and a full scan for any summary that is unverified,
+  untrusted or contradicted. A `string_index` is compared with the unit
+  occurrence it names in the whole read, the forward read and frames decided
+  at the end of the input: a false binding or a key the filter lacks is the
+  finding `string_index` (reason 104), and `FrameFindings::index_claim`
+  carries the forward outcome. A `source_index` is compared family by family
+  with the keys derived from the records it covers: a key the records do not
+  yield, or a derived key the index omits, is the finding `source_index`
+  (reason 105). An occurrence that depends on a tag 5 or tag 7 definition,
+  directly or through a triple component, is keyed by the residual key
+  alone, and a summary membership over a row that uses one is unverified.
+  A frame decided at the end of the input resolves its terms through the
+  settled prefix of the segment. The writer now writes a frame code of 24 or
+  more as the two bytes `0x18` and the code.
+- `write_indexed_blob_segment` writes a clear blob with optional Zstandard
+  compression, selected content indexes, commit signing and erasure parity.
+  `BlobIndexes::AllApplicable` emits a substring filter and a blob declaration
+  posting in separate plain frames. `SummaryRead::scan` skips covered row bodies
+  when the completed whole or forward read authenticates the exclusion.
+  `WholeSubstringRead` searches verified clear units and ordered joins after
+  a whole or fragmented read. Python `probe_gts_substrings` and JavaScript
+  `probeGtsSubstrings` expose batched occurrence probes and exact matches.
 - `purrdf_shapes::json_schema::SchemaCompileRequest::assemble_relation` builds the
   surface relation of an ontology-aware schema request once, as a
   `SchemaRelationSurface`. `SchemaRelationSurface::stream` writes the JSON Schema or
@@ -157,6 +187,21 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   labelling credit, and stops with `ReadFailure::Stopped` before any append
   when it runs out. The sparse answer states its credits in the new
   `RangeAnswer::work` field.
+- Breaking: `purrdf_datalog::chase::TerminationError` is no longer `Copy`. Its
+  `FrozenClosure` variant boxes the original evaluation error of the frozen
+  implication closure, so a caller that copied the value clones it or borrows it.
+  A rank-evidence failure that was `InvalidEvidence` is now `RankCountMismatch`,
+  `RankViolation` (with the two nodes and their two ranks) or
+  `OriginWithoutPosition`, and a failure of the frozen implication dictionary or
+  closure is `FrozenDictionary` or `FrozenClosure`; `InvalidEvidence` remains for a
+  violation that holds no operand. The enum is `#[non_exhaustive]`, so a matching
+  caller already has a wildcard arm; add arms for the new variants where a
+  `InvalidEvidence` arm handled rank evidence.
+- Breaking: `purrdf_gts::ConversionError::Physical` holds a
+  `Box<dyn purrdf_hash::error::NativeError>` where it held a
+  `Box<dyn std::error::Error + Send + Sync>`, so its typed fields are inspectable
+  without rendering. `source()` still returns the cause as a `dyn Error`; a caller
+  that downcast the box downcasts `&**cause as &dyn std::error::Error` instead.
 
 ### Security
 
@@ -196,6 +241,37 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   without formatting or allocating a diagnostic. Owned cell storage still
   uses its original allocation account. Existing accessors keep their error
   propagation and admission behavior.
+- **Breaking: a SPARQL grammar refusal retains a typed reason.**
+  `ParseError::Syntax::reason` is a `Box<SyntaxReason>` where it was a `String`.
+  `SyntaxReason` (`purrdf_sparql_algebra::syntax_reason`) names the violated rule and
+  keeps its operands, such as the offending token, the expected set or the
+  conflicting variable. `Display` text is unchanged, so a caller that printed or
+  compared `reason` uses `reason.to_string()`, and one that branches on the cause
+  matches the `SyntaxReason` variant. `ParseError::syntax` takes
+  `impl Into<SyntaxReason>`: a `&str` or `String` converts to
+  `SyntaxReason::Message`. `ParseError::Position` reports a byte offset that no
+  source position can express.
+- **Breaking: `ValidationError` keeps the validator's own causes.**
+  `ValidationError::Invalid` holds a `&'static str` where it held a `String`, and
+  `ValidationError::Iri` carries the original IRI refusal of a relative IRI in the
+  algebra. The enum is not `#[non_exhaustive]`: a caller that matches it
+  exhaustively adds an `Iri` arm and reads `Invalid` as `&str`.
+  `ValidationError::owned_bytes` reports the admitted storage a dropped refusal
+  releases.
+- **Breaking: the `sparql-parse-syntax` inspection record nests its reason.**
+  The `reason` field of the structured record is the `SyntaxReason` cause, with its
+  own variant code and fields, where it was text. A consumer of the structured
+  record reads the message from the nested cause's rendering or its fields; the
+  `Display` of `ParseError` is unchanged.
+- A `SERVICE` response that the SPARQL-results JSON decoder refuses is
+  `RemoteError::ResultsDecode`, which keeps the decoder's grammar, format or
+  language-tag refusal (`ResultsDecodeCause`), where it was `RemoteError::Decode`
+  holding rendered text. A forwarded in-process evaluation failure with no variant of
+  its own is `RemoteError::Forwarded`. Both classify as `SilencedKind::Decode` and
+  report the same failure code as `Decode`, and `EvalError::remote` builds
+  `EvalError::Remote` for them. A caller that matched `RemoteError::Decode` to find a
+  malformed results document also matches `ResultsDecode`; the enum is
+  `#[non_exhaustive]`.
 
 ### Text search
 

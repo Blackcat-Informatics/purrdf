@@ -211,6 +211,13 @@ impl fmt::Display for MapFailure {
     }
 }
 
+impl purrdf_hash::error::StructuredError for MapFailure {
+    purrdf_hash::error_visit! {
+        Source(cause) => "conversion-map-source" { "cause" => Cause(cause) },
+        Value(cause) => "conversion-map-value" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -811,7 +811,10 @@ pub(super) fn base_scope_for(base_iri: Option<&str>) -> Result<BaseScope, RdfDia
         None => Ok(BaseScope::empty()),
         Some(raw) => {
             let base = BaseIri::parse(raw).map_err(|e| {
-                RdfDiagnostic::error(e.diagnostic_code(), format!("invalid base IRI: {e}"))
+                let code = e.diagnostic_code();
+                let message = format!("invalid base IRI: {e}");
+                RdfDiagnostic::from_native_error(code, message, e)
+                    .unwrap_or_else(RdfDiagnostic::from)
             })?;
             Ok(BaseScope::rooted(base, BaseOrigin::Caller))
         }
@@ -1568,6 +1571,27 @@ impl<S: Admission + ?Sized> SerInterner<'_, '_, '_, '_, S> {
         })
         .map(core::cmp::Ordering::is_eq)
         .map_err(NativeParseError::Storage)
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ParseFailure {
+    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        use purrdf_hash::error::ErrorValue;
+        visitor.variant("parse-failure");
+        visitor.value(Some("diagnostic"), ErrorValue::Cause(&self.diagnostic));
+        visitor.value(
+            Some("document_base"),
+            self.document_base_iri()
+                .map_or(ErrorValue::Absent, ErrorValue::Iri),
+        );
+        visitor.begin_list(Some("document_prefixes"), self.document_prefixes.len());
+        for (label, iri) in &self.document_prefixes {
+            visitor.begin_record(None, "document-prefix");
+            visitor.value(Some("label"), ErrorValue::Text(label));
+            visitor.value(Some("iri"), ErrorValue::Iri(iri));
+            visitor.end_record();
+        }
+        visitor.end_list();
     }
 }
 

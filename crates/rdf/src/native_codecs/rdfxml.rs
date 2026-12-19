@@ -297,7 +297,10 @@ impl ParseContext {
             next.base
                 .rebind(base, purrdf_iri::BaseOrigin::Enclosing)
                 .map_err(|e| {
-                    RdfDiagnostic::error(e.diagnostic_code(), format!("invalid xml:base: {e}"))
+                    let code = e.diagnostic_code();
+                    let message = format!("invalid xml:base: {e}");
+                    RdfDiagnostic::from_native_error(code, message, e)
+                        .unwrap_or_else(RdfDiagnostic::from)
                 })?;
         }
         if let Some(language) = attr_xml(element, XML_LANG) {
@@ -837,7 +840,12 @@ impl RdfXmlParser {
             .base
             .resolve(value)
             .map(|iri| iri.as_str().to_owned())
-            .map_err(|e| RdfDiagnostic::error(e.diagnostic_code(), e.to_string()))
+            .map_err(|e| {
+                let code = e.diagnostic_code();
+                let message = e.to_string();
+                RdfDiagnostic::from_native_error(code, message, e)
+                    .unwrap_or_else(RdfDiagnostic::from)
+            })
     }
 
     fn rdf_id_iri(&self, value: &str, context: &ParseContext) -> Result<String, RdfDiagnostic> {
@@ -852,7 +860,12 @@ impl RdfXmlParser {
             .base
             .resolve(&format!("#{value}"))
             .map(|iri| iri.as_str().to_owned())
-            .map_err(|e| RdfDiagnostic::error(e.diagnostic_code(), e.to_string()))
+            .map_err(|e| {
+                let code = e.diagnostic_code();
+                let message = e.to_string();
+                RdfDiagnostic::from_native_error(code, message, e)
+                    .unwrap_or_else(RdfDiagnostic::from)
+            })
     }
 
     fn fresh_bnode(&mut self) -> Result<XmlNode, RdfDiagnostic> {

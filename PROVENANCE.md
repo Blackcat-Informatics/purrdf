@@ -218,6 +218,10 @@ The container test inputs come unchanged from the
 Whole-file checks and ordered listings for file trees follow
 [PF-files](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-files.md)
 and the unchanged [file-tree profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/PF-files).
+Catalogue authoring, whole-file checks and holder reconciliation follow
+[PF-rollset](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/PF-rollset.md).
+The reader test inputs come unchanged from the
+[rollset profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/PF-rollset).
 Nested read ordering and shared allowances follow
 [PF-bundle](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-bundle.md).
 The Bundle test inputs come unchanged from the
@@ -301,6 +305,26 @@ revision d2f278cc holds different bytes for both. The whole-read admission rows 
 copies from the [revision 49b83964](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P8/snapshot-recipient),
 checked against its `SHA256SUMS`. The frame follows
 [P5 section 4.1a](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/docs/v2/P5.md#41a-the-structural_index-frame).
+Direct blob authoring derives the substring filter and declaration posting
+from the written occurrence under
+[P4 section 1.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P4.md#11-unit-occurrences-for-substring-search)
+and [P5 sections 4.6](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P5.md#46-unit-substring-indexes)
+and [4.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P5.md#47-source-indexes).
+Whole-read unit selection applies the occurrence, probe and signature
+requirements of [P7 section 3.9b](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#39b-unit-substring-selection).
+Completed forward binding selection applies the same framing and signature
+requirements through [P7 section 3.9c](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#39c-source-occurrence-selection).
+Ordered probe decisions use the output grant in
+[P7 section 3.9d](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#39d-collection-and-boundary-selection).
+Logical unit joins follow [P4 section 1.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P4.md#11-unit-occurrences-for-substring-search).
+The probe and exact-match controls use the
+[FX-114 examples](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/FIXTURES.md#fx-114-verified-negatives-and-necessary-scans).
+The `P5/string-index.*` fixtures are byte copies from the
+[same corpus revision](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P5),
+checked against its `vectors/v2/SHA256SUMS`.
+The [collection search fixture](crates/gts/tests/fixtures/v2/P5/collection-search.json)
+`e051d151d3617908bf9444db113d9d888f096969bd7b93fcdf441ee517c72666`
+is a byte copy from the same revision.
 The certification admission cases `P11/admission.json` and the matching
 `P11/INDEX.md` are byte copies from the same revision, checked against the same
 digest list. The generic carrier checks follow
@@ -849,6 +873,18 @@ lists each such difference with its reason and fails when a listed vector starts
 to agree or an unlisted one disagrees. The 68 `sigalg-*` vectors state a
 protected-header grammar that version 1 of the GTS specification does not
 contain; they are outside the conformance statement. `basic.json` agrees.
+
+The three files in `crates/gts/tests/fixtures/v2/roll-set/` are sealed units written by
+the Sparrow consumer's segment writer, supplied as byte copies that are never regenerated.
+Each unit carries one page per flush, stated as RDF lines under the consumer's own vocabulary
+for receipt bounds, optional event bounds and record count. The catalogue rebuild
+tests recompute those values from sealed members and project them from the checked catalogue.
+
+| File | SHA-256 | Content |
+|---|---|---|
+| `segment-event-writer.gts` | `50d81d93a56b2ad220729e9ad39a2fb1c0dddee8187e8f0a6b3b0a44ca851ce2` | 1,842 bytes: two pages, four records, receipt bounds 7 to 9 ms, event bounds 5 to 9 ms |
+| `segment-writer.gts` | `2ca480ab3ab23143223c373463a9234008fc27b6f634179e7f466625cad77696` | The same writer without source times: five records, receipt bounds only |
+| `segment-canonical.gts` | `e279fbfc573237a39338c1f875f2de833498040b62e0f8422f892d88e006b69f` | The live-segment records compacted to canonical form with a closing index |
 
 ## External embedding corpus (`glove-25-angular`)
 

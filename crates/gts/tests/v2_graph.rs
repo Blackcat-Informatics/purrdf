@@ -2931,7 +2931,7 @@ fn whole_file_result_body_matches_the_minimal_committed_segment() {
         })
         .unwrap();
     let prefix = concat!(
-        "8702038682010582020882030282040582050b8206118b1a040000001a040000001b0000010000000000",
+        "8702038782010582020882030282040582050b8206118207068b1a040000001a040000001b0000010000000000",
         "1b00000100000000001a040000001b0000001000000000",
         "1a040000001b00000020000000001b00000020000000001b0000002000000000018101828080"
     );
@@ -4939,7 +4939,7 @@ fn unopened_read_result_records_the_used_capabilities_and_inputs() {
     let mut bytes = Vec::new();
     result.write_read_result(&mut bytes).unwrap();
     let expected = concat!(
-        "8702038682010582020882030282040582050b8206118b0102031903e8040506070809",
+        "8702038782010582020882030282040582050b8206118207068b0102031903e8040506070809",
         "01810182815820",
         "1010101010101010101010101010101010101010101010101010101010101010",
         "81835820",
@@ -6891,6 +6891,40 @@ fn live_log(compression: Option<purrdf_gts::v2::FrameCompression>) -> Vec<u8> {
     }
     writer.add_commit().unwrap();
     writer.into_inner()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_compressed_writer_continues_on_another_thread() {
+    use purrdf_gts::v2::{FrameCompression, FrameType};
+
+    let begin = || {
+        let mut writer = SegmentWriter::new_live(Vec::new())
+            .unwrap()
+            .compressed(FrameCompression::level(1).unwrap());
+        let payload = b"first frame payload\n".repeat(512);
+        writer.add_blob(&payload, None).unwrap();
+        writer
+    };
+    let finish = |mut writer: SegmentWriter<Vec<u8>>| {
+        let payload = b"second frame payload\n".repeat(512);
+        writer.add_blob(&payload, None).unwrap();
+        writer.add_commit().unwrap();
+        writer.into_inner()
+    };
+    // The first input has already dropped when the initialized compressor
+    // moves. The receiving thread provides and compresses a different input.
+    let writer = begin();
+    let moved = std::thread::spawn(move || finish(writer)).join().unwrap();
+    assert_eq!(moved, finish(begin()));
+    let blob_forms: Vec<_> = storage_forms(&moved)
+        .into_iter()
+        .filter_map(|(kind, packed)| (kind == FrameType::Blob as u64).then_some(packed))
+        .collect();
+    assert_eq!(blob_forms, [true, true]);
+    let graph = second(&moved);
+    assert!(graph.frame_failures.is_empty());
+    assert_eq!(graph.blobs.len(), 2);
 }
 
 #[test]

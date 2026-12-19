@@ -53,6 +53,9 @@ mod orphan;
 mod outcome;
 mod own_segment;
 pub(super) use orphan::read_for_orphan_close;
+pub(super) mod adjacency_sources;
+pub(super) mod binding_sources;
+pub(super) mod dictionary_sources;
 mod references;
 pub(in crate::v2) mod report_file;
 mod report_frame;
@@ -60,8 +63,24 @@ pub(in crate::v2) mod report_header;
 mod report_records;
 mod resync;
 mod sealing;
+pub(super) mod source_selection;
+pub(super) mod source_terms;
+pub use statement_query::{
+    StatementMatches, StatementOccurrence, StatementPattern, StatementQuery, StatementQueryRead,
+};
 mod state;
+pub(super) mod statement_query;
+pub(super) mod statement_sources;
+pub(super) mod substrings;
+pub(super) mod summary_read;
+pub(super) mod suppression_sources;
+pub(super) mod typed_value_sources;
 mod work;
+
+pub use substrings::{
+    SubstringCoverage, SubstringDecision, SubstringPlan, SubstringPlanBatchError, SubstringProbe,
+    SubstringSearch, SubstringTarget, SubstringVisit, WholeSubstringRead,
+};
 pub use work::{BudgetResource, ReadStop, ReadStopped, ReadWork, StageTag, StoppedChild};
 pub(in crate::v2) use work::{Credit, Outcome, Plaintext, Refusal, Spent, observe};
 
@@ -90,6 +109,9 @@ pub(super) use resync::past_outcome;
 pub use resync::{ResyncOpener, ResyncPast, ResyncReach};
 pub use state::StateFold;
 use state::StateSource;
+
+#[cfg(test)]
+pub(in crate::v2) use work::ObservedDebit;
 
 /// Generation-neutral bounds applied before an opener selects its reader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -388,6 +410,14 @@ pub struct RdfGraph<'a> {
     /// Independent envelope findings, kept in file and item order.
     pub frame_wire_findings: Vec<FrameWireFindings>,
     frame_content_observations: Vec<(usize, FrameRecordFinding)>,
+    pub(super) summaries: Vec<super::summary::SummaryEvidence<'a>>,
+    substrings: Option<Box<substrings::Substrings<'a>>>,
+    summary_rows: Option<Vec<summary_read::SummaryRow>>,
+    source_indexes: Option<(
+        super::SourceIndexFamily,
+        Vec<binding_sources::SourceEvidence<'a>>,
+    )>,
+    statement_rows: Option<statement_query::StatementRows>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -889,7 +919,22 @@ pub fn read_with_inputs<'a>(
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
 ) -> Result<ReadGraph<'a>, ReadError> {
-    let mut evidence = InitialReadEvidence::default();
+    read_with_observations(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        InitialReadEvidence::default(),
+    )
+}
+
+fn read_with_observations<'a>(
+    bytes: &'a [u8],
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+    mut evidence: InitialReadEvidence<'a>,
+) -> Result<ReadGraph<'a>, ReadError> {
     let mut graph_limits = limits;
     charge_key_inputs(&mut graph_limits, signatures, sealing, &mut evidence)?;
     let result = read_and_label(
@@ -921,8 +966,19 @@ fn evaluate_bundle<'a>(
     Ok(result)
 }
 
+#[derive(Clone, Copy, Default)]
+enum SelectionCapture {
+    #[default]
+    None,
+    SummaryRows,
+    Substrings,
+    SourceIndexes(super::SourceIndexFamily),
+    StatementRows,
+}
+
 #[derive(Default)]
 struct InitialReadEvidence<'a> {
+    selection: SelectionCapture,
     first_item_bytes: Option<usize>,
     recovery: Option<(FileFinding, CandidateRefusal)>,
     source_failure: Option<SourceReadFailure>,
@@ -1430,6 +1486,7 @@ fn read_whole_graph<'a>(
             .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
             .with_closing_read(evidence.closing_read)
+            .with_selection(evidence.selection)?
             .recover_initial(error, None, evidence)
             .map(ReadGraph::Second);
         }
@@ -1476,6 +1533,7 @@ fn read_whole_graph<'a>(
             .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
             .with_closing_read(evidence.closing_read)
+            .with_selection(evidence.selection)?
             .read_first(opener, generation, evidence)
             .map(ReadGraph::Second)
         }
@@ -1650,6 +1708,8 @@ struct Segment<'a> {
     index_storage: StorageIndex,
     snapshot: super::snapshot::ObservedClose,
     index_content: IndexContent,
+    summaries: super::summary::Intervals,
+    summary_store: super::summary::Store<'static>,
     pending_rows: Vec<PendingRows>,
     references: PendingReferences,
     labelling: LabellingSize,
@@ -1660,6 +1720,7 @@ struct Segment<'a> {
 enum Unit<'a> {
     Blob(usize),
     Chunk(Cow<'a, [u8]>),
+    ObservedChunk(usize),
 }
 
 struct GraphFrame<'a> {
@@ -1689,9 +1750,17 @@ impl From<ResyncRefusal> for CandidateRefusal {
 }
 
 struct PendingRows {
-    offset: usize,
+    origin: RowOrigin,
     scope: RowScope,
     rows: Vec<Row>,
+}
+
+#[derive(Clone, Copy)]
+struct RowOrigin {
+    offset: usize,
+    segment: u64,
+    position: u64,
+    sealed: bool,
 }
 
 enum Recovery<'a> {
@@ -1814,6 +1883,7 @@ struct GraphReader<'a, 'keys> {
     formed: FormedBudget,
     items: u64,
     item_limit: u64,
+    dictionary_parent_remaining: u64,
     rebuilt: RebuildBudget,
     blob_claims: Vec<BlobClaim<'a>>,
     labelling_size: u128,
@@ -1910,6 +1980,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             formed: FormedBudget::new(capacity.formed_bytes),
             items: 0,
             item_limit: capacity.items,
+            dictionary_parent_remaining: capacity.payload.decoded_bytes_per_read,
             rebuilt: RebuildBudget::new(capacity.rebuilt_bytes),
             blob_claims: Vec::new(),
             labelling_size: 0,
@@ -1923,6 +1994,33 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     }
 
     /// Give the file the cryptographic credit its read has left.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve the native allocation cause without another allocation"
+    )]
+    fn with_selection(mut self, capture: SelectionCapture) -> Result<Self, ReadError> {
+        match capture {
+            SelectionCapture::None => {}
+            SelectionCapture::SummaryRows => self.graph.summary_rows = Some(Vec::new()),
+            SelectionCapture::Substrings => {
+                self.graph.substrings = Some(
+                    try_boxed(substrings::Substrings::default()).map_err(|error| ReadError {
+                        offset: 0,
+                        failure: error.into(),
+                    })?,
+                );
+            }
+            SelectionCapture::SourceIndexes(family) => {
+                self.graph.source_indexes = Some((family, Vec::new()));
+            }
+            SelectionCapture::StatementRows => {
+                self.graph.source_indexes = Some((super::SourceIndexFamily::Statement, Vec::new()));
+                self.graph.statement_rows = Some(statement_query::StatementRows::default());
+            }
+        }
+        Ok(self)
+    }
+
     fn with_cryptographic_credit(mut self, units: u64) -> Self {
         self.cryptographic = Credit::new(units, self.signature_inputs.stop());
         self.cryptographic_initial = units;
@@ -2060,8 +2158,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 let start = candidate.offset;
                 let end = start + candidate.bytes.len();
                 self.admit_body_nesting(candidate.bytes, start)?;
-                self.finish_detection();
+                // Classify the rejected initial prefix under dispatch bounds.
                 let segment = self.resume_segment(initial, &candidate, None)?;
+                self.finish_detection();
                 return self.read_segment(segment, start, end, HeldItems::default());
             }
             Ok(None) => None,
@@ -3136,6 +3235,26 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             cryptographic_units: self.cryptographic_initial - self.cryptographic.remaining(),
             ..WholeReadCharge::default()
         };
+        if observations_complete && offset == self.bytes.len() && self.graph.framing_tail.is_none()
+        {
+            // Both records are retained as each settled frame is delivered.
+            // A held frame is delivered before its witness and an opener
+            // finishes the prior segment before starting the next one.
+            super::summary::SummaryEvidence::authorize(
+                &mut self.graph.summaries,
+                &self.graph.signatures,
+            );
+            if let Some(substrings) = &mut self.graph.substrings {
+                substrings.authorize(&self.graph.signatures);
+            }
+            if let Some((_, sources)) = &mut self.graph.source_indexes {
+                binding_sources::authorize(sources, &self.graph.signatures);
+            }
+        } else {
+            self.graph.substrings = None;
+            self.graph.summary_rows = None;
+            self.graph.source_indexes = None;
+        }
         Ok(self.graph)
     }
 
@@ -3792,6 +3911,20 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             // A recognized parity frame remains not_content despite wire damage.
             let usable = kind == Some(FrameType::Parity) || (covered && link != LinkState::Broken);
             self.graph.ordinary_folds[wire] = Some(usable && self.graph.left_out == left_out);
+            if segment.registry >= super::snapshot::transport::REGISTRY {
+                let fact = super::summary::Fact::of(
+                    kind,
+                    kind.is_none(),
+                    usable && self.graph.left_out == left_out,
+                );
+                segment
+                    .summary_store
+                    .frame(ordinal, self.graph.frame_wire[wire].class, fact)
+                    .map_err(|error| ReadError {
+                        offset,
+                        failure: error.into(),
+                    })?;
+            }
             if self.graph.left_out != left_out || link == LinkState::Broken {
                 segment.state_run = None;
             }
@@ -4147,13 +4280,28 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 )?;
             }
             FrameType::Terms => {
-                self.observe_terms_frame(&mut checked, offset, segment)?;
+                let ids = checked.terms.as_ref().map(|terms| (terms.start, terms.end));
+                let marks = self.observe_terms_frame(&mut checked, offset, segment)?;
+                if segment.registry.get() >= super::snapshot::transport::REGISTRY.get()
+                    && let Some((start, end)) = ids
+                    && let (Ok(first), Ok(count)) =
+                        (u64::try_from(start), u64::try_from(end - start))
+                {
+                    segment.summary_store.retain_source(
+                        position,
+                        super::summary::Source::Terms {
+                            first,
+                            count,
+                            marks,
+                        },
+                    )?;
+                }
             }
             FrameType::Quads
             | FrameType::ReifierBindings
             | FrameType::Annotations
             | FrameType::EmptyGraphs => {
-                self.observe_rows(checked, offset, position, segment)?;
+                self.observe_rows(checked, Some(frame), (offset, position), segment)?;
             }
             FrameType::Bindings | FrameType::Suppress => {
                 let bytes = verified_payload(checked.frame.payload.state)?;
@@ -4164,6 +4312,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     offset,
                     segment,
                 );
+                if observed.is_ok() {
+                    Self::retain_reference_source(kind, &bytes, position, segment)?;
+                }
                 match observed {
                     Ok(()) if kind == FrameType::Suppress => {
                         segment
@@ -4188,6 +4339,17 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             | FrameType::External
             | FrameType::Pack => {
                 let bytes = verified_payload(checked.frame.payload.state)?;
+                let declarations = (segment.registry.get()
+                    >= super::snapshot::transport::REGISTRY.get())
+                .then(|| {
+                    blob::blob_declarations(
+                        kind,
+                        frame.read_field(FrameField::Content),
+                        &bytes,
+                        segment.registry,
+                    )
+                })
+                .flatten();
                 let result = self.observe_blob_frame(
                     kind,
                     frame.read_field(FrameField::Content),
@@ -4201,14 +4363,62 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         self.graph.left_out += 1;
                         self.graph.retain_content_failure(offset, failure)?;
                     }
-                    result => result?,
+                    result => {
+                        result?;
+                        if let Some(names) = declarations
+                            .filter(|names| kind == FrameType::Pack || !names.is_empty())
+                        {
+                            segment
+                                .summary_store
+                                .retain_source(position, super::summary::Source::Blobs(names))?;
+                        }
+                    }
                 }
             }
-            FrameType::Snapshot | FrameType::Summary => {}
-            FrameType::StatePage
-            | FrameType::Executable
-            | FrameType::StringIndex
-            | FrameType::SourceIndex => {
+            FrameType::Snapshot => {}
+            FrameType::Summary | FrameType::StringIndex | FrameType::SourceIndex => {
+                let payload = verified_payload(checked.frame.payload.state)?;
+                match frame.index_error(
+                    kind,
+                    &payload,
+                    position,
+                    segment.registry,
+                    &mut segment.summaries,
+                ) {
+                    None if kind == FrameType::SourceIndex => {
+                        self.compare_source_index(
+                            &frame,
+                            &payload,
+                            (offset, position, checked.frame.link.effective_identifier),
+                            segment,
+                        )?;
+                    }
+                    None if kind == FrameType::StringIndex => {
+                        // P1 requires plain storage here, so the verified
+                        // payload is the byte string in the original frame.
+                        self.compare_string_index(
+                            frame.read_field(FrameField::Content),
+                            frame.read_field(FrameField::Payload).bytes()?,
+                            (offset, position, checked.frame.link.effective_identifier),
+                            segment,
+                        )?;
+                    }
+                    None => self.compare_summary(
+                        frame,
+                        payload,
+                        (offset, position),
+                        checked.frame.link.effective_identifier,
+                        segment,
+                    )?,
+                    Some(failure @ ReadFailure::Content(_)) => return Err(failure),
+                    Some(failure) => {
+                        segment.index_content.opaque_frame(Some(kind));
+                        self.graph.left_out += 1;
+                        self.graph.retain_content_failure(offset, failure)?;
+                    }
+                }
+            }
+            FrameType::StatePage | FrameType::Executable => {
                 let payload = verified_payload(checked.frame.payload.state)?;
                 match frame.working_state_error(kind, &payload, segment.registry) {
                     None => {}
@@ -4287,7 +4497,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         checked: &mut SegmentFrame<'_>,
         offset: usize,
         segment: &mut Segment<'_>,
-    ) -> Result<(), ReadFailure> {
+    ) -> Result<Vec<(u64, super::summary::Mark)>, ReadFailure> {
         let reservation = checked.terms.as_mut().ok_or(ReadFailure::MissingContent)?;
         let decoded = match reservation.content.take() {
             Some(Err(error)) => Err(error),
@@ -4307,6 +4517,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             Err(error) => return Err(ReadFailure::Content(error)),
         };
         let reservation = checked.terms.as_ref().ok_or(ReadFailure::MissingContent)?;
+        let marks = match (&terms, u64::try_from(reservation.start)) {
+            (Some(decoded), Ok(first))
+                if segment.registry.get() >= super::snapshot::transport::REGISTRY.get() =>
+            {
+                super::summary::term_marks(first, &decoded.terms)?
+            }
+            _ => Vec::new(),
+        };
         let record_labels = terms.is_some() && self.stop_after_segment && segment.canonical_claim;
         if let Some(decoded) = &terms
             && self.source_failure.is_none()
@@ -4353,14 +4571,149 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             self.graph
                 .retain_content_failure(offset, ReadFailure::Definitions(findings))?;
         }
+        Ok(marks)
+    }
+
+    /// Keep the resolved entries of a clear bindings or suppression frame for
+    /// the comparison of a later `source_index`.
+    fn retain_reference_source(
+        kind: FrameType,
+        payload: &[u8],
+        position: u64,
+        segment: &mut Segment<'_>,
+    ) -> Result<(), ReadFailure> {
+        if segment.registry.get() < super::snapshot::transport::REGISTRY.get() {
+            return Ok(());
+        }
+        if let Some(source) = super::summary::reference_source(
+            kind,
+            payload,
+            segment.registry,
+            (&segment.dictionary, None),
+        )? {
+            segment.summary_store.retain_source(position, source)?;
+        }
+        Ok(())
+    }
+
+    /// The R19 comparison of an admitted `source_index` with the records of
+    /// the family and interval it covers.
+    fn compare_source_index(
+        &mut self,
+        frame: &FrameEnvelope<'a>,
+        payload: &[u8],
+        (offset, position, identifier): (usize, u64, Option<[u8; DIGEST_LENGTH]>),
+        segment: &Segment<'a>,
+    ) -> Result<(), ReadFailure> {
+        let content = frame.read_field(FrameField::Content);
+        let Some((family, interval)) = super::summary::source_claim(content) else {
+            return Ok(());
+        };
+        let mut parents = (family == super::SourceIndexFamily::Dictionary as u64
+            && self
+                .graph
+                .source_indexes
+                .as_ref()
+                .is_some_and(|(requested, _)| *requested == super::SourceIndexFamily::Dictionary))
+        .then(|| super::summary::ParentCapture::new(self.dictionary_parent_remaining));
+        let claim = super::summary::compare_source_index_with_parents(
+            &segment.summary_store,
+            family,
+            interval,
+            payload,
+            position,
+            (&segment.dictionary, &self.graph.rdf, None, segment.registry),
+            (&super::stored_reference::NoTargets, parents.as_mut()),
+        )?;
+        if claim == super::summary::SummaryClaim::Contradicted {
+            self.graph
+                .record_content_finding(offset, FrameRecordFinding::SourceIndex)?;
+        }
+        if let (Some((captured_family, sources)), Some(identifier)) =
+            (&mut self.graph.source_indexes, identifier)
+            && *captured_family as u64 == family
+        {
+            let bytes = frame.read_field(FrameField::Payload).bytes()?;
+            if let Some(entry) = binding_sources::SourceIndexEntry::admitted(
+                (segment.file_ordinal, position, identifier),
+                *captured_family,
+                content,
+                interval,
+            ) {
+                let verified = (claim == super::summary::SummaryClaim::Verified)
+                    .then_some(Cow::Borrowed(bytes));
+                let mut evidence = binding_sources::SourceEvidence::new(entry, offset, verified);
+                if claim == super::summary::SummaryClaim::Verified
+                    && let Some((remaining, entries)) =
+                        parents.and_then(super::summary::ParentCapture::into_entries)
+                {
+                    self.dictionary_parent_remaining = remaining;
+                    evidence.parents = Some(entries);
+                }
+                super::fields::push(sources, evidence)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The R19 comparison of an admitted summary against the rows it covers.
+    fn compare_summary(
+        &mut self,
+        frame: FrameEnvelope<'a>,
+        payload: Cow<'a, [u8]>,
+        (offset, position): (usize, u64),
+        identifier: Option<[u8; DIGEST_LENGTH]>,
+        segment: &mut Segment<'_>,
+    ) -> Result<(), ReadFailure> {
+        let Some(interval) = super::summary::interval(frame.read_field(FrameField::Content)) else {
+            return Ok(());
+        };
+        let Ok(entries) = super::summary::entries(&payload, segment.registry) else {
+            return Ok(());
+        };
+        let outcome = super::summary::compare(
+            &mut segment.summary_store,
+            &entries,
+            interval,
+            position,
+            (&segment.dictionary, &self.graph.rdf, None),
+            None,
+            &super::stored_reference::NoTargets,
+        )?;
+        for finding in report_frame::summary_findings(outcome.claims()) {
+            self.graph.record_content_finding(offset, finding)?;
+        }
+        let evidence_entries = super::summary::EvidenceEntries::new(
+            &entries,
+            &payload,
+            outcome,
+            (&segment.dictionary, &self.graph.rdf, None),
+        )?;
+        // An admitted summary uses direct storage. A verified owned payload
+        // here came from zstd, so retain its exact stored bytes and release the
+        // decoded buffer before the next comparison.
+        let payload = match payload {
+            Cow::Borrowed(bytes) => super::summary::MembershipPayload::Plain(bytes),
+            Cow::Owned(decoded) => super::summary::MembershipPayload::Zstd {
+                bytes: frame.read_field(FrameField::Payload).bytes()?,
+                decoded: decoded.len() as u64,
+            },
+        };
+        let evidence = super::summary::SummaryEvidence::new(
+            (segment.file_ordinal, position, offset, identifier),
+            interval,
+            evidence_entries,
+            payload,
+        );
+        super::fields::push(&mut self.graph.summaries, evidence)?;
         Ok(())
     }
 
     fn observe_rows(
         &mut self,
         mut checked: SegmentFrame<'_>,
-        offset: usize,
-        position: u64,
+        clear_frame: Option<FrameEnvelope<'_>>,
+        (offset, position): (usize, u64),
         segment: &mut Segment<'_>,
     ) -> Result<(), ReadFailure> {
         let decoded = match checked.rows.take() {
@@ -4396,6 +4749,19 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             Err(failure) => return Err(failure),
         };
+        if let (Some(frame), Some(rows)) = (clear_frame, &mut self.graph.summary_rows) {
+            super::fields::push(
+                rows,
+                summary_read::SummaryRow {
+                    segment: segment.file_ordinal,
+                    position,
+                    offset: offset as u64,
+                    count: decoded.rows.len() as u64,
+                    kind: checked.frame.kind.ok_or(ReadFailure::MissingContent)?,
+                    reference: frame.payload_wire(segment.registry).reference_position(),
+                },
+            )?;
+        }
         if self.source_failure.is_none() {
             segment.labelling.rows_or_entries(decoded.rows.len());
         }
@@ -4408,7 +4774,20 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 .record_content_finding(offset, FrameRecordFinding::DeclaredOrder)?;
         }
         let scope = segment.dictionary.row_scope();
+        let origin = RowOrigin {
+            offset,
+            segment: segment.file_ordinal,
+            position,
+            sealed: clear_frame.is_none(),
+        };
+        let compares_summaries = segment.registry >= super::snapshot::transport::REGISTRY;
         if scope.waits_for_commit() || !segment.pending_rows.is_empty() {
+            if compares_summaries {
+                let mut rows = Vec::new();
+                rows.try_reserve_exact(decoded.rows.len())?;
+                rows.extend_from_slice(&decoded.rows);
+                segment.summary_store.retain_rows(position, rows, scope)?;
+            }
             record_admitted_predicates(
                 &segment.dictionary,
                 &mut segment.index_content.pending_predicates,
@@ -4418,7 +4797,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             return super::fields::push(
                 &mut segment.pending_rows,
                 PendingRows {
-                    offset,
+                    origin,
                     scope,
                     rows: decoded.rows,
                 },
@@ -4430,8 +4809,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             &mut segment.index_content.predicates,
             &decoded.rows,
             scope,
-            offset,
-        )
+            origin,
+        )?;
+        if compares_summaries {
+            segment
+                .summary_store
+                .retain_rows(position, decoded.rows, scope)?;
+        }
+        Ok(())
     }
 
     fn observe_signatures(
@@ -4494,7 +4879,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     fn flush_rows(&mut self, segment: &mut Segment<'_>, committed: bool) -> Result<(), ReadError> {
         segment.index_content.pending_predicates.clear();
         for PendingRows {
-            offset,
+            origin,
             scope,
             rows,
         } in segment.pending_rows.drain(..)
@@ -4509,9 +4894,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 &mut segment.index_content.predicates,
                 &rows,
                 scope,
-                offset,
+                origin,
             )
-            .map_err(|failure| ReadError { offset, failure })?;
+            .map_err(|failure| ReadError {
+                offset: origin.offset,
+                failure,
+            })?;
         }
         Ok(())
     }
@@ -4522,24 +4910,39 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         predicates: &mut PredicateCounts,
         rows: &[Row],
         scope: RowScope,
-        offset: usize,
+        origin: RowOrigin,
     ) -> Result<(), ReadFailure> {
         if self.source_failure.is_some() {
             // The structural index still compares the prefix. Admit row
             // predicates for it without constructing the file RDF lines.
             return record_admitted_predicates(dictionary, predicates, rows, scope);
         }
+        let captured = &mut self.graph.statement_rows;
         let findings = dictionary
-            .fold_scoped_rows(&mut self.graph.rdf, rows, scope, |predicate| {
-                predicates.record(predicate).map_err(FoldError::from)
+            .fold_scoped_rows(&mut self.graph.rdf, rows, scope, |ordinal, row, line| {
+                if let Row::Quad([_, predicate, _], _) = row {
+                    predicates.record(predicate)?;
+                }
+                if let Some(captured) = captured {
+                    captured.push(StatementOccurrence {
+                        segment: origin.segment,
+                        location: [origin.position, ordinal as u64],
+                        sealed: origin.sealed,
+                        line,
+                        hidden: false,
+                    })?;
+                }
+                Ok(())
             })
             .map_err(ReadFailure::Fold)?;
         if findings.forward_reference || findings.position_constraint || findings.opaque_term {
             self.graph
-                .retain_content_failure(offset, ReadFailure::Rows(findings))?;
+                .retain_content_failure(origin.offset, ReadFailure::Rows(findings))?;
         }
         if self.graph.rdf.annotation_width_exceeded() {
-            self.graph.annotation_width_offset.get_or_insert(offset);
+            self.graph
+                .annotation_width_offset
+                .get_or_insert(origin.offset);
         }
         Ok(())
     }
@@ -4651,6 +5054,8 @@ fn segment_from_header(
         index_storage: StorageIndex::default(),
         snapshot: super::snapshot::ObservedClose::default(),
         index_content: IndexContent::default(),
+        summaries: super::summary::Intervals::default(),
+        summary_store: super::summary::Store::default(),
         pending_rows: Vec::new(),
         references: PendingReferences::default(),
         labelling: LabellingSize::default(),

@@ -178,7 +178,7 @@ impl RdfParserBackend for GtsCodecBackend {
         let dataset = parse_dataset(request.bytes, request.media_type, request.base_iri)?;
         FrozenDatasetSource::new(&dataset)
             .drive(sink)
-            .map_err(|e| RdfDiagnostic::error("native-codec-replay", e.to_string()))
+            .map_err(|e| RdfDiagnostic::from_native_cause("native-codec-replay", e))
     }
 }
 

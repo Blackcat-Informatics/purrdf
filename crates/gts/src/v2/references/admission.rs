@@ -130,9 +130,7 @@ impl<'a> LocalTerms<'a> {
         self.admit(Self::suppression_leaves(suppression), Some(references), Ok)
     }
 
-    pub(in crate::v2) fn suppression_leaves(
-        suppression: Suppression<Leaf<'_>>,
-    ) -> [Option<Leaf<'_>>; 4] {
+    pub(in crate::v2) fn suppression_leaves<L>(suppression: Suppression<L>) -> [Option<L>; 4] {
         match suppression {
             Suppression::Term(term) | Suppression::Reifier(term) | Suppression::Graph(term) => {
                 [Some(term), None, None, None]
@@ -140,7 +138,7 @@ impl<'a> LocalTerms<'a> {
             Suppression::Quad([s, p, o], graph) | Suppression::Annotation([s, p, o], graph) => {
                 [Some(s), Some(p), Some(o), graph]
             }
-            Suppression::Blob(_) => [None; 4],
+            Suppression::Blob(_) => [const { None }; 4],
             Suppression::ReifierBinding([r, t], graph) => [Some(r), Some(t), graph, None],
             Suppression::Binding(binding) => [Some(binding.term), None, None, None],
         }

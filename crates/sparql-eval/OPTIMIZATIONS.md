@@ -45,7 +45,11 @@ contract; this file covers cost.
   copying RDF terms into the group. A scratch observer or a fallible source
   retains the materialization and charge schedule.
 - **Streaming joins.** Indexed BGP sources and `VALUES` yield rows directly; `FILTER`, `BIND`,
-  `UNION` and slices forward row units; joins retain their factors and stream the product.
+  `UNION` and slices forward row units. A governed UNION cursor can forward committed
+  rows before evaluating another arm. With a known merged width, it applies a
+  finite cell ceiling as rows arrive. For other layouts, it assembles
+  the merged schema before applying the ceiling. Joins retain their factors and stream the
+  product, checking a configured stop signal before admitting each Cartesian row.
   `buffering_report()` on a cursor lists the retaining operators selected so far.
 - **Streaming order windows.** A finite slice above plain projections and
   `ORDER BY` can select directly from `VALUES` or the last expansion of a

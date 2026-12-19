@@ -29,7 +29,7 @@ use crate::v2::{
 
 use super::arrival::{Arrival, ArrivalFinality, ArrivalKind, ArrivalStatus};
 use super::chain::{AdjacentLinks, Chain};
-use super::content::{Content, ContentChecks, Input, Value};
+use super::content::{Content, ContentChecks, ContentOptions, Input, Value};
 use super::dictionary::Values;
 use super::index::{self, Claim, PrefixClaim};
 use super::offsets::Lengths;
@@ -41,6 +41,7 @@ use super::result::{
     Observation, OpaqueReason, PayloadVerdict, PointChanges, RecoveryFinding, ResultCursor,
 };
 use super::sealing::{self, Seals};
+use super::selection::{Capture, FrameSelection};
 use super::storage::{Finding as StorageFinding, Storage};
 use super::wire::{FrameCapture, InputItem, InputStep, Predecessors};
 use super::{
@@ -49,7 +50,9 @@ use super::{
 };
 
 mod dispatch_report;
+mod end_output;
 mod frame;
+mod nesting;
 mod segment_frame;
 use super::work::ForwardWork;
 use crate::v2::read::{Credit, ReadWork, Spent};
@@ -274,6 +277,7 @@ pub struct Stream<'keys> {
     replays: Vec<Replay>,
     fresh: Vec<Replay>,
     limits: ReadCapacity,
+    nesting_depth: usize,
     observed: u64,
     left_out: u64,
     segment: Option<Box<Segment>>,
@@ -492,6 +496,7 @@ struct Context<'keys> {
     visibility: VisibilityProgress,
     signatures: Arc<SignatureInputs<'keys>>,
     work: ForwardWork<'keys>,
+    selection: Capture,
 }
 
 #[derive(Debug)]
@@ -733,6 +738,7 @@ pub(super) enum EndEvent {
 pub(super) struct EndOutput<'a> {
     deliver: &'a mut dyn FnMut(EndEvent),
     project_storage: bool,
+    selection: Capture,
     end: bool,
     /// The input ends here by declaration: no source failed and no item is
     /// torn or incomplete.
@@ -740,44 +746,6 @@ pub(super) struct EndOutput<'a> {
     /// What the projection of the point spent from a copy of the live
     /// credit, for a stream that adopts the projection.
     spent: Option<Spent>,
-}
-
-impl<'a> EndOutput<'a> {
-    pub(super) fn new(deliver: &'a mut dyn FnMut(EndEvent)) -> Self {
-        Self::at_point(true, deliver)
-    }
-
-    fn at_point(end: bool, deliver: &'a mut dyn FnMut(EndEvent)) -> Self {
-        Self {
-            deliver,
-            project_storage: true,
-            end,
-            declared: false,
-            spent: None,
-        }
-    }
-
-    fn nested(&mut self, project_storage: bool) -> EndOutput<'_> {
-        EndOutput {
-            deliver: self.deliver,
-            project_storage: self.project_storage && project_storage,
-            end: self.end,
-            declared: self.declared,
-            spent: None,
-        }
-    }
-
-    fn storage(&mut self, finding: StorageFinding) {
-        if self.project_storage {
-            (self.deliver)(EndEvent::Storage(finding));
-        }
-    }
-
-    fn uncommitted_tail(&mut self, segment: u64, chain: &Chain) {
-        if let Some(tail) = chain.tail() {
-            (self.deliver)(EndEvent::UncommittedTail(segment, tail));
-        }
-    }
 }
 
 fn segment_progress(
@@ -821,6 +789,8 @@ struct EndChain<'a> {
     base_direct: &'a DirectPayloads<'static>,
     direct: DirectPayloads<'static>,
     carrier: crate::v2::certification::admission::Carrier,
+    summaries: crate::v2::summary::Intervals,
+    summary_store: crate::v2::summary::Store<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -859,6 +829,44 @@ impl<'a> EndExtent<'a> {
 }
 
 impl EndChain<'_> {
+    /// Keep the rows and unit occurrences the frame just checked
+    /// contributed, for the comparison of a later index.
+    fn retain_comparison_inputs(
+        &mut self,
+        (kind, ordinary, origin): (FrameType, u64, u64),
+        capture: Option<&[u8]>,
+    ) -> Result<(Option<u64>, Option<FrameSelection>), ReadFailure> {
+        let mut count = None;
+        let mut selection = None;
+        if let Some(rows) = self.content.take_rows()
+            && rows.layout.frame_type() == kind
+        {
+            count = rows.complete.then_some(rows.layout.count());
+            self.summary_store.retain_direct_rows(
+                (ordinary, origin, kind),
+                rows.layout,
+                rows.scope,
+                rows.complete,
+            );
+        }
+        if self.registry >= crate::v2::snapshot::transport::REGISTRY {
+            self.summary_store
+                .retain_forward_source(ordinary, kind, self.content.take_source());
+        }
+        if let Some(units) = self.content.take_units()
+            && units.kind == kind
+        {
+            selection = FrameSelection::retain_units(
+                &mut self.summary_store,
+                units,
+                (self.ordinal, ordinary),
+                origin,
+                capture,
+            )?;
+        }
+        Ok((count, selection))
+    }
+
     fn project_progress(&self, output: &mut EndOutput<'_>, damage: Option<Tail>) {
         (output.deliver)(EndEvent::SegmentProgress(segment_progress(
             self.ordinal,
@@ -979,6 +987,7 @@ impl EndChain<'_> {
                 1
             });
         let wire = envelope.check_wire_with_link(link, self.registry);
+        let reference = wire.payload.reference_position();
         budget
             .visibility
             .observe(wire.frame_type, Some(self.registry));
@@ -1232,14 +1241,20 @@ impl EndChain<'_> {
             authenticates,
         );
         let mut pending_key = None;
+        let mut selection = None;
         let mut suppression = kind == Some(FrameType::Suppress);
         if fold == FrameFold::Folded
             && let (Some(kind), Some(bytes)) = (kind, decoded)
         {
+            let capture_units = budget.output.selection.clear_units(kind);
+            let options = ContentOptions {
+                capture_units,
+                compare_sources: true,
+            };
             let mut check = |input: Input<'_>| {
-                let checks = self
-                    .content
-                    .check(input, &mut budget.values, &mut budget.formed)?;
+                let checks =
+                    self.content
+                        .check(input, options, &mut budget.values, &mut budget.formed)?;
                 let units = checks.unit_count;
                 Ok((checks, units))
             };
@@ -1287,6 +1302,15 @@ impl EndChain<'_> {
             };
             match result {
                 Ok(Some(mut checks)) => {
+                    let (count, units) = self.retain_comparison_inputs(
+                        (kind, ordinary, reference.unwrap_or(ordinary)),
+                        capture_units.then_some(bytes),
+                    )?;
+                    selection = units;
+                    if budget.output.selection == Capture::Summary {
+                        selection =
+                            FrameSelection::rows(kind, ordinary, count, &envelope, self.registry);
+                    }
                     skipped_rebuilds = findings.retain_content(&mut checks);
                 }
                 Ok(None) => {}
@@ -1316,11 +1340,94 @@ impl EndChain<'_> {
         }
         if fold == FrameFold::NotContent
             && let Some(
-                kind @ (FrameType::StatePage
-                | FrameType::Executable
-                | FrameType::StringIndex
-                | FrameType::SourceIndex),
+                kind @ (FrameType::Summary | FrameType::StringIndex | FrameType::SourceIndex),
             ) = kind
+            && malformed.is_none()
+            && link.state != LinkState::Broken
+            && let Some(payload) = decoded
+            && let Some(failure) =
+                envelope.index_error(kind, payload, ordinary, self.registry, &mut self.summaries)
+        {
+            let finding = ContentFinding::read(failure, false)?;
+            findings.content = Some(finding);
+            fold = FrameFold::Opaque(finding.reason());
+        }
+        if fold == FrameFold::NotContent
+            && malformed.is_none()
+            && link.state != LinkState::Broken
+            && let Some(payload) = decoded
+        {
+            match kind {
+                Some(FrameType::Summary) => {
+                    let (dictionary, store) = self.content.comparison_context();
+                    if let Some(compared) = crate::v2::summary::compare_summary_frame(
+                        &mut self.summary_store,
+                        envelope.read_field(FrameField::Content),
+                        payload,
+                        ordinary,
+                        (
+                            dictionary,
+                            store,
+                            self.content.comparison_prefix(),
+                            self.content.comparison_references(),
+                            self.registry,
+                        ),
+                        budget.output.selection == Capture::Summary,
+                        &self.direct.layered(self.base_direct, ordinary),
+                    )? {
+                        findings.summary_claims = compared.claims;
+                        selection = FrameSelection::summary(
+                            compared.selection,
+                            ordinary,
+                            link.effective_identifier,
+                            &envelope,
+                            self.registry,
+                        )?;
+                    }
+                }
+                Some(FrameType::SourceIndex) => {
+                    let (dictionary, fold) = self.content.comparison_context();
+                    (findings.index_claim, selection) =
+                        budget.output.selection.compare_source_index(
+                            &self.summary_store,
+                            &envelope,
+                            payload,
+                            (self.ordinal, ordinary, link.effective_identifier),
+                            (
+                                dictionary,
+                                fold,
+                                self.content.comparison_prefix(),
+                                self.registry,
+                            ),
+                            &self.direct.layered(self.base_direct, ordinary),
+                        )?;
+                }
+                Some(FrameType::StringIndex) => {
+                    (findings.index_claim, selection) =
+                        budget.output.selection.compare_string_index(
+                            &self.summary_store,
+                            &envelope,
+                            payload,
+                            (self.ordinal, ordinary, link.effective_identifier),
+                            &self.direct.layered(self.base_direct, ordinary),
+                        )?;
+                    self.summary_store.retire_unit_frames(&self.summaries);
+                }
+                _ => {}
+            }
+        }
+        if self.registry >= crate::v2::snapshot::transport::REGISTRY {
+            let usable = fold == FrameFold::Folded && link.state != LinkState::Broken;
+            self.summary_store
+                .frame(
+                    ordinary,
+                    class,
+                    crate::v2::summary::Fact::of(kind, kind.is_none(), usable),
+                )
+                .map_err(ReadFailure::from)?;
+        }
+        if fold == FrameFold::NotContent
+            && let Some(kind @ (FrameType::StatePage | FrameType::Executable)) = kind
             && malformed.is_none()
             && link.state != LinkState::Broken
             && (kind == FrameType::StatePage || decoded.is_some())
@@ -1372,6 +1479,7 @@ impl EndChain<'_> {
             findings,
             signatures: signature_checks,
             skipped_rebuilds,
+            selection,
         };
         if armed {
             self.carrier.arm(result.clone());
@@ -1474,6 +1582,8 @@ struct Segment {
     cadence: Option<Cadence>,
     profile_parity: Option<ParityCadence>,
     carrier: crate::v2::certification::admission::Carrier,
+    summaries: crate::v2::summary::Intervals,
+    summary_store: crate::v2::summary::Store<'static>,
     direct: DirectPayloads<'static>,
 }
 
@@ -1669,14 +1779,14 @@ impl<'keys> Stream<'keys> {
             self.context.decode_errors,
             work,
         )
+        .with_nesting_depth(self.nesting_depth)
         .at_origin(origin);
         *self = fresh;
     }
 
     fn at_origin(mut self, origin: u64) -> Self {
         self.origin = origin;
-        self.input =
-            InputItem::starting_at(origin, self.limits.payload.stored_bytes_per_frame, origin);
+        self.input = self.new_input(origin);
         self.last_scanned_end = origin;
         self
     }
@@ -1694,6 +1804,7 @@ impl<'keys> Stream<'keys> {
             replays: Vec::new(),
             fresh: Vec::new(),
             limits,
+            nesting_depth: crate::v2::NESTING_LIMIT,
             observed: 0,
             left_out: 0,
             segment: None,
@@ -1713,6 +1824,7 @@ impl<'keys> Stream<'keys> {
                 visibility: VisibilityProgress::default(),
                 signatures,
                 work,
+                selection: Capture::None,
             },
             stop: None,
             feed_failed: false,
@@ -2099,7 +2211,7 @@ impl<'keys> Stream<'keys> {
             && !pending.framing_decided
         {
             let last = self.previous.as_ref().expect("the pending frame was last");
-            let run = CompleteRun::new(last.prefix.end(), remaining);
+            let run = CompleteRun::new(last.prefix.end(), remaining, self.nesting_depth);
             let result = self.probe_end_run(
                 &run,
                 (&last.prefix, &last.past, pending.before.as_ref()),
@@ -2115,7 +2227,7 @@ impl<'keys> Stream<'keys> {
         if !output.end || read_failed || input.start() == input.end() {
             return Ok(None);
         }
-        let run = CompleteRun::new(input.end(), remaining);
+        let run = CompleteRun::new(input.end(), remaining, self.nesting_depth);
         let following = KeptPrefix::new(input.end(), 0);
         let preceding = self.previous.as_ref().filter(|_| self.pending.is_none());
         self.probe_end_run(
@@ -2554,6 +2666,8 @@ impl<'keys> Stream<'keys> {
                 base_direct: &NO_PAYLOADS,
                 direct: DirectPayloads::new(header.registry_version(), 0),
                 carrier: crate::v2::certification::admission::Carrier::default(),
+                summaries: crate::v2::summary::Intervals::default(),
+                summary_store: crate::v2::summary::Store::default(),
             })
         } else {
             None
@@ -2631,9 +2745,11 @@ impl<'keys> Stream<'keys> {
                     self.context.sealing,
                     self.context.decode_errors,
                     self.context.work.clone(),
-                );
+                )
+                .with_nesting_depth(self.nesting_depth);
                 projection.origin = self.origin;
                 projection.context.failures = self.context.failures.try_clone()?;
+                projection.context.selection = output.selection;
                 projection.context.payload = budget.clone();
                 projection.context.formed = self.context.formed.clone();
                 projection.context.values = self.context.values.suffix();
@@ -2862,7 +2978,11 @@ impl<'keys> Stream<'keys> {
             return Ok(false);
         };
         let end = input.end();
-        let run = CompleteRun::new(last.prefix.end(), self.limits.items - self.observed);
+        let run = CompleteRun::new(
+            last.prefix.end(),
+            self.limits.items - self.observed,
+            self.nesting_depth,
+        );
         let offset = last.prefix.start();
         let (start, before, past) =
             self.scan_prefix(&last.prefix, &last.past, pending.before.as_ref(), false);
@@ -2907,7 +3027,11 @@ impl<'keys> Stream<'keys> {
         let Some(bytes) = input.whole() else {
             return Ok(false);
         };
-        let run = CompleteRun::new(input.end(), self.limits.items - self.observed);
+        let run = CompleteRun::new(
+            input.end(),
+            self.limits.items - self.observed,
+            self.nesting_depth,
+        );
         let preceding = self.previous.as_ref().filter(|_| self.pending.is_none());
         let (start, before, past) = self.scan_prefix(input, &self.item_past, preceding, false);
         let mut budget = self.context.payload.clone();
@@ -2935,14 +3059,7 @@ impl<'keys> Stream<'keys> {
         // The in-flight item never becomes a counted item or a frame.
         self.settle_pending(None, emit)?;
         self.span_in_flight = None;
-        let replaced = core::mem::replace(
-            &mut self.input,
-            InputItem::starting_at(
-                offset,
-                self.limits.payload.stored_bytes_per_frame,
-                self.origin,
-            ),
-        );
+        let replaced = self.take_input(offset);
         let preceding = self.previous.take().map(|item| item.prefix);
         self.resume(offset, damage, recovered, self.previous_link(), emit)?;
         self.replay_recovery_prefix(start, at, [preceding, Some(replaced.prefix)])?;
@@ -3055,6 +3172,10 @@ impl<'keys> Stream<'keys> {
 
     pub(super) const fn has_legacy_input(&self) -> bool {
         self.legacy.is_some()
+    }
+
+    pub(super) const fn capture_selection(&mut self, capture: Capture) {
+        self.context.selection = capture;
     }
 
     pub(super) const fn omit_legacy_bytes(&mut self) {
@@ -3318,7 +3439,11 @@ impl<'keys> Stream<'keys> {
                 InputStep::Lost(_, error)
                     if matches!(error.kind(), DecodeErrorKind::Depth { .. }) =>
                 {
-                    self.stop_at_nesting(&error, self.input.prefix.start());
+                    self.stop_at_nesting(
+                        error,
+                        self.input.prefix.start(),
+                        self.input.nesting_depth(),
+                    )?;
                     return Ok(&bytes[bytes.len()..]);
                 }
                 InputStep::Lost(consumed, _) => {
@@ -3328,14 +3453,7 @@ impl<'keys> Stream<'keys> {
                 InputStep::Complete(consumed) => {
                     self.observed += 1;
                     let end = self.input.prefix.end();
-                    let item = core::mem::replace(
-                        &mut self.input,
-                        InputItem::starting_at(
-                            end,
-                            self.limits.payload.stored_bytes_per_frame,
-                            self.origin,
-                        ),
-                    );
+                    let item = self.take_input(end);
                     let past = core::mem::replace(&mut self.item_past, self.past.clone());
                     self.accept_complete(item, past, emit)?;
                     bytes = &bytes[consumed..];
@@ -3343,17 +3461,6 @@ impl<'keys> Stream<'keys> {
             }
         }
         Ok(bytes)
-    }
-
-    /// End the read at the first item deeper than the nesting bound.
-    fn stop_at_nesting(&mut self, error: &purrdf_lex::cbor::StructuralError, boundary: u64) {
-        if self.stop.is_none() {
-            self.stop = Some(Tail::NestingDepth {
-                offset: error.offset(),
-                boundary,
-                count: crate::v2::NESTING_LIMIT as u64 + 1,
-            });
-        }
     }
 
     /// Drop the ledger of charged operations once no frame is held and no
@@ -3414,10 +3521,7 @@ impl<'keys> Stream<'keys> {
     ) -> Result<(), ReadFailure> {
         self.span_in_flight = None;
         let end = self.input.prefix.end();
-        let item = core::mem::replace(
-            &mut self.input,
-            InputItem::starting_at(end, self.limits.payload.stored_bytes_per_frame, self.origin),
-        );
+        let item = self.take_input(end);
         if self
             .pending
             .as_ref()
@@ -3599,17 +3703,14 @@ impl<'keys> Stream<'keys> {
             past,
         } = recovered;
         let encoded_opener = &bytes[..length];
+        self.admit_recovery_depth(encoded_opener, start)?;
         let item = Item::first(encoded_opener)
             .map_err(ReadFailure::Framing)?
             .ok_or(ReadFailure::Empty)?;
         let opener = Header::decode_resync(item).map_err(ReadFailure::Wire)?;
         self.observed += 1;
         self.left_out += u64::from(start > damaged_start);
-        self.input = InputItem::starting_at(
-            start + length as u64,
-            self.limits.payload.stored_bytes_per_frame,
-            self.origin,
-        );
+        self.input = self.new_input(start + length as u64);
         emit(Event::Recovered {
             damaged_start,
             opener: start,
@@ -3688,7 +3789,7 @@ impl<'keys> Stream<'keys> {
                     )?;
                     return Ok(());
                 }
-                Generation::Second => {}
+                Generation::Second => item.admit_initial_opener()?,
             }
         }
         let envelope = item.frame().and_then(FrameCapture::envelope);
@@ -3980,7 +4081,7 @@ impl<'keys> Stream<'keys> {
             .stored_bytes_per_frame
             .saturating_add(crate::v2::RESYNC_MAX_BYTES as u64);
         CompleteLoss {
-            run: CompleteRun::new(end, self.limits.items - self.observed),
+            run: CompleteRun::new(end, self.limits.items - self.observed, self.nesting_depth),
             frame,
             held: KeptPrefix::new(end, cap),
             previous_heals,
@@ -4027,7 +4128,7 @@ impl<'keys> Stream<'keys> {
                 .expect("the complete run is holding input")
                 .run
                 .last_complete_boundary();
-            self.stop_at_nesting(&error, boundary);
+            self.stop_at_nesting(error, boundary, self.nesting_depth)?;
             return Ok(&bytes[bytes.len()..]);
         }
         // Proof: the same function borrowed the loss mutably above with its
@@ -4115,7 +4216,7 @@ impl<'keys> Stream<'keys> {
                 return Err(ReadFailure::Framing(cause));
             }
             InputStep::Lost(_, cause) if matches!(cause.kind(), DecodeErrorKind::Depth { .. }) => {
-                self.stop_at_nesting(&cause, self.input.prefix.start());
+                self.stop_at_nesting(cause, self.input.prefix.start(), self.input.nesting_depth())?;
                 return Ok(&bytes[bytes.len()..]);
             }
             InputStep::Lost(consumed, _) => (consumed, false),
@@ -4132,10 +4233,7 @@ impl<'keys> Stream<'keys> {
             .take()
             .expect("the failed item is awaiting a witness");
         let end = self.input.prefix.end();
-        let witness = core::mem::replace(
-            &mut self.input,
-            InputItem::starting_at(end, self.limits.payload.stored_bytes_per_frame, self.origin),
-        );
+        let witness = self.take_input(end);
         loss.run.hold_witness(end, delimitable);
         let past = self.item_past.clone();
         if witness.prefix.whole().is_none() {
@@ -4305,15 +4403,7 @@ impl<'keys> Stream<'keys> {
             // A result projection can regard the retained witness prefix as
             // its input end. The permanent reader always has a full witness.
             let end = self.input.prefix.end();
-            core::mem::replace(
-                &mut self.input,
-                InputItem::starting_at(
-                    end,
-                    self.limits.payload.stored_bytes_per_frame,
-                    self.origin,
-                ),
-            )
-            .prefix
+            self.take_input(end).prefix
         } else {
             loss.held
         };
@@ -4792,6 +4882,8 @@ impl<'keys> Stream<'keys> {
             cadence: stream.then(Cadence::default),
             profile_parity: stream.then(ParityCadence::default),
             carrier: crate::v2::certification::admission::Carrier::default(),
+            summaries: crate::v2::summary::Intervals::default(),
+            summary_store: crate::v2::summary::Store::default(),
             direct: DirectPayloads::new(registry, 0),
         };
         self.segment = Some(try_boxed(segment)?);
@@ -4882,5 +4974,7 @@ impl<'keys> Stream<'keys> {
     }
 }
 
+#[cfg(test)]
+mod qualification;
 #[cfg(test)]
 mod tests;

@@ -1254,7 +1254,7 @@ fn live_point_replaces_a_complete_failed_item_without_delivering_recovery() {
     assert_eq!(stream.context.payload.charged(), charged);
 }
 
-fn rebased_resync(offset: u64) -> Vec<u8> {
+pub(super) fn rebased_resync(offset: u64) -> Vec<u8> {
     use crate::v2::header::HEADER_CONTEXT;
     use purrdf_lex::cbor::{Limits, Value, decode_deterministic, encode};
 
@@ -1267,7 +1267,7 @@ fn rebased_resync(offset: u64) -> Vec<u8> {
     encode(&Value::Array(fields))
 }
 
-fn projected_resync_offsets(stream: &Stream<'_>, end: bool) -> Vec<u64> {
+pub(super) fn projected_resync_offsets(stream: &Stream<'_>, end: bool) -> Vec<u64> {
     use crate::v2::forward::OpenerChange;
 
     stream
@@ -4932,4 +4932,21 @@ fn a_frame_decided_before_a_stop_takes_the_verdict_it_would_take_after_it() {
         }
     }
     assert_eq!(checked, 6 * 3 * 4 * 2 * 4 * 2);
+}
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite and a comparison job list"]
+fn registry_three_forward_prefix_observations() {
+    qualification::run_jobs(&[
+        "P7/stream-chunking.json#0",
+        "P7/stream-end-declared.json#0",
+        "P7/stream-every-prefix.json#0",
+        "P7/stream-every-prefix.json#1",
+        "P7/stream-every-prefix.json#2",
+        "P7/stream-prefix-guarantee.json#0",
+        "P7/stream-prefix-guarantee.json#1",
+        "P7/stream-prefix-guarantee.json#2",
+        "P7/stream-prefix-guarantee.json#3",
+        "P7/stream-prefix-guarantee.json#4",
+    ]);
 }

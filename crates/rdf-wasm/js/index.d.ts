@@ -3882,3 +3882,356 @@ export function xsdValueCompare(
   rightLexical: string,
   rightDatatype: string,
 ): -1 | 0 | 1 | undefined;
+
+/**
+ * The plan of one admitted GTS segment summary for one test: the covered
+ * ordinary frames, and whether a scan may skip their row bodies.
+ */
+export class GtsSummaryPlan {
+  free(): void;
+  /** Zero-based file-relative segment ordinal. */
+  readonly segment: bigint;
+  /** Whether the covered row frames are excluded from the scan. */
+  readonly exclude: boolean;
+  /** The first covered ordinary frame within this segment. */
+  readonly firstFrame: bigint;
+  /** The number of covered ordinary frames. */
+  readonly frameCount: bigint;
+  /** 1 for a value range, 2 for a membership filter, 0 for a full scan. */
+  readonly kind: bigint;
+  /** The effective identifier of the summary, when the plan has one. */
+  readonly summaryId: Uint8Array | undefined;
+  /** The key identifier that authorizes the exclusion, when it does. */
+  readonly signer: Uint8Array | undefined;
+}
+
+/**
+ * Select the covered frames of every admitted segment summary of `bytes` for
+ * one test, in file order. `test` is `range`, `iri`, `literal`, `triple` or
+ * `blank`; the other arguments carry that test's operands and are ignored
+ * when it does not use them. Held keys are three parallel columns (32-byte
+ * identifiers concatenated, one algorithm code each, public keys
+ * concatenated and split by their lengths). An exclusion needs a trusted key.
+ * Reuse a plan only for the exact immutable bytes, test, registry, limits and
+ * trust inputs that produced it. An unusable test operand gives a full scan.
+ * A refused read throws.
+ */
+export function selectGtsSummaries(
+  bytes: Uint8Array,
+  test: "range" | "iri" | "literal" | "triple" | "blank",
+  text: string,
+  annotation: string,
+  form: string,
+  low: string,
+  high: string,
+  octets: Uint8Array,
+  segment: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsSummaryPlan[];
+
+/** Arena for exact external GTS probe terms. */
+export class GtsSourceTerms {
+  constructor(readLimits: GtsReadLimits);
+  free(): void;
+  addIri(utf8: Uint8Array): bigint;
+  addBlank(segment: bigint, label: Uint8Array): bigint;
+  addTyped(lexical: Uint8Array, datatype: bigint): bigint;
+  addLanguage(lexical: Uint8Array, language: Uint8Array, direction?: "ltr" | "rtl"): bigint;
+  addTriple(subject: bigint, predicate: bigint, object: bigint): bigint;
+}
+
+export class GtsSourceProbe {
+  private constructor();
+  free(): void;
+  static bindingIri(iri: string): GtsSourceProbe;
+  static bindingBlank(segment: bigint, label: Uint8Array): GtsSourceProbe;
+  static bindingTarget(
+    kind: "blob" | "frame" | "state" | "declaration",
+    identifier: Uint8Array,
+  ): GtsSourceProbe;
+  static scalarRange(kind: "boolean", lower: boolean, upper: boolean): GtsSourceProbe;
+  static scalarRange(kind: "unsigned" | "integer", lower: bigint, upper: bigint): GtsSourceProbe;
+  static timeRange(
+    lowerSeconds: bigint,
+    lowerNanoseconds: bigint,
+    upperSeconds: bigint,
+    upperNanoseconds: bigint,
+  ): GtsSourceProbe;
+  static octetRange(lower: Uint8Array, upper: Uint8Array): GtsSourceProbe;
+  static statementReifier(terms: GtsSourceTerms, reifier: bigint, graph?: bigint): GtsSourceProbe;
+  static statementTarget(terms: GtsSourceTerms, triple: bigint): GtsSourceProbe;
+  /** Select subject (0), predicate (1) or object (2). */
+  static statementComponent(terms: GtsSourceTerms, slot: 0n | 1n | 2n, term: bigint): GtsSourceProbe;
+  static annotationPredicate(terms: GtsSourceTerms, term: bigint): GtsSourceProbe;
+  static annotationObject(terms: GtsSourceTerms, term: bigint): GtsSourceProbe;
+}
+
+/** The requested source index coordinates and verified plan. */
+export class GtsSourceIndexPlan {
+  private constructor();
+  free(): void;
+  readonly segment: bigint;
+  readonly position: bigint;
+  readonly family: 1 | 2 | 6;
+  readonly decision: "scan" | "order" | "restrict";
+  readonly firstFrame: bigint;
+  readonly frameCount: bigint;
+  /** Flattened pairs of ordinary frame and physical record ordinal. */
+  readonly locations: BigUint64Array;
+  readonly indexId: Uint8Array | undefined;
+  readonly signer: Uint8Array | undefined;
+}
+
+/**
+ * Select a binding, statement or typed value source index from one completed read.
+ * Supply a byte view backed by a non-shared ArrayBuffer.
+ * A probe is borrowed and can be reused. Free each plan after consuming it.
+ * Use a plan only with its exact image, probe, audience, trust and limits.
+ * Check every matching or residual record at the reported locations.
+ * Missing evidence or exceeded probe limits yield a full scan.
+ * A refused read throws a native diagnostic.
+ */
+export function selectGtsSourceIndex(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  segment: bigint,
+  position: bigint,
+  probe: GtsSourceProbe,
+  readLimits: GtsReadLimits,
+  payloadLimit: bigint,
+  locationLimit: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsSourceIndexPlan;
+
+/** Exact component and annotation tests. Absent handles are wildcards. */
+export class GtsStatementPattern {
+  constructor(
+    terms: GtsSourceTerms,
+    subject?: bigint,
+    predicate?: bigint,
+    object?: bigint,
+    annotationPredicate?: bigint,
+    annotationObject?: bigint,
+  );
+  free(): void;
+}
+
+/** Matched physical occurrences from the prepared source. */
+export class GtsStatementSelection {
+  private constructor();
+  free(): void;
+  readonly examinedRows: bigint;
+  /** Each row gives its segment, position, ordinal, annotation count, hidden and sealed flags. */
+  readonly rows: BigUint64Array;
+}
+
+/**
+ * Select statements from a complete clear generation two source.
+ * Include hidden rows in joins and results by passing true for includeHidden.
+ * Counts are zero for reifier bindings. Flags are zero or one.
+ * Unopened sealed content throws a native read error. A generation one
+ * source returns undefined. Free each returned selection.
+ */
+export function selectGtsStatements(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  pattern: GtsStatementPattern,
+  includeHidden: boolean,
+  readLimits: GtsReadLimits,
+  payloadLimit: bigint,
+  locationLimit: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsStatementSelection | undefined;
+
+/** An owned whole-read byte-probe result for one exact GTS occurrence. */
+export class GtsSubstringPlan {
+  private constructor();
+  free(): void;
+  readonly segment: bigint;
+  readonly position: bigint;
+  readonly member: bigint | undefined;
+  readonly targetDigest: Uint8Array;
+  readonly targetLength: bigint;
+  readonly decision: "unknown" | "possible" | "exclude";
+  readonly indexId: Uint8Array | undefined;
+  readonly signer: Uint8Array | undefined;
+  readonly coverage: "excluded" | "scanned" | "incomplete";
+  readonly bodyBytes: bigint;
+  readonly matches: BigUint64Array;
+}
+
+/**
+ * Check substring request column counts and the image and literal transfer
+ * sizes before copying any arrays. Throws for inconsistent dimensions,
+ * invalid ceilings or an exceeded limit.
+ */
+export function admitGtsSubstringRequests(
+  coordinates: bigint,
+  memberPresent: bigint,
+  targetDigests: bigint,
+  literalLengths: bigint,
+  maxRequests: bigint,
+  maxMatches: bigint,
+  encodedBytes: bigint,
+  literalBytes: bigint,
+  readLimits: GtsReadLimits,
+  maxLiteralBytes: bigint,
+): void;
+
+/**
+ * Probe one immutable file in request order under one audience, read and
+ * trust policy. The coordinate table has five values per request in order:
+ * segment, ordinary position, member, decoded length, and probe limit.
+ * Set the member-present flag to one for a verified blob or chunk member of a
+ * clear pack and to zero for a standalone blob or chunk frame. The digest
+ * and literal tables concatenate each request's bytes in the same order.
+ * Before copying arrays into WASM, the package checks request column and
+ * literal lengths, maxRequests, maxLiteralBytes and the encoded input
+ * limit in readLimits. The total decoded byte limit also bounds
+ * cumulative exact scans. Exceeding any batch
+ * limit throws without returning partial results. Free each result after
+ * consuming it.
+ */
+export function probeGtsSubstrings(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  coordinates: BigUint64Array,
+  memberPresent: Uint8Array,
+  targetDigests: Uint8Array,
+  literalLengths: Uint32Array,
+  literals: Uint8Array,
+  readLimits: GtsReadLimits,
+  maxRequests: bigint,
+  maxMatches: bigint,
+  maxLiteralBytes: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsSubstringPlan[];
+
+/** An owned search result for one ordered stream of exact GTS occurrences. */
+export class GtsJoinedSubstringResult {
+  private constructor();
+  free(): void;
+  readonly coverage: "scanned" | "incomplete";
+  readonly bodyBytes: bigint;
+  readonly matches: bigint[];
+}
+
+/**
+ * Check joined substring column counts and transfer sizes before copying.
+ * The count of occurrence rows is also checked against the read's item limit.
+ */
+export function admitGtsJoinedSubstringRequests(
+  coordinates: bigint,
+  memberPresent: bigint,
+  targetDigests: bigint,
+  occurrenceCounts: bigint,
+  literalLengths: bigint,
+  maxRequests: bigint,
+  maxMatches: bigint,
+  encodedBytes: bigint,
+  literalBytes: bigint,
+  readLimits: GtsReadLimits,
+  maxLiteralBytes: bigint,
+): void;
+
+/**
+ * Search caller-ordered streams on one immutable GTS read. Each occurrence
+ * has four coordinates in order (segment, position, member, decoded length),
+ * one member flag and one 32-byte digest. Set the flag to one for a verified
+ * pack member and to zero for a standalone frame. The occurrence counts and
+ * literal lengths partition the respective columns into one stream and one
+ * literal per request. Repeating an occurrence repeats its bytes in the
+ * logical stream. A missing occurrence yields incomplete coverage and no
+ * offsets. The package admits dimensions and encoded and literal transfer
+ * sizes before copying. The read item limit bounds all occurrence rows and
+ * the total decoded byte limit bounds cumulative exact scans. Exceeding a
+ * limit throws without a partial batch. Free each result after consuming it.
+ * The key columns use the same layout as `selectGtsSummaries` and their
+ * dimensions and public key lengths are checked before copying.
+ */
+export function searchGtsJoinedSubstrings(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  coordinates: BigUint64Array,
+  memberPresent: Uint8Array,
+  targetDigests: Uint8Array,
+  occurrenceCounts: Uint32Array,
+  literalLengths: Uint32Array,
+  literals: Uint8Array,
+  readLimits: GtsReadLimits,
+  maxRequests: bigint,
+  maxMatches: bigint,
+  maxLiteralBytes: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsJoinedSubstringResult[];
+
+/** An owned filter decision for one requested GTS occurrence. */
+export class GtsSubstringDecision {
+  private constructor();
+  free(): void;
+  readonly segment: bigint;
+  readonly position: bigint;
+  readonly member: bigint | undefined;
+  readonly targetDigest: Uint8Array;
+  readonly targetLength: bigint;
+  readonly decision: "unknown" | "possible" | "exclude";
+  readonly indexId: Uint8Array | undefined;
+  readonly signer: Uint8Array | undefined;
+}
+
+/** Check plan-only column counts, output grant and transfer sizes before copying. */
+export function admitGtsSubstringPlanRequests(
+  coordinates: bigint,
+  memberPresent: bigint,
+  targetDigests: bigint,
+  outputLimit: bigint,
+  encodedBytes: bigint,
+  literalBytes: bigint,
+  readLimits: GtsReadLimits,
+  maxLiteralBytes: bigint,
+): void;
+
+/**
+ * Return ordered occurrence decisions for one literal and one GTS read.
+ * Coordinates and member flags use the layout of `probeGtsSubstrings`.
+ * The read item limit counts repeated rows. The unsigned output limit counts
+ * all encoded decision records. Exact fit succeeds. An exceeded item or
+ * output limit throws without a partial list. The package checks key column
+ * shape and transfer sizes before copying. Free each result after use.
+ */
+export function probeGtsSubstringPlans(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  coordinates: BigUint64Array,
+  memberPresent: Uint8Array,
+  targetDigests: Uint8Array,
+  literal: Uint8Array,
+  readLimits: GtsReadLimits,
+  outputLimit: bigint,
+  maxLiteralBytes: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsSubstringDecision[];

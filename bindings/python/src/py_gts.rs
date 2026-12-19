@@ -220,8 +220,9 @@ fn secret_array(secret: Option<&Bound<'_, PyBytes>>) -> PyResult<Option<[u8; 32]
 /// Takes plain `&[u8]` so callers can run it inside [`Python::detach`] (GIL
 /// released); the error is a lazily-materialized `ValueError`.
 fn parse_rdf(data: &[u8], format: PyRdfFormat, base: Option<&str>) -> PyResult<Vec<RdfQuad>> {
-    parse_quads(data, rdf_format(format), base, None)
-        .map_err(|e| crate::py_store::presentation::value_error(format!("parse error: {e}"), &e))
+    parse_quads(data, rdf_format(format), base, None).map_err(|e| {
+        crate::py_store::presentation::native_value_error(format!("parse error: {e}"), &e)
+    })
 }
 
 /// Parse RDF bytes into a frozen native [`RdfDataset`] for `SnapshotBuilder`
@@ -240,8 +241,9 @@ fn parse_rdf_dataset(
     format: PyRdfFormat,
     base: Option<&str>,
 ) -> PyResult<std::sync::Arc<RdfDataset>> {
-    crate::parse_dataset(data, rdf_format(format).media_type(), base)
-        .map_err(|e| crate::py_store::presentation::value_error(format!("parse error: {e}"), &e))
+    crate::parse_dataset(data, rdf_format(format).media_type(), base).map_err(|e| {
+        crate::py_store::presentation::native_value_error(format!("parse error: {e}"), &e)
+    })
 }
 
 // ── Module-level functions ────────────────────────────────────────────────────
@@ -1017,5 +1019,30 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(to_rdf_xml, m)?)?;
     m.add_function(wrap_pyfunction!(from_rdf_xml, m)?)?;
     crate::py_gts_dataset::register(m)?;
+    m.add_class::<crate::py_gts_sources::PyGtsSourceTerms>()?;
+    m.add_function(wrap_pyfunction!(
+        crate::py_gts_sources::select_gts_source_index,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        crate::py_gts_substrings::probe_gts_substring_plans,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        crate::py_gts_sources::select_gts_statements,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        crate::py_gts_substrings::probe_gts_substrings,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        crate::py_gts_substrings::search_gts_joined_substrings,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        crate::py_gts_summary::select_gts_summaries,
+        m
+    )?)?;
     Ok(())
 }

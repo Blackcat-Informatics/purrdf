@@ -21,6 +21,13 @@ the engine and dataset are freed. Run only this named case with
 `node --test --test-name-pattern`; native Rust owns request grammar and reasoning
 semantics.
 
+The exact package case `an unusable base IRI exposes the native IRI error's fields`
+in `codec-native-cause.test.mjs` checks that a refused base IRI crosses the
+wasm-bindgen parse boundary with a native cause whose code begins with `iri` and
+whose fields are present, and that a usable base parses the same document. Run only this named case with
+`node --test --test-name-pattern` against the built package. Native Rust owns IRI
+resolution; this selection verifies the host interface's error transport.
+
 The exact packaged case `literal_component_native_error_transport` in
 `roundtrip.test.mjs` exercises the checked and directional factory exports'
 wasm-bindgen exception transport: unchanged plain `Error.message`, native code
@@ -100,6 +107,12 @@ and results so an empty JSON envelope cannot satisfy result transport.
 | Target / exact case | Concrete host obligation |
 | --- | --- |
 | `gts-dataset.test.mjs` / `GTS dataset methods authenticate before publishing owned datasets` | The package returns owned GTS bytes, carries framing refusals across wasm-bindgen, and publishes a pinned signed dataset only with matching authentication evidence |
+| `gts-summary.test.mjs` / `selectGtsSummaries follows the frozen plans and refuses unreadable input` | The package marshals the flat key tables and test operands across wasm-bindgen, returns the frozen plans with their segment ordinals, and preserves read refusals and inconsistent key columns as JavaScript errors |
+| `gts-sources.test.mjs` / `GTS source plans preserve full-width coordinates and native read refusals` | The package admits the original byte view before copying, keeps source positions and locations as BigInts, returns frozen signer and index evidence, and preserves the native encoded-input refusal |
+| `gts-statement-sources.test.mjs` / `GTS statement probes keep nested operands after the Wasm arena wrapper is freed` | The package retains exact operands for signed posting lookup and composed statement selection, preserves unbound probes, and transports visible and whole results with full-width coordinates and counts |
+| `gts-substrings.test.mjs` / `GTS substring batches preserve BigInt targets and typed host refusals` | The package carries literal columns and full-width positions through wasm-bindgen and returns owned digest and offset arrays. Request counts, encoded input size and literal transfer size or shape are checked before copying, and native match refusals travel as JavaScript errors |
+| `gts-joined-substrings.test.mjs` / `joined GTS substring columns preserve occurrence order across the WASM boundary` | The package checks occurrence rows, stream partitions and signature column shape before copying the target columns. Caller order and repetitions cross wasm-bindgen and return owned BigInt offsets. An aggregate match refusal retains its native diagnostic code |
+| `gts-substring-plans.test.mjs` / `GTS substring plans enforce the frozen encoded decision grant through WASM` | The package checks the read item limit before copying request columns, preserves the ordered decision fields at the frozen exact-fit output limit, and throws with a native diagnostic code when the output limit is one byte short |
 | `roundtrip.test.mjs` / `DatasetCore.add/delete chain (RDF/JS return-this)` | JavaScript mutation methods return the same dataset wrapper for chaining |
 | `roundtrip.test.mjs` / `Term.equals does not consume its argument` | wasm-bindgen comparison borrows the supplied term handle, which remains usable afterward |
 | `roundtrip.test.mjs` / `Quad.equals does not consume its argument` | wasm-bindgen comparison preserves the supplied quad handle for access and subsequent dataset insertion |
@@ -150,6 +163,15 @@ BigInt, lossy BigInt and number host values are refused with their code, and
 a refused write leaves the image bytes unchanged. Run only this named case
 with `node --test --test-name-pattern` against fresh `make wasm-pkg` output.
 Native Rust owns layout validation, masked writes and every refusal.
+
+The exact package case `a refused host value keeps its structured fields in the native cause`
+in `fixed-state-native-cause.test.mjs` checks that a refused host integer, field identifier and
+wrong-kind read each throw an error whose `nativeCauseJson` carries the native
+variant code and its named fields, with the neighbouring valid reads answering
+without a cause. The host values reach native Rust only through the JavaScript
+boundary, so the case runs against fresh `make wasm-pkg` output with `node --test
+--test-name-pattern`. Native Rust owns the declaration refusals and every other
+field of the same error.
 
 ## Audited focused execution
 
