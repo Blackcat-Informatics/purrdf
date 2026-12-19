@@ -2864,16 +2864,18 @@ fn binding_source_plans_require_complete_and_authorized_evidence() {
     let limits = ReadLimits::default();
     let audience = b"example";
     let test = BindingSourceProbe::TermIri("urn:s");
-    let expected = &clear["result"]["plans"][0]["plan"];
+    let term_case = &clear["result"]["plans"][0];
+    let expected = &term_case["plan"];
     assert_eq!(
         TermKey::Iri("urn:s").digest(),
-        decode_32(clear["result"]["plans"][0]["test"][1].as_str().unwrap()).unwrap()
+        decode_32(term_case["test"][1].as_str().unwrap()).unwrap()
     );
     let trusted =
         BindingSourceRead::read(SOURCE_ALL, limits, &trust(vec![key_id]), None, audience).unwrap();
     let untrusted =
         BindingSourceRead::read(SOURCE_ALL, limits, &trust(vec![]), None, audience).unwrap();
     let index = trusted.indexes(audience).next().unwrap();
+    assert_eq!(index.position + 1, term_case["item"].as_u64().unwrap());
     let payload_bytes = fixture_frame(SOURCE_ALL, FrameType::SourceIndex)
         .payload
         .len() as u64;
@@ -2900,6 +2902,18 @@ fn binding_source_plans_require_complete_and_authorized_evidence() {
                 .map(|location| [location[0].as_u64().unwrap(), location[1].as_u64().unwrap()]))
         );
     }
+
+    let unrelated = trusted
+        .select(
+            index,
+            audience,
+            BindingSourceProbe::TermIri("urn:unrelated"),
+            payload_bytes,
+            1,
+        )
+        .unwrap();
+    assert_eq!(unrelated.decision, SourceDecision::Restrict);
+    assert_eq!(unrelated.locations, [[5, 1]]);
 
     // Both source bindings name the blob. The unresolved second binding
     // remains a candidate even when the same digest is tested under a different tag.
@@ -2956,6 +2970,117 @@ fn binding_source_plans_require_complete_and_authorized_evidence() {
             .select(index, b"other", test, u64::MAX, u64::MAX)
             .unwrap(),
     ] {
+        assert_eq!(scan.decision, SourceDecision::Scan);
+        assert_eq!((scan.first_frame, scan.frame_count), (0, 0));
+        assert_eq!(scan.locations, [] as [[u64; 2]; 0]);
+        assert_eq!((scan.index_id, scan.signer), (None, None));
+    }
+}
+
+/// Family one keeps repeated source occurrences independent of resolution,
+/// duplicate reduction and suppression in the file fold.
+#[test]
+fn binding_source_plans_keep_repeated_bindings_and_suppressed_declarations() {
+    use purrdf_gts::v2::{
+        Binding, BindingSourceProbe, BindingSourceRead, PackMember, PayloadReuse, RdfFold,
+        ReferenceFold, Referent, ResolvedLeaf, ResolvedReferent, SignatureInputs, SourceDecision,
+        Suppression, Term, ValueName, binding_referent_key, binding_term_key, blob_declaration_key,
+    };
+
+    let bytes = b"bound blob";
+    let name = ValueName::of(bytes);
+    let referent = Referent::Blob(name.digest);
+    let iri = "urn:bound";
+    let mut rdf = RdfFold::default();
+    let term = rdf.intern_term(Term::Iri(iri.into())).unwrap();
+    let binding = Binding {
+        term: ResolvedLeaf::Named(term),
+        referent,
+    };
+    let mut references = ReferenceFold::default();
+    references.bindings.push(binding);
+    let mut writer = SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(0, 0)).unwrap();
+    writer.add_external_blob(name, None).unwrap();
+    writer
+        .add_pack(
+            &[
+                PackMember::Chunk(b"the preceding member"),
+                PackMember::Blob {
+                    bytes,
+                    media_type: None,
+                },
+            ],
+            NonZeroUsize::new(64).unwrap(),
+        )
+        .unwrap();
+    writer.add_rdf_with_references(&rdf, &references).unwrap();
+    references
+        .add_suppression(Suppression::Blob(name.digest))
+        .unwrap();
+    writer.add_rdf_with_references(&rdf, &references).unwrap();
+
+    let declaration_key = blob_declaration_key(&name.digest);
+    let term_key = binding_term_key(&TermKey::Iri(iri).digest());
+    let referent_key = binding_referent_key(&referent);
+    let mut postings = [
+        (declaration_key, 0, 0),
+        (declaration_key, 1, 1),
+        (term_key, 3, 0),
+        (term_key, 5, 0),
+        (referent_key, 3, 0),
+        (referent_key, 5, 0),
+    ];
+    postings.sort_unstable();
+    writer
+        .add_source_index(&SourceIndex {
+            family: SourceIndexFamily::Binding,
+            law: SummaryLaw::Candidate,
+            first_frame: 0,
+            frame_count: 7,
+            groups: postings
+                .into_iter()
+                .map(|(key, position, ordinal)| PostingGroup {
+                    key: key.to_vec(),
+                    position,
+                    ordinals: vec![ordinal],
+                })
+                .collect(),
+        })
+        .unwrap();
+    writer.add_commit().unwrap();
+    let file = writer.into_inner();
+    let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation two file")
+    };
+    assert_eq!(graph.references.bindings, references.bindings);
+    assert_eq!(
+        graph.references.referents.get(&referent),
+        Some(&ResolvedReferent::Blob(name))
+    );
+    assert!(graph.references.visible.hides_blob(&name.digest));
+
+    let audience = b"example";
+    let sources = BindingSourceRead::read(
+        &file,
+        ReadLimits::default(),
+        &SignatureInputs::default(),
+        None,
+        audience,
+    )
+    .unwrap();
+    let index = sources.indexes(audience).next().unwrap();
+    for (probe, expected) in [
+        (BindingSourceProbe::TermIri(iri), [[3, 0], [5, 0]]),
+        (BindingSourceProbe::Referent(&referent), [[3, 0], [5, 0]]),
+        (
+            BindingSourceProbe::Declaration(&name.digest),
+            [[0, 0], [1, 1]],
+        ),
+    ] {
+        let plan = sources.select(index, audience, probe, u64::MAX, 2).unwrap();
+        assert_eq!(plan.decision, SourceDecision::Order);
+        assert_eq!(plan.locations, expected);
+        let scan = sources.select(index, audience, probe, u64::MAX, 1).unwrap();
         assert_eq!(scan.decision, SourceDecision::Scan);
         assert_eq!((scan.first_frame, scan.frame_count), (0, 0));
         assert_eq!(scan.locations, [] as [[u64; 2]; 0]);

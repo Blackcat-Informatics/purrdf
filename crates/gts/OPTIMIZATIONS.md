@@ -67,8 +67,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   verified posting payload from the immutable image. Queries for an IRI,
   tagged referent or blob declaration visit the posting payload without
   reading source frame bodies or checking signatures again. Referent keys
-  stream the wire encoding directly into the posting-key digest. Only matching
-  and residual locations are retained within the caller's location limit.
+  stream the wire encoding directly into the posting-key digest. Writers
+  construct term, tagged referent and declaration postings with the same key
+  encoders. Only matching and residual locations are retained within the
+  caller's location limit.
   A verified claim with no qualifying signature can prioritize those
   locations. A sealed,
   unverified or unavailable comparison leaves the full interval eligible for

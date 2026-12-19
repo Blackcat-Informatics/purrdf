@@ -247,12 +247,19 @@ pub fn blob_declaration_key(digest: &[u8; DIGEST_LENGTH]) -> [u8; 32] {
     tuple_key(&[Part::Text("decl"), Part::BlobName(digest)])
 }
 
-pub(in crate::v2) fn binding_term_key(term: &[u8; DIGEST_LENGTH]) -> [u8; DIGEST_LENGTH] {
+/// The revision one binding posting key for the P5 digest of a clear term.
+///
+/// This key requires a term whose source occurrence has no residual dependency.
+#[must_use]
+pub fn binding_term_key(term: &[u8; DIGEST_LENGTH]) -> [u8; DIGEST_LENGTH] {
     tuple_key(&[Part::Text("term"), Part::Bytes(term)])
 }
 
 /// The revision one binding posting key for an exact tagged P3 referent.
-pub(in crate::v2) fn binding_referent_key(referent: &Referent) -> [u8; DIGEST_LENGTH] {
+///
+/// Use the residual key when the binding's source term has a residual dependency.
+#[must_use]
+pub fn binding_referent_key(referent: &Referent) -> [u8; DIGEST_LENGTH] {
     tuple_key(&[Part::Text("ref"), Part::Referent(referent)])
 }
 
