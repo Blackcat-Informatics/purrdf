@@ -106,6 +106,16 @@ pub enum PageField {
 }
 
 impl PageField {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::ReceiptFrom => "receipt-from",
+            Self::ReceiptTo => "receipt-to",
+            Self::EventFrom => "event-from",
+            Self::EventTo => "event-to",
+            Self::Records => "records",
+        }
+    }
+
     const fn name(self) -> &'static str {
         match self {
             Self::ReceiptFrom => "receipt start",
@@ -175,6 +185,34 @@ impl std::error::Error for RollSetError {
             Self::Read(error) => Some(&**error),
             _ => None,
         }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for RollSetError {
+    purrdf_hash::error_visit! {
+        InvalidIdentity => "gts-roll-set-invalid-identity" {},
+        Resource(cause) => "gts-roll-set-resource" { "cause" => Cause(cause) },
+        InvalidBounds { first, last } => "gts-roll-set-invalid-bounds" {
+            "first" => Unsigned(u128::from(*first)), "last" => Unsigned(u128::from(*last)),
+        },
+        NoRecords => "gts-roll-set-no-records" {},
+        EmptyPredicate(field) => "gts-roll-set-empty-predicate" { "field" => Code(field.code()) },
+        ReusedPredicate(field) => "gts-roll-set-reused-predicate" { "field" => Code(field.code()) },
+        ZeroTick => "gts-roll-set-zero-tick" {},
+        Read(cause) => "gts-roll-set-read" { "cause" => Cause(cause.as_ref()) },
+        NotSecondGeneration => "gts-roll-set-generation" {},
+        NoPages => "gts-roll-set-no-pages" {},
+        MissingPageField { page, field } => "gts-roll-set-missing-page-field" {
+            "page" => Text(page), "field" => Code(field.code()),
+        },
+        RepeatedPageField { page, field } => "gts-roll-set-repeated-page-field" {
+            "page" => Text(page), "field" => Code(field.code()),
+        },
+        MalformedPageField { page, field } => "gts-roll-set-malformed-page-field" {
+            "page" => Text(page), "field" => Code(field.code()),
+        },
+        PartialEventBounds { page } => "gts-roll-set-partial-event-bounds" { "page" => Text(page) },
+        RecordCountOverflow => "gts-roll-set-record-count-overflow" {},
     }
 }
 
