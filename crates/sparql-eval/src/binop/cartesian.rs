@@ -7,7 +7,7 @@ use super::{merge_admitted, reserve_join_rows, right_to_out_map};
 use crate::eval::EvalCtx;
 use crate::solution::{RetainedRow, RowBag, RowsBuilder, SharedSchema, SolutionSeq};
 use crate::{AdmittedVec, EvalError};
-use purrdf_core::{DatasetView, ViewTermId};
+use purrdf_core::{DatasetView, TrippedGovernor, ViewTermId};
 
 #[derive(Clone, Copy)]
 pub(super) struct CartesianInput<'a, I: ViewTermId> {
@@ -46,6 +46,12 @@ impl CartesianRows {
         if self.stopped || input.right.is_empty() || self.left >= input.left.len() {
             return Ok(None);
         }
+        if ctx.stop_signal().is_some()
+            && matches!(ctx.stop_check(), Some(TrippedGovernor::Stopped { .. }))
+        {
+            self.stopped = true;
+            return Ok(None);
+        }
         if self.ceiling.is_some_and(|ceiling| self.produced >= ceiling) {
             let _ = ctx.observe_cells(self.produced.saturating_add(1), input.output_width);
             self.stopped = true;
@@ -78,7 +84,7 @@ pub(super) fn drain<D: DatasetView + Sync>(
     ctx: &EvalCtx<'_, D>,
 ) -> Result<RowBag<D::Id>, EvalError> {
     let ceiling = ctx.cell_row_ceiling(input.output_width);
-    if ctx.growth.is_bounded() || ceiling.is_some() {
+    if ctx.stop_signal().is_some() || ctx.growth.is_bounded() || ceiling.is_some() {
         let mut cursor = CartesianRows::with_ceiling(ceiling);
         let mut rows = RowsBuilder::new(&ctx.growth);
         while let Some(row) = cursor.next(input, ctx, || Ok(()))? {
@@ -182,5 +188,77 @@ impl<I: ViewTermId> CartesianProduct<I> {
             ctx,
             || Ok(()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CartesianInput, drain};
+    use crate::eval::EvalCtx;
+    use crate::scratch::SolutionTerm;
+    use crate::solution::RowBag;
+    use crate::{GovernorState, QueryGovernors, StopSignal};
+    use purrdf_core::{RdfDatasetBuilder, StopCause, TrippedGovernor};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct StopDuringDrain(AtomicUsize);
+
+    impl StopSignal for StopDuringDrain {
+        fn poll(&self) -> Option<StopCause> {
+            (self.0.fetch_add(1, Ordering::Relaxed) >= 2).then_some(StopCause::Cancelled)
+        }
+    }
+
+    /// Cancellation stops the drain before admitting the next row, with or without a cell ceiling.
+    #[test]
+    fn cartesian_drain_stops_before_admitting_the_next_row() {
+        let mut builder = RdfDatasetBuilder::new();
+        let values = [
+            "https://example.org/a",
+            "https://example.org/b",
+            "https://example.org/c",
+        ]
+        .map(|value| Some(SolutionTerm::Existing(builder.intern_iri(value).unwrap())));
+        let dataset = builder.freeze().unwrap();
+        let left: RowBag<_> = values[..2]
+            .iter()
+            .copied()
+            .map(|value| [value].into_iter().collect())
+            .collect();
+        let right: RowBag<_> = values
+            .into_iter()
+            .map(|value| [value].into_iter().collect())
+            .collect();
+        let input = CartesianInput {
+            left: &left,
+            right: &right,
+            left_width: 1,
+            right_to_out: &[1],
+            output_width: 2,
+        };
+        for governors in [
+            QueryGovernors::UNBOUNDED,
+            QueryGovernors::UNBOUNDED.with_max_intermediate_cells(12),
+        ] {
+            let ctx = EvalCtx::new(dataset.as_ref())
+                .with_governors(Arc::new(GovernorState::new(&governors)));
+            let complete = drain(&input, &ctx).unwrap();
+            assert_eq!(complete.len(), 6);
+            assert_eq!(&complete[2][..], &[values[0], values[2]]);
+            let signal = Arc::new(StopDuringDrain(AtomicUsize::new(0)));
+            let governors = governors.with_stop_signal(signal);
+            let state = Arc::new(GovernorState::new(&governors));
+            let ctx = EvalCtx::new(dataset.as_ref()).with_governors(state.clone());
+            let stopped = drain(&input, &ctx).unwrap();
+            assert_eq!(&stopped[..], &complete[..2]);
+            assert_eq!(
+                state.evidence().tripped(),
+                Some(TrippedGovernor::Stopped {
+                    cause: StopCause::Cancelled
+                })
+            );
+        }
     }
 }

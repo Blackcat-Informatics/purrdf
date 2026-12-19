@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! A generic consumer reads real fallible-query, graph-publication and protocol
-//! refusals field by field, without matching their enums or formatting them.
+//! A generic consumer inspects fallible-query outcomes, graph-publication refusals
+//! and protocol failures field by field.
 
 mod support;
 
@@ -13,7 +13,8 @@ use purrdf_core::{RdfDataset, RdfDatasetBuilder, SparqlRequest, TrippedGovernor}
 use purrdf_hash::error::ErrorValue;
 use purrdf_sparql_eval::protocol::ProtocolRequest;
 use purrdf_sparql_eval::{
-    FallibleSparqlError, GovernorState, NativeSparqlEngine, QueryGovernors, QueryOptions,
+    FallibleSparqlError, GovernedFallibleOutcome, GovernorState, NativeSparqlEngine,
+    QueryGovernors, QueryOptions,
 };
 use purrdf_testkit::error_capture::{CallerRefusal, Capture, Event};
 use support::local_dataset;
@@ -65,42 +66,42 @@ fn a_refused_query_keeps_its_diagnostic_code_and_view_receipt() {
     assert_eq!(capture.child("evidence").code, "unit");
 }
 
-/// INVARIANT: a governor trip carries the exact ceiling and consumption, the
-/// certified partial rows with their positional verdict, and both receipts;
-/// none of them is flattened into a message.
+/// A governor trip exposes its exact ceiling and consumption, the certified
+/// partial rows with their positional verdict, and both receipts.
 #[test]
 fn an_exhausted_budget_keeps_its_trip_certified_rows_and_both_receipts() {
     let data = edges();
-    let error = NativeSparqlEngine::new()
+    let outcome = NativeSparqlEngine::new()
         .query_governed_fallible_view(
             data.as_ref(),
             request(ALL_ROWS),
             &QueryOptions::EMPTY,
             &QueryGovernors::UNBOUNDED.with_max_answers(2),
         )
-        .expect_err("a trip is not a complete result");
-    let Some(TrippedGovernor::Budget {
-        limit, consumed, ..
-    }) = error.tripped()
+        .expect("the ready source returns its governed outcome");
+    let GovernedFallibleOutcome::Incomplete {
+        tripped: TrippedGovernor::Budget {
+            limit, consumed, ..
+        },
+        partial,
+        ..
+    } = &outcome
     else {
-        panic!("the answer cap is a budget trip: {error:?}")
+        panic!("the answer cap is a budget trip: {outcome:?}")
     };
-    let certified = error
-        .partial_answers()
-        .and_then(|partial| partial.result())
-        .expect("the admitted prefix is certified");
+    let certified = partial.result().expect("the admitted prefix is certified");
 
-    let capture = Capture::read(&error);
-    assert_eq!(capture.code, "sparql-fallible-budget-exhausted");
+    let capture = Capture::read(&outcome);
+    assert_eq!(capture.code, "sparql-fallible-incomplete");
     let tripped = capture.child("tripped");
     assert_eq!(tripped.code, "governor-budget");
     assert!(matches!(
         tripped.field("limit"),
-        ErrorValue::Unsigned(value) if value == u128::from(limit)
+        ErrorValue::Unsigned(value) if value == u128::from(*limit)
     ));
     assert!(matches!(
         tripped.field("consumed"),
-        ErrorValue::Unsigned(value) if value == u128::from(consumed)
+        ErrorValue::Unsigned(value) if value == u128::from(*consumed)
     ));
 
     let partial = capture.child("partial");

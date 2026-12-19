@@ -1573,6 +1573,8 @@ pub(crate) fn bounded_shapes_keep_original_owners() {
                         &purrdf_sparql_eval::QueryGovernors::METERED,
                     )
                     .unwrap()
+                    .into_complete()
+                    .unwrap()
                     .result
             }
             _ => {
@@ -1584,6 +1586,8 @@ pub(crate) fn bounded_shapes_keep_original_owners() {
                         &options,
                         &purrdf_sparql_eval::QueryGovernors::METERED,
                     )
+                    .unwrap()
+                    .into_complete()
                     .unwrap()
                     .result
             }

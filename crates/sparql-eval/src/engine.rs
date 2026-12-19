@@ -63,8 +63,8 @@ use crate::update::{GraphResolver, UpdateAbort, eval_update};
 use crate::xpath_regex::Selection;
 use crate::{
     BudgetExhausted, CompleteSparqlResult, FallibleScopedResult, FallibleSparqlError,
-    FallibleSparqlResult, GovernedEvidence, GovernedOutcome, GovernedUpdateOutcome, PartialAnswers,
-    PartialSparqlResult, RelationIdentity,
+    FallibleSparqlResult, GovernedEvidence, GovernedFallibleOutcome, GovernedFallibleSparqlResult,
+    GovernedOutcome, GovernedUpdateOutcome, PartialAnswers, PartialSparqlResult, RelationIdentity,
 };
 use crate::{CacheLimits, CacheStats};
 
@@ -2784,18 +2784,14 @@ impl NativeSparqlEngine {
     /// sequential inside this operation for the same reason the ungoverned fallible path
     /// is — page-request order and exact budget boundaries stay deterministic.
     ///
-    /// A trip is reported as [`FallibleSparqlError::BudgetExhausted`] rather than as an
-    /// `Ok`, because [`CompleteSparqlResult`] is a completeness certificate and is never
-    /// built from partial rows. The partial answers travel with it.
+    /// A resource trip returns a [`GovernedFallibleOutcome::Incomplete`] with
+    /// the partial answers and the exact governor that stopped execution.
     ///
     /// # Errors
     ///
-    /// Returns [`FallibleSparqlError::Operational`] when either checkpoint or any lazy
-    /// read fails — that root cause outranks both an evaluator diagnostic and a governor
-    /// trip derived after data became unavailable. Returns
-    /// [`FallibleSparqlError::Query`] when the view remained ready and parsing or
-    /// evaluation failed, and [`FallibleSparqlError::BudgetExhausted`] when the view
-    /// remained ready and a governor stopped the execution.
+    /// Operational failures outrank query diagnostics and governor trips.
+    /// Host cancellation and deadlines return the typed stop in
+    /// [`FallibleSparqlError::BudgetExhausted`].
     #[allow(
         clippy::result_large_err,
         reason = "the Err side carries the two receipts a governed caller reads (the \
@@ -2809,7 +2805,7 @@ impl NativeSparqlEngine {
         request: SparqlRequest<'_>,
         options: &QueryOptions<'d, 'd>,
         governors: &QueryGovernors,
-    ) -> FallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>>
+    ) -> GovernedFallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>>
     where
         D: FallibleDatasetView + Sync,
     {
@@ -2887,7 +2883,7 @@ impl NativeSparqlEngine {
         source: &'d (dyn crate::remote::ServiceResolver + Sync),
         options: &QueryOptions<'d, 'd>,
         governors: &QueryGovernors,
-    ) -> FallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>>
+    ) -> GovernedFallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>>
     where
         D: FallibleDatasetView + Sync,
     {
@@ -6327,7 +6323,7 @@ fn finish_governed_fallible_query<D>(
     evaluation: Result<AdmittedGovernedOutcome, EvaluationFailure>,
     workspace: Option<&crate::workspace::QueryWorkspace<D::ReadError>>,
     capture: &QueryCoordinates,
-) -> FallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>>
+) -> GovernedFallibleSparqlResult<D::Error, GovernedEvidence<D::Evidence>>
 where
     D: FallibleDatasetView + Sync,
 {
@@ -6383,14 +6379,14 @@ where
                                     })
                                 }
                                 ViewOperationStatus::Ready { evidence } => {
-                                    Err(FallibleSparqlError::BudgetExhausted {
+                                    GovernedFallibleOutcome::from_trip(
                                         tripped,
-                                        partial: PartialAnswers::Unknown(
-                                            NonMonotoneBarrier::named("SelectWorkspace"),
-                                        ),
-                                        evidence: GovernedEvidence::new(evidence, state.evidence())
+                                        PartialAnswers::Unknown(NonMonotoneBarrier::named(
+                                            "SelectWorkspace",
+                                        )),
+                                        GovernedEvidence::new(evidence, state.evidence())
                                             .with_coordinates(capture.clone()),
-                                    })
+                                    )
                                 }
                             };
                         }
@@ -6424,13 +6420,13 @@ where
                                 })
                             },
                         )?;
-                    Ok(CompleteSparqlResult {
+                    Ok(GovernedFallibleOutcome::Complete(CompleteSparqlResult {
                         result,
                         evidence: crate::RetainedEvidence::backend(
                             GovernedEvidence::new(view, governors)
                                 .with_coordinates(capture.clone()),
                         ),
-                    })
+                    }))
                 }
                 Ok(AdmittedGovernedOutcome {
                     outcome: GovernedOutcome::BudgetExhausted(exhausted),
@@ -6466,12 +6462,11 @@ where
                                     .with_coordinates(capture.clone())
                             })
                         })?;
-                    Err(FallibleSparqlError::BudgetExhausted {
-                        tripped: exhausted.tripped,
+                    GovernedFallibleOutcome::from_trip(
+                        exhausted.tripped,
                         partial,
-                        evidence: GovernedEvidence::new(view, governors)
-                            .with_coordinates(capture.clone()),
-                    })
+                        GovernedEvidence::new(view, governors).with_coordinates(capture.clone()),
+                    )
                 }
                 Err(diagnostic) => {
                     finish_fallible_read::<D, ()>(dataset, Err(diagnostic), workspace)

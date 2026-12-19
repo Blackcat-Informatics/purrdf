@@ -241,7 +241,7 @@ pub use execution::set_memo_verification_enabled;
 pub use extension_env::ExtensionEnv;
 pub use fallible::{
     CompleteSparqlResult, FallibleScopedResult, FallibleSparqlError, FallibleSparqlResult,
-    QueryControlFailure,
+    GovernedFallibleOutcome, GovernedFallibleSparqlResult, QueryControlFailure,
 };
 pub use governed::{
     BudgetExhausted, GovernedEvidence, GovernedOutcome, GovernedUpdateOutcome, PartialAnswers,

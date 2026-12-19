@@ -25,8 +25,8 @@ use purrdf_core::{
     TrippedGovernor,
 };
 use purrdf_sparql_eval::{
-    CHARGE_SCHEDULE, CancellationFlag, ChargePoint, FallibleSparqlError, GOVERNOR_PROFILE_DIGEST,
-    GOVERNOR_PROFILE_ID, GOVERNOR_PROFILE_VERSION, GovernedOutcome, HttpExchangeRequest,
+    CHARGE_SCHEDULE, CancellationFlag, ChargePoint, GOVERNOR_PROFILE_DIGEST, GOVERNOR_PROFILE_ID,
+    GOVERNOR_PROFILE_VERSION, GovernedFallibleOutcome, GovernedOutcome, HttpExchangeRequest,
     HttpFailure, HttpOutcome, HttpRemoteQuerySource, HttpResponse, HttpStatus, NativeSparqlEngine,
     NodeCharges, PartialAnswers, QueryExplanation, QueryGovernors, QueryOptions, STOP_POLL_FUEL,
     StopSignal, WallDeadline, resolve_precedence,
@@ -178,10 +178,10 @@ fn prepared_cursor_live_bytes_refusal_preserves_header_and_stop_precedence() {
             &QueryOptions::EMPTY,
             &ceiling,
         )
-        .expect_err("the fallible entry cannot certify completeness");
+        .expect("the healthy view returns its live-byte settlement");
     assert!(matches!(
         refused,
-        FallibleSparqlError::BudgetExhausted {
+        GovernedFallibleOutcome::Incomplete {
             tripped: TrippedGovernor::Budget {
                 dimension: ResourceDimension::LiveBytes,
                 limit: 0,
@@ -191,6 +191,19 @@ fn prepared_cursor_live_bytes_refusal_preserves_header_and_stop_precedence() {
             ..
         }
     ));
+    let complete = engine
+        .query_prepared_governed_fallible_view(
+            dataset.as_ref(),
+            &prepared,
+            &[],
+            &QueryOptions::EMPTY,
+            &QueryGovernors::UNBOUNDED.with_max_live_bytes(1_000_000),
+        )
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert_eq!(row_count(&complete.result), EDGES);
+    assert!(complete.evidence.governors.is_complete());
     let stop = Arc::new(CancellationFlag::new());
     stop.cancel();
     check(
@@ -1826,7 +1839,7 @@ fn prepared_plans_do_not_share_a_budget_across_runs() {
 }
 
 #[test]
-fn a_fallible_view_reports_a_trip_as_budget_exhausted_with_both_meters() {
+fn a_fallible_view_returns_incomplete_answers_with_both_meters() {
     // The governed fallible lane carries two independent measurements of one execution:
     // the view's pages and bytes, and the evaluator's fuel, rows, and cells.
     let paged = PagedDataset::from_provider(Arc::new(InMemoryPageProvider::new(vec![fixture()])))
@@ -1841,7 +1854,9 @@ fn a_fallible_view_reports_a_trip_as_budget_exhausted_with_both_meters() {
             &QueryOptions::EMPTY,
             &QueryGovernors::METERED,
         )
-        .expect("a metered run over a ready view completes");
+        .expect("a metered run over a ready view completes")
+        .into_complete()
+        .unwrap();
     assert_eq!(row_count(&complete.result), EDGES);
     assert!(complete.evidence.governors.is_complete());
     assert!(
@@ -1853,16 +1868,16 @@ fn a_fallible_view_reports_a_trip_as_budget_exhausted_with_both_meters() {
     );
 
     let view = paged.query_view(PagedQueryLimits::UNBOUNDED);
-    let error = engine
+    let outcome = engine
         .query_governed_fallible_view(
             &view,
             request(ALL_ROWS),
             &QueryOptions::EMPTY,
             &QueryGovernors::UNBOUNDED.with_max_answers(2),
         )
-        .expect_err("a trip is not a complete result");
-    match &error {
-        FallibleSparqlError::BudgetExhausted {
+        .expect("the healthy view returns its answer-row settlement");
+    match &outcome {
+        GovernedFallibleOutcome::Incomplete {
             tripped,
             partial,
             evidence,
@@ -1881,19 +1896,159 @@ fn a_fallible_view_reports_a_trip_as_budget_exhausted_with_both_meters() {
         }
         other => panic!("expected an exhausted budget, got: {other:?}"),
     }
+    assert_eq!(outcome.evidence().view.consumed_pages, 1);
+    assert!(outcome.evidence().view.consumed_bytes > 0);
+}
+
+/// A merged UNION cell ceiling returns an admitted prefix as a successful partial answer.
+#[test]
+fn fallible_cell_governor_preserves_the_admitted_union_prefix() {
+    let dataset = fixture();
+    let engine = NativeSparqlEngine::new();
+    let query = "SELECT ?left ?right WHERE {
+        { VALUES ?left { 1 2 } }
+        UNION
+        { VALUES ?right { 3 } }
+    }";
+    let run = |cells| {
+        engine
+            .query_governed_fallible_view(
+                dataset.as_ref(),
+                request(query),
+                &QueryOptions::EMPTY,
+                &QueryGovernors::UNBOUNDED.with_max_intermediate_cells(cells),
+            )
+            .unwrap()
+    };
+    let GovernedFallibleOutcome::Incomplete {
+        tripped,
+        partial,
+        evidence,
+    } = run(4)
+    else {
+        panic!("the third row would require six cells");
+    };
     assert_eq!(
-        error.tripped(),
-        Some(TrippedGovernor::Budget {
-            dimension: ResourceDimension::AnswerRows,
-            limit: 2,
-            consumed: 3,
-        })
+        tripped,
+        TrippedGovernor::Budget {
+            dimension: ResourceDimension::IntermediateCells,
+            limit: 4,
+            consumed: 6,
+        }
     );
-    assert!(error.partial_answers().is_some());
-    assert!(
-        error.diagnostic().is_none() && error.operational_error().is_none(),
-        "an exhausted budget is neither a query failure nor a view failure"
-    );
+    assert_eq!(evidence.governors.tripped(), Some(tripped));
+    let prefix = partial
+        .result()
+        .expect("the first arm produced two certified rows");
+    let complete = run(6).into_complete().unwrap();
+    let (columns, rows) = complete.result.solutions().unwrap();
+    assert_eq!(columns, ["left", "right"]);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(prefix.result().solutions().unwrap(), (columns, &rows[..2]));
+
+    let prepared = engine.prepare_query(query, None).unwrap();
+    let mut cursor = engine
+        .open_select_cursor_governed_fallible_view(
+            dataset.as_ref(),
+            &prepared,
+            &[],
+            &QueryOptions::EMPTY,
+            &QueryGovernors::UNBOUNDED.with_max_intermediate_cells(4),
+        )
+        .unwrap();
+    assert!(cursor.next_row().unwrap().is_some());
+    assert!(cursor.next_row().unwrap().is_some());
+    assert!(cursor.next_row().unwrap().is_none());
+    let settled = cursor.settle().unwrap().query;
+    assert!(matches!(
+        settled.completion,
+        purrdf_sparql_eval::eval::SelectCompletion::Truncated { tripped: cursor_trip, .. }
+            if cursor_trip == tripped
+    ));
+}
+
+/// A governed cursor delivers the completed left arm before any right-arm source work.
+#[test]
+fn governed_union_delivers_committed_rows_before_opening_the_second_arm() {
+    use purrdf_core::TermValue;
+    use purrdf_sparql_eval::eval::SelectCompletion;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dataset = fixture();
+    let query = "SELECT ?remote ?s WHERE {
+        { VALUES (?s ?hidden) { (<https://example.org/a> 1) (<https://example.org/a> 2) } }
+        UNION
+        { SERVICE <https://query.example/sparql> { BIND(\"ok\" AS ?remote) } }
+    }";
+    let engine = NativeSparqlEngine::new();
+    let prepared = engine.prepare_query(query, None).unwrap();
+    for cap in [0, 1] {
+        let calls = AtomicUsize::new(0);
+        let source = HttpRemoteQuerySource::new(|request: HttpExchangeRequest<'_>| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            one_remote_binding(request)
+        });
+        let options = QueryOptions::EMPTY.with_remote(Some(&source));
+        let governors = QueryGovernors::UNBOUNDED.with_max_remote_requests(cap);
+        let mut cursor = engine
+            .open_select_cursor_governed_fallible_view(
+                dataset.as_ref(),
+                &prepared,
+                &[],
+                &options,
+                &governors,
+            )
+            .unwrap();
+        assert_eq!(
+            cursor
+                .schema()
+                .vars()
+                .iter()
+                .map(purrdf_sparql_algebra::Variable::as_str)
+                .collect::<Vec<_>>(),
+            ["remote", "s"]
+        );
+        let mut rows = Vec::new();
+        while let Some(row) = cursor.next_row().unwrap() {
+            if rows.len() < 2 {
+                assert_eq!(calls.load(Ordering::Relaxed), 0);
+            }
+            rows.push(
+                row.cells()
+                    .iter()
+                    .map(|cell| {
+                        cell.map(|term| {
+                            row.context()
+                                .scratch
+                                .try_value_of(row.context().dataset, term)
+                                .unwrap()
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), usize::try_from(cap).unwrap());
+        let left = vec![None, Some(TermValue::iri("https://example.org/a"))];
+        assert_eq!(rows[..2], [left.clone(), left]);
+        let settlement = cursor.settle().unwrap().query;
+        assert_eq!(settlement.delivered, 2 + usize::try_from(cap).unwrap());
+        if cap == 0 {
+            assert!(matches!(
+                settlement.completion,
+                SelectCompletion::Truncated {
+                    tripped: TrippedGovernor::Budget {
+                        dimension: ResourceDimension::RemoteRequests,
+                        limit: 0,
+                        consumed: 1,
+                    },
+                    ..
+                }
+            ));
+        } else {
+            assert_eq!(rows[2], [Some(TermValue::simple_literal("ok")), None]);
+            assert!(matches!(settlement.completion, SelectCompletion::Complete));
+        }
+    }
 }
 
 #[test]
@@ -1916,7 +2071,9 @@ fn a_fallible_federated_view_composes_page_and_remote_evidence() {
             &QueryOptions::EMPTY,
             &QueryGovernors::METERED,
         )
-        .expect("the local page and remote response are both ready");
+        .expect("the local page and remote response are both ready")
+        .into_complete()
+        .unwrap();
     assert_eq!(row_count(&complete.result), EDGES);
     assert_eq!(complete.evidence.view.consumed_pages, 1);
     assert!(complete.evidence.view.consumed_bytes > 0);
@@ -1941,8 +2098,8 @@ fn a_fallible_federated_view_composes_page_and_remote_evidence() {
             &QueryOptions::EMPTY,
             &QueryGovernors::UNBOUNDED.with_fuel(complete_fuel - 1),
         )
-        .expect_err("the final fuel unit prevents a completeness certificate");
-    let FallibleSparqlError::BudgetExhausted { evidence, .. } = exhausted else {
+        .expect("the ready view returns its fuel settlement");
+    let GovernedFallibleOutcome::Incomplete { evidence, .. } = exhausted else {
         panic!("expected a typed governor trip")
     };
     assert_eq!(evidence.view.consumed_pages, 1);
