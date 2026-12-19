@@ -4,13 +4,15 @@
 //! Borrowed structural admission for compiler-built query algebra.
 
 use crate::parser::table::ScopeTable;
+use crate::syntax_reason::SyntaxReason;
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 use std::collections::BTreeSet;
 
 use crate::walk::NodeRef;
 use crate::{
-    AggregateExpression, Expression, Function, GraphPattern, GroundTerm, Literal, NamedNodePattern,
-    ParseError, PropertyPathExpression, Query, Result, TermPattern, TriplePattern, Variable,
+    AggregateExpression, Expression, Function, GraphPattern, GroundTerm, IriTermReason, Literal,
+    NamedNodePattern, ParseError, PropertyPathExpression, Query, Result, TermPattern,
+    TriplePattern, Variable,
 };
 
 /// A term position that may hold a triple term: the one shape the nesting count
@@ -215,8 +217,11 @@ impl GraphPattern {
 /// Structural validation refusal, preserving the original semantic cause.
 #[derive(Debug)]
 pub enum ValidationError {
-    /// The original syntax message, constructed through original native storage.
-    Invalid(String),
+    /// The validator's fixed wording for the structural rule a value violates.
+    Invalid(&'static str),
+    /// An IRI in the algebra is not a well-formed absolute IRI; the original
+    /// IRI validator refusal is kept.
+    Iri(Box<purrdf_iri::IriError>),
     /// The original observer violation.
     Scope(crate::scope::ScopeError),
     /// Checked native storage refusal.
@@ -236,19 +241,52 @@ impl core::fmt::Display for ValidationError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Invalid(message) => f.write_str(message),
+            Self::Iri(error) => error.fmt(f),
             Self::Scope(error) => error.fmt(f),
             Self::Storage(error) => error.fmt(f),
         }
     }
 }
-impl std::error::Error for ValidationError {}
+impl ValidationError {
+    /// Storage the refusal retains and a caller that drops it must release: the
+    /// native IRI cause's owned text and its box. Other variants own none that a
+    /// memory account admitted.
+    #[must_use]
+    pub fn owned_bytes(&self) -> usize {
+        match self {
+            Self::Iri(cause) => cause
+                .owned_text_bytes()
+                .saturating_add(size_of::<purrdf_iri::IriError>()),
+            Self::Invalid(_) | Self::Scope(_) | Self::Storage(_) => 0,
+        }
+    }
+}
+impl std::error::Error for ValidationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Iri(cause) => Some(cause.as_ref()),
+            Self::Scope(cause) => Some(cause),
+            Self::Storage(cause) => Some(cause),
+            Self::Invalid(_) => None,
+        }
+    }
+}
 
 fn resident_validation<T>(
     body: impl FnOnce(&mut Memory<'_, Resident>) -> std::result::Result<T, ValidationError>,
 ) -> Result<T> {
     match body(&mut Memory::new(&mut Resident)) {
         Ok(value) => Ok(value),
-        Err(ValidationError::Invalid(message)) => Err(ParseError::syntax(message, 0)),
+        Err(ValidationError::Invalid(message)) => {
+            Err(ParseError::syntax(SyntaxReason::Grammar(message), 0))
+        }
+        Err(ValidationError::Iri(cause)) => Err(ParseError::syntax(
+            SyntaxReason::Iri(IriTermReason::Validation {
+                cause,
+                include_code: false,
+            }),
+            0,
+        )),
         Err(ValidationError::Scope(error)) => Err(ParseError::from(error)),
         Err(ValidationError::Storage(error)) => panic!("resident structural validation: {error}"),
     }
@@ -373,11 +411,16 @@ impl Query {
                 }
                 Err(purrdf_iri::IriReadError::Storage(error)) => return Err(error.into()),
                 Err(purrdf_iri::IriReadError::Lexical(error)) => {
-                    let temporary_bytes = memory.admitted_bytes() - before;
-                    let failure = invalid(&error, memory);
-                    drop(error);
-                    memory.release_bytes(temporary_bytes)?;
-                    return Err(failure);
+                    let refusal = iri_refusal(error, memory)?;
+                    // The refusal's own text and box stay admitted with the error;
+                    // anything else the failed parse admitted since `before` is scratch.
+                    let scratch = memory
+                        .admitted_bytes()
+                        .checked_sub(before)
+                        .and_then(|bytes| bytes.checked_sub(refusal.owned_bytes()))
+                        .ok_or(StorageError::SizeOverflow)?;
+                    memory.release_bytes(scratch)?;
+                    return Err(refusal);
                 }
             }
         }
@@ -436,13 +479,25 @@ pub(crate) fn check_quad_output(quad: &crate::QuadPattern) -> Result<()> {
     crate::scope::validate_quad(quad).map_err(ParseError::from)
 }
 
-fn invalid<S: Admission + ?Sized>(
-    message: impl core::fmt::Display,
+const fn invalid(message: &'static str) -> ValidationError {
+    ValidationError::Invalid(message)
+}
+
+/// Keep the IRI validator's own refusal, its box admitted by `memory` before it is
+/// allocated. A refused box releases the refusal's owned text.
+fn iri_refusal<S: Admission + ?Sized>(
+    error: purrdf_iri::IriError,
     memory: &mut Memory<'_, S>,
-) -> ValidationError {
-    match memory.format(&message) {
-        Ok(message) => ValidationError::Invalid(message),
-        Err(error) => ValidationError::Storage(error),
+) -> std::result::Result<ValidationError, StorageError> {
+    let text = error.owned_text_bytes();
+    match memory.boxed_retaining(error) {
+        Ok(cause) => Ok(ValidationError::Iri(cause)),
+        Err((error, cause)) => {
+            drop(error);
+            // The original refusal survives a refused refund.
+            let _ = memory.release_bytes(text);
+            Err(cause)
+        }
     }
 }
 
@@ -465,29 +520,22 @@ fn iri<S: Admission + ?Sized>(
         Ok(value) => value,
         Err(purrdf_iri::IriReadError::Storage(error)) => return Err(error.into()),
         Err(purrdf_iri::IriReadError::Lexical(error)) => {
-            let bytes = error.owned_text_bytes();
-            let failure = invalid(&error, memory);
-            drop(error);
-            memory.release_bytes(bytes)?;
-            return Err(failure);
+            return Err(iri_refusal(error, memory)?);
         }
     };
     if absolute {
         Ok(())
     } else {
-        Err(invalid("relative IRI in query algebra", memory))
+        Err(invalid("relative IRI in query algebra"))
     }
 }
 
-fn variable<S: Admission + ?Sized>(
-    value: &Variable,
-    memory: &mut Memory<'_, S>,
-) -> std::result::Result<(), ValidationError> {
+fn variable(value: &Variable) -> std::result::Result<(), ValidationError> {
     // `VARNAME` is position-dependent, so this is a whole-string test and not a
     // per-character one: a name may CONTINUE with a combining mark but may not
     // BEGIN with one, and no position admits `'-'`.
     if !value.is_hidden() && !crate::lexer::is_varname(value.as_str()) {
-        return Err(invalid("invalid query variable name", memory));
+        return Err(invalid("invalid query variable name"));
     }
     Ok(())
 }
@@ -498,12 +546,9 @@ fn distinct_variables<'a, S: Admission + ?Sized>(
 ) -> std::result::Result<(), ValidationError> {
     let mut seen = ScopeTable::default();
     for value in values {
-        variable(value, memory)?;
+        variable(value)?;
         if seen.insert(value, (), memory)?.is_some() {
-            return Err(invalid(
-                "duplicate output variable in query algebra",
-                memory,
-            ));
+            return Err(invalid("duplicate output variable in query algebra"));
         }
     }
     seen.release(memory)?;
@@ -516,7 +561,7 @@ fn named<S: Admission + ?Sized>(
 ) -> std::result::Result<(), ValidationError> {
     match value {
         NamedNodePattern::NamedNode(n) => iri(n.as_str(), memory),
-        NamedNodePattern::Variable(v) => variable(v, memory),
+        NamedNodePattern::Variable(v) => variable(v),
     }
 }
 
@@ -531,7 +576,6 @@ fn literal<S: Admission + ?Sized>(
             if value.datatype().as_str() != expected {
                 return Err(invalid(
                     "literal datatype disagrees with its language and direction",
-                    memory,
                 ));
             }
         }
@@ -543,7 +587,6 @@ fn literal<S: Admission + ?Sized>(
         {
             return Err(invalid(
                 "a language-string datatype or direction requires a language tag",
-                memory,
             ));
         }
         None => {}
@@ -552,7 +595,7 @@ fn literal<S: Admission + ?Sized>(
         .language()
         .is_some_and(|tag| !crate::parser::is_langtag(tag))
     {
-        return Err(invalid("invalid language tag in query algebra", memory));
+        return Err(invalid("invalid language tag in query algebra"));
     }
     Ok(())
 }
@@ -571,7 +614,7 @@ fn check<'a, const APPLICATION: bool, S: Admission + ?Sized>(
         NodeRef::Triple(triple) => named(&triple.predicate, memory),
         NodeRef::Term(term) => match term {
             TermPattern::NamedNode(n) => iri(n.as_str(), memory),
-            TermPattern::Variable(v) => variable(v, memory),
+            TermPattern::Variable(v) => variable(v),
             TermPattern::Literal(l) => literal(l, memory),
             TermPattern::Triple(_) | TermPattern::BlankNode(_) => Ok(()),
         },
@@ -583,7 +626,6 @@ fn check<'a, const APPLICATION: bool, S: Admission + ?Sized>(
                 if matches!(t.subject, GroundTerm::Literal(_) | GroundTerm::Triple(_)) {
                     return Err(invalid(
                         "a ground triple term requires an IRI or blank subject",
-                        memory,
                     ));
                 }
                 iri(t.predicate.as_str(), memory)
@@ -621,7 +663,6 @@ fn check_pattern<const APPLICATION: bool, S: Admission + ?Sized>(
             if !APPLICATION {
                 return Err(invalid(
                     "contextual application requires typed contextual preparation",
-                    memory,
                 ));
             }
             if policy.dataset_required
@@ -635,7 +676,6 @@ fn check_pattern<const APPLICATION: bool, S: Admission + ?Sized>(
             {
                 return Err(invalid(
                     "dataset-required application requires an uncorrelated Graph operand and empty driver",
-                    memory,
                 ));
             }
             if policy.reduced_adjacent
@@ -648,7 +688,6 @@ fn check_pattern<const APPLICATION: bool, S: Admission + ?Sized>(
             {
                 return Err(invalid(
                     "adjacent reduction requires an uncorrelated Reduced operand and empty driver",
-                    memory,
                 ));
             }
             if policy.row_pipeline {
@@ -658,7 +697,6 @@ fn check_pattern<const APPLICATION: bool, S: Admission + ?Sized>(
                 {
                     return Err(invalid(
                         "scalar continuation cannot carry group, reduction or retry policies",
-                        memory,
                     ));
                 }
                 let mut row = &**right;
@@ -672,7 +710,6 @@ fn check_pattern<const APPLICATION: bool, S: Admission + ?Sized>(
                         _ => {
                             return Err(invalid(
                                 "scalar continuation requires a zero-or-one-row scalar operand",
-                                memory,
                             ));
                         }
                     }
@@ -688,46 +725,41 @@ fn check_pattern<const APPLICATION: bool, S: Admission + ?Sized>(
                 {
                     return Err(invalid(
                         "group mapping domain requires an uncorrelated Group operand and empty driver",
-                        memory,
                     ));
                 }
                 let mut seen = ScopeTable::default();
                 for name in domain {
-                    variable(name, memory)?;
+                    variable(name)?;
                     if seen.insert(name, (), memory)?.is_some() {
-                        return Err(invalid("group mapping domain repeats a column", memory));
+                        return Err(invalid("group mapping domain repeats a column"));
                     }
                 }
                 seen.release(memory)?;
             }
             let mut inputs = ScopeTable::default();
             for (input, driver) in &policy.inputs {
-                variable(input, memory)?;
-                variable(driver, memory)?;
+                variable(input)?;
+                variable(driver)?;
                 if inputs.insert(input, (), memory)?.is_some() {
-                    return Err(invalid("application input is declared twice", memory));
+                    return Err(invalid("application input is declared twice"));
                 }
             }
             if let Some(optional) = &policy.optional {
-                variable(&optional.forget_marker, memory)?;
+                variable(&optional.forget_marker)?;
                 if inputs.get(&&optional.forget_marker).is_some() {
                     return Err(invalid(
                         "optional visibility marker collides with an application input",
-                        memory,
                     ));
                 }
                 let mut retry = ScopeTable::default();
                 for (input, driver) in &optional.retry_inputs {
-                    variable(input, memory)?;
-                    variable(driver, memory)?;
+                    variable(input)?;
+                    variable(driver)?;
                     if inputs.get(&input).is_none() {
-                        return Err(invalid(
-                            "retry refers to an undeclared application input",
-                            memory,
-                        ));
+                        return Err(invalid("retry refers to an undeclared application input"));
                     }
                     if retry.insert(input, (), memory)?.is_some() {
-                        return Err(invalid("retry application input is declared twice", memory));
+                        return Err(invalid("retry application input is declared twice"));
                     }
                 }
                 retry.release(memory)?;
@@ -749,28 +781,25 @@ fn check_pattern<const APPLICATION: bool, S: Admission + ?Sized>(
         G::Graph { name, .. } | G::Service { name, .. } => named(name, memory)?,
         G::Extend {
             variable: target, ..
-        } => variable(target, memory)?,
+        } => variable(target)?,
         G::Values {
             variables,
             bindings,
         } => {
             distinct_variables(variables, memory)?;
             if bindings.iter().any(|row| row.len() != variables.len()) {
-                return Err(invalid(
-                    "VALUES row width differs from its variables",
-                    memory,
-                ));
+                return Err(invalid("VALUES row width differs from its variables"));
             }
         }
         G::Project { variables, .. } => {
             // Repeated projection variables are normalized by the result schema.
             for value in variables {
-                variable(value, memory)?;
+                variable(value)?;
             }
         }
         G::ProjectStar { variables, .. } => {
             for value in variables {
-                variable(value, memory)?;
+                variable(value)?;
             }
         }
         G::Group {
@@ -780,15 +809,14 @@ fn check_pattern<const APPLICATION: bool, S: Admission + ?Sized>(
         } => {
             let mut outputs = ScopeTable::default();
             for value in variables {
-                variable(value, memory)?;
+                variable(value)?;
                 outputs.insert(value, (), memory)?;
             }
             for (target, _) in aggregates {
-                variable(target, memory)?;
+                variable(target)?;
                 if outputs.insert(target, (), memory)?.is_some() {
                     return Err(invalid(
                         "aggregate output collides with another group output",
-                        memory,
                     ));
                 }
             }
@@ -811,7 +839,7 @@ fn check_expression<'a, S: Admission + ?Sized>(
     match expr {
         E::NamedNode(n) => iri(n.as_str(), memory)?,
         E::Literal(l) => literal(l, memory)?,
-        E::Variable(v) | E::Bound(v) => variable(v, memory)?,
+        E::Variable(v) | E::Bound(v) => variable(v)?,
         E::FunctionCall(function, args) => match function {
             Function::Custom(n) => {
                 iri(n.as_str(), memory)?;
@@ -823,21 +851,17 @@ fn check_expression<'a, S: Admission + ?Sized>(
                 {
                     return Err(invalid(
                         "invalid composite datatype function identity or arity",
-                        memory,
                     ));
                 }
             }
             Function::Purrdf(call) => {
                 iri(&call.iri, memory)?;
                 if !call.iri.ends_with(call.local_name()) {
-                    return Err(invalid(
-                        "extension function IRI disagrees with its kind",
-                        memory,
-                    ));
+                    return Err(invalid("extension function IRI disagrees with its kind"));
                 }
             }
             Function::Adjust if args.len() != 2 => {
-                return Err(invalid("ADJUST requires two arguments", memory));
+                return Err(invalid("ADJUST requires two arguments"));
             }
             _ => {}
         },
@@ -876,10 +900,7 @@ fn check_path<S: Admission + ?Sized>(
         | P::Alternative(_) => {}
         P::Range { min, max, .. } => {
             if max.is_some_and(|max| *min > max) {
-                return Err(invalid(
-                    "path range lower bound exceeds upper bound",
-                    memory,
-                ));
+                return Err(invalid("path range lower bound exceeds upper bound"));
             }
         }
         P::NegatedPropertySet(values) => {
@@ -894,6 +915,15 @@ fn check_path<S: Admission + ?Sized>(
         }
     }
     Ok(())
+}
+
+impl purrdf_hash::error::StructuredError for ValidationError {
+    purrdf_hash::error_visit! {
+        Invalid(message) => "algebra-invalid" { "message" => Text(message) },
+        Iri(cause) => "algebra-iri" { "cause" => Cause(&**cause) },
+        Scope(cause) => "algebra-scope" { "cause" => Cause(cause) },
+        Storage(cause) => "algebra-storage" { "cause" => Cause(cause) },
+    }
 }
 
 #[cfg(test)]
@@ -920,6 +950,77 @@ mod tests {
             predicate: NamedNode::new_unchecked("http://example.org/p"),
             object,
         }))
+    }
+
+    /// A relative base IRI is refused with its IRI cause under every grant: the box is
+    /// admitted before it is allocated, and what the failed base parse admitted is
+    /// released, so only the refusal's own storage stays admitted. The absolute
+    /// neighbour is accepted and leaves nothing admitted.
+    #[test]
+    fn a_refused_base_iri_leaves_only_its_own_storage_admitted() {
+        use super::{SyntaxReason, ValidationError};
+        use purrdf_lex::allocation::{Admission, Memory, StorageError};
+        struct Capped(usize);
+        impl Admission for Capped {
+            fn resize(&mut self, live: usize) -> Result<(), StorageError> {
+                if live > self.0 {
+                    Err(StorageError::AdmissionFailed)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let with_base = |base: &str| {
+            let mut query = SparqlParser::new()
+                .parse_query("SELECT * WHERE { ?s ?p ?o }")
+                .expect("parses");
+            let crate::Query::Select { base_iri, .. } = &mut query else {
+                panic!("a SELECT");
+            };
+            *base_iri = Some(NamedNode::new_unchecked(base));
+            query
+        };
+        let valid = with_base("http://example.org/base/");
+        let mut capped = Capped(usize::MAX);
+        let mut memory = Memory::new(&mut capped);
+        valid
+            .validate_with_memory(&mut memory)
+            .expect("absolute base");
+        assert_eq!(memory.admitted_bytes(), 0);
+
+        let relative = with_base("relative/");
+        let diagnostic = relative.validate().expect_err("relative base");
+        assert_eq!(
+            diagnostic.owned_bytes(),
+            diagnostic.owned_text_bytes().and_then(|text| text
+                .checked_add(size_of::<SyntaxReason>())?
+                .checked_add(size_of::<purrdf_iri::IriError>()))
+        );
+        let (mut refused, mut iri) = (0, 0);
+        for maximum in 0..2048 {
+            let mut capped = Capped(maximum);
+            let mut memory = Memory::new(&mut capped);
+            match relative.validate_with_memory(&mut memory) {
+                Err(ValidationError::Storage(StorageError::AdmissionFailed)) => refused += 1,
+                Err(error @ ValidationError::Iri(_)) => {
+                    iri += 1;
+                    assert_eq!(
+                        memory.admitted_bytes(),
+                        error.owned_bytes(),
+                        "grant {maximum}"
+                    );
+                    assert!(
+                        std::error::Error::source(&error)
+                            .is_some_and(<dyn std::error::Error>::is::<purrdf_iri::IriError>)
+                    );
+                }
+                other => panic!("unexpected result under grant {maximum}: {other:?}"),
+            }
+        }
+        assert!(
+            refused > 0 && iri > 0,
+            "{refused} refused, {iri} refused as IRI"
+        );
     }
 
     #[test]

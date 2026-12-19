@@ -254,7 +254,9 @@ pub(crate) fn parse(
                 input_options.as_deref(),
             )
         })
-        .map_err(|e| super::presentation::value_error(format!("parse error: {e}"), &e))?;
+        .map_err(|e| {
+            super::presentation::native_error_with_message(py, format!("parse error: {e}"), &e)
+        })?;
     quads
         .into_iter()
         .map(|inner| Py::new(py, PyQuad { inner }))

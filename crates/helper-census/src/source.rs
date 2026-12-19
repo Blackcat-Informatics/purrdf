@@ -203,6 +203,8 @@ pub(crate) struct Workspace {
     imports: BTreeMap<String, Import>,
     /// Glob imports per module.
     globs: BTreeMap<String, Vec<Import>>,
+    /// Plain type aliases whose targets need resolution during error inspection.
+    error_type_aliases: BTreeMap<String, Import>,
     /// Every crate root ident the walk entered.
     pub(crate) crates: BTreeSet<String>,
     /// Files the walk could not parse (a hard failure for the caller).
@@ -214,9 +216,14 @@ pub(crate) struct Workspace {
     pub(crate) capacity_sources: BTreeMap<String, String>,
     /// Shipping constructor references and the frozen lexical owner's visibility domain.
     pub(crate) capacity_constructors: BTreeSet<String>,
+    /// The error and inspection facts of shipping source.
+    pub(crate) errors_seen: crate::error_inspection::Facts,
     pending: Vec<Pending>,
     /// Shipping files already examined for logical capacity panics.
     capacity_files: BTreeSet<String>,
+    /// `(file, byte offset)` of every `impl` block and macro item already recorded as
+    /// an error fact, so a module file reached from two roots counts once.
+    error_items: BTreeSet<(String, usize)>,
     /// `(file, byte offset)` of every item already fingerprinted, so a file
     /// reached twice yields its units once.
     fingerprinted: BTreeSet<(String, usize)>,
@@ -452,15 +459,67 @@ impl Workspace {
                 }
                 syn::Item::Type(item) => {
                     self.define(context, place, &item.ident, &item.attrs, place.module);
+                    if context.shipping
+                        && item.generics.params.is_empty()
+                        && let syn::Type::Path(owner) = item.ty.as_ref()
+                        && owner.qself.is_none()
+                        && owner
+                            .path
+                            .segments
+                            .iter()
+                            .all(|segment| segment.arguments.is_empty())
+                    {
+                        self.error_type_aliases
+                            .entry(format!("{}::{}", place.module, item.ident))
+                            .or_insert_with(|| Import {
+                                module: place.module.to_owned(),
+                                target: owner
+                                    .path
+                                    .segments
+                                    .iter()
+                                    .map(|s| s.ident.to_string())
+                                    .collect(),
+                            });
+                    }
                 }
                 syn::Item::TraitAlias(item) => {
                     self.define(context, place, &item.ident, &item.attrs, place.module);
                 }
                 syn::Item::Trait(item) => self.walk_trait(context, place, item),
-                syn::Item::Impl(item) => self.walk_impl(context, place, item),
+                syn::Item::Impl(item) => {
+                    if context.shipping
+                        && self.error_items.insert((
+                            place.file.to_owned(),
+                            item.impl_token.span.byte_range().start,
+                        ))
+                    {
+                        self.errors_seen.impl_block(
+                            context.package,
+                            place.module,
+                            place.file,
+                            place.source,
+                            item,
+                        );
+                    }
+                    self.walk_impl(context, place, item);
+                }
                 syn::Item::Mod(item) => self.walk_mod(context, place, item),
                 syn::Item::Use(item) => self.record_use(place.module, &item.tree, &mut Vec::new()),
                 syn::Item::Macro(item) => {
+                    if context.shipping
+                        && self.error_items.insert((
+                            place.file.to_owned(),
+                            item.mac.bang_token.span.byte_range().start,
+                        ))
+                    {
+                        self.errors_seen.macro_item(
+                            context.package,
+                            place.module,
+                            place.file,
+                            place.source,
+                            item,
+                        );
+                    }
                     if let Some(ident) = &item.ident {
                         let exported = item
                             .attrs
@@ -791,6 +850,63 @@ impl Workspace {
     fn resolve_written(&self, module: &str, written: &[String]) -> Option<String> {
         let absolute = self.absolutise(module, written)?;
         self.resolve(&absolute)
+    }
+
+    /// Resolve an error type or argument, following plain type aliases.
+    pub(crate) fn resolve_error_path(&self, module: &str, written: &[String]) -> Option<String> {
+        let mut resolved = self.error_path_binding(module, written)?;
+        let mut visited = BTreeSet::new();
+        while let Some(alias) = self.error_type_aliases.get(&resolved) {
+            if !visited.insert(resolved) {
+                return None;
+            }
+            resolved = self.error_path_binding(&alias.module, &alias.target)?;
+        }
+        Some(resolved)
+    }
+
+    fn error_path_binding(&self, module: &str, written: &[String]) -> Option<String> {
+        let absolute = self.absolutise(module, written)?;
+        self.resolve(&absolute)
+            .or_else(|| self.resolve(&format!("{module}::{}", written.join("::"))))
+            .or_else(|| {
+                let known = if let Some((root, _)) = absolute.split_once("::") {
+                    matches!(root, "std" | "core" | "alloc")
+                } else {
+                    matches!(
+                        absolute.as_str(),
+                        "bool"
+                            | "char"
+                            | "str"
+                            | "u8"
+                            | "u16"
+                            | "u32"
+                            | "u64"
+                            | "u128"
+                            | "usize"
+                            | "i8"
+                            | "i16"
+                            | "i32"
+                            | "i64"
+                            | "i128"
+                            | "isize"
+                            | "f32"
+                            | "f64"
+                    )
+                };
+                known.then_some(absolute)
+            })
+    }
+
+    /// Resolve an error type, retaining the written qualification for a type
+    /// defined by an item macro whose generated declaration is absent.
+    pub(crate) fn error_owner(&self, module: &str, written: &[String]) -> Option<String> {
+        self.resolve_error_path(module, written)
+            .or_else(|| match written.first()?.as_str() {
+                "crate" | "self" | "super" => self.absolutise(module, written),
+                first if self.crates.contains(first) => self.absolutise(module, written),
+                _ => Some(format!("{module}::{}", written.join("::"))),
+            })
     }
 
     /// The absolute form of a path written inside `module`.

@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+#
+# Shipping types that implement Error and do not yet implement StructuredError,
+# one package::Type per line. `helper-census --error-inspection` refuses an entry
+# whose type is inspected or no longer an error, so the list only shrinks.

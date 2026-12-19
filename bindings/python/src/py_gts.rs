@@ -220,8 +220,9 @@ fn secret_array(secret: Option<&Bound<'_, PyBytes>>) -> PyResult<Option<[u8; 32]
 /// Takes plain `&[u8]` so callers can run it inside [`Python::detach`] (GIL
 /// released); the error is a lazily-materialized `ValueError`.
 fn parse_rdf(data: &[u8], format: PyRdfFormat, base: Option<&str>) -> PyResult<Vec<RdfQuad>> {
-    parse_quads(data, rdf_format(format), base, None)
-        .map_err(|e| crate::py_store::presentation::value_error(format!("parse error: {e}"), &e))
+    parse_quads(data, rdf_format(format), base, None).map_err(|e| {
+        crate::py_store::presentation::native_value_error(format!("parse error: {e}"), &e)
+    })
 }
 
 /// Parse RDF bytes into a frozen native [`RdfDataset`] for `SnapshotBuilder`
@@ -240,8 +241,9 @@ fn parse_rdf_dataset(
     format: PyRdfFormat,
     base: Option<&str>,
 ) -> PyResult<std::sync::Arc<RdfDataset>> {
-    crate::parse_dataset(data, rdf_format(format).media_type(), base)
-        .map_err(|e| crate::py_store::presentation::value_error(format!("parse error: {e}"), &e))
+    crate::parse_dataset(data, rdf_format(format).media_type(), base).map_err(|e| {
+        crate::py_store::presentation::native_value_error(format!("parse error: {e}"), &e)
+    })
 }
 
 // ── Module-level functions ────────────────────────────────────────────────────

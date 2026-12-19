@@ -193,3 +193,52 @@ impl fmt::Display for CsvError {
 }
 
 impl std::error::Error for CsvError {}
+
+impl purrdf_hash::error::StructuredError for CsvPosition {
+    purrdf_hash::error_visit! {
+        @record self { row, line, column, byte } => "csv-position" {
+            "row" => Unsigned(u128::from(self.row)),
+            "line" => Unsigned(u128::from(self.line)),
+            "column" => Unsigned(u128::from(self.column)),
+            "byte" => Unsigned(u128::from(self.byte)),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for CsvErrorKind {
+    purrdf_hash::error_visit! {
+        SourceRowExhausted => "csv-source-row-exhausted" {},
+        ColumnLimit => "csv-column-limit" {},
+        NotUtf8 { field, valid_up_to } => "csv-not-utf8" {
+            "field" => Unsigned(*field as u128),
+            "valid_up_to" => ByteCount(*valid_up_to as u128),
+        },
+        EmptyLineTerminator => "csv-empty-line-terminator" {},
+        UnterminatedQuote => "csv-unterminated-quote" {},
+        QuoteInUnquotedField => "csv-quote-in-unquoted-field" {},
+        TextAfterClosingQuote => "csv-text-after-closing-quote" {},
+        UnequalLengths { expected, found } => "csv-unequal-lengths" {
+            "expected" => Unsigned(*expected as u128),
+            "found" => Unsigned(*found as u128),
+        },
+        EmptyRecord => "csv-empty-record" {},
+        UnquotableField { field } => "csv-unquotable-field" { "field" => Unsigned(*field as u128) },
+        InvalidDialect { reason } => "csv-invalid-dialect" { "reason" => Code(reason) },
+        Io { kind, message } => "csv-io" {
+            "kind" => Record(kind),
+            "message" => Message(message),
+        },
+    }
+}
+
+impl purrdf_hash::error::StructuredError for CsvError {
+    purrdf_hash::error_visit! {
+        @record self { kind, position } => "csv" {
+            "kind" => Record(self.kind()),
+            "position" => Value(self.position().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                |position| purrdf_hash::error::ErrorValue::Record(position),
+            )),
+        }
+    }
+}

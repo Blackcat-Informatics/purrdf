@@ -622,7 +622,9 @@ fn bench_segmented_selective_bgp(c: &mut Bench) {
     let governors = QueryGovernors::METERED;
     let governed = engine
         .query_governed_fallible_view(&hot, request, &QueryOptions::EMPTY, &governors)
-        .expect("metered persistent selective join");
+        .expect("metered persistent selective join")
+        .into_complete()
+        .unwrap();
     assert_eq!(
         governed.result.solutions().expect("SELECT shape").1.len(),
         row_count(&expected)
@@ -703,6 +705,8 @@ fn bench_segmented_selective_bgp(c: &mut Bench) {
                     &governors,
                 )
                 .expect("metered persistent selective join")
+                .into_complete()
+                .unwrap()
         });
     });
     group.bench_function("persistent_hot_scoped_prepared", |bencher| {

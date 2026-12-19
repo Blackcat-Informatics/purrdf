@@ -119,9 +119,28 @@ pub struct ResolvedBindings {
 #[non_exhaustive]
 pub enum RemoteError {
     /// The endpoint was unreachable / the request failed at the transport layer.
+    ///
+    /// The text is the host transport's own message: it is data the host supplied,
+    /// not a structure this engine can inspect, so it stays text.
     Transport(String),
     /// The endpoint responded, but the body could not be decoded into bindings.
+    ///
+    /// The text is the host's or the endpoint's own message: data supplied by the
+    /// host, kept as text. A failure this engine decoded itself is
+    /// [`Self::ResultsDecode`] or [`Self::Forwarded`], which keep their native cause.
     Decode(String),
+    /// The endpoint answered with a SPARQL-results JSON document this engine refused
+    /// to decode. Keeps the native refusal rather than its rendering.
+    ResultsDecode {
+        /// The service IRI whose response was refused.
+        endpoint: String,
+        /// The original grammar, format or language-tag refusal.
+        cause: Box<ResultsDecodeCause>,
+    },
+    /// The in-process evaluation of the forwarded body failed with an error that has no
+    /// remote-specific classification. Keeps the original [`EvalError`]; `SILENT`
+    /// treats it as an undecodable answer, which is what the outer query observes.
+    Forwarded(Box<EvalError>),
     /// Federation is disabled for this source.
     Disabled,
     /// No source is configured that could reach this endpoint: the engine was given
@@ -130,6 +149,8 @@ pub enum RemoteError {
     ///
     /// Without `SILENT` this is [`EvalError::ServiceUnconfigured`], the same error as
     /// evaluating a `SERVICE` with no source at all.
+    ///
+    /// The text is the host's own explanation, kept as text.
     Unconfigured(String),
     /// The engine was given no remote query source at all, so there was nowhere to
     /// send the request. Raised by the engine itself, never by a resolver.
@@ -234,10 +255,73 @@ pub enum RemoteError {
     },
 }
 
+/// The native refusal of a SPARQL-results JSON document, as far as the JSON decoder can
+/// raise one. Every payload is the decoder's own value, kept so a reader inspects the
+/// grammar position, the refused token or the language-tag production directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ResultsDecodeCause {
+    /// The JSON grammar refused the document at a byte offset.
+    Json(purrdf_lex::json::Error),
+    /// The document is JSON but violates the results grammar.
+    Format(purrdf_sparql_results::ReadRefusal),
+    /// A literal carries a language tag the grammar refuses.
+    LanguageTag {
+        /// The results format being decoded.
+        format: &'static str,
+        /// The rejected tag, verbatim.
+        language: String,
+        /// The production that refused it.
+        cause: purrdf_iri::langtag::LanguageTagError,
+    },
+}
+
+impl core::fmt::Display for ResultsDecodeCause {
+    /// The wording of the decoder error this cause was taken from.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Json(cause) => write!(f, "result format error: SPARQL-JSON: {cause}"),
+            Self::Format(cause) => write!(f, "result format error: {cause}"),
+            Self::LanguageTag {
+                format,
+                language,
+                cause,
+            } => write!(
+                f,
+                "result format error: {format}: invalid language tag `{language}` ({}: {})",
+                cause.diagnostic_code(),
+                cause.message()
+            ),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ResultsDecodeCause {
+    purrdf_hash::error_visit! {
+        Json(cause) => "service-results-json" { "cause" => Cause(cause) },
+        Format(cause) => "service-results-format" { "cause" => Cause(cause) },
+        LanguageTag { format, language, cause } => "service-results-language-tag" {
+            "format" => Code(format), "language" => Text(language), "cause" => Cause(cause),
+        },
+    }
+}
+
+purrdf_hash::error_sources!(
+    ResultsDecodeCause,
+    patterns
+        Self::Json(cause) => cause,
+        Self::Format(cause) => cause,
+        Self::LanguageTag { cause, .. } => cause,
+);
+
 impl purrdf_hash::error::StructuredError for RemoteError {
     purrdf_hash::error_visit! {
         Transport(message) => "service-transport" { "message" => Message(message) },
         Decode(message) => "service-decode" { "message" => Message(message) },
+        ResultsDecode { endpoint, cause } => "service-results-decode" {
+            "endpoint" => Iri(endpoint), "cause" => Cause(&**cause),
+        },
+        Forwarded(error) => "service-forwarded-evaluation" { "cause" => Cause(&**error) },
         Disabled => "service-disabled" {},
         Unconfigured(message) => "service-unconfigured" { "message" => Message(message) },
         NoSource => "service-no-source" {},
@@ -267,6 +351,10 @@ impl core::fmt::Display for RemoteError {
         match self {
             Self::Transport(m) => write!(f, "transport: {m}"),
             Self::Decode(m) => write!(f, "decode: {m}"),
+            Self::ResultsDecode { endpoint, cause } => {
+                write!(f, "decode: SPARQL-results JSON from <{endpoint}>: {cause}")
+            }
+            Self::Forwarded(error) => write!(f, "decode: {error}"),
             Self::Disabled => write!(f, "federation disabled"),
             Self::Unconfigured(m) => write!(f, "{m}"),
             Self::NoSource => write!(f, "no remote query source configured"),
@@ -310,7 +398,13 @@ impl core::fmt::Display for RemoteError {
     }
 }
 
-purrdf_hash::error_sources!(RemoteError, patterns Self::UnknownStackFloor { cause, .. } => cause);
+purrdf_hash::error_sources!(
+    RemoteError,
+    patterns
+        Self::UnknownStackFloor { cause, .. } => cause,
+        Self::ResultsDecode { cause, .. } => cause.as_ref(),
+        Self::Forwarded(cause) => cause.as_ref(),
+);
 
 /// The one spelling of the message for a `SERVICE` that had no remote query source.
 pub(crate) struct NoSourceText<'a>(pub(crate) &'a str);
@@ -788,7 +882,9 @@ impl RetainedServiceFailure {
     }
     fn silenced_kind(&self) -> purrdf_core::SilencedKind {
         match self.error.error() {
-            RemoteError::Decode(_) => purrdf_core::SilencedKind::Decode,
+            RemoteError::Decode(_)
+            | RemoteError::ResultsDecode { .. }
+            | RemoteError::Forwarded(_) => purrdf_core::SilencedKind::Decode,
             RemoteError::Disabled => purrdf_core::SilencedKind::Disabled,
             RemoteError::Unconfigured(_) | RemoteError::NoSource => {
                 purrdf_core::SilencedKind::Unconfigured
@@ -2133,7 +2229,14 @@ fn response_blank_value_admitted<D: DatasetView + Sync>(
 /// `SILENT`, records — the denial it was, with the same wording at every depth. A stack
 /// refusal crosses back as the stack refusal it was, which no `SILENT` swallows.
 fn remote_error_for(error: EvalError) -> RemoteError {
-    match error {
+    classify_forwarded(error).unwrap_or_else(|other| RemoteError::Forwarded(Box::new(other)))
+}
+
+/// The classification of [`remote_error_for`] without the catch-all: the evaluation
+/// failure returns unchanged when it is not one of the kinds that cross the seam as
+/// their own [`RemoteError`] variant, so a caller admits the box it needs.
+fn classify_forwarded(error: EvalError) -> Result<RemoteError, EvalError> {
+    Ok(match error {
         EvalError::ServiceDenied(denial) => RemoteError::Denied(denial),
         EvalError::ServiceHostDenied { endpoint, message } => {
             RemoteError::HostDenied { endpoint, message }
@@ -2149,9 +2252,32 @@ fn remote_error_for(error: EvalError) -> RemoteError {
             RemoteError::UnknownStackFloor { construct, cause }
         }
         EvalError::HostStackExhausted { construct } => RemoteError::HostStackExhausted(construct),
-        EvalError::RetainedServiceFailure(error) => RemoteError::Decode(error.to_string()),
-        other => RemoteError::Decode(other.to_string()),
-    }
+        other => return Err(other),
+    })
+}
+
+/// Classify a forwarded evaluation failure as an invocation failure under one frame,
+/// which admits the classification box before it is allocated.
+///
+/// # Errors
+/// The original admission or allocation refusal, operational and never silenced.
+fn forwarded_invocation(
+    error: EvalError,
+    workspace: &crate::WorkspaceCapability,
+) -> Result<ServiceResolutionError, EvalError> {
+    let mut frame = crate::workspace::LexicalFrame::new(workspace);
+    let remote = match classify_forwarded(error) {
+        Ok(remote) => remote,
+        Err(other) => {
+            let boxed = purrdf_lex::allocation::Memory::new(&mut frame).boxed(other);
+            RemoteError::Forwarded(
+                boxed.map_err(|cause| frame.storage_error(cause, "forwarded SERVICE failure"))?,
+            )
+        }
+    };
+    Ok(ServiceResolutionError::Invocation(
+        AdmittedRemoteError::native(remote, frame)?,
+    ))
 }
 
 /// Evaluate `request`'s forwarded query against the in-memory `dataset`, resolving any
@@ -2238,7 +2364,7 @@ fn service_evaluation_error(
             // Resident forwarded evaluation exposes the original typed variants.
             // Move their original payloads back through the resolver seam;
             // rendering here would erase denial/fault identity and inner endpoint.
-            match invocation_error(remote_error_for(error), workspace) {
+            match forwarded_invocation(error, workspace) {
                 Ok(error) => error,
                 Err(error) => ServiceResolutionError::Operational(error),
             }
@@ -2251,31 +2377,24 @@ fn service_evaluation_error(
             ServiceResolutionError::Operational(error)
         }
         other => {
-            let result = match other {
+            // Every arm keeps the forwarded body's own failure, code, location and native
+            // cause included, rather than its rendering.
+            let forwarded = match other {
+                crate::engine::EvaluationFailure::Diagnostic(_) if workspace.is_bounded() => {
+                    Err(EvalError::WorkspaceUnpriced(
+                        "raw SERVICE diagnostic without its original producer grant",
+                    ))
+                }
                 crate::engine::EvaluationFailure::Diagnostic(error) => {
-                    AdmittedRemoteError::message(
-                        purrdf_core::SilencedKind::Decode,
-                        error,
-                        workspace,
-                    )
+                    crate::RetainedDiagnostic::resident(error).map(EvalError::RetainedDiagnostic)
                 }
                 crate::engine::EvaluationFailure::RetainedDiagnostic(error) => {
-                    AdmittedRemoteError::message(
-                        purrdf_core::SilencedKind::Decode,
-                        &error.diagnostic().message,
-                        workspace,
-                    )
+                    Ok(EvalError::RetainedDiagnostic(error))
                 }
-                crate::engine::EvaluationFailure::Evaluation(error) => {
-                    AdmittedRemoteError::message(
-                        purrdf_core::SilencedKind::Decode,
-                        error,
-                        workspace,
-                    )
-                }
+                crate::engine::EvaluationFailure::Evaluation(error) => Ok(error),
             };
-            match result {
-                Ok(error) => ServiceResolutionError::Invocation(error),
+            match forwarded.and_then(|error| forwarded_invocation(error, workspace)) {
+                Ok(error) => error,
                 Err(error) => ServiceResolutionError::Operational(error),
             }
         }
@@ -2663,6 +2782,50 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
+
+    /// A forwarded body's refusal reaches the outer query as the body's own diagnostic,
+    /// code and message intact, not as decode text; a resource refusal propagates instead.
+    #[test]
+    fn a_forwarded_body_refusal_keeps_its_diagnostic() {
+        let workspace = crate::WorkspaceCapability::resident();
+        let body_refusal =
+            || purrdf_core::RdfDiagnostic::error("example-body-refusal", "the body was refused");
+        // A body parse arrives retained; a bare diagnostic is retained on the way in. Both
+        // forms keep the body's code and message through the forwarded failure.
+        let retained = crate::RetainedDiagnostic::resident(body_refusal())
+            .expect("a resident diagnostic is admitted");
+        for failure in [
+            crate::engine::EvaluationFailure::Diagnostic(body_refusal()),
+            crate::engine::EvaluationFailure::RetainedDiagnostic(retained),
+        ] {
+            let refused = service_evaluation_error(failure, &workspace);
+            let ServiceResolutionError::Invocation(admitted) = refused else {
+                panic!("a forwarded diagnostic is an invocation failure: {refused}");
+            };
+            let RemoteError::Forwarded(error) = admitted.error() else {
+                panic!("expected the forwarded failure, got {:?}", admitted.error());
+            };
+            let EvalError::RetainedDiagnostic(diagnostic) = &**error else {
+                panic!("expected the body's diagnostic, got {error:?}");
+            };
+            assert_eq!(diagnostic.code, "example-body-refusal");
+            assert_eq!(diagnostic.message, "the body was refused");
+        }
+
+        // A resource refusal of the outer workspace is never a forwarded decode failure:
+        // it propagates as an operational error that SILENT cannot swallow.
+        let resource = service_evaluation_error(
+            crate::engine::EvaluationFailure::Evaluation(EvalError::WorkspaceBoundOverflow),
+            &workspace,
+        );
+        assert!(
+            matches!(
+                resource,
+                ServiceResolutionError::Operational(EvalError::WorkspaceBoundOverflow)
+            ),
+            "a resource refusal must propagate: {resource}"
+        );
+    }
 
     /// A host that answers each exchange with `answer`'s body as a `200` response.
     fn answer_with(

@@ -286,6 +286,8 @@ mod bounded_native_workspace {
                     .unwrap_or_else(|error| {
                         panic!("healthy bounded HNSW governed query: {error:?}")
                     })
+                    .into_complete()
+                    .unwrap()
                     .result
             }
         }

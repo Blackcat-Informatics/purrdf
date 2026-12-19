@@ -21,6 +21,13 @@ the engine and dataset are freed. Run only this named case with
 `node --test --test-name-pattern`; native Rust owns request grammar and reasoning
 semantics.
 
+The exact package case `an unusable base IRI exposes the native IRI error's fields`
+in `codec-native-cause.test.mjs` checks that a refused base IRI crosses the
+wasm-bindgen parse boundary with a native cause whose code begins with `iri` and
+whose fields are present, and that a usable base parses the same document. Run only this named case with
+`node --test --test-name-pattern` against the built package. Native Rust owns IRI
+resolution; this selection verifies the host interface's error transport.
+
 The exact packaged case `literal_component_native_error_transport` in
 `roundtrip.test.mjs` exercises the checked and directional factory exports'
 wasm-bindgen exception transport: unchanged plain `Error.message`, native code
@@ -150,6 +157,15 @@ BigInt, lossy BigInt and number host values are refused with their code, and
 a refused write leaves the image bytes unchanged. Run only this named case
 with `node --test --test-name-pattern` against fresh `make wasm-pkg` output.
 Native Rust owns layout validation, masked writes and every refusal.
+
+The exact package case `a refused host value keeps its structured fields in the native cause`
+in `fixed-state-native-cause.test.mjs` checks that a refused host integer, field identifier and
+wrong-kind read each throw an error whose `nativeCauseJson` carries the native
+variant code and its named fields, with the neighbouring valid reads answering
+without a cause. The host values reach native Rust only through the JavaScript
+boundary, so the case runs against fresh `make wasm-pkg` output with `node --test
+--test-name-pattern`. Native Rust owns the declaration refusals and every other
+field of the same error.
 
 ## Audited focused execution
 

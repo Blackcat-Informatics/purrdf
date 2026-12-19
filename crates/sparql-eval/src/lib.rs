@@ -241,7 +241,7 @@ pub use execution::set_memo_verification_enabled;
 pub use extension_env::ExtensionEnv;
 pub use fallible::{
     CompleteSparqlResult, FallibleScopedResult, FallibleSparqlError, FallibleSparqlResult,
-    QueryControlFailure,
+    GovernedFallibleOutcome, GovernedFallibleSparqlResult, QueryControlFailure,
 };
 pub use governed::{
     BudgetExhausted, GovernedEvidence, GovernedOutcome, GovernedUpdateOutcome, PartialAnswers,
@@ -349,8 +349,8 @@ pub use path_relation::{
 };
 pub use remote::{
     AdmittedRemoteError, AdmittedResolvedBindings, RemoteError, ResolvedBindings,
-    RetainedServiceFailure, ServiceBuildError, ServiceRequest, ServiceResolutionError,
-    ServiceResolver, ServiceWorkspaceCertificate,
+    ResultsDecodeCause, RetainedServiceFailure, ServiceBuildError, ServiceRequest,
+    ServiceResolutionError, ServiceResolver, ServiceWorkspaceCertificate,
 };
 pub use remote_http::{
     AdmittedHttpBody, DocumentDecoder, HttpExchange, HttpExchangeRequest, HttpFailure,

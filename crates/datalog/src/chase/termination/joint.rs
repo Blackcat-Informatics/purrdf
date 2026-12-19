@@ -782,7 +782,10 @@ pub(super) fn solve<const N: usize, A: Admission + ?Sized>(
     if let Obligation::Check(ranks) = obligation
         && ranks.len() != nodes
     {
-        return Err(TerminationError::InvalidEvidence);
+        return Err(TerminationError::RankCountMismatch {
+            expected: nodes,
+            found: ranks.len(),
+        });
     }
     for (rule, owned) in rule_origins.iter().enumerate() {
         for origin in owned.clone() {
@@ -903,7 +906,7 @@ fn cycle(
                 return origins[origin]
                     .position
                     .map(Some)
-                    .ok_or(TerminationError::InvalidEvidence);
+                    .ok_or(TerminationError::OriginWithoutPosition { origin });
             }
         }
     }
@@ -919,7 +922,12 @@ fn prove_edge<A: Admission + ?Sized>(
     match obligation {
         Obligation::Rank => Ok(memory.push(dependency, (from, to))?),
         Obligation::Check(ranks) if ranks[from] > ranks[to] => Ok(()),
-        Obligation::Check(_) => Err(TerminationError::InvalidEvidence),
+        Obligation::Check(ranks) => Err(TerminationError::RankViolation {
+            from,
+            to,
+            from_rank: ranks[from],
+            to_rank: ranks[to],
+        }),
     }
 }
 
@@ -987,7 +995,9 @@ impl RestrictedFilter<'_> {
                     && self.needs_probe(from, carrier.rule)
                     && live[carrier.rule] != index
                 {
-                    let source = origin.position.ok_or(TerminationError::InvalidEvidence)?;
+                    let source = origin
+                        .position
+                        .ok_or(TerminationError::OriginWithoutPosition { origin: index })?;
                     if !probe(source, carrier.source, memory, meter)? {
                         live[carrier.rule] = index;
                     }
@@ -1009,6 +1019,7 @@ impl RestrictedFilter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clause::ClauseTerm;
     use purrdf_lex::allocation::Resident;
     use purrdf_testkit::rng::SplitMix64;
 
@@ -1133,5 +1144,71 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Rank evidence is checked against the nodes of the program it claims to
+    /// rank: a short vector and a non-decreasing edge each refuse with the
+    /// operands that were compared, and the rank the analysis produced passes.
+    #[test]
+    fn rank_evidence_refusals_name_the_count_and_the_edge() {
+        use crate::clause::HeadDisjunct;
+        const KIND: &str = "https://example.org/kind";
+        const LINK: &str = "https://example.org/link";
+        let program = [
+            DlClause::new(
+                vec![HeadDisjunct::new(vec![ClauseAtom::positive(
+                    ClauseTerm::var("x"),
+                    LINK,
+                    ClauseTerm::var("y"),
+                )])],
+                vec!["y".into()],
+                vec![ClauseAtom::positive(
+                    ClauseTerm::var("x"),
+                    KIND,
+                    ClauseTerm::iri("https://example.org/A"),
+                )],
+            ),
+            DlClause::datalog(
+                ClauseAtom::positive(
+                    ClauseTerm::var("x"),
+                    KIND,
+                    ClauseTerm::iri("https://example.org/B"),
+                ),
+                vec![ClauseAtom::positive(
+                    ClauseTerm::var("x"),
+                    LINK,
+                    ClauseTerm::var("y"),
+                )],
+            ),
+        ];
+        let run = |obligation: Obligation<'_>| {
+            let mut resident = Resident;
+            let mut memory = Memory::new(&mut resident);
+            let mut meter = Meter {
+                work: 0,
+                limits: super::super::AnalysisLimits::default(),
+                stop: None,
+            };
+            verify_or_rank(&program, obligation, &mut memory, &mut meter)
+        };
+        let produced = run(Obligation::Rank).unwrap();
+        let nodes = produced.ranks.len();
+        assert!(run(Obligation::Check(&produced.ranks)).is_ok());
+        assert_eq!(
+            run(Obligation::Check(&produced.ranks[..nodes - 1])).err(),
+            Some(TerminationError::RankCountMismatch {
+                expected: nodes,
+                found: nodes - 1
+            })
+        );
+        assert_eq!(
+            run(Obligation::Check(&vec![0; nodes])).err(),
+            Some(TerminationError::RankViolation {
+                from: 0,
+                to: produced.rules,
+                from_rank: 0,
+                to_rank: 0,
+            })
+        );
     }
 }

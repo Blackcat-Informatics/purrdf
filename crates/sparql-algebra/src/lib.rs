@@ -87,6 +87,7 @@ mod retained_size;
 pub mod scope;
 pub mod serialize;
 pub mod substitute;
+pub mod syntax_reason;
 mod traits;
 pub mod tree;
 mod validate;

@@ -168,6 +168,37 @@ mod exact;
 mod reassociated;
 mod shape;
 
+impl purrdf_hash::error::StructuredError for Path {
+    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        visitor.variant("distance-path");
+        visitor.value(
+            Some("name"),
+            purrdf_hash::error::ErrorValue::Code(self.name()),
+        );
+    }
+}
+
+impl purrdf_hash::error::StructuredError for PathUnavailable {
+    purrdf_hash::error_visit! {
+        NotCompiled => "distance-path-not-compiled" {},
+        MissingFeature(feature) => "distance-path-missing-feature" { "feature" => Code(feature) },
+    }
+}
+
+impl purrdf_hash::error::StructuredError for RecordedPathError {
+    purrdf_hash::error_visit! {
+        FloatEnvironment(cause) => "recorded-path-float-environment" { "cause" => Cause(cause) },
+        UnknownCode { arithmetic, code } => "recorded-path-unknown-code" {
+            "arithmetic" => Code(arithmetic),
+            "code" => Unsigned(u128::from(*code)),
+        },
+        Unavailable { path, reason } => "recorded-path-unavailable" {
+            "path" => Record(path),
+            "reason" => Record(reason),
+        },
+    }
+}
+
 #[cfg(test)]
 mod binary64_tests;
 #[cfg(test)]

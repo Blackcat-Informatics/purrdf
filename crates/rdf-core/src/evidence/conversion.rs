@@ -113,6 +113,15 @@ impl<'a> LossCauses<'a> {
     }
 }
 
+impl purrdf_hash::error::StructuredError for LossCauseError<'_> {
+    purrdf_hash::error_visit! {
+        EmptyCode => "loss-cause-empty-code" {},
+        DuplicateCode(code) => "loss-cause-duplicate-code" { "code" => Text(code) },
+        MissingCode(code) => "loss-cause-missing-code" { "code" => Text(code) },
+        Reason(cause) => "loss-cause-reason" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

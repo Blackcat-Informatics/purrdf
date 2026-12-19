@@ -491,6 +491,17 @@ fn generated(fold: &mut RdfFold, id: u64) -> Result<TermId, FoldError> {
     })
 }
 
+impl purrdf_hash::error::StructuredError for Failure {
+    purrdf_hash::error_visit! {
+        Fold(cause) => "conversion-value-fold" { "cause" => Cause(cause) },
+        NodeCount => "conversion-value-node-count" {},
+        MissingSourceTerm(id) => "conversion-value-missing-source-term" {
+            "id" => Unsigned(*id as u128),
+        },
+        SourceRdf(cause) => "conversion-value-source-rdf" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
