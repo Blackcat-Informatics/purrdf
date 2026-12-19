@@ -26,7 +26,7 @@ pub struct GtsSummaryPlan {
 
 #[wasm_bindgen(js_class = GtsSummaryPlan)]
 impl GtsSummaryPlan {
-    /// The zero-based file-relative ordinal of the plan's segment.
+    /// Zero-based file-relative segment ordinal.
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn segment(&self) -> u64 {
