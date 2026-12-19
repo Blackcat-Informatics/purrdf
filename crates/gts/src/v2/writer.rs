@@ -316,6 +316,7 @@ impl From<io::Error> for SegmentWriteError {
 /// The zstd level of canonical segments written without an explicit choice.
 pub(crate) const CANONICAL_LEVEL: i32 = 12;
 
+#[derive(Clone, Copy)]
 struct SegmentDeclaration<'a> {
     profile: Option<Profile>,
     canonical: Option<CanonicalForm>,

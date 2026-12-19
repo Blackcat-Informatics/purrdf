@@ -499,7 +499,7 @@ fn resource_failure(failure: &ReadFailure) -> bool {
                 || error
                     .original()
                     .get_ref()
-                    .is_some_and(|cause| cause.is::<TryReserveError>())
+                    .is_some_and(<dyn std::error::Error + Send + Sync>::is::<TryReserveError>)
         }
         ReadFailure::ItemCapacity(_)
         | ReadFailure::DetectionBytes { .. }

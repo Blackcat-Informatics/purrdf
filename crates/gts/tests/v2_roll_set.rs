@@ -11,9 +11,9 @@ use purrdf_gts::v2::roll_set::{
     select_by_events, select_by_receipt, summarize_unit,
 };
 use purrdf_gts::v2::{
-    FileEnd, FrameField, FrameType, Item, Profile, ProfileCheck, ReadCapacity, ReadFailure,
-    ReadGraph, ReadLabellingLimits, ReadLimits, RollSetCheck, SignatureInputs, Term, read,
-    write_header,
+    FileEnd, FrameField, FrameType, Item, LineageFinding, Profile, ProfileCheck, ReadCapacity,
+    ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits, RollSetCheck, SignatureInputs, Term,
+    read, write_header,
 };
 
 macro_rules! vector {
@@ -118,20 +118,10 @@ fn frozen_catalogues_report_only_the_first_failed_check_per_member() {
 
 #[test]
 fn the_catalogue_writer_resumes_a_committed_prefix_and_projects_its_members() {
-    let sealed = include_bytes!("fixtures/v2/roll-set/segment-event-writer.gts");
-    let vocabulary = PageVocabulary::new(
-        "urn:sparrow:vocab:receivedFrom",
-        "urn:sparrow:vocab:receivedTo",
-        "urn:sparrow:vocab:records",
-        1_000_000,
-    )
-    .expect("the event fixture names the receipt fields")
-    .with_events("urn:sparrow:vocab:eventFrom", "urn:sparrow:vocab:eventTo")
-    .expect("the event fixture names both event fields");
-    let summary = summarize_unit(sealed, &vocabulary, ReadCapacity::default())
+    let summary = summarize_unit(LATE, &page_vocabulary(), ReadCapacity::default())
         .expect("the sealed member has a readable page summary");
     let ReadGraph::Second(graph) =
-        read(sealed, ReadCapacity::default()).expect("the member's head is readable")
+        read(LATE, ReadCapacity::default()).expect("the member's head is readable")
     else {
         panic!("the sealed member uses generation 2");
     };
@@ -148,15 +138,8 @@ fn the_catalogue_writer_resumes_a_committed_prefix_and_projects_its_members() {
         MemberIdentity::new("https://example.org/sets/two").expect("stable member IRI"),
         2,
     );
-    let settings = CatalogueSettings::new(
-        "https://example.org/sets/catalogue",
-        "https://example.org/events/receipt-time",
-        Some([
-            "https://example.org/events/event-from",
-            "https://example.org/events/event-to",
-        ]),
-    )
-    .expect("the profile mapping names separate application predicates");
+    let settings = CatalogueSettings::new(CATALOGUE, RECEIPT, Some(EVENTS))
+        .expect("the profile mapping names separate application predicates");
     let open = |bytes| {
         read_catalogue(
             bytes,
@@ -185,7 +168,7 @@ fn the_catalogue_writer_resumes_a_committed_prefix_and_projects_its_members() {
     let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
         panic!("the catalogue uses generation two");
     };
-    assert!(graph.lineage_findings.is_empty());
+    assert_eq!(graph.lineage_findings, [] as [(usize, LineageFinding); 0]);
     let Some(OpenerState::Readable {
         lineage: Some(link),
         ..
@@ -288,7 +271,7 @@ fn sealed_pages_rebuild_an_ordered_catalogue_without_losing_overlaps() {
     let ReadGraph::Second(graph) = read(&rebuilt, ReadCapacity::default()).unwrap() else {
         panic!("the rebuilt catalogue uses generation two");
     };
-    assert!(graph.lineage_findings.is_empty());
+    assert_eq!(graph.lineage_findings, [] as [(usize, LineageFinding); 0]);
     assert!(matches!(
         rebuild_catalogue(
             [unit(1, &LATE[..before_commit(LATE)])],
