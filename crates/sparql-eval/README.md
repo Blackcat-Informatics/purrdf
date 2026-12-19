@@ -71,8 +71,11 @@ engines without locking evaluation globally. Its fallible-view sibling
 precedence and publishes only after the final ready checkpoint.
 `query_prepared_governed_fallible_view` executes that same prepared fallible
 boundary under fresh per-call governors, returning combined view and governor
-evidence. A healthy governor trip carries certified partial answers; an
-operational failure discards them. Both entries have federation variants that
+evidence. These entries and the governed text entry return
+`GovernedFallibleOutcome`. `Complete` certifies a complete answer.
+`Incomplete` carries the typed resource trip, answer bound and both receipts.
+Host stops remain typed errors. An operational failure discards every
+internal partial answer. Both prepared entries have federation variants that
 accept a service resolver under the same governor.
 
 `open_select_cursor` opens an ordinary prepared SELECT over a
@@ -104,13 +107,13 @@ evidence is coalesced before publication. ORDER BY, aggregation, evidence
 coalescing and stateful expressions retain their required operator units.
 Completed root path memos expire after their rows and evidence have been pinned;
 descendant memos remain available for later traversals.
-Under finite governors, pure projections and slices forward original committed
-operator units. BGP settles ordered driver charges before delivery; joins settle
-their factor certificates before streaming the final product. Charged scalar
-operators and UNION retain their original rollback units, reported as
-`GovernorSettlement`: a later expression barrier or unknown arm can withdraw
-earlier tentative rows. Answer-cap overflow rows are consumed and counted
-without publication, then the original final cap settlement establishes the
+Under finite governors, pure projections, slices and UNION forward committed
+operator units. UNION can deliver one arm's rows before starting the next arm.
+A finite cell ceiling retains the UNION so the concatenated schema sets the cut.
+BGP settles ordered driver charges before delivery, and joins settle their
+factor certificates before streaming the final product. Charged scalar operators
+retain their rollback units, reported as `GovernorSettlement`. Answer-cap overflow
+rows are consumed and counted without publication. Final cap settlement establishes the
 receipt. Original source/node stop polls keep their work coordinates; explicit
 verdicts preserve original producer commit units. These strategies can compose
 in one query.

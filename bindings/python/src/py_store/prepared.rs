@@ -196,7 +196,9 @@ impl GraphDerivedRelations {
                     .with_env(&env)
                     .with_division(self.division),
             )
-            .map_err(|e| presentation::value_error(format!("query preparation failed: {e}"), &e))?;
+            .map_err(|e| {
+                presentation::native_value_error(format!("query preparation failed: {e}"), &e)
+            })?;
         Ok((execution, env))
     }
 }
@@ -418,7 +420,9 @@ impl PyPreparedQuery {
                 .execute(&mut self.execution, &*dataset, &options, |outcome| {
                     materialize_interned(&outcome)
                 })
-                .map_err(|e| presentation::value_error(format!("query evaluation error: {e}"), &e))
+                .map_err(|e| {
+                    presentation::native_value_error(format!("query evaluation error: {e}"), &e)
+                })
         });
         let receipt = capture
             .into_coordinates()
@@ -523,14 +527,16 @@ pub(super) fn prepare(
                 .with_env(&env)
                 .with_division(division),
         )
-        .map_err(|e| presentation::value_error(format!("query preparation failed: {e}"), &e))?;
+        .map_err(|e| {
+            presentation::native_value_error(format!("query preparation failed: {e}"), &e)
+        })?;
     // A declared parameter the query never mentions binds nothing, so it is refused by
     // name rather than handed back as a slot that silently does nothing. The engine
     // leaves this to the host (its SHACL callers declare `$this` unconditionally); this
     // surface hands the caller the parameter list, so it is this surface's to check.
-    execution
-        .check_parameters_mentioned()
-        .map_err(|e| presentation::value_error(format!("query preparation failed: {e}"), &e))?;
+    execution.check_parameters_mentioned().map_err(|e| {
+        presentation::native_value_error(format!("query preparation failed: {e}"), &e)
+    })?;
     Ok(PyPreparedQuery {
         execution,
         store,

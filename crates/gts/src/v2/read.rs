@@ -91,6 +91,9 @@ pub use resync::{ResyncOpener, ResyncPast, ResyncReach};
 pub use state::StateFold;
 use state::StateSource;
 
+#[cfg(test)]
+pub(in crate::v2) use work::ObservedDebit;
+
 /// Generation-neutral bounds applied before an opener selects its reader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DetectionCapacity {

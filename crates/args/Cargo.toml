@@ -18,8 +18,17 @@ publish = false
 workspace = true
 
 [lib]
-# rlib-only, no dependencies: pure computation over caller-supplied OsString
-# arguments, so it builds for wasm32 and takes no part in a host's I/O.
+# rlib-only, one zero-dependency edge (error inspection): pure computation over
+# caller-supplied OsString arguments, so it builds for wasm32 and takes no part
+# in a host's I/O.
 crate-type = ["rlib"]
 path = "src/lib.rs"
 name = "purrdf_args"
+
+[dependencies]
+# The borrowed error inspection protocol: a usage refusal reports its kind and
+# fields without being rendered.
+purrdf-hash.workspace = true
+
+[dev-dependencies]
+purrdf-testkit = { workspace = true }

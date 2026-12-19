@@ -116,3 +116,22 @@ pub fn install(source: &'static dyn HostSource) -> Result<(), HostSourceInstalle
 pub fn installed() -> Option<&'static dyn HostSource> {
     INSTALLED.get().copied()
 }
+
+impl purrdf_hash::error::StructuredError for HostInput {
+    purrdf_hash::error_visit! {
+        Clock => "host-input-clock" {},
+        Entropy => "host-input-entropy" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for HostSourceMissing {
+    purrdf_hash::error_visit! {
+        @record self { input } => "host-source-missing" { "input" => Record(&self.input) }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for HostSourceInstalled {
+    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        visitor.variant("host-source-installed");
+    }
+}

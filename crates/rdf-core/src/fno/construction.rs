@@ -1032,3 +1032,14 @@ impl RetainedFields for super::FnoReadError {
         }
     }
 }
+
+impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+    for FnoConstructorRefusal<E>
+{
+    purrdf_hash::error_visit! {
+        @record self { input, cause } => "fno-constructor-refusal" {
+            "input" => Record(&self.input),
+            "cause" => Cause(&self.cause),
+        }
+    }
+}

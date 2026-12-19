@@ -27,6 +27,121 @@ the portable and AES trials together. Both targets require every named case
 to execute. Hosted CI runs portable qualification on x86-64 and Arm, and
 both functions on AES-enabled Arm.
 
+## GTS v2 work-credit comparison
+
+The registry 3 work-credit runner consumes the pinned supplier jobs for
+forward fragmentation and pending signatures. It feeds each case twice,
+using the widest chunk that preserves the observation points and using
+one-byte chunks. It records the debits, ordered arrivals, terminal stops
+and encoded reports from the native reader. The nested runner observes the
+separate PF-bundle work-credit operations. The sealed-forward and
+cancellation probes reuse frozen whole-read inputs under a forward
+invocation and write a separate observation file. They use a registry 3
+reader on sealed input with a registry 2 segment and cancellation input
+with a registry 1 segment. See the
+[pinned GTS conformance handbook](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/GTS-CONFORMANCE.md).
+
+Use the checker and corpus at that specification revision. Set `GTS` to
+the absolute path of the supplier checkout and `OUT` to a fresh directory
+under the PurRDF checkout's `.stage/`. Verify the selected inputs and build
+the native job list.
+
+```sh
+for name in stream-budget-fragmentation stream-pending-signature-budget
+do
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+    --entry "P7/$name.json" --verify
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+    --entry "P7/$name.json" --list > "$OUT/$name.jobs.jsonl"
+done
+cat "$OUT/stream-budget-fragmentation.jobs.jsonl" \
+  "$OUT/stream-pending-signature-budget.jobs.jsonl" > "$OUT/forward-jobs.jsonl"
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry P7/read__budget__sealed-example.json --verify
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry P7/read__budget__cancelled.json --verify
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry PF-bundle/work.json --verify
+```
+
+Run the observers from the PurRDF worktree.
+
+```sh
+export PURRDF_GTS_QUALIFICATION_VECTORS="$GTS/vectors/v2"
+export PURRDF_GTS_QUALIFICATION_JOBS="$OUT/forward-jobs.jsonl"
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/observed-forward.jsonl"
+export PURRDF_GTS_QUALIFICATION_SUPPLEMENTAL="$OUT/observed-supplemental.json"
+export PURRDF_GTS_QUALIFICATION_NESTED="$OUT/observed-nested.jsonl"
+cargo test --locked -p purrdf-gts --lib v2::forward::session::qualification:: \
+  -- --ignored
+cargo test --locked -p purrdf-gts --test v2_work_budget \
+  registry_three_nested_work_observations -- --exact --ignored
+```
+
+Compare each forward description with its selected observations and compare
+the nested operation descriptions separately.
+
+```sh
+for name in stream-budget-fragmentation stream-pending-signature-budget
+do
+  jq -c --arg prefix "P7/$name.json#" 'select(.id | startswith($prefix))' \
+    "$OUT/observed-forward.jsonl" > "$OUT/$name.observed.jsonl"
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+    --entry "P7/$name.json" --compare "$OUT/$name.observed.jsonl"
+done
+python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current \
+  --entry PF-bundle/work.json --compare "$OUT/observed-nested.jsonl"
+```
+
+The three current forward work-credit rows require a second-generation-only
+reader and an empty profile-check declaration. The native forward reports
+declare both reader generations and PF-stream checks. The strict comparison
+matches zero of three complete observations. Among the encoded final and
+work-boundary reports supplied by the jobs, only fields 0 and 2 differ.
+Those fields state the implementation's reader and profile declarations.
+The stop record matches byte for byte. The observed debit sequences and
+arrival listings match at every recorded point.
+[GTS P7 reader claims](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#5-conformance)
+
+The supplier Python reference reproduces all three published rows with
+`SECOND_ONLY` and an empty profile declaration. Run its `stream_point`
+at each authored observation point with a recording `WorkBudget`. With
+`FIRST_AND_SECOND`, registry 3 and `profiles=((STREAM_PROFILE, 2),)`, the
+reference matches all three native observations, including the encoded
+reports. The corpus inputs, credits, keys and observation points are the
+same in both reference runs.
+[Supplier reference](https://github.com/Blackcat-Informatics/gmeow-gts/blob/50650d6500d082a62bc0f50ab1e020e29c47c0e8/python/src/gts/v2/stream.py)
+
+| Forward case | Cryptographic units spent | Outcome |
+| --- | ---: | --- |
+| Fragmentation with 633 credits | 566 | Stops at signature verification, stage 5 |
+| Fragmentation with 634 credits | 634 | Completes |
+| Pending signature with 708 credits | 708 | Completes after checking both subjects |
+
+Two other pending signature rows and all three recovered sealed forward rows
+carry historical registry declarations.
+
+The separate forward observation file covers eight sealed credit settings
+and two cancellation settings. The sealed stops match the frozen whole-read
+stop records. A one-byte feed and a single-chunk feed give identical forward
+observations.
+
+| Sealed credits | Cryptographic units spent | First refused stage |
+| ---: | ---: | --- |
+| 0 | 0 | 9, key input |
+| 643 | 576 | 9, key input |
+| 644 or 681 | 644 | 1, key resolution |
+| 682 or 703 | 682 | 2, sealed opening |
+| 839 | 772 | 5, signature verification |
+| 840 | 840 | Completes |
+
+The cancellation signal stops the forward read at stage 9 before any
+debit or arrival. The control with no signal completes.
+
+All 11 current PF-bundle work-credit operations match the strict comparison.
+The observations cover stops before and inside child reads, the credits
+reported at child entry, and cancellation at the named child boundary.
+
 ## Single conformance matrix
 
 The native Rust W3C harnesses **and** the Python rdflib drop-in gate are
@@ -86,7 +201,7 @@ change with `python3 scripts/conformance-matrix.py --write-doc`:
 | JSON Schema draft-07 (official suite) | JSON-Schema-Test-Suite 5b0ee16 | 1841 | 0 | 0 | 0 | GREEN |
 | GTS transport (frozen vectors) | gmeow-gts frozen corpus, vectors/ | 38 | 1 | 1 | 0 | GREEN |
 | rdflib LSP drop-in gate | rdflib 7.6 own tests | 79 | 7 | 7 | 0 | GREEN |
-| Python binding suite | first-party (incl. compat differential vs rdflib) | 1582 | 4 | 4 | 0 | GREEN |
+| Python binding suite | first-party (incl. compat differential vs rdflib) | 1584 | 4 | 4 | 0 | GREEN |
 <!-- END GENERATED: conformance-matrix -->
 
 The RDFLib row states the required scoreboard under native XSD string-subtype
@@ -240,7 +355,7 @@ Counts by slice. A case is discovered when the harness reports it, applicable un
 | `matrix/sparql-embedding-knn-first-party` | SPARQL embedding kNN (first-party) | test function | case | 15 | 15 | 15 | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | `owl2/dl-consistency` | Entailment (OWL 2 DL consistency) | W3C OWL 2 census entry | case | 489 | 482 | 262 | 262 | 0 | 0 | 0 | 0 | 220 | 7 | 0 | 3 |
 | `owl2/rl-entailment` | Entailment (OWL 2 RL, W3C entailment tests) | W3C OWL 2 census entry | case | 489 | 50 | 50 | 50 | 0 | 0 | 0 | 0 | 0 | 439 | 0 | 6 |
-| `python/binding-suite` | Python binding suite | pytest test node | case | 1587 | 1587 | 1586 | 1582 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 90 |
+| `python/binding-suite` | Python binding suite | pytest test node | case | 1589 | 1589 | 1588 | 1584 | 0 | 4 | 0 | 0 | 1 | 0 | 0 | 91 |
 | `python/rdflib-gate` | rdflib LSP drop-in gate | pytest test node | case | 86 | 86 | 86 | 79 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 21 |
 | `rdfc10/w3c` | RDFC-1.0 canonicalization | vendored input | group | 66 | 66 | 66 | 66 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 6 |
 | `rdfc12/profile-corpus` | RDF 1.2 canonicalization profile | manifest entry | apart | 26 | 26 | 26 | 26 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 2 |
@@ -423,7 +538,7 @@ the inventory holds no peer result.
 | GeoSPARQL 1.1 determinism corpus | first-party, `purrdf_geo::determinism::CORPUS` | **20 / 20** geometries · 0 ledgered. Counts corpus geometries, not test functions. Their WKT/GeoJSON bytes, DE-9IM matrices, exact planar measures and IEEE encodings fold into the single `GOLDEN_DIGEST` in `crates/geo/tests/determinism.rs`; the conformance matrix compares the printed digest with that frozen source value. The polygon/mixed-collection length correction includes polygon boundaries and selects the greatest dimension-total; its deliberate byte change is documented beside the golden. This row grades deterministic planar output, not independent OGC semantic conformance or the geographic numerical corpus. No OGC GeoSPARQL conformance suite is vendored or claimed. The twelve first-party SHACL cases mirror the published validator using caller-selected `example.org` vocabulary; nine query-rewrite, nine scalar-function and four layout cases run separately in `make check`. The explicit carrier-only scalar adapter registers twelve construction/serialization refusals and checks representative named errors rather than plausible default answers. The standard geographic adapter additionally implements `transform`, `buffer` and `metricBuffer` through its selected operation/profile law; nine construction/serialization functions remain named hard errors. The neutral geographic kernel's numerical, geometry, cover, ownership and host cases are separate acceptance, not additional entries in this twenty-geometry row. Native digest execution, release WASM compilation and actual portable/SIMD geographic transcript execution are distinct checks (`make check`, `make wasm`, `make geo-determinism`). |
 | RDFC-1.0 canonicalization | W3C fixtures, `crates/rdf/tests/fixtures/rdfc/` | **65** vectors (64 eval + 1 negative), green |
 | rdflib drop-in (LSP) gate | rdflib 7.6 own vendored tests | Required current-gate scoreboard: **79** pass · 7 strict-xfail (ledgered) |
-| Python binding suite | first-party, compat differential vs rdflib 7.6 included | **1582** pass · 4 strict-xfail (ledgered in the rdflib differential). Counts the first-party binding suite, including entailment, GTS, projections and shapes. The vendored suite reports its own row. |
+| Python binding suite | first-party, compat differential vs rdflib 7.6 included | **1584** pass · 4 strict-xfail (ledgered in the rdflib differential). Counts the first-party binding suite, including entailment, GTS, projections and shapes. The vendored suite reports its own row. |
 | GTS transport | frozen cross-language vectors, `vectors/` | **38 / 39** folds match their committed `<id>.expected.json` byte-for-byte. The sole ledgered vector, `15b-anon-bnode-union`, differs only in anonymous blank-node spelling. Its N-Quads must be RDF-isomorphic and all other oracle fields must match exactly. The harness rejects any unlisted difference or stale ledger entry. This count excludes the signed corpus, whose differences the `signed_corpus` harness lists separately. |
 
 The carried GTS fold count does not include the upstream

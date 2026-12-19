@@ -543,6 +543,24 @@ fn check_logical_path(path: &str) -> Result<(), BundleError> {
     Ok(())
 }
 
+impl purrdf_hash::error::StructuredError for BundleError {
+    purrdf_hash::error_visit! {
+        DigestMismatch { stored, actual } => "bundle-digest-mismatch" {
+            "stored" => Record(stored),
+            "actual" => Record(actual),
+        },
+        DuplicateLogicalPath { path } => "bundle-duplicate-logical-path" { "path" => Text(path) },
+        DuplicateArtifactId { id } => "bundle-duplicate-artifact-id" { "id" => Record(id) },
+        AbsolutePath { path } => "bundle-absolute-path" { "path" => Text(path) },
+        PathTraversal { path } => "bundle-path-traversal" { "path" => Text(path) },
+        ConflictingManifest { iri } => "bundle-conflicting-manifest" { "iri" => Iri(iri) },
+        MissingBlob { blob_id, path } => "bundle-missing-blob" {
+            "blob_id" => Record(blob_id),
+            "path" => Text(path),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

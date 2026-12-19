@@ -10,6 +10,7 @@ mod frame;
 mod header;
 mod index;
 mod item;
+mod level_inspection;
 mod link;
 mod parity;
 mod payload;
@@ -19,6 +20,7 @@ mod range;
 mod rdf;
 mod read;
 mod references;
+pub mod roll_set;
 mod rows;
 
 pub use references::{
@@ -66,7 +68,7 @@ pub use payload::{
 };
 pub use profile::{
     ContainerCheck, ContainerListing, DistributionCheck, EvidenceCheck, FilePermission, FilesCheck,
-    FilesEntry, ProfileCapability, ProfileCheck, ProfileViolation, StreamCheck,
+    FilesEntry, ProfileCapability, ProfileCheck, ProfileViolation, RollSetCheck, StreamCheck,
     WHOLE_PROFILE_CAPABILITIES,
 };
 pub use range::{CommitCheck, CommitClaim, Range, RangeFull};

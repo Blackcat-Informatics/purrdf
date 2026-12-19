@@ -42,7 +42,7 @@ pub fn to_writer(
     let mut graph = snapshot.into_graph().map_err(ingest_error_to_diagnostic)?;
     apply_lookaside(dataset, &mut graph, lookaside.clone())?;
 
-    Writer::deterministic_owned(graph, profile).map_err(|err| codec_error_to_diagnostic(&err))
+    Writer::deterministic_owned(graph, profile).map_err(codec_error_to_diagnostic)
 }
 
 /// Convert a frozen [`RdfDataset`] directly into canonical GTS bytes. See
@@ -234,8 +234,8 @@ fn metadata_value_to_cbor(value: &RdfMetadataValue) -> Value {
     }
 }
 
-fn codec_error_to_diagnostic(err: &CodecError) -> RdfDiagnostic {
-    RdfDiagnostic::error("gts-writer-codec", err.to_string())
+fn codec_error_to_diagnostic(err: CodecError) -> RdfDiagnostic {
+    RdfDiagnostic::from_native_cause("gts-writer-codec", err)
 }
 
 #[cfg(test)]

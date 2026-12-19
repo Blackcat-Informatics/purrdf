@@ -261,6 +261,12 @@ pub fn project_down(axes: &StandpointAxes) -> ProjectionVerdict {
     ))
 }
 
+impl purrdf_hash::error::StructuredError for UnknownLegacyModality {
+    purrdf_hash::error_visit! {
+        @tuple self (value) => "unknown-legacy-modality" { "value" => Text(value) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

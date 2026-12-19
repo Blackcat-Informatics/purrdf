@@ -205,6 +205,8 @@ fn run_text_focus(wide: bool) {
                             &QueryGovernors::METERED,
                         )
                         .unwrap()
+                        .into_complete()
+                        .unwrap()
                         .result
                 }
                 _ => {
@@ -216,6 +218,8 @@ fn run_text_focus(wide: bool) {
                             &options,
                             &QueryGovernors::METERED,
                         )
+                        .unwrap()
+                        .into_complete()
                         .unwrap()
                         .result
                 }

@@ -21,10 +21,12 @@ use purrdf_core::{
     PageProvider, PagedDataset, PagedQueryError, PagedQueryLimits, RdfStoreCapabilities,
     ResourceDimension, TrippedGovernor, vocab::rdf,
 };
+use purrdf_hash::error::ErrorValue;
 use purrdf_sparql_eval::eval::SelectCompletion;
 use purrdf_sparql_eval::{
     ExtensionEnv, FallibleSparqlError, NativeSparqlEngine, QueryGovernors, QueryOptions,
 };
+use purrdf_testkit::error_capture::Capture;
 
 type Message = Builder<capnp::message::HeapAllocator>;
 
@@ -362,14 +364,26 @@ fn fallible_select_preserves_the_provider_fault_instead_of_certifying_eof() {
         .unwrap();
     let mut message = Message::new_default();
     let mut output = message.init_root::<results_capnp::page::Builder<'_>>();
-    let Err(CursorPageError::Source(FallibleSparqlError::Operational { error, evidence })) =
-        write_fallible_select_cursor_page(
-            &mut cursor,
-            NonZeroUsize::MIN,
-            0,
-            &mut output,
-            Limits::default(),
-        )
+    let failure = write_fallible_select_cursor_page(
+        &mut cursor,
+        NonZeroUsize::MIN,
+        0,
+        &mut output,
+        Limits::default(),
+    )
+    .expect_err("the provider fault must not complete a page");
+    let page = Capture::read(&failure);
+    assert_eq!(page.code, "capnp-cursor-source");
+    let operational = page.child("cause");
+    assert_eq!(operational.code, "sparql-fallible-operational");
+    let provider = operational.child("cause");
+    assert_eq!(provider.code, "paged-query-provider");
+    assert!(matches!(provider.field("page"), ErrorValue::Unsigned(0)));
+    assert!(matches!(
+        provider.field("message"),
+        ErrorValue::Text("backing page disappeared")
+    ));
+    let CursorPageError::Source(FallibleSparqlError::Operational { error, evidence }) = failure
     else {
         panic!("expected the provider fault, not a completed page");
     };

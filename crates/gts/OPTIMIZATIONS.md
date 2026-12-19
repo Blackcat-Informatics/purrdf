@@ -58,13 +58,14 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Close an incrementally written segment with an index | `v2::SegmentWriter::new_indexed(sink)?` (also `new_indexed_with_parity`, `new_indexed_live`), append, then `close_indexed(limit, &mut capacity)`; sparse `read_range` then serves it |
 | Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | List the segments and frames of a large unindexed generation 2 file | `v2::forward::walk_structure(&mut source, length, capacity, emit)`: heads and identifiers only, payloads skipped by seek |
-| Store repeated payloads once in a generation 2 segment | `v2::SegmentWriter::new_reusing(sink, v2::PayloadReuse::new(entries, bytes))?` (or `reusing_payloads` before the first frame, on a registry 3 opener); `.with_filter(bytes)` adds a blocked Bloom filter within a byte budget of at least 64 bytes; `reuse_counters()` reports offered, lookups, reused, collisions and not-indexed frames |
+| Store repeated payloads once in a generation 2 segment | `v2::SegmentWriter::new_reusing(sink, v2::PayloadReuse::new(entries, bytes))?` (or `reusing_payloads` before the first frame, on a registry 3 opener). `.with_filter(budget)` reserves space within `bytes` for a blocked Bloom filter. `.with_filter_reservation(budget)` keeps the same insertion limit with filter lookups disabled. `reuse_counters()` reports offered, lookups, reused, collisions and not-indexed frames. |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Larger `zstd-rsyncable` units or window | `Writer::set_rsyncable_layout(RsyncableLayout::default().with_unit(n)?.with_window_log(w)?)` (also on `StreamWriter`; `codec::encode_chain_with_layout`; `MediumPlan::rsyncable_layout` in `purrdf-rdf`) |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
 | Index for random access | `Writer::add_index`, `add_index_with_mmr` |
 | Write a canonical segment from a fold | `v2::write_canonical_segment(&fold, &references, &[v2::CanonicalBlob::stored(bytes, media)], v2::FrameCompression::level(12)?, limit, &mut capacity, sink)` (one labelling pass; no read) |
 | Compact a read at a chosen zstd level | `v2::compact_with(&graph, profile, v2::FrameCompression::level(n)?, limit, &mut capacity, sink)`; `v2::compact` is the level-12 form |
+| Catalogue and reconcile sealed rolls | `v2::roll_set::CatalogueWriter::append_sealed` and `rebuild_catalogue` derive the receipt and event bounds from each unit's checked whole fold. The writer stages one catalogue segment before each append. The holder procedure requests whole-fold labelling for content bindings. |
 
 ```rust,ignore
 use purrdf_gts::reader::{GtsReadLimits, ReadOptions, read_with_limits};
@@ -304,32 +305,39 @@ reference) by frame type and the first 8 bytes of its payload digest. It
 compares the full bytes before it writes a reference in place of the payload,
 and writes the frame in full on any key collision.
 
-The index is bounded by `PayloadReuse::new(entries, bytes)`: at most `entries`
-distinct payloads whose copies hold at most `bytes` bytes. Past either bound a
-frame is written directly and counted as not indexed, never refused; a frame
-written between a payload's preparation and its insertion, such as a cadence
-commit, can fill the bound, and the payload is then not indexed. The table
-also reserves one slot per entry, and the filter holds its own bytes. Neither
-is charged against `bytes`, so neither changes which payloads are indexed.
-`reuse_retained` reports the copies with the table slots as `index_bytes`
-and the filter as `filter_bytes`; the whole retained cost is their sum.
+The index admits at most `entries` distinct payloads under
+`PayloadReuse::new(entries, bytes)`. The copy limit is `bytes` minus any
+filter reservation. The writer stores a frame in full and counts it as not
+indexed if either limit is reached during preparation or at insertion, when
+an intervening frame such as a cadence commit may have taken room. The
+table's slots are outside the copy and filter budget. `reuse_retained`
+reports the copies and table slots as `index_bytes` and the actual filter
+allocation as `filter_bytes`. Their sum is the full retained cost.
 
-`with_filter(budget)` adds a cache-blocked Bloom filter consulted before each
-lookup of a repeat. Each payload sets its bits inside one 64-byte block, so a test
-reads one cache line. The filter takes the smallest power-of-two block count
-whose best hash count meets `FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry
-bound, capped by the budget and the byte bound; `filter_layout` reports the
+`with_filter(budget)` adds a blocked Bloom filter consulted before the
+index lookup for each eligible payload. A negative answer skips that
+lookup. The writer checks the table before inserting a written frame, to
+preserve the first candidate for its key. The filter mixes the frame type and
+digest prefix used by the index and probes one aligned 64-byte block. It takes
+the smallest power-of-two block count whose best hash count meets
+`FILTER_FALSE_POSITIVE_TARGET` (1%) at the entry bound, capped by the filter
+budget and the byte bound. `filter_layout` reports the
 chosen bytes, hash count and expected false-positive rate. A positive answer
 for an absent payload costs one index probe and is counted as
-`filter_false_positives`. Because the filter's bytes are held beside the
-copies rather than charged against their bound, enabling it never changes
-which payloads are indexed or any output byte. The filter is off by default
-because it only pays when most payloads are unique.
+`filter_false_positives`. Use `with_filter_reservation(budget)` to charge the
+same planned bytes against the copy limit with zero filter allocation and
+unchanged output. The default has zero reservation. Keep filter lookups
+disabled for mostly repeated input, where the writer spends more time
+consulting the filter than it saves in index probes.
 
 The report-only bench `v2_payload_reuse` writes a log of 20,000 records
-(2,400,467 payload bytes; three in four repeat one of 231 status lines) on a
-live writer. Measured on an AMD Ryzen AI MAX+ 395 (32 threads), `bench`
-profile; write times are the central estimate over 100 samples:
+(2,400,467 payload bytes, with three in four drawn from 231 repeated status
+lines) on a live writer. It gives both compressed reuse variants the same
+64 KiB reservation within a 64 MiB bound, for a copy limit of 63.9375 MiB.
+The earlier measurements below used a separate filter allowance outside the
+64 MiB copy budget. They were collected on an AMD Ryzen AI MAX+ 395
+(32 threads) using the `bench` profile. Write times are the central
+estimates over 100 samples.
 
 | Writer | Stored bytes | Reused | Index bytes | Peak working bytes | Write time |
 |---|---|---|---|---|---|
@@ -339,12 +347,13 @@ profile; write times are the central estimate over 100 samples:
 | reuse and zstd | 3,026,363 | 14,769 | 734,994 | 5,298,259 | 92.4 ms |
 | reuse, zstd and a 64 KiB filter | 3,026,363 | 14,769 | 734,994 | 5,363,795 | 106.5 ms |
 
-Reuse sends 448,274 bytes through the compressor in place of 2,400,467. The
-filter, capped at 64 KiB with five hashes, plans an expected false-positive
-rate of 2.31% at its entry bound of 65,536. It answered all 5,231 unique
-payloads without the lookup of a repeat, with no false positive (the
-probes that guard indexing each written frame are still counted), but did not shorten the
-write on this mostly repeated input.
+The bench in test mode on x86-64 reports 25,231 index probes with only the
+reservation and 20,000 with the filter. Both variants send 448,274 bytes
+through the compressor and retain 734,994 index bytes. The active filter
+retains 65,536 bytes and reports zero false positives on the fixture. Its
+five-hash layout has an expected false-positive rate of 2.31% at the
+65,536-entry bound. The timing above shows the cost of consulting the
+filter on this mostly repeated input.
 
 Reading costs more allocation: the reader keeps direct payload
 bytes until the end of their segment so a reference can resolve (borrowed for a

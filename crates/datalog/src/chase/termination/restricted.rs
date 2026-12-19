@@ -22,9 +22,13 @@ use crate::seminaive::{
 };
 use crate::store::{Arity, MetadataPreparation, RelationStore, StoreShape};
 
+/// Why the frozen-implication dictionary refused a term.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FrozenError {
+#[non_exhaustive]
+pub enum FrozenError {
+    /// The implication refers to a term outside its constant domain.
     ForeignTerm,
+    /// A frozen identity was asked for a lexical form, which it does not have.
     LexicalAccess,
 }
 
@@ -556,7 +560,7 @@ where
         meter.stop,
         memory,
     )
-    .map_err(|error| refused(&error, meter))?;
+    .map_err(|error| refused(error, memory, meter))?;
     meter.record_spent(closed.budget().join_steps())?;
     Ok(closed.into_facts())
 }
@@ -577,7 +581,7 @@ where
     let allowance = meter.limits.work - meter.work;
     let (spent, found) = head
         .probe(consumer, closed, ids, allowance, meter.stop, memory)
-        .map_err(|error| refused(&error, meter))?;
+        .map_err(|error| refused(error, memory, meter))?;
     meter.record_spent(spent)?;
     match found {
         FrozenDecision::Complete(found) => Ok(found),
@@ -692,7 +696,7 @@ where
 fn dictionary_failure(error: &DictionaryError<FrozenError>) -> TerminationError {
     match error {
         DictionaryError::Storage(cause) => TerminationError::Storage(*cause),
-        DictionaryError::Source(_) => TerminationError::InvalidEvidence,
+        DictionaryError::Source(cause) => TerminationError::FrozenDictionary(*cause),
     }
 }
 
@@ -705,22 +709,39 @@ fn allow(meter: &mut Meter<'_>, cost: usize, denial: &mut Option<TerminationErro
     }
 }
 
-fn refused(error: &EvalError<FrozenError>, meter: &mut Meter<'_>) -> TerminationError {
+/// Maps an owned evaluation refusal to the analysis error. The refusal moves into its
+/// box, which `memory` admits first, so a storage refusal replaces the typed cause
+/// instead of an unaccounted allocation.
+fn refused<A: Admission + ?Sized>(
+    error: EvalError<FrozenError>,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> TerminationError {
     match error {
-        EvalError::Storage(cause) => TerminationError::Storage(*cause),
+        EvalError::Storage(cause) => TerminationError::Storage(cause),
         EvalError::BudgetExhausted { report, .. } => {
-            if meter.record_spent(report.join_steps()).is_err() {
-                return TerminationError::InvalidEvidence;
+            if let Err(refusal) = meter.record_spent(report.join_steps()) {
+                return refusal;
             }
             meter.exhausted()
         }
         EvalError::Stopped { report } => {
-            if meter.record_spent(report.join_steps()).is_err() {
-                return TerminationError::InvalidEvidence;
+            if let Err(refusal) = meter.record_spent(report.join_steps()) {
+                return refusal;
             }
             TerminationError::Stopped { work: meter.work }
         }
-        _ => TerminationError::InvalidEvidence,
+        other => match memory.boxed(other) {
+            Ok(cause) => TerminationError::FrozenClosure(cause),
+            Err(refusal) => TerminationError::Storage(refusal),
+        },
+    }
+}
+
+impl purrdf_hash::error::StructuredError for FrozenError {
+    purrdf_hash::error_visit! {
+        ForeignTerm => "frozen-foreign-term" {},
+        LexicalAccess => "frozen-lexical-access" {},
     }
 }
 
@@ -801,5 +822,25 @@ mod tests {
         );
         blocker.release(&mut memory).unwrap();
         assert_eq!(memory.admitted_bytes(), 0);
+    }
+
+    /// A frozen row naming an identity outside the constant domain refuses with
+    /// the dictionary's own cause; an identity inside the domain is admitted.
+    #[test]
+    fn a_frozen_row_outside_the_constant_domain_keeps_the_dictionary_cause() {
+        let values: Constants<'_> = Shared::try_new(Vec::new()).unwrap();
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut meter = Meter {
+            work: 0,
+            limits: AnalysisLimits::default(),
+            stop: None,
+        };
+        let mut facts = empty_store::<4, _>(&values, 1, &mut memory, &mut meter).unwrap();
+        insert_frozen(&mut facts, [0, 0, 0, 0], &mut memory, &mut meter).unwrap();
+        assert_eq!(
+            insert_frozen(&mut facts, [0, 0, 0, 5], &mut memory, &mut meter).unwrap_err(),
+            TerminationError::FrozenDictionary(FrozenError::ForeignTerm)
+        );
     }
 }

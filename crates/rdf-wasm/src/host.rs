@@ -146,3 +146,14 @@ extern "C" {
 pub fn reflect_get(target: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     reflect_get_import(target, key)
 }
+
+impl purrdf_hash::error::StructuredError for ByteCaptureError {
+    purrdf_hash::error_visit! {
+        // The host's thrown value is an opaque JavaScript object; nothing of it
+        // is representable here.
+        Host(_thrown) => "byte-capture-host" {},
+        Length => "byte-capture-length" {},
+        Limit { maximum } => "byte-capture-limit" { "maximum" => ByteCount(*maximum as u128) },
+        Storage(cause) => "byte-capture-storage" { "cause" => Cause(cause) },
+    }
+}
