@@ -36,11 +36,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   opaque items its predecessor read instead of reading them again. Every
   decision is made at the same input position, so events and results are
   unchanged.
-- **Summary comparison from retained facts.** A registry 3 whole read keeps
-  one fact per ordinary frame of a segment (the row kind counts and whether
-  the frame is folded or opaque) and, for each frame, its decoded rows. A
-  segment summary is judged against those facts when it is read, so the input
-  is never read a second time. The cost is the retained rows of one segment,
+- **Summary comparison from retained facts.** A registry 3 whole or forward
+  read keeps one fact per ordinary frame of a segment, recording its kind and
+  whether the frame folded. The read retains the decoded rows of clear row
+  frames. A segment summary is judged against those facts in one read. The cost is the retained rows of one segment,
   released with the segment. Inline values are retained by wire definition
   so a range check visits only its covered quads. The membership comparison
   reuses term and annotation digests across intervals. A single recorded
@@ -49,9 +48,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 - **String index comparison without a second read.** A registry 3 whole read
   records, for each blob, chunk and pack member, its name and length, and tests
   every key of the unit it names against the filter in place, with no key set
-  allocated. The forward read keeps a copy of each verified unit's bytes of the
-  segment because the filter arrives after the unit. Allocation failures are
-  returned to the caller. The copies are released with the segment.
+  allocated. The forward read moves each verified unit's retained bytes into
+  comparison storage until its segment ends. The direct payload store for
+  reference resolution has separate ownership. A refused allocation returns
+  an error.
 - **Source index comparison from retained records.** A registry 3 read keeps,
   for each frame a source index can cover, the records its keys derive from:
   the term range of a `terms` frame, the bindings, suppressions and blob
@@ -63,14 +63,17 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 - **Unit filters built once.** A unit's membership filter is built by peeling
   from the keys of the unit with a fixed seed and integer-only geometry, so
   the same unit gives the same filter bytes on every target.
-- **Summary selection skips row bodies.** `select_summaries` reads the file
-  once and returns, for each admitted summary, the interval a scan may skip.
-  The completed read attaches the first qualifying signer to each summary
-  in one pass through the signature checks. Selection uses that signer and
-  the verified claim to skip covered row payloads on a later scan.
-  Membership evidence borrows the stored payload and records the filter's
-  extent. A comparison releases its decoded compressed payload before the
-  next summary. Probing a verified, trusted compressed membership candidate
+- **Summary selection skips row bodies.** `SummaryRead` retains one record
+  per verified row frame when requested by a whole read or a final forward
+  observation. A completed read attaches the first qualifying signer to
+  each summary in one pass through its signature checks. The filtered
+  graph scan binds the summary to the original immutable image and checks
+  row placement against the closing index. The stored row counts advance
+  the graph directory without fetching excluded row bodies. A remaining
+  reference into the excluded interval requires a full scan. Membership
+  evidence borrows the stored payload and records the filter's extent.
+  A comparison releases its decoded compressed payload before the next
+  summary. Probing a verified, trusted compressed membership candidate
   decodes at most 65,536 bytes into temporary storage.
 
 ## Opt-in
@@ -90,6 +93,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Search verified direct and packed blobs in one immutable image | `v2::WholeSubstringRead` keeps the verified decoded blob bodies and borrows the admitted plain filters from the input. An authenticated exclusion skips body access during a query. Other decisions scan the retained body when available. |
 | Append rows over a repeating vocabulary | `v2::SegmentWriter::new_live(sink)?.with_term_table(v2::TermTableBound::new(terms, bytes))?`, then `intern_term` and `add_lines` |
 | Close an incrementally written segment with an index | `v2::SegmentWriter::new_indexed(sink)?` (also `new_indexed_with_parity`, `new_indexed_live`), append, then `close_indexed(limit, &mut capacity)`; sparse `read_range` then serves it |
+| Skip attested row intervals in a closed segment | Complete `SummaryRead::read` or `SummaryRead::read_forward` with the original image and signature inputs, then call `scan` with a `SummaryGraphQuery`. |
 | Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | List the segments and frames of a large unindexed generation 2 file | `v2::forward::walk_structure(&mut source, length, capacity, emit)`: heads and identifiers only, payloads skipped by seek |
 | Store repeated payloads once in a generation 2 segment | `v2::SegmentWriter::new_reusing(sink, v2::PayloadReuse::new(entries, bytes))?` (or `reusing_payloads` before the first frame, on a registry 3 opener). `.with_filter(budget)` reserves space within `bytes` for a blocked Bloom filter. `.with_filter_reservation(budget)` keeps the same insertion limit with filter lookups disabled. `reuse_counters()` reports offered, lookups, reused, collisions and not-indexed frames. |

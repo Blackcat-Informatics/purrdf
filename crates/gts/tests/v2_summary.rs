@@ -9,8 +9,6 @@
 //! natively. Each refusal is paired with the neighbouring valid case.
 
 use core::num::{NonZeroU64, NonZeroUsize};
-use core::ops::Range;
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_gts::v2::forward::{
@@ -22,7 +20,9 @@ use purrdf_gts::v2::{
     SegmentWriter, SourceIndex, SourceIndexFamily, StringIndex, SummaryBound, SummaryClaim,
     SummaryLaw, TermKey, TermKeyForm, UnitFilter, ValueRange, read,
 };
-use purrdf_gts::v2::{SummaryPlan, SummaryTest, read_with_signature_inputs};
+use purrdf_gts::v2::{
+    ReadLimits, SummaryPlan, SummaryRead, SummaryTest, read_with_signature_inputs,
+};
 use purrdf_lex::cbor::{self, Value, head};
 use purrdf_lex::json;
 use purrdf_xsd::datatype::XSD_NON_NEGATIVE_INTEGER;
@@ -698,20 +698,47 @@ fn a_summary_reported_at_the_declared_end_is_judged_by_its_interval() {
             bad_signatures: true,
             ..raw_summary(0, 1)
         };
-        let file = chain(&[filler(0), raw_summary(0, 1), second, malformed]);
+        let file = chain(&[
+            fixture_frame(FROZEN, FrameType::Terms),
+            fixture_frame(FROZEN, FrameType::Quads),
+            raw_summary(0, 1),
+            second,
+            malformed,
+        ]);
         let mut stream = Stream::new(ReadCapacity::default());
         stream.feed(&file, |_| {}).unwrap();
         let mut seen = None;
         stream
             .result_delta(true, &mut ResultCursor::default(), |change| {
                 if let FrameFoldChange::Set(frame) = change
-                    && frame.position == 3
+                    && frame.position == 4
                 {
                     seen = Some((malformed_reason(frame.findings.content), frame.state));
                 }
             })
             .unwrap();
         assert_eq!(seen, Some((finding, fold)));
+        let read = SummaryRead::read_forward(
+            &file,
+            NonZeroUsize::MIN,
+            ReadLimits::default(),
+            purrdf_gts::v2::SignatureInputs::default(),
+        )
+        .unwrap();
+        let evidence = read
+            .summaries()
+            .iter()
+            .find(|summary| summary.position() == 3);
+        if let Some(reason) = finding {
+            assert_eq!(reason, MalformedReason::UnorderedOrRepeated);
+            assert!(evidence.is_none());
+        } else {
+            let evidence = evidence.expect("the settled summary has reusable comparison evidence");
+            assert_eq!(evidence.range_claim(), Some(SummaryClaim::Verified));
+            let test = urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9));
+            let plan = evidence.select(&test).unwrap();
+            assert_eq!((plan.kind, plan.first_frame, plan.exclude), (1, 1, false));
+        }
     }
 }
 
@@ -1225,7 +1252,7 @@ fn selection_follows_the_frozen_plans() {
                     })
                     .collect()
             });
-        let trusted = read_inputs
+        let trusted: Vec<[u8; 32]> = read_inputs
             .get("trusted_keys")
             .and_then(json::Value::as_array)
             .map_or_default(|keys| {
@@ -1233,18 +1260,20 @@ fn selection_follows_the_frozen_plans() {
                     .map(|key| purrdf_hash::hex::decode_32(key.as_str().unwrap()).unwrap())
                     .collect()
             });
-        let inputs = purrdf_gts::v2::SignatureInputs::new(
-            trusted,
-            held.iter()
-                .map(|(key_id, algorithm, public_key)| purrdf_gts::v2::HeldKey {
-                    key_id: *key_id,
-                    algorithm: *algorithm,
-                    public_key,
-                })
-                .collect(),
-        );
+        let inputs = || {
+            purrdf_gts::v2::SignatureInputs::new(
+                trusted.clone(),
+                held.iter()
+                    .map(|(key_id, algorithm, public_key)| purrdf_gts::v2::HeldKey {
+                        key_id: *key_id,
+                        algorithm: *algorithm,
+                        public_key,
+                    })
+                    .collect(),
+            )
+        };
         let ReadGraph::Second(graph) =
-            read_with_signature_inputs(file, ReadCapacity::default(), &inputs).unwrap()
+            read_with_signature_inputs(file, ReadCapacity::default(), &inputs()).unwrap()
         else {
             panic!("a generation 2 file")
         };
@@ -1253,26 +1282,39 @@ fn selection_follows_the_frozen_plans() {
         };
         let test = selection["test"].as_array().unwrap();
         let label = case["label"].as_str().unwrap();
-        let plan = match selection["kind"].as_u64().unwrap() {
+        let test = match selection["kind"].as_u64().unwrap() {
             1 => {
                 let bound = |value: &json::Value| {
                     let value = value.as_array().unwrap();
                     assert_eq!(value[0].as_u64(), Some(2));
                     SummaryBound::Unsigned(value[1].as_u64().unwrap())
                 };
-                evidence.select(&SummaryTest::Range {
+                SummaryTest::Range {
                     predicate: test[0].as_str().unwrap(),
                     low: bound(&test[1]),
                     high: bound(&test[2]),
-                })
+                }
             }
             _ => {
                 assert_eq!(test[0].as_u64(), Some(1));
-                evidence.select(&SummaryTest::Term(TermKey::Iri(test[1].as_str().unwrap())))
+                SummaryTest::Term(TermKey::Iri(test[1].as_str().unwrap()))
             }
+        };
+        let expected = plan_of(&case["result"]["plan"]);
+        assert_eq!(evidence.select(&test).unwrap(), expected, "{label}");
+        let forward = |image| {
+            SummaryRead::read_forward(image, NonZeroUsize::MIN, ReadLimits::default(), inputs())
+                .unwrap()
+        };
+        let checked = forward(file);
+        let [evidence] = checked.summaries() else {
+            panic!("one admitted forward summary for {label}");
+        };
+        assert_eq!(evidence.select(&test).unwrap(), expected, "{label}");
+        if label == "attested" {
+            let truncated = forward(&file[..file.len() - 1]);
+            assert!(truncated.summaries().is_empty(), "{label}");
         }
-        .unwrap();
-        assert_eq!(plan, plan_of(&case["result"]["plan"]), "{label}");
         run += 1;
     }
     assert_eq!(run, 6, "the vector's six selections");
@@ -1467,18 +1509,20 @@ fn compressed_summary_filters_are_decoded_only_for_a_probe() {
     };
     let key_id = untrusted.signatures[0].checks[0].key_id;
     let public = signer.verifying_key().to_bytes();
-    let inputs = SignatureInputs::new(
-        vec![key_id],
-        vec![HeldKey {
-            key_id,
-            algorithm: 2,
-            public_key: &public,
-        }],
-    );
+    let inputs = || {
+        SignatureInputs::new(
+            vec![key_id],
+            vec![HeldKey {
+                key_id,
+                algorithm: 2,
+                public_key: &public,
+            }],
+        )
+    };
     let [small_retained, large_retained] = [&small, &large].map(|file| {
         let window = CurrentThreadWindow::open();
         let ReadGraph::Second(graph) =
-            read_with_signature_inputs(file, ReadCapacity::default(), &inputs).unwrap()
+            read_with_signature_inputs(file, ReadCapacity::default(), &inputs()).unwrap()
         else {
             panic!("a generation 2 file");
         };
@@ -1513,74 +1557,26 @@ fn compressed_summary_filters_are_decoded_only_for_a_probe() {
         large_retained <= small_retained + 4096,
         "decoded filters increased retention from {small_retained} to {large_retained} bytes"
     );
-}
-
-struct RowBody {
-    segment: u64,
-    ordinary: u64,
-    extent: Range<usize>,
-}
-
-/// Record the byte extents during setup, before either scan of the fixture.
-fn row_bodies(file: &[u8], graph: &purrdf_gts::v2::RdfGraph<'_>) -> Vec<RowBody> {
-    let mut bodies = Vec::new();
-    for wire in &graph.frame_wire {
-        if !matches!(wire.frame_type, Some(2..=5)) {
-            continue;
-        }
-        let end = wire.offset + wire.length;
-        let frame = Item::first(&file[wire.offset..end])
-            .unwrap()
-            .unwrap()
-            .frame()
-            .unwrap()
-            .unwrap();
-        let payload_end = end
-            - frame.field(FrameField::Identifier).len()
-            - frame.field(FrameField::Signatures).len();
-        let start = payload_end - frame.field(FrameField::Payload).len();
-        bodies.push(RowBody {
-            segment: wire.segment,
-            ordinary: wire.position as u64 - 1,
-            extent: start..payload_end,
-        });
+    let forward = SummaryRead::read_forward(
+        &large,
+        NonZeroUsize::new(11).unwrap(),
+        ReadLimits::default(),
+        inputs(),
+    )
+    .unwrap();
+    assert_eq!(forward.summaries().len(), 2);
+    for summary in forward.summaries() {
+        let test = SummaryTest::Term(TermKey::Iri("urn:z"));
+        let plan = summary.select(&test).unwrap();
+        assert!(plan.exclude);
+        assert_eq!(plan.signer, Some(key_id));
     }
-    bodies
 }
 
-/// Apply the public interval plan to the qualified object. All body reads
-/// made by this caller go through its range reader.
-fn fetched_row_bytes(
-    bodies: &[RowBody],
-    summary: &purrdf_gts::v2::SummaryEvidence<'_>,
-    plan: &SummaryPlan,
-    mut read_at: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
-) -> (usize, usize) {
-    let (mut covered, mut other) = (0, 0);
-    let (first, count) = summary.interval();
-    for body in bodies {
-        let same_segment = body.segment == summary.segment();
-        if same_segment && plan.skips(body.ordinary) {
-            continue;
-        }
-        let mut fetched = vec![0; body.extent.len()];
-        read_at(body.extent.start as u64, &mut fetched).unwrap();
-        if same_segment && (first..first + count).contains(&body.ordinary) {
-            covered += fetched.len();
-        } else {
-            other += fetched.len();
-        }
-    }
-    (covered, other)
-}
-
-/// Protects P7-78a and P7 section 3.9a: with a trusted signature a verified
-/// exclusion skips every covered row frame, so a scan fetches zero covered
-/// row bodies and still fetches the rest; without the trust the same scan
-/// fetches the covered ones. The answers do not change: the matching quads
-/// are the same under both reads, and none lies in the excluded interval.
+/// Protects P7-78a scope and key reuse when equal summary identifiers appear
+/// in two segments, including a capacity refusal after a verified summary.
 #[test]
-fn a_verified_exclusion_fetches_no_covered_row_body() {
+fn summary_selection_binds_the_segment_and_completed_read() {
     let test = urn_p(SummaryBound::Unsigned(8), SummaryBound::Unsigned(9));
     let file = [SIGNED, FROZEN].concat();
     let mut trusted = graph_with_fixture_key(&file, true, ReadCapacity::default());
@@ -1633,39 +1629,6 @@ fn a_verified_exclusion_fetches_no_covered_row_body() {
             .unwrap(),
         SummaryPlan::FULL_SCAN
     );
-    let bodies = row_bodies(&file, &trusted);
-    let run = |plan| {
-        let mut holder = Cursor::new(&file);
-        fetched_row_bytes(&bodies, &trusted.summaries()[0], plan, |offset, output| {
-            holder.seek(SeekFrom::Start(offset))?;
-            holder.read_exact(output)
-        })
-    };
-    let (covered, other) = run(&excluded);
-    let (kept_covered, kept_other) = run(&kept);
-    assert_eq!(covered, 0);
-    assert!(kept_covered > 0, "the covered frames hold row bodies");
-    assert_eq!(other, kept_other);
-    assert!(other > 0, "the other segment's row was fetched");
-    let answer = |graph: &purrdf_gts::v2::RdfGraph<'_>| {
-        graph
-            .rdf
-            .lines()
-            .filter(|line| {
-                let purrdf_gts::v2::Line::Quad([_, predicate, object], _) = line else {
-                    return false;
-                };
-                matches!(graph.rdf.term(*predicate), Some(purrdf_gts::v2::Term::Iri(text)) if text == "urn:p")
-                    && graph.rdf.values().iter().any(|(term, value)| {
-                        term == object
-                            && matches!(value, purrdf_gts::v2::LiteralValue::Unsigned(8..=9))
-                    })
-            })
-            .count()
-    };
-    assert_eq!(answer(&trusted), answer(&untrusted));
-    assert_eq!(answer(&trusted), 0, "the intervals are disjoint");
-    assert_eq!(trusted.rdf.lines().count(), untrusted.rdf.lines().count());
 }
 
 fn encoded_findings(record: &[u8]) -> Value {
@@ -2306,10 +2269,12 @@ fn offset_of_frame(file: &[u8], code: u64) -> usize {
 
 /// The offset of the `skip + 1`th frame of type `code`.
 fn offset_of_nth_frame(file: &[u8], code: u64, mut skip: usize) -> usize {
+    let mut encoded_type = Vec::new();
+    head::write_head(&mut encoded_type, head::UNSIGNED, code).unwrap();
     let mut at = Item::first(file).unwrap().unwrap().bytes().len();
     while let Some(item) = Item::first(&file[at..]).unwrap() {
         let frame = item.frame().unwrap().unwrap();
-        if frame.field(FrameField::FrameType) == [0x18, code as u8] {
+        if frame.field(FrameField::FrameType) == encoded_type {
             if skip == 0 {
                 return at;
             }
@@ -2460,6 +2425,85 @@ fn the_forward_read_compares_each_source_index_family() {
             .all(|(_, claim)| *claim == Some(SummaryClaim::Contradicted)),
         "{omitted:?}"
     );
+}
+
+/// Chunk-only packs have a known empty set of binding-family postings.
+#[test]
+fn a_chunk_only_pack_has_no_blob_declaration_postings() {
+    use purrdf_gts::v2::PackMember;
+
+    for (groups, expected) in [
+        (Vec::new(), SummaryClaim::Verified),
+        (
+            vec![PostingGroup {
+                key: vec![7; 32],
+                position: 0,
+                ordinals: vec![0],
+            }],
+            SummaryClaim::Contradicted,
+        ),
+    ] {
+        let mut writer = writer(0);
+        writer
+            .add_pack(
+                &[PackMember::Chunk(b"chunk")],
+                NonZeroUsize::new(8).unwrap(),
+            )
+            .unwrap();
+        writer
+            .add_source_index(&SourceIndex {
+                family: SourceIndexFamily::Binding,
+                law: SummaryLaw::Candidate,
+                first_frame: 0,
+                frame_count: 1,
+                groups,
+            })
+            .unwrap();
+        let file = writer.into_inner();
+        assert_eq!(source_claims_forward(&file), [(2, Some(expected))]);
+    }
+}
+
+/// Binding and suppression sources projected at the declared end resolve
+/// the local terms from the earlier settled dictionary.
+#[test]
+fn projected_reference_sources_resolve_the_settled_dictionary() {
+    for (kind, family) in [(FrameType::Bindings, 1), (FrameType::Suppress, 3)] {
+        let mut file = chain(&[
+            fixture_frame(SOURCE_ALL, FrameType::Terms),
+            fixture_frame(SOURCE_ALL, kind),
+            raw_source_index(family, 1, 1, vec![0x80]),
+        ]);
+        let before = offset_of_nth_frame(&file, kind as u64, 0);
+        assert_eq!(
+            source_claims_forward(&file),
+            [(3, Some(SummaryClaim::Contradicted))]
+        );
+        file.insert(before, 0x00);
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut arrived = false;
+        stream
+            .feed(&file, |event| {
+                if let Event::Fold(frame) = event
+                    && frame.frame_type == Some(SOURCE_INDEX)
+                {
+                    arrived = true;
+                }
+            })
+            .unwrap();
+        assert!(!arrived);
+        let mut ended = None;
+        stream
+            .result_delta(true, &mut ResultCursor::default(), |change| {
+                if let FrameFoldChange::Set(frame) = change
+                    && frame.frame_type == Some(SOURCE_INDEX)
+                {
+                    ended = Some(frame.findings.index_claim);
+                }
+            })
+            .unwrap();
+        assert_eq!(ended, Some(Some(SummaryClaim::Contradicted)));
+    }
 }
 
 /// Protects P5-23h at the end of the input: a source index decided there

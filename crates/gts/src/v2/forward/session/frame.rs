@@ -378,7 +378,8 @@ impl Segment {
         content: crate::v2::fields::Fields<'_>,
         payload: &[u8],
         position: u64,
-    ) -> Result<Option<[Option<crate::v2::SummaryClaim>; 2]>, ReadFailure> {
+        capture_selection: bool,
+    ) -> Result<Option<crate::v2::summary::ComparedSummary>, ReadFailure> {
         let (dictionary, fold) = self.content.comparison_context();
         crate::v2::summary::compare_summary_frame(
             &mut self.summary_store,
@@ -391,6 +392,7 @@ impl Segment {
                 self.content.comparison_prefix(),
                 self.registry,
             ),
+            capture_selection,
         )
         .map_err(ReadFailure::from)
     }
@@ -985,16 +987,28 @@ impl Segment {
             findings.content = Some(finding);
             fold = FrameFold::Opaque(finding.reason());
         }
-        if fold == FrameFold::NotContent
+        let mut selection = if fold == FrameFold::NotContent
             && kind == Some(FrameType::Summary)
             && link.state != LinkState::Broken
             && checked.malformed.is_none()
             && let Some(payload) = inner
-            && let Some(claims) =
-                self.compare_summary(envelope.read_field(FrameField::Content), payload, ordinary)?
-        {
-            findings.summary_claims = claims;
-        }
+            && let Some(compared) = self.compare_summary(
+                envelope.read_field(FrameField::Content),
+                payload,
+                ordinary,
+                context.selection == Capture::Summary,
+            )? {
+            findings.summary_claims = compared.claims;
+            FrameSelection::summary(
+                compared.selection,
+                ordinary,
+                link.effective_identifier,
+                &envelope,
+                self.registry,
+            )?
+        } else {
+            None
+        };
         if fold == FrameFold::NotContent
             && kind == Some(FrameType::StringIndex)
             && link.state != LinkState::Broken
@@ -1108,6 +1122,15 @@ impl Segment {
             match result {
                 Ok(checks) => {
                     if let Some((rows, scope)) = self.content.take_rows() {
+                        if context.selection == Capture::Summary {
+                            selection = FrameSelection::rows(
+                                kind,
+                                ordinary,
+                                Some(rows.len() as u64),
+                                &envelope,
+                                self.registry,
+                            );
+                        }
                         self.summary_store
                             .retain_rows(ordinary, rows, scope)
                             .map_err(ReadFailure::from)?;
@@ -1119,7 +1142,7 @@ impl Segment {
                     }
                     if let Some(units) = self.content.take_units() {
                         self.summary_store
-                            .retain_unit_frame(ordinary, units.packed, &units.members)
+                            .retain_unit_frame(ordinary, units.packed, units.members)
                             .map_err(ReadFailure::from)?;
                     }
                     if suppression {
@@ -1155,6 +1178,7 @@ impl Segment {
             self.summary_store
                 .frame(
                     ordinary,
+                    class,
                     crate::v2::summary::Fact::of(kind, kind.is_none(), usable),
                 )
                 .map_err(ReadFailure::from)?;
@@ -1179,6 +1203,7 @@ impl Segment {
             findings,
             signatures: signature_checks,
             skipped_rebuilds,
+            selection,
         };
         if armed {
             self.carrier.arm(result.clone());

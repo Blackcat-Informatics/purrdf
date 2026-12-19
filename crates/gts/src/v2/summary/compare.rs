@@ -15,6 +15,7 @@ use std::collections::TryReserveError;
 use super::filter::{TermKey, TermKeyForm, annotation_digest, literal_digest, position_in};
 use super::{Entries, MembershipEntry, RangeEntry, Typed};
 use crate::FastMap;
+use crate::v2::link::FrameClass;
 use crate::v2::rdf::dictionary::DictionaryPrefix;
 use crate::v2::rdf::{
     Line, LiteralDirection, RdfFold, RowDisposition, RowScope, SegmentDictionary, Term, TermId,
@@ -81,6 +82,7 @@ pub(in crate::v2) struct Store<'b> {
     base: Option<&'b Self>,
     /// The facts of the frames from position `base.len()` on.
     facts: Vec<Fact>,
+    /// Earliest summary position with a preceding unavailable source.
     first_opaque: Option<u64>,
     rows: FastMap<u64, (Vec<Row>, RowScope)>,
     units: FastMap<u64, Units>,
@@ -112,7 +114,7 @@ impl<'b> Store<'b> {
     }
 
     /// The ordinary position the next frame takes.
-    pub(in crate::v2) fn len(&self) -> u64 {
+    fn len(&self) -> u64 {
         self.base_len() + self.facts.len() as u64
     }
 
@@ -138,19 +140,26 @@ impl<'b> Store<'b> {
 
     /// Whether a frame before `position` could hide terms or rows.
     pub(super) fn opaque_before(&self, position: u64) -> bool {
-        self.first_opaque.is_some_and(|first| first < position)
-            || self
-                .base
-                .is_some_and(|base| base.opaque_before(position.min(base.len())))
+        self.first_opaque.is_some_and(|first| first <= position)
+            || self.base.is_some_and(|base| base.opaque_before(position))
     }
 
-    /// Record the ordinary frame at `position`. A position no frame was
-    /// recorded for stands for a frame whose rows are unknown.
+    /// Record an admitted ordinary position or an unavailable source.
+    /// Transparent frames leave the ordinary comparison positions unchanged.
     pub(in crate::v2) fn frame(
         &mut self,
         position: u64,
+        class: FrameClass,
         fact: Fact,
     ) -> Result<(), TryReserveError> {
+        match class {
+            FrameClass::Transparent => return Ok(()),
+            FrameClass::NoIdentifier => {
+                self.first_opaque.get_or_insert(position);
+                return Ok(());
+            }
+            FrameClass::Index | FrameClass::Counted => {}
+        }
         let at = usize::try_from(position.saturating_sub(self.base_len())).unwrap_or(usize::MAX);
         let next = self.len();
         while self.facts.len() < at {
@@ -158,7 +167,7 @@ impl<'b> Store<'b> {
         }
         crate::v2::fields::push(&mut self.facts, fact)?;
         if next < position || fact.opaque_source {
-            self.first_opaque.get_or_insert(next);
+            self.first_opaque.get_or_insert(next + 1);
         }
         Ok(())
     }
@@ -319,12 +328,12 @@ impl Store<'_> {
         &mut self,
         position: u64,
         packed: bool,
-        members: &[(Occurrence, Vec<u8>)],
+        members: Vec<(Occurrence, Vec<u8>)>,
     ) -> Result<(), TryReserveError> {
         let mut occurrences = Vec::new();
         occurrences.try_reserve_exact(members.len())?;
-        for (member, (occurrence, bytes)) in members.iter().enumerate() {
-            occurrences.push(*occurrence);
+        for (member, (occurrence, bytes)) in members.into_iter().enumerate() {
+            occurrences.push(occurrence);
             if matches!(occurrence, Occurrence::Verified { .. }) {
                 self.retain_body(position, member as u64, bytes)?;
             }
@@ -343,11 +352,10 @@ impl Store<'_> {
         &mut self,
         position: u64,
         member: u64,
-        bytes: &[u8],
+        bytes: Vec<u8>,
     ) -> Result<(), TryReserveError> {
-        let body = crate::v2::fields::copy_bytes(bytes)?;
         self.bodies.try_reserve(1)?;
-        self.bodies.insert((position, member), body);
+        self.bodies.insert((position, member), bytes);
         Ok(())
     }
 
@@ -642,11 +650,7 @@ pub(super) enum ComparisonError {
     Resource(TryReserveError),
 }
 
-impl From<TryReserveError> for ComparisonError {
-    fn from(error: TryReserveError) -> Self {
-        Self::Resource(error)
-    }
-}
+purrdf_lex::variant_from! { ComparisonError { Resource(TryReserveError) } }
 
 /// The digest `D` of each term, computed once per term (P5-23b).
 pub(super) struct Digests<'a> {
@@ -776,6 +780,11 @@ impl<'a> Digests<'a> {
     }
 }
 
+pub(in crate::v2) struct ComparedSummary {
+    pub claims: [Option<SummaryClaim>; 2],
+    pub selection: Option<((u64, u64), super::EvidenceEntries)>,
+}
+
 /// The R19 claims of an admitted `summary` over the retained facts of its
 /// segment, or `None` when its content record or payload cannot be read.
 pub(in crate::v2) fn compare_summary_frame(
@@ -789,22 +798,27 @@ pub(in crate::v2) fn compare_summary_frame(
         Option<DictionaryPrefix<'_>>,
         NonZeroU64,
     ),
-) -> Result<Option<[Option<SummaryClaim>; 2]>, TryReserveError> {
+    capture_selection: bool,
+) -> Result<Option<ComparedSummary>, TryReserveError> {
     let (Some(interval), Ok(entries)) =
         (super::interval(content), super::entries(payload, registry))
     else {
         return Ok(None);
     };
-    Ok(Some(
-        compare(
-            store,
-            &entries,
+    let context = (dictionary, fold, prefix);
+    let outcome = compare(store, &entries, interval, position, context)?;
+    let selection = if capture_selection {
+        Some((
             interval,
-            position,
-            (dictionary, fold, prefix),
-        )?
-        .claims(),
-    ))
+            super::EvidenceEntries::new(&entries, payload, outcome, context)?,
+        ))
+    } else {
+        None
+    };
+    Ok(Some(ComparedSummary {
+        claims: outcome.claims(),
+        selection,
+    }))
 }
 
 /// The R19 claim of an admitted `string_index` over the occurrences the

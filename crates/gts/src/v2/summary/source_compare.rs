@@ -30,7 +30,7 @@ use crate::v2::rdf::{
     Line, LiteralValue, RdfFold, RowDisposition, RowScope, SegmentDictionary, Term, TermId,
 };
 use crate::v2::references::{Binding, Referent, Suppression};
-use crate::v2::{DIGEST_LENGTH, FrameType, Row};
+use crate::v2::{DIGEST_LENGTH, FrameType, ReadFailure, Row};
 
 const BINDING: u64 = 1;
 const STATEMENT: u64 = 2;
@@ -97,19 +97,17 @@ pub(in crate::v2) enum Source {
 }
 
 /// Resolve a binding or suppression leaf against the dictionary as it stands.
-pub(in crate::v2) fn resolve_leaf(
-    dictionary: &SegmentDictionary,
+fn resolve_leaf(
+    (dictionary, prefix): (&SegmentDictionary, Option<DictionaryPrefix<'_>>),
     leaf: crate::v2::references::Leaf<'_>,
 ) -> Resolved {
     use crate::v2::references::LeafNode;
     let mut nodes = leaf.nodes();
     let (first, second) = (nodes.next(), nodes.next());
     match (first, second) {
-        (Some(LeafNode::Term(id)), None) => dictionary
-            .readable_term(id)
-            .map_or(Resolved::Local(id, None), |term| {
-                Resolved::Local(id, Some(term))
-            }),
+        (Some(LeafNode::Term(id)), None) => {
+            Resolved::Local(id, dictionary.readable_after(id, prefix))
+        }
         _ if leaf
             .nodes()
             .any(|node| matches!(node, LeafNode::Blank { .. })) =>
@@ -146,43 +144,44 @@ pub(in crate::v2) fn term_marks(
     Ok(marks)
 }
 
-/// The retained source of a clear bindings or suppression payload, or `None`
-/// when it does not decode.
+/// The source of a clear bindings or suppression payload, with the terms
+/// resolved at arrival.
 pub(in crate::v2) fn reference_source(
     kind: FrameType,
     payload: &[u8],
     registry: NonZeroU64,
-    dictionary: &SegmentDictionary,
-) -> Option<Source> {
+    terms: (&SegmentDictionary, Option<DictionaryPrefix<'_>>),
+) -> Result<Option<Source>, ReadFailure> {
     use crate::v2::references::{decode_bindings, decode_suppressions};
-    let count = Fields::new(payload).array().ok()?;
-    match kind {
+    let count = Fields::new(payload).array()?;
+    Ok(match kind {
         FrameType::Bindings => {
-            let entries = decode_bindings(payload, count, registry).ok()?;
+            let entries =
+                decode_bindings(payload, count, registry).map_err(ReadFailure::Content)?;
             let mut resolved = Vec::new();
-            resolved.try_reserve_exact(entries.len()).ok()?;
+            resolved.try_reserve_exact(entries.len())?;
             for entry in entries {
                 resolved.push(Binding {
-                    term: resolve_leaf(dictionary, entry.term),
+                    term: resolve_leaf(terms, entry.term),
                     referent: entry.referent,
                 });
             }
             Some(Source::Bindings(resolved))
         }
         FrameType::Suppress => {
-            let entries = decode_suppressions(payload, count, registry).ok()?;
+            let entries =
+                decode_suppressions(payload, count, registry).map_err(ReadFailure::Content)?;
             let mut resolved = Vec::new();
-            resolved.try_reserve_exact(entries.len()).ok()?;
+            resolved.try_reserve_exact(entries.len())?;
             for entry in entries {
-                let Ok(entry) = entry.try_map(|leaf| {
-                    Ok::<_, core::convert::Infallible>(resolve_leaf(dictionary, leaf))
-                });
+                let Ok(entry) = entry
+                    .try_map(|leaf| Ok::<_, core::convert::Infallible>(resolve_leaf(terms, leaf)));
                 resolved.push(entry);
             }
             Some(Source::Suppressions(resolved))
         }
         _ => None,
-    }
+    })
 }
 
 /// The identifiers a row refers to.

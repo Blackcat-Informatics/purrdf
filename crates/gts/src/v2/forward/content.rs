@@ -353,7 +353,7 @@ impl Content<'_> {
                         Value::Binding(binding),
                     );
                 }
-                self.retain_reference_source(kind, bytes);
+                self.retain_reference_source(kind, bytes)?;
             }
             FrameType::Suppress => {
                 let mut content = content;
@@ -380,7 +380,7 @@ impl Content<'_> {
                         Value::Entry(entry),
                     );
                 }
-                self.retain_reference_source(kind, bytes);
+                self.retain_reference_source(kind, bytes)?;
             }
             FrameType::Chunk
             | FrameType::Blob
@@ -389,8 +389,9 @@ impl Content<'_> {
             | FrameType::Pack
             | FrameType::External => {
                 let packed = kind == FrameType::Pack;
+                let collect_sources = self.registry >= crate::v2::snapshot::transport::REGISTRY;
                 let mut blob_names = Vec::new();
-                let mut retained = (self.registry >= crate::v2::snapshot::transport::REGISTRY
+                let mut retained = (collect_sources
                     && matches!(kind, FrameType::Chunk | FrameType::Blob | FrameType::Pack))
                 .then(|| RetainedUnits {
                     packed,
@@ -402,15 +403,16 @@ impl Content<'_> {
                             checks.unit_count += 1;
                         }
                         if let Some(retained) = &mut retained {
-                            retained.observe(index, &record);
+                            retained.observe(index, &record)?;
                         }
-                        if let Record::Declaration {
-                            kind: FrameType::Blob | FrameType::Recipe | FrameType::External,
-                            name,
-                            ..
-                        } = &record
+                        if collect_sources
+                            && let Record::Declaration {
+                                kind: FrameType::Blob | FrameType::Recipe | FrameType::External,
+                                name,
+                                ..
+                            } = &record
                         {
-                            blob_names.push((index, name.digest));
+                            crate::v2::fields::push(&mut blob_names, (index, name.digest))?;
                         }
                         let (category, source) = match record {
                             Record::Declaration {
@@ -441,9 +443,7 @@ impl Content<'_> {
                         Ok(())
                     })?;
                 self.units = retained;
-                if self.registry >= crate::v2::snapshot::transport::REGISTRY
-                    && !blob_names.is_empty()
-                {
+                if collect_sources && (packed || !blob_names.is_empty()) {
                     self.source = Some(crate::v2::summary::Source::Blobs(blob_names));
                 }
             }
@@ -463,15 +463,20 @@ impl Content<'_> {
         Ok(checks)
     }
 
-    fn retain_reference_source(&mut self, kind: FrameType, bytes: &[u8]) {
+    fn retain_reference_source(
+        &mut self,
+        kind: FrameType,
+        bytes: &[u8],
+    ) -> Result<(), ReadFailure> {
         if self.registry >= crate::v2::snapshot::transport::REGISTRY {
             self.source = crate::v2::summary::reference_source(
                 kind,
                 bytes,
                 self.registry,
-                self.dictionary.terms(),
-            );
+                (self.dictionary.terms(), self.dictionary.prefix),
+            )?;
         }
+        Ok(())
     }
 
     fn local_terms(&self) -> LocalTerms<'_> {
@@ -509,44 +514,34 @@ fn entry_status(admission: &EntryAdmission<bool>, findings: &mut RowFindings) ->
 }
 
 impl RetainedUnits {
-    /// Note the record delivered for member `index`. A refused allocation
-    /// leaves the member unavailable, which the comparison leaves
-    /// unverified.
-    fn observe(&mut self, index: u64, record: &Record<'_>) {
+    /// Retain an occurrence at the member position assigned by the decoder.
+    fn observe(&mut self, index: u64, record: &Record<'_>) -> Result<(), ReadFailure> {
+        use crate::v2::fields::{copy_bytes, push};
         use crate::v2::summary::Occurrence;
-        let at = usize::try_from(index).unwrap_or(usize::MAX);
+
+        let at = usize::try_from(index).map_err(|_| ReadFailure::ForwardInputTooLong)?;
         let entry = match record {
-            Record::Unit { name, bytes } => {
-                let mut body = Vec::new();
-                if body.try_reserve_exact(bytes.len()).is_ok() {
-                    body.extend_from_slice(bytes);
-                    (
-                        Occurrence::Verified {
-                            digest: name.digest,
-                            length: name.length,
-                        },
-                        body,
-                    )
-                } else {
-                    (Occurrence::Unavailable, Vec::new())
-                }
-            }
+            Record::Unit { name, bytes } => (
+                Occurrence::Verified {
+                    digest: name.digest,
+                    length: name.length,
+                },
+                copy_bytes(bytes)?,
+            ),
             Record::UnitMismatch(_) => (Occurrence::Unavailable, Vec::new()),
             Record::Declaration { kind, .. }
                 if self.packed && matches!(kind, FrameType::Recipe | FrameType::Value) =>
             {
                 (Occurrence::Ineligible, Vec::new())
             }
-            Record::Declaration { .. } => return,
+            Record::Declaration { .. } => return Ok(()),
         };
         while self.members.len() < at {
-            if self.members.try_reserve(1).is_err() {
-                return;
-            }
-            self.members.push((Occurrence::Unavailable, Vec::new()));
+            push(&mut self.members, (Occurrence::Unavailable, Vec::new()))?;
         }
-        if self.members.len() == at && self.members.try_reserve(1).is_ok() {
-            self.members.push(entry);
+        if self.members.len() == at {
+            push(&mut self.members, entry)?;
         }
+        Ok(())
     }
 }

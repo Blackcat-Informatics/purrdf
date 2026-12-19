@@ -34,6 +34,7 @@ pub struct FrameFoldResult {
     pub(in crate::v2) closing_index: bool,
     pub(super) authenticated: u64,
     pub(super) skipped_rebuilds: Vec<Option<u64>>,
+    pub(super) selection: Option<super::selection::FrameSelection>,
     /// Segment ordinal, counted from the first segment the stream reads; see
     /// [`Stream::starting_at`](crate::v2::forward::Stream::starting_at).
     pub segment: u64,
@@ -296,6 +297,8 @@ impl FrameFoldResult {
             findings: self.findings,
             signatures,
             skipped_rebuilds,
+            // Selection consumes the original settlement, never a report copy.
+            selection: None,
         })
     }
     pub(in crate::v2) const fn key(&self) -> (u64, u64) {

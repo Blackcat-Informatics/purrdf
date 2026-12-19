@@ -63,6 +63,7 @@ mod resync;
 mod sealing;
 mod state;
 mod substrings;
+pub(super) mod summary_read;
 mod work;
 
 pub use substrings::{
@@ -397,6 +398,7 @@ pub struct RdfGraph<'a> {
     frame_content_observations: Vec<(usize, FrameRecordFinding)>,
     pub(super) summaries: Vec<super::summary::SummaryEvidence<'a>>,
     substrings: Option<Box<substrings::Substrings<'a>>>,
+    summary_rows: Option<Vec<summary_read::SummaryRow>>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -948,6 +950,7 @@ fn evaluate_bundle<'a>(
 #[derive(Default)]
 struct InitialReadEvidence<'a> {
     substrings: bool,
+    summary_rows: bool,
     first_item_bytes: Option<usize>,
     recovery: Option<(FileFinding, CandidateRefusal)>,
     source_failure: Option<SourceReadFailure>,
@@ -1456,6 +1459,7 @@ fn read_whole_graph<'a>(
             .with_append_extension(evidence.append_extension)
             .with_closing_read(evidence.closing_read)
             .with_substrings(evidence.substrings)?
+            .with_summary_rows(evidence.summary_rows)
             .recover_initial(error, None, evidence)
             .map(ReadGraph::Second);
         }
@@ -1503,6 +1507,7 @@ fn read_whole_graph<'a>(
             .with_append_extension(evidence.append_extension)
             .with_closing_read(evidence.closing_read)
             .with_substrings(evidence.substrings)?
+            .with_summary_rows(evidence.summary_rows)
             .read_first(opener, generation, evidence)
             .map(ReadGraph::Second)
         }
@@ -3179,6 +3184,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
         } else {
             self.graph.substrings = None;
+            self.graph.summary_rows = None;
         }
         Ok(self.graph)
     }
@@ -3836,24 +3842,20 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             // A recognized parity frame remains not_content despite wire damage.
             let usable = kind == Some(FrameType::Parity) || (covered && link != LinkState::Broken);
             self.graph.ordinary_folds[wire] = Some(usable && self.graph.left_out == left_out);
-            // A frame the reader cannot vouch for stands for unknown rows.
-            let fact = if covered {
-                super::summary::Fact::of(
+            if segment.registry >= super::snapshot::transport::REGISTRY {
+                let fact = super::summary::Fact::of(
                     kind,
                     kind.is_none(),
                     usable && self.graph.left_out == left_out,
-                )
-            } else {
-                super::summary::Fact::UNKNOWN
-            };
-            let at = segment.summary_store.len();
-            segment
-                .summary_store
-                .frame(at, fact)
-                .map_err(|error| ReadError {
-                    offset,
-                    failure: error.into(),
-                })?;
+                );
+                segment
+                    .summary_store
+                    .frame(ordinal, self.graph.frame_wire[wire].class, fact)
+                    .map_err(|error| ReadError {
+                        offset,
+                        failure: error.into(),
+                    })?;
+            }
             if self.graph.left_out != left_out || link == LinkState::Broken {
                 segment.state_run = None;
             }
@@ -4230,7 +4232,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             | FrameType::ReifierBindings
             | FrameType::Annotations
             | FrameType::EmptyGraphs => {
-                self.observe_rows(checked, offset, position, segment)?;
+                self.observe_rows(checked, Some(frame), (offset, position), segment)?;
             }
             FrameType::Bindings | FrameType::Suppress => {
                 let bytes = verified_payload(checked.frame.payload.state)?;
@@ -4512,9 +4514,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         if segment.registry.get() < super::snapshot::transport::REGISTRY.get() {
             return Ok(());
         }
-        if let Some(source) =
-            super::summary::reference_source(kind, payload, segment.registry, &segment.dictionary)
-        {
+        if let Some(source) = super::summary::reference_source(
+            kind,
+            payload,
+            segment.registry,
+            (&segment.dictionary, None),
+        )? {
             segment.summary_store.retain_source(position, source)?;
         }
         Ok(())
@@ -4576,8 +4581,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             &entries,
             &payload,
             outcome,
-            &self.graph.rdf,
-            &segment.dictionary,
+            (&segment.dictionary, &self.graph.rdf, None),
         )?;
         // An admitted summary uses direct storage. A verified owned payload
         // here came from zstd, so retain its exact stored bytes and release the
@@ -4602,8 +4606,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     fn observe_rows(
         &mut self,
         mut checked: SegmentFrame<'_>,
-        offset: usize,
-        position: u64,
+        clear_frame: Option<FrameEnvelope<'_>>,
+        (offset, position): (usize, u64),
         segment: &mut Segment<'_>,
     ) -> Result<(), ReadFailure> {
         let decoded = match checked.rows.take() {
@@ -4639,6 +4643,19 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             Err(failure) => return Err(failure),
         };
+        if let (Some(frame), Some(rows)) = (clear_frame, &mut self.graph.summary_rows) {
+            super::fields::push(
+                rows,
+                summary_read::SummaryRow {
+                    segment: segment.file_ordinal,
+                    position,
+                    offset: offset as u64,
+                    count: decoded.rows.len() as u64,
+                    kind: checked.frame.kind.ok_or(ReadFailure::MissingContent)?,
+                    reference: frame.payload_wire(segment.registry).reference_position(),
+                },
+            )?;
+        }
         if self.source_failure.is_none() {
             segment.labelling.rows_or_entries(decoded.rows.len());
         }

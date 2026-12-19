@@ -36,7 +36,8 @@ use super::{MalformedReason, REGISTRY_VERSION, WireError};
 
 pub use compare::SummaryClaim;
 pub(super) use compare::{
-    Fact, Occurrence, Store, Units, compare, compare_string_index_frame, compare_summary_frame,
+    ComparedSummary, Fact, Occurrence, Store, Units, compare, compare_string_index_frame,
+    compare_summary_frame,
 };
 pub(super) use evidence::authorize_prefixes;
 pub(super) use evidence::{EvidenceEntries, MembershipPayload};
@@ -170,7 +171,7 @@ pub(in crate::v2) fn entries(payload: &[u8], registry: NonZeroU64) -> Result<Ent
         let at = fields.offset();
         let length = fields.array()?;
         let known = registry.get() <= REGISTRY_VERSION;
-        if known && length != 3 {
+        if length == 0 || (known && length != 3) {
             return Err(error(MalformedReason::WrongLength, at));
         }
         let at_kind = fields.offset();
@@ -220,7 +221,7 @@ struct Endpoint {
 
 /// A typed value of a kind a range compares: false precedes true, numbers
 /// compare numerically and times by seconds then nanoseconds.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd)]
 pub(in crate::v2) enum Typed {
     Boolean(bool),
     Unsigned(u64),
@@ -510,6 +511,15 @@ mod tests {
             Err(MalformedReason::UnregisteredValue)
         );
         assert!(later(&list(&[kind])));
+        // The following item cannot supply a missing kind to an empty entry.
+        let empty_entry = [0x82, 0x80, 3];
+        for registry in [THREE, FOUR] {
+            assert_eq!(
+                admit(&empty_entry, registry),
+                Err(MalformedReason::WrongLength)
+            );
+        }
+
         let mut short = unsigned_range();
         short[0] = 0x82;
         assert_eq!(

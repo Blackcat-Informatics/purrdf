@@ -12,7 +12,7 @@ use std::{borrow::Cow, collections::TryReserveError};
 
 use super::compare::{Outcome, present};
 use super::{Entries, Typed};
-use crate::v2::rdf::{RdfFold, SegmentDictionary, Term};
+use crate::v2::rdf::{RdfFold, SegmentDictionary, Term, dictionary::DictionaryPrefix};
 use crate::v2::summary::{MEMBERSHIP, TermKey, VALUE_RANGE, datatype};
 use crate::v2::{DIGEST_LENGTH, FrameSignatures, ReadError, ReadFailure, SegmentCheckError};
 use crate::v2::{SummaryBound, SummaryClaim};
@@ -21,7 +21,7 @@ use crate::v2::{SummaryBound, SummaryClaim};
 const EXCLUSION_ATTESTED: u64 = 2;
 
 /// The value range of an admitted summary, with the predicate it names.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct RangeEvidence {
     /// The predicate IRI, when the segment defines it as one.
     predicate: Option<String>,
@@ -33,7 +33,7 @@ struct RangeEvidence {
 }
 
 /// The membership filter of an admitted summary.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct MembershipEvidence {
     bits: u64,
     hashes: u64,
@@ -89,6 +89,7 @@ impl<'a> MembershipPayload<'a> {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::v2) struct EvidenceEntries {
     range: Option<RangeEvidence>,
     membership: Option<MembershipEvidence>,
@@ -99,14 +100,13 @@ impl EvidenceEntries {
         entries: &Entries<'_>,
         payload: &[u8],
         outcome: Outcome,
-        fold: &RdfFold,
-        dictionary: &SegmentDictionary,
+        (dictionary, fold, prefix): (&SegmentDictionary, &RdfFold, Option<DictionaryPrefix<'_>>),
     ) -> Result<Self, TryReserveError> {
         let range = match (entries.range.as_ref(), outcome.range) {
             (Some(entry), Some(claim)) => {
                 let predicate = match dictionary
-                    .readable_term(entry.predicate)
-                    .and_then(|term| fold.term(term))
+                    .readable_after(entry.predicate, prefix)
+                    .and_then(|term| fold.term_after(term, prefix.map(|part| part.fold)))
                 {
                     Some(Term::Iri(text)) => {
                         let mut predicate = String::new();

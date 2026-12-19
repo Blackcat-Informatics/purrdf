@@ -41,6 +41,7 @@ use super::result::{
     Observation, OpaqueReason, PayloadVerdict, PointChanges, RecoveryFinding, ResultCursor,
 };
 use super::sealing::{self, Seals};
+use super::selection::{Capture, FrameSelection};
 use super::storage::{Finding as StorageFinding, Storage};
 use super::wire::{FrameCapture, InputItem, InputStep, Predecessors};
 use super::{
@@ -49,6 +50,7 @@ use super::{
 };
 
 mod dispatch_report;
+mod end_output;
 mod frame;
 mod segment_frame;
 use super::work::ForwardWork;
@@ -492,6 +494,7 @@ struct Context<'keys> {
     visibility: VisibilityProgress,
     signatures: Arc<SignatureInputs<'keys>>,
     work: ForwardWork<'keys>,
+    selection: Capture,
 }
 
 #[derive(Debug)]
@@ -733,6 +736,7 @@ pub(super) enum EndEvent {
 pub(super) struct EndOutput<'a> {
     deliver: &'a mut dyn FnMut(EndEvent),
     project_storage: bool,
+    selection: Capture,
     end: bool,
     /// The input ends here by declaration: no source failed and no item is
     /// torn or incomplete.
@@ -740,44 +744,6 @@ pub(super) struct EndOutput<'a> {
     /// What the projection of the point spent from a copy of the live
     /// credit, for a stream that adopts the projection.
     spent: Option<Spent>,
-}
-
-impl<'a> EndOutput<'a> {
-    pub(super) fn new(deliver: &'a mut dyn FnMut(EndEvent)) -> Self {
-        Self::at_point(true, deliver)
-    }
-
-    fn at_point(end: bool, deliver: &'a mut dyn FnMut(EndEvent)) -> Self {
-        Self {
-            deliver,
-            project_storage: true,
-            end,
-            declared: false,
-            spent: None,
-        }
-    }
-
-    fn nested(&mut self, project_storage: bool) -> EndOutput<'_> {
-        EndOutput {
-            deliver: self.deliver,
-            project_storage: self.project_storage && project_storage,
-            end: self.end,
-            declared: self.declared,
-            spent: None,
-        }
-    }
-
-    fn storage(&mut self, finding: StorageFinding) {
-        if self.project_storage {
-            (self.deliver)(EndEvent::Storage(finding));
-        }
-    }
-
-    fn uncommitted_tail(&mut self, segment: u64, chain: &Chain) {
-        if let Some(tail) = chain.tail() {
-            (self.deliver)(EndEvent::UncommittedTail(segment, tail));
-        }
-    }
 }
 
 fn segment_progress(
@@ -863,8 +829,10 @@ impl<'a> EndExtent<'a> {
 impl EndChain<'_> {
     /// Keep the rows and unit occurrences the frame just checked
     /// contributed, for the comparison of a later index.
-    fn retain_comparison_inputs(&mut self, ordinary: u64) -> Result<(), ReadFailure> {
+    fn retain_comparison_inputs(&mut self, ordinary: u64) -> Result<Option<u64>, ReadFailure> {
+        let mut count = None;
         if let Some((rows, scope)) = self.content.take_rows() {
+            count = Some(rows.len() as u64);
             self.summary_store
                 .retain_rows(ordinary, rows, scope)
                 .map_err(ReadFailure::from)?;
@@ -876,10 +844,10 @@ impl EndChain<'_> {
         }
         if let Some(units) = self.content.take_units() {
             self.summary_store
-                .retain_unit_frame(ordinary, units.packed, &units.members)
+                .retain_unit_frame(ordinary, units.packed, units.members)
                 .map_err(ReadFailure::from)?;
         }
-        Ok(())
+        Ok(count)
     }
 
     fn project_progress(&self, output: &mut EndOutput<'_>, damage: Option<Tail>) {
@@ -1255,6 +1223,7 @@ impl EndChain<'_> {
             authenticates,
         );
         let mut pending_key = None;
+        let mut selection = None;
         let mut suppression = kind == Some(FrameType::Suppress);
         if fold == FrameFold::Folded
             && let (Some(kind), Some(bytes)) = (kind, decoded)
@@ -1310,7 +1279,11 @@ impl EndChain<'_> {
             };
             match result {
                 Ok(Some(mut checks)) => {
-                    self.retain_comparison_inputs(ordinary)?;
+                    let count = self.retain_comparison_inputs(ordinary)?;
+                    if budget.output.selection == Capture::Summary {
+                        selection =
+                            FrameSelection::rows(kind, ordinary, count, &envelope, self.registry);
+                    }
                     skipped_rebuilds = findings.retain_content(&mut checks);
                 }
                 Ok(None) => {}
@@ -1360,7 +1333,7 @@ impl EndChain<'_> {
             match kind {
                 Some(FrameType::Summary) => {
                     let (dictionary, store) = self.content.comparison_context();
-                    if let Some(claims) = crate::v2::summary::compare_summary_frame(
+                    if let Some(compared) = crate::v2::summary::compare_summary_frame(
                         &mut self.summary_store,
                         envelope.read_field(FrameField::Content),
                         payload,
@@ -1371,8 +1344,16 @@ impl EndChain<'_> {
                             self.content.comparison_prefix(),
                             self.registry,
                         ),
+                        budget.output.selection == Capture::Summary,
                     )? {
-                        findings.summary_claims = claims;
+                        findings.summary_claims = compared.claims;
+                        selection = FrameSelection::summary(
+                            compared.selection,
+                            ordinary,
+                            link.effective_identifier,
+                            &envelope,
+                            self.registry,
+                        )?;
                     }
                 }
                 Some(FrameType::SourceIndex) => {
@@ -1412,6 +1393,7 @@ impl EndChain<'_> {
             self.summary_store
                 .frame(
                     ordinary,
+                    class,
                     crate::v2::summary::Fact::of(kind, kind.is_none(), usable),
                 )
                 .map_err(ReadFailure::from)?;
@@ -1469,6 +1451,7 @@ impl EndChain<'_> {
             findings,
             signatures: signature_checks,
             skipped_rebuilds,
+            selection,
         };
         if armed {
             self.carrier.arm(result.clone());
@@ -1812,6 +1795,7 @@ impl<'keys> Stream<'keys> {
                 visibility: VisibilityProgress::default(),
                 signatures,
                 work,
+                selection: Capture::None,
             },
             stop: None,
             feed_failed: false,
@@ -2735,6 +2719,7 @@ impl<'keys> Stream<'keys> {
                 );
                 projection.origin = self.origin;
                 projection.context.failures = self.context.failures.try_clone()?;
+                projection.context.selection = output.selection;
                 projection.context.payload = budget.clone();
                 projection.context.formed = self.context.formed.clone();
                 projection.context.values = self.context.values.suffix();
@@ -3156,6 +3141,10 @@ impl<'keys> Stream<'keys> {
 
     pub(super) const fn has_legacy_input(&self) -> bool {
         self.legacy.is_some()
+    }
+
+    pub(super) const fn capture_selection(&mut self, capture: Capture) {
+        self.context.selection = capture;
     }
 
     pub(super) const fn omit_legacy_bytes(&mut self) {

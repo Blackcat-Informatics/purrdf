@@ -181,18 +181,29 @@ fn judge(file: &[u8]) -> Verdict {
     }
 }
 
-/// Whether the one frame of a file passes the framing test (P1 section 6.7).
+/// Whether the last fixture frame passes the framing test (P1 section 6.7).
 fn passes_framing(file: &[u8]) -> bool {
     let opener = Item::first(file).unwrap().unwrap();
     let header = Header::decode(opener).unwrap();
-    Item::first(&file[opener.bytes().len()..])
-        .unwrap()
-        .unwrap()
-        .passes_framing_test(
-            Some((header.registry_version(), &header.identifier().unwrap())),
-            None,
-        )
-        .unwrap()
+    let registry = header.registry_version();
+    let mut predecessor = header.identifier().unwrap();
+    let mut frames = &file[opener.bytes().len()..];
+    loop {
+        let item = Item::first(frames).unwrap().unwrap();
+        frames = &frames[item.bytes().len()..];
+        if frames.is_empty() {
+            return item
+                .passes_framing_test(Some((registry, &predecessor)), None)
+                .unwrap();
+        }
+        predecessor = item
+            .frame()
+            .unwrap()
+            .unwrap()
+            .check_link(&predecessor, None, registry)
+            .effective_identifier
+            .unwrap();
+    }
 }
 
 fn clean(graph: &RdfGraph<'_>) -> bool {

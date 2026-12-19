@@ -86,6 +86,7 @@ mod rows;
 mod sealing;
 pub use sealing::{SealFinding, SealNotice};
 mod secure;
+pub(super) mod selection;
 mod session;
 mod storage;
 mod walk;
