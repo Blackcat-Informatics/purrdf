@@ -74,6 +74,7 @@ _GTS_EXPORTS = (
     "GtsExportResult",
     "gts_from_quads",
     "select_gts_summaries",
+    "select_gts_source_index",
     "probe_gts_substrings",
     "gts_from_rdf12_bytes",
     "compile_gts_native",

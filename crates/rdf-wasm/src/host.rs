@@ -21,7 +21,7 @@ use wasm_bindgen::prelude::*;
 pub(crate) enum ByteCaptureError {
     Host(JsValue),
     Length,
-    Limit { maximum: usize },
+    Limit { maximum: usize, actual: usize },
     Storage(StorageError),
 }
 
@@ -44,7 +44,10 @@ impl CapturedBytes {
         // The finite integral nonnegative length is bounded by u32::MAX.
         let length = length as u32 as usize;
         if length > maximum {
-            return Err(ByteCaptureError::Limit { maximum });
+            return Err(ByteCaptureError::Limit {
+                maximum,
+                actual: length,
+            });
         }
         let mut admission = Ceiling(maximum);
         let mut bytes = Vec::new();
@@ -153,7 +156,9 @@ impl purrdf_hash::error::StructuredError for ByteCaptureError {
         // is representable here.
         Host(_thrown) => "byte-capture-host" {},
         Length => "byte-capture-length" {},
-        Limit { maximum } => "byte-capture-limit" { "maximum" => ByteCount(*maximum as u128) },
+        Limit { maximum, actual } => "byte-capture-limit" {
+            "maximum" => ByteCount(*maximum as u128), "actual" => ByteCount(*actual as u128)
+        },
         Storage(cause) => "byte-capture-storage" { "cause" => Cause(cause) },
     }
 }

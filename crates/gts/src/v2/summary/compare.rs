@@ -671,6 +671,7 @@ pub(in crate::v2) fn compare(
         prefix: prefix.map(|prefix| prefix.fold),
         known: core::mem::take(&mut store.digests),
         base: store.base.map(|base| &base.digests),
+        borrowed_languages: None,
         pending: Vec::new(),
     };
     let mut range = entries
@@ -926,6 +927,7 @@ pub(super) struct Digests<'a> {
     prefix: Option<&'a RdfFold>,
     known: DigestCache,
     base: Option<&'a DigestCache>,
+    borrowed_languages: Option<FastMap<&'a str, [u8; 32]>>,
     pending: Vec<(TermId, bool)>,
 }
 
@@ -936,8 +938,15 @@ impl<'a> Digests<'a> {
             prefix,
             known: DigestCache::default(),
             base: None,
+            borrowed_languages: None,
             pending: Vec::new(),
         }
+    }
+
+    pub(super) fn external(fold: &'a RdfFold) -> Self {
+        let mut digests = Self::new(fold, None);
+        digests.borrowed_languages = Some(FastMap::default());
+        digests
     }
 
     pub(super) fn of(&mut self, term: TermId) -> Result<[u8; 32], ComparisonError> {
@@ -992,7 +1001,16 @@ impl<'a> Digests<'a> {
         Ok(digest)
     }
 
-    fn language(&mut self, text: &str) -> Result<[u8; 32], TryReserveError> {
+    fn language(&mut self, text: &'a str) -> Result<[u8; 32], TryReserveError> {
+        if let Some(languages) = &mut self.borrowed_languages {
+            if let Some(&digest) = languages.get(text) {
+                return Ok(digest);
+            }
+            let digest = annotation_digest(text);
+            languages.try_reserve(1)?;
+            languages.insert(text, digest);
+            return Ok(digest);
+        }
         if let Some(digest) = self
             .known
             .languages
@@ -1010,7 +1028,7 @@ impl<'a> Digests<'a> {
         Ok(digest)
     }
 
-    fn compute(&mut self, term: &Term<'_>) -> Result<[u8; 32], ComparisonError> {
+    fn compute(&mut self, term: &'a Term<'_>) -> Result<[u8; 32], ComparisonError> {
         Ok(match term {
             Term::Iri(text) => TermKey::Iri(text).digest(),
             Term::Blank { label, .. } => TermKey::Blank(label).digest(),

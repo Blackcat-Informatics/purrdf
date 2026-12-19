@@ -20,7 +20,7 @@ fn capture_error(error: host::ByteCaptureError, operation: Operation) -> JsValue
             ),
             operation.byte_length_code(),
         ),
-        host::ByteCaptureError::Limit { maximum } => {
+        host::ByteCaptureError::Limit { maximum, .. } => {
             operation::native_diagnostic_to_js(purrdf_core::RdfDiagnostic::error(
                 operation.input_limit_code(),
                 format!(

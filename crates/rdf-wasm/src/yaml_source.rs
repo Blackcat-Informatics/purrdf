@@ -52,7 +52,7 @@ fn capture(
             "YAML source buffer byte length exceeds the portable unsigned range",
             "yaml-source-byte-length",
         ),
-        host::ByteCaptureError::Limit { maximum } => source_error(
+        host::ByteCaptureError::Limit { maximum, .. } => source_error(
             YamlError::Limit {
                 resource,
                 limit: maximum,

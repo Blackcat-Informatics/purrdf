@@ -21,14 +21,14 @@ const empty = new Bytes(0);
 // The returned fixed-length view retains the buffer without copying its bytes.
 export function captureBytes(value) {
   if (apply(tag, value, []) !== "Uint8Array") {
-    throw new TypeError("YAML source buffers must be Uint8Array values");
+    throw new TypeError("Source buffers must be Uint8Array values");
   }
   const backing = apply(buffer, value, []);
   // This intrinsic accepts ArrayBuffer only, explicitly refusing shared storage.
   try {
     apply(arrayBufferLength, backing, []);
   } catch (cause) {
-    throw new TypeError("YAML source buffers require non-shared ArrayBuffer storage", { cause });
+    throw new TypeError("Source buffers require non-shared ArrayBuffer storage", { cause });
   }
   // Validate detached or out-of-bounds views without changing any caller bytes.
   apply(set, value, [empty]);
@@ -54,7 +54,7 @@ export function byteLength(value) {
 
 export function copyBytes(source, destination) {
   if (apply(length, source, []) !== apply(length, destination, [])) {
-    throw new TypeError("YAML source buffer changed before its admitted copy");
+    throw new TypeError("Source buffer changed before its admitted copy");
   }
   apply(set, destination, [source]);
 }

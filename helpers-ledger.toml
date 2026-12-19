@@ -4690,3 +4690,23 @@ kind = "shim"
 criterion = "layering"
 anchor = "vector_lane::vector_lane::error::LaneError::io"
 reason = "The community engines lane and the vector lane are separate tools in separate crates with no dependency between them. Each error type carries its own context and source, and a shared constructor would need a crate both lanes depend on, which neither has."
+
+[[distinct]]
+members = [
+    "purrdf_gts::v2::read::adjacency_sources::AdjacencySourceRead::select",
+    "purrdf_gts::v2::read::statement_sources::StatementSourceRead::select",
+]
+kind = "body"
+criterion = "b"
+anchor = "purrdf_gts::v2::read::adjacency_sources::AdjacencySourceRead::select"
+reason = "Both entry points reuse the source index selector, with distinct typed probes for graph adjacency and statement metadata. The probe types preserve their respective key grammars and term validation."
+
+[[distinct]]
+members = [
+    "purrdf_envelope_probe::CountingSink::write",
+    "purrdf_gts::v2::summary::source_compare::SuppressionTupleBytes::write",
+]
+kind = "body"
+criterion = "b"
+anchor = "purrdf_envelope_probe::CountingSink"
+reason = "The envelope probe measures bytes independently of the serializer it checks. The GTS suppression counter measures a bounded tuple through the production encoder for source probe admission."
