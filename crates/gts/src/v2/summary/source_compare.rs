@@ -277,6 +277,39 @@ impl StatementKey<'_> {
     }
 }
 
+/// The fields of a revision one adjacency posting.
+pub(in crate::v2) enum AdjacencyKey<'a> {
+    Outgoing(&'a [u8], &'a [u8; DIGEST_LENGTH], &'a [u8; DIGEST_LENGTH]),
+    Incoming(&'a [u8], &'a [u8; DIGEST_LENGTH], &'a [u8; DIGEST_LENGTH]),
+    Predicate(&'a [u8], &'a [u8; DIGEST_LENGTH]),
+    EmptyGraph(&'a [u8; DIGEST_LENGTH]),
+}
+
+impl AdjacencyKey<'_> {
+    pub(in crate::v2) fn digest(self) -> [u8; DIGEST_LENGTH] {
+        match self {
+            Self::Outgoing(graph, predicate, subject) => tuple_key(&[
+                Part::Text("out"),
+                Part::Bytes(graph),
+                Part::Bytes(predicate),
+                Part::Bytes(subject),
+            ]),
+            Self::Incoming(graph, predicate, object) => tuple_key(&[
+                Part::Text("in"),
+                Part::Bytes(graph),
+                Part::Bytes(predicate),
+                Part::Bytes(object),
+            ]),
+            Self::Predicate(graph, predicate) => tuple_key(&[
+                Part::Text("pred"),
+                Part::Bytes(graph),
+                Part::Bytes(predicate),
+            ]),
+            Self::EmptyGraph(graph) => tuple_key(&[Part::Text("empty"), Part::Bytes(graph)]),
+        }
+    }
+}
+
 /// Admit the reachable external term definitions before hashing them (P7-78c).
 pub(in crate::v2) fn external_term_digests<const N: usize>(
     fold: &RdfFold,
@@ -561,7 +594,7 @@ impl Derivation<'_, '_> {
                 (ADJACENCY, Line::EmptyGraph(graph)) => {
                     let graph = self.digest(graph)?;
                     self.push(
-                        &tuple_key(&[Part::Text("empty"), Part::Bytes(&graph)]),
+                        &AdjacencyKey::EmptyGraph(&graph).digest(),
                         position,
                         ordinal,
                     )?;
@@ -583,27 +616,13 @@ impl Derivation<'_, '_> {
                         Line::EmptyGraph(_) => return Err(Unavailable),
                     };
                     let graph = self.graph(graph)?;
-                    for (tag, other) in [("out", subject), ("in", object)] {
-                        self.push(
-                            &tuple_key(&[
-                                Part::Text(tag),
-                                Part::Bytes(&graph),
-                                Part::Bytes(&predicate),
-                                Part::Bytes(&other),
-                            ]),
-                            position,
-                            ordinal,
-                        )?;
+                    for key in [
+                        AdjacencyKey::Outgoing(&graph, &predicate, &subject),
+                        AdjacencyKey::Incoming(&graph, &predicate, &object),
+                        AdjacencyKey::Predicate(&graph, &predicate),
+                    ] {
+                        self.push(&key.digest(), position, ordinal)?;
                     }
-                    self.push(
-                        &tuple_key(&[
-                            Part::Text("pred"),
-                            Part::Bytes(&graph),
-                            Part::Bytes(&predicate),
-                        ]),
-                        position,
-                        ordinal,
-                    )?;
                 }
                 _ => {}
             }

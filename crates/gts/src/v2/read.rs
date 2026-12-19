@@ -53,6 +53,7 @@ mod orphan;
 mod outcome;
 mod own_segment;
 pub(super) use orphan::read_for_orphan_close;
+pub(super) mod adjacency_sources;
 pub(super) mod binding_sources;
 mod references;
 pub(in crate::v2) mod report_file;

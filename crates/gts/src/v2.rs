@@ -78,6 +78,7 @@ pub use rdf::{
     LiteralValue, RdfFold, RowDisposition, RowFindings, SegmentDictionary, Term, TermId, ValueName,
     ValueStore,
 };
+pub use read::adjacency_sources::{AdjacencySourceProbe, AdjacencySourceRead};
 pub use read::binding_sources::{
     BindingSourceIndex, BindingSourcePlan, BindingSourceProbe, BindingSourceRead, SourceDecision,
     SourceIndexEntry, SourcePlan,

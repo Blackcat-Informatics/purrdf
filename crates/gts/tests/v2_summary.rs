@@ -3656,6 +3656,287 @@ fn suppression_source_probes_select_the_frozen_entries() {
     assert_eq!(scan.decision, SourceDecision::Scan);
 }
 
+/// The frozen adjacency index preserves the four dense ordinals and indexes
+/// projected reifier bindings and annotations along with ordinary quads.
+#[test]
+fn adjacency_source_probes_select_the_frozen_edges() {
+    use purrdf_gts::v2::{
+        AdjacencySourceProbe, AdjacencySourceRead, HeldKey, Line, RdfFold, SignatureInputs,
+        SourceDecision, Term,
+    };
+    use purrdf_hash::hex::{decode, decode_32};
+    use purrdf_iri::vocab::rdf;
+
+    let data = json::read(include_str!("fixtures/v2/P5/source-index.json")).unwrap();
+    let case = data["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["label"].as_str() == Some("all-families"))
+        .unwrap();
+    let author = &case["read"]["held_keys"][0];
+    let key_id = decode_32(author[0].as_str().unwrap()).unwrap();
+    let public_key = decode(author[2].as_str().unwrap()).unwrap();
+    let signatures = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            key_id,
+            algorithm: author[1].as_u64().unwrap(),
+            public_key: &public_key,
+        }],
+    );
+    let frozen = case["result"]["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|plan| plan["item"].as_u64() == Some(12))
+        .unwrap();
+    let dense: Vec<_> = frozen["plan"][3]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| [pair[0].as_u64().unwrap(), pair[1].as_u64().unwrap()])
+        .collect();
+    assert_eq!(dense, [[1, 0], [1, 1], [1, 2], [1, 3]]);
+    let predicate_digest = decode_32(frozen["test"][2].as_str().unwrap()).unwrap();
+    let subject_digest = decode_32(frozen["test"][3].as_str().unwrap()).unwrap();
+
+    let ReadGraph::Second(graph) = read(SOURCE_ALL, ReadCapacity::default()).unwrap() else {
+        panic!("the fixture is a generation two file");
+    };
+    let mut fold = graph.rdf;
+    let (subject, predicate) = fold
+        .lines()
+        .find_map(|line| match line {
+            Line::Quad([subject, predicate, _], None) => {
+                let (Some(Term::Iri(s)), Some(Term::Iri(p))) =
+                    (fold.term(subject), fold.term(predicate))
+                else {
+                    return None;
+                };
+                (TermKey::Iri(s).digest() == subject_digest
+                    && TermKey::Iri(p).digest() == predicate_digest)
+                    .then_some((subject, predicate))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let (reifier, target, reifier_graph) = fold
+        .lines()
+        .find_map(|line| match line {
+            Line::ReifierBinding([reifier, target], graph) => Some((reifier, target, graph)),
+            _ => None,
+        })
+        .unwrap();
+    let (annotated, annotation_predicate, annotation_graph) = fold
+        .lines()
+        .find_map(|line| match line {
+            Line::Annotation([annotated, predicate, _], _, graph) => {
+                Some((annotated, predicate, graph))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let reifies = fold.intern_term(Term::Iri(rdf::REIFIES.into())).unwrap();
+    let unrelated = fold
+        .intern_term(Term::Iri("urn:unrelated-graph".into()))
+        .unwrap();
+    let audience = b"example";
+    let limits = ReadLimits::default();
+    let sources =
+        AdjacencySourceRead::read(SOURCE_ALL, limits, &signatures, None, audience).unwrap();
+    let index = sources.indexes(audience).next().unwrap();
+    assert_eq!(
+        (index.family, index.revision, index.position + 1),
+        (SourceIndexFamily::Adjacency, 1, 12)
+    );
+    assert_eq!(
+        index.identifier,
+        decode_32(frozen["plan"][4][1].as_str().unwrap()).unwrap()
+    );
+    assert_eq!(index.first_frame, frozen["plan"][1].as_u64().unwrap());
+    assert_eq!(index.frame_count, frozen["plan"][2].as_u64().unwrap());
+
+    let outgoing = AdjacencySourceProbe::Outgoing {
+        graph: None,
+        predicate,
+        subject,
+    };
+    let tests: &[(AdjacencySourceProbe, &[[u64; 2]])] = &[
+        (outgoing, &dense),
+        (
+            AdjacencySourceProbe::Incoming {
+                graph: None,
+                predicate,
+                object: subject,
+            },
+            &[],
+        ),
+        (
+            AdjacencySourceProbe::Predicate {
+                graph: None,
+                predicate,
+            },
+            &dense,
+        ),
+        (
+            AdjacencySourceProbe::Outgoing {
+                graph: Some(unrelated),
+                predicate,
+                subject,
+            },
+            &[],
+        ),
+        (
+            AdjacencySourceProbe::Outgoing {
+                graph: reifier_graph,
+                predicate: reifies,
+                subject: reifier,
+            },
+            &[[2, 0]],
+        ),
+        (
+            AdjacencySourceProbe::Incoming {
+                graph: reifier_graph,
+                predicate: reifies,
+                object: target,
+            },
+            &[[2, 0]],
+        ),
+        (
+            AdjacencySourceProbe::Outgoing {
+                graph: annotation_graph,
+                predicate: annotation_predicate,
+                subject: annotated,
+            },
+            &[[3, 0]],
+        ),
+    ];
+    for (probe, expected) in tests {
+        let plan = sources
+            .select(
+                index,
+                audience,
+                &fold,
+                *probe,
+                u64::MAX,
+                expected.len() as u64,
+            )
+            .unwrap();
+        assert_eq!(plan.decision, SourceDecision::Restrict);
+        assert_eq!(plan.locations, *expected);
+        assert_eq!(plan.signer, Some(key_id));
+    }
+
+    for (audience, probe, payload, locations) in [
+        (audience.as_slice(), outgoing, 0, 4),
+        (audience.as_slice(), outgoing, u64::MAX, 3),
+        (b"other".as_slice(), outgoing, u64::MAX, 4),
+        (
+            audience.as_slice(),
+            AdjacencySourceProbe::Predicate {
+                graph: None,
+                predicate: target,
+            },
+            u64::MAX,
+            4,
+        ),
+    ] {
+        let plan = sources
+            .select(index, audience, &fold, probe, payload, locations)
+            .unwrap();
+        assert_eq!(plan.decision, SourceDecision::Scan);
+        assert!(plan.locations.is_empty());
+    }
+    let unbound = sources
+        .select(index, audience, &RdfFold::default(), outgoing, u64::MAX, 4)
+        .unwrap();
+    assert_eq!(unbound.decision, SourceDecision::Scan);
+    let rejected =
+        AdjacencySourceRead::read(SOURCE_OMITTED, limits, &signatures, None, audience).unwrap();
+    let contradicted = rejected.indexes(audience).next().unwrap();
+    let scan = rejected
+        .select(contradicted, audience, &fold, outgoing, u64::MAX, 4)
+        .unwrap();
+    assert_eq!(scan.decision, SourceDecision::Scan);
+}
+
+/// Empty-graph lookup charges exactly one named graph and its key tuple.
+/// A blank label from another segment leaves the entire interval eligible.
+#[test]
+fn adjacency_source_probes_admit_explicit_empty_graphs() {
+    use purrdf_gts::v2::{
+        AdjacencySourceProbe, AdjacencySourceRead, Line, PayloadReuse, RdfFold, SignatureInputs,
+        SourceDecision, Term,
+    };
+    use purrdf_hash::sha2::Sha256;
+
+    let name = format!("urn:{}", "g".repeat(51));
+    let mut fold = RdfFold::default();
+    let graph = fold.intern_term(Term::Iri(name.as_str().into())).unwrap();
+    fold.add_line(Line::EmptyGraph(graph)).unwrap();
+    let mut writer = SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(0, 0)).unwrap();
+    writer.add_rdf(&fold).unwrap();
+    let digest = TermKey::Iri(&name).digest();
+    let tuple = cbor::encode(&Value::Array(vec![
+        Value::from("empty"),
+        Value::Bytes(digest.to_vec()),
+    ]));
+    writer
+        .add_source_index(&SourceIndex {
+            family: SourceIndexFamily::Adjacency,
+            law: SummaryLaw::Candidate,
+            first_frame: 0,
+            frame_count: 2,
+            groups: vec![PostingGroup {
+                key: Sha256::digest(&tuple).to_vec(),
+                position: 1,
+                ordinals: vec![0],
+            }],
+        })
+        .unwrap();
+    writer.add_commit().unwrap();
+    let file = writer.into_inner();
+    let audience = b"example";
+    let signatures = SignatureInputs::default();
+    let source = |decoded_bytes_per_frame| {
+        let mut limits = ReadLimits::default();
+        limits.second_generation.payload.decoded_bytes_per_frame = decoded_bytes_per_frame;
+        AdjacencySourceRead::read(&file, limits, &signatures, None, audience).unwrap()
+    };
+    // The 59-byte IRI definition and 41-byte tuple fit exactly.
+    let exact = source(100);
+    let short = source(99);
+    let select = |source: &AdjacencySourceRead<'_>, fold: &RdfFold, term| {
+        source
+            .select(
+                source.indexes(audience).next().unwrap(),
+                audience,
+                fold,
+                AdjacencySourceProbe::EmptyGraph(term),
+                u64::MAX,
+                1,
+            )
+            .unwrap()
+    };
+    let matched = select(&exact, &fold, graph);
+    assert_eq!(matched.decision, SourceDecision::Order);
+    assert_eq!(matched.locations, [[1, 0]]);
+    assert_eq!(select(&short, &fold, graph).decision, SourceDecision::Scan);
+
+    for (segment, expected) in [(0, SourceDecision::Order), (1, SourceDecision::Scan)] {
+        let blank = fold
+            .intern_term(Term::Blank {
+                segment,
+                label: b"graph".as_slice().into(),
+            })
+            .unwrap();
+        let plan = select(&exact, &fold, blank);
+        assert_eq!(plan.decision, expected);
+        assert!(plan.locations.is_empty());
+    }
+}
+
 /// The source index claim findings of a whole read, by item position.
 fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {

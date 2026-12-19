@@ -63,12 +63,13 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   nothing. A frame decided at the end of the input resolves its term
   identifiers through the settled prefix, so no definition is copied.
 - **Source selection from a whole read.** `BindingSourceRead`,
-  `StatementSourceRead` and `SuppressionSourceRead` retain one directory entry
-  per admitted index of the selected family and borrow its verified posting
-  payload from the immutable image. Probes select occurrences without reading
-  source frame bodies or checking signatures again. External terms admit each
-  reachable definition once against the decoded size and nesting limits,
-  including terms shared across a reifier and graph. The digest walk reuses
+  `StatementSourceRead`, `SuppressionSourceRead` and `AdjacencySourceRead`
+  retain one directory entry per admitted index of the selected family and
+  borrow its verified posting payload from the immutable image. Probes select
+  occurrences without reading source frame bodies or checking signatures again.
+  External term probes admit each reachable definition once against the
+  decoded size and nesting limits, including terms shared across query
+  fields. The digest walk reuses
   component digests and borrows literal annotations from the query. Posting
   comparison and selection share tuple encoders. Suppression tuples stream
   into the digest and the same encoder measures their decoded charge. Only
