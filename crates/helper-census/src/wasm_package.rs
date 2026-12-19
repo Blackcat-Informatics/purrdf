@@ -25,6 +25,14 @@ const CASES: &[(&str, &[&str])] = &[
         &["GTS substring batches preserve BigInt targets and typed host refusals"],
     ),
     (
+        "gts-joined-substrings.test.mjs",
+        &["joined GTS substring columns preserve occurrence order across the WASM boundary"],
+    ),
+    (
+        "gts-substring-plans.test.mjs",
+        &["GTS substring plans enforce the frozen encoded decision grant through WASM"],
+    ),
+    (
         "reasoning-positive-host.test.mjs",
         &["positive world proofs preserve frozen native bytes and retained cause handles"],
     ),

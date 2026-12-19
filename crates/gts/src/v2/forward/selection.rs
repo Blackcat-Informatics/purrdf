@@ -3,6 +3,9 @@
 
 //! Retain selection evidence from settled forward results over an immutable image.
 
+#[cfg(test)]
+mod tests;
+
 use core::num::{NonZeroU64, NonZeroUsize};
 use core::ops::Range;
 use std::borrow::Cow;

@@ -840,6 +840,211 @@ mod tests {
         }
     }
 
+    /// Opening valid sealed records grants no authority to a clear closing index.
+    #[test]
+    fn opening_keys_do_not_authorize_clear_closing_indexes() {
+        use crate::v2::forward::{
+            ArrivalStatus, Event, FrameFold, FrameFoldChange, OpaqueReason, PointChange,
+            ResultCursor, SealNotice, Stream,
+        };
+        use crate::v2::sealing::{SealingInputs, SegmentInput};
+        use crate::v2::{
+            Line, MalformedReason, ReadCapacity, ReadFailure, ReadGraph, ReadLimits,
+            SignatureInputs, Term, Visibility, read_with_inputs,
+        };
+        use purrdf_lex::cbor::{Limits, decode};
+
+        let key_id = [0x36; 32];
+        let key_bytes = [0x4b; 32];
+        let key = SegmentKey::from_bytes(key_bytes);
+        let inputs = |key| SealingInputs::new(&[SegmentInput { id: key_id, key }], &[]).unwrap();
+        let held = inputs(&key_bytes);
+        let denied = inputs(&[0x4c; 32]);
+        let private_iri = "https://example.org/private";
+        let mut private = RdfFold::default();
+        let graph = private.intern_term(Term::Iri(private_iri.into())).unwrap();
+        private.add_line(Line::EmptyGraph(graph)).unwrap();
+        let malformed = FrameFold::Opaque(OpaqueReason::Malformed);
+        let reason = MalformedReason::ForbiddenCombination;
+        let mut next_use = 0;
+        for structural in [false, true] {
+            for index_first in [false, true] {
+                let mut writer = RecipientWriter {
+                    writer: SegmentWriter::open_registry(
+                        Vec::new(),
+                        3,
+                        None,
+                        Some(Box::default()),
+                        None,
+                        None,
+                    )
+                    .unwrap(),
+                    keys: FastMap::default(),
+                    next: 0,
+                };
+                writer.writer.index.as_mut().unwrap().structural = structural;
+                let context = [u8::from(structural), u8::from(index_first)];
+                writer
+                    .add_audience(Audience {
+                        id: key_id,
+                        key: &key,
+                        recipients: &[],
+                        context: &context,
+                    })
+                    .unwrap();
+                if index_first {
+                    writer.writer.append_index([0; 3], None).unwrap();
+                }
+                writer
+                    .add_private_rdf(&key_id, &private, || {
+                        let current = next_use;
+                        next_use += 1;
+                        Ok(current)
+                    })
+                    .unwrap();
+                if !index_first {
+                    writer.writer.append_index([0; 3], None).unwrap();
+                }
+                let bytes = writer.into_inner();
+                for (sealing, opens) in [(Some(&denied), false), (Some(&held), true)] {
+                    let signatures = SignatureInputs::default();
+                    let ReadGraph::Second(graph) =
+                        read_with_inputs(&bytes, ReadLimits::default(), &signatures, sealing)
+                            .unwrap()
+                    else {
+                        panic!("generation two");
+                    };
+                    assert_eq!(
+                        matches!(graph.visibility, Visibility::Complete { .. }),
+                        opens
+                    );
+                    let mut lines = graph.rdf.lines();
+                    if opens {
+                        let Some(Line::EmptyGraph(name)) = lines.next() else {
+                            panic!("the held key opens the private graph");
+                        };
+                        assert!(
+                            matches!(graph.rdf.term(name), Some(Term::Iri(iri)) if iri == private_iri)
+                        );
+                    }
+                    assert_eq!(lines.next(), None);
+                    let mut indexes = graph.frame_wire.iter().filter(|frame| frame.closing_index);
+                    let index = indexes.next().unwrap();
+                    assert!(indexes.next().is_none());
+                    let kind = if structural {
+                        FrameType::StructuralIndex
+                    } else {
+                        FrameType::Index
+                    };
+                    assert_eq!(index.frame_type, Some(kind as u64));
+                    let keys = graph
+                        .frame_wire
+                        .iter()
+                        .find(|frame| frame.frame_type == Some(FrameType::Keys as u64))
+                        .unwrap();
+                    assert_eq!(index.position < keys.position, index_first);
+                    assert_eq!(index.fold, malformed);
+                    assert!(graph.index_checks.is_empty());
+                    let forbidden: Vec<_> = graph
+                        .frame_failures
+                        .iter()
+                        .filter(|finding| {
+                            matches!(finding.failure, ReadFailure::Wire(error) if error.reason == reason)
+                        })
+                        .map(|finding| finding.offset)
+                        .collect();
+                    assert_eq!(forbidden, [index.offset]);
+
+                    let mut stream =
+                        Stream::with_inputs(ReadCapacity::default(), signatures, sealing);
+                    let position = index.position as u64;
+                    let mut arrivals = Vec::new();
+                    let mut index_record = None;
+                    let mut layout = Vec::new();
+                    for chunk in bytes.chunks(1) {
+                        stream
+                            .feed(chunk, |event| match event {
+                                Event::IndexClaim(arrival, claim, _) => {
+                                    assert_eq!(arrival.position, position);
+                                    assert_eq!(arrival.status, ArrivalStatus::Unverified);
+                                    arrivals.push(claim as u8);
+                                }
+                                Event::Fold(frame) | Event::FoldReplaced(frame)
+                                    if frame.position == position =>
+                                {
+                                    index_record = Some(frame);
+                                }
+                                Event::Sealing(notice @ SealNotice::ClearIndexLayout { .. }) => {
+                                    layout.push(notice);
+                                }
+                                _ => {}
+                            })
+                            .unwrap();
+                    }
+                    let claims: &[u8] = match (index_first, structural) {
+                        (false, _) => &[],
+                        (true, false) => &[2, 3, 4, 6, 7],
+                        (true, true) => &[2, 3, 7],
+                    };
+                    assert_eq!(arrivals, claims);
+                    let settled = stream
+                        .result_delta(true, &mut ResultCursor::default(), |change| {
+                            if let FrameFoldChange::Set(frame) = change
+                                && frame.position == position
+                            {
+                                index_record = Some(frame.try_clone().unwrap());
+                            }
+                        })
+                        .unwrap();
+                    for change in settled.iter() {
+                        if let PointChange::Sealing {
+                            notice: notice @ SealNotice::ClearIndexLayout { .. },
+                            present: true,
+                        } = change
+                        {
+                            layout.push(notice);
+                        }
+                    }
+                    assert!(
+                        settled
+                            .iter()
+                            .any(|point| point == PointChange::Visibility(graph.visibility))
+                    );
+                    if index_first {
+                        assert_eq!(
+                            layout,
+                            [SealNotice::ClearIndexLayout {
+                                segment: 0,
+                                canonical_header: None,
+                                earlier_indexes: true,
+                            }]
+                        );
+                    } else {
+                        assert_eq!(layout, []);
+                    }
+
+                    let mut encoded = Vec::new();
+                    index_record
+                        .unwrap()
+                        .write_read_result_with_sealing(None, &[], &layout, &mut encoded)
+                        .unwrap();
+                    let record = decode(&encoded, Limits::default()).unwrap();
+                    let fields = record.as_array().unwrap();
+                    assert_eq!(fields[8], decode(&[0x82, 3, 2], Limits::default()).unwrap());
+                    let [layout_finding] = fields[10].as_array().unwrap().as_slice() else {
+                        panic!("one prohibited-index finding");
+                    };
+                    let finding = layout_finding.as_array().unwrap();
+                    assert_eq!(finding[0], decode(&[7], Limits::default()).unwrap());
+                    assert_eq!(
+                        finding[1],
+                        decode(&[0x82, 2, 10], Limits::default()).unwrap()
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn mandatory_member_index_size_is_refused_without_materializing_its_table() {
         let count = 3_700_000;

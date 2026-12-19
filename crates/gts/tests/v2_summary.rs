@@ -8,6 +8,9 @@
 //! General semantics, refusal and byte identity of the frozen vector run
 //! natively. Each refusal is paired with the neighbouring valid case.
 
+#[path = "v2_summary/collection.rs"]
+mod collection;
+
 use core::num::{NonZeroU64, NonZeroUsize};
 
 use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
@@ -2875,9 +2878,11 @@ fn whole_substrings_scan_the_frozen_compressed_chunk() {
 /// ordered stream can repeat a member and match across several short units.
 #[test]
 fn whole_substrings_join_only_the_supplied_occurrences() {
+    use std::ops::ControlFlow;
+
     use purrdf_gts::v2::{
         FrameCompression, PackMember, ReadLimits, SignatureInputs, SubstringCoverage,
-        SubstringTarget, WholeSubstringRead,
+        SubstringTarget, SubstringVisit, WholeSubstringRead,
     };
 
     let mut writer = writer(0).compressed(FrameCompression::level(3).unwrap());
@@ -2942,6 +2947,14 @@ fn whole_substrings_join_only_the_supplied_occurrences() {
         .unwrap();
     assert_eq!(joined, Some(4));
     assert_eq!(offsets, [0]);
+    let stopped = checked
+        .search_joined_visiting(&[first, second], audience, b"aa", |visit| {
+            assert_eq!(visit, SubstringVisit::Body(2));
+            ControlFlow::Break("scan refused")
+        })
+        .unwrap();
+    assert_eq!(stopped, ControlFlow::Break("scan refused"));
+
     for (targets, requested_audience, literal) in [
         (
             [first, missing, second],
@@ -2963,13 +2976,13 @@ fn whole_substrings_join_only_the_supplied_occurrences() {
     }
 }
 
-/// A stored reference is independently searchable at the referring chunk's
-/// coordinates, and keeping its bytes does not change the recipe rebuild.
+/// A stored reference is searchable at the referring chunk's coordinates
+/// and contributes source bytes at both single-unit and joined boundaries.
 #[test]
 fn whole_substrings_resolve_the_referring_chunk_position() {
     use purrdf_gts::v2::{
         FrameCompression, PayloadReuse, ReadLimits, SignatureInputs, SubstringCoverage,
-        SubstringTarget, WholeSubstringRead,
+        SubstringTarget, ValueName, WholeSubstringRead,
     };
 
     let bytes = vec![b'z'; 1 << 20];
@@ -2978,6 +2991,8 @@ fn whole_substrings_resolve_the_referring_chunk_position() {
         .compressed(FrameCompression::level(3).unwrap());
     let recipe = writer.add_chunked_blob(&bytes, None).unwrap();
     assert!(writer.reuse_counters().unwrap().reused > 0);
+    let clear = b"ya";
+    writer.add_blob(clear, None).unwrap();
     writer.add_commit().unwrap();
     let file = writer.into_inner();
     let audience = b"attachments";
@@ -3018,129 +3033,31 @@ fn whole_substrings_resolve_the_referring_chunk_position() {
         }
     );
     assert_eq!(last, Some(reference.name.length - 3));
-}
 
-/// The pinned FX-114 cases compare the exact occurrence, decision, index,
-/// signer and exact decoded hits under the supplied whole-read inputs.
-#[test]
-fn whole_substrings_follow_the_frozen_unit_plans() {
-    use purrdf_gts::v2::{
-        HeldKey, ReadLimits, SignatureInputs, SubstringCoverage, WholeSubstringRead,
-    };
-    use purrdf_hash::hex;
-    let manifest = json::read(include_str!("fixtures/v2/P5/string-index.json")).unwrap();
-    let audience = b"attachments";
-    let mut count = 0;
-    for case in manifest["cases"].as_array().unwrap() {
-        let label = case["label"].as_str().unwrap();
-        let result = &case["result"];
-        let Some(plans) = result.get("plans").and_then(json::Value::as_array) else {
-            continue;
-        };
-        if label == "stale-recompression" {
-            // The independent-object test covers replacement of the read image.
-            continue;
-        }
-        let file = substring_fixture(case["input_file"].as_str().unwrap());
-        let read = &case["read"];
-        let digest = |value: &json::Value| hex::decode_32(value.as_str().unwrap()).unwrap();
-        let held: Vec<_> = read
-            .get("held_keys")
-            .and_then(json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(|key| {
-                (
-                    digest(&key[0]),
-                    key[1].as_u64().unwrap(),
-                    hex::decode(key[2].as_str().unwrap()).unwrap(),
-                )
-            })
-            .collect();
-        let inputs = SignatureInputs::new(
-            read.get("trusted_keys")
-                .and_then(json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(digest)
-                .collect(),
-            held.iter()
-                .map(|(key_id, algorithm, public_key)| HeldKey {
-                    key_id: *key_id,
-                    algorithm: *algorithm,
-                    public_key,
-                })
-                .collect(),
-        );
-        let mut limits = ReadLimits::default();
-        let capacity = &case["capacity"];
-        let bound = |field: &str| {
-            capacity[field]
-                .as_u64()
-                .unwrap_or_else(|| panic!("{label} has no {field}"))
-        };
-        let payload = &mut limits.second_generation.payload;
-        payload.stored_bytes_per_frame = bound("stored_bytes_per_frame");
-        payload.decoded_bytes_per_frame = bound("decoded_bytes_per_frame");
-        payload.decoded_bytes_per_read = bound("decoded_bytes_per_read");
-        limits.second_generation.items = bound("items_per_read");
-        limits.second_generation.formed_bytes = bound("formed_bytes_per_read");
-        limits.second_generation.rebuilt_bytes = bound("rebuilt_bytes_per_read");
-        limits.work.labelling_units = bound("labelling_units");
-        limits.work.cryptographic_units = bound("cryptographic_units");
-        let checked = WholeSubstringRead::read(file, limits, &inputs, audience).unwrap();
-        let mut targets = Vec::new();
-        for (request, row) in plans.iter().enumerate() {
-            let plan = substring_plan(&row["plan"]);
-            let literal = hex::decode(row["literal_hex"].as_str().unwrap()).unwrap();
-            let limit = row["probe_limit"].as_u64().unwrap();
-            let mut hits = Vec::new();
-            let search = checked
-                .search(plan.target, audience, &literal, limit, |offset| {
-                    hits.push(offset);
-                })
-                .unwrap();
-            assert_eq!(search.plan, plan, "{label} request {request}");
-            let coverage = match (plan.decision, label) {
-                (purrdf_gts::v2::SubstringDecision::Exclude, _) => SubstringCoverage::Excluded,
-                (_, "sealed-target") => SubstringCoverage::Incomplete,
-                _ => SubstringCoverage::Scanned {
-                    body_bytes: plan.target.name.length,
-                },
-            };
-            assert_eq!(search.coverage, coverage, "{label} request {request}");
-            if let Some(offsets) = result.get("scan_offsets").and_then(json::Value::as_array) {
-                assert!(
-                    hits.into_iter().eq(offsets[request]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|offset| offset.as_u64().unwrap())),
-                    "{label} request {request}"
-                );
-            }
-            targets.push(plan.target);
-            count += 1;
-        }
-        if let Some(offsets) = result
-            .get("stream_match_offsets")
-            .and_then(json::Value::as_array)
-        {
-            let literal = hex::decode(plans[0]["literal_hex"].as_str().unwrap()).unwrap();
-            let mut hits = Vec::new();
-            let charged = checked
-                .search_joined(&targets, audience, &literal, |offset| hits.push(offset))
-                .unwrap();
-            assert_eq!(charged, Some(3), "{label}");
-            assert!(
-                hits.into_iter().eq(offsets
-                    .iter()
-                    .map(|offset| u128::from(offset.as_u64().unwrap()))),
-                "{label}"
-            );
-        }
-    }
-    assert_eq!(count, 20);
+    let clear_name = ValueName::of(clear);
+    let intervening = units.find(|target| target.name == clear_name).unwrap();
+    let chunk = &bytes[..usize::try_from(reference.name.length).unwrap()];
+    let joined = [chunk, clear, chunk].concat();
+    let literal = b"zyaz";
+    let exhaustive: Vec<_> = joined
+        .windows(literal.len())
+        .enumerate()
+        .filter_map(|(offset, window)| (window == literal).then_some(offset as u128))
+        .collect();
+    let mut offsets = Vec::new();
+    let scanned = checked
+        .search_joined(
+            &[first, intervening, reference],
+            audience,
+            literal,
+            |offset| {
+                offsets.push(offset);
+            },
+        )
+        .unwrap();
+    assert_eq!(scanned, Some(joined.len() as u128));
+    assert_eq!(exhaustive, [chunk.len() as u128 - 1]);
+    assert_eq!(offsets, exhaustive);
 }
 
 fn substring_fixture(name: &str) -> &'static [u8] {

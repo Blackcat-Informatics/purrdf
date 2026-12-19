@@ -1024,7 +1024,15 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(
+        crate::py_gts_substrings::probe_gts_substring_plans,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
         crate::py_gts_substrings::probe_gts_substrings,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        crate::py_gts_substrings::search_gts_joined_substrings,
         m
     )?)?;
     m.add_function(wrap_pyfunction!(

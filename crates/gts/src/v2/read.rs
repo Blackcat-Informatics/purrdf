@@ -73,8 +73,8 @@ pub(super) mod typed_value_sources;
 mod work;
 
 pub use substrings::{
-    SubstringCoverage, SubstringDecision, SubstringPlan, SubstringSearch, SubstringTarget,
-    SubstringVisit, WholeSubstringRead,
+    SubstringCoverage, SubstringDecision, SubstringPlan, SubstringPlanBatchError, SubstringProbe,
+    SubstringSearch, SubstringTarget, SubstringVisit, WholeSubstringRead,
 };
 pub use work::{BudgetResource, ReadStop, ReadStopped, ReadWork, StageTag, StoppedChild};
 pub(in crate::v2) use work::{Credit, Outcome, Plaintext, Refusal, Spent, observe};

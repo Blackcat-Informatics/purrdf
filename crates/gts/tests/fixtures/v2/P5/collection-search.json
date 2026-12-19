@@ -1,0 +1,356 @@
+{
+  "name": "collection-search",
+  "section": "P4 §1.1 and P7 §3.9d",
+  "status": "derived from the text",
+  "note": "For ordered-repeat use the named string-index case including its audience and trust. Other inputs give individual decisions. Join consecutive units as one stream unless marked independent. Null indicates unavailable bytes.",
+  "cases": [
+    {
+      "label": "ordered-repeat",
+      "input": {
+        "source_case": "three-unit-join",
+        "positions": [
+          0,
+          1,
+          2,
+          0,
+          1,
+          2
+        ],
+        "literal_hex": "79616b",
+        "probe_limit": 1,
+        "output_limit": 732
+      },
+      "result": {
+        "plans": [
+          {
+            "literal_hex": "79616b",
+            "probe_limit": 100,
+            "plan": [
+              "exclude",
+              [
+                0,
+                [
+                  1
+                ],
+                [
+                  1,
+                  "6f200fe743a169b9f35fb3b033e7bcab858cbc850e45d22b408af2d3e653f01c"
+                ],
+                1
+              ],
+              [
+                2,
+                "221960e4895873dd6eee905542c58aa3482638115ef94cc850e41f93b6ec81e0"
+              ],
+              [
+                2,
+                "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
+              ]
+            ],
+            "target_body_bytes": 0
+          },
+          {
+            "literal_hex": "79616b",
+            "probe_limit": 100,
+            "plan": [
+              "exclude",
+              [
+                1,
+                [
+                  1
+                ],
+                [
+                  1,
+                  "d9b755696e4099eaa7cca01594e575a9d99d907d7a2c95d4b6240e4832e9ac54"
+                ],
+                1
+              ],
+              [
+                2,
+                "4fe61f26520f746b7ce905b7ce2a35138f84549c9e31e7a0340f6f1c5531ca69"
+              ],
+              [
+                2,
+                "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
+              ]
+            ],
+            "target_body_bytes": 0
+          },
+          {
+            "literal_hex": "79616b",
+            "probe_limit": 100,
+            "plan": [
+              "exclude",
+              [
+                2,
+                [
+                  1
+                ],
+                [
+                  1,
+                  "a2b8ec7b943ba6fb6a6289f8991463d358d8827e37bdea330e9c6a93f453a09f"
+                ],
+                1
+              ],
+              [
+                2,
+                "4d66a1b27a1292eadc837321cb9934c9b5a69b7d32bc8b368ed07409a8c4bf4f"
+              ],
+              [
+                2,
+                "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
+              ]
+            ],
+            "target_body_bytes": 0
+          },
+          {
+            "literal_hex": "79616b",
+            "probe_limit": 100,
+            "plan": [
+              "exclude",
+              [
+                0,
+                [
+                  1
+                ],
+                [
+                  1,
+                  "6f200fe743a169b9f35fb3b033e7bcab858cbc850e45d22b408af2d3e653f01c"
+                ],
+                1
+              ],
+              [
+                2,
+                "221960e4895873dd6eee905542c58aa3482638115ef94cc850e41f93b6ec81e0"
+              ],
+              [
+                2,
+                "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
+              ]
+            ],
+            "target_body_bytes": 0
+          },
+          {
+            "literal_hex": "79616b",
+            "probe_limit": 100,
+            "plan": [
+              "exclude",
+              [
+                1,
+                [
+                  1
+                ],
+                [
+                  1,
+                  "d9b755696e4099eaa7cca01594e575a9d99d907d7a2c95d4b6240e4832e9ac54"
+                ],
+                1
+              ],
+              [
+                2,
+                "4fe61f26520f746b7ce905b7ce2a35138f84549c9e31e7a0340f6f1c5531ca69"
+              ],
+              [
+                2,
+                "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
+              ]
+            ],
+            "target_body_bytes": 0
+          },
+          {
+            "literal_hex": "79616b",
+            "probe_limit": 100,
+            "plan": [
+              "exclude",
+              [
+                2,
+                [
+                  1
+                ],
+                [
+                  1,
+                  "a2b8ec7b943ba6fb6a6289f8991463d358d8827e37bdea330e9c6a93f453a09f"
+                ],
+                1
+              ],
+              [
+                2,
+                "4d66a1b27a1292eadc837321cb9934c9b5a69b7d32bc8b368ed07409a8c4bf4f"
+              ],
+              [
+                2,
+                "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
+              ]
+            ],
+            "target_body_bytes": 0
+          }
+        ],
+        "offsets": [
+          0,
+          3
+        ]
+      }
+    },
+    {
+      "label": "overlap",
+      "input": {
+        "unit_hex": [
+          "6161",
+          "61",
+          "6161"
+        ],
+        "literal_hex": "616161",
+        "decisions": [
+          "unknown",
+          "unknown",
+          "unknown"
+        ]
+      },
+      "result": {
+        "offsets": [
+          0,
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "label": "full-edge",
+      "input": {
+        "unit_hex": [
+          "78787878787878787878787878787878787878787878787878787878787878787878787878787878",
+          "79",
+          "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+        ],
+        "literal_hex": "7878787878787878787878787878797a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+        "decisions": [
+          "unknown",
+          "unknown",
+          "unknown"
+        ]
+      },
+      "result": {
+        "offsets": [
+          26
+        ]
+      }
+    },
+    {
+      "label": "beyond-edge",
+      "input": {
+        "unit_hex": [
+          "78787878787878787878787878787878787878787878787878787878787878787878787878787878",
+          "79",
+          "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+        ],
+        "literal_hex": "787878787878787878787878787878797a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+        "decisions": [
+          "unknown",
+          "unknown",
+          "unknown"
+        ]
+      },
+      "result": {
+        "offsets": [
+          25
+        ]
+      }
+    },
+    {
+      "label": "short",
+      "input": {
+        "unit_hex": [
+          "78",
+          "79"
+        ],
+        "literal_hex": "7879",
+        "decisions": [
+          "unknown",
+          "unknown"
+        ]
+      },
+      "result": {
+        "offsets": [
+          0
+        ]
+      }
+    },
+    {
+      "label": "binary",
+      "input": {
+        "unit_hex": [
+          "00ff",
+          "00"
+        ],
+        "literal_hex": "00ff00",
+        "decisions": [
+          "unknown",
+          "unknown"
+        ]
+      },
+      "result": {
+        "offsets": [
+          0
+        ]
+      }
+    },
+    {
+      "label": "missing-edge",
+      "input": {
+        "unit_hex": [
+          "61",
+          null,
+          "63"
+        ],
+        "literal_hex": "616263",
+        "decisions": [
+          "exclude",
+          "unknown",
+          "exclude"
+        ]
+      },
+      "result": {
+        "coverage": "incomplete"
+      }
+    },
+    {
+      "label": "unrelated-neighbours",
+      "input": {
+        "unit_hex": [
+          "7961",
+          "6b"
+        ],
+        "literal_hex": "79616b",
+        "independent_streams": true,
+        "decisions": [
+          "unknown",
+          "unknown"
+        ]
+      },
+      "result": {
+        "offsets": []
+      }
+    },
+    {
+      "label": "short-output",
+      "input": {
+        "source_case": "three-unit-join",
+        "positions": [
+          0,
+          1,
+          2,
+          0,
+          1,
+          2
+        ],
+        "literal_hex": "79616b",
+        "probe_limit": 1,
+        "output_limit": 731
+      },
+      "result": {
+        "outcome": "limit",
+        "returned_plans": 0
+      }
+    }
+  ]
+}
