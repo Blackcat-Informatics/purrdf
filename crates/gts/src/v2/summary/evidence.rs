@@ -14,7 +14,7 @@ use super::compare::{Outcome, present};
 use super::{Entries, Typed};
 use crate::v2::rdf::{RdfFold, SegmentDictionary, Term};
 use crate::v2::summary::{MEMBERSHIP, TermKey, VALUE_RANGE, datatype};
-use crate::v2::{FrameSignatures, ReadError, ReadFailure, SegmentCheckError};
+use crate::v2::{DIGEST_LENGTH, FrameSignatures, ReadError, ReadFailure, SegmentCheckError};
 use crate::v2::{SummaryBound, SummaryClaim};
 
 /// The `summary_law` code of `exclusion_attested`.
@@ -414,26 +414,39 @@ impl SummaryEvidence<'_> {
     /// file order. A check that cannot cover a summary also cannot cover any
     /// later summary, so each check is advanced at most once.
     pub(in crate::v2) fn authorize(summaries: &mut [Self], signatures: &[FrameSignatures]) {
-        let mut checks = signatures
-            .iter()
-            .flat_map(|frame| frame.checks.iter().map(move |check| (frame.segment, check)))
-            .peekable();
-        for summary in summaries {
-            summary.complete_read = true;
-            while let Some(&(segment, check)) = checks.peek() {
-                if segment > summary.segment {
-                    break;
-                }
-                if segment == summary.segment
-                    && check.authenticated
-                    && check.coverage_first == 0
-                    && check.coverage_end > summary.position
-                {
-                    summary.signer = Some(check.key_id);
-                    break;
-                }
-                checks.next();
+        authorize_prefixes(
+            summaries.iter_mut().map(|summary| {
+                summary.complete_read = true;
+                (summary.segment, summary.position, &mut summary.signer)
+            }),
+            signatures,
+        );
+    }
+}
+
+/// Attach the first authenticated R20 check covering each prefix in frame order.
+pub(in crate::v2) fn authorize_prefixes<'a>(
+    prefixes: impl IntoIterator<Item = (u64, u64, &'a mut Option<[u8; DIGEST_LENGTH]>)>,
+    signatures: &[FrameSignatures],
+) {
+    let mut checks = signatures
+        .iter()
+        .flat_map(|frame| frame.checks.iter().map(move |check| (frame.segment, check)))
+        .peekable();
+    for (scope, position, signer) in prefixes {
+        while let Some(&(segment, check)) = checks.peek() {
+            if segment > scope {
+                break;
             }
+            if segment == scope
+                && check.authenticated
+                && check.coverage_first == 0
+                && check.coverage_end > position
+            {
+                *signer = Some(check.key_id);
+                break;
+            }
+            checks.next();
         }
     }
 }

@@ -77,6 +77,11 @@ fn visit_keys(unit: &[u8], mut visit: impl FnMut(u64) -> bool) -> bool {
     true
 }
 
+/// Work charged for every possible filter test before probing a literal.
+pub(in crate::v2) const fn literal_probe_work(length: usize) -> u128 {
+    length.saturating_sub(2) as u128 + length.saturating_sub(WINDOW - 1) as u128
+}
+
 /// The distinct keys of a unit, in increasing order.
 ///
 /// # Errors

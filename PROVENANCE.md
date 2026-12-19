@@ -299,6 +299,8 @@ from the written occurrence under
 [P4 section 1.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P4.md#11-unit-occurrences-for-substring-search)
 and [P5 sections 4.6](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P5.md#46-unit-substring-indexes)
 and [4.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P5.md#47-source-indexes).
+Whole-read direct blob selection applies the occurrence, probe and signature
+requirements of [P7 section 3.9b](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#39b-unit-substring-selection).
 The certification admission cases `P11/admission.json` and the matching
 `P11/INDEX.md` are byte copies from the same revision, checked against the same
 digest list. The generic carrier checks follow

@@ -512,7 +512,13 @@ impl<'a> GraphReader<'a, '_> {
                     UnitKind::Chunk => UnitKind::Chunk,
                     UnitKind::Blob(media) => UnitKind::Blob(media.map(Cow::Borrowed)),
                 };
+                let index = self.graph.blobs.len();
                 self.store_unit(name, media, bytes, segment)?;
+                if kind == FrameType::Blob
+                    && let Some(substrings) = &mut self.graph.substrings
+                {
+                    substrings.record_blob(segment.file_ordinal, location.1, name, index)?;
+                }
             }
             FrameType::Recipe | FrameType::Value => {
                 let recipe = RecipeDeclaration::read(&mut content, kind == FrameType::Recipe)?;

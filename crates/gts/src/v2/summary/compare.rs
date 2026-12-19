@@ -216,6 +216,7 @@ pub(in crate::v2) struct UnitClaim<'a> {
     pub(in crate::v2) algorithm: u64,
     pub(in crate::v2) digest: &'a [u8],
     pub(in crate::v2) length: u64,
+    pub(in crate::v2) attested: bool,
 }
 
 impl UnitClaim<'_> {
@@ -228,12 +229,15 @@ impl UnitClaim<'_> {
         let algorithm = content.uint().ok()?;
         let digest = content.bytes().ok()?;
         let length = content.uint().ok()?;
+        content.uint().ok()?;
+        let attested = content.uint().ok()? == crate::v2::SummaryLaw::ExclusionAttested as u64;
         Some(UnitClaim {
             target,
             member,
             algorithm,
             digest,
             length,
+            attested,
         })
     }
 }

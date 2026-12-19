@@ -62,7 +62,13 @@ mod report_records;
 mod resync;
 mod sealing;
 mod state;
+mod substrings;
 mod work;
+
+pub use substrings::{
+    SubstringCoverage, SubstringDecision, SubstringPlan, SubstringSearch, SubstringTarget,
+    WholeSubstringRead,
+};
 pub use work::{BudgetResource, ReadStop, ReadStopped, ReadWork, StageTag, StoppedChild};
 pub(in crate::v2) use work::{Credit, Outcome, Plaintext, Refusal, Spent, observe};
 
@@ -390,6 +396,7 @@ pub struct RdfGraph<'a> {
     pub frame_wire_findings: Vec<FrameWireFindings>,
     frame_content_observations: Vec<(usize, FrameRecordFinding)>,
     pub(super) summaries: Vec<super::summary::SummaryEvidence<'a>>,
+    substrings: Option<Box<substrings::Substrings<'a>>>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -891,7 +898,22 @@ pub fn read_with_inputs<'a>(
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
 ) -> Result<ReadGraph<'a>, ReadError> {
-    let mut evidence = InitialReadEvidence::default();
+    read_with_observations(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        InitialReadEvidence::default(),
+    )
+}
+
+fn read_with_observations<'a>(
+    bytes: &'a [u8],
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+    mut evidence: InitialReadEvidence<'a>,
+) -> Result<ReadGraph<'a>, ReadError> {
     let mut graph_limits = limits;
     charge_key_inputs(&mut graph_limits, signatures, sealing, &mut evidence)?;
     let result = read_and_label(
@@ -925,6 +947,7 @@ fn evaluate_bundle<'a>(
 
 #[derive(Default)]
 struct InitialReadEvidence<'a> {
+    substrings: bool,
     first_item_bytes: Option<usize>,
     recovery: Option<(FileFinding, CandidateRefusal)>,
     source_failure: Option<SourceReadFailure>,
@@ -1432,6 +1455,7 @@ fn read_whole_graph<'a>(
             .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
             .with_closing_read(evidence.closing_read)
+            .with_substrings(evidence.substrings)?
             .recover_initial(error, None, evidence)
             .map(ReadGraph::Second);
         }
@@ -1478,6 +1502,7 @@ fn read_whole_graph<'a>(
             .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
             .with_closing_read(evidence.closing_read)
+            .with_substrings(evidence.substrings)?
             .read_first(opener, generation, evidence)
             .map(ReadGraph::Second)
         }
@@ -3149,6 +3174,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 &mut self.graph.summaries,
                 &self.graph.signatures,
             );
+            if let Some(substrings) = &mut self.graph.substrings {
+                substrings.authorize(&self.graph.signatures);
+            }
+        } else {
+            self.graph.substrings = None;
         }
         Ok(self.graph)
     }
@@ -4290,12 +4320,16 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                             segment,
                         )?;
                     }
-                    None if kind == FrameType::StringIndex => self.compare_string_index(
-                        frame.read_field(FrameField::Content),
-                        &payload,
-                        (offset, position),
-                        segment,
-                    )?,
+                    None if kind == FrameType::StringIndex => {
+                        // P1 requires plain storage here, so the verified
+                        // payload is the byte string in the original frame.
+                        self.compare_string_index(
+                            frame.read_field(FrameField::Content),
+                            frame.read_field(FrameField::Payload).bytes()?,
+                            (offset, position, checked.frame.link.effective_identifier),
+                            segment,
+                        )?;
+                    }
                     None => self.compare_summary(
                         frame,
                         payload,
@@ -4509,35 +4543,6 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         if claim == super::summary::SummaryClaim::Contradicted {
             self.graph
                 .record_content_finding(offset, FrameRecordFinding::SourceIndex)?;
-        }
-        Ok(())
-    }
-
-    /// The R19 comparison of an admitted `string_index` against the unit
-    /// occurrence it names: a false binding or a key the filter lacks is the
-    /// finding; an occurrence the reader cannot vouch for leaves it unverified.
-    fn compare_string_index(
-        &mut self,
-        content: Fields<'_>,
-        payload: &[u8],
-        (offset, position): (usize, u64),
-        segment: &Segment<'a>,
-    ) -> Result<(), ReadFailure> {
-        let claim = super::summary::compare_string_index_frame(
-            &segment.summary_store,
-            content,
-            payload,
-            position,
-            |_, digest| match segment.units.get(digest) {
-                Some(Unit::Blob(index)) => Some(self.graph.blobs[*index].bytes.as_ref()),
-                Some(Unit::Chunk(bytes)) => Some(bytes.as_ref()),
-                None => None,
-            },
-        );
-        let contradicted = claim == Some(super::summary::SummaryClaim::Contradicted);
-        if contradicted {
-            self.graph
-                .record_content_finding(offset, FrameRecordFinding::StringIndex)?;
         }
         Ok(())
     }

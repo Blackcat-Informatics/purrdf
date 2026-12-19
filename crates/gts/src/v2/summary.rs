@@ -38,6 +38,7 @@ pub use compare::SummaryClaim;
 pub(super) use compare::{
     Fact, Occurrence, Store, Units, compare, compare_string_index_frame, compare_summary_frame,
 };
+pub(super) use evidence::authorize_prefixes;
 pub(super) use evidence::{EvidenceEntries, MembershipPayload};
 pub use evidence::{SummaryEvidence, SummaryPlan, SummarySelection, SummaryTest, select_summaries};
 pub use filter::{MembershipFilter, TermKey, TermKeyForm};
@@ -48,6 +49,7 @@ pub(super) use source_compare::{
 pub(super) use source_index::check as check_source_index;
 pub(super) use string_index::check as check_string_index;
 pub use unit_filter::{UnitFilter, UnitFilterError, unit_keys};
+pub(super) use unit_filter::{literal_probe_work, payload_holds_unit};
 
 /// The most decoded payload bytes a summary can have, CBOR overhead included.
 pub(super) const PAYLOAD_LIMIT: usize = 65536;
