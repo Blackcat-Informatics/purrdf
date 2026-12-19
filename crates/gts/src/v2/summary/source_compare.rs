@@ -839,6 +839,7 @@ fn ordered_key(value: Typed, octets: Option<&[u8]>) -> Option<[u8; 17]> {
 }
 
 /// A verified source payload test after encoding its query terms.
+#[derive(Clone, Copy)]
 pub(in crate::v2) enum SourceKey {
     Digest([u8; DIGEST_LENGTH]),
     TypedRange { first: [u8; 17], last: [u8; 17] },

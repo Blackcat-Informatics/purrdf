@@ -84,6 +84,9 @@ pub use read::binding_sources::{
     SourceIndexEntry, SourcePlan,
 };
 pub use read::dictionary_sources::{DictionarySourceProbe, DictionarySourceRead};
+pub use read::source_selection::{
+    SourceIndexRequest, SourceSelection, SourceSelectionProbe, select_source_index,
+};
 pub use read::statement_sources::{
     StatementComponent, StatementSourceProbe, StatementSourceRead, TripleComponent,
 };

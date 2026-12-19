@@ -85,6 +85,18 @@ pub enum SourceDecision {
     Restrict,
 }
 
+impl SourceDecision {
+    /// Lowercase decision label for host presentations.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Scan => "scan",
+            Self::Order => "order",
+            Self::Restrict => "restrict",
+        }
+    }
+}
+
 /// Selection over one source index of a completed whole read.
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -228,8 +240,7 @@ impl<'a> SourceIndexRead<'a> {
                 ReadGraph::Second(graph) => (
                     graph
                         .source_indexes
-                        .map(|(_, entries)| entries)
-                        .unwrap_or_default(),
+                        .map_or_else(Vec::new, |(_, entries)| entries),
                     (family == SourceIndexFamily::Dictionary).then_some(graph.rdf),
                 ),
                 ReadGraph::First(_) => (Vec::new(), None),
@@ -313,7 +324,7 @@ impl<'a> SourceIndexRead<'a> {
 }
 
 impl BindingSourceProbe<'_> {
-    fn key(
+    pub(super) fn key(
         self,
         index_segment: u64,
         limits: ReadLimits,

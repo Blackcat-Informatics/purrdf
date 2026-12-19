@@ -63,6 +63,7 @@ pub(in crate::v2) mod report_header;
 mod report_records;
 mod resync;
 mod sealing;
+pub(super) mod source_selection;
 mod state;
 pub(super) mod statement_sources;
 pub(super) mod substrings;
