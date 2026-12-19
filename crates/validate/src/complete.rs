@@ -230,7 +230,7 @@ pub fn complete_report_payload(
 ) -> Result<Value, purrdf_core::RdfDiagnostic> {
     let graph = report.to_graph().map_err(|error| match error {
         ShapesError::Storage(error) => purrdf_core::RdfDiagnostic::from(error),
-        error => purrdf_core::RdfDiagnostic::error("shacl-report-emission", error.to_string()),
+        error => purrdf_core::RdfDiagnostic::from_native_cause("shacl-report-emission", error),
     })?;
     let context = graph.source_context();
     let shared = context.sources_share_identity();

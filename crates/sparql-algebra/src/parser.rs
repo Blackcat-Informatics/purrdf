@@ -48,6 +48,7 @@ use crate::ast::{
 };
 use crate::error::{ParseError, Result};
 use crate::lexer::{Spanned, Token, tokenize_with_memory};
+use crate::syntax_reason::{Expectation, LabelScope, ModifierClause, OwnedToken, SyntaxReason};
 use purrdf_lex::allocation::{Admission, Memory, OwnedText, Resident, SharedText, StorageError};
 
 /// Physical storage and immutable lexical publication for a native parser run.
@@ -496,9 +497,13 @@ impl SparqlParser {
         // `parse_dataset_clauses`, so a parsed query always has a slot. A form that
         // somehow did not would have nowhere for a dataset to go; that is reported as
         // the parse error it is rather than guessed at.
-        let dataset_at = p.dataset_slot.ok_or_else(|| {
-            ParseError::syntax("the query form carries no dataset-clause position", 0)
-        })?;
+        let Some(dataset_at) = p.dataset_slot else {
+            return Err(grammar_syntax(
+                "the query form carries no dataset-clause position",
+                0,
+                p.memory,
+            ));
+        };
         Ok(QueryDatasetSlot {
             query: q,
             dataset_at,
@@ -1297,14 +1302,12 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
         if self.eat(t) {
             Ok(())
         } else {
-            Err(native_syntax(
-                &format_args!(
-                    "expected {t:?}, found {:?}",
-                    self.tokens
-                        .get(self.pos)
-                        .and_then(Option::as_ref)
-                        .map(|token| &token.token)
-                ),
+            Err(expected_token(
+                t,
+                self.tokens
+                    .get(self.pos)
+                    .and_then(Option::as_ref)
+                    .map(|token| &token.token),
                 self.span(),
                 self.memory,
             ))
@@ -1333,14 +1336,12 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
         if self.eat_kw(kw) {
             Ok(())
         } else {
-            Err(native_syntax(
-                &format_args!(
-                    "expected keyword {kw}, found {:?}",
-                    self.tokens
-                        .get(self.pos)
-                        .and_then(Option::as_ref)
-                        .map(|token| &token.token)
-                ),
+            Err(expected_keyword(
+                kw,
+                self.tokens
+                    .get(self.pos)
+                    .and_then(Option::as_ref)
+                    .map(|token| &token.token),
                 self.span(),
                 self.memory,
             ))
@@ -1351,14 +1352,11 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
         if self.pos >= self.tokens.len() {
             Ok(())
         } else {
-            Err(native_syntax(
-                &format_args!(
-                    "unexpected trailing token {:?}",
-                    self.tokens
-                        .get(self.pos)
-                        .and_then(Option::as_ref)
-                        .map(|token| &token.token)
-                ),
+            Err(trailing_token(
+                self.tokens
+                    .get(self.pos)
+                    .and_then(Option::as_ref)
+                    .map(|token| &token.token),
                 self.span(),
                 self.memory,
             ))
@@ -1382,8 +1380,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
         } else if self.peek_kw("DESCRIBE") {
             self.parse_describe(base_iri)
         } else {
-            Err(native_syntax(
-                &"expected SELECT, CONSTRUCT, ASK or DESCRIBE",
+            Err(grammar_syntax(
+                "expected SELECT, CONSTRUCT, ASK or DESCRIBE",
                 self.span(),
                 self.memory,
             ))
@@ -1476,10 +1474,9 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                         }
                     }
                     other => {
-                        return Err(native_syntax(
-                            &format_args!(
-                                "expected a version string after VERSION, found {other:?}"
-                            ),
+                        return Err(expected_description(
+                            "a version string after VERSION",
+                            other.as_ref(),
                             self.span(),
                             self.memory,
                         ));
@@ -1504,8 +1501,9 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
     fn expect_raw_iriref(&mut self) -> Result<String> {
         match self.bump() {
             Some(Token::Iri(s)) => self.own_lexeme(s),
-            other => Err(native_syntax(
-                &format_args!("expected IRIREF, found {other:?}"),
+            other => Err(expected_description(
+                "IRIREF",
+                other.as_ref(),
                 self.span(),
                 self.memory,
             )),
@@ -1522,7 +1520,7 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
         let index = LineIndex::new_with_memory(self.src, self.memory)?;
         let position = index.try_locate(self.src, at);
         index.release_with_memory(self.memory)?;
-        let position = position.map_err(|error| native_syntax(&error, at, self.memory))?;
+        let position = position.map_err(|cause| ParseError::Position { cause, at })?;
         Ok(BaseOrigin::Directive {
             line: position.line,
             column: position.column,
@@ -1555,13 +1553,17 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             }
             // `PREFIX ex:local <...>` is malformed — a prologue prefix must be a
             // bare PNAME_NS (`ex:`). Reject rather than silently dropping `local`.
-            Some(Token::PrefixedName(p, l)) => Err(native_syntax(
-                &format_args!("PREFIX declaration must be a bare namespace, found {p}:{l}"),
-                self.span(),
-                self.memory,
-            )),
-            other => Err(native_syntax(
-                &format_args!("expected prefix declaration, found {other:?}"),
+            Some(Token::PrefixedName(p, l)) => {
+                Err(reason_syntax(self.span(), self.memory, |memory| {
+                    Ok(SyntaxReason::PrefixDeclarationNotBare {
+                        prefix: memory.string(p)?,
+                        local: memory.string(&l)?,
+                    })
+                }))
+            }
+            other => Err(expected_description(
+                "prefix declaration",
+                other.as_ref(),
                 self.span(),
                 self.memory,
             )),
@@ -1649,11 +1651,11 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 self.memory.release_string(iri)?;
                 node
             }
-            None => Err(native_syntax(
-                &format_args!("undeclared prefix {prefix:?}"),
-                self.span(),
-                self.memory,
-            )),
+            None => Err(reason_syntax(self.span(), self.memory, |memory| {
+                Ok(SyntaxReason::UndeclaredPrefix {
+                    prefix: memory.string(prefix)?,
+                })
+            })),
         }
     }
 
@@ -1863,8 +1865,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 }
             }
             if targets.is_empty() {
-                return Err(native_syntax(
-                    &"DESCRIBE needs a target",
+                return Err(grammar_syntax(
+                    "DESCRIBE needs a target",
                     self.span(),
                     self.memory,
                 ));
@@ -1940,8 +1942,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             GraphPattern::Bgp { patterns } => Ok(patterns),
             // A template asserts triples; neither a property path nor a property
             // function (a relation call) can be asserted.
-            other => Err(native_syntax(
-                &if block_has_property_function(&other, self.memory)? {
+            other => Err(grammar_syntax(
+                if block_has_property_function(&other, self.memory)? {
                     "property functions are not allowed in a CONSTRUCT template"
                 } else {
                     "property paths are not allowed in a CONSTRUCT template"
@@ -1970,8 +1972,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
     /// Refuse a graph block at the cursor with the short form's own diagnostic.
     fn reject_graph_block_in_short_form(&mut self) -> Result<()> {
         if self.peek_kw("GRAPH") || self.at(&Token::LBrace) {
-            return Err(native_syntax(
-                &"a GRAPH block is not allowed in the CONSTRUCT short form; write the long form \
+            return Err(grammar_syntax(
+                "a GRAPH block is not allowed in the CONSTRUCT short form; write the long form \
                  `CONSTRUCT { GRAPH … { … } } WHERE { … }` instead",
                 self.span(),
                 self.memory,
@@ -2039,8 +2041,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             let triples = self.parse_triples_template()?;
             dot_ok = false;
             if self.pos == before {
-                return Err(native_syntax(
-                    &"expected a template statement, a GRAPH block, or `}`",
+                return Err(grammar_syntax(
+                    "expected a template statement, a GRAPH block, or `}`",
                     self.span(),
                     self.memory,
                 ));
@@ -2094,14 +2096,12 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             }
             for (label, ()) in this_op_labels.iter() {
                 if prior_bnode_labels.get(label).is_some() {
-                    return Err(native_syntax(
-                        &format_args!(
-                            "blank node label _:{} is reused across update operations",
-                            label.as_str()
-                        ),
-                        self.span(),
-                        self.memory,
-                    ));
+                    return Err(reason_syntax(self.span(), self.memory, |memory| {
+                        Ok(SyntaxReason::ReusedBlankLabel {
+                            label: memory.string(label.as_str())?,
+                            scope: LabelScope::UpdateOperation,
+                        })
+                    }));
                 }
             }
             for (label, ()) in this_op_labels.iter() {
@@ -2152,14 +2152,12 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
         } else if self.peek_kw("ADD") || self.peek_kw("MOVE") || self.peek_kw("COPY") {
             self.parse_add_move_copy()
         } else {
-            Err(native_syntax(
-                &format_args!(
-                    "expected an update operation keyword, found {:?}",
-                    self.tokens
-                        .get(self.pos)
-                        .and_then(Option::as_ref)
-                        .map(|token| &token.token)
-                ),
+            Err(expected_description(
+                "an update operation keyword",
+                self.tokens
+                    .get(self.pos)
+                    .and_then(Option::as_ref)
+                    .map(|token| &token.token),
                 self.span(),
                 self.memory,
             ))
@@ -2275,8 +2273,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
         } else if self.eat_kw("INSERT") {
             insert = self.parse_quad_pattern_block(false)?;
         } else {
-            return Err(native_syntax(
-                &"WITH must be followed by DELETE and/or INSERT",
+            return Err(grammar_syntax(
+                "WITH must be followed by DELETE and/or INSERT",
                 self.span(),
                 self.memory,
             ));
@@ -2411,8 +2409,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
         } else if self.eat_kw("GRAPH") {
             Ok(GraphTarget::Named(self.expect_iri_node()?))
         } else {
-            Err(native_syntax(
-                &"expected DEFAULT, NAMED, ALL or GRAPH <iri>",
+            Err(grammar_syntax(
+                "expected DEFAULT, NAMED, ALL or GRAPH <iri>",
                 self.span(),
                 self.memory,
             ))
@@ -2464,14 +2462,12 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                     || self.peek_kw("GRAPH")
                     || self.peek_kw("LATERAL"))
                 {
-                    return Err(native_syntax(
-                        &format_args!(
-                            "expected '.' between triples, found {:?}",
-                            self.tokens
-                                .get(self.pos)
-                                .and_then(Option::as_ref)
-                                .map(|token| &token.token)
-                        ),
+                    return Err(expected_description(
+                        "'.' between triples",
+                        self.tokens
+                            .get(self.pos)
+                            .and_then(Option::as_ref)
+                            .map(|token| &token.token),
                         self.span(),
                         self.memory,
                     ));
@@ -2513,8 +2509,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
         // [`Self::collect_quad_group`] — this function's only two callers, so one
         // check here covers `INSERT`/`DELETE`/`DELETE WHERE` templates alike).
         if self.peek_kw("LATERAL") {
-            return Err(native_syntax(
-                &"LATERAL is not allowed in an update template",
+            return Err(grammar_syntax(
+                "LATERAL is not allowed in an update template",
                 self.span(),
                 self.memory,
             ));
@@ -2546,8 +2542,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             self.parse_predicate_object_list(SubjectArgs::Term(subject), &mut sink)?;
         }
         if !sink.paths.is_empty() {
-            return Err(native_syntax(
-                &"property paths are not allowed in an update template",
+            return Err(grammar_syntax(
+                "property paths are not allowed in an update template",
                 self.span(),
                 self.memory,
             ));
@@ -2556,8 +2552,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
         // has nothing to assert, so a configured property-function predicate is a
         // hard error here rather than a silently-asserted data triple.
         if !sink.prop_fns.is_empty() {
-            return Err(native_syntax(
-                &"property functions are not allowed in an update template",
+            return Err(grammar_syntax(
+                "property functions are not allowed in an update template",
                 self.span(),
                 self.memory,
             ));
@@ -2615,8 +2611,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
     fn enforce_data_invariants(&mut self, quads: &[QuadPattern], reject_blank: bool) -> Result<()> {
         for q in quads {
             if let Some(NamedNodePattern::Variable(_)) = &q.graph {
-                return Err(native_syntax(
-                    &"variable graph in INSERT/DELETE DATA is not allowed",
+                return Err(grammar_syntax(
+                    "variable graph in INSERT/DELETE DATA is not allowed",
                     self.span(),
                     self.memory,
                 ));
@@ -2635,8 +2631,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
         loop {
             if let Some(t) = triple.take() {
                 if let NamedNodePattern::Variable(_) = &t.predicate {
-                    return Err(native_syntax(
-                        &"variable predicate in INSERT/DELETE DATA is not allowed",
+                    return Err(grammar_syntax(
+                        "variable predicate in INSERT/DELETE DATA is not allowed",
                         self.span(),
                         self.memory,
                     ));
@@ -2652,8 +2648,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 TermPattern::NamedNode(_) | TermPattern::Literal(_) => {}
                 TermPattern::Triple(tp) => triple = Some(tp),
                 TermPattern::Variable(_) => {
-                    return Err(native_syntax(
-                        &"variable in INSERT/DELETE DATA is not allowed",
+                    return Err(grammar_syntax(
+                        "variable in INSERT/DELETE DATA is not allowed",
                         self.span(),
                         self.memory,
                     ));
@@ -2661,8 +2657,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 TermPattern::BlankNode(_) => {
                     // INSERT DATA blanks are allowed (minted fresh per request).
                     if reject_blank {
-                        return Err(native_syntax(
-                            &"blank node in DELETE DATA is not allowed",
+                        return Err(grammar_syntax(
+                            "blank node in DELETE DATA is not allowed",
                             self.span(),
                             self.memory,
                         ));
@@ -2731,14 +2727,12 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 // `.` between the two (the W3C `syn-bad-02` negative syntax test), never
                 // the start of another block.
                 if !(self.at(&Token::RBrace) || self.block_boundary()) {
-                    return Err(native_syntax(
-                        &format_args!(
-                            "expected '.' between triples, found {:?}",
-                            self.tokens
-                                .get(self.pos)
-                                .and_then(Option::as_ref)
-                                .map(|token| &token.token)
-                        ),
+                    return Err(expected_description(
+                        "'.' between triples",
+                        self.tokens
+                            .get(self.pos)
+                            .and_then(Option::as_ref)
+                            .map(|token| &token.token),
                         self.span(),
                         self.memory,
                     ));
@@ -2899,8 +2893,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             .and_then(Option::as_ref)
             .map(|token| &token.token)
         {
-            Some(Token::LParen) => Err(native_syntax(
-                &"nested collection in property-function argument list",
+            Some(Token::LParen) => Err(grammar_syntax(
+                "nested collection in property-function argument list",
                 self.span(),
                 self.memory,
             )),
@@ -2909,8 +2903,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 if self.at(&Token::RBracket) {
                     return Err(self.empty_bracket_pair());
                 }
-                Err(native_syntax(
-                    &"a populated blank-node property list is not allowed in a \
+                Err(grammar_syntax(
+                    "a populated blank-node property list is not allowed in a \
                      property-function argument list",
                     self.span(),
                     self.memory,
@@ -2939,8 +2933,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
     /// `LBracket` immediately followed by an `RBracket` can only have come from a
     /// comment between the brackets — which is precisely the input to refuse.
     fn empty_bracket_pair(&mut self) -> ParseError {
-        native_syntax(
-            &"`[` `]` with nothing between them is not a blank-node property list \
+        grammar_syntax(
+            "`[` `]` with nothing between them is not a blank-node property list \
              (which requires at least one predicate-object pair) and not an \
              anonymous blank node (`ANON` admits only whitespace between its \
              brackets, and a comment is not whitespace)",
@@ -2998,8 +2992,8 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 if self.at(&Token::RBracket) {
                     return Err(self.empty_bracket_pair());
                 }
-                Err(native_syntax(
-                    &"a blank-node property list is not a reifier id; \
+                Err(grammar_syntax(
+                    "a blank-node property list is not a reifier id; \
                      `VarOrReifierId` admits a variable, an IRI, a labelled blank \
                      node or the anonymous `[]`",
                     self.span(),
@@ -3154,15 +3148,13 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 }
                 literal
             }
-            other => Err(native_syntax(
-                &format_args!(
-                    "expected {}, found {other:?}",
-                    if sign.is_some() {
-                        "a numeral after the sign"
-                    } else {
-                        "a literal"
-                    }
-                ),
+            other => Err(expected_description(
+                if sign.is_some() {
+                    "a numeral after the sign"
+                } else {
+                    "a literal"
+                },
+                other.as_ref(),
                 self.span(),
                 self.memory,
             )),
@@ -3172,8 +3164,9 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
     fn expect_var(&mut self) -> Result<Variable> {
         match self.bump() {
             Some(Token::Variable(n)) => self.variable(&n),
-            other => Err(native_syntax(
-                &format_args!("expected a variable, found {other:?}"),
+            other => Err(expected_description(
+                "a variable",
+                other.as_ref(),
                 self.span(),
                 self.memory,
             )),
@@ -3192,8 +3185,9 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 node
             }
             Some(Token::PrefixedName(p, l)) => self.resolve_prefixed(p, l.as_ref()),
-            other => Err(native_syntax(
-                &format_args!("expected an IRI, found {other:?}"),
+            other => Err(expected_description(
+                "an IRI",
+                other.as_ref(),
                 self.span(),
                 self.memory,
             )),
@@ -3211,11 +3205,11 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             while let Some(Token::Variable(_)) = self.peek() {
                 let v = self.expect_var()?;
                 if variables.contains(&v) {
-                    return Err(native_syntax(
-                        &format_args!("duplicate variable ?{} in VALUES clause", v.as_str()),
-                        self.span(),
-                        self.memory,
-                    ));
+                    return Err(reason_syntax(self.span(), self.memory, |memory| {
+                        Ok(SyntaxReason::DuplicateValuesVariable {
+                            variable: memory.string(v.as_str())?,
+                        })
+                    }));
                 }
                 self.memory.push(&mut variables, v)?;
             }
@@ -3229,12 +3223,11 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 }
                 self.expect(&Token::RParen)?;
                 if row.len() != variables.len() {
-                    return Err(native_syntax(
-                        &format_args!(
-                            "VALUES row has {} cells for {} variable(s)",
-                            row.len(),
-                            variables.len()
-                        ),
+                    return Err(syntax_error(
+                        SyntaxReason::ValuesRowWidth {
+                            cells: row.len(),
+                            variables: variables.len(),
+                        },
                         self.span(),
                         self.memory,
                     ));
@@ -3313,10 +3306,15 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
     fn expect_integer(&mut self) -> Result<usize> {
         match self.bump() {
             Some(Token::Integer(s)) => s.parse::<usize>().map_err(|_| {
-                native_syntax(&format_args!("bad integer {s:?}"), self.span(), self.memory)
+                reason_syntax(self.span(), self.memory, |memory| {
+                    Ok(SyntaxReason::BadInteger {
+                        lexical: memory.string(s)?,
+                    })
+                })
             }),
-            other => Err(native_syntax(
-                &format_args!("expected an integer, found {other:?}"),
+            other => Err(expected_description(
+                "an integer",
+                other.as_ref(),
                 self.span(),
                 self.memory,
             )),
@@ -3352,8 +3350,9 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                     name
                 }
                 other => {
-                    return Err(native_syntax(
-                        &format_args!("expected a scalarval name, found {other:?}"),
+                    return Err(expected_description(
+                        "a scalarval name",
+                        other.as_ref(),
                         self.span(),
                         self.memory,
                     ));
@@ -3375,8 +3374,9 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
             self.expect(&Token::Eq)?;
             match self.bump() {
                 Some(Token::StringLit(s) | Token::LongStringLit(s)) => self.own_lexeme(s).map(Some),
-                other => Err(native_syntax(
-                    &format_args!("expected SEPARATOR string, found {other:?}"),
+                other => Err(expected_description(
+                    "SEPARATOR string",
+                    other.as_ref(),
                     self.span(),
                     self.memory,
                 )),
@@ -3448,15 +3448,12 @@ impl<'a, 'o, 's, const RDFLIB: bool> Parser<'a, 'o, '_, 's, RDFLIB> {
                 }
             };
             if first != bgp {
-                return Err(native_syntax(
-                    &format_args!(
-                        "blank node label _:{label} is used in two different basic graph \
-                         patterns; a blank node label is scoped to the one basic graph \
-                         pattern it appears in"
-                    ),
-                    at,
-                    self.memory,
-                ));
+                return Err(reason_syntax(at, self.memory, |memory| {
+                    Ok(SyntaxReason::ReusedBlankLabel {
+                        label: memory.string(label)?,
+                        scope: LabelScope::BasicGraphPattern,
+                    })
+                }));
             }
         }
         Ok(BlankNode::from_admitted(spelling))
@@ -3510,10 +3507,11 @@ impl SubjectArgs {
     ) -> Result<&TermPattern> {
         match self {
             Self::Term(t) => Ok(t),
-            Self::Args(_) => Err(ParseError::Syntax {
-                reason: memory.string("a property-function argument list `( … )` cannot be the subject of an ordinary triple pattern")?,
+            Self::Args(_) => Err(grammar_syntax(
+                "a property-function argument list `( … )` cannot be the subject of an ordinary triple pattern",
                 at,
-            }),
+                memory,
+            )),
         }
     }
 
@@ -4920,11 +4918,8 @@ fn reject_blank_in_triple_pattern(
     while let Some(term) = pending.pop() {
         match term {
             TermPattern::BlankNode(_) => {
-                let error = native_syntax(
-                    &"blank node in a DELETE template is not allowed",
-                    at,
-                    memory,
-                );
+                let error =
+                    grammar_syntax("blank node in a DELETE template is not allowed", at, memory);
                 memory.release_vec(pending)?;
                 return Err(error);
             }
@@ -4964,14 +4959,11 @@ fn repeated_bound_clause(
     at: usize,
     memory: &mut Memory<'_, dyn ParserAdmission + '_>,
 ) -> ParseError {
-    native_syntax(
-        &format_args!(
-            "repeated {kw} clause: LimitOffsetClauses allows at most one LIMIT \
-         and at most one OFFSET, in either order"
-        ),
-        at,
-        memory,
-    )
+    reason_syntax(at, memory, |memory| {
+        Ok(SyntaxReason::RepeatedBoundClause {
+            keyword: memory.string(kw)?,
+        })
+    })
 }
 
 /// The refusal for a `GROUP BY` or `ORDER BY` keyword pair with no condition after
@@ -4980,16 +4972,11 @@ fn repeated_bound_clause(
 /// `condition` the production that must follow, and `at` is the byte offset where
 /// the first condition was expected.
 fn empty_modifier_clause(
-    clause: &str,
-    condition: &str,
+    clause: ModifierClause,
     at: usize,
     memory: &mut Memory<'_, dyn ParserAdmission + '_>,
 ) -> ParseError {
-    native_syntax(
-        &format_args!("{clause} needs at least one {condition}"),
-        at,
-        memory,
-    )
+    syntax_error(SyntaxReason::EmptyModifierClause { clause }, at, memory)
 }
 
 /// The `xsd:boolean` lexical form a `BooleanLiteral` keyword spells, or `None` when
@@ -5014,8 +5001,8 @@ pub(crate) fn boolean_keyword(w: &str) -> Option<&'static str> {
 /// or follows a non-triples element (a group graph pattern element, a `GRAPH`
 /// block) once — never a group's first token or a second `.` in a row.
 fn stray_dot(at: usize, memory: &mut Memory<'_, dyn ParserAdmission + '_>) -> ParseError {
-    native_syntax(
-        &"unexpected '.': a '.' separates triples or follows a group graph pattern \
+    grammar_syntax(
+        "unexpected '.': a '.' separates triples or follows a group graph pattern \
          element, once",
         at,
         memory,
@@ -5074,25 +5061,23 @@ fn split_lang_dir_with_memory<'a>(
         Some((lang, dir)) => match BaseDirection::from_str_token(dir) {
             Some(direction) => (lang, Some(direction)),
             None => {
-                return Err(ParseError::syntax(
-                    memory.format(&format_args!(
-                        "invalid base direction `--{dir}` in `@{tag}`: \
-                         must be exactly `ltr` or `rtl` (lower case)"
-                    ))?,
-                    at,
-                ));
+                return Err(reason_syntax(at, memory, |memory| {
+                    Ok(SyntaxReason::InvalidBaseDirection {
+                        direction: memory.string(dir)?,
+                        tag: memory.string(tag)?,
+                    })
+                }));
             }
         },
         None => (tag, None),
     };
     if let Err(error) = langtag::parse_with(lang, LANGTAG_PROFILE) {
-        return Err(ParseError::syntax(
-            memory.format(&format_args!(
-                "invalid language tag `@{tag}`: {error} [{code}]",
-                code = error.diagnostic_code()
-            ))?,
-            at,
-        ));
+        return Err(reason_syntax(at, memory, |memory| {
+            Ok(SyntaxReason::InvalidLanguageTag {
+                tag: memory.string(tag)?,
+                cause: error,
+            })
+        }));
     }
     Ok((lang, dir))
 }
@@ -5130,15 +5115,129 @@ pub(crate) fn is_langtag(lang: &str) -> bool {
     langtag::is_well_formed_with(lang, LANGTAG_PROFILE)
 }
 
-fn native_syntax(
-    reason: &(impl std::fmt::Display + ?Sized),
+/// A grammar refusal whose box is admitted by the parser's own memory before it is
+/// allocated. A refused admission or allocation releases the reason's owned text and
+/// is [`ParseError::Storage`].
+fn syntax_error(
+    reason: SyntaxReason,
     at: usize,
     memory: &mut Memory<'_, dyn ParserAdmission + '_>,
 ) -> ParseError {
-    match memory.format(reason) {
-        Ok(reason) => ParseError::syntax(reason, at),
+    let text = reason.owned_text_bytes();
+    match memory.boxed_retaining(reason) {
+        Ok(reason) => ParseError::Syntax { reason, at },
+        Err((reason, cause)) => {
+            drop(reason);
+            // The original refusal survives a refused refund.
+            let _ = memory.release_bytes(text);
+            ParseError::Storage(cause)
+        }
+    }
+}
+
+/// A refusal whose reason is the grammar's own fixed wording.
+fn grammar_syntax(
+    text: &'static str,
+    at: usize,
+    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
+) -> ParseError {
+    syntax_error(SyntaxReason::Grammar(text), at, memory)
+}
+
+/// A refusal whose reason owns text built through the parser's admission.
+fn reason_syntax(
+    at: usize,
+    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
+    build: impl FnOnce(
+        &mut Memory<'_, dyn ParserAdmission + '_>,
+    ) -> std::result::Result<SyntaxReason, StorageError>,
+) -> ParseError {
+    match build(memory) {
+        Ok(reason) => syntax_error(reason, at, memory),
         Err(error) => ParseError::Storage(error),
     }
+}
+
+fn captured_token(
+    token: Option<&Token<'_>>,
+    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
+) -> std::result::Result<Option<OwnedToken>, StorageError> {
+    token
+        .map(|token| OwnedToken::capture(token, memory))
+        .transpose()
+}
+
+/// "expected `description`, found `token`": the grammar required a production.
+fn expected_description(
+    description: &'static str,
+    found: Option<&Token<'_>>,
+    at: usize,
+    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
+) -> ParseError {
+    reason_syntax(at, memory, |memory| {
+        Ok(SyntaxReason::Expected {
+            expected: Expectation::Description(description),
+            found: captured_token(found, memory)?,
+        })
+    })
+}
+
+/// "expected `token`, found `token`": the grammar required one token.
+fn expected_token(
+    expected: &Token<'_>,
+    found: Option<&Token<'_>>,
+    at: usize,
+    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
+) -> ParseError {
+    reason_syntax(at, memory, |memory| {
+        Ok(SyntaxReason::Expected {
+            expected: Expectation::Token(OwnedToken::capture(expected, memory)?),
+            found: captured_token(found, memory)?,
+        })
+    })
+}
+
+/// "expected keyword `keyword`, found `token`".
+fn expected_keyword(
+    keyword: &str,
+    found: Option<&Token<'_>>,
+    at: usize,
+    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
+) -> ParseError {
+    reason_syntax(at, memory, |memory| {
+        Ok(SyntaxReason::Expected {
+            expected: Expectation::Keyword(memory.string(keyword)?),
+            found: captured_token(found, memory)?,
+        })
+    })
+}
+
+/// Input continues after a complete form.
+fn trailing_token(
+    found: Option<&Token<'_>>,
+    at: usize,
+    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
+) -> ParseError {
+    reason_syntax(at, memory, |memory| {
+        Ok(SyntaxReason::TrailingToken {
+            found: captured_token(found, memory)?,
+        })
+    })
+}
+
+/// `FILTER` or `HAVING` is not followed by a constraint.
+fn constraint_expected(
+    construct: &'static str,
+    found: Option<&Token<'_>>,
+    at: usize,
+    memory: &mut Memory<'_, dyn ParserAdmission + '_>,
+) -> ParseError {
+    reason_syntax(at, memory, |memory| {
+        Ok(SyntaxReason::ConstraintExpected {
+            construct,
+            found: captured_token(found, memory)?,
+        })
+    })
 }
 
 /// The argument counts of a call, as `(min, max)` with `None` for no upper bound.
@@ -5262,16 +5361,14 @@ pub(crate) fn expect_arity_range(
     if args.len() >= min && max.is_none_or(|max| args.len() <= max) {
         return Ok(());
     }
-    let expected = match max {
-        Some(max) if max == min => format!("exactly {min}"),
-        Some(max) => format!("{min} to {max}"),
-        None => format!("at least {min}"),
-    };
-    Err(native_syntax(
-        &format_args!("{name} takes {expected} argument(s), got {}", args.len()),
-        at,
-        memory,
-    ))
+    Err(reason_syntax(at, memory, |memory| {
+        Ok(SyntaxReason::ArgumentCount {
+            name: memory.string(name)?,
+            min,
+            max,
+            found: args.len(),
+        })
+    }))
 }
 
 /// Refuse a keyword built-in call whose argument count its grammar production does not
@@ -5622,7 +5719,7 @@ mod tests {
                 .expect_err("`[` `]` with only a comment between them is not a production");
             assert!(
                 matches!(&err, ParseError::Syntax { reason, .. }
-                    if reason.contains("with nothing between them")),
+                    if reason.to_string().contains("with nothing between them")),
                 "{q:?} must be refused by the empty-bracket-pair arm, got {err:?}"
             );
         }
@@ -6900,7 +6997,7 @@ mod tests {
             assert!(
                 matches!(
                     &err,
-                    ParseError::Syntax { reason, .. } if reason.starts_with("unexpected trailing token")
+                    ParseError::Syntax { reason, .. } if reason.to_string().starts_with("unexpected trailing token")
                 ) || matches!(&err, ParseError::Unsupported(_)),
                 "`{q}` must be refused, got {err:?}"
             );
@@ -6990,7 +7087,7 @@ mod tests {
             let ParseError::Syntax { reason, at } = &err else {
                 panic!("`{tail}` must be a Syntax refusal, got {err:?}");
             };
-            assert_eq!(*reason, expected(clause), "for `{tail}`");
+            assert_eq!(reason.to_string(), expected(clause), "for `{tail}`");
             assert_eq!(
                 *at,
                 q.rfind(clause)
@@ -7012,7 +7109,7 @@ mod tests {
                 panic!("`{q}` must be a Syntax refusal, got {err:?}");
             };
             assert!(
-                reason.starts_with("repeated "),
+                reason.to_string().starts_with("repeated "),
                 "`{q}` must reach the repeated-bound-clause refusal, got {reason:?}"
             );
         }
@@ -7227,6 +7324,58 @@ mod tests {
         }
     }
 
+    /// A grammar refusal admits its box before allocating it, and the retained census
+    /// counts it: under every grant the parse either refuses with a storage error or
+    /// leaves exactly the error's own storage admitted.
+    #[test]
+    fn a_grammar_refusal_admits_and_counts_its_box() {
+        struct Capped(usize);
+        impl Admission for Capped {
+            fn resize(&mut self, live: usize) -> std::result::Result<(), StorageError> {
+                if live > self.0 {
+                    Err(StorageError::AdmissionFailed)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        impl ParserAdmission for Capped {
+            fn text(
+                &mut self,
+                text: &dyn core::fmt::Display,
+            ) -> std::result::Result<SharedText, StorageError> {
+                ResidentParserAdmission.text(text)
+            }
+        }
+        let (mut refused, mut grammar) = (0, 0);
+        for maximum in (0..65_536).step_by(8) {
+            let mut capped = Capped(maximum);
+            let mut memory = Memory::new(&mut capped as &mut dyn ParserAdmission);
+            let error = SparqlParser::parse_query_admitted(
+                "SELECT * WHERE { . }",
+                &ParserOptions::default(),
+                None,
+                &[],
+                &mut memory,
+            )
+            .expect_err("a leading '.' is not in the grammar");
+            match error {
+                ParseError::Storage(StorageError::AdmissionFailed) => refused += 1,
+                ParseError::Syntax { .. } => {
+                    grammar += 1;
+                    let retained = error.owned_bytes().unwrap();
+                    assert!(retained >= size_of::<SyntaxReason>());
+                    assert_eq!(memory.admitted_bytes(), retained, "grant {maximum}");
+                }
+                other => panic!("unexpected refusal under grant {maximum}: {other:?}"),
+            }
+        }
+        assert!(
+            refused > 0 && grammar > 0,
+            "{refused} refused, {grammar} grammar"
+        );
+    }
+
     #[test]
     fn from_clause_parses_into_query_dataset() {
         let q = format!(
@@ -7281,7 +7430,7 @@ mod tests {
             let ParseError::Syntax { reason, at } = &err else {
                 panic!("`{inner}` must be a Syntax refusal, got {err:?}");
             };
-            assert_eq!(*reason, REASON, "for `{inner}`");
+            assert_eq!(reason.to_string(), REASON, "for `{inner}`");
             assert_eq!(
                 *at,
                 q.find(inner).expect("the clause is in the query"),
@@ -7299,7 +7448,7 @@ mod tests {
         let ParseError::Syntax { reason, at } = &err else {
             panic!("expected a Syntax refusal, got {err:?}");
         };
-        assert_eq!(*reason, REASON);
+        assert_eq!(reason.to_string(), REASON);
         assert_eq!(
             *at,
             nested.find("FROM").expect("the clause is in the query"),
@@ -8750,7 +8899,7 @@ mod tests {
         let err = try_parse(q).expect_err("a label shared by two basic graph patterns");
         assert!(
             matches!(&err, ParseError::Syntax { reason, .. }
-                if reason.contains("_:a") && reason.contains("two different basic graph patterns")),
+                if reason.to_string().contains("_:a") && reason.to_string().contains("two different basic graph patterns")),
             "expected the blank-label scope error for {q:?}, got {err:?}"
         );
         err
@@ -8966,7 +9115,7 @@ mod tests {
         let err = update_err("DELETE WHERE { ?s purrdf:p ?o LATERAL { ?o purrdf:q ?z } }");
         assert!(
             matches!(&err, ParseError::Syntax { reason, .. }
-                if reason.contains("LATERAL is not allowed in an update template")),
+                if reason.to_string().contains("LATERAL is not allowed in an update template")),
             "got {err:?}"
         );
     }
@@ -9003,7 +9152,7 @@ mod tests {
         );
         assert!(
             matches!(&err, ParseError::Syntax { reason, .. }
-                if reason.contains("BIND target ?o inside LATERAL is already in scope")),
+                if reason.to_string().contains("BIND target ?o inside LATERAL is already in scope")),
             "got {err:?}"
         );
     }
@@ -9545,7 +9694,7 @@ mod tests {
                 .expect_err("a GROUP BY target over an in-scope variable must fail");
             assert!(
                 matches!(&err, ParseError::Syntax { reason, .. }
-                    if reason.contains("GROUP BY target ?") && reason.contains("already in scope")),
+                    if reason.to_string().contains("GROUP BY target ?") && reason.to_string().contains("already in scope")),
                 "expected the GROUP BY scope refusal for {query:?}, got {err:?}"
             );
         }
@@ -11612,7 +11761,7 @@ mod tests {
         let err = pf_err("SELECT * WHERE { ?s pf:solve ( ?a ( ?b ) ) }");
         assert!(
             matches!(&err, ParseError::Syntax { reason, .. }
-                if reason.contains("nested collection in property-function argument list")),
+                if reason.to_string().contains("nested collection in property-function argument list")),
             "got {err:?}"
         );
     }
@@ -11622,7 +11771,7 @@ mod tests {
         let err = pf_err("SELECT * WHERE { ( ( ?a ) ?b ) pf:solve ?o }");
         assert!(
             matches!(&err, ParseError::Syntax { reason, .. }
-                if reason.contains("nested collection in property-function argument list")),
+                if reason.to_string().contains("nested collection in property-function argument list")),
             "got {err:?}"
         );
     }
@@ -11646,7 +11795,7 @@ mod tests {
         let err = pf_err("SELECT * WHERE { ?s pf:solve ( [ ex:p ?x ] ) }");
         assert!(
             matches!(&err, ParseError::Syntax { reason, .. }
-                if reason.contains("blank-node property list")),
+                if reason.to_string().contains("blank-node property list")),
             "got {err:?}"
         );
     }
@@ -11826,7 +11975,7 @@ mod tests {
         // scope walker really does see the call's argument variables.
         let err = pf_err("SELECT * WHERE { ?s pf:solve ?o BIND(1 AS ?o) }");
         assert!(
-            matches!(&err, ParseError::Syntax { reason, .. } if reason.contains("already in scope")),
+            matches!(&err, ParseError::Syntax { reason, .. } if reason.to_string().contains("already in scope")),
             "got {err:?}"
         );
     }
@@ -11836,7 +11985,7 @@ mod tests {
         let err = pf_err("SELECT * WHERE { ?s pf:solve ?o {| ex:p ?x |} }");
         assert!(
             matches!(&err, ParseError::Syntax { reason, .. }
-                if reason.contains("cannot annotate a property-function call")),
+                if reason.to_string().contains("cannot annotate a property-function call")),
             "got {err:?}"
         );
     }
@@ -11848,7 +11997,7 @@ mod tests {
         let err = pf_err("SELECT * WHERE { ( ?a ?b ) pf:solve ?o ; ex:data ?x }");
         assert!(
             matches!(&err, ParseError::Syntax { reason, .. }
-                if reason.contains("cannot be the subject of an ordinary triple pattern")),
+                if reason.to_string().contains("cannot be the subject of an ordinary triple pattern")),
             "got {err:?}"
         );
     }
@@ -11862,7 +12011,7 @@ mod tests {
             .expect_err("a property function in an INSERT template must be refused");
         assert!(
             matches!(&err, ParseError::Syntax { reason, .. }
-                if reason.contains("property functions are not allowed in an update template")),
+                if reason.to_string().contains("property functions are not allowed in an update template")),
             "got {err:?}"
         );
         let construct = format!("{PFP}CONSTRUCT {{ ?s pf:solve ?o }} WHERE {{ ?s ex:p ?o }}");
@@ -11871,7 +12020,7 @@ mod tests {
             .expect_err("a property function in a CONSTRUCT template must be refused");
         assert!(
             matches!(&err, ParseError::Syntax { reason, .. }
-                if reason.contains("property functions are not allowed in a CONSTRUCT template")),
+                if reason.to_string().contains("property functions are not allowed in a CONSTRUCT template")),
             "got {err:?}"
         );
     }

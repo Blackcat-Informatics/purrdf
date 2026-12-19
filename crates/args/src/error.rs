@@ -198,3 +198,51 @@ impl fmt::Display for UsageError {
 }
 
 impl std::error::Error for UsageError {}
+
+impl purrdf_hash::error::StructuredError for UsageKind {
+    purrdf_hash::error_visit! {
+        UnknownArgument { argument } => "usage-unknown-argument" { "argument" => Text(argument) },
+        UnknownSubcommand { name } => "usage-unknown-subcommand" { "name" => Text(name) },
+        MissingValue { option, legal } => "usage-missing-value" {
+            "option" => Text(option),
+            "legal" => List(legal.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
+        },
+        UnexpectedValue { option, value } => "usage-unexpected-value" {
+            "option" => Text(option),
+            "value" => Text(value),
+        },
+        InvalidUtf8 { option } => "usage-invalid-utf8" { "option" => Text(option) },
+        InvalidValue { option, value, reason, legal } => "usage-invalid-value" {
+            "option" => Text(option),
+            "value" => Text(value),
+            "reason" => Message(reason),
+            "legal" => List(legal.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
+        },
+        Repeated { option } => "usage-repeated" { "option" => Text(option) },
+        Requires { option, needs } => "usage-requires" {
+            "option" => Text(option),
+            "needs" => Text(needs),
+        },
+        Conflicts { option, other } => "usage-conflicts" {
+            "option" => Text(option),
+            "other" => Text(other),
+        },
+        MissingRequired { options } => "usage-missing-required" {
+            "options" => List(options.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
+        },
+        MissingSubcommand { command, subcommands } => "usage-missing-subcommand" {
+            "command" => Text(command),
+            "subcommands" => List(subcommands.iter().map(|value| purrdf_hash::error::ErrorValue::Text(value))),
+        },
+        Declaration { message } => "usage-declaration" { "message" => Message(message) },
+    }
+}
+
+impl purrdf_hash::error::StructuredError for UsageError {
+    purrdf_hash::error_visit! {
+        @record self { kind, usage } => "usage" {
+            "kind" => Record(&self.kind),
+            "usage" => Message(&self.usage),
+        }
+    }
+}

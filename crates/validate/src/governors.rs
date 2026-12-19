@@ -242,6 +242,18 @@ pub fn from_update_parts(
     from_parts(parts, stop)
 }
 
+impl purrdf_hash::error::StructuredError for GovernorPartsError {
+    purrdf_hash::error_visit! {
+        CeilingWithNoCeiling { dimension } => "governor-parts-ceiling-with-no-ceiling" {
+            "dimension" => Record(dimension),
+        },
+        UdfDepthConflict { limit } => "governor-parts-udf-depth-conflict" {
+            "limit" => Unsigned(u128::from(*limit)),
+        },
+        AnswerCapOnUpdate => "governor-parts-answer-cap-on-update" {},
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

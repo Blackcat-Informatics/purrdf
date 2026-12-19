@@ -731,3 +731,24 @@ impl Index<usize> for Captures<'_> {
             .as_str()
     }
 }
+
+impl purrdf_hash::error::StructuredError for Error {
+    purrdf_hash::error_visit! {
+        Syntax { offset, reason } => "regex-syntax" {
+            "offset" => ByteCount(*offset as u128),
+            "reason" => Code(reason),
+        },
+        CompiledTooBig(bytes) => "regex-compiled-too-big" { "limit" => ByteCount(*bytes as u128) },
+    }
+}
+
+impl purrdf_hash::error::StructuredError for MatchLimit {
+    purrdf_hash::error_visit! {
+        @record self { steps, requested, active_states, maximum_states } => "regex-match-limit" {
+            "steps" => Unsigned(u128::from(self.steps)),
+            "requested" => Unsigned(u128::from(self.requested)),
+            "active_states" => Unsigned(self.active_states as u128),
+            "maximum_states" => Unsigned(self.maximum_states as u128),
+        }
+    }
+}

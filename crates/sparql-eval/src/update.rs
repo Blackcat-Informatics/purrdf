@@ -780,7 +780,11 @@ fn delete_insert(
         // not bind itself.
         &crate::DetHashSet::default(),
     )
-    .map_err(|e| RdfDiagnostic::error(e.diagnostic_code(), e.to_string()))?;
+    .map_err(|e| {
+        let code = e.diagnostic_code().to_owned();
+        let message = e.to_string();
+        RdfDiagnostic::from_native_error(code, message, e).unwrap_or_else(RdfDiagnostic::from)
+    })?;
     let pattern: &purrdf_sparql_algebra::GraphPattern = planned.as_ref().unwrap_or(pattern);
 
     // The `WHERE` is held to the stack it is evaluated on, as a query's pattern is.

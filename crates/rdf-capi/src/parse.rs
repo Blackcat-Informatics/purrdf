@@ -72,7 +72,7 @@ pub unsafe extern "C" fn purrdf_parse(
             };
             let dataset = purrdf_validate::rdf_input::parse(slice, media, base_iri, input_options)
                 .map_err(|diagnostic| {
-                    PurrdfError::from_diagnostic(parse_status(&diagnostic), &diagnostic)
+                    PurrdfError::from_owned_diagnostic(parse_status(&diagnostic), diagnostic)
                 })?
                 .dataset;
 

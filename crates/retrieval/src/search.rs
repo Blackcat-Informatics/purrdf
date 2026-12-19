@@ -1588,3 +1588,14 @@ impl RankedStream for RankedStreamAdapter<'_> {
         })
     }
 }
+
+impl<E, V> purrdf_hash::error::StructuredError for FallibleSearchError<E, V>
+where
+    E: purrdf_hash::error::StructuredError,
+    V: purrdf_hash::error::StructuredError,
+{
+    purrdf_hash::error_visit! {
+        Search(cause) => "fallible-search-search" { "cause" => Cause(cause) },
+        Read(cause) => "fallible-search-read" { "cause" => Cause(cause) },
+    }
+}

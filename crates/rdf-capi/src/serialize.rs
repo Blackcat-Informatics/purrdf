@@ -154,13 +154,13 @@ pub unsafe extern "C" fn purrdf_serialize_jsonld_configured(
             };
             if let Some(url) = opt_cstr_to_str(yaml_schema_url)? {
                 options = options.with_yaml_schema_url(url).map_err(|diagnostic| {
-                    PurrdfError::from_diagnostic(PurrdfStatus::SerializeError, &diagnostic)
+                    PurrdfError::from_owned_diagnostic(PurrdfStatus::SerializeError, diagnostic)
                 })?;
             }
             let media = cstr_to_str(media_type)?;
             let base_iri = opt_cstr_to_str(base_iri)?;
             let format = classify(media).map_err(|diagnostic| {
-                PurrdfError::from_diagnostic(PurrdfStatus::UnsupportedFormat, &diagnostic)
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::UnsupportedFormat, diagnostic)
             })?;
             let outcome = serialize_dataset_to_format_with_jsonld_options(
                 PurrdfDataset::dataset(dataset),
@@ -169,7 +169,7 @@ pub unsafe extern "C" fn purrdf_serialize_jsonld_configured(
                 &options,
             )
             .map_err(|diagnostic| {
-                PurrdfError::from_diagnostic(PurrdfStatus::SerializeError, &diagnostic)
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::SerializeError, diagnostic)
             })?;
             *out_buffer = into_handle(PurrdfBuffer::from(outcome.bytes));
             Ok(PurrdfStatus::Ok)
@@ -179,7 +179,7 @@ pub unsafe extern "C" fn purrdf_serialize_jsonld_configured(
 
 fn decode_options(json: &[u8]) -> Result<JsonLdSerializeOptions, PurrdfError> {
     JsonLdSerializeOptions::from_json(json).map_err(|diagnostic| {
-        PurrdfError::from_diagnostic(PurrdfStatus::SerializeError, &diagnostic)
+        PurrdfError::from_owned_diagnostic(PurrdfStatus::SerializeError, diagnostic)
     })
 }
 
@@ -284,13 +284,13 @@ pub unsafe extern "C" fn purrdf_serialize(
 
             // The media-type registry is the single source of truth (no duplicated map).
             let format = classify(media).map_err(|diagnostic| {
-                PurrdfError::from_diagnostic(PurrdfStatus::UnsupportedFormat, &diagnostic)
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::UnsupportedFormat, diagnostic)
             })?;
 
             let outcome =
                 serialize_dataset_to_format(PurrdfDataset::dataset(dataset), format, base_iri)
                     .map_err(|diagnostic| {
-                        PurrdfError::from_diagnostic(PurrdfStatus::SerializeError, &diagnostic)
+                        PurrdfError::from_owned_diagnostic(PurrdfStatus::SerializeError, diagnostic)
                     })?;
 
             if !out_statement_rows_dropped.is_null() {
@@ -349,7 +349,7 @@ pub unsafe extern "C" fn purrdf_serialize_empty_named_graphs_dropped(
             }
             let media = cstr_to_str(media_type)?;
             let format = classify(media).map_err(|diagnostic| {
-                PurrdfError::from_diagnostic(PurrdfStatus::UnsupportedFormat, &diagnostic)
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::UnsupportedFormat, diagnostic)
             })?;
             let dropped = empty_named_graphs_dropped(
                 PurrdfDataset::dataset(dataset),
@@ -357,7 +357,7 @@ pub unsafe extern "C" fn purrdf_serialize_empty_named_graphs_dropped(
                 SerializeGraph::Dataset,
             )
             .map_err(|diagnostic| {
-                PurrdfError::from_diagnostic(PurrdfStatus::SerializeError, &diagnostic)
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::SerializeError, diagnostic)
             })?;
             *out_count = dropped.len();
             Ok(PurrdfStatus::Ok)
@@ -457,7 +457,7 @@ pub unsafe extern "C" fn purrdf_serialize_to_callback(
             let media = cstr_to_str(media_type)?;
             let base_iri = opt_cstr_to_str(base_iri)?;
             let format = classify(media).map_err(|diagnostic| {
-                PurrdfError::from_diagnostic(PurrdfStatus::UnsupportedFormat, &diagnostic)
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::UnsupportedFormat, diagnostic)
             })?;
 
             let mut writer = CallbackWriter {
@@ -476,7 +476,7 @@ pub unsafe extern "C" fn purrdf_serialize_to_callback(
                 &mut writer,
             )
             .map_err(|diagnostic| {
-                PurrdfError::from_diagnostic(PurrdfStatus::SerializeError, &diagnostic)
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::SerializeError, diagnostic)
             })?;
             let _ = writer.flush();
 
