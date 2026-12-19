@@ -3,6 +3,8 @@
 
 //! Whole-read selection for revision one binding source indexes.
 
+use std::collections::TryReserveError;
+
 use purrdf_lex::cbor::head;
 
 use super::{FrameSignatures, InitialReadEvidence, SelectionCapture, read_with_observations};
@@ -10,10 +12,11 @@ use crate::v2::fields::Fields;
 use crate::v2::sealing::SealingInputs;
 use crate::v2::summary::{
     authorize_prefixes, binding_locations, binding_referent_key, binding_term_key,
+    external_binding_term_key,
 };
 use crate::v2::{
-    DIGEST_LENGTH, ReadError, ReadGraph, ReadLimits, Referent, SignatureInputs, SummaryClaim,
-    SummaryLaw, TermKey, blob_declaration_key,
+    DIGEST_LENGTH, RdfFold, ReadError, ReadGraph, ReadLimits, Referent, SignatureInputs,
+    SummaryClaim, SummaryLaw, TermId, TermKey, blob_declaration_key,
 };
 
 type Digest = [u8; DIGEST_LENGTH];
@@ -48,6 +51,14 @@ pub enum BindingSourceProbe<'a> {
         segment: u64,
         /// Exact opaque label bytes from that segment.
         label: &'a [u8],
+    },
+    /// The term arm of a binding by its complete GTS term identity.
+    Term {
+        /// Query terms, including every component of the requested term.
+        fold: &'a RdfFold,
+        /// Term handle from this fold. Blank components name their segment in
+        /// the original image.
+        term: TermId,
     },
     /// Bindings that name this exact tagged blob, frame or state referent.
     Referent(&'a Referent),
@@ -179,7 +190,13 @@ impl<'a> BindingSourceRead<'a> {
         else {
             return Ok(BindingSourcePlan::FULL_SCAN);
         };
-        let Some(key) = probe.key(index.segment, self.limits) else {
+        let Some(key) = probe
+            .key(index.segment, self.limits)
+            .map_err(|error| ReadError {
+                offset: entry.offset,
+                failure: error.into(),
+            })?
+        else {
             return Ok(BindingSourcePlan::FULL_SCAN);
         };
         let Some(locations) =
@@ -207,10 +224,14 @@ impl<'a> BindingSourceRead<'a> {
 }
 
 impl BindingSourceProbe<'_> {
-    fn key(self, index_segment: u64, limits: ReadLimits) -> Option<Digest> {
+    fn key(
+        self,
+        index_segment: u64,
+        limits: ReadLimits,
+    ) -> Result<Option<Digest>, TryReserveError> {
         let capacity = limits.second_generation;
         let ceiling = u128::from(capacity.payload.decoded_bytes_per_frame);
-        match self {
+        Ok(match self {
             Self::TermIri(iri) => {
                 let len = iri.len() as u64;
                 // The external [1, iri] definition followed by ["term", D(iri)].
@@ -227,6 +248,9 @@ impl BindingSourceProbe<'_> {
                 (segment == index_segment && encoded <= ceiling)
                     .then(|| binding_term_key(&TermKey::Blank(label).digest()))
             }
+            Self::Term { fold, term } => {
+                return external_binding_term_key(fold, term, index_segment, limits);
+            }
             Self::Referent(referent) => {
                 // ["ref", [tag, digest]]; a blob also wraps its algorithm
                 // and digest in the qualified-name array.
@@ -240,7 +264,7 @@ impl BindingSourceProbe<'_> {
                 // ["decl", [1, digest]].
                 (ceiling >= 42).then(|| blob_declaration_key(digest))
             }
-        }
+        })
     }
 }
 

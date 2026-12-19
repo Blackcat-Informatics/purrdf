@@ -23,14 +23,14 @@ use super::compare::ComparisonError::Unavailable;
 use super::compare::{ComparisonError, Digests, Store, SummaryClaim};
 use super::filter::TermKey;
 use super::source_index::TYPED_VALUE;
-use crate::FastMap;
 use crate::v2::fields::Fields;
 use crate::v2::rdf::dictionary::DictionaryPrefix;
 use crate::v2::rdf::{
     Line, LiteralValue, RdfFold, RowDisposition, RowScope, SegmentDictionary, Term, TermId,
 };
 use crate::v2::references::{Binding, Referent, Suppression};
-use crate::v2::{DIGEST_LENGTH, FrameType, ReadFailure, Row};
+use crate::v2::{DIGEST_LENGTH, FrameType, NESTING_LIMIT, ReadFailure, ReadLimits, Row};
+use crate::{FastMap, FastSet};
 
 const BINDING: u64 = 1;
 const STATEMENT: u64 = 2;
@@ -253,6 +253,64 @@ pub fn blob_declaration_key(digest: &[u8; DIGEST_LENGTH]) -> [u8; 32] {
 #[must_use]
 pub fn binding_term_key(term: &[u8; DIGEST_LENGTH]) -> [u8; DIGEST_LENGTH] {
     tuple_key(&[Part::Text("term"), Part::Bytes(term)])
+}
+
+/// Admit the reachable external term definitions before hashing them (P7-78c).
+pub(in crate::v2) fn external_binding_term_key(
+    fold: &RdfFold,
+    root: TermId,
+    segment: u64,
+    limits: ReadLimits,
+) -> Result<Option<[u8; DIGEST_LENGTH]>, TryReserveError> {
+    // The key is ["term", D(term)]. External definitions have no copied prefixes.
+    let decoded = u128::from(limits.second_generation.payload.decoded_bytes_per_frame);
+    let Some(mut remaining) = decoded.checked_sub(40) else {
+        return Ok(None);
+    };
+    let nesting = limits.second_generation_nesting_depth.min(NESTING_LIMIT);
+    let mut seen = FastSet::default();
+    let mut pending = Vec::new();
+    pending.try_reserve(1)?;
+    pending.push((root, 1));
+    let string = |len: usize| super::head_length_wide(len as u128) + len as u128;
+    while let Some((id, depth)) = pending.pop() {
+        // Each definition is an array whose fields stand one level deeper.
+        if depth >= nesting {
+            return Ok(None);
+        }
+        if seen.contains(&id) {
+            continue;
+        }
+        let size = match fold.term(id) {
+            Some(Term::Iri(text)) => 2 + string(text.len()),
+            Some(Term::Blank {
+                segment: scope,
+                label,
+            }) if *scope == segment => 2 + string(label.len()),
+            Some(Term::Typed { lexical, .. } | Term::Language { lexical, .. }) => {
+                // [2, lexical, form, SHA-256(E(annotation))]
+                37 + string(lexical.len())
+            }
+            Some(Term::Triple(components)) => {
+                pending.try_reserve(components.len())?;
+                pending.extend(components.iter().map(|&component| (component, depth + 1)));
+                // [3, D(s), D(p), D(o)]
+                104
+            }
+            Some(Term::Blank { .. }) | None => return Ok(None),
+        };
+        let Some(available) = remaining.checked_sub(size) else {
+            return Ok(None);
+        };
+        remaining = available;
+        seen.try_reserve(1)?;
+        seen.insert(id);
+    }
+    match Digests::of_external(fold, root) {
+        Ok(digest) => Ok(Some(binding_term_key(&digest))),
+        Err(Unavailable) => Ok(None),
+        Err(ComparisonError::Resource(error)) => Err(error),
+    }
 }
 
 /// The revision one binding posting key for an exact tagged P3 referent.
@@ -715,7 +773,7 @@ pub(in crate::v2) fn binding_locations(
     limit: u64,
 ) -> Result<Option<Vec<[u64; 2]>>, TryReserveError> {
     let residual = tuple_key(&[]);
-    let mut locations = crate::FastSet::default();
+    let mut locations = FastSet::default();
     match walk_postings(payload, |posting, position, ordinal| {
         let location = [position, ordinal];
         if (posting == key || posting == residual) && !locations.contains(&location) {

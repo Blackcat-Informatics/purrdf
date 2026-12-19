@@ -3186,6 +3186,172 @@ fn binding_source_blank_probes_require_the_original_segment() {
     assert_eq!((refused.index_id, refused.signer), (None, None));
 }
 
+/// Binding probes use byte-exact literal identities and admit shared triple
+/// components just once. A nested blank still belongs to its original segment.
+#[test]
+fn binding_source_probes_admit_literal_and_triple_definitions() {
+    use purrdf_gts::v2::{
+        Binding, BindingSourceProbe, BindingSourceRead, LiteralDirection, PayloadReuse, RdfFold,
+        ReferenceFold, Referent, ResolvedLeaf, SignatureInputs, SourceDecision, Term,
+        binding_referent_key, binding_term_key,
+    };
+
+    let iri = "urn:p";
+    let lexical = "a";
+    let language = "EN";
+    let literal_key = TermKey::Literal {
+        lexical,
+        form: TermKeyForm::LanguageLtr,
+        annotation: language,
+    }
+    .digest();
+    let iri_key = TermKey::Iri(iri).digest();
+    let referent = Referent::Frame([0x47; 32]);
+    let mut fold = RdfFold::default();
+    let predicate = fold.intern_term(Term::Iri(iri.into())).unwrap();
+    let literal = fold
+        .intern_term(Term::Language {
+            lexical: lexical.into(),
+            language: language.into(),
+            direction: Some(LiteralDirection::LeftToRight),
+        })
+        .unwrap();
+    let triple = fold
+        .intern_term(Term::Triple([predicate, predicate, literal]))
+        .unwrap();
+    let typed = fold
+        .intern_term(Term::Typed {
+            lexical: lexical.into(),
+            datatype: predicate,
+        })
+        .unwrap();
+    let mut references = ReferenceFold::default();
+    for term in [literal, triple, typed] {
+        references.bindings.push(Binding {
+            term: ResolvedLeaf::Named(term),
+            referent,
+        });
+    }
+    let mut writer = SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(0, 0))
+        .unwrap()
+        .recording_positions();
+    writer.add_rdf_with_references(&fold, &references).unwrap();
+    let frames = writer.take_frame_positions().unwrap();
+    let frame_count = frames.len() as u64;
+    let position = frames
+        .iter()
+        .position(|frame| frame.frame_type == FrameType::Bindings)
+        .unwrap() as u64;
+    let typed_key = TermKey::Literal {
+        lexical,
+        form: TermKeyForm::Typed,
+        annotation: iri,
+    }
+    .digest();
+    let triple_key = TermKey::Triple([iri_key, iri_key, literal_key]).digest();
+    let mut postings = [
+        (binding_term_key(&literal_key), vec![0]),
+        (binding_term_key(&triple_key), vec![1]),
+        (binding_term_key(&typed_key), vec![2]),
+        (binding_referent_key(&referent), vec![0, 1, 2]),
+    ];
+    postings.sort_unstable_by_key(|(key, _)| *key);
+    writer
+        .add_source_index(&SourceIndex {
+            family: SourceIndexFamily::Binding,
+            law: SummaryLaw::Candidate,
+            first_frame: 0,
+            frame_count,
+            groups: postings
+                .into_iter()
+                .map(|(key, ordinals)| PostingGroup {
+                    key: key.to_vec(),
+                    position,
+                    ordinals,
+                })
+                .collect(),
+        })
+        .unwrap();
+    writer.add_commit().unwrap();
+    let file = writer.into_inner();
+    let audience = b"example";
+    let source = |ceiling, nesting| {
+        let mut limits = ReadLimits::default();
+        limits.second_generation.payload.decoded_bytes_per_frame = ceiling;
+        limits.second_generation.formed_bytes = 0;
+        limits.second_generation_nesting_depth = nesting;
+        BindingSourceRead::read(&file, limits, &SignatureInputs::default(), None, audience).unwrap()
+    };
+    // 40 bytes for the tuple, 104 for the triple, 8 for the shared IRI
+    // and 39 for the literal. The annotation digest is already in the 39.
+    let sources = source(191, 20);
+    let shorter = source(190, 20);
+    let plan = |sources: &BindingSourceRead<'_>, fold: &RdfFold, term| {
+        sources
+            .select(
+                sources.indexes(audience).next().unwrap(),
+                audience,
+                BindingSourceProbe::Term { fold, term },
+                u64::MAX,
+                1,
+            )
+            .unwrap()
+    };
+    for (term, ordinal) in [(literal, 0), (triple, 1), (typed, 2)] {
+        let selected = plan(&sources, &fold, term);
+        assert_eq!(selected.decision, SourceDecision::Order);
+        assert_eq!(selected.locations, [[position, ordinal]]);
+    }
+    assert_eq!(plan(&shorter, &fold, triple).decision, SourceDecision::Scan);
+    assert_eq!(plan(&shorter, &fold, literal).locations, [[position, 0]]);
+    assert_eq!(
+        plan(&sources, &RdfFold::default(), literal).decision,
+        SourceDecision::Scan
+    );
+
+    for (language, direction) in [
+        ("en", Some(LiteralDirection::LeftToRight)),
+        ("EN", Some(LiteralDirection::RightToLeft)),
+    ] {
+        let other = fold
+            .intern_term(Term::Language {
+                lexical: lexical.into(),
+                language: language.into(),
+                direction,
+            })
+            .unwrap();
+        let absent = plan(&sources, &fold, other);
+        assert_eq!(absent.decision, SourceDecision::Order);
+        assert!(absent.locations.is_empty());
+    }
+    let ample = source(4096, 20);
+    for (segment, expected) in [(0, SourceDecision::Order), (1, SourceDecision::Scan)] {
+        let blank = fold
+            .intern_term(Term::Blank {
+                segment,
+                label: b"x".as_slice().into(),
+            })
+            .unwrap();
+        let nested = fold
+            .intern_term(Term::Triple([blank, predicate, triple]))
+            .unwrap();
+        let absent = plan(&ample, &fold, nested);
+        assert_eq!(absent.decision, expected);
+        assert!(absent.locations.is_empty());
+    }
+    let mut deep = literal;
+    for _ in 0..18 {
+        deep = fold
+            .intern_term(Term::Triple([predicate, predicate, deep]))
+            .unwrap();
+    }
+    assert_eq!(plan(&ample, &fold, deep).decision, SourceDecision::Order);
+    let too_deep = fold
+        .intern_term(Term::Triple([predicate, predicate, deep]))
+        .unwrap();
+    assert_eq!(plan(&ample, &fold, too_deep).decision, SourceDecision::Scan);
+}
+
 /// The source index claim findings of a whole read, by item position.
 fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
