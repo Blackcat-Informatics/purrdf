@@ -59,6 +59,16 @@ pub struct Lineage<D> {
     pub ordinal: NonZeroU64,
 }
 
+impl<D> Lineage<D> {
+    pub(super) fn next(previous_head: D, previous_ordinal: Option<u64>) -> Option<Self> {
+        let ordinal = previous_ordinal.unwrap_or(0).checked_add(1)?;
+        Some(Self {
+            previous_head,
+            ordinal: NonZeroU64::new(ordinal)?,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::v2) struct ResyncDeclaration<'a> {
     pub(in crate::v2) offset: u64,

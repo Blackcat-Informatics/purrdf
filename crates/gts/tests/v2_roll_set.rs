@@ -3,11 +3,12 @@
 
 //! Frozen PF-rollset verdicts through the ordinary whole reader.
 
+use purrdf_gts::v2::forward::OpenerState;
 use purrdf_gts::v2::roll_set::{
     AuthoredBinding, Bounds, CatalogueBinding, CatalogueError, CatalogueSettings, CatalogueWriter,
-    HolderRefusal, MemberAgreement, MemberIdentity, MemberInput, OrderObservation, PageVocabulary,
-    SealedMember, read_catalogue, rebuild_catalogue, select_by_events, select_by_receipt,
-    summarize_unit,
+    HolderRefusal, MemberAgreement, MemberIdentity, MemberInput, OrderObservation, PageField,
+    PageVocabulary, RollSetError, SealedMember, read_catalogue, rebuild_catalogue,
+    select_by_events, select_by_receipt, summarize_unit,
 };
 use purrdf_gts::v2::{
     FileEnd, FrameField, FrameType, Item, Profile, ProfileCheck, ReadCapacity, ReadFailure,
@@ -181,6 +182,22 @@ fn the_catalogue_writer_resumes_a_committed_prefix_and_projects_its_members() {
         .expect("seal the second entry");
     let bytes = resumed.into_inner();
     assert!(bytes.starts_with(&prefix));
+    let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+        panic!("the catalogue uses generation two");
+    };
+    assert!(graph.lineage_findings.is_empty());
+    let Some(OpenerState::Readable {
+        lineage: Some(link),
+        ..
+    }) = graph
+        .segments_with_extents()
+        .nth(1)
+        .and_then(|segment| segment.opener)
+    else {
+        panic!("the resumed segment links to the existing prefix");
+    };
+    assert_eq!(link.previous_head, graph.segment_authentication[0].head);
+    assert_eq!(link.ordinal.get(), 1);
     let catalogue = open(&bytes).expect("check the actual authored PF-rollset catalogue");
     let [first, second] = catalogue.members() else {
         panic!("both unique members must be projected");
@@ -268,6 +285,10 @@ fn sealed_pages_rebuild_an_ordered_catalogue_without_losing_overlaps() {
         None,
     )
     .unwrap();
+    let ReadGraph::Second(graph) = read(&rebuilt, ReadCapacity::default()).unwrap() else {
+        panic!("the rebuilt catalogue uses generation two");
+    };
+    assert!(graph.lineage_findings.is_empty());
     assert!(matches!(
         rebuild_catalogue(
             [unit(1, &LATE[..before_commit(LATE)])],
@@ -352,15 +373,70 @@ fn sealed_pages_rebuild_an_ordered_catalogue_without_losing_overlaps() {
         MemberAgreement::Inconclusive(HolderRefusal::Source(error))
             if error.kind() == std::io::ErrorKind::PermissionDenied
     ));
-    let too_deep = include_bytes!("fixtures/v2/P1/nesting-wire.array-1025-refused-with-tail.bin");
-    let permanent = catalogue
-        .reconcile(limits, &keys, None, |_| MemberInput::Bytes(too_deep))
-        .unwrap();
-    assert!(
-        permanent
+}
+
+/// A caller can lift its detection ceiling, while increasing resources
+/// cannot make an opener past the wire depth a valid member.
+#[test]
+fn the_holder_distinguishes_caller_and_format_depth_refusals() {
+    let settings = CatalogueSettings::new(CATALOGUE, RECEIPT, Some(EVENTS)).unwrap();
+    let limits = ReadLimits::default();
+    let keys = SignatureInputs::default();
+    let catalogued = rebuild_catalogue(
+        [unit(1, LATE)],
+        settings,
+        &page_vocabulary(),
+        CatalogueBinding::Bytes,
+        limits,
+        &keys,
+        None,
+    )
+    .unwrap();
+    let catalogue = read_catalogue(&catalogued, limits, &keys, None).unwrap();
+    let reconcile = |limits, bytes| {
+        catalogue
+            .reconcile(limits, &keys, None, |_| MemberInput::Bytes(bytes))
+            .unwrap()
             .members
-            .into_iter()
-            .all(|entry| matches!(entry.agreement, MemberAgreement::Replaced))
+            .pop()
+            .unwrap()
+            .agreement
+    };
+    let mut short = limits;
+    short.detection.nesting_depth = 1;
+    assert!(matches!(
+        reconcile(short, LATE),
+        MemberAgreement::Inconclusive(HolderRefusal::Read(CatalogueError::Read(error)))
+            if matches!(error.failure, ReadFailure::DetectionDepth { limit: 1, .. })
+    ));
+    assert!(matches!(reconcile(limits, LATE), MemberAgreement::Complete));
+    let mut too_deep = vec![0x81; 1024];
+    too_deep.push(0);
+    let interior = include_bytes!("fixtures/v2/P1/nesting-wire.array-1025-refused-with-tail.bin");
+    for bytes in [too_deep.as_slice(), interior] {
+        assert!(matches!(
+            reconcile(limits, bytes),
+            MemberAgreement::Replaced
+        ));
+    }
+}
+
+#[test]
+fn page_vocabulary_refuses_a_predicate_that_would_hide_an_event_field() {
+    let from = "urn:sparrow:vocab:receivedFrom";
+    let to = "urn:sparrow:vocab:receivedTo";
+    let count = "urn:sparrow:vocab:records";
+    assert!(matches!(
+        PageVocabulary::new(from, to, count, 1_000_000)
+            .unwrap()
+            .with_events(from, to),
+        Err(RollSetError::ReusedPredicate(PageField::EventFrom))
+    ));
+    assert!(
+        summarize_unit(LATE, &page_vocabulary(), ReadCapacity::default())
+            .unwrap()
+            .events()
+            .is_some()
     );
 }
 

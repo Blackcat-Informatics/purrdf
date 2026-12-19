@@ -49,6 +49,8 @@ pub enum RollSetError {
     NoRecords,
     /// A page predicate is empty: the vocabulary is the caller's and has no default.
     EmptyPredicate(PageField),
+    /// A page predicate is already assigned to another field.
+    ReusedPredicate(PageField),
     /// The tick length is zero nanoseconds.
     ZeroTick,
     /// The sealed unit does not read as a complete generation 2 graph.
@@ -126,6 +128,13 @@ impl fmt::Display for RollSetError {
             Self::NoRecords => f.write_str("the member records no event"),
             Self::EmptyPredicate(field) => {
                 write!(f, "the predicate for the page {} is empty", field.name())
+            }
+            Self::ReusedPredicate(field) => {
+                write!(
+                    f,
+                    "the predicate for the page {} is already assigned",
+                    field.name()
+                )
             }
             Self::ZeroTick => f.write_str("a tick of zero nanoseconds measures no time"),
             Self::Read(error) => write!(f, "the sealed unit does not read completely: {error}"),
@@ -337,8 +346,7 @@ impl PageVocabulary {
     /// `xsd:dateTimeStamp` literals with a timezone.
     ///
     /// # Errors
-    /// Returns [`RollSetError::EmptyPredicate`] for an empty predicate and
-    /// [`RollSetError::ZeroTick`] for a zero tick.
+    /// Returns an error for an empty or reused predicate or a zero tick.
     pub fn new(
         receipt_from: &str,
         receipt_to: &str,
@@ -346,15 +354,11 @@ impl PageVocabulary {
         tick_nanoseconds: u64,
     ) -> Result<Self, RollSetError> {
         let tick_nanoseconds = NonZeroU64::new(tick_nanoseconds).ok_or(RollSetError::ZeroTick)?;
-        for (predicate, field) in [
+        validate_page_predicates(&[
             (receipt_from, PageField::ReceiptFrom),
             (receipt_to, PageField::ReceiptTo),
             (records, PageField::Records),
-        ] {
-            if predicate.is_empty() {
-                return Err(RollSetError::EmptyPredicate(field));
-            }
-        }
+        ])?;
         Ok(Self {
             receipt_from: receipt_from.into(),
             receipt_to: receipt_to.into(),
@@ -367,13 +371,15 @@ impl PageVocabulary {
     /// Also reads event bounds through these predicates.
     ///
     /// # Errors
-    /// Returns [`RollSetError::EmptyPredicate`] for an empty predicate.
+    /// Returns an error for an empty or reused predicate.
     pub fn with_events(mut self, from: &str, to: &str) -> Result<Self, RollSetError> {
-        for (predicate, field) in [(from, PageField::EventFrom), (to, PageField::EventTo)] {
-            if predicate.is_empty() {
-                return Err(RollSetError::EmptyPredicate(field));
-            }
-        }
+        validate_page_predicates(&[
+            (&self.receipt_from, PageField::ReceiptFrom),
+            (&self.receipt_to, PageField::ReceiptTo),
+            (&self.records, PageField::Records),
+            (from, PageField::EventFrom),
+            (to, PageField::EventTo),
+        ])?;
         self.events = Some((from.into(), to.into()));
         Ok(self)
     }
@@ -397,6 +403,18 @@ impl PageVocabulary {
             None
         }
     }
+}
+
+fn validate_page_predicates(fields: &[(&str, PageField)]) -> Result<(), RollSetError> {
+    for (index, &(predicate, field)) in fields.iter().enumerate() {
+        if predicate.is_empty() {
+            return Err(RollSetError::EmptyPredicate(field));
+        }
+        if fields[..index].iter().any(|&(name, _)| name == predicate) {
+            return Err(RollSetError::ReusedPredicate(field));
+        }
+    }
+    Ok(())
 }
 
 /// What a sealed unit's own pages say about it.

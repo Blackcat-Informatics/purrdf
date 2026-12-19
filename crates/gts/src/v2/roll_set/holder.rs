@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use core::cmp::Ordering;
+use std::collections::TryReserveError;
 use std::io;
 
 use purrdf_iri::vocab::rdf;
@@ -15,9 +16,9 @@ use crate::v2::fields::push;
 use crate::v2::payload::PayloadRefusal;
 use crate::v2::sealing::{SealError, SealingInputs};
 use crate::v2::{
-    ContentError, Line, LiteralValue, NESTING_LIMIT, PayloadOutcome, PayloadUnchecked, RdfFold,
-    RdfGraph, ReadFailure, ReadGraph, ReadLimits, RebuildState, SignatureInputs, Term, TermId,
-    read_with_inputs,
+    ContentError, FoldError, Line, LiteralValue, NESTING_LIMIT, ParitySolveError, PayloadOutcome,
+    PayloadUnchecked, RdfFold, RdfGraph, ReadFailure, ReadGraph, ReadLimits, RebuildState,
+    SegmentCheckError, SignatureInputs, Term, TermId, read_with_inputs,
 };
 use crate::wire::blake3_256;
 
@@ -479,17 +480,29 @@ fn hard_depth(graph: &RdfGraph<'_>) -> bool {
                     error.failure,
                     ReadFailure::PayloadRefusal(PayloadRefusal::NestingDepth)
                         | ReadFailure::Seal(SealError::Nesting)
+                ) || matches!(
+                    error.failure,
+                    ReadFailure::DetectionDepth { limit, .. } | ReadFailure::ItemDepth { limit, .. }
+                        if limit >= NESTING_LIMIT
                 )
             })
 }
 
 fn resource_failure(failure: &ReadFailure) -> bool {
     match failure {
-        ReadFailure::ItemDepth { limit, .. } => *limit < NESTING_LIMIT,
+        ReadFailure::ItemDepth { limit, .. } | ReadFailure::DetectionDepth { limit, .. } => {
+            *limit < NESTING_LIMIT
+        }
         ReadFailure::NestingBound { limit } => *limit < NESTING_LIMIT as u64,
+        ReadFailure::BundleReport(error) => {
+            error.kind() == io::ErrorKind::OutOfMemory
+                || error
+                    .original()
+                    .get_ref()
+                    .is_some_and(|cause| cause.is::<TryReserveError>())
+        }
         ReadFailure::ItemCapacity(_)
         | ReadFailure::DetectionBytes { .. }
-        | ReadFailure::DetectionDepth { .. }
         | ReadFailure::DetectionWork { .. }
         | ReadFailure::Stopped(_)
         | ReadFailure::Labelling(_)
@@ -498,6 +511,13 @@ fn resource_failure(failure: &ReadFailure) -> bool {
         | ReadFailure::FailedOpenings
         | ReadFailure::RecoveryRefused(_)
         | ReadFailure::Content(ContentError::FormedCapacity(_) | ContentError::Resource(_))
+        | ReadFailure::Fold(FoldError::Resource(_))
+        | ReadFailure::ParityRepair(ParitySolveError::Resource(_))
+        | ReadFailure::Segment(
+            SegmentCheckError::Payload(_)
+            | SegmentCheckError::ParityHistory(_)
+            | SegmentCheckError::IndexHistory(_),
+        )
         | ReadFailure::Seal(SealError::Allocation(_) | SealError::Reservation(_))
         | ReadFailure::PayloadRefusal(
             PayloadRefusal::StoredSize(_)

@@ -19,7 +19,7 @@ use crate::v2::profile::roll_set::{CATALOGUE, CatalogueIndex, MEMBER, Property, 
 use crate::v2::sealing::SealingInputs;
 use crate::v2::writer::Buffer;
 use crate::v2::{
-    DIGEST_LENGTH, FileEnd, FoldError, Line, Profile, ProfileViolation, RdfFold, RdfGraph,
+    DIGEST_LENGTH, FileEnd, FoldError, Line, Lineage, Profile, ProfileViolation, RdfFold, RdfGraph,
     ReadError, ReadGraph, ReadLimits, SegmentWriteError, SegmentWriter, SignatureInputs, Term,
     TermId, TypedValue, read_with_inputs,
 };
@@ -29,6 +29,8 @@ use super::{MemberIdentity, PageVocabulary, RollSetError, RollSetMember, summari
 const BIND_CONTENT: &str = "https://w3id.org/gts/pf/rollset#content";
 const BIND_HEAD: &str = "https://w3id.org/gts/pf/rollset#head";
 const BIND_BYTES: &str = "https://w3id.org/gts/pf/rollset#bytes";
+
+type SegmentTip = ([u8; DIGEST_LENGTH], Option<u64>);
 
 /// A member identity selected by the profile's `binds` property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +86,7 @@ pub struct Catalogue {
     index: CatalogueIndex,
     hash_algorithm: NonZeroU64,
     end: FileEnd,
+    tail: Option<SegmentTip>,
 }
 
 impl Catalogue {
@@ -279,12 +282,14 @@ pub fn read_catalogue(
         .map_err(CatalogueError::Resource)?
         .ok_or(CatalogueError::MissingEvidence)?;
     let end = graph.end;
+    let tail = graph.append_tail.last_segment;
     let fold = graph.into_complete_rdf().map_err(CatalogueError::read)?;
     Ok(Catalogue {
         fold,
         index,
         hash_algorithm,
         end,
+        tail,
     })
 }
 
@@ -389,7 +394,7 @@ pub fn rebuild_catalogue<'a>(
     ordered.sort_unstable_by_key(|unit| unit.ordinal);
     if ordered.is_empty() {
         let (fold, _) = catalogue_fold(settings).map_err(CatalogueError::Fold)?;
-        return encode_segment(&fold);
+        return encode_segment(&fold, None).map(|(bytes, _)| bytes);
     }
     let mut writer = CatalogueWriter::new(Buffer::default(), settings);
     for unit in ordered {
@@ -405,6 +410,7 @@ pub struct CatalogueWriter<'a, W> {
     settings: CatalogueSettings<'a>,
     members: FastSet<String>,
     predecessor: Option<String>,
+    tail: Option<SegmentTip>,
     failed: bool,
 }
 
@@ -416,6 +422,7 @@ impl<'a, W: Write> CatalogueWriter<'a, W> {
             settings,
             members: FastSet::default(),
             predecessor: None,
+            tail: None,
             failed: false,
         }
     }
@@ -439,10 +446,12 @@ impl<'a, W: Write> CatalogueWriter<'a, W> {
             _ => None,
         };
         let [predicate, datatype] = catalogue.order_definition();
-        if !matches!(
-            catalogue.end,
-            FileEnd::AtValidCommit | FileEnd::AtAuthenticatedCommit
-        ) || catalogue.hash_algorithm().get() != crate::v2::BLAKE3_256
+        if !committed(catalogue.end)
+            || catalogue.hash_algorithm().get() != crate::v2::BLAKE3_256
+            || catalogue
+                .tail
+                .and_then(|(head, ordinal)| Lineage::next(head, ordinal))
+                .is_none()
             || iri(catalogue.node()) != Some(settings.node)
             || iri(predicate) != Some(settings.receipt_predicate)
             || iri(datatype) != Some(XSD_NON_NEGATIVE_INTEGER)
@@ -450,6 +459,7 @@ impl<'a, W: Write> CatalogueWriter<'a, W> {
             return Err(CatalogueError::AppendHistory);
         }
         let mut writer = Self::new(sink, settings);
+        writer.tail = catalogue.tail;
         writer
             .members
             .try_reserve(catalogue.members().len())
@@ -568,7 +578,14 @@ impl<'a, W: Write> CatalogueWriter<'a, W> {
             binding,
         )
         .map_err(CatalogueError::Fold)?;
-        let bytes = encode_segment(&fold)?;
+        let lineage = self
+            .tail
+            .as_ref()
+            .map(|(head, ordinal)| {
+                Lineage::next(head, *ordinal).ok_or(CatalogueError::AppendHistory)
+            })
+            .transpose()?;
+        let (bytes, segment_head) = encode_segment(&fold, lineage)?;
         if let Err(error) = self.sink.write_all(&bytes).and_then(|()| self.sink.flush()) {
             self.failed = true;
             return Err(CatalogueError::Io(error));
@@ -576,6 +593,7 @@ impl<'a, W: Write> CatalogueWriter<'a, W> {
         if let Some(previous) = self.predecessor.replace(id) {
             self.members.insert(previous);
         }
+        self.tail = Some((segment_head, lineage.map(|link| link.ordinal.get())));
         Ok(())
     }
 
@@ -613,11 +631,15 @@ pub(super) fn content_digest(graph: &RdfGraph<'_>) -> Option<[u8; DIGEST_LENGTH]
         .content_digest
 }
 
-fn encode_segment(fold: &RdfFold) -> Result<Vec<u8>, CatalogueError> {
-    let mut segment = SegmentWriter::new_roll_set(Buffer::default()).map_err(CatalogueError::Io)?;
+fn encode_segment(
+    fold: &RdfFold,
+    lineage: Option<Lineage<&[u8; DIGEST_LENGTH]>>,
+) -> Result<(Vec<u8>, [u8; DIGEST_LENGTH]), CatalogueError> {
+    let mut segment =
+        SegmentWriter::new_roll_set(Buffer::default(), lineage).map_err(CatalogueError::Io)?;
     segment.add_rdf(fold).map_err(CatalogueError::Write)?;
-    segment.add_commit().map_err(CatalogueError::Write)?;
-    Ok(segment.into_inner().into_inner())
+    let head = segment.add_commit().map_err(CatalogueError::Write)?;
+    Ok((segment.into_inner().into_inner(), head))
 }
 
 fn copy_iri(iri: &str) -> Result<String, CatalogueError> {

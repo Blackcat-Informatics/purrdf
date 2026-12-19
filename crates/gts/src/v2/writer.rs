@@ -21,7 +21,7 @@ use super::profile::DIST_SIZE_CEILING;
 use super::rdf::{unit_digest, unit_digest_parts};
 use super::{
     BLAKE3_256, CanonicalForm, DIGEST_LENGTH, FRAME_FIELDS, FRAME_KIND, FoldError, FrameField,
-    FrameType, Profile, Range, RangeFull, ReadLabellingError, ValueName,
+    FrameType, Lineage, Profile, Range, RangeFull, ReadLabellingError, ValueName,
 };
 
 mod append;
@@ -316,6 +316,12 @@ impl From<io::Error> for SegmentWriteError {
 /// The zstd level of canonical segments written without an explicit choice.
 pub(crate) const CANONICAL_LEVEL: i32 = 12;
 
+struct SegmentDeclaration<'a> {
+    profile: Option<Profile>,
+    canonical: Option<CanonicalForm>,
+    lineage: Option<Lineage<&'a Digest>>,
+}
+
 /// Stream a registry version 1 GTS v2 segment to a caller-owned sink.
 #[derive(Debug)]
 pub struct SegmentWriter<W> {
@@ -571,13 +577,20 @@ impl<W: Write> SegmentWriter<W> {
         Self::open_registry(sink, 1, parity, index, profile, canonical)
     }
 
-    pub(in crate::v2) fn new_roll_set(sink: W) -> io::Result<Self> {
-        Self::open_registry(
+    pub(in crate::v2) fn new_roll_set(
+        sink: W,
+        lineage: Option<Lineage<&Digest>>,
+    ) -> io::Result<Self> {
+        Self::open_with(
             sink,
             super::REGISTRY_VERSION,
             None,
             None,
-            Some(Profile::RollSet),
+            SegmentDeclaration {
+                profile: Some(Profile::RollSet),
+                canonical: None,
+                lineage,
+            },
             None,
         )
     }
@@ -599,24 +612,28 @@ impl<W: Write> SegmentWriter<W> {
             registry,
             parity,
             index,
-            profile,
-            canonical,
+            SegmentDeclaration {
+                profile,
+                canonical,
+                lineage: None,
+            },
             compression,
         )
     }
 
-    /// Open a segment whose payloads use the given compression. `canonical`
-    /// declares the canonical form; `compression` is the per-frame encoder
-    /// selection, independent of it.
     fn open_with(
         mut sink: W,
         registry: u64,
         mut parity: Option<Box<Recorder>>,
         mut index: Option<Box<index::IndexObservations>>,
-        profile: Option<Profile>,
-        canonical: Option<CanonicalForm>,
+        declaration: SegmentDeclaration<'_>,
         compression: Option<FrameCompression>,
     ) -> io::Result<Self> {
+        let SegmentDeclaration {
+            profile,
+            canonical,
+            lineage,
+        } = declaration;
         let compression = compression.map(FrameCompression::encoder);
         let mut hasher = Hasher::new_derive_key(HEADER_CONTEXT);
         let mut length = 0;
@@ -632,7 +649,7 @@ impl<W: Write> SegmentWriter<W> {
             registry,
             profile,
             canonical,
-            None,
+            lineage,
         )?;
         let head = *hasher.finalize().as_bytes();
         if let Some(parity) = &mut parity {
