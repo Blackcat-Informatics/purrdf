@@ -18,20 +18,22 @@ use purrdf_hash::sha2::Sha256;
 use purrdf_iri::vocab::rdf;
 use purrdf_lex::cbor::head;
 
-use super::Typed;
 use super::compare::ComparisonError::Unavailable;
 use super::compare::{ComparisonError, Digests, Store, SummaryClaim};
 use super::filter::TermKey;
 use super::source_index::TYPED_VALUE;
-use crate::FastMap;
+use super::{NANOSECONDS, SECONDS, Typed};
 use crate::v2::fields::Fields;
 use crate::v2::rdf::dictionary::DictionaryPrefix;
 use crate::v2::rdf::{
     Line, LiteralValue, RdfFold, RowDisposition, SegmentDictionary, Term, TermId,
 };
-use crate::v2::references::{Binding, Leaf, Referent, Suppression};
+use crate::v2::references::{Binding, Leaf, LocalTerms, Referent, Suppression};
 use crate::v2::stored_reference::ReferenceTargets;
-use crate::v2::{DIGEST_LENGTH, FrameType, ReadFailure, Row};
+use crate::v2::{
+    DIGEST_LENGTH, FrameType, NESTING_LIMIT, ReadFailure, ReadLimits, Row, TypedValue,
+};
+use crate::{FastMap, FastSet};
 
 const BINDING: u64 = 1;
 const STATEMENT: u64 = 2;
@@ -287,9 +289,8 @@ enum Part<'a> {
     Text(&'a str),
     Bytes(&'a [u8]),
     Uint(u64),
-    /// An already encoded value.
-    Encoded(&'a [u8]),
     BlobName(&'a [u8; DIGEST_LENGTH]),
+    Referent(&'a Referent),
 }
 
 fn tuple_key(parts: &[Part<'_>]) -> [u8; 32] {
@@ -301,8 +302,8 @@ fn tuple_key(parts: &[Part<'_>]) -> [u8; 32] {
             Part::Text(text) => head::write_text(&mut sink, text),
             Part::Bytes(bytes) => head::write_bytes(&mut sink, bytes),
             Part::Uint(value) => head::write_head(&mut sink, head::UNSIGNED, value),
-            Part::Encoded(bytes) => io::Write::write_all(&mut sink, bytes),
             Part::BlobName(digest) => crate::v2::references::write_blob_name(&mut sink, digest),
+            Part::Referent(referent) => crate::v2::references::write_referent(&mut sink, referent),
         };
     }
     sink.0.finalize()
@@ -317,10 +318,334 @@ pub fn blob_declaration_key(digest: &[u8; DIGEST_LENGTH]) -> [u8; 32] {
     tuple_key(&[Part::Text("decl"), Part::BlobName(digest)])
 }
 
+/// The revision one binding posting key for the P5 digest of a clear term.
+///
+/// This key requires a term whose source occurrence has no residual dependency.
+#[must_use]
+pub fn binding_term_key(term: &[u8; DIGEST_LENGTH]) -> [u8; DIGEST_LENGTH] {
+    tuple_key(&[Part::Text("term"), Part::Bytes(term)])
+}
+
+/// The fields of a revision one statement posting.
+pub(in crate::v2) enum StatementKey<'a> {
+    Reifier(&'a [u8], &'a [u8; DIGEST_LENGTH]),
+    Target(&'a [u8; DIGEST_LENGTH]),
+    Component(u64, &'a [u8; DIGEST_LENGTH]),
+    AnnotationPredicate(&'a [u8; DIGEST_LENGTH]),
+    AnnotationObject(&'a [u8; DIGEST_LENGTH]),
+}
+
+impl StatementKey<'_> {
+    pub(in crate::v2) fn digest(self) -> [u8; DIGEST_LENGTH] {
+        match self {
+            Self::Reifier(graph, reifier) => {
+                tuple_key(&[Part::Text("r"), Part::Bytes(graph), Part::Bytes(reifier)])
+            }
+            Self::Target(term) => tuple_key(&[Part::Text("target"), Part::Bytes(term)]),
+            Self::Component(index, term) => component_source_key(index, term),
+            Self::AnnotationPredicate(term) => tuple_key(&[Part::Text("ap"), Part::Bytes(term)]),
+            Self::AnnotationObject(term) => tuple_key(&[Part::Text("ao"), Part::Bytes(term)]),
+        }
+    }
+}
+
+/// The posting key for one immediate component of a triple source definition.
+pub(in crate::v2) fn component_source_key(
+    slot: u64,
+    component: &[u8; DIGEST_LENGTH],
+) -> [u8; DIGEST_LENGTH] {
+    tuple_key(&[Part::Text("part"), Part::Uint(slot), Part::Bytes(component)])
+}
+
+/// The posting key for an exact dictionary definition.
+pub(in crate::v2) fn definition_source_key(term: &[u8; DIGEST_LENGTH]) -> [u8; DIGEST_LENGTH] {
+    tuple_key(&[Part::Text("def"), Part::Bytes(term)])
+}
+
+/// The fields of a revision one adjacency posting.
+pub(in crate::v2) enum AdjacencyKey<'a> {
+    Outgoing(&'a [u8], &'a [u8; DIGEST_LENGTH], &'a [u8; DIGEST_LENGTH]),
+    Incoming(&'a [u8], &'a [u8; DIGEST_LENGTH], &'a [u8; DIGEST_LENGTH]),
+    Predicate(&'a [u8], &'a [u8; DIGEST_LENGTH]),
+    EmptyGraph(&'a [u8; DIGEST_LENGTH]),
+}
+
+impl AdjacencyKey<'_> {
+    pub(in crate::v2) fn digest(self) -> [u8; DIGEST_LENGTH] {
+        match self {
+            Self::Outgoing(graph, predicate, subject) => tuple_key(&[
+                Part::Text("out"),
+                Part::Bytes(graph),
+                Part::Bytes(predicate),
+                Part::Bytes(subject),
+            ]),
+            Self::Incoming(graph, predicate, object) => tuple_key(&[
+                Part::Text("in"),
+                Part::Bytes(graph),
+                Part::Bytes(predicate),
+                Part::Bytes(object),
+            ]),
+            Self::Predicate(graph, predicate) => tuple_key(&[
+                Part::Text("pred"),
+                Part::Bytes(graph),
+                Part::Bytes(predicate),
+            ]),
+            Self::EmptyGraph(graph) => tuple_key(&[Part::Text("empty"), Part::Bytes(graph)]),
+        }
+    }
+}
+
+/// Admit the reachable external term definitions before hashing them (P7-78c).
+pub(in crate::v2) fn external_term_digests<const N: usize>(
+    fold: &RdfFold,
+    roots: [Option<TermId>; N],
+    segment: u64,
+    limits: ReadLimits,
+    tuple_bytes: u64,
+) -> Result<Option<[Option<[u8; DIGEST_LENGTH]>; N]>, TryReserveError> {
+    // External definitions have no copied prefixes.
+    let decoded = u128::from(limits.second_generation.payload.decoded_bytes_per_frame);
+    let Some(mut remaining) = decoded.checked_sub(u128::from(tuple_bytes)) else {
+        return Ok(None);
+    };
+    let nesting = limits.second_generation_nesting_depth.min(NESTING_LIMIT);
+    enum Visit {
+        Enter(TermId, usize),
+        LeaveTriple(TermId, [TermId; 3]),
+    }
+    let mut heights = FastMap::<TermId, usize>::default();
+    let mut pending = Vec::new();
+    let starting_terms = roots.iter().flatten();
+    pending.try_reserve(starting_terms.clone().count())?;
+    pending.extend(starting_terms.map(|&root| Visit::Enter(root, 1)));
+    let string = |len: usize| super::head_length_wide(len as u128) + len as u128;
+    while let Some(visit) = pending.pop() {
+        let (id, height) = match visit {
+            Visit::LeaveTriple(id, components) => {
+                let [Some(subject), Some(predicate), Some(object)] =
+                    components.map(|component| heights.get(&component).copied())
+                else {
+                    return Ok(None);
+                };
+                (id, 1 + subject.max(predicate).max(object))
+            }
+            Visit::Enter(id, depth) => {
+                // The last definition's array fields stand one level deeper.
+                // A later use rechecks the cached height without charging bytes again.
+                let height = heights.get(&id).copied();
+                if depth + height.unwrap_or(0) >= nesting {
+                    return Ok(None);
+                }
+                if height.is_some() {
+                    continue;
+                }
+                let term = fold.term(id);
+                let size = match term {
+                    Some(Term::Iri(text)) => 2 + string(text.len()),
+                    Some(Term::Blank {
+                        segment: scope,
+                        label,
+                    }) if *scope == segment => 2 + string(label.len()),
+                    Some(Term::Typed { lexical, datatype }) => {
+                        // P3 §2.4 defines the datatype IRI at a separate root.
+                        pending.try_reserve(1)?;
+                        pending.push(Visit::Enter(*datatype, 1));
+                        37 + string(lexical.len())
+                    }
+                    Some(Term::Language { lexical, .. }) => {
+                        // [2, lexical, form, SHA-256(E(annotation))]
+                        37 + string(lexical.len())
+                    }
+                    Some(Term::Triple(components)) => {
+                        pending.try_reserve(1 + components.len())?;
+                        pending.push(Visit::LeaveTriple(id, *components));
+                        pending.extend(
+                            components
+                                .iter()
+                                .map(|&component| Visit::Enter(component, depth + 1)),
+                        );
+                        // [3, D(s), D(p), D(o)]
+                        104
+                    }
+                    Some(Term::Blank { .. }) | None => return Ok(None),
+                };
+                let Some(available) = remaining.checked_sub(size) else {
+                    return Ok(None);
+                };
+                remaining = available;
+                if matches!(term, Some(Term::Triple(_))) {
+                    continue;
+                }
+                (id, 0)
+            }
+        };
+        heights.try_reserve(1)?;
+        heights.insert(id, height);
+    }
+    let mut digests = Digests::external(fold);
+    let mut resolved = [None; N];
+    for (term, result) in roots.into_iter().zip(&mut resolved) {
+        let Some(term) = term else { continue };
+        match digests.of(term) {
+            Ok(digest) => *result = Some(digest),
+            Err(Unavailable) => return Ok(None),
+            Err(ComparisonError::Resource(error)) => return Err(error),
+        }
+    }
+    Ok(Some(resolved))
+}
+
+/// One suppression test with potentially shared external term definitions.
+pub(in crate::v2) fn probe_suppression_key(
+    fold: &RdfFold,
+    probe: Suppression<TermId>,
+    segment: u64,
+    limits: ReadLimits,
+) -> Result<Option<[u8; DIGEST_LENGTH]>, TryReserveError> {
+    let mut size = SuppressionTupleBytes(0);
+    // Every term field in the encoded tuple holds a digest of this width.
+    let _ = write_suppression_tuple(&mut size, &probe, |sink, _| {
+        head::write_bytes(sink, &[0; DIGEST_LENGTH])
+    });
+    let Some(digests) = external_term_digests(
+        fold,
+        LocalTerms::suppression_leaves(probe),
+        segment,
+        limits,
+        size.0,
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut terms = digests.into_iter().flatten();
+    // Both walks visit the leaves in P3 field order.
+    Ok(probe
+        .try_map(|_| terms.next().ok_or(Unavailable))
+        .ok()
+        .map(|entry| suppression_key(&entry)))
+}
+
+struct SuppressionTupleBytes(u64);
+
+impl io::Write for SuppressionTupleBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // The tuple holds fixed-width digest fields and at most four leaves.
+        self.0 += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn suppression_key(entry: &Suppression<[u8; DIGEST_LENGTH]>) -> [u8; DIGEST_LENGTH] {
+    let mut sink = Tuple(Sha256::new());
+    // The sink never fails.
+    let _ = write_suppression_tuple(&mut sink, entry, |sink, digest| {
+        head::write_bytes(sink, digest)
+    });
+    sink.0.finalize()
+}
+
+fn write_suppression_tuple<W: io::Write, T>(
+    out: &mut W,
+    entry: &Suppression<T>,
+    mut term: impl FnMut(&mut W, &T) -> io::Result<()>,
+) -> io::Result<()> {
+    head::write_head(out, head::ARRAY, 2)?;
+    head::write_text(out, "hide")?;
+    head::write_head(out, head::ARRAY, 2)?;
+    head::write_head(out, head::UNSIGNED, entry.kind() as u64)?;
+    match entry {
+        Suppression::Term(value) | Suppression::Reifier(value) | Suppression::Graph(value) => {
+            term(out, value)
+        }
+        Suppression::Quad(leaves, graph) | Suppression::Annotation(leaves, graph) => {
+            write_suppression_row(out, leaves, graph.as_ref(), term)
+        }
+        Suppression::ReifierBinding(leaves, graph) => {
+            write_suppression_row(out, leaves, graph.as_ref(), term)
+        }
+        Suppression::Blob(digest) => crate::v2::references::write_blob_name(out, digest),
+        Suppression::Binding(binding) => {
+            head::write_head(out, head::ARRAY, 2)?;
+            term(out, &binding.term)?;
+            crate::v2::references::write_referent(out, &binding.referent)
+        }
+    }
+}
+
+fn write_suppression_row<W: io::Write, T>(
+    out: &mut W,
+    leaves: &[T],
+    graph: Option<&T>,
+    mut term: impl FnMut(&mut W, &T) -> io::Result<()>,
+) -> io::Result<()> {
+    head::write_head(out, head::ARRAY, leaves.len() as u64 + 1)?;
+    for leaf in leaves {
+        term(out, leaf)?;
+    }
+    crate::v2::fields::write_option(out, graph, term)
+}
+
+/// The revision one binding posting key for an exact tagged P3 referent.
+///
+/// Use the residual key when the binding's source term has a residual dependency.
+#[must_use]
+pub fn binding_referent_key(referent: &Referent) -> [u8; DIGEST_LENGTH] {
+    tuple_key(&[Part::Text("ref"), Part::Referent(referent)])
+}
+
 /// A posting: the key, the ordinary position and the ordinal in the frame.
 type Posting = (Vec<u8>, u64, u64);
 
 type Comparison<T> = Result<T, ComparisonError>;
+
+/// The resolved value of one physical, clear triple definition.
+#[derive(Debug)]
+pub(in crate::v2) struct ParentDefinition {
+    pub(in crate::v2) location: [u64; 2],
+    pub(in crate::v2) term: TermId,
+    pub(in crate::v2) digest: [u8; DIGEST_LENGTH],
+}
+
+impl ParentDefinition {
+    // Charge the location and term handle as three fixed-width integers.
+    pub(in crate::v2) const BYTES: u64 = (3 * size_of::<u64>() + DIGEST_LENGTH) as u64;
+}
+
+/// Parent evidence with a separate retention ceiling.
+pub(in crate::v2) struct ParentCapture {
+    remaining: u64,
+    entries: Option<Vec<ParentDefinition>>,
+}
+
+impl ParentCapture {
+    pub(in crate::v2) const fn new(remaining: u64) -> Self {
+        Self {
+            remaining,
+            entries: Some(Vec::new()),
+        }
+    }
+
+    fn push(&mut self, parent: ParentDefinition) -> Result<(), TryReserveError> {
+        let Some(entries) = &mut self.entries else {
+            return Ok(());
+        };
+        let Some(remaining) = self.remaining.checked_sub(ParentDefinition::BYTES) else {
+            self.entries = None;
+            return Ok(());
+        };
+        crate::v2::fields::push(entries, parent)?;
+        self.remaining = remaining;
+        Ok(())
+    }
+
+    pub(in crate::v2) fn into_entries(self) -> Option<(u64, Vec<ParentDefinition>)> {
+        self.entries.map(|entries| (self.remaining, entries))
+    }
+}
 
 struct Derivation<'a, 'b> {
     store: &'a Store<'b>,
@@ -329,10 +654,29 @@ struct Derivation<'a, 'b> {
     fold: &'a RdfFold,
     prefix: Option<DictionaryPrefix<'a>>,
     digests: Digests<'a>,
-    octets: FastMap<TermId, &'a [u8]>,
+    octets: FastMap<TermId, OctetsKey<'a>>,
     postings: Vec<Posting>,
     /// Whether the entry being encoded holds a residual leaf.
     residual: bool,
+    parents: Option<&'a mut ParentCapture>,
+}
+
+enum OctetsKey<'a> {
+    Bytes(&'a [u8]),
+    Derived([u8; 17]),
+}
+
+impl OctetsKey<'_> {
+    fn derive(&mut self) -> [u8; 17] {
+        match self {
+            Self::Derived(key) => *key,
+            Self::Bytes(bytes) => {
+                let key = octets_key(bytes);
+                *self = Self::Derived(key);
+                key
+            }
+        }
+    }
 }
 
 impl Derivation<'_, '_> {
@@ -394,23 +738,15 @@ impl Derivation<'_, '_> {
                     };
                     let components = *components;
                     self.push(
-                        &tuple_key(&[Part::Text("r"), Part::Bytes(&graph), Part::Bytes(&reifier)]),
+                        &StatementKey::Reifier(&graph, &reifier).digest(),
                         position,
                         ordinal,
                     )?;
-                    self.push(
-                        &tuple_key(&[Part::Text("target"), Part::Bytes(&target)]),
-                        position,
-                        ordinal,
-                    )?;
+                    self.push(&StatementKey::Target(&target).digest(), position, ordinal)?;
                     for (index, component) in components.into_iter().enumerate() {
                         let component = self.digest(component)?;
                         self.push(
-                            &tuple_key(&[
-                                Part::Text("part"),
-                                Part::Uint(index as u64),
-                                Part::Bytes(&component),
-                            ]),
+                            &StatementKey::Component(index as u64, &component).digest(),
                             position,
                             ordinal,
                         )?;
@@ -420,17 +756,17 @@ impl Derivation<'_, '_> {
                     let graph = self.graph(graph)?;
                     let (reifier, p, o) = (self.digest(reifier)?, self.digest(p)?, self.digest(o)?);
                     self.push(
-                        &tuple_key(&[Part::Text("r"), Part::Bytes(&graph), Part::Bytes(&reifier)]),
+                        &StatementKey::Reifier(&graph, &reifier).digest(),
                         position,
                         ordinal,
                     )?;
                     self.push(
-                        &tuple_key(&[Part::Text("ap"), Part::Bytes(&p)]),
+                        &StatementKey::AnnotationPredicate(&p).digest(),
                         position,
                         ordinal,
                     )?;
                     self.push(
-                        &tuple_key(&[Part::Text("ao"), Part::Bytes(&o)]),
+                        &StatementKey::AnnotationObject(&o).digest(),
                         position,
                         ordinal,
                     )?;
@@ -438,7 +774,7 @@ impl Derivation<'_, '_> {
                 (ADJACENCY, Line::EmptyGraph(graph)) => {
                     let graph = self.digest(graph)?;
                     self.push(
-                        &tuple_key(&[Part::Text("empty"), Part::Bytes(&graph)]),
+                        &AdjacencyKey::EmptyGraph(&graph).digest(),
                         position,
                         ordinal,
                     )?;
@@ -460,27 +796,13 @@ impl Derivation<'_, '_> {
                         Line::EmptyGraph(_) => return Err(Unavailable),
                     };
                     let graph = self.graph(graph)?;
-                    for (tag, other) in [("out", subject), ("in", object)] {
-                        self.push(
-                            &tuple_key(&[
-                                Part::Text(tag),
-                                Part::Bytes(&graph),
-                                Part::Bytes(&predicate),
-                                Part::Bytes(&other),
-                            ]),
-                            position,
-                            ordinal,
-                        )?;
+                    for key in [
+                        AdjacencyKey::Outgoing(&graph, &predicate, &subject),
+                        AdjacencyKey::Incoming(&graph, &predicate, &object),
+                        AdjacencyKey::Predicate(&graph, &predicate),
+                    ] {
+                        self.push(&key.digest(), position, ordinal)?;
                     }
-                    self.push(
-                        &tuple_key(&[
-                            Part::Text("pred"),
-                            Part::Bytes(&graph),
-                            Part::Bytes(&predicate),
-                        ]),
-                        position,
-                        ordinal,
-                    )?;
                 }
                 _ => {}
             }
@@ -506,22 +828,21 @@ impl Derivation<'_, '_> {
             match family {
                 DICTIONARY => {
                     let digest = self.digest(term)?;
-                    self.push(
-                        &tuple_key(&[Part::Text("def"), Part::Bytes(&digest)]),
-                        position,
-                        ordinal,
-                    )?;
+                    self.push(&definition_source_key(&digest), position, ordinal)?;
                     if let Some(Term::Triple(components)) =
                         self.fold.term_after(term, self.prefix.map(|p| p.fold))
                     {
+                        if let Some(parents) = self.parents.as_deref_mut() {
+                            parents.push(ParentDefinition {
+                                location: [position, ordinal],
+                                term,
+                                digest,
+                            })?;
+                        }
                         for (index, component) in (*components).into_iter().enumerate() {
                             let component = self.digest(component)?;
                             self.push(
-                                &tuple_key(&[
-                                    Part::Text("part"),
-                                    Part::Uint(index as u64),
-                                    Part::Bytes(&component),
-                                ]),
+                                &component_source_key(index as u64, &component),
                                 position,
                                 ordinal,
                             )?;
@@ -530,8 +851,12 @@ impl Derivation<'_, '_> {
                 }
                 _ => {
                     if let Some(value) = self.store.inline(id) {
-                        let key = ordered_key(value, self.octets.get(&term).copied())
-                            .ok_or(Unavailable)?;
+                        let key = match value {
+                            Typed::Octets => {
+                                self.octets.get_mut(&term).ok_or(Unavailable)?.derive()
+                            }
+                            _ => ordered_key(value).ok_or(Unavailable)?,
+                        };
                         self.push(&key, position, ordinal)?;
                     }
                 }
@@ -545,13 +870,6 @@ impl Derivation<'_, '_> {
             self.push(&blob_declaration_key(digest), position, *ordinal)?;
         }
         Ok(())
-    }
-
-    fn referent(referent: &Referent) -> Vec<u8> {
-        let mut out = Vec::new();
-        // A vector never fails.
-        let _ = crate::v2::references::write_referent(&mut out, referent);
-        out
     }
 
     fn residual_key(family: u64) -> Vec<u8> {
@@ -576,17 +894,8 @@ impl Derivation<'_, '_> {
                         continue;
                     }
                     let term = self.digest(term.ok_or(Unavailable)?)?;
-                    let referent = Self::referent(&binding.referent);
-                    self.push(
-                        &tuple_key(&[Part::Text("term"), Part::Bytes(&term)]),
-                        position,
-                        ordinal,
-                    )?;
-                    self.push(
-                        &tuple_key(&[Part::Text("ref"), Part::Encoded(&referent)]),
-                        position,
-                        ordinal,
-                    )?;
+                    self.push(&binding_term_key(&term), position, ordinal)?;
+                    self.push(&binding_referent_key(&binding.referent), position, ordinal)?;
                 }
             }
         }
@@ -596,112 +905,38 @@ impl Derivation<'_, '_> {
     fn suppressions(&mut self, position: u64, entries: &[Suppression<Resolved>]) -> Comparison<()> {
         for (ordinal, entry) in entries.iter().enumerate() {
             self.residual = false;
-            let encoded = self.entry(entry)?;
+            let entry = entry.try_map(|leaf| self.suppressed_term_digest(leaf))?;
             let key = if self.residual {
-                Self::residual_key(SUPPRESSION)
+                tuple_key(&[])
             } else {
-                tuple_key(&[Part::Text("hide"), Part::Encoded(&encoded)]).to_vec()
+                suppression_key(&entry)
             };
             self.push(&key, position, ordinal as u64)?;
         }
         Ok(())
     }
 
-    /// The suppression entry with every local term leaf replaced by its
-    /// digest, as the wire record `[kind, fields]`.
-    fn entry(&mut self, entry: &Suppression<Resolved>) -> Comparison<Vec<u8>> {
-        let mut out = Vec::new();
-        let kind = |out: &mut Vec<u8>, tag: u64| {
-            head::write_head(out, head::ARRAY, 2).map_err(|_| Unavailable)?;
-            head::write_head(out, head::UNSIGNED, tag).map_err(|_| Unavailable)
-        };
-        let fields = |out: &mut Vec<u8>, count: u64| {
-            head::write_head(out, head::ARRAY, count).map_err(|_| Unavailable)
-        };
-        match entry {
-            Suppression::Term(term) | Suppression::Reifier(term) | Suppression::Graph(term) => {
-                let tag = match entry {
-                    Suppression::Term(_) => 1,
-                    Suppression::Reifier(_) => 3,
-                    _ => 4,
-                };
-                kind(&mut out, tag)?;
-                self.leaf(&mut out, *term)?;
-            }
-            Suppression::Quad(terms, graph) => {
-                kind(&mut out, 2)?;
-                fields(&mut out, 4)?;
-                for term in terms {
-                    self.leaf(&mut out, *term)?;
-                }
-                self.option(&mut out, *graph)?;
-            }
-            Suppression::Annotation(terms, graph) => {
-                kind(&mut out, 7)?;
-                fields(&mut out, 4)?;
-                for term in terms {
-                    self.leaf(&mut out, *term)?;
-                }
-                self.option(&mut out, *graph)?;
-            }
-            Suppression::ReifierBinding(terms, graph) => {
-                kind(&mut out, 6)?;
-                fields(&mut out, 3)?;
-                for term in terms {
-                    self.leaf(&mut out, *term)?;
-                }
-                self.option(&mut out, *graph)?;
-            }
-            Suppression::Blob(digest) => {
-                kind(&mut out, 5)?;
-                crate::v2::references::write_blob_name(&mut out, digest)
-                    .map_err(|_| Unavailable)?;
-            }
-            Suppression::Binding(binding) => {
-                kind(&mut out, 8)?;
-                fields(&mut out, 2)?;
-                self.leaf(&mut out, binding.term)?;
-                out.extend_from_slice(&Self::referent(&binding.referent));
-            }
-        }
-        Ok(out)
-    }
-
-    fn leaf(&mut self, out: &mut Vec<u8>, leaf: Resolved) -> Comparison<()> {
+    fn suppressed_term_digest(&mut self, leaf: Resolved) -> Comparison<[u8; DIGEST_LENGTH]> {
         match leaf {
             Resolved::Local(id, term) => {
                 if self.store.taint(id).is_some() {
                     self.residual = true;
-                    return Ok(());
+                    // A residual record is keyed by the empty tuple.
+                    return Ok([0; DIGEST_LENGTH]);
                 }
-                let digest = self.digest(term.ok_or(Unavailable)?)?;
-                head::write_bytes(out, &digest).map_err(|_| Unavailable)
+                self.digest(term.ok_or(Unavailable)?)
             }
             Resolved::Residual => {
                 self.residual = true;
-                Ok(())
+                Ok([0; DIGEST_LENGTH])
             }
             Resolved::Unkeyable => Err(Unavailable),
-        }
-    }
-
-    fn option(&mut self, out: &mut Vec<u8>, graph: Option<Resolved>) -> Comparison<()> {
-        match graph {
-            None => {
-                head::write_head(out, head::ARRAY, 1).map_err(|_| Unavailable)?;
-                head::write_head(out, head::UNSIGNED, 1).map_err(|_| Unavailable)
-            }
-            Some(term) => {
-                head::write_head(out, head::ARRAY, 2).map_err(|_| Unavailable)?;
-                head::write_head(out, head::UNSIGNED, 2).map_err(|_| Unavailable)?;
-                self.leaf(out, term)
-            }
         }
     }
 }
 
 /// The ordered key of a typed value: its value kind byte and a 16-byte body.
-fn ordered_key(value: Typed, octets: Option<&[u8]>) -> Option<[u8; 17]> {
+fn ordered_key(value: Typed) -> Option<[u8; 17]> {
     let mut key = [0; 17];
     key[0] = value.kind() as u8;
     match value {
@@ -720,30 +955,118 @@ fn ordered_key(value: Typed, octets: Option<&[u8]>) -> Option<[u8; 17]> {
             key[1..13].copy_from_slice(&shifted.to_be_bytes()[4..]);
             key[13..].copy_from_slice(&u32::try_from(nanoseconds).ok()?.to_be_bytes());
         }
-        Typed::Octets => {
-            let digest = Sha256::digest(octets?);
-            key[1..].copy_from_slice(&digest[..16]);
-        }
+        Typed::Octets => return None,
     }
     Some(key)
+}
+
+fn octets_key(bytes: &[u8]) -> [u8; 17] {
+    let mut key = [0; 17];
+    key[0] = Typed::Octets.kind() as u8;
+    key[1..].copy_from_slice(&Sha256::digest(bytes)[..16]);
+    key
+}
+
+/// A verified source payload test after encoding its query terms.
+#[derive(Clone, Copy)]
+pub(in crate::v2) enum SourceKey {
+    Digest([u8; DIGEST_LENGTH]),
+    TypedRange { first: [u8; 17], last: [u8; 17] },
+}
+
+impl From<[u8; DIGEST_LENGTH]> for SourceKey {
+    fn from(digest: [u8; DIGEST_LENGTH]) -> Self {
+        Self::Digest(digest)
+    }
+}
+
+/// Encode an admitted P5 typed range under the P7 decoded test ceiling.
+pub(in crate::v2) fn typed_source_key(
+    [lower, upper]: [TypedValue<'_>; 2],
+    limits: ReadLimits,
+) -> Option<SourceKey> {
+    let first = Typed::of(lower);
+    let last = Typed::of(upper);
+    // Charge [lower, upper], including its array head.
+    let encoded = 1 + typed_value_bytes(lower)? + typed_value_bytes(upper)?;
+    if encoded > u128::from(limits.second_generation.payload.decoded_bytes_per_frame)
+        || first.kind() != last.kind()
+        || first > last
+    {
+        return None;
+    }
+    if let TypedValue::Octets(bytes) = lower {
+        let TypedValue::Octets(other) = upper else {
+            return None;
+        };
+        if bytes != other {
+            return None;
+        }
+        let key = octets_key(bytes);
+        return Some(SourceKey::TypedRange {
+            first: key,
+            last: key,
+        });
+    }
+    Some(SourceKey::TypedRange {
+        first: ordered_key(first)?,
+        last: ordered_key(last)?,
+    })
+}
+
+fn typed_value_bytes(value: TypedValue<'_>) -> Option<u128> {
+    let unsigned = |value| head::head_len(value) as u128;
+    let signed = |value: i128| {
+        u64::try_from(if value < 0 { !value } else { value })
+            .ok()
+            .map(unsigned)
+    };
+    // Every value record has a one-byte array head and a one-byte kind.
+    let body = match value {
+        TypedValue::Boolean(_) => 1,
+        TypedValue::Unsigned(value) => unsigned(value),
+        TypedValue::Integer(value) => signed(value)?,
+        TypedValue::Time {
+            seconds,
+            nanoseconds,
+        } => {
+            let (seconds, nanoseconds) = (i128::from(seconds), u64::from(nanoseconds));
+            if !((SECONDS.0..=SECONDS.1).contains(&seconds) && nanoseconds < NANOSECONDS) {
+                return None;
+            }
+            signed(seconds)? + unsigned(nanoseconds)
+        }
+        TypedValue::Octets(bytes) => unsigned(bytes.len() as u64) + bytes.len() as u128,
+    };
+    Some(2 + body)
 }
 
 /// The postings an admitted `source_index` payload states, sorted, or `None`
 /// when a group cannot be expanded.
 fn stated(payload: &[u8]) -> Comparison<Vec<Posting>> {
+    let mut postings = Vec::new();
+    walk_postings(payload, |key, position, ordinal| {
+        let key = crate::v2::fields::copy_bytes(key)?;
+        crate::v2::fields::push(&mut postings, (key, position, ordinal))?;
+        Ok(())
+    })?;
+    postings.sort_unstable();
+    postings.dedup();
+    Ok(postings)
+}
+
+fn walk_postings(
+    payload: &[u8],
+    mut emit: impl FnMut(&[u8], u64, u64) -> Comparison<()>,
+) -> Comparison<()> {
     let mut fields = Fields::new(payload);
     let count = fields.array().map_err(|_| Unavailable)?;
-    let mut postings: Vec<Posting> = Vec::new();
     for _ in 0..count {
         fields.record(5).map_err(|_| Unavailable)?;
         let key = fields.bytes().map_err(|_| Unavailable)?;
         let position = fields.uint().map_err(|_| Unavailable)?;
         let base = fields.uint().map_err(|_| Unavailable)?;
-        let mut push = |ordinal: u64| -> Comparison<()> {
-            let key = crate::v2::fields::copy_bytes(key)?;
-            crate::v2::fields::push(&mut postings, (key, position, ordinal))?;
-            Ok(())
-        };
+        let mut push = |ordinal: u64| emit(key, position, ordinal);
         if fields.boolean().map_err(|_| Unavailable)? {
             let bits = fields.bytes().map_err(|_| Unavailable)?;
             for (index, byte) in bits.iter().enumerate() {
@@ -768,9 +1091,51 @@ fn stated(payload: &[u8]) -> Comparison<Vec<Posting>> {
             }
         }
     }
-    postings.sort_unstable();
-    postings.dedup();
-    Ok(postings)
+    fields.finish().map_err(|_| Unavailable)
+}
+
+/// Select the matching and residual locations of a verified source payload.
+pub(in crate::v2) fn source_locations(
+    payload: &[u8],
+    key: SourceKey,
+    limit: u64,
+) -> Result<Option<Vec<[u64; 2]>>, TryReserveError> {
+    let digest_residual;
+    let residual: &[u8] = match key {
+        SourceKey::Digest(_) => {
+            digest_residual = tuple_key(&[]);
+            &digest_residual
+        }
+        SourceKey::TypedRange { .. } => &[0; 17],
+    };
+    let mut locations = FastSet::default();
+    match walk_postings(payload, |posting, position, ordinal| {
+        let selected = match &key {
+            SourceKey::Digest(key) => posting == key,
+            SourceKey::TypedRange { first, last } => {
+                first.as_slice() <= posting && posting <= last.as_slice()
+            }
+        };
+        let location = [position, ordinal];
+        if (selected || posting == residual) && !locations.contains(&location) {
+            if locations.len() as u64 >= limit {
+                return Err(Unavailable);
+            }
+            locations.try_reserve(1)?;
+            locations.insert(location);
+        }
+        Ok(())
+    }) {
+        Ok(()) => {
+            let mut ordered = Vec::new();
+            ordered.try_reserve_exact(locations.len())?;
+            ordered.extend(locations);
+            ordered.sort_unstable();
+            Ok(Some(ordered))
+        }
+        Err(Unavailable) => Ok(None),
+        Err(ComparisonError::Resource(error)) => Err(error),
+    }
 }
 
 /// The family and covered interval of an admitted `source_index` content
@@ -801,6 +1166,31 @@ pub(in crate::v2) fn compare_source_index(
     ),
     targets: &dyn ReferenceTargets,
 ) -> Result<SummaryClaim, TryReserveError> {
+    compare_source_index_with_parents(
+        store,
+        family,
+        interval,
+        payload,
+        position,
+        context,
+        (targets, None),
+    )
+}
+
+pub(in crate::v2) fn compare_source_index_with_parents(
+    store: &Store<'_>,
+    family: u64,
+    interval: (u64, u64),
+    payload: &[u8],
+    position: u64,
+    context: (
+        &SegmentDictionary,
+        &RdfFold,
+        Option<DictionaryPrefix<'_>>,
+        NonZeroU64,
+    ),
+    (targets, parents): (&dyn ReferenceTargets, Option<&mut ParentCapture>),
+) -> Result<SummaryClaim, TryReserveError> {
     let (dictionary, fold, prefix, _) = context;
     if store.opaque_before(position) || store.missing_terms_before(position) {
         return Ok(SummaryClaim::Unverified);
@@ -819,7 +1209,7 @@ pub(in crate::v2) fn compare_source_index(
         {
             if let LiteralValue::Octets(bytes) = value {
                 octets.try_reserve(1)?;
-                octets.insert(*term, bytes.as_ref());
+                octets.insert(*term, OctetsKey::Bytes(bytes.as_ref()));
             }
         }
     }
@@ -833,6 +1223,7 @@ pub(in crate::v2) fn compare_source_index(
         octets,
         postings: Vec::new(),
         residual: false,
+        parents,
     };
     for at in interval.0..interval.1 {
         let Some(fact) = store.fact(at) else {

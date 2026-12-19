@@ -356,13 +356,11 @@ mod tests {
         }
     }
 
-    /// The whole read finding and the forward claim of the one source index
-    /// of `family` over the terms and quads frames that states `groups`.
-    fn judged(
+    fn indexed_segment(
         mut segment: Segment,
         family: SourceIndexFamily,
         mut groups: Vec<PostingGroup>,
-    ) -> (bool, Option<SummaryClaim>) {
+    ) -> Vec<u8> {
         groups.sort_by(|a, b| (&a.key, a.position).cmp(&(&b.key, b.position)));
         let index = SourceIndex {
             family,
@@ -373,8 +371,12 @@ mod tests {
         };
         segment.writer.add_source_index(&index).unwrap();
         segment.writer.add_commit().unwrap();
-        let file = segment.writer.into_inner();
-        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+        segment.writer.into_inner()
+    }
+
+    /// The whole read finding and forward claim of the source index.
+    fn source_claim(file: &[u8]) -> (bool, Option<SummaryClaim>) {
+        let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
             panic!("a generation 2 file")
         };
         let wire = graph
@@ -388,7 +390,7 @@ mod tests {
             .any(|finding| finding == FrameRecordFinding::SourceIndex);
         let mut claim = None;
         Stream::new(ReadCapacity::default())
-            .feed(&file, |event| {
+            .feed(file, |event| {
                 if let Event::Fold(frame) = event
                     && frame.frame_type == Some(26)
                 {
@@ -397,6 +399,14 @@ mod tests {
             })
             .unwrap();
         (failed, claim)
+    }
+
+    fn judged(
+        segment: Segment,
+        family: SourceIndexFamily,
+        groups: Vec<PostingGroup>,
+    ) -> (bool, Option<SummaryClaim>) {
+        source_claim(&indexed_segment(segment, family, groups))
     }
 
     const VERIFIED: (bool, Option<SummaryClaim>) = (false, Some(SummaryClaim::Verified));
@@ -431,7 +441,12 @@ mod tests {
     /// takes the residual key alone and the other definitions keep their
     /// own. A residual that omits one of the two is a false claim.
     #[test]
-    fn a_by_reference_definition_has_the_residual_key_in_the_dictionary_family() {
+    fn dictionary_source_keeps_by_reference_definitions_in_residual_locations() {
+        use crate::v2::{
+            DictionarySourceProbe, DictionarySourceRead, RdfFold, ReadLimits, SignatureInputs,
+            SourceDecision, Term, TripleComponent,
+        };
+
         let terms = segment().terms;
         let dictionary = SourceIndexFamily::Dictionary;
         let stated = |residual: &[u64]| {
@@ -446,20 +461,189 @@ mod tests {
         fn residual_key() -> Vec<u8> {
             residual()
         }
-        assert_eq!(judged(segment(), dictionary, stated(&[3, 4])), VERIFIED);
+        let file = indexed_segment(segment(), dictionary, stated(&[3, 4]));
+        assert_eq!(source_claim(&file), VERIFIED);
         assert_eq!(judged(segment(), dictionary, stated(&[4])), CONTRADICTED);
+
+        let audience = b"example";
+        let sources = DictionarySourceRead::read(
+            &file,
+            ReadLimits::default(),
+            &SignatureInputs::default(),
+            None,
+            audience,
+        )
+        .unwrap();
+        let index = sources.indexes(audience).next().unwrap();
+        let mut fold = RdfFold::default();
+        let subject = fold.intern_term(Term::Iri(S.into())).unwrap();
+        let datatype = fold.intern_term(Term::Iri(DATATYPE.into())).unwrap();
+        let lexical = fold
+            .intern_term(Term::Typed {
+                lexical: "a lexical form held by a value".into(),
+                datatype,
+            })
+            .unwrap();
+        let lookup = |term, limit| {
+            sources
+                .select(
+                    index,
+                    audience,
+                    &fold,
+                    DictionarySourceProbe::Definition(term),
+                    u64::MAX,
+                    limit,
+                )
+                .unwrap()
+        };
+        let subject_hits = lookup(subject, 3);
+        assert_eq!(subject_hits.decision, SourceDecision::Order);
+        assert_eq!(subject_hits.locations, [[terms, 0], [terms, 3], [terms, 4]]);
+        let lexical_hits = lookup(lexical, 2);
+        assert_eq!(lexical_hits.decision, SourceDecision::Order);
+        assert_eq!(lexical_hits.locations, [[terms, 3], [terms, 4]]);
+        assert_eq!(lookup(subject, 2).decision, SourceDecision::Scan);
+        let ancestors = sources
+            .select_ancestors(
+                index,
+                audience,
+                &fold,
+                (TripleComponent::Object, lexical),
+                u64::MAX,
+                2,
+            )
+            .unwrap();
+        assert_eq!(ancestors.decision, SourceDecision::Scan);
+        assert_eq!(ancestors.locations, [] as [[u64; 2]; 0]);
+    }
+
+    /// Parent traversal keeps physical aliases while following their common
+    /// term identity to the next level.
+    #[test]
+    fn dictionary_source_ancestors_keep_physical_parent_aliases() {
+        use crate::v2::summary::component_source_key;
+        use crate::v2::{
+            DictionarySourceRead, RdfFold, ReadLimits, SignatureInputs, SourceDecision, Term,
+            TripleComponent,
+        };
+
+        let mut writer =
+            SegmentWriter::open_registry(Vec::new(), 3, None, None, None, None).unwrap();
+        writer
+            .write_term_batch(
+                &[
+                    Definition::Iri(S),
+                    Definition::Iri(P),
+                    Definition::Iri(DATATYPE),
+                    Definition::Triple([0, 1, 2]),
+                    Definition::Triple([0, 1, 2]),
+                    Definition::Triple([0, 1, 3]),
+                ],
+                0,
+                TermOrder::Arrival,
+                1,
+            )
+            .unwrap();
+        let (s, p, o) = (digest(S), digest(P), digest(DATATYPE));
+        let parent = TermKey::Triple([s, p, o]).digest();
+        let grandparent = TermKey::Triple([s, p, parent]).digest();
+        let mut groups = vec![
+            group(framed("def", &[&s]), 0, &[0]),
+            group(framed("def", &[&p]), 0, &[1]),
+            group(framed("def", &[&o]), 0, &[2]),
+            group(framed("def", &[&parent]), 0, &[3, 4]),
+            group(framed("def", &[&grandparent]), 0, &[5]),
+            group(component_source_key(0, &s).to_vec(), 0, &[3, 4, 5]),
+            group(component_source_key(1, &p).to_vec(), 0, &[3, 4, 5]),
+            group(component_source_key(2, &o).to_vec(), 0, &[3, 4]),
+            group(component_source_key(2, &parent).to_vec(), 0, &[5]),
+        ];
+        groups.sort_by(|a, b| a.key.cmp(&b.key));
+        writer
+            .add_source_index(&SourceIndex {
+                family: SourceIndexFamily::Dictionary,
+                law: SummaryLaw::Candidate,
+                first_frame: 0,
+                frame_count: 1,
+                groups,
+            })
+            .unwrap();
+        writer.add_commit().unwrap();
+        let file = writer.into_inner();
+        let audience = b"example";
+        let read = DictionarySourceRead::read(
+            &file,
+            ReadLimits::default(),
+            &SignatureInputs::default(),
+            None,
+            audience,
+        )
+        .unwrap();
+        let index = read.indexes(audience).next().unwrap();
+        let mut query = RdfFold::default();
+        let leaf = query.intern_term(Term::Iri(DATATYPE.into())).unwrap();
+        let plan = read
+            .select_ancestors(
+                index,
+                audience,
+                &query,
+                (TripleComponent::Object, leaf),
+                u64::MAX,
+                3,
+            )
+            .unwrap();
+        assert_eq!(plan.decision, SourceDecision::Order);
+        assert_eq!(plan.locations, [[0, 3], [0, 4], [0, 5]]);
     }
 
     /// Protects P5-23g for the typed value family: only a tag 7 definition
     /// contributes, as 17 zero bytes. A tag 5 definition contributes
     /// nothing, so stating it is a false claim.
     #[test]
-    fn only_a_tag_seven_definition_has_the_typed_residual() {
+    fn typed_value_source_selection_preserves_the_tag_seven_residual() {
+        use crate::v2::{
+            ReadLimits, SignatureInputs, SourceDecision, TypedValue, TypedValueSourceRead,
+        };
+
         let terms = segment().terms;
         let typed = SourceIndexFamily::TypedValue;
         let stated = |ordinal: u64| vec![group(vec![0; 17], terms, &[ordinal])];
-        assert_eq!(judged(segment(), typed, stated(4)), VERIFIED);
+        let file = indexed_segment(segment(), typed, stated(4));
+        assert_eq!(source_claim(&file), VERIFIED);
         assert_eq!(judged(segment(), typed, stated(3)), CONTRADICTED);
+
+        let audience = b"example";
+        let sources = TypedValueSourceRead::read(
+            &file,
+            ReadLimits::default(),
+            &SignatureInputs::default(),
+            None,
+            audience,
+        )
+        .unwrap();
+        let index = sources.indexes(audience).next().unwrap();
+        let octets = TypedValue::Octets(b"octets held by a value");
+        let plan = sources
+            .select(index, audience, [octets; 2], u64::MAX, 1)
+            .unwrap();
+        assert_eq!(
+            (plan.decision, plan.locations),
+            (SourceDecision::Order, vec![[terms, 4]])
+        );
+        let plan = sources
+            .select(
+                index,
+                audience,
+                [octets, TypedValue::Octets(b"other")],
+                u64::MAX,
+                1,
+            )
+            .unwrap();
+        assert_eq!(plan.decision, SourceDecision::Scan);
+        let plan = sources
+            .select(index, audience, [octets; 2], u64::MAX, 0)
+            .unwrap();
+        assert_eq!(plan.decision, SourceDecision::Scan);
     }
 
     /// Protects P5-23b and P5-23c. An admitted tag 5 definition contradicts a
