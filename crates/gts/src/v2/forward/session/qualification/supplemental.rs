@@ -138,7 +138,7 @@ fn sealed(frozen: &Frozen<'_>) -> Vec<Json> {
                 .map(|key| hex::decode(text(&key[2])).expect("held public key"))
                 .collect();
             let inputs = &read["sealing_input"];
-            assert!(array(&inputs["segment_keys"]).is_empty());
+            assert_eq!(array(&inputs["segment_keys"]), []);
             let [recipient] = array(&inputs["recipient_keys"]) else {
                 panic!("the sealed example has one recipient");
             };
@@ -175,7 +175,7 @@ fn sealed(frozen: &Frozen<'_>) -> Vec<Json> {
                 );
             }
             if label == "credit-0" {
-                assert!(whole.arrivals.is_empty());
+                assert_eq!(whole.arrivals, [] as [Json; 0]);
                 assert_eq!(uint(&whole.work["cryptographic_spent"]), 0);
             }
             if label == "credit-840" {
@@ -192,7 +192,7 @@ fn sealed(frozen: &Frozen<'_>) -> Vec<Json> {
 fn cancellation(frozen: &Frozen<'_>) -> Vec<Json> {
     let fixture = format!("{CANCELLED}.json");
     let description = frozen.description(CANCELLED);
-    let &[ref signalled, ref control] = array(&description["cases"]) else {
+    let [signalled, control] = array(&description["cases"]) else {
         panic!("the cancellation fixture has two cases");
     };
     assert_eq!(
@@ -214,7 +214,7 @@ fn cancellation(frozen: &Frozen<'_>) -> Vec<Json> {
         stopped.stop,
         Some(ReadStop::cancelled(Some(StageTag::KeyInputValidation)))
     );
-    assert!(stopped.arrivals.is_empty());
+    assert_eq!(stopped.arrivals, [] as [Json; 0]);
     assert_eq!(uint(&stopped.work["cryptographic_spent"]), 0);
     let (capacity, work, _) = limits(&control["capacity"]);
     let continued = run(
