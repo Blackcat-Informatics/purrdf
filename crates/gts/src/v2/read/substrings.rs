@@ -88,13 +88,14 @@ pub struct SubstringSearch {
     pub coverage: SubstringCoverage,
 }
 
-/// An exact matcher's request to inspect a body or deliver a match.
+/// An exact matcher's request to inspect bytes or deliver a match.
+/// Joined searches use wide logical positions and byte counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SubstringVisit {
-    /// Decoded byte count of the body, delivered before matching starts.
-    Body(u64),
+pub enum SubstringVisit<N = u64> {
+    /// Total decoded byte count to inspect, delivered before matching starts.
+    Body(N),
     /// Exact decoded byte offset of a match.
-    Match(u64),
+    Match(N),
 }
 
 /// Substring evidence owned by a completed read of an immutable input.
@@ -251,8 +252,38 @@ impl<'a> WholeSubstringRead<'a> {
         literal: &[u8],
         mut emit: impl FnMut(u128),
     ) -> Result<Option<u128>, TryReserveError> {
+        let result = self.search_joined_visiting(targets, audience, literal, |event| {
+            if let SubstringVisit::Match(offset) = event {
+                emit(offset);
+            }
+            ControlFlow::<Infallible>::Continue(())
+        })?;
+        Ok(match result {
+            ControlFlow::Continue(coverage) => coverage,
+            ControlFlow::Break(never) => match never {},
+        })
+    }
+
+    /// Search a joined stream, allowing the visitor to stop before inspecting
+    /// the decoded bytes or on the first offset it cannot accept.
+    ///
+    /// The search resolves every exact occurrence under the read's audience
+    /// before visiting bytes or offsets. Missing occurrences yield
+    /// `Continue(None)`. A complete search returns its inspected byte count,
+    /// which is zero for an empty or longer-than-stream literal. On a visitor
+    /// stop the result carries the visitor's value without a coverage claim.
+    ///
+    /// # Errors
+    /// Returns allocation refusals for occurrence references or matcher state.
+    pub fn search_joined_visiting<B>(
+        &self,
+        targets: &[SubstringTarget],
+        audience: &[u8],
+        literal: &[u8],
+        mut visit: impl FnMut(SubstringVisit<u128>) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B, Option<u128>>, TryReserveError> {
         if audience != self.audience {
-            return Ok(None);
+            return Ok(ControlFlow::Continue(None));
         }
         let mut bodies = Vec::new();
         bodies.try_reserve_exact(targets.len())?;
@@ -262,31 +293,37 @@ impl<'a> WholeSubstringRead<'a> {
                 .occurrence(target)
                 .and_then(|record| record.body.bytes(&self.blobs, &self.retained_units))
             else {
-                return Ok(None);
+                return Ok(ControlFlow::Continue(None));
             };
             length += bytes.len() as u128;
             bodies.push(bytes);
         }
         if literal.is_empty() {
             for boundary in 0..=length {
-                emit(boundary);
+                if let ControlFlow::Break(reason) = visit(SubstringVisit::Match(boundary)) {
+                    return Ok(ControlFlow::Break(reason));
+                }
             }
-            return Ok(Some(0));
+            return Ok(ControlFlow::Continue(Some(0)));
         }
         let needle_length = literal.len() as u128;
         if needle_length > length {
-            return Ok(Some(0));
+            return Ok(ControlFlow::Continue(Some(0)));
+        }
+        if let ControlFlow::Break(reason) = visit(SubstringVisit::Body(length)) {
+            return Ok(ControlFlow::Break(reason));
         }
         let mut matcher = Matcher::new(literal)?;
         let mut base = 0;
         for bytes in bodies {
-            let _: ControlFlow<Infallible> = matcher.visit_ends(bytes, |end| {
-                emit(base + end as u128 - needle_length);
-                ControlFlow::<Infallible>::Continue(())
-            });
+            if let ControlFlow::Break(reason) = matcher.visit_ends(bytes, |end| {
+                visit(SubstringVisit::Match(base + end as u128 - needle_length))
+            }) {
+                return Ok(ControlFlow::Break(reason));
+            }
             base += bytes.len() as u128;
         }
-        Ok(Some(base))
+        Ok(ControlFlow::Continue(Some(base)))
     }
 
     fn search_observed(

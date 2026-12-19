@@ -43,8 +43,9 @@ pub use shard_view::{
 };
 pub use snapshot::{SnapshotDataset, dataset_from_gts_v2_snapshot};
 pub use substrings::{
-    GtsSubstringBatchLimits, GtsSubstringRequest, GtsSubstringResult, admit_gts_substring_input,
-    probe_gts_substrings,
+    GtsJoinedSubstringRequest, GtsJoinedSubstringResult, GtsSubstringBatchLimits,
+    GtsSubstringRequest, GtsSubstringResult, admit_gts_joined_substring_occurrences,
+    admit_gts_substring_input, probe_gts_substrings, search_gts_joined_substrings,
 };
 
 use crate::RdfDiagnostic;

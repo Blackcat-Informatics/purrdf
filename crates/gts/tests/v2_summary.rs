@@ -2608,9 +2608,11 @@ fn whole_substrings_scan_the_frozen_compressed_chunk() {
 /// ordered stream can repeat a member and match across several short units.
 #[test]
 fn whole_substrings_join_only_the_supplied_occurrences() {
+    use std::ops::ControlFlow;
+
     use purrdf_gts::v2::{
         FrameCompression, PackMember, ReadLimits, SignatureInputs, SubstringCoverage,
-        SubstringTarget, WholeSubstringRead,
+        SubstringTarget, SubstringVisit, WholeSubstringRead,
     };
 
     let mut writer = writer(0).compressed(FrameCompression::level(3).unwrap());
@@ -2675,6 +2677,14 @@ fn whole_substrings_join_only_the_supplied_occurrences() {
         .unwrap();
     assert_eq!(joined, Some(4));
     assert_eq!(offsets, [0]);
+    let stopped = checked
+        .search_joined_visiting(&[first, second], audience, b"aa", |visit| {
+            assert_eq!(visit, SubstringVisit::Body(2));
+            ControlFlow::Break("scan refused")
+        })
+        .unwrap();
+    assert_eq!(stopped, ControlFlow::Break("scan refused"));
+
     for (targets, requested_audience, literal) in [
         (
             [first, missing, second],
