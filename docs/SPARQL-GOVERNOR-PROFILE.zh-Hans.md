@@ -276,7 +276,7 @@ governor 状态**仅属于一次操作**。每次执行都应创建一个：消�
     exists-probe-answered exists-definition-answered \
     exists-inner-solutions-consumed property-function-work native-function-work
 } | sha256sum
-# 79b12a2b5f4c09d3e397c93bb930aeaa47917ca48a9564d9dd37fe5a2a704eee
+# eeca9661a1161aa0f0f36da4d5fceef09d12b9ea09cbf3bd975296eab93e8a20
 ```
 
 PurRDF 使用 `purrdf_hash::sha2::Sha256` 推导此标识。摘要计算不依赖宿主熵源，在包括 `wasm32-unknown-unknown` 在内的所有目标上均可复现。

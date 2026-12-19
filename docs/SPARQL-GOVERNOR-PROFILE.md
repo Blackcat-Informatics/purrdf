@@ -613,7 +613,7 @@ therefore recompute it from this document alone:
     exists-probe-answered exists-definition-answered \
     exists-inner-solutions-consumed property-function-work native-function-work
 } | sha256sum
-# 79b12a2b5f4c09d3e397c93bb930aeaa47917ca48a9564d9dd37fe5a2a704eee
+# eeca9661a1161aa0f0f36da4d5fceef09d12b9ea09cbf3bd975296eab93e8a20
 ```
 
 PurRDF derives this identity with `purrdf_hash::sha2::Sha256`. The digest
