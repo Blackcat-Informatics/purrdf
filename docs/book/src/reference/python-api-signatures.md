@@ -861,22 +861,24 @@ class _GtsSubstringPlan(TypedDict):
 def probe_gts_substrings(
     data: bytes,
     audience: bytes,
-    requests: list[tuple[_GtsSubstringTarget, bytes, int]],
+    requests: Sequence[tuple[_GtsSubstringTarget, bytes, int]],
     *,
     read_limits: GtsReadLimits,
+    max_requests: int,
     max_matches: int,
-    held_keys: list[tuple[bytes, int, bytes]] = ...,
-    trusted_keys: list[bytes] = ...,
+    held_keys: Sequence[tuple[bytes, int, bytes]] | None = ...,
+    trusted_keys: Sequence[bytes] | None = ...,
 ) -> list[_GtsSubstringPlan]:
     """Probe one immutable GTS image in request order under one audience.
 
     Requests hold the exact target, literal bytes and probe limit. Each target
     holds the segment, ordinary position, member, unit digest and decoded
     byte length. Supply the member position for a verified blob or chunk in a
-    clear pack and ``None`` for a standalone blob or chunk frame. The aggregate
-    match limit bounds the number of offsets in the returned batch. The
-    total decoded byte limit also bounds cumulative exact scans. Read and
-    limit failures return no results and raise a native GTS error.
+    clear pack and ``None`` for a standalone blob or chunk frame. The request
+    limit bounds the batch before row extraction. The match limit bounds
+    the number of offsets in the returned batch. The total decoded byte
+    limit also bounds cumulative exact scans. Read and limit failures
+    return no results and raise a native GTS error.
     """
 
 def gts_from_quads(data: bytes, *, format: RdfFormat, profile: str=..., transform: list[str] | None=..., base: str | None=...) -> bytes:

@@ -97,7 +97,7 @@ test("selectGtsSummaries follows the frozen plans and refuses unreadable input",
       assert.match(error.message, /byte 0: Empty/);
       const cause = JSON.parse(error.nativeCauseJson);
       assert.equal(cause.code, "gts-v2-read-error");
-      assert.equal(cause.fields.offset.value, 0);
+      assert.deepEqual(cause.fields.offset, { kind: "byte-count", value: "0" });
       assert.equal(cause.fields.failure.value.code, "gts-v2-read-empty");
       return true;
     } finally {

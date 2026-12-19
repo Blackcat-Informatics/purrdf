@@ -42,7 +42,9 @@ pub use shard_view::{
     ShardTermId, StrictShardProjection,
 };
 pub use snapshot::{SnapshotDataset, dataset_from_gts_v2_snapshot};
-pub use substrings::{GtsSubstringRequest, GtsSubstringResult, probe_gts_substrings};
+pub use substrings::{
+    GtsSubstringBatchLimits, GtsSubstringRequest, GtsSubstringResult, probe_gts_substrings,
+};
 
 use crate::RdfDiagnostic;
 use crate::gts_resolve::ensure_terms_terminate;

@@ -16,13 +16,13 @@ test("GTS substring batches preserve BigInt targets and typed host refusals", ()
   const missing = (1n << 64n) - 1n;
   const limits = GtsReadLimits.defaults();
   const none = new Uint8Array();
-  const probe = maxMatches => probeGtsSubstrings(
+  const probe = (maxRequests, maxMatches, memberFlags = Uint8Array.of(0, 0)) => probeGtsSubstrings(
     image, Uint8Array.of(65), BigUint64Array.of(0n, 0n, 0n, 38n, 2n, 0n, missing, 0n, 38n, 2n),
-    Uint8Array.of(0, 0), Buffer.concat([digest, digest]), Uint32Array.of(4, 1),
-    Uint8Array.of(98, 108, 111, 98, 70), limits, maxMatches, none, none, none, new Uint32Array(), none,
+    memberFlags, Buffer.concat([digest, digest]), Uint32Array.of(4, 1),
+    Uint8Array.of(98, 108, 111, 98, 70), limits, maxRequests, maxMatches, none, none, none, new Uint32Array(), none,
   );
   try {
-    const results = probe(1n);
+    const results = probe(2n, 1n);
     try {
       const [first, second] = results;
       assert.equal(results.length, 2);
@@ -41,8 +41,11 @@ test("GTS substring batches preserve BigInt targets and typed host refusals", ()
     } finally {
       results.forEach(result => result.free());
     }
-    assert.throws(() => probe(0n), error => (
+    assert.throws(() => probe(2n, 0n), error => (
       error instanceof Error && error.code === "gts-substring-match-limit"
+    ));
+    assert.throws(() => probe(1n, 0n, Uint8Array.of(2, 0)), error => (
+      error instanceof Error && error.code === "gts-substring-request-limit"
     ));
 
     const pack = readFileSync(new URL(
@@ -52,7 +55,7 @@ test("GTS substring batches preserve BigInt targets and typed host refusals", ()
     const members = probeGtsSubstrings(
       pack, Uint8Array.of(65), BigUint64Array.of(0n, 0n, 0n, 3n, 1n),
       Uint8Array.of(1), memberDigest, Uint32Array.of(3), Buffer.from("abc"),
-      limits, 1n, none, none, none, new Uint32Array(), none,
+      limits, 1n, 1n, none, none, none, new Uint32Array(), none,
     );
     try {
       assert.equal(members.length, 1);

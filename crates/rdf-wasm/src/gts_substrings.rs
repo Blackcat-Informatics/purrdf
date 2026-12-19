@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use purrdf::gts::v2::{SubstringTarget, ValueName};
-use purrdf::gts::{GtsSubstringRequest, GtsSubstringResult, probe_gts_substrings as search_batch};
+use purrdf::gts::{
+    GtsSubstringBatchLimits, GtsSubstringRequest, GtsSubstringResult,
+    probe_gts_substrings as search_batch,
+};
 use purrdf_lex::allocation::{Memory, Resident, StorageError, string_with_reserve};
 use wasm_bindgen::prelude::*;
 
@@ -134,8 +137,9 @@ impl GtsSubstringPlan {
 /// use the same layout as `selectGtsSummaries`.
 ///
 /// # Errors
-/// Invalid column or count representations throw. A native read or an
-/// aggregate match-limit refusal throws with its diagnostic.
+/// Invalid column or ceiling representations throw. The request ceiling
+/// is checked before collecting rows or keys in Rust. A native read or
+/// batch limit refusal throws with its diagnostic.
 #[wasm_bindgen(js_name = probeGtsSubstrings)]
 #[allow(
     clippy::too_many_arguments,
@@ -150,6 +154,7 @@ pub fn probe_gts_substrings(
     literal_lengths: &[u32],
     literals: &[u8],
     read_limits: &GtsReadLimits,
+    #[wasm_bindgen(unchecked_param_type = "bigint")] max_requests: JsValue,
     #[wasm_bindgen(unchecked_param_type = "bigint")] max_matches: JsValue,
     held_key_ids: &[u8],
     held_algorithms: &[u8],
@@ -157,20 +162,18 @@ pub fn probe_gts_substrings(
     held_public_key_lengths: &[u32],
     trusted_key_ids: &[u8],
 ) -> Result<Vec<GtsSubstringPlan>, JsValue> {
-    if !max_matches.is_bigint() {
-        return Err(JsError::new("maxMatches must be a bigint").into());
-    }
-    let max_matches = u64::try_from(max_matches)
-        .ok()
-        .and_then(|count| usize::try_from(count).ok())
-        .ok_or_else(|| JsError::new("maxMatches exceeds the host result range"))?;
-    let signatures = signature_inputs(
-        held_key_ids,
-        held_algorithms,
-        held_public_keys,
-        held_public_key_lengths,
-        trusted_key_ids,
-    )?;
+    let batch_limits = GtsSubstringBatchLimits {
+        max_requests: batch_ceiling(
+            max_requests,
+            "maxRequests must be a bigint",
+            "maxRequests exceeds the host result range",
+        )?,
+        max_matches: batch_ceiling(
+            max_matches,
+            "maxMatches must be a bigint",
+            "maxMatches exceeds the host result range",
+        )?,
+    };
     let (coordinates, coordinate_tail) = coordinates.as_chunks::<5>();
     let (digests, digest_tail) = target_digests.as_chunks::<32>();
     let count = coordinates.len();
@@ -182,6 +185,16 @@ pub fn probe_gts_substrings(
     {
         return Err(JsError::new("the substring request columns disagree in length").into());
     }
+    batch_limits
+        .admit_requests(count)
+        .map_err(native_diagnostic_to_js)?;
+    let signatures = signature_inputs(
+        held_key_ids,
+        held_algorithms,
+        held_public_keys,
+        held_public_key_lengths,
+        trusted_key_ids,
+    )?;
     let mut remaining = literals;
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
@@ -229,7 +242,7 @@ pub fn probe_gts_substrings(
         &batch,
         read_limits.inner,
         &signatures,
-        max_matches,
+        batch_limits,
     )
     .map_err(native_diagnostic_to_js)?;
     memory
@@ -237,4 +250,14 @@ pub fn probe_gts_substrings(
             Ok::<_, StorageError>(GtsSubstringPlan { result })
         })
         .map_err(|cause| native_diagnostic_to_js(cause.into()))
+}
+
+fn batch_ceiling(value: JsValue, invalid: &str, outside: &str) -> Result<usize, JsValue> {
+    if !value.is_bigint() {
+        return Err(JsError::new(invalid).into());
+    }
+    u64::try_from(value)
+        .ok()
+        .and_then(|count| usize::try_from(count).ok())
+        .ok_or_else(|| JsError::new(outside).into())
 }

@@ -16,10 +16,10 @@ def test_whole_substring_batch_preserves_targets_and_typed_limits():
     )
     first = (0, 0, None, digest, 38)
     missing = (0, (1 << 64) - 1, None, digest, 38)
-    requests = [(first, b"blob", 2), (missing, b"F", 0)]
+    requests = ((first, b"blob", 2), (missing, b"F", 0))
     limits = purrdf.GtsReadLimits(encoded_input_bytes=len(image))
     result, absent = purrdf.gts.probe_gts_substrings(
-        image, b"audience", requests, read_limits=limits, max_matches=1
+        image, b"audience", requests, read_limits=limits, max_requests=2, max_matches=1
     )
     assert result == {
         "target": first,
@@ -34,6 +34,12 @@ def test_whole_substring_batch_preserves_targets_and_typed_limits():
     assert absent["coverage"] == "incomplete"
     with pytest.raises(ValueError) as refusal:
         purrdf.probe_gts_substrings(
-            image, b"audience", requests, read_limits=limits, max_matches=0
+            image, b"audience", requests, read_limits=limits, max_requests=2, max_matches=0
         )
     assert refusal.value.code == "gts-substring-match-limit"
+    with pytest.raises(ValueError) as refusal:
+        purrdf.probe_gts_substrings(
+            image, b"audience", (requests[1], None), read_limits=limits,
+            max_requests=1, max_matches=0, held_keys=(None,),
+        )
+    assert refusal.value.code == "gts-substring-request-limit"

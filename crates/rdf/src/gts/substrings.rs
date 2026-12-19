@@ -29,6 +29,36 @@ pub struct GtsSubstringRequest<'a> {
     pub probe_limit: u64,
 }
 
+/// Caller-supplied ceilings for a whole-input substring batch.
+#[derive(Clone, Copy, Debug)]
+pub struct GtsSubstringBatchLimits {
+    /// Maximum number of requests and result records, including unavailable targets.
+    pub max_requests: usize,
+    /// Maximum number of exact offsets across the batch.
+    pub max_matches: usize,
+}
+
+impl GtsSubstringBatchLimits {
+    /// Admit a request collection before converting its rows.
+    ///
+    /// # Errors
+    /// Returns a request-limit diagnostic if the count exceeds the ceiling.
+    pub fn admit_requests(self, count: usize) -> Result<(), RdfDiagnostic> {
+        let max_requests = self.max_requests;
+        if count > max_requests {
+            let mut resident = Resident;
+            return Err(policy_error(
+                &mut Memory::new(&mut resident),
+                "gts-substring-request-limit",
+                format_args!(
+                    "GTS substring batch has {count} requests and exceeds its ceiling of {max_requests}"
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Selection, coverage and exact hit offsets for one request.
 #[derive(Debug)]
 pub struct GtsSubstringResult {
@@ -75,20 +105,22 @@ impl GtsSubstringResult {
 /// The host read limits bound the complete encoded input and the shared GTS
 /// read. The aggregate decoded byte limit also bounds the total body bytes
 /// submitted to exact matchers across the batch, counting repeated scans.
-/// The match limit bounds the total number of emitted offsets. The input is
-/// read even for an empty request batch.
+/// The request limit bounds the result count before the input is read. The
+/// match limit bounds all emitted offsets. An admitted empty batch still
+/// reads the input.
 ///
 /// # Errors
-/// Returns a read, allocation, scan-limit or match-limit diagnostic. On an
-/// error no partial batch is returned.
+/// Returns a read, allocation or batch limit diagnostic. On an error no
+/// partial batch is returned.
 pub fn probe_gts_substrings(
     bytes: &[u8],
     audience: &[u8],
     requests: &[GtsSubstringRequest<'_>],
     limits: GtsReadLimits,
     signatures: &SignatureInputs<'_>,
-    max_matches: usize,
+    batch_limits: GtsSubstringBatchLimits,
 ) -> Result<Vec<GtsSubstringResult>, RdfDiagnostic> {
+    batch_limits.admit_requests(requests.len())?;
     if bytes.len() > limits.encoded_input_bytes {
         return Err(read_limit_failure(GtsReadLimitError::input(
             bytes.len(),
@@ -104,6 +136,7 @@ pub fn probe_gts_substrings(
     .map_err(|error| native_diagnostic("gts-substring-read", error))?;
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
+    let max_matches = batch_limits.max_matches;
     let mut remaining_matches = max_matches;
     let mut remaining_bytes = limits.total_decoded_bytes as u64;
     memory.try_map(requests.iter(), |request, memory| {
@@ -164,7 +197,8 @@ mod tests {
     use purrdf_gts::cose::{SigningKeyRef, composite};
     use purrdf_gts::v2::{
         BlobIndexes, BlobSegmentOptions, CompositeSigning, FrameCompression, HeldKey, ReadCapacity,
-        ReadGraph, SubstringCoverage, SummaryLaw, ValueName, read, write_indexed_blob_segment,
+        ReadGraph, SegmentWriter, SubstringCoverage, SummaryLaw, ValueName, read,
+        write_indexed_blob_segment,
     };
 
     use super::*;
@@ -215,8 +249,14 @@ mod tests {
         });
         let mut limits = GtsReadLimits::DEFAULT;
         limits.encoded_input_bytes = bytes.len();
-        let results =
-            probe_gts_substrings(&bytes, b"audience", &requests, limits, &trust, 512).unwrap();
+        let batch = GtsSubstringBatchLimits {
+            max_requests: 33,
+            max_matches: 512,
+        };
+        let probe = |requests: &[GtsSubstringRequest<'_>], limits, batch_limits| {
+            probe_gts_substrings(&bytes, b"audience", requests, limits, &trust, batch_limits)
+        };
+        let results = probe(&requests, limits, batch).unwrap();
         let [negative, overlapping, suffixes] = results.as_slice() else {
             panic!("expected three results");
         };
@@ -237,8 +277,15 @@ mod tests {
                 .copied()
                 .eq((0..128).flat_map(|n| [9 * n + 2, 9 * n + 6]))
         );
-        let refusal =
-            probe_gts_substrings(&bytes, b"audience", &requests, limits, &trust, 511).unwrap_err();
+        let refusal = probe(
+            &requests,
+            limits,
+            GtsSubstringBatchLimits {
+                max_matches: 511,
+                ..batch
+            },
+        )
+        .unwrap_err();
         assert_eq!(refusal.code, "gts-substring-match-limit");
         limits.total_decoded_bytes = 32 * blob.len();
         let repeated = [GtsSubstringRequest {
@@ -246,15 +293,57 @@ mod tests {
             literal: b"plain",
             probe_limit: 0,
         }; 33];
-        let results =
-            probe_gts_substrings(&bytes, b"audience", &repeated[..32], limits, &trust, 0).unwrap();
+        let no_matches = GtsSubstringBatchLimits {
+            max_matches: 0,
+            ..batch
+        };
+        let results = probe(&repeated[..32], limits, no_matches).unwrap();
         assert!(results.iter().all(|result| result.matches.is_empty()));
-        let refusal =
-            probe_gts_substrings(&bytes, b"audience", &repeated, limits, &trust, 0).unwrap_err();
+        let refusal = probe(&repeated, limits, no_matches).unwrap_err();
         assert_eq!(refusal.code, "gts-substring-scan-limit");
         limits.encoded_input_bytes -= 1;
-        let refusal =
-            probe_gts_substrings(&bytes, b"audience", &requests, limits, &trust, 512).unwrap_err();
+        let refusal = probe(&requests, limits, batch).unwrap_err();
         assert_eq!(refusal.code, "rdf-ir-gts-read-limit");
+    }
+
+    /// Unavailable targets consume neither body bytes nor offsets. They still
+    /// occupy result records and are counted before the image is read.
+    #[test]
+    fn the_request_limit_counts_unavailable_targets_before_reading() {
+        let image = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+        let missing = GtsSubstringRequest {
+            target: SubstringTarget {
+                segment: 0,
+                position: u64::MAX,
+                member: None,
+                name: ValueName::of(b""),
+            },
+            literal: b"absent",
+            probe_limit: 0,
+        };
+        let requests = [missing; 2];
+        let probe = |image: &[u8], requests: &[GtsSubstringRequest<'_>]| {
+            probe_gts_substrings(
+                image,
+                b"audience",
+                requests,
+                GtsReadLimits::DEFAULT,
+                &SignatureInputs::default(),
+                GtsSubstringBatchLimits {
+                    max_requests: 1,
+                    max_matches: 0,
+                },
+            )
+        };
+        let results = probe(&image, &requests[..1]).unwrap();
+        let [result] = results.as_slice() else {
+            panic!("the exact-fit request returns one result");
+        };
+        assert_eq!(result.search.coverage, SubstringCoverage::Incomplete);
+        assert!(result.matches.is_empty());
+        assert_eq!(
+            probe(&[], &requests).unwrap_err().code,
+            "gts-substring-request-limit"
+        );
     }
 }

@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use purrdf::gts::{GtsSubstringRequest, GtsSubstringResult, probe_gts_substrings as search_batch};
+use purrdf::gts::{
+    GtsSubstringBatchLimits, GtsSubstringRequest, GtsSubstringResult,
+    probe_gts_substrings as search_batch,
+};
 use purrdf_gts::v2::{SubstringTarget, ValueName};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PySequence};
 
 use crate::py_gts::native_gts_error;
 use crate::py_gts_summary::{HeldKeyRow, digest, signature_inputs};
@@ -42,31 +45,51 @@ fn result_dict(py: Python<'_>, result: GtsSubstringResult) -> PyResult<Bound<'_,
 /// where the target is
 /// `(segment, position, member, digest, length)`. Supply a 32-byte unit
 /// digest and use `None` for a standalone blob or chunk frame. Returns results in
-/// request order.
-/// Read and aggregate match-limit refusals raise native GTS errors.
+/// request order. The batch count is checked before row or key extraction.
+/// Read and batch limit refusals raise native GTS errors.
 #[pyfunction]
-#[pyo3(signature = (data, audience, requests, *, read_limits, max_matches, held_keys=Vec::new(), trusted_keys=Vec::new()))]
+#[pyo3(signature = (data, audience, requests, *, read_limits, max_requests, max_matches, held_keys=None, trusted_keys=None))]
 #[expect(
     clippy::too_many_arguments,
     clippy::needless_pass_by_value,
-    reason = "PyO3 extracts the public batch and key table by value"
+    reason = "PyO3 supplies the public keyword arguments and read-limit class guard"
 )]
 pub(crate) fn probe_gts_substrings<'py>(
     py: Python<'py>,
     data: &Bound<'py, PyBytes>,
     audience: &Bound<'py, PyBytes>,
-    requests: Vec<RequestRow<'py>>,
+    requests: &Bound<'py, PySequence>,
     read_limits: PyRef<'_, PyGtsReadLimits>,
+    max_requests: usize,
     max_matches: usize,
-    held_keys: Vec<HeldKeyRow>,
-    trusted_keys: Vec<Vec<u8>>,
+    held_keys: Option<&Bound<'py, PySequence>>,
+    trusted_keys: Option<&Bound<'py, PySequence>>,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let batch_limits = GtsSubstringBatchLimits {
+        max_requests,
+        max_matches,
+    };
+    let count = requests.len()?;
+    batch_limits
+        .admit_requests(count)
+        .map_err(|diagnostic| native_error(py, &diagnostic))?;
+    let held_keys: Vec<HeldKeyRow> = held_keys
+        .map(|keys| keys.as_any().extract())
+        .transpose()?
+        .unwrap_or_default();
+    let trusted_keys: Vec<Vec<u8>> = trusted_keys
+        .map(|keys| keys.as_any().extract())
+        .transpose()?
+        .unwrap_or_default();
     let signatures = signature_inputs(&held_keys, &trusted_keys)?;
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(count).map_err(native_gts_error)?;
+    for index in 0..count {
+        rows.push(requests.get_item(index)?.extract::<RequestRow<'py>>()?);
+    }
     let mut batch = Vec::new();
-    batch
-        .try_reserve_exact(requests.len())
-        .map_err(native_gts_error)?;
-    for ((segment, position, member, name, length), literal, probe_limit) in &requests {
+    batch.try_reserve_exact(count).map_err(native_gts_error)?;
+    for ((segment, position, member, name, length), literal, probe_limit) in &rows {
         batch.push(GtsSubstringRequest {
             target: SubstringTarget {
                 segment: *segment,
@@ -83,7 +106,7 @@ pub(crate) fn probe_gts_substrings<'py>(
     }
     let (data, audience, limits) = (data.as_bytes(), audience.as_bytes(), read_limits.inner);
     let results = py
-        .detach(|| search_batch(data, audience, &batch, limits, &signatures, max_matches))
+        .detach(|| search_batch(data, audience, &batch, limits, &signatures, batch_limits))
         .map_err(|diagnostic| native_error(py, &diagnostic))?;
     results
         .into_iter()

@@ -2867,6 +2867,7 @@ fn each_source_index_family_is_derived_and_compared() {
         claims.contains(&(15, false, FrameFold::NotContent)),
         "{claims:?}"
     );
+    assert!(claims.contains(&(16, false, OPAQUE)), "{claims:?}");
     assert!(
         claims
             .iter()
