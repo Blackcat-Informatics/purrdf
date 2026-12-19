@@ -2000,6 +2000,185 @@ fn the_indexed_blob_writer_composes_compression_signing_and_recovery() {
     assert_eq!(repaired.repaired.as_deref(), Some(file.as_slice()));
 }
 
+/// Metadata may precede a compressed pack. Its returned ordinary position
+/// and each member's ordinal name the exact unit in both content index types.
+#[test]
+fn a_compressed_pack_keeps_its_group_metadata_and_verifies_both_index_types() {
+    use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+    use purrdf_gts::cose::{SigningKeyRef, composite};
+    use purrdf_gts::v2::{
+        CompositeSigning, FrameCompression, HeldKey, Line, LiveLine, LiveTerm, PackMember,
+        ReadLimits, SignatureInputs, SubstringCoverage, SubstringDecision, Term, TermTableBound,
+        ValueName, WholeSubstringRead, blob_declaration_key,
+    };
+
+    let mut writer = writer(0)
+        .compressed(FrameCompression::level(3).unwrap())
+        .with_term_table(TermTableBound::new(
+            NonZeroUsize::new(16).unwrap(),
+            NonZeroUsize::new(4096).unwrap(),
+        ))
+        .unwrap();
+    let metadata = [
+        "https://example.org/logs/group",
+        "https://example.org/logs/service",
+        "https://example.org/services/example",
+    ];
+    let [subject, predicate, object] =
+        metadata.map(|iri| writer.intern_term(&LiveTerm::Iri(iri)).unwrap());
+    writer
+        .add_lines(&[LiveLine::Quad([subject, predicate, object], None)])
+        .unwrap();
+
+    let units = [
+        b"service started\n".repeat(128),
+        b"service stopped\n".repeat(128),
+    ];
+    let members = units.each_ref().map(|bytes| PackMember::Blob {
+        bytes,
+        media_type: Some("text/plain"),
+    });
+    let member_bytes: usize = units.iter().map(Vec::len).sum();
+    let pack = writer
+        .add_pack(&members, NonZeroUsize::new(member_bytes).unwrap())
+        .unwrap();
+    let mut groups = Vec::new();
+    for (member, (digest, bytes)) in pack.members.iter().zip(&units).enumerate() {
+        let member = member as u64;
+        writer
+            .add_string_index(&StringIndex {
+                target_position: pack.position,
+                member: Some(member),
+                target_name: *digest,
+                target_length: bytes.len() as u64,
+                law: SummaryLaw::ExclusionAttested,
+                filter: UnitFilter::for_unit(bytes, 0).unwrap(),
+            })
+            .unwrap();
+        groups.push(PostingGroup {
+            key: blob_declaration_key(digest).to_vec(),
+            position: pack.position,
+            ordinals: vec![member],
+        });
+    }
+    groups.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+    writer
+        .add_source_index(&SourceIndex {
+            family: SourceIndexFamily::Binding,
+            law: SummaryLaw::Candidate,
+            first_frame: pack.position,
+            frame_count: 1,
+            groups,
+        })
+        .unwrap();
+    let signer = composite::SigningKey::from_bytes(&[57; 64]).unwrap();
+    writer
+        .add_signed_commit_with_mode(
+            &[SigningKeyRef::Composite(&signer)],
+            CompositeSigning::Deterministic,
+        )
+        .unwrap();
+    writer
+        .close_indexed(Limit::new(0), &mut LabellingCapacity::new(0, 0))
+        .unwrap();
+    let file = writer.into_inner();
+
+    let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+        panic!("a generation 2 file");
+    };
+    let [Line::Quad(terms, None)] = graph.rdf.lines().collect::<Vec<_>>()[..] else {
+        panic!("one group statement");
+    };
+    assert!(terms.into_iter().zip(metadata).all(|(term, iri)| {
+        matches!(graph.rdf.term(term), Some(Term::Iri(text)) if text == iri)
+    }));
+    let frame = graph
+        .frame_wire
+        .iter()
+        .find(|frame| frame.frame_type == Some(FrameType::Pack as u64))
+        .unwrap();
+    assert_eq!(frame.offset as u64, pack.offset);
+    assert!(frame.payload_length < member_bytes as u64);
+    let [closing] = graph.index_checks.as_slice() else {
+        panic!("one structural closing index");
+    };
+    let prefix = closing.prefix.as_ref().unwrap();
+    assert_eq!(prefix.pack_members_match, Some(true));
+    assert!(
+        graph
+            .blobs
+            .iter()
+            .map(|blob| blob.bytes.as_ref())
+            .eq(units.iter().map(Vec::as_slice))
+    );
+    for frame in graph
+        .frame_wire
+        .iter()
+        .filter(|frame| matches!(frame.frame_type, Some(STRING_INDEX | SOURCE_INDEX)))
+    {
+        assert_eq!(
+            graph
+                .frame_content_findings(frame.segment, frame.position)
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+    let mut claims = Vec::new();
+    Stream::new(ReadCapacity::default())
+        .feed(&file, |event| {
+            if let Event::Fold(frame) = event
+                && matches!(frame.frame_type, Some(STRING_INDEX | SOURCE_INDEX))
+            {
+                claims.push((frame.frame_type, frame.findings.index_claim));
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        claims,
+        [
+            (Some(STRING_INDEX), Some(SummaryClaim::Verified)),
+            (Some(STRING_INDEX), Some(SummaryClaim::Verified)),
+            (Some(SOURCE_INDEX), Some(SummaryClaim::Verified)),
+        ]
+    );
+
+    let key_id = graph.signatures[0].checks[0].key_id;
+    let public = signer.verifying_key().to_bytes();
+    let trust = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            key_id,
+            algorithm: 2,
+            public_key: &public,
+        }],
+    );
+    let audience = b"logs";
+    let checked = WholeSubstringRead::read(&file, ReadLimits::default(), &trust, audience).unwrap();
+    let [started, stopped] = checked.occurrences(audience).collect::<Vec<_>>()[..] else {
+        panic!("two verified clear members");
+    };
+    for (member, (target, bytes)) in [started, stopped].iter().zip(&units).enumerate() {
+        assert_eq!(target.position, pack.position);
+        assert_eq!(target.member, Some(member as u64));
+        assert_eq!(target.name, ValueName::of(bytes));
+    }
+    let excluded = checked
+        .search(started, audience, b"stopped", 5, |_| unreachable!())
+        .unwrap();
+    assert_eq!(excluded.plan.decision, SubstringDecision::Exclude);
+    assert_eq!(excluded.plan.signer, Some(key_id));
+    assert_eq!(excluded.coverage, SubstringCoverage::Excluded);
+    let mut offsets = Vec::new();
+    let found = checked
+        .search(stopped, audience, b"stopped", 5, |offset| {
+            offsets.push(offset);
+        })
+        .unwrap();
+    assert_eq!(found.plan.decision, SubstringDecision::Possible);
+    assert!(offsets.into_iter().eq((0..128).map(|n| 16 * n + 8)));
+}
+
 /// A repeated index request fails before the opener. Selecting it once writes
 /// just that content index, and the empty signer and parity choices stay in effect.
 #[test]

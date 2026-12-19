@@ -86,10 +86,10 @@ pub struct SubstringSearch {
 
 /// Substring evidence owned by one completed, immutable whole read.
 ///
-/// Only verified clear blob frames expose exact bodies. The reader retains
-/// their decoded bytes once, during the whole read. Selection cannot switch
-/// to another input or accept a replacement body. The caller authenticates
-/// the audience whose opaque label it supplies.
+/// Verified direct blobs and blob members of clear packs expose exact bodies.
+/// The reader retains their decoded bytes once during the whole read.
+/// Selection cannot switch to another input or accept a replacement body.
+/// The caller authenticates the audience whose opaque label it supplies.
 pub struct WholeSubstringRead<'a> {
     audience: &'a [u8],
     literal_limit: u64,
@@ -152,7 +152,7 @@ impl<'a> WholeSubstringRead<'a> {
         Ok(checked)
     }
 
-    /// List the verified direct blob occurrences for the authorized audience.
+    /// List the verified clear blob occurrences for the authorized audience.
     pub fn occurrences(&self, audience: &[u8]) -> impl Iterator<Item = SubstringTarget> + '_ {
         let allowed = audience == self.audience;
         self.occurrences
@@ -228,12 +228,17 @@ impl<'a> WholeSubstringRead<'a> {
             index_id: None,
             signer: None,
         };
-        if audience != self.audience || target.member.is_some() {
+        if audience != self.audience {
             return (plan, None);
         }
-        let occurrence = locate_blob(&self.occurrences, target.segment, target.position)
-            .map(|at| &self.occurrences[at])
-            .filter(|occurrence| occurrence.target == target);
+        let occurrence = locate_blob(
+            &self.occurrences,
+            target.segment,
+            target.position,
+            target.member,
+        )
+        .map(|at| &self.occurrences[at])
+        .filter(|occurrence| occurrence.target == target);
         if literal.len() < 3
             || literal.len() as u64 > self.literal_limit
             || literal_probe_work(literal.len()) > u128::from(probe_limit)
@@ -312,17 +317,26 @@ struct BlobOccurrence<'a> {
     index: Option<IndexEvidence<'a>>,
 }
 
-fn locate_blob(blobs: &[BlobOccurrence<'_>], segment: u64, position: u64) -> Option<usize> {
+fn locate_blob(
+    blobs: &[BlobOccurrence<'_>],
+    segment: u64,
+    position: u64,
+    member: Option<u64>,
+) -> Option<usize> {
     blobs
-        .binary_search_by_key(&(segment, position), |record| {
-            (record.target.segment, record.target.position)
+        .binary_search_by_key(&(segment, position, member), |record| {
+            (
+                record.target.segment,
+                record.target.position,
+                record.target.member,
+            )
         })
         .ok()
 }
 
-/// One record per verified direct blob, and at most one filter per record.
-/// The whole read already charges the item and the plain filter bytes before
-/// these records are retained. Retention borrows the filter payload.
+/// One record per verified clear blob occurrence and at most one filter per record.
+/// The whole read charges the decoded bodies, and charges each index item
+/// and its plain payload before retaining the borrowed filter bytes.
 #[derive(Debug, Default)]
 pub(super) struct Substrings<'a> {
     blobs: Vec<BlobOccurrence<'a>>,
@@ -333,6 +347,7 @@ impl Substrings<'_> {
         &mut self,
         segment: u64,
         position: u64,
+        member: Option<u64>,
         name: ValueName,
         blob: usize,
     ) -> Result<(), TryReserveError> {
@@ -342,7 +357,7 @@ impl Substrings<'_> {
                 target: SubstringTarget {
                     segment,
                     position,
-                    member: None,
+                    member,
                     name,
                 },
                 blob,
@@ -395,9 +410,13 @@ impl<'a> GraphReader<'a, '_> {
             payload,
             position,
             |claim, digest| {
-                if claim.member.is_none()
-                    && let Some(read) = &self.graph.substrings
-                    && let Some(at) = locate_blob(&read.blobs, segment.file_ordinal, claim.target)
+                if let Some(read) = &self.graph.substrings
+                    && let Some(at) = locate_blob(
+                        &read.blobs,
+                        segment.file_ordinal,
+                        claim.target,
+                        claim.member,
+                    )
                 {
                     exact = Some((at, claim.attested));
                     return self

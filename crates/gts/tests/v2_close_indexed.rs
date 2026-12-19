@@ -243,8 +243,7 @@ fn closable_writer_refuses_uncovered_content_and_stays_open() {
     ));
 }
 
-/// A closable writer refuses a pack before writing anything, and the writer
-/// still closes afterwards.
+/// The full-index writer refuses a pack before writing and still closes afterwards.
 #[test]
 fn closable_writer_refuses_a_pack_before_writing_and_closes() {
     let mut writer = SegmentWriter::new_indexed(Vec::new()).unwrap();

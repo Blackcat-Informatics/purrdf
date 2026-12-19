@@ -517,7 +517,7 @@ impl<'a> GraphReader<'a, '_> {
                 if kind == FrameType::Blob
                     && let Some(substrings) = &mut self.graph.substrings
                 {
-                    substrings.record_blob(segment.file_ordinal, location.1, name, index)?;
+                    substrings.record_blob(segment.file_ordinal, location.1, None, name, index)?;
                 }
             }
             FrameType::Recipe | FrameType::Value => {
@@ -964,7 +964,21 @@ impl<'a> GraphReader<'a, '_> {
                         digest: unit.digest,
                         length: bytes.len() as u64,
                     };
+                    let blob = matches!(kind, UnitKind::Blob(_));
+                    let index = self.graph.blobs.len();
                     self.store_unit(name, kind, retain(bytes)?, segment)?;
+                    if blob
+                        && segment.opening_pack.is_none()
+                        && let Some(substrings) = &mut self.graph.substrings
+                    {
+                        substrings.record_blob(
+                            segment.file_ordinal,
+                            position,
+                            Some(member_index as u64),
+                            name,
+                            index,
+                        )?;
+                    }
                 }
                 Member::Recipe(recipe, entries) => {
                     self.rebuild_and_store(

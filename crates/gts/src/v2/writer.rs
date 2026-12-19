@@ -464,8 +464,8 @@ impl<W: Write> SegmentWriter<W> {
     /// structural index. The closing index states the type runs, graph
     /// directory, range root and pack members of the covered frames and no
     /// statistics or content digest, so closing labels nothing. The retained
-    /// bounds and the refusal of uncovered content are those of
-    /// [`Self::new_indexed`].
+    /// bounds are those of [`Self::new_indexed`]. The structural writer also
+    /// accepts packs written through [`Self::add_pack`].
     ///
     /// # Errors
     /// Returns an error if allocation or the header write fails.
@@ -1198,8 +1198,16 @@ impl<W: Write> SegmentWriter<W> {
         write: impl FnOnce(&mut RecordingWriter<'_, W>, &Digest) -> io::Result<Digest>,
     ) -> Result<Digest, SegmentWriteError> {
         let predecessor = self.append_head()?;
-        if let Some(retained) = self.retained() {
-            retained.admit(frame_type)?;
+        if let Some(index) = &self.index
+            && let Some(retained) = &index.retained
+        {
+            if frame_type == FrameType::Pack && index.structural {
+                // The structural close records pack membership without
+                // making any claim about the retained blob fold.
+                retained.ensure_open()?;
+            } else {
+                retained.admit(frame_type)?;
+            }
         }
         let code = Some(u64::from(frame_type as u8));
         if let Some(index) = &mut self.index {

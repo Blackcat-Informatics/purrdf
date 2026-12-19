@@ -237,7 +237,12 @@ fn tuple_key(parts: &[Part<'_>]) -> [u8; 32] {
     sink.0.finalize()
 }
 
-pub(in crate::v2) fn blob_declaration_key(digest: &[u8; DIGEST_LENGTH]) -> [u8; 32] {
+/// The revision 1 binding posting key for a P4 blob declaration (P5 §4.7).
+///
+/// Supply the unit digest from the blob declaration, including a declared blob
+/// member of a pack.
+#[must_use]
+pub fn blob_declaration_key(digest: &[u8; DIGEST_LENGTH]) -> [u8; 32] {
     tuple_key(&[Part::Text("decl"), Part::BlobName(digest)])
 }
 

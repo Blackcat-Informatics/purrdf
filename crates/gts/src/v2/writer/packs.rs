@@ -113,10 +113,12 @@ impl Pack {
         })?;
         if let Some(index) = &mut writer.index {
             for (digest, member) in self.units.drain(..) {
-                index
-                    .content
-                    .record_unit(digest, position, member)
-                    .map_err(io::Error::other)?;
+                if let Err(error) = index.content.record_unit(digest, position, member) {
+                    // The frame is already written, so closing could now
+                    // publish an incomplete member directory.
+                    writer.head = None;
+                    return Err(io::Error::other(error).into());
+                }
             }
         }
         self.directory.0.clear();
@@ -264,6 +266,8 @@ pub struct PackWritten {
     /// no map from digest to frame; a caller that reads members back by
     /// digest keeps this list with [`Self::offset`].
     pub members: Vec<Digest>,
+    /// Ordinary frame position within the segment, for indexes over this pack.
+    pub position: u64,
     /// Byte offset of the pack frame, with the origin of [`SegmentWriter::position`].
     pub offset: u64,
     /// Encoded length of the pack frame in bytes, excluding any parity frame
@@ -306,6 +310,7 @@ impl<W: Write> SegmentWriter<W> {
             return Err(SegmentWriteError::PackTooLarge { required, target });
         }
         let offset = self.position();
+        let position = self.range.count().get() - 1;
         let mut pack = Pack::unbounded();
         let mut digests = Vec::new();
         digests
@@ -326,6 +331,7 @@ impl<W: Write> SegmentWriter<W> {
         pack.flush(self)?;
         Ok(PackWritten {
             members: digests,
+            position,
             offset,
             length: self.positions.last_pack_length(),
         })
