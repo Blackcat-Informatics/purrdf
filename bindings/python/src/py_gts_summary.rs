@@ -29,21 +29,24 @@ pub(crate) fn signature_inputs<'a>(
     held_keys: &'a [HeldKeyRow],
     trusted_keys: &[Vec<u8>],
 ) -> PyResult<SignatureInputs<'a>> {
-    let held = held_keys
-        .iter()
-        .map(|(key_id, algorithm, public_key)| {
-            Ok(HeldKey {
-                key_id: digest(key_id, "a held key identifier")?,
-                algorithm: *algorithm,
-                public_key,
-            })
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    let trusted = trusted_keys
-        .iter()
-        .map(|key| digest(key, "a trusted key identifier"))
-        .collect::<PyResult<Vec<_>>>()?;
-    Ok(SignatureInputs::new(trusted, held))
+    let mut held = Vec::new();
+    held.try_reserve_exact(held_keys.len())
+        .map_err(native_gts_error)?;
+    for (key_id, algorithm, public_key) in held_keys {
+        held.push(HeldKey {
+            key_id: digest(key_id, "a held key identifier")?,
+            algorithm: *algorithm,
+            public_key,
+        });
+    }
+    let mut trusted = Vec::new();
+    trusted
+        .try_reserve_exact(trusted_keys.len())
+        .map_err(native_gts_error)?;
+    for key in trusted_keys {
+        trusted.push(digest(key, "a trusted key identifier")?);
+    }
+    SignatureInputs::try_new(trusted, held).map_err(native_gts_error)
 }
 
 /// A test the caller states, owning the text and bytes a borrowed

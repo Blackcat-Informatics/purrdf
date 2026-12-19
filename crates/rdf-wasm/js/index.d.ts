@@ -3957,8 +3957,9 @@ export class GtsSubstringPlan {
  * Set the member-present flag to one for a verified blob or chunk member of a
  * clear pack and to zero for a standalone blob or chunk frame. The digest
  * and literal tables concatenate each request's bytes in the same order.
- * An error, including exceeding maxMatches across the batch, throws without
- * returning partial results. Free each result after consuming it.
+ * The total decoded byte limit also bounds cumulative exact scans.
+ * Exceeding that limit or maxMatches throws without returning partial
+ * results. Free each result after consuming it.
  */
 export function probeGtsSubstrings(
   bytes: Uint8Array,

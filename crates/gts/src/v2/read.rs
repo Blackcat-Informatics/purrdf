@@ -68,7 +68,7 @@ mod work;
 
 pub use substrings::{
     SubstringCoverage, SubstringDecision, SubstringPlan, SubstringSearch, SubstringTarget,
-    WholeSubstringRead,
+    SubstringVisit, WholeSubstringRead,
 };
 pub use work::{BudgetResource, ReadStop, ReadStopped, ReadWork, StageTag, StoppedChild};
 pub(in crate::v2) use work::{Credit, Outcome, Plaintext, Refusal, Spent, observe};
@@ -4297,7 +4297,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     }
                     result => {
                         result?;
-                        if let Some(names) = declarations.filter(|names| !names.is_empty()) {
+                        if let Some(names) = declarations
+                            .filter(|names| kind == FrameType::Pack || !names.is_empty())
+                        {
                             segment
                                 .summary_store
                                 .retain_source(position, super::summary::Source::Blobs(names))?;

@@ -3,6 +3,8 @@
 
 //! Exact-occurrence substring selection following a completed GTS read.
 
+use core::convert::Infallible;
+use core::ops::ControlFlow;
 use std::borrow::Cow;
 
 use std::collections::TryReserveError;
@@ -84,6 +86,15 @@ pub struct SubstringSearch {
     pub plan: SubstringPlan,
     /// Coverage of the exact match result.
     pub coverage: SubstringCoverage,
+}
+
+/// An exact matcher's request to inspect a body or deliver a match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubstringVisit {
+    /// Decoded byte count of the body, delivered before matching starts.
+    Body(u64),
+    /// Exact decoded byte offset of a match.
+    Match(u64),
 }
 
 /// Substring evidence owned by a completed read of an immutable input.
@@ -269,7 +280,10 @@ impl<'a> WholeSubstringRead<'a> {
         let mut matcher = Matcher::new(literal)?;
         let mut base = 0;
         for bytes in bodies {
-            matcher.visit_ends(bytes, |end| emit(base + end as u128 - needle_length));
+            let _: ControlFlow<Infallible> = matcher.visit_ends(bytes, |end| {
+                emit(base + end as u128 - needle_length);
+                ControlFlow::<Infallible>::Continue(())
+            });
             base += bytes.len() as u128;
         }
         Ok(Some(base))
@@ -281,9 +295,36 @@ impl<'a> WholeSubstringRead<'a> {
         audience: &[u8],
         literal: &[u8],
         probe_limit: u64,
-        emit: impl FnMut(u64),
-        body_access: impl FnOnce(u64),
+        mut emit: impl FnMut(u64),
+        mut body_access: impl FnMut(u64),
     ) -> Result<SubstringSearch, TryReserveError> {
+        let result = self.search_visiting(target, audience, literal, probe_limit, |event| {
+            match event {
+                SubstringVisit::Body(bytes) => body_access(bytes),
+                SubstringVisit::Match(offset) => emit(offset),
+            }
+            ControlFlow::<Infallible>::Continue(())
+        })?;
+        Ok(match result {
+            ControlFlow::Continue(result) => result,
+            ControlFlow::Break(never) => match never {},
+        })
+    }
+
+    /// Search one occurrence and let the visitor stop before a body scan or
+    /// at a match. Stopping returns the visitor's value without coverage.
+    /// An excluded or unavailable occurrence does not visit its body.
+    ///
+    /// # Errors
+    /// Returns the allocator's refusal for the exact matcher's prefix table.
+    pub fn search_visiting<B>(
+        &self,
+        target: SubstringTarget,
+        audience: &[u8],
+        literal: &[u8],
+        probe_limit: u64,
+        mut visit: impl FnMut(SubstringVisit) -> ControlFlow<B>,
+    ) -> Result<ControlFlow<B, SubstringSearch>, TryReserveError> {
         let (plan, occurrence) = self.select(target, audience, literal, probe_limit);
         let coverage = if plan.decision == SubstringDecision::Exclude {
             SubstringCoverage::Excluded
@@ -291,13 +332,19 @@ impl<'a> WholeSubstringRead<'a> {
             occurrence.and_then(|record| record.body.bytes(&self.blobs, &self.retained_units))
         {
             let body_bytes = bytes.len() as u64;
-            body_access(body_bytes);
-            visit_matches(bytes, literal, emit)?;
+            if let ControlFlow::Break(reason) = visit(SubstringVisit::Body(body_bytes)) {
+                return Ok(ControlFlow::Break(reason));
+            }
+            if let ControlFlow::Break(reason) = visit_matches(bytes, literal, |offset| {
+                visit(SubstringVisit::Match(offset))
+            })? {
+                return Ok(ControlFlow::Break(reason));
+            }
             SubstringCoverage::Scanned { body_bytes }
         } else {
             SubstringCoverage::Incomplete
         };
-        Ok(SubstringSearch { plan, coverage })
+        Ok(ControlFlow::Continue(SubstringSearch { plan, coverage }))
     }
 
     fn select(
@@ -357,22 +404,23 @@ fn advance(literal: &[u8], prefixes: &[usize], mut matched: usize, byte: u8) -> 
     matched + usize::from(literal[matched] == byte)
 }
 
-fn visit_matches(
+fn visit_matches<B>(
     body: &[u8],
     literal: &[u8],
-    mut emit: impl FnMut(u64),
-) -> Result<(), TryReserveError> {
+    mut emit: impl FnMut(u64) -> ControlFlow<B>,
+) -> Result<ControlFlow<B>, TryReserveError> {
     if literal.is_empty() {
         for boundary in 0..=body.len() {
-            emit(boundary as u64);
+            if let ControlFlow::Break(reason) = emit(boundary as u64) {
+                return Ok(ControlFlow::Break(reason));
+            }
         }
-        return Ok(());
+        return Ok(ControlFlow::Continue(()));
     }
     if literal.len() > body.len() {
-        return Ok(());
+        return Ok(ControlFlow::Continue(()));
     }
-    Matcher::new(literal)?.visit_ends(body, |end| emit((end - literal.len()) as u64));
-    Ok(())
+    Ok(Matcher::new(literal)?.visit_ends(body, |end| emit((end - literal.len()) as u64)))
 }
 
 struct Matcher<'a> {
@@ -399,14 +447,19 @@ impl<'a> Matcher<'a> {
         })
     }
 
-    fn visit_ends(&mut self, body: &[u8], mut emit: impl FnMut(usize)) {
+    fn visit_ends<B>(
+        &mut self,
+        body: &[u8],
+        mut emit: impl FnMut(usize) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         for (offset, &byte) in body.iter().enumerate() {
             self.matched = advance(self.literal, &self.prefixes, self.matched, byte);
             if self.matched == self.literal.len() {
-                emit(offset + 1);
+                emit(offset + 1)?;
                 self.matched = self.prefixes[self.matched - 1];
             }
         }
+        ControlFlow::Continue(())
     }
 }
 

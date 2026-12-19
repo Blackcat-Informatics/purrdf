@@ -1327,7 +1327,8 @@ def probe_gts_substrings(
     holds the segment, ordinary position, member, unit digest and decoded
     byte length. Supply the member position for a verified blob or chunk in a
     clear pack and ``None`` for a standalone blob or chunk frame. The aggregate
-    match limit bounds the number of offsets in the returned batch. Read and
+    match limit bounds the number of offsets in the returned batch. The
+    total decoded byte limit also bounds cumulative exact scans. Read and
     limit failures return no results and raise a native GTS error.
     """
 

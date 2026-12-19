@@ -3,15 +3,18 @@
 
 //! Shared host boundary for batched whole-read GTS substring search.
 
+use core::ops::ControlFlow;
+
 use purrdf_gts::reader::{GtsReadLimitError, GtsReadLimits};
 use purrdf_gts::v2::{
     SignatureInputs, SubstringCoverage, SubstringDecision, SubstringSearch, SubstringTarget,
-    WholeSubstringRead,
+    SubstringVisit, WholeSubstringRead,
 };
 use purrdf_hash::error::NativeError;
 use purrdf_lex::allocation::{Memory, Resident, retain_native_cause};
 
 use crate::RdfDiagnostic;
+use crate::gts::authenticated::policy_error;
 use crate::gts::authenticated_gts_read_limits_v1;
 use crate::gts_core::read_limit_failure;
 
@@ -70,12 +73,13 @@ impl GtsSubstringResult {
 /// input and the caller's audience and signature inputs.
 ///
 /// The host read limits bound the complete encoded input and the shared GTS
-/// read. The match limit bounds the total number of offsets across results
-/// before the result is materialized. The input is read even for an empty
-/// request batch.
+/// read. The aggregate decoded byte limit also bounds the total body bytes
+/// submitted to exact matchers across the batch, counting repeated scans.
+/// The match limit bounds the total number of emitted offsets. The input is
+/// read even for an empty request batch.
 ///
 /// # Errors
-/// Returns a read, allocation or aggregate match-limit diagnostic. On an
+/// Returns a read, allocation, scan-limit or match-limit diagnostic. On an
 /// error no partial batch is returned.
 pub fn probe_gts_substrings(
     bytes: &[u8],
@@ -100,44 +104,49 @@ pub fn probe_gts_substrings(
     .map_err(|error| native_diagnostic("gts-substring-read", error))?;
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
-    let mut remaining = max_matches;
+    let mut remaining_matches = max_matches;
+    let mut remaining_bytes = limits.total_decoded_bytes as u64;
     memory.try_map(requests.iter(), |request, memory| {
         let mut matches = Vec::new();
-        let mut failure = None;
-        let search = read.search(
+        let search = read.search_visiting(
             request.target,
             audience,
             request.literal,
             request.probe_limit,
-            |offset| {
-                if failure.is_some() {
-                    return;
+            |event| {
+                match event {
+                    SubstringVisit::Body(bytes) => {
+                        let Some(next) = remaining_bytes.checked_sub(bytes) else {
+                            return ControlFlow::Break(policy_error(
+                                memory,
+                                "gts-substring-scan-limit",
+                                format_args!("GTS substring scans exceed the batch ceiling of {} bytes", limits.total_decoded_bytes),
+                            ));
+                        };
+                        remaining_bytes = next;
+                    }
+                    SubstringVisit::Match(offset) => {
+                        let Some(next) = remaining_matches.checked_sub(1) else {
+                            return ControlFlow::Break(policy_error(
+                                memory,
+                                "gts-substring-match-limit",
+                                format_args!("GTS substring matches exceed the batch ceiling of {max_matches} offsets"),
+                            ));
+                        };
+                        if let Err(error) = memory.push(&mut matches, offset) {
+                            return ControlFlow::Break(error.into());
+                        }
+                        remaining_matches = next;
+                    }
                 }
-                let Some(next) = remaining.checked_sub(1) else {
-                    failure = Some(match_limit_diagnostic(max_matches, memory));
-                    return;
-                };
-                match memory.push(&mut matches, offset) {
-                    Ok(()) => remaining = next,
-                    Err(error) => failure = Some(error.into()),
-                }
+                ControlFlow::Continue(())
             },
-        );
-        if let Some(failure) = failure {
-            return Err(failure);
+        ).map_err(|error| native_diagnostic("gts-substring-scan", error))?;
+        match search {
+            ControlFlow::Continue(search) => Ok(GtsSubstringResult { search, matches }),
+            ControlFlow::Break(error) => Err(error),
         }
-        let search = search.map_err(|error| native_diagnostic("gts-substring-scan", error))?;
-        Ok(GtsSubstringResult { search, matches })
     })
-}
-
-fn match_limit_diagnostic(limit: usize, memory: &mut Memory<'_, Resident>) -> RdfDiagnostic {
-    RdfDiagnostic::try_error_with_memory(
-        "gts-substring-match-limit",
-        &format_args!("GTS substring matches exceed the batch ceiling of {limit} offsets"),
-        memory,
-    )
-    .unwrap_or_else(RdfDiagnostic::from)
 }
 
 fn native_diagnostic(code: &'static str, error: impl NativeError + 'static) -> RdfDiagnostic {
@@ -231,6 +240,18 @@ mod tests {
         let refusal =
             probe_gts_substrings(&bytes, b"audience", &requests, limits, &trust, 511).unwrap_err();
         assert_eq!(refusal.code, "gts-substring-match-limit");
+        limits.total_decoded_bytes = 32 * blob.len();
+        let repeated = [GtsSubstringRequest {
+            target,
+            literal: b"plain",
+            probe_limit: 0,
+        }; 33];
+        let results =
+            probe_gts_substrings(&bytes, b"audience", &repeated[..32], limits, &trust, 0).unwrap();
+        assert!(results.iter().all(|result| result.matches.is_empty()));
+        let refusal =
+            probe_gts_substrings(&bytes, b"audience", &repeated, limits, &trust, 0).unwrap_err();
+        assert_eq!(refusal.code, "gts-substring-scan-limit");
         limits.encoded_input_bytes -= 1;
         let refusal =
             probe_gts_substrings(&bytes, b"audience", &requests, limits, &trust, 512).unwrap_err();

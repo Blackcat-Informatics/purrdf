@@ -3,11 +3,11 @@
 
 use purrdf::gts::v2::{SubstringTarget, ValueName};
 use purrdf::gts::{GtsSubstringRequest, GtsSubstringResult, probe_gts_substrings as search_batch};
-use purrdf_lex::allocation::{Memory, Resident, StorageError};
+use purrdf_lex::allocation::{Memory, Resident, StorageError, string_with_reserve};
 use wasm_bindgen::prelude::*;
 
 use crate::dataset::GtsReadLimits;
-use crate::gts_summary::{copy_identifier, signature_inputs};
+use crate::gts_summary::{copy_identifier, gts_error_to_js, signature_inputs};
 use crate::operation::native_diagnostic_to_js;
 
 /// The plan, exact coverage and match offsets for one GTS substring request.
@@ -56,10 +56,12 @@ impl GtsSubstringPlan {
     }
 
     /// Native probe decision: unknown, possible or exclude.
+    /// # Errors
+    /// Throws the allocator's refusal if the label cannot be copied.
     #[wasm_bindgen(getter)]
-    #[must_use]
-    pub fn decision(&self) -> String {
-        self.result.decision().to_owned()
+    pub fn decision(&self) -> Result<String, JsValue> {
+        string_with_reserve(self.result.decision(), String::try_reserve_exact)
+            .map_err(gts_error_to_js)
     }
 
     /// Effective identifier of the verified index, when applicable.
@@ -91,10 +93,12 @@ impl GtsSubstringPlan {
     }
 
     /// Exact coverage: excluded, scanned or incomplete.
+    /// # Errors
+    /// Throws the allocator's refusal if the label cannot be copied.
     #[wasm_bindgen(getter)]
-    #[must_use]
-    pub fn coverage(&self) -> String {
-        self.result.coverage().to_owned()
+    pub fn coverage(&self) -> Result<String, JsValue> {
+        string_with_reserve(self.result.coverage(), String::try_reserve_exact)
+            .map_err(gts_error_to_js)
     }
 
     /// Decoded bytes supplied during the query.

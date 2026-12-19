@@ -159,6 +159,7 @@ fn summary_scan_prunes_real_row_fetches_without_changing_ordinary_reads() {
 
         let trusted = SummaryRead::read(&bytes, limits, &inputs(true)).unwrap();
         let untrusted = SummaryRead::read(&bytes, limits, &inputs(false)).unwrap();
+        assert!(trusted.summaries()[0].select(&query.test).unwrap().exclude);
         let covered = payload_extent(&bytes, trusted.rows[0].offset);
         assert!(!covered.is_empty());
         assert_eq!(

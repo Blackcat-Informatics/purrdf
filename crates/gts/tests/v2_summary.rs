@@ -1758,7 +1758,28 @@ fn summary_range_checks_the_rows_own_definition() {
             })
             .unwrap();
     }
+    let mut key = vec![0; 17];
+    key[0] = 2;
+    key[16] = 7;
+    writer
+        .add_source_index(&SourceIndex {
+            family: SourceIndexFamily::TypedValue,
+            law: SummaryLaw::Candidate,
+            first_frame: 0,
+            frame_count: 1,
+            groups: vec![PostingGroup {
+                key,
+                position: 0,
+                ordinals: vec![inline.id() - subject.id()],
+            }],
+        })
+        .unwrap();
     let file = writer.into_inner();
+    assert_eq!(source_findings(&file), [(6, false)]);
+    assert_eq!(
+        source_claims_forward(&file),
+        [(6, Some(SummaryClaim::Verified))]
+    );
     let expected = [
         Some(SummaryClaim::Verified),
         Some(SummaryClaim::Contradicted),
@@ -2491,13 +2512,21 @@ fn whole_substrings_join_only_the_supplied_occurrences() {
         .unwrap();
     assert_eq!(joined, Some(4));
     assert_eq!(offsets, [0, 1]);
-    for (targets, requested_audience) in [
-        ([first, missing, second], audience.as_slice()),
-        ([first, first, second], b"other".as_slice()),
+    for (targets, requested_audience, literal) in [
+        (
+            [first, missing, second],
+            audience.as_slice(),
+            b"a".as_slice(),
+        ),
+        (
+            [first, first, second],
+            b"other".as_slice(),
+            b"aa".as_slice(),
+        ),
     ] {
         assert_eq!(
             checked
-                .search_joined(&targets, requested_audience, b"aa", |_| unreachable!())
+                .search_joined(&targets, requested_audience, literal, |_| unreachable!())
                 .unwrap(),
             None
         );
@@ -2904,6 +2933,10 @@ fn a_chunk_only_pack_has_no_blob_declaration_postings() {
             .unwrap();
         let file = writer.into_inner();
         assert_eq!(source_claims_forward(&file), [(2, Some(expected))]);
+        assert_eq!(
+            source_findings(&file),
+            [(2, expected == SummaryClaim::Contradicted)]
+        );
     }
 }
 

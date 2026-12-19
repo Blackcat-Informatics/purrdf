@@ -278,10 +278,9 @@ pub struct PackWritten {
 impl<W: Write> SegmentWriter<W> {
     /// Append one pack holding `members` in the order given.
     ///
-    /// The members' bytes may total at most `target_size`; the frame adds its
-    /// directory around them. The pack is assembled in memory, so `target_size`
-    /// also bounds that buffer. A canonical writer cuts packs at a fixed bound
-    /// instead, and a segment written this way is not canonical.
+    /// `target_size` bounds the sum of member body bytes. Member labels,
+    /// digests and the directory add to the in-memory and encoded sizes.
+    /// A segment written by this operation uses caller-directed pack boundaries.
     ///
     /// # Errors
     /// Returns [`SegmentWriteError::EmptyPack`] for no members,

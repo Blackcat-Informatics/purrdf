@@ -474,8 +474,9 @@ impl<W: Write> SegmentWriter<W> {
     /// structural index. The closing index states the type runs, graph
     /// directory, range root and pack members of the covered frames and no
     /// statistics or content digest, so closing labels nothing. The retained
-    /// bounds are those of [`Self::new_indexed`]. The structural writer also
-    /// accepts packs written through [`Self::add_pack`].
+    /// bounds are those of [`Self::new_indexed`], plus one digest, frame
+    /// and member entry for every packed unit. Equal digests retain their
+    /// separate entries. Closing allocates temporary storage for sorting them.
     ///
     /// # Errors
     /// Returns an error if allocation or the header write fails.

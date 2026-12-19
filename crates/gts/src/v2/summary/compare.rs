@@ -308,7 +308,7 @@ impl Store<'_> {
             .or_else(|| self.base.and_then(|base| base.taint(id)))
     }
 
-    fn inline(&self, id: u64) -> Option<Typed> {
+    pub(super) fn inline(&self, id: u64) -> Option<Typed> {
         self.inline
             .get(&id)
             .copied()

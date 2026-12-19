@@ -256,7 +256,7 @@ struct Derivation<'a, 'b> {
     fold: &'a RdfFold,
     prefix: Option<DictionaryPrefix<'a>>,
     digests: Digests<'a>,
-    values: FastMap<TermId, &'a LiteralValue>,
+    octets: FastMap<TermId, &'a [u8]>,
     postings: Vec<Posting>,
     /// Whether the entry being encoded holds a residual leaf.
     residual: bool,
@@ -453,8 +453,9 @@ impl Derivation<'_, '_> {
                     }
                 }
                 _ => {
-                    if let Some(value) = self.values.get(&term) {
-                        let key = ordered_key(value);
+                    if let Some(value) = self.store.inline(id) {
+                        let key = ordered_key(value, self.octets.get(&term).copied())
+                            .ok_or(Unavailable)?;
                         self.push(&key, position, ordinal)?;
                     }
                 }
@@ -624,35 +625,31 @@ impl Derivation<'_, '_> {
 }
 
 /// The ordered key of a typed value: its value kind byte and a 16-byte body.
-fn ordered_key(value: &LiteralValue) -> Vec<u8> {
-    let mut key = Vec::with_capacity(17);
+fn ordered_key(value: Typed, octets: Option<&[u8]>) -> Option<[u8; 17]> {
+    let mut key = [0; 17];
+    key[0] = value.kind() as u8;
     match value {
-        LiteralValue::Boolean(value) => {
-            key.push(1);
-            key.extend_from_slice(&u128::from(*value).to_be_bytes());
+        Typed::Boolean(value) => {
+            key[16] = u8::from(value);
         }
-        LiteralValue::Unsigned(value) => {
-            key.push(2);
-            key.extend_from_slice(&u128::from(*value).to_be_bytes());
+        Typed::Unsigned(value) => {
+            key[9..].copy_from_slice(&value.to_be_bytes());
         }
-        LiteralValue::Integer(value) => {
-            key.push(3);
+        Typed::Integer(value) => {
             let shifted = value.wrapping_add(1_i128 << 64) as u128;
-            key.extend_from_slice(&shifted.to_be_bytes());
+            key[1..].copy_from_slice(&shifted.to_be_bytes());
         }
-        LiteralValue::Time(seconds, nanoseconds) => {
-            key.push(4);
-            let shifted = (i128::from(*seconds) + (1_i128 << 64)) as u128;
-            key.extend_from_slice(&shifted.to_be_bytes()[4..]);
-            key.extend_from_slice(&nanoseconds.to_be_bytes());
+        Typed::Time(seconds, nanoseconds) => {
+            let shifted = (seconds + (1_i128 << 64)) as u128;
+            key[1..13].copy_from_slice(&shifted.to_be_bytes()[4..]);
+            key[13..].copy_from_slice(&u32::try_from(nanoseconds).ok()?.to_be_bytes());
         }
-        LiteralValue::Octets(bytes) => {
-            key.push(5);
-            let digest = Sha256::digest(bytes);
-            key.extend_from_slice(&digest[..16]);
+        Typed::Octets => {
+            let digest = Sha256::digest(octets?);
+            key[1..].copy_from_slice(&digest[..16]);
         }
     }
-    key
+    Some(key)
 }
 
 /// The postings an admitted `source_index` payload states, sorted, or `None`
@@ -736,14 +733,18 @@ pub(in crate::v2) fn compare_source_index(
         Err(Unavailable) => return Ok(SummaryClaim::Unverified),
         Err(ComparisonError::Resource(error)) => return Err(error),
     };
-    let mut values = FastMap::default();
-    for (term, value) in prefix
-        .map_or(&[][..], |prefix| prefix.fold.values())
-        .iter()
-        .chain(fold.values())
-    {
-        values.try_reserve(1)?;
-        values.insert(*term, value);
+    let mut octets = FastMap::default();
+    if family == TYPED_VALUE {
+        for (term, value) in prefix
+            .map_or(&[][..], |prefix| prefix.fold.values())
+            .iter()
+            .chain(fold.values())
+        {
+            if let LiteralValue::Octets(bytes) = value {
+                octets.try_reserve(1)?;
+                octets.insert(*term, bytes.as_ref());
+            }
+        }
     }
     let mut derivation = Derivation {
         store,
@@ -751,7 +752,7 @@ pub(in crate::v2) fn compare_source_index(
         fold,
         prefix,
         digests: Digests::new(fold, prefix.map(|p| p.fold)),
-        values,
+        octets,
         postings: Vec::new(),
         residual: false,
     };

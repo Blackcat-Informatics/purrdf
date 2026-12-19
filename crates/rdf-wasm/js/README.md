@@ -393,7 +393,8 @@ ownership, and all limits. Complete examples are in
   row order. Each owned `GtsSubstringPlan` exposes its requested coordinates,
   decision, optional index and signer, scan coverage, decoded bytes accessed
   at query time, and exact offsets. Call `free()` after consuming each result.
-  A read or aggregate match-limit refusal throws before returning results.
+  The total decoded byte limit also bounds cumulative exact scans. A read,
+  scan-limit or match-limit refusal throws before returning results.
 - `shaclValidateToSarif(shapesTtl, dataNt, shapesBase?)` /
   `shaclEntail(shapesTtl, dataNt, shapesBase?)` — SHACL validation to a SARIF
   2.1.0 report and SHACL-AF `sh:rule` entailment, returned as a
