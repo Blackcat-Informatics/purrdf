@@ -384,9 +384,9 @@ ownership, and all limits. Complete examples are in
   for the exact immutable bytes, test, registry, limits and trust inputs that
   produced it. An unusable test operand gives a full scan. A refused read throws.
 - `admitGtsSubstringRequests` checks the element counts of the coordinate,
-  member flag, digest and literal length columns against the batch ceilings.
-  It takes unsigned 64-bit counts and throws for invalid or inconsistent
-  lengths, invalid ceilings, or an exceeded request limit.
+  member flag, digest and literal length columns. It also checks the image and
+  literal byte counts against their transfer ceilings. It throws for invalid
+  or inconsistent dimensions, invalid ceilings or an exceeded limit.
   `probeGtsSubstrings` performs this check automatically.
 - `probeGtsSubstrings` runs a batch of literal byte probes on one immutable
   whole read under the supplied audience, read limits and signature inputs.
@@ -398,8 +398,9 @@ ownership, and all limits. Complete examples are in
   row order. Each owned `GtsSubstringPlan` exposes its requested coordinates,
   decision, optional index and signer, scan coverage, decoded bytes accessed
   at query time, and exact offsets. Call `free()` after consuming each result.
-  The package checks request column lengths and `maxRequests` before any
-  array is copied into WASM. The total decoded byte limit also bounds
+  The package checks request column and literal lengths, `maxRequests`,
+  `maxLiteralBytes` and the encoded input limit before copying arrays into
+  WASM. The total decoded byte limit also bounds
   cumulative exact scans, and `maxMatches` caps the
   aggregate offsets. A read or limit refusal throws before returning results.
 - `shaclValidateToSarif(shapesTtl, dataNt, shapesBase?)` /

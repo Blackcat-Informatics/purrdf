@@ -59,6 +59,23 @@ impl GtsSubstringBatchLimits {
     }
 }
 
+/// Admit the encoded length before transferring a GTS substring input.
+///
+/// # Errors
+/// Returns the read-limit diagnostic if the image exceeds the encoded ceiling.
+pub fn admit_gts_substring_input(
+    encoded_bytes: usize,
+    limits: GtsReadLimits,
+) -> Result<(), RdfDiagnostic> {
+    if encoded_bytes > limits.encoded_input_bytes {
+        return Err(read_limit_failure(GtsReadLimitError::input(
+            encoded_bytes,
+            limits,
+        )));
+    }
+    Ok(())
+}
+
 /// Selection, coverage and exact hit offsets for one request.
 #[derive(Debug)]
 pub struct GtsSubstringResult {
@@ -121,12 +138,7 @@ pub fn probe_gts_substrings(
     batch_limits: GtsSubstringBatchLimits,
 ) -> Result<Vec<GtsSubstringResult>, RdfDiagnostic> {
     batch_limits.admit_requests(requests.len())?;
-    if bytes.len() > limits.encoded_input_bytes {
-        return Err(read_limit_failure(GtsReadLimitError::input(
-            bytes.len(),
-            limits,
-        )));
-    }
+    admit_gts_substring_input(bytes.len(), limits)?;
     let read = WholeSubstringRead::read(
         bytes,
         authenticated_gts_read_limits_v1(limits),

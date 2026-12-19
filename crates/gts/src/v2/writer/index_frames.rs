@@ -567,7 +567,7 @@ mod tests {
         let claims: Vec<_> = graph
             .summaries()
             .iter()
-            .map(|evidence| (evidence.range_claim(), evidence.membership_claim()))
+            .map(|evidence| [evidence.range_claim(), evidence.membership_claim()])
             .collect();
         let expected = [
             (Contradicted, Unverified),
@@ -579,7 +579,7 @@ mod tests {
             (Unverified, Contradicted),
             (Unverified, Unverified),
         ]
-        .map(|(range, membership)| (Some(range), Some(membership)));
+        .map(|(range, membership)| [Some(range), Some(membership)]);
         assert_eq!(claims, expected);
         let mut forward = Vec::new();
         Stream::new(exact)
@@ -587,8 +587,7 @@ mod tests {
                 if let Event::Fold(frame) = event
                     && frame.frame_type == Some(FrameType::Summary as u64)
                 {
-                    let [range, membership] = frame.findings.summary_claims;
-                    forward.push((range, membership));
+                    forward.push(frame.findings.summary_claims);
                 }
             })
             .unwrap();

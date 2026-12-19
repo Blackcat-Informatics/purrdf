@@ -43,7 +43,8 @@ pub use shard_view::{
 };
 pub use snapshot::{SnapshotDataset, dataset_from_gts_v2_snapshot};
 pub use substrings::{
-    GtsSubstringBatchLimits, GtsSubstringRequest, GtsSubstringResult, probe_gts_substrings,
+    GtsSubstringBatchLimits, GtsSubstringRequest, GtsSubstringResult, admit_gts_substring_input,
+    probe_gts_substrings,
 };
 
 use crate::RdfDiagnostic;

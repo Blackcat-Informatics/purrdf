@@ -3,7 +3,7 @@
 
 use purrdf::gts::v2::{SubstringTarget, ValueName};
 use purrdf::gts::{
-    GtsSubstringBatchLimits, GtsSubstringRequest, GtsSubstringResult,
+    GtsSubstringBatchLimits, GtsSubstringRequest, GtsSubstringResult, admit_gts_substring_input,
     probe_gts_substrings as search_batch,
 };
 use purrdf_lex::allocation::{Memory, Resident, StorageError, string_with_reserve};
@@ -126,14 +126,19 @@ impl GtsSubstringPlan {
     }
 }
 
-/// Validate the element counts and ceilings for a substring request batch.
+/// Admit substring request dimensions and transfer before copying arrays.
 ///
 /// Supply the lengths of the coordinate, member flag, digest byte and literal
-/// length arrays. This check receives only counts and reads no array contents.
+/// length arrays, the image and literal byte counts, and their ceilings.
+/// This check receives only counts and reads no array contents.
 ///
 /// # Errors
-/// Refuses invalid column lengths or native batch ceilings.
+/// Refuses invalid dimensions or an exceeded batch or transfer ceiling.
 #[wasm_bindgen(js_name = admitGtsSubstringRequests)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the host supplies each column length and transfer ceiling before copying buffers"
+)]
 pub fn admit_gts_substring_requests(
     #[wasm_bindgen(unchecked_param_type = "bigint")] coordinates: JsValue,
     #[wasm_bindgen(unchecked_param_type = "bigint")] member_present: JsValue,
@@ -141,6 +146,10 @@ pub fn admit_gts_substring_requests(
     #[wasm_bindgen(unchecked_param_type = "bigint")] literal_lengths: JsValue,
     #[wasm_bindgen(unchecked_param_type = "bigint")] max_requests: JsValue,
     #[wasm_bindgen(unchecked_param_type = "bigint")] max_matches: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "bigint")] encoded_bytes: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "bigint")] literal_bytes: JsValue,
+    read_limits: &GtsReadLimits,
+    #[wasm_bindgen(unchecked_param_type = "bigint")] max_literal_bytes: JsValue,
 ) -> Result<(), JsValue> {
     admit_request_columns(
         [
@@ -150,8 +159,27 @@ pub fn admit_gts_substring_requests(
             request_column_length(literal_lengths)?,
         ],
         batch_limits(max_requests, max_matches)?,
-    )
-    .map(|_| ())
+    )?;
+    let encoded_bytes = batch_ceiling(
+        encoded_bytes,
+        "encoded byte count must be a bigint",
+        "encoded byte count exceeds the host size range",
+    )?;
+    let literal_bytes = batch_ceiling(
+        literal_bytes,
+        "literal byte count must be a bigint",
+        "literal byte count exceeds the host size range",
+    )?;
+    let limit = batch_ceiling(
+        max_literal_bytes,
+        "maxLiteralBytes must be a bigint",
+        "maxLiteralBytes exceeds the host size range",
+    )?;
+    admit_gts_substring_input(encoded_bytes, read_limits.inner).map_err(native_diagnostic_to_js)?;
+    if literal_bytes > limit {
+        return Err(JsError::new("substring literal bytes exceed maxLiteralBytes").into());
+    }
+    Ok(())
 }
 
 /// Probe a batch against one GTS image, using the supplied audience, read
@@ -166,7 +194,7 @@ pub fn admit_gts_substring_requests(
 ///
 /// # Errors
 /// Invalid column or ceiling representations throw. The package checks
-/// column shape and the request ceiling before copying arrays into WASM.
+/// column shape and transfer ceilings before copying arrays into WASM.
 /// A native read or batch limit refusal throws with its diagnostic.
 #[wasm_bindgen(js_name = probeGtsSubstrings)]
 #[allow(
