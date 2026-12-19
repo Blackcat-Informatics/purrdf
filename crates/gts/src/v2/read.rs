@@ -62,8 +62,6 @@ mod resync;
 mod sealing;
 mod state;
 mod work;
-#[cfg(test)]
-pub(in crate::v2) use work::ObservedDebit;
 pub use work::{BudgetResource, ReadStop, ReadStopped, ReadWork, StageTag, StoppedChild};
 pub(in crate::v2) use work::{Credit, Outcome, Plaintext, Refusal, Spent, observe};
 
@@ -92,6 +90,9 @@ pub(super) use resync::past_outcome;
 pub use resync::{ResyncOpener, ResyncPast, ResyncReach};
 pub use state::StateFold;
 use state::StateSource;
+
+#[cfg(test)]
+pub(in crate::v2) use work::ObservedDebit;
 
 /// Generation-neutral bounds applied before an opener selects its reader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
