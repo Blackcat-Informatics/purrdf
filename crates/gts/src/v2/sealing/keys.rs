@@ -191,6 +191,8 @@ impl SealingInputs {
         credit.debit_list(&self.offered_recipients, stage)?;
         for _ in &self.offered_recipients {
             credit.debit(64 + 32u128.div_ceil(8), stage)?;
+            #[cfg(test)]
+            credit.name_last_debit("recipient_key_derivation");
         }
         Ok(())
     }
