@@ -1866,6 +1866,7 @@ struct GraphReader<'a, 'keys> {
     formed: FormedBudget,
     items: u64,
     item_limit: u64,
+    dictionary_parent_remaining: u64,
     rebuilt: RebuildBudget,
     blob_claims: Vec<BlobClaim<'a>>,
     labelling_size: u128,
@@ -1962,6 +1963,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             formed: FormedBudget::new(capacity.formed_bytes),
             items: 0,
             item_limit: capacity.items,
+            dictionary_parent_remaining: capacity.payload.decoded_bytes_per_read,
             rebuilt: RebuildBudget::new(capacity.rebuilt_bytes),
             blob_claims: Vec::new(),
             labelling_size: 0,
@@ -4585,13 +4587,21 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         let Some((family, interval)) = super::summary::source_claim(content) else {
             return Ok(());
         };
-        let claim = super::summary::compare_source_index(
+        let mut parents = (family == super::SourceIndexFamily::Dictionary as u64
+            && self
+                .graph
+                .source_indexes
+                .as_ref()
+                .is_some_and(|(requested, _)| *requested == super::SourceIndexFamily::Dictionary))
+        .then(|| super::summary::ParentCapture::new(self.dictionary_parent_remaining));
+        let claim = super::summary::compare_source_index_with_parents(
             &segment.summary_store,
             family,
             interval,
             payload,
             position,
             (&segment.dictionary, &self.graph.rdf, None, segment.registry),
+            parents.as_mut(),
         )?;
         if claim == super::summary::SummaryClaim::Contradicted {
             self.graph
@@ -4602,7 +4612,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             && *captured_family as u64 == family
         {
             let bytes = frame.read_field(FrameField::Payload).bytes()?;
-            if let Some(evidence) = binding_sources::SourceEvidence::admitted(
+            if let Some(mut evidence) = binding_sources::SourceEvidence::admitted(
                 (segment.file_ordinal, position, offset, identifier),
                 *captured_family,
                 content,
@@ -4610,6 +4620,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 bytes,
                 claim,
             ) {
+                if claim == super::summary::SummaryClaim::Verified
+                    && let Some((remaining, entries)) =
+                        parents.and_then(super::summary::ParentCapture::into_entries)
+                {
+                    self.dictionary_parent_remaining = remaining;
+                    evidence.parents = Some(entries);
+                }
                 super::fields::push(sources, evidence)?;
             }
         }

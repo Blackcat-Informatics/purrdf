@@ -11,8 +11,8 @@ use super::{FrameSignatures, InitialReadEvidence, SelectionCapture, read_with_ob
 use crate::v2::fields::Fields;
 use crate::v2::sealing::SealingInputs;
 use crate::v2::summary::{
-    authorize_prefixes, binding_referent_key, binding_term_key, external_term_digests,
-    source_locations,
+    ParentDefinition, authorize_prefixes, binding_referent_key, binding_term_key,
+    external_term_digests, source_locations,
 };
 use crate::v2::{
     DIGEST_LENGTH, RdfFold, ReadError, ReadGraph, ReadLimits, Referent, SignatureInputs,
@@ -107,7 +107,7 @@ pub struct SourcePlan {
 pub type BindingSourcePlan = SourcePlan;
 
 impl SourcePlan {
-    const FULL_SCAN: Self = Self {
+    pub(super) const FULL_SCAN: Self = Self {
         decision: SourceDecision::Scan,
         first_frame: 0,
         frame_count: 0,
@@ -203,23 +203,53 @@ impl<'a> SourceIndexRead<'a> {
         audience: &'a [u8],
         family: SourceIndexFamily,
     ) -> Result<Self, ReadError> {
+        Self::capture(bytes, limits, signatures, sealing, audience, family)
+            .map(|(indexes, _)| indexes)
+    }
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve the native whole-read failure"
+    )]
+    pub(super) fn capture(
+        bytes: &'a [u8],
+        limits: ReadLimits,
+        signatures: &SignatureInputs<'_>,
+        sealing: Option<&'a SealingInputs>,
+        audience: &'a [u8],
+        family: SourceIndexFamily,
+    ) -> Result<(Self, Option<RdfFold>), ReadError> {
         let observations = InitialReadEvidence {
             selection: SelectionCapture::SourceIndexes(family),
             ..InitialReadEvidence::default()
         };
-        let entries =
+        let (entries, fold) =
             match read_with_observations(bytes, limits, signatures, sealing, observations)? {
-                ReadGraph::Second(graph) => graph
-                    .source_indexes
-                    .map(|(_, entries)| entries)
-                    .unwrap_or_default(),
-                ReadGraph::First(_) => Vec::new(),
+                ReadGraph::Second(graph) => (
+                    graph
+                        .source_indexes
+                        .map(|(_, entries)| entries)
+                        .unwrap_or_default(),
+                    (family == SourceIndexFamily::Dictionary).then_some(graph.rdf),
+                ),
+                ReadGraph::First(_) => (Vec::new(), None),
             };
-        Ok(Self {
-            audience,
-            limits,
-            entries,
-        })
+        Ok((
+            Self {
+                audience,
+                limits,
+                entries,
+            },
+            fold,
+        ))
+    }
+
+    pub(super) fn entries(&self) -> &[SourceEvidence<'a>] {
+        &self.entries
+    }
+
+    pub(super) const fn limits(&self) -> ReadLimits {
+        self.limits
     }
 
     pub(super) fn indexes(&self, audience: &[u8]) -> impl Iterator<Item = SourceIndexEntry> + '_ {
@@ -229,6 +259,17 @@ impl<'a> SourceIndexRead<'a> {
             0
         };
         self.entries.iter().take(count).map(|entry| entry.index)
+    }
+
+    pub(super) fn entry(
+        &self,
+        index: SourceIndexEntry,
+        audience: &[u8],
+    ) -> Option<&SourceEvidence<'a>> {
+        if audience != self.audience {
+            return None;
+        }
+        self.entries.iter().find(|entry| entry.index == index)
     }
 
     #[expect(
@@ -243,10 +284,7 @@ impl<'a> SourceIndexRead<'a> {
         location_limit: u64,
         key: impl FnOnce(u64, ReadLimits) -> Result<Option<Digest>, TryReserveError>,
     ) -> Result<SourcePlan, ReadError> {
-        if audience != self.audience {
-            return Ok(SourcePlan::FULL_SCAN);
-        }
-        let Some(entry) = self.entries.iter().find(|entry| entry.index == index) else {
+        let Some(entry) = self.entry(index, audience) else {
             return Ok(SourcePlan::FULL_SCAN);
         };
         let Some(payload) = entry
@@ -270,19 +308,7 @@ impl<'a> SourceIndexRead<'a> {
         else {
             return Ok(SourcePlan::FULL_SCAN);
         };
-        let signer = entry.signer;
-        Ok(SourcePlan {
-            decision: if signer.is_some() {
-                SourceDecision::Restrict
-            } else {
-                SourceDecision::Order
-            },
-            first_frame: index.first_frame,
-            frame_count: index.frame_count,
-            locations,
-            index_id: Some(index.identifier),
-            signer,
-        })
+        Ok(entry.plan(locations))
     }
 }
 
@@ -336,9 +362,10 @@ impl BindingSourceProbe<'_> {
 #[derive(Debug)]
 pub(super) struct SourceEvidence<'a> {
     index: SourceIndexEntry,
-    offset: usize,
-    verified: Option<&'a [u8]>,
+    pub(super) offset: usize,
+    pub(super) verified: Option<&'a [u8]>,
     signer: Option<Digest>,
+    pub(super) parents: Option<Vec<ParentDefinition>>,
 }
 
 impl<'a> SourceEvidence<'a> {
@@ -372,7 +399,23 @@ impl<'a> SourceEvidence<'a> {
             offset,
             verified: (claim == SummaryClaim::Verified).then_some(payload),
             signer: None,
+            parents: None,
         })
+    }
+
+    pub(super) fn plan(&self, locations: Vec<[u64; 2]>) -> SourcePlan {
+        SourcePlan {
+            decision: if self.signer.is_some() {
+                SourceDecision::Restrict
+            } else {
+                SourceDecision::Order
+            },
+            first_frame: self.index.first_frame,
+            frame_count: self.index.frame_count,
+            locations,
+            index_id: Some(self.index.identifier),
+            signer: self.signer,
+        }
     }
 }
 

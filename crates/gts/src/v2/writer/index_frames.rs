@@ -441,7 +441,7 @@ mod tests {
     fn dictionary_source_keeps_by_reference_definitions_in_residual_locations() {
         use crate::v2::{
             DictionarySourceProbe, DictionarySourceRead, RdfFold, ReadLimits, SignatureInputs,
-            SourceDecision, Term,
+            SourceDecision, Term, TripleComponent,
         };
 
         let terms = segment().terms;
@@ -500,6 +500,97 @@ mod tests {
         assert_eq!(lexical_hits.decision, SourceDecision::Order);
         assert_eq!(lexical_hits.locations, [[terms, 3], [terms, 4]]);
         assert_eq!(lookup(subject, 2).decision, SourceDecision::Scan);
+        let ancestors = sources
+            .select_ancestors(
+                index,
+                audience,
+                &fold,
+                (TripleComponent::Object, lexical),
+                u64::MAX,
+                2,
+            )
+            .unwrap();
+        assert_eq!(ancestors.decision, SourceDecision::Scan);
+        assert!(ancestors.locations.is_empty());
+    }
+
+    /// Parent traversal keeps physical aliases while following their common
+    /// term identity to the next level.
+    #[test]
+    fn dictionary_source_ancestors_keep_physical_parent_aliases() {
+        use crate::v2::summary::component_source_key;
+        use crate::v2::{
+            DictionarySourceRead, RdfFold, ReadLimits, SignatureInputs, SourceDecision, Term,
+            TripleComponent,
+        };
+
+        let mut writer =
+            SegmentWriter::open_registry(Vec::new(), 3, None, None, None, None).unwrap();
+        writer
+            .write_term_batch(
+                &[
+                    Definition::Iri(S),
+                    Definition::Iri(P),
+                    Definition::Iri(DATATYPE),
+                    Definition::Triple([0, 1, 2]),
+                    Definition::Triple([0, 1, 2]),
+                    Definition::Triple([0, 1, 3]),
+                ],
+                0,
+                TermOrder::Arrival,
+                1,
+            )
+            .unwrap();
+        let (s, p, o) = (digest(S), digest(P), digest(DATATYPE));
+        let parent = TermKey::Triple([s, p, o]).digest();
+        let grandparent = TermKey::Triple([s, p, parent]).digest();
+        let mut groups = vec![
+            group(framed("def", &[&s]), 0, &[0]),
+            group(framed("def", &[&p]), 0, &[1]),
+            group(framed("def", &[&o]), 0, &[2]),
+            group(framed("def", &[&parent]), 0, &[3, 4]),
+            group(framed("def", &[&grandparent]), 0, &[5]),
+            group(component_source_key(0, &s).to_vec(), 0, &[3, 4, 5]),
+            group(component_source_key(1, &p).to_vec(), 0, &[3, 4, 5]),
+            group(component_source_key(2, &o).to_vec(), 0, &[3, 4]),
+            group(component_source_key(2, &parent).to_vec(), 0, &[5]),
+        ];
+        groups.sort_by(|a, b| a.key.cmp(&b.key));
+        writer
+            .add_source_index(&SourceIndex {
+                family: SourceIndexFamily::Dictionary,
+                law: SummaryLaw::Candidate,
+                first_frame: 0,
+                frame_count: 1,
+                groups,
+            })
+            .unwrap();
+        writer.add_commit().unwrap();
+        let file = writer.into_inner();
+        let audience = b"example";
+        let read = DictionarySourceRead::read(
+            &file,
+            ReadLimits::default(),
+            &SignatureInputs::default(),
+            None,
+            audience,
+        )
+        .unwrap();
+        let index = read.indexes(audience).next().unwrap();
+        let mut query = RdfFold::default();
+        let leaf = query.intern_term(Term::Iri(DATATYPE.into())).unwrap();
+        let plan = read
+            .select_ancestors(
+                index,
+                audience,
+                &query,
+                (TripleComponent::Object, leaf),
+                u64::MAX,
+                3,
+            )
+            .unwrap();
+        assert_eq!(plan.decision, SourceDecision::Order);
+        assert_eq!(plan.locations, [[0, 3], [0, 4], [0, 5]]);
     }
 
     /// Protects P5-23g for the typed value family: only a tag 7 definition

@@ -3994,7 +3994,31 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
         panic!("the reifier has a triple target");
     };
     let nested = *nested;
-    assert!(matches!(fold.term(nested), Some(Term::Triple(_))));
+    let Some(Term::Triple([_, _, leaf])) = fold.term(nested) else {
+        panic!("the target contains a nested triple");
+    };
+    let Some(Term::Typed { lexical, datatype }) = fold.term(*leaf) else {
+        panic!("the inner triple has a typed literal object");
+    };
+    let Some(Term::Iri(datatype)) = fold.term(*datatype) else {
+        panic!("the literal has a datatype IRI");
+    };
+    let mut ancestor_terms = RdfFold::default();
+    let datatype = ancestor_terms
+        .intern_term(Term::Iri(datatype.as_ref().into()))
+        .unwrap();
+    let leaf = ancestor_terms
+        .intern_term(Term::Typed {
+            lexical: lexical.as_ref().into(),
+            datatype,
+        })
+        .unwrap();
+    let alternate = ancestor_terms
+        .intern_term(Term::Typed {
+            lexical: format!("0{lexical}").into(),
+            datatype,
+        })
+        .unwrap();
     let subject = fold.intern_term(Term::Iri("urn:s".into())).unwrap();
     assert_eq!(
         TermKey::Iri("urn:s").digest(),
@@ -4061,6 +4085,47 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
         assert_eq!(plan.decision, expected);
         assert!(plan.locations.is_empty());
     }
+
+    let offset = offset_of_nth_frame(SOURCE_ALL, 26, 4);
+    let item = Item::first(&SOURCE_ALL[offset..]).unwrap().unwrap();
+    let frame = item.frame().unwrap().unwrap();
+    let payload =
+        cbor::decode_deterministic(frame.field(FrameField::Payload), cbor::Limits::default())
+            .unwrap();
+    // The two parent hops and the final miss each examine the entire payload.
+    let exact = 3 * payload.as_bytes().unwrap().len() as u64;
+    let walk = |payload, locations| {
+        sources
+            .select_ancestors(
+                index,
+                audience,
+                &ancestor_terms,
+                (TripleComponent::Object, leaf),
+                payload,
+                locations,
+            )
+            .unwrap()
+    };
+    let ancestors = walk(exact, 2);
+    assert_eq!(ancestors.decision, SourceDecision::Restrict);
+    assert_eq!(ancestors.locations, [[0, 6], [0, 7]]);
+    assert_eq!(ancestors.signer, Some(key_id));
+    for refused in [walk(exact - 1, 2), walk(exact, 1)] {
+        assert_eq!(refused.decision, SourceDecision::Scan);
+        assert!(refused.locations.is_empty());
+    }
+    let different = sources
+        .select_ancestors(
+            index,
+            audience,
+            &ancestor_terms,
+            (TripleComponent::Object, alternate),
+            exact,
+            0,
+        )
+        .unwrap();
+    assert_eq!(different.decision, SourceDecision::Restrict);
+    assert!(different.locations.is_empty());
 }
 
 /// The source index claim findings of a whole read, by item position.

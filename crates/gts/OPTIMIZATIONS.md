@@ -76,6 +76,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   Dictionary probes retain every physical alias of a definition and the
   locations of immediate parents and residual definitions. Selection retains
   matching and residual locations within the caller's location limit.
+  For ancestor selection, the whole read keeps only verified physical triple
+  mappings and the terms reachable from them within the decoded read budget.
+  The walk visits each parent identity once, keeps its physical aliases, and
+  charges each posting lookup against the shared payload limit.
   A verified claim with no qualifying signature can prioritize those
   locations. A sealed,
   unverified or unavailable comparison leaves the full interval eligible for

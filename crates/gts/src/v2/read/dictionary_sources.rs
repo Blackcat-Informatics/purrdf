@@ -13,6 +13,9 @@ use crate::v2::{
     TripleComponent,
 };
 
+mod parents;
+use parents::{ParentTerms, ParentWalk};
+
 /// One revision one dictionary test over handles from the supplied term fold.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -29,7 +32,10 @@ pub enum DictionarySourceProbe {
 }
 
 /// Dictionary index evidence bound to one immutable image and audience.
-pub struct DictionarySourceRead<'a>(SourceIndexRead<'a>);
+pub struct DictionarySourceRead<'a> {
+    sources: SourceIndexRead<'a>,
+    parent_terms: Option<ParentTerms>,
+}
 
 purrdf_hash::debug_non_exhaustive!(['a] DictionarySourceRead<'a> {});
 
@@ -51,20 +57,36 @@ impl<'a> DictionarySourceRead<'a> {
         sealing: Option<&'a SealingInputs>,
         audience: &'a [u8],
     ) -> Result<Self, ReadError> {
-        SourceIndexRead::read(
+        let (sources, fold) = SourceIndexRead::capture(
             bytes,
             limits,
             signatures,
             sealing,
             audience,
             SourceIndexFamily::Dictionary,
-        )
-        .map(Self)
+        )?;
+        let parent_terms = if let Some(fold) = fold {
+            parents::retain(
+                fold,
+                sources.entries(),
+                limits.second_generation.payload.decoded_bytes_per_read,
+            )
+            .map_err(|error| ReadError {
+                offset: sources.entries().first().map_or(0, |entry| entry.offset),
+                failure: error.into(),
+            })?
+        } else {
+            None
+        };
+        Ok(Self {
+            sources,
+            parent_terms,
+        })
     }
 
     /// List admitted dictionary indexes in file order for the original audience.
     pub fn indexes(&self, audience: &[u8]) -> impl Iterator<Item = SourceIndexEntry> + '_ {
-        self.0.indexes(audience)
+        self.sources.indexes(audience)
     }
 
     /// Select matching and residual physical definitions. A definition hit
@@ -89,13 +111,74 @@ impl<'a> DictionarySourceRead<'a> {
         payload_limit: u64,
         location_limit: u64,
     ) -> Result<SourcePlan, ReadError> {
-        self.0.select(
+        self.sources.select(
             index,
             audience,
             payload_limit,
             location_limit,
             |segment, limits| probe.key(fold, segment, limits),
         )
+    }
+
+    /// Select the physical ancestors of a component within one verified
+    /// dictionary index. Start at the supplied slot and follow each matching
+    /// triple through the object slot of its parents. Every matching alias
+    /// remains eligible. A definition location supplies no evidence of row use.
+    ///
+    /// The payload limit counts the complete payload on every lookup. The
+    /// location limit covers the distinct result across the walk, as well as
+    /// the candidates examined on each step. A missing or residual parent,
+    /// an invalid query, or an exceeded limit returns a full scan.
+    ///
+    /// # Errors
+    /// Returns an allocation refusal at the index position.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve the native allocation failure"
+    )]
+    pub fn select_ancestors(
+        &self,
+        index: SourceIndexEntry,
+        audience: &[u8],
+        fold: &RdfFold,
+        component: (TripleComponent, TermId),
+        payload_limit: u64,
+        location_limit: u64,
+    ) -> Result<SourcePlan, ReadError> {
+        let Some(entry) = self.sources.entry(index, audience) else {
+            return Ok(SourcePlan::FULL_SCAN);
+        };
+        let (Some(terms), Some(definitions), Some(payload)) = (
+            &self.parent_terms,
+            entry.parents.as_deref(),
+            entry
+                .verified
+                .filter(|payload| payload.len() as u64 <= payload_limit),
+        ) else {
+            return Ok(SourcePlan::FULL_SCAN);
+        };
+        let allocation = |error: TryReserveError| ReadError {
+            offset: entry.offset,
+            failure: error.into(),
+        };
+        let (slot, term) = component;
+        let Some(key) = (DictionarySourceProbe::ParentComponent { slot, term })
+            .key(fold, index.segment, self.sources.limits())
+            .map_err(allocation)?
+        else {
+            return Ok(SourcePlan::FULL_SCAN);
+        };
+        let walk = ParentWalk {
+            terms,
+            definitions,
+            payload,
+            payload_limit,
+            location_limit,
+        };
+        let Some(locations) = walk.select(fold, component, key).map_err(allocation)? else {
+            return Ok(SourcePlan::FULL_SCAN);
+        };
+        Ok(entry.plan(locations))
     }
 }
 

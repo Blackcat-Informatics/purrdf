@@ -501,6 +501,51 @@ type Posting = (Vec<u8>, u64, u64);
 
 type Comparison<T> = Result<T, ComparisonError>;
 
+/// The resolved value of one physical, clear triple definition.
+#[derive(Debug)]
+pub(in crate::v2) struct ParentDefinition {
+    pub(in crate::v2) location: [u64; 2],
+    pub(in crate::v2) term: TermId,
+    pub(in crate::v2) digest: [u8; DIGEST_LENGTH],
+}
+
+impl ParentDefinition {
+    // Charge the location and term handle as three fixed-width integers.
+    pub(in crate::v2) const BYTES: u64 = (3 * size_of::<u64>() + DIGEST_LENGTH) as u64;
+}
+
+/// Parent evidence with a separate retention ceiling.
+pub(in crate::v2) struct ParentCapture {
+    remaining: u64,
+    entries: Option<Vec<ParentDefinition>>,
+}
+
+impl ParentCapture {
+    pub(in crate::v2) const fn new(remaining: u64) -> Self {
+        Self {
+            remaining,
+            entries: Some(Vec::new()),
+        }
+    }
+
+    fn push(&mut self, parent: ParentDefinition) -> Result<(), TryReserveError> {
+        let Some(entries) = &mut self.entries else {
+            return Ok(());
+        };
+        let Some(remaining) = self.remaining.checked_sub(ParentDefinition::BYTES) else {
+            self.entries = None;
+            return Ok(());
+        };
+        crate::v2::fields::push(entries, parent)?;
+        self.remaining = remaining;
+        Ok(())
+    }
+
+    pub(in crate::v2) fn into_entries(self) -> Option<(u64, Vec<ParentDefinition>)> {
+        self.entries.map(|entries| (self.remaining, entries))
+    }
+}
+
 struct Derivation<'a, 'b> {
     store: &'a Store<'b>,
     dictionary: &'a SegmentDictionary,
@@ -511,6 +556,7 @@ struct Derivation<'a, 'b> {
     postings: Vec<Posting>,
     /// Whether the entry being encoded holds a residual leaf.
     residual: bool,
+    parents: Option<&'a mut ParentCapture>,
 }
 
 impl Derivation<'_, '_> {
@@ -663,6 +709,13 @@ impl Derivation<'_, '_> {
                     if let Some(Term::Triple(components)) =
                         self.fold.term_after(term, self.prefix.map(|p| p.fold))
                     {
+                        if let Some(parents) = self.parents.as_deref_mut() {
+                            parents.push(ParentDefinition {
+                                location: [position, ordinal],
+                                term,
+                                digest,
+                            })?;
+                        }
                         for (index, component) in (*components).into_iter().enumerate() {
                             let component = self.digest(component)?;
                             self.push(
@@ -894,6 +947,23 @@ pub(in crate::v2) fn compare_source_index(
         NonZeroU64,
     ),
 ) -> Result<SummaryClaim, TryReserveError> {
+    compare_source_index_with_parents(store, family, interval, payload, position, context, None)
+}
+
+pub(in crate::v2) fn compare_source_index_with_parents(
+    store: &Store<'_>,
+    family: u64,
+    interval: (u64, u64),
+    payload: &[u8],
+    position: u64,
+    context: (
+        &SegmentDictionary,
+        &RdfFold,
+        Option<DictionaryPrefix<'_>>,
+        NonZeroU64,
+    ),
+    parents: Option<&mut ParentCapture>,
+) -> Result<SummaryClaim, TryReserveError> {
     let (dictionary, fold, prefix, _) = context;
     if store.opaque_before(position) {
         return Ok(SummaryClaim::Unverified);
@@ -925,6 +995,7 @@ pub(in crate::v2) fn compare_source_index(
         octets,
         postings: Vec::new(),
         residual: false,
+        parents,
     };
     for at in interval.0..interval.1 {
         let Some(fact) = store.fact(at) else {
