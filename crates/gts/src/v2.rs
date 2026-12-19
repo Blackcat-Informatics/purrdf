@@ -78,7 +78,21 @@ pub use rdf::{
     LiteralValue, RdfFold, RowDisposition, RowFindings, SegmentDictionary, Term, TermId, ValueName,
     ValueStore,
 };
+pub use read::adjacency_sources::{AdjacencySourceProbe, AdjacencySourceRead};
+pub use read::binding_sources::{
+    BindingSourceIndex, BindingSourcePlan, BindingSourceProbe, BindingSourceRead, SourceDecision,
+    SourceIndexEntry, SourcePlan,
+};
+pub use read::dictionary_sources::{DictionarySourceProbe, DictionarySourceRead};
+pub use read::source_selection::{
+    SourceIndexRequest, SourceSelection, SourceSelectionProbe, select_source_index,
+};
+pub use read::statement_sources::{
+    StatementComponent, StatementSourceProbe, StatementSourceRead, TripleComponent,
+};
 pub use read::summary_read::{SummaryGraphQuery, SummaryGraphScan, SummaryRead, SummaryScanError};
+pub use read::suppression_sources::SuppressionSourceRead;
+pub use read::typed_value_sources::TypedValueSourceRead;
 pub use read::{
     BlobEntry, BudgetResource, BundleCheck, BundleWriteProblem, DetectionCapacity, ExternalBlob,
     FileEnd, FileFinding, FrameRecordFinding, FrameRecordParts, FrameSignatures, FrameWireFindings,
@@ -108,8 +122,8 @@ pub use sparse::{
 };
 pub use summary::{
     MembershipFilter, SummaryClaim, SummaryEvidence, SummaryPlan, SummarySelection, SummaryTest,
-    TermKey, TermKeyForm, UnitFilter, UnitFilterError, blob_declaration_key, select_summaries,
-    unit_keys,
+    TermKey, TermKeyForm, UnitFilter, UnitFilterError, binding_referent_key, binding_term_key,
+    blob_declaration_key, select_summaries, unit_keys,
 };
 pub use terms::{
     ContentError, DecodedTerms, FormedBudget, LiteralForm, TermDefinition, TermOrder,

@@ -17,7 +17,6 @@ use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError};
 
 use super::canonical::{ReadContentLabelling, ReadLabellingError};
-use super::fields::Fields;
 use super::forward::{FrameFold, OpaqueReason, OpenerState};
 use super::index::{IndexContent, PredicateCounts, StorageIndex};
 use super::parity::{ParityResumption, ParityStream};
@@ -54,6 +53,9 @@ mod orphan;
 mod outcome;
 mod own_segment;
 pub(super) use orphan::read_for_orphan_close;
+pub(super) mod adjacency_sources;
+pub(super) mod binding_sources;
+pub(super) mod dictionary_sources;
 mod references;
 pub(in crate::v2) mod report_file;
 mod report_frame;
@@ -61,9 +63,13 @@ pub(in crate::v2) mod report_header;
 mod report_records;
 mod resync;
 mod sealing;
+pub(super) mod source_selection;
 mod state;
+pub(super) mod statement_sources;
 pub(super) mod substrings;
 pub(super) mod summary_read;
+pub(super) mod suppression_sources;
+pub(super) mod typed_value_sources;
 mod work;
 
 pub use substrings::{
@@ -402,6 +408,10 @@ pub struct RdfGraph<'a> {
     pub(super) summaries: Vec<super::summary::SummaryEvidence<'a>>,
     substrings: Option<Box<substrings::Substrings<'a>>>,
     summary_rows: Option<Vec<summary_read::SummaryRow>>,
+    source_indexes: Option<(
+        super::SourceIndexFamily,
+        Vec<binding_sources::SourceEvidence<'a>>,
+    )>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -950,10 +960,18 @@ fn evaluate_bundle<'a>(
     Ok(result)
 }
 
+#[derive(Clone, Copy, Default)]
+enum SelectionCapture {
+    #[default]
+    None,
+    SummaryRows,
+    Substrings,
+    SourceIndexes(super::SourceIndexFamily),
+}
+
 #[derive(Default)]
 struct InitialReadEvidence<'a> {
-    substrings: bool,
-    summary_rows: bool,
+    selection: SelectionCapture,
     first_item_bytes: Option<usize>,
     recovery: Option<(FileFinding, CandidateRefusal)>,
     source_failure: Option<SourceReadFailure>,
@@ -1461,8 +1479,7 @@ fn read_whole_graph<'a>(
             .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
             .with_closing_read(evidence.closing_read)
-            .with_substrings(evidence.substrings)?
-            .with_summary_rows(evidence.summary_rows)
+            .with_selection(evidence.selection)?
             .recover_initial(error, None, evidence)
             .map(ReadGraph::Second);
         }
@@ -1509,8 +1526,7 @@ fn read_whole_graph<'a>(
             .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
             .with_closing_read(evidence.closing_read)
-            .with_substrings(evidence.substrings)?
-            .with_summary_rows(evidence.summary_rows)
+            .with_selection(evidence.selection)?
             .read_first(opener, generation, evidence)
             .map(ReadGraph::Second)
         }
@@ -1852,6 +1868,7 @@ struct GraphReader<'a, 'keys> {
     formed: FormedBudget,
     items: u64,
     item_limit: u64,
+    dictionary_parent_remaining: u64,
     rebuilt: RebuildBudget,
     blob_claims: Vec<BlobClaim<'a>>,
     labelling_size: u128,
@@ -1948,6 +1965,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             formed: FormedBudget::new(capacity.formed_bytes),
             items: 0,
             item_limit: capacity.items,
+            dictionary_parent_remaining: capacity.payload.decoded_bytes_per_read,
             rebuilt: RebuildBudget::new(capacity.rebuilt_bytes),
             blob_claims: Vec::new(),
             labelling_size: 0,
@@ -1961,6 +1979,29 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     }
 
     /// Give the file the cryptographic credit its read has left.
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve the native allocation cause without another allocation"
+    )]
+    fn with_selection(mut self, capture: SelectionCapture) -> Result<Self, ReadError> {
+        match capture {
+            SelectionCapture::None => {}
+            SelectionCapture::SummaryRows => self.graph.summary_rows = Some(Vec::new()),
+            SelectionCapture::Substrings => {
+                self.graph.substrings = Some(
+                    try_boxed(substrings::Substrings::default()).map_err(|error| ReadError {
+                        offset: 0,
+                        failure: error.into(),
+                    })?,
+                );
+            }
+            SelectionCapture::SourceIndexes(family) => {
+                self.graph.source_indexes = Some((family, Vec::new()));
+            }
+        }
+        Ok(self)
+    }
+
     fn with_cryptographic_credit(mut self, units: u64) -> Self {
         self.cryptographic = Credit::new(units, self.signature_inputs.stop());
         self.cryptographic_initial = units;
@@ -3186,9 +3227,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             if let Some(substrings) = &mut self.graph.substrings {
                 substrings.authorize(&self.graph.signatures);
             }
+            if let Some((_, sources)) = &mut self.graph.source_indexes {
+                binding_sources::authorize(sources, &self.graph.signatures);
+            }
         } else {
             self.graph.substrings = None;
             self.graph.summary_rows = None;
+            self.graph.source_indexes = None;
         }
         Ok(self.graph)
     }
@@ -4322,9 +4367,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 ) {
                     None if kind == FrameType::SourceIndex => {
                         self.compare_source_index(
-                            frame.read_field(FrameField::Content),
+                            &frame,
                             &payload,
-                            (offset, position),
+                            (offset, position, checked.frame.link.effective_identifier),
                             segment,
                         )?;
                     }
@@ -4535,26 +4580,57 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     /// the family and interval it covers.
     fn compare_source_index(
         &mut self,
-        content: Fields<'_>,
+        frame: &FrameEnvelope<'a>,
         payload: &[u8],
-        (offset, position): (usize, u64),
+        (offset, position, identifier): (usize, u64, Option<[u8; DIGEST_LENGTH]>),
         segment: &Segment<'a>,
     ) -> Result<(), ReadFailure> {
+        let content = frame.read_field(FrameField::Content);
         let Some((family, interval)) = super::summary::source_claim(content) else {
             return Ok(());
         };
-        let claim = super::summary::compare_source_index(
+        let mut parents = (family == super::SourceIndexFamily::Dictionary as u64
+            && self
+                .graph
+                .source_indexes
+                .as_ref()
+                .is_some_and(|(requested, _)| *requested == super::SourceIndexFamily::Dictionary))
+        .then(|| super::summary::ParentCapture::new(self.dictionary_parent_remaining));
+        let claim = super::summary::compare_source_index_with_parents(
             &segment.summary_store,
             family,
             interval,
             payload,
             position,
             (&segment.dictionary, &self.graph.rdf, None, segment.registry),
-            &super::stored_reference::NoTargets,
+            (&super::stored_reference::NoTargets, parents.as_mut()),
         )?;
         if claim == super::summary::SummaryClaim::Contradicted {
             self.graph
                 .record_content_finding(offset, FrameRecordFinding::SourceIndex)?;
+        }
+        if let (Some((captured_family, sources)), Some(identifier)) =
+            (&mut self.graph.source_indexes, identifier)
+            && *captured_family as u64 == family
+        {
+            let bytes = frame.read_field(FrameField::Payload).bytes()?;
+            if let Some(mut evidence) = binding_sources::SourceEvidence::admitted(
+                (segment.file_ordinal, position, offset, identifier),
+                *captured_family,
+                content,
+                interval,
+                bytes,
+                claim,
+            ) {
+                if claim == super::summary::SummaryClaim::Verified
+                    && let Some((remaining, entries)) =
+                        parents.and_then(super::summary::ParentCapture::into_entries)
+                {
+                    self.dictionary_parent_remaining = remaining;
+                    evidence.parents = Some(entries);
+                }
+                super::fields::push(sources, evidence)?;
+            }
         }
         Ok(())
     }

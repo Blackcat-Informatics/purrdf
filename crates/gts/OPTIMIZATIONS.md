@@ -68,6 +68,33 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   comparison records leave the corresponding claims unverified. The reader
   releases these records at segment end. A frame decided at the end of the
   input can resolve its terms through the settled prefix.
+- **Source selection from a whole read.** The binding, statement, suppression,
+  adjacency, dictionary and typed value selectors retain one directory entry
+  per admitted index of the selected family and borrow its verified posting
+  payload from the immutable image. Probes select occurrences without reading
+  source frame bodies or checking signatures again.
+  External term probes admit each reachable definition once against the
+  decoded size limit. Cached subtree heights check the nesting limit at
+  each occurrence, including terms shared across query fields. The digest walk
+  reuses component digests and borrows literal annotations from the query. Posting
+  comparison and selection share tuple encoders. Suppression tuples stream
+  into the digest and the same encoder measures their decoded charge.
+  Dictionary probes retain every physical alias of a definition and the
+  locations of immediate parents and residual definitions. Selection retains
+  matching and residual locations within the caller's location limit.
+  For ancestor selection, the whole read keeps only verified physical triple
+  mappings and the terms reachable from them within the decoded read budget.
+  The walk visits each parent identity once, keeps its physical aliases, and
+  charges each posting lookup against the shared payload limit.
+  Typed value probes admit the encoded range before deriving ordered keys.
+  Typed value comparison hashes each covered octet value once per index and
+  retains a posting for every physical definition of that value.
+  Selection includes residual definitions and keeps octet digests as candidates
+  for exact byte comparison.
+  A verified claim with no qualifying signature can prioritize those
+  locations. A sealed,
+  unverified or unavailable comparison leaves the full interval eligible for
+  scanning.
 - **Unit filters built once.** A unit's membership filter is built by peeling
   from the keys of the unit with a fixed seed and integer-only geometry, so
   the same unit gives the same filter bytes on every target.

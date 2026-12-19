@@ -1307,6 +1307,54 @@ def select_gts_summaries(
     refusal also raises ``ValueError``.
     """
 
+_GtsSourceEndpoint = (
+    tuple[TypingLiteral["boolean"], bool]
+    | tuple[TypingLiteral["unsigned", "integer"], int]
+    | tuple[TypingLiteral["time"], tuple[int, int]]
+    | tuple[TypingLiteral["octets"], bytes]
+)
+_GtsSourceTest = (
+    tuple[TypingLiteral["iri"], str]
+    | tuple[TypingLiteral["blank"], int, bytes]
+    | tuple[TypingLiteral["blob", "frame", "state", "declaration"], bytes]
+    | tuple[TypingLiteral["range"], _GtsSourceEndpoint, _GtsSourceEndpoint]
+)
+
+class _GtsSourcePlan(TypedDict):
+    segment: int
+    position: int
+    family: TypingLiteral[1, 6]
+    decision: TypingLiteral["scan", "order", "restrict"]
+    first_frame: int
+    frame_count: int
+    locations: list[tuple[int, int]]
+    index_id: bytes | None
+    signer: bytes | None
+
+def select_gts_source_index(
+    data: bytes,
+    audience: bytes,
+    target: tuple[int, int],
+    test: _GtsSourceTest,
+    *,
+    read_limits: GtsReadLimits,
+    payload_limit: int,
+    location_limit: int,
+    held_keys: list[tuple[bytes, int, bytes]] = ...,
+    trusted_keys: list[bytes] = ...,
+) -> _GtsSourcePlan:
+    """Select a binding or typed value source index of an immutable image.
+
+    The target is a file-relative segment and ordinary index position.
+    Physical locations give an ordinary frame position and record ordinal.
+    For ``order``, prioritize those locations and scan the other occurrences.
+    For ``restrict``, check the listed locations within the interval and scan
+    outside that interval. Check every surviving matching or residual record.
+    Use the plan only for the exact image, test, audience, trust and limits.
+    Missing evidence or an exceeded probe limit returns a scan. A refused
+    read raises a native GTS error.
+    """
+
 _GtsSubstringTarget = tuple[int, int, int | None, bytes, int]
 
 class _GtsSubstringDecision(TypedDict):
@@ -3082,6 +3130,7 @@ _gts_to_sqlite = gts_to_sqlite
 _gts_to_duckdb = gts_to_duckdb
 _gts_to_parquet = gts_to_parquet
 _select_gts_summaries = select_gts_summaries
+_select_gts_source_index = select_gts_source_index
 _probe_gts_substrings = probe_gts_substrings
 _probe_gts_substring_plans = probe_gts_substring_plans
 _search_gts_joined_substrings = search_gts_joined_substrings
@@ -3121,6 +3170,7 @@ class gts:
     gts_to_duckdb = _gts_to_duckdb
     gts_to_parquet = _gts_to_parquet
     select_gts_summaries = _select_gts_summaries
+    select_gts_source_index = _select_gts_source_index
     probe_gts_substrings = _probe_gts_substrings
     probe_gts_substring_plans = _probe_gts_substring_plans
     search_gts_joined_substrings = _search_gts_joined_substrings

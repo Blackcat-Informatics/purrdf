@@ -152,6 +152,9 @@ import init, {
   xsdValueCompare,
   selectGtsSummaries,
   GtsSummaryPlan,
+  selectGtsSourceIndex as wasmSelectGtsSourceIndex,
+  GtsSourceIndexPlan,
+  GtsSourceProbe,
   admitGtsJoinedSubstringRequests,
   admitGtsSubstringPlanRequests,
   admitGtsSubstringRequests,
@@ -182,6 +185,20 @@ import {
 } from "./pkg/purrdf_jspi.mjs";
 
 let _ready = false;
+
+function selectGtsSourceIndex(...args) {
+  assertNotPoisoned();
+  return wasmSelectGtsSourceIndex(...args);
+}
+
+// The generated argument conversions can run before the native poison gate.
+for (const name of ["bindingIri", "bindingBlank", "bindingTarget", "scalarRange", "timeRange", "octetRange"]) {
+  const buildProbe = GtsSourceProbe[name];
+  GtsSourceProbe[name] = (...args) => {
+    assertNotPoisoned();
+    return buildProbe(...args);
+  };
+}
 
 function isNamedNodeTerm(value) {
   return (
@@ -1940,6 +1957,9 @@ export {
   xsdValueCompare,
   selectGtsSummaries,
   GtsSummaryPlan,
+  selectGtsSourceIndex,
+  GtsSourceIndexPlan,
+  GtsSourceProbe,
   admitGtsJoinedSubstringRequests,
   admitGtsSubstringPlanRequests,
   admitGtsSubstringRequests,

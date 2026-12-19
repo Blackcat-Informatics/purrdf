@@ -6,7 +6,7 @@ use std::io;
 #[cfg(test)]
 mod tests;
 
-use super::{GraphReader, InitialReadEvidence, ReadGraph, read_with_observations};
+use super::{InitialReadEvidence, ReadGraph, SelectionCapture, read_with_observations};
 use crate::v2::fields::push;
 use crate::v2::sparse;
 use crate::v2::{
@@ -117,7 +117,7 @@ impl<'a> SummaryRead<'a> {
         signatures: &SignatureInputs<'_>,
     ) -> Result<Self, ReadError> {
         let observations = InitialReadEvidence {
-            summary_rows: true,
+            selection: SelectionCapture::SummaryRows,
             ..InitialReadEvidence::default()
         };
         let mut checked = Self::from_evidence(bytes, limits, Vec::new(), Vec::new(), Vec::new());
@@ -254,12 +254,5 @@ impl<'a> SummaryRead<'a> {
             outcome,
             read_error,
         })
-    }
-}
-
-impl GraphReader<'_, '_> {
-    pub(super) fn with_summary_rows(mut self, enabled: bool) -> Self {
-        self.graph.summary_rows = enabled.then(Vec::new);
-        self
     }
 }
