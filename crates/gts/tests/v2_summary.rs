@@ -3714,6 +3714,16 @@ fn statement_source_probes_select_the_frozen_occurrences() {
     let sources =
         StatementSourceRead::read(SOURCE_ALL, limits, &signatures, None, audience).unwrap();
     let index = sources.indexes(audience).next().unwrap();
+    let forward = StatementSourceRead::read_forward(
+        SOURCE_ALL,
+        NonZeroUsize::MIN,
+        limits,
+        SignatureInputs::default(),
+        None,
+        audience,
+    )
+    .unwrap();
+    assert!(sources.indexes(audience).eq(forward.indexes(audience)));
     assert_eq!(
         (index.family, index.revision, index.position + 1),
         (SourceIndexFamily::Statement, 1, 10)
@@ -3786,6 +3796,19 @@ fn statement_source_probes_select_the_frozen_occurrences() {
             .unwrap();
         assert_eq!(plan.decision, SourceDecision::Order);
         assert_eq!(plan.locations, *expected);
+        assert_eq!(
+            forward
+                .select(
+                    index,
+                    audience,
+                    &fold,
+                    *probe,
+                    u64::MAX,
+                    expected.len() as u64
+                )
+                .unwrap(),
+            plan
+        );
         assert_eq!(plan.index_id, Some(index.identifier));
     }
     let nested = component(StatementComponent::Object, nested);
@@ -3857,6 +3880,16 @@ fn suppression_source_probes_select_the_frozen_entries() {
     let sources =
         SuppressionSourceRead::read(SOURCE_ALL, limits, &signatures, None, audience).unwrap();
     let index = sources.indexes(audience).next().unwrap();
+    let forward = SuppressionSourceRead::read_forward(
+        SOURCE_ALL,
+        NonZeroUsize::MIN,
+        limits,
+        SignatureInputs::default(),
+        None,
+        audience,
+    )
+    .unwrap();
+    assert!(sources.indexes(audience).eq(forward.indexes(audience)));
     assert_eq!(
         (index.family, index.revision, index.position + 1),
         (SourceIndexFamily::Suppression, 1, 11)
@@ -3912,6 +3945,19 @@ fn suppression_source_probes_select_the_frozen_entries() {
             .unwrap();
         assert_eq!(plan.decision, SourceDecision::Order);
         assert_eq!(plan.locations, *expected);
+        assert_eq!(
+            forward
+                .select(
+                    index,
+                    audience,
+                    &fold,
+                    *probe,
+                    u64::MAX,
+                    expected.len() as u64
+                )
+                .unwrap(),
+            plan
+        );
         assert_eq!(plan.index_id, Some(index.identifier));
     }
     for (scope, expected) in [
@@ -4014,24 +4060,36 @@ fn typed_value_source_probes_select_the_frozen_range() {
     let author = &case["read"]["held_keys"][0];
     let key_id = decode_32(author[0].as_str().unwrap()).unwrap();
     let public_key = decode(author[2].as_str().unwrap()).unwrap();
-    let signatures = SignatureInputs::new(
-        vec![key_id],
-        vec![HeldKey {
-            key_id,
-            algorithm: author[1].as_u64().unwrap(),
-            public_key: &public_key,
-        }],
-    );
+    let signatures = || {
+        SignatureInputs::new(
+            vec![key_id],
+            vec![HeldKey {
+                key_id,
+                algorithm: author[1].as_u64().unwrap(),
+                public_key: &public_key,
+            }],
+        )
+    };
     let audience = b"example";
     let sources = TypedValueSourceRead::read(
         SOURCE_ALL,
         ReadLimits::default(),
-        &signatures,
+        &signatures(),
         None,
         audience,
     )
     .unwrap();
     let index = sources.indexes(audience).next().unwrap();
+    let forward = TypedValueSourceRead::read_forward(
+        SOURCE_ALL,
+        NonZeroUsize::MIN,
+        ReadLimits::default(),
+        signatures(),
+        None,
+        audience,
+    )
+    .unwrap();
+    assert!(sources.indexes(audience).eq(forward.indexes(audience)));
     assert_eq!(index.position + 1, 14);
     let frozen_plans = case["result"]["plans"]
         .as_array()
@@ -4047,6 +4105,10 @@ fn typed_value_source_probes_select_the_frozen_range() {
             Integer(i128::from(endpoint[1].as_i64().unwrap()))
         });
         let plan = sources.select(index, audience, range, u64::MAX, 1).unwrap();
+        assert_eq!(
+            forward.select(index, audience, range, u64::MAX, 1).unwrap(),
+            plan
+        );
         assert_eq!(plan.decision, SourceDecision::Restrict);
         assert_eq!(plan.signer, Some(key_id));
         assert_eq!(
@@ -4179,14 +4241,16 @@ fn adjacency_source_probes_select_the_frozen_edges() {
     let author = &case["read"]["held_keys"][0];
     let key_id = decode_32(author[0].as_str().unwrap()).unwrap();
     let public_key = decode(author[2].as_str().unwrap()).unwrap();
-    let signatures = SignatureInputs::new(
-        vec![key_id],
-        vec![HeldKey {
-            key_id,
-            algorithm: author[1].as_u64().unwrap(),
-            public_key: &public_key,
-        }],
-    );
+    let signatures = || {
+        SignatureInputs::new(
+            vec![key_id],
+            vec![HeldKey {
+                key_id,
+                algorithm: author[1].as_u64().unwrap(),
+                public_key: &public_key,
+            }],
+        )
+    };
     let frozen = case["result"]["plans"]
         .as_array()
         .unwrap()
@@ -4246,8 +4310,18 @@ fn adjacency_source_probes_select_the_frozen_edges() {
     let audience = b"example";
     let limits = ReadLimits::default();
     let sources =
-        AdjacencySourceRead::read(SOURCE_ALL, limits, &signatures, None, audience).unwrap();
+        AdjacencySourceRead::read(SOURCE_ALL, limits, &signatures(), None, audience).unwrap();
     let index = sources.indexes(audience).next().unwrap();
+    let forward = AdjacencySourceRead::read_forward(
+        SOURCE_ALL,
+        NonZeroUsize::MIN,
+        limits,
+        signatures(),
+        None,
+        audience,
+    )
+    .unwrap();
+    assert!(sources.indexes(audience).eq(forward.indexes(audience)));
     assert_eq!(
         (index.family, index.revision, index.position + 1),
         (SourceIndexFamily::Adjacency, 1, 12)
@@ -4327,6 +4401,19 @@ fn adjacency_source_probes_select_the_frozen_edges() {
             .unwrap();
         assert_eq!(plan.decision, SourceDecision::Restrict);
         assert_eq!(plan.locations, *expected);
+        assert_eq!(
+            forward
+                .select(
+                    index,
+                    audience,
+                    &fold,
+                    *probe,
+                    u64::MAX,
+                    expected.len() as u64
+                )
+                .unwrap(),
+            plan
+        );
         assert_eq!(plan.signer, Some(key_id));
     }
 
@@ -4355,7 +4442,7 @@ fn adjacency_source_probes_select_the_frozen_edges() {
         .unwrap();
     assert_eq!(unbound.decision, SourceDecision::Scan);
     let rejected =
-        AdjacencySourceRead::read(SOURCE_OMITTED, limits, &signatures, None, audience).unwrap();
+        AdjacencySourceRead::read(SOURCE_OMITTED, limits, &signatures(), None, audience).unwrap();
     let contradicted = rejected.indexes(audience).next().unwrap();
     let scan = rejected
         .select(contradicted, audience, &fold, outgoing, u64::MAX, 4)

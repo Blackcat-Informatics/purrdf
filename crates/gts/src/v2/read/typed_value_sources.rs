@@ -1,12 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Whole-read selection over typed value source occurrences.
+//! Selection over typed value source occurrences.
+
+use core::num::NonZeroUsize;
 
 use super::binding_sources::{SourceIndexEntry, SourceIndexRead, SourcePlan};
 use crate::v2::sealing::SealingInputs;
 use crate::v2::summary::typed_source_key;
-use crate::v2::{ReadError, ReadLimits, SignatureInputs, SourceIndexFamily, TypedValue};
+use crate::v2::{
+    ReadError, ReadFailure, ReadLimits, SignatureInputs, SourceIndexFamily, TypedValue,
+};
 
 /// Typed value index evidence bound to one immutable image and audience.
 pub struct TypedValueSourceRead<'a>(SourceIndexRead<'a>);
@@ -33,6 +37,34 @@ impl<'a> TypedValueSourceRead<'a> {
     ) -> Result<Self, ReadError> {
         SourceIndexRead::read(
             bytes,
+            limits,
+            signatures,
+            sealing,
+            audience,
+            SourceIndexFamily::TypedValue,
+        )
+        .map(Self)
+    }
+
+    /// Read consecutive fragments of an immutable image and retain settled
+    /// typed value source evidence for the authenticated audience.
+    ///
+    /// The forward read applies the second-generation capacity and work
+    /// credits. Only complete framing yields a directory.
+    ///
+    /// # Errors
+    /// Returns the native forward-read or evidence allocation failure.
+    pub fn read_forward(
+        bytes: &'a [u8],
+        fragment_bytes: NonZeroUsize,
+        limits: ReadLimits,
+        signatures: SignatureInputs<'_>,
+        sealing: Option<&SealingInputs>,
+        audience: &'a [u8],
+    ) -> Result<Self, ReadFailure> {
+        crate::v2::forward::selection::read_source_indexes(
+            bytes,
+            fragment_bytes,
             limits,
             signatures,
             sealing,
