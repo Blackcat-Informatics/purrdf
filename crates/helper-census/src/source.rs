@@ -203,6 +203,8 @@ pub(crate) struct Workspace {
     imports: BTreeMap<String, Import>,
     /// Glob imports per module.
     globs: BTreeMap<String, Vec<Import>>,
+    /// Plain type aliases whose targets need resolution during error inspection.
+    error_type_aliases: BTreeMap<String, Import>,
     /// Every crate root ident the walk entered.
     pub(crate) crates: BTreeSet<String>,
     /// Files the walk could not parse (a hard failure for the caller).
@@ -457,6 +459,28 @@ impl Workspace {
                 }
                 syn::Item::Type(item) => {
                     self.define(context, place, &item.ident, &item.attrs, place.module);
+                    if context.shipping
+                        && item.generics.params.is_empty()
+                        && let syn::Type::Path(owner) = item.ty.as_ref()
+                        && owner.qself.is_none()
+                        && owner
+                            .path
+                            .segments
+                            .iter()
+                            .all(|segment| segment.arguments.is_empty())
+                    {
+                        self.error_type_aliases
+                            .entry(format!("{}::{}", place.module, item.ident))
+                            .or_insert_with(|| Import {
+                                module: place.module.to_owned(),
+                                target: owner
+                                    .path
+                                    .segments
+                                    .iter()
+                                    .map(|s| s.ident.to_string())
+                                    .collect(),
+                            });
+                    }
                 }
                 syn::Item::TraitAlias(item) => {
                     self.define(context, place, &item.ident, &item.attrs, place.module);
@@ -828,21 +852,37 @@ impl Workspace {
         self.resolve(&absolute)
     }
 
-    /// Resolve an error type or argument through the module's definitions and imports.
+    /// Resolve an error type or argument, following plain type aliases.
     pub(crate) fn resolve_error_path(&self, module: &str, written: &[String]) -> Option<String> {
-        self.resolve_written(module, written)
+        let mut resolved = self.error_path_binding(module, written)?;
+        let mut visited = BTreeSet::new();
+        while let Some(alias) = self.error_type_aliases.get(&resolved) {
+            if !visited.insert(resolved) {
+                return None;
+            }
+            resolved = self.error_path_binding(&alias.module, &alias.target)?;
+        }
+        Some(resolved)
+    }
+
+    fn error_path_binding(&self, module: &str, written: &[String]) -> Option<String> {
+        let absolute = self.absolutise(module, written)?;
+        self.resolve(&absolute)
             .or_else(|| self.resolve(&format!("{module}::{}", written.join("::"))))
+            .or_else(|| {
+                let (root, _) = absolute.split_once("::")?;
+                matches!(root, "std" | "core" | "alloc").then_some(absolute)
+            })
     }
 
     /// Resolve an error type, retaining the written qualification for a type
     /// defined by an item macro whose generated declaration is absent.
     pub(crate) fn error_owner(&self, module: &str, written: &[String]) -> Option<String> {
-        let local = format!("{module}::{}", written.join("::"));
         self.resolve_error_path(module, written)
             .or_else(|| match written.first()?.as_str() {
                 "crate" | "self" | "super" => self.absolutise(module, written),
                 first if self.crates.contains(first) => self.absolutise(module, written),
-                _ => Some(local),
+                _ => Some(format!("{module}::{}", written.join("::"))),
             })
     }
 

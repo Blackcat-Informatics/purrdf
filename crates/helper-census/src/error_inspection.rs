@@ -5,13 +5,15 @@
 //! with `purrdf_hash::error::StructuredError` declarations for the same target.
 //!
 //! The scan reads shipping library, binary and build-script source reached
-//! through `mod` declarations. It resolves the target's path and distinguishes
-//! concrete generic arguments. A generic inspection may require additional
-//! bounds on its payload. A type counts as an error
-//! when an `impl Error for T` block names it, or when `error_source!`,
+//! through `mod` declarations, counting each source location once across Cargo
+//! targets. It resolves the target path, plain type aliases and qualified
+//! standard library arguments. A generic inspection may require additional
+//! bounds on its payload. An error declaration uses the `Error` trait name
+//! in an impl block, or uses `error_source!`,
 //! `error_sources!` or `message_error!` declare it. The shared message macro
-//! also implements inspection. The scan recognizes direct inspection impls
-//! and local item macros whose matcher binds the target of an inspection impl.
+//! also implements inspection. The scan recognizes impls using the
+//! `StructuredError` trait name and item macros whose matcher binds the
+//! inspection target. The macro definition and invocation share a source module.
 //!
 //! Development and host tooling packages ([`TOOLING`]) are outside the gate.
 //!
@@ -655,6 +657,45 @@ mod tests {
         assert!(found[0].contains("alpha::Wrapper"));
         let matching = format!(
             "{source}\nmod third {{\nuse crate::first::Arg as Alias;\nimpl StructuredError for crate::Wrapper<crate::Payload<Alias>> {{}}\n}}"
+        );
+        assert_eq!(problems(&matching, ""), NONE);
+    }
+
+    /// A plain type alias names the same owner as its direct target.
+    #[test]
+    fn inspection_resolves_a_plain_type_alias() {
+        let source = "
+            pub struct Refusal;
+            pub struct Other;
+            type Report = Refusal;
+            impl std::error::Error for Report {}
+            impl StructuredError for Other {}
+        ";
+        let found = problems(source, "");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("alpha::Refusal"));
+        let matching = format!("{source}\nimpl StructuredError for Refusal {{}}");
+        assert_eq!(problems(&matching, ""), NONE);
+    }
+
+    /// A qualified standard type keeps its identity across impl modules.
+    #[test]
+    fn inspection_resolves_qualified_standard_arguments() {
+        let source = "
+            pub struct Refusal<T>(T);
+            mod first {
+                impl std::error::Error for crate::Refusal<std::string::String> {}
+            }
+            mod second {
+                mod std { pub mod string { pub struct String; } }
+                impl StructuredError for crate::Refusal<std::string::String> {}
+            }
+        ";
+        let found = problems(source, "");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("alpha::Refusal"));
+        let matching = format!(
+            "{source}\nmod third {{\nimpl StructuredError for crate::Refusal<std::string::String> {{}}\n}}"
         );
         assert_eq!(problems(&matching, ""), NONE);
     }
