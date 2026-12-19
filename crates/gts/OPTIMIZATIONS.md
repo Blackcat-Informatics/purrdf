@@ -64,9 +64,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   identifiers through the settled prefix, so no definition is copied.
 - **Binding-source selection from a whole read.** `BindingSourceRead`
   retains one directory entry per admitted binding index and borrows its
-  verified posting payload from the immutable image. Queries for an IRI,
-  tagged referent or blob declaration visit the posting payload without
-  reading source frame bodies or checking signatures again. Referent keys
+  verified posting payload from the immutable image. An IRI, a blank label
+  scoped to its segment, a tagged referent or a blob declaration selects
+  occurrences from the posting payload without reading source frame bodies
+  or checking signatures again. Referent keys
   stream the wire encoding directly into the posting-key digest. Writers
   construct term, tagged referent and declaration postings with the same key
   encoders. Only matching and residual locations are retained within the

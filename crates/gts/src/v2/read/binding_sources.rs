@@ -42,6 +42,13 @@ pub struct BindingSourceIndex {
 pub enum BindingSourceProbe<'a> {
     /// The term arm of a binding whose term is the supplied absolute IRI.
     TermIri(&'a str),
+    /// A blank term within one segment of this immutable image.
+    TermBlank {
+        /// File-relative segment ordinal of the blank.
+        segment: u64,
+        /// Exact opaque label bytes from that segment.
+        label: &'a [u8],
+    },
     /// Bindings that name this exact tagged blob, frame or state referent.
     Referent(&'a Referent),
     /// A blob declaration of the supplied unit name.
@@ -172,7 +179,7 @@ impl<'a> BindingSourceRead<'a> {
         else {
             return Ok(BindingSourcePlan::FULL_SCAN);
         };
-        let Some(key) = probe.key(self.limits) else {
+        let Some(key) = probe.key(index.segment, self.limits) else {
             return Ok(BindingSourcePlan::FULL_SCAN);
         };
         let Some(locations) =
@@ -200,7 +207,7 @@ impl<'a> BindingSourceRead<'a> {
 }
 
 impl BindingSourceProbe<'_> {
-    fn key(self, limits: ReadLimits) -> Option<Digest> {
+    fn key(self, index_segment: u64, limits: ReadLimits) -> Option<Digest> {
         let capacity = limits.second_generation;
         let ceiling = u128::from(capacity.payload.decoded_bytes_per_frame);
         match self {
@@ -212,6 +219,13 @@ impl BindingSourceProbe<'_> {
                     && len <= capacity.formed_bytes
                     && matches!(purrdf_iri::is_absolute(iri), Ok(true)))
                 .then(|| binding_term_key(&TermKey::Iri(iri).digest()))
+            }
+            Self::TermBlank { segment, label } => {
+                let len = label.len() as u64;
+                // The borrowed [0, label] definition and ["term", D(blank)].
+                let encoded = 42 + head::head_len(len) as u128 + u128::from(len);
+                (segment == index_segment && encoded <= ceiling)
+                    .then(|| binding_term_key(&TermKey::Blank(label).digest()))
             }
             Self::Referent(referent) => {
                 // ["ref", [tag, digest]]; a blob also wraps its algorithm

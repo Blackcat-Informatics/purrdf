@@ -3088,6 +3088,104 @@ fn binding_source_plans_keep_repeated_bindings_and_suppressed_declarations() {
     }
 }
 
+/// Equal blank labels in byte-identical segments still name different terms.
+#[test]
+fn binding_source_blank_probes_require_the_original_segment() {
+    use purrdf_gts::v2::{
+        Binding, BindingSourceProbe, BindingSourceRead, PayloadReuse, RdfFold, ReferenceFold,
+        Referent, ResolvedLeaf, SignatureInputs, SourceDecision, Term, binding_referent_key,
+        binding_term_key,
+    };
+
+    // The writer assigns the first blank the arrival label for local term zero.
+    let label = 0_u64.to_be_bytes();
+    let mut rdf = RdfFold::default();
+    let term = rdf
+        .intern_term(Term::Blank {
+            segment: 0,
+            label: label.as_slice().into(),
+        })
+        .unwrap();
+    let referent = Referent::Frame([0x47; 32]);
+    let mut refs = ReferenceFold::default();
+    refs.bindings.push(Binding {
+        term: ResolvedLeaf::Named(term),
+        referent,
+    });
+    let mut writer = SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(0, 0)).unwrap();
+    writer.add_rdf_with_references(&rdf, &refs).unwrap();
+    let mut posting_keys = [
+        binding_term_key(&TermKey::Blank(&label).digest()),
+        binding_referent_key(&referent),
+    ];
+    posting_keys.sort_unstable();
+    writer
+        .add_source_index(&SourceIndex {
+            family: SourceIndexFamily::Binding,
+            law: SummaryLaw::Candidate,
+            first_frame: 0,
+            frame_count: 2,
+            groups: posting_keys
+                .into_iter()
+                .map(|key| PostingGroup {
+                    key: key.to_vec(),
+                    position: 1,
+                    ordinals: vec![0],
+                })
+                .collect(),
+        })
+        .unwrap();
+    writer.add_commit().unwrap();
+    let segment = writer.into_inner();
+    let file = [segment.as_slice(), segment.as_slice()].concat();
+    let mut limits = ReadLimits::default();
+    limits.second_generation.payload.decoded_bytes_per_frame = 128;
+    let audience = b"example";
+    let sources =
+        BindingSourceRead::read(&file, limits, &SignatureInputs::default(), None, audience)
+            .unwrap();
+    let indexes: Vec<_> = sources.indexes(audience).collect();
+    let [first, second] = indexes.as_slice() else {
+        panic!("one index in each occurrence of the segment");
+    };
+    assert_eq!((first.segment, second.segment), (0, 1));
+    for (index, segment) in [(*first, 0), (*second, 1)] {
+        let matching = sources
+            .select(
+                index,
+                audience,
+                BindingSourceProbe::TermBlank {
+                    segment,
+                    label: &label,
+                },
+                u64::MAX,
+                1,
+            )
+            .unwrap();
+        assert_eq!(matching.decision, SourceDecision::Order);
+        assert_eq!(matching.locations, [[1, 0]]);
+    }
+    let probe = |segment, label| {
+        sources
+            .select(
+                *first,
+                audience,
+                BindingSourceProbe::TermBlank { segment, label },
+                u64::MAX,
+                1,
+            )
+            .unwrap()
+    };
+    assert_eq!(probe(1, &label).decision, SourceDecision::Scan);
+    // The two-byte byte-string head makes these 128 and 129 encoded bytes.
+    let absent = probe(0, &[0; 84]);
+    assert_eq!(absent.decision, SourceDecision::Order);
+    assert_eq!(absent.locations, [] as [[u64; 2]; 0]);
+    let refused = probe(0, &[0; 85]);
+    assert_eq!(refused.decision, SourceDecision::Scan);
+    assert_eq!((refused.index_id, refused.signer), (None, None));
+}
+
 /// The source index claim findings of a whole read, by item position.
 fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
