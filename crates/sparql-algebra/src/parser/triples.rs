@@ -20,6 +20,7 @@ use crate::ast::{
 };
 use crate::error::Result;
 use crate::lexer::Token;
+use crate::syntax_reason::SyntaxReason;
 use crate::tree::Child;
 use crate::worklist::WorkList;
 
@@ -348,8 +349,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             .map(|token| &token.token)
         {
             Some(Token::TripleOpen) => self.open_triple_node(frames),
-            Some(Token::LParen) => Err(super::native_syntax(
-                &"an RDF collection is not allowed inside a triple term or reifying triple",
+            Some(Token::LParen) => Err(super::grammar_syntax(
+                "an RDF collection is not allowed inside a triple term or reifying triple",
                 self.span(),
                 self.memory,
             )),
@@ -358,8 +359,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 if self.at(&Token::RBracket) {
                     return Err(self.empty_bracket_pair());
                 }
-                Err(super::native_syntax(
-                    &"a populated blank-node property list is not allowed inside a \
+                Err(super::grammar_syntax(
+                    "a populated blank-node property list is not allowed inside a \
                      triple term or reifying triple",
                     self.span(),
                     self.memory,
@@ -422,8 +423,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 self.memory,
             )?;
             if self.at(&Token::Tilde) || self.at(&Token::AnnotationOpen) {
-                return Err(super::native_syntax(
-                    &"RDF 1.2 annotation syntax cannot annotate a property-function call \
+                return Err(super::grammar_syntax(
+                    "RDF 1.2 annotation syntax cannot annotate a property-function call \
                      (no triple is asserted)",
                     self.span(),
                     self.memory,
@@ -875,8 +876,9 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                             self.parse_negated_property_set()?
                         }
                         other => {
-                            return Err(super::native_syntax(
-                                &format_args!("expected a property path, found {other:?}"),
+                            return Err(super::expected_description(
+                                "a property path",
+                                other,
                                 self.span(),
                                 self.memory,
                             ));
@@ -965,8 +967,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
         let (min, max) = if has_comma {
             // `{,}` — both bounds absent — is a silent-degrade to `*`; hard-fail instead.
             if lower.is_none() && upper.is_none() {
-                return Err(super::native_syntax(
-                    &"empty path range {,} is not allowed (use * for zero-or-more)",
+                return Err(super::grammar_syntax(
+                    "empty path range {,} is not allowed (use * for zero-or-more)",
                     self.span(),
                     self.memory,
                 ));
@@ -978,8 +980,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             match lower {
                 Some(n) => (n, Some(n)),
                 None => {
-                    return Err(super::native_syntax(
-                        &"empty path range {} is not allowed",
+                    return Err(super::grammar_syntax(
+                        "empty path range {} is not allowed",
                         self.span(),
                         self.memory,
                     ));
@@ -989,8 +991,11 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
         if let Some(m) = max
             && min > m
         {
-            return Err(super::native_syntax(
-                &format_args!("path range lower bound {min} exceeds upper bound {m}"),
+            return Err(super::syntax_error(
+                SyntaxReason::PathRangeOrder {
+                    lower: min,
+                    upper: m,
+                },
                 self.span(),
                 self.memory,
             ));
@@ -1015,11 +1020,11 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 self.pos += 1;
                 Ok(Some(n))
             }
-            Err(_) => Err(super::native_syntax(
-                &format_args!("path range bound {lex:?} is not a valid u32"),
-                self.span(),
-                self.memory,
-            )),
+            Err(_) => Err(super::reason_syntax(self.span(), self.memory, |memory| {
+                Ok(SyntaxReason::PathBoundNotU32 {
+                    lexical: memory.string(lex)?,
+                })
+            })),
         }
     }
 
@@ -1151,8 +1156,9 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
             Some(Token::Word(w)) if super::boolean_keyword(w).is_some() => {
                 Ok(TermPattern::Literal(self.parse_literal()?))
             }
-            other => Err(super::native_syntax(
-                &format_args!("expected an RDF term, found {other:?}"),
+            other => Err(super::expected_description(
+                "an RDF term",
+                other,
                 self.span(),
                 self.memory,
             )),
@@ -1198,8 +1204,8 @@ impl<const RDFLIB: bool> Parser<'_, '_, '_, '_, RDFLIB> {
                 match subject.take() {
                     None => {
                         if matches!(term, GroundTerm::Triple(_) | GroundTerm::Literal(_)) {
-                            return Err(super::native_syntax(
-                                &"a literal or nested triple term may not be the subject of a \
+                            return Err(super::grammar_syntax(
+                                "a literal or nested triple term may not be the subject of a \
                                  triple term",
                                 self.span(),
                                 self.memory,

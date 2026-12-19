@@ -2119,9 +2119,14 @@ pub(crate) fn finish_user_function<D: DatasetView + Sync>(
         // The declaration parser pairs `kind` with the matching body form, so a
         // mismatch is an internal invariant violation, not user input.
         (kind, outcome) => {
-            return Err(EvalError::internal(format!(
-                "SHACL-AF function <{iri}> body kind {kind:?} produced {outcome:?}"
-            )));
+            return Err(EvalError::FunctionBodyOutcome {
+                function: iri.to_owned(),
+                body: match kind {
+                    UserFnBody::Select => "Select",
+                    UserFnBody::Ask => "Ask",
+                },
+                outcome: outcome.form_label(),
+            });
         }
     };
 

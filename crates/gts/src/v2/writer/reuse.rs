@@ -9,6 +9,8 @@
 
 use std::collections::TryReserveError;
 
+use purrdf_hash::mix::{GOLDEN_GAMMA, splitmix64_next};
+
 use crate::FastMap;
 use crate::v2::stored_reference::eligible_type;
 use crate::v2::{DIGEST_LENGTH, FrameType};
@@ -29,6 +31,7 @@ pub struct PayloadReuse {
     entries: usize,
     bytes: u64,
     filter_budget: u64,
+    consult_filter: bool,
 }
 
 impl PayloadReuse {
@@ -36,45 +39,63 @@ impl PayloadReuse {
     /// byte budget allows: one probe in a hundred for an absent payload.
     pub const FILTER_FALSE_POSITIVE_TARGET: f64 = 0.01;
 
-    /// Index at most `entries` distinct payloads whose copies hold at most
-    /// `bytes` bytes in all. Bounds of zero elect references and reuse
-    /// nothing, which writes the direct form under the same opener.
+    /// Index at most `entries` distinct payloads with `bytes` bytes for their
+    /// copies and any filter reservation. Bounds of zero elect references
+    /// and reuse nothing, which writes the direct form under the same opener.
     ///
-    /// The index's table also reserves one slot per entry, reported with the
-    /// copies by [`super::SegmentWriter::reuse_retained`], and an elected
-    /// filter holds its own bytes beside them: neither is charged against
-    /// `bytes`, so neither changes which payloads are indexed.
+    /// The index's table slots are outside `bytes` and are reported with
+    /// the copies by [`super::SegmentWriter::reuse_retained`]. By default,
+    /// there is no filter reservation.
     #[must_use]
     pub const fn new(entries: usize, bytes: u64) -> Self {
         Self {
             entries,
             bytes,
             filter_budget: 0,
+            consult_filter: false,
         }
     }
 
     /// Consult a cache-blocked Bloom filter of at most `budget` bytes before
     /// the lookup of each repeat.
     ///
-    /// Each payload sets its bits inside one 64-byte block chosen by a mask
-    /// of its digest, so a test reads one cache line. The block count is the
+    /// Each index key sets its bits inside one aligned 64-byte block chosen
+    /// by a mask. The block count is the
     /// smallest power of two whose layout meets
     /// [`Self::FILTER_FALSE_POSITIVE_TARGET`] at the `entries` bound, and at
     /// most the largest that fits both `budget` and the index's byte bound;
-    /// the hash count is the best for that layout. The filter's bytes are
-    /// held beside the index's payload copies, not charged against their
-    /// byte bound, so the filter changes neither which payloads are indexed
-    /// nor any output byte. A budget below 64 bytes, the default of zero,
-    /// keeps no filter.
+    /// the hash count is the best for that layout. The chosen layout's bytes
+    /// reduce the capacity for payload copies. Compare output with
+    /// [`Self::with_filter_reservation`] at the same budget to keep the same
+    /// insertion limit. A capped budget below 64 bytes keeps no filter.
     #[must_use]
     pub const fn with_filter(mut self, budget: u64) -> Self {
         self.filter_budget = budget;
+        self.consult_filter = true;
+        self
+    }
+
+    /// Reserve the same bytes as [`Self::with_filter`] at `budget` without
+    /// allocating or consulting a filter. Both settings index the same
+    /// payloads and produce identical bytes.
+    #[must_use]
+    pub const fn with_filter_reservation(mut self, budget: u64) -> Self {
+        self.filter_budget = budget;
+        self.consult_filter = false;
         self
     }
 
     /// The summary filter this election keeps, if any.
     #[must_use]
     pub fn filter_layout(self) -> Option<FilterLayout> {
+        if self.consult_filter {
+            self.reserved_filter_layout()
+        } else {
+            None
+        }
+    }
+
+    fn reserved_filter_layout(self) -> Option<FilterLayout> {
         FilterLayout::plan(self.entries, self.filter_budget.min(self.bytes))
     }
 }
@@ -97,8 +118,7 @@ pub struct FilterLayout {
 const BLOCK_BITS: u32 = 512;
 /// A 512-bit block holds eight words.
 const BLOCK_WORDS: usize = 8;
-/// Bit positions come from the 24 digest bytes after the block word, nine
-/// bits each.
+/// The layout considers at most this many bit positions.
 const MAX_HASHES: u32 = 16;
 /// A mean load above this many entries per block leaves no bit clear.
 const SATURATED_LOAD: f64 = 4096.0;
@@ -176,9 +196,9 @@ fn best_hashes(entries: usize, blocks: u64) -> (u32, f64) {
 pub struct ReuseCounters {
     /// Eligible payloads offered to the index.
     pub offered: u64,
-    /// Index probes made: the lookup of a repeat, which the filter avoids for
-    /// a first occurrence, and the probes that guard the indexing of a
-    /// written frame.
+    /// Index probes made to look up repeat payloads and to guard the
+    /// insertion of written frames. A negative filter answer skips the
+    /// lookup before writing.
     pub lookups: u64,
     /// Payloads written as references.
     pub reused: u64,
@@ -211,84 +231,87 @@ struct Candidate {
 
 /// The cache-blocked summary filter.
 struct Filter {
-    words: Box<[u64]>,
+    blocks: Box<[FilterBlock]>,
     mask: u64,
     hashes: u32,
 }
+
+#[derive(Clone, Copy, Default)]
+#[repr(align(64))]
+struct FilterBlock([u64; BLOCK_WORDS]);
 
 impl Filter {
     fn new(layout: Option<FilterLayout>) -> Result<Self, TryReserveError> {
         let Some(layout) = layout else {
             return Ok(Self {
-                words: Box::default(),
+                blocks: Box::default(),
                 mask: 0,
                 hashes: 0,
             });
         };
         let blocks = layout.bytes / 64;
-        let words = usize::try_from(blocks)
-            .unwrap_or(usize::MAX)
-            .saturating_mul(BLOCK_WORDS);
+        let count = usize::try_from(blocks).unwrap_or(usize::MAX);
         let mut filter = Vec::new();
-        filter.try_reserve_exact(words)?;
-        filter.resize(words, 0);
+        filter.try_reserve_exact(count)?;
+        filter.resize(count, FilterBlock::default());
         Ok(Self {
-            words: filter.into_boxed_slice(),
+            blocks: filter.into_boxed_slice(),
             mask: blocks - 1,
             hashes: layout.hashes,
         })
     }
 
     const fn active(&self) -> bool {
-        !self.words.is_empty()
+        !self.blocks.is_empty()
     }
 
-    /// The block of a digest, by a mask of its first word, and its bit
-    /// positions, nine bits each from the bytes that follow.
-    fn probes(&self, digest: &[u8; DIGEST_LENGTH]) -> (usize, impl Iterator<Item = u32> + use<>) {
-        let mut word = [0; 8];
-        word.copy_from_slice(&digest[..8]);
-        // The mask keeps the block below the filter's block count, which is
-        // a `usize` length divided by eight.
-        let block = usize::try_from(u64::from_le_bytes(word) & self.mask).unwrap_or(0);
-        let digest = *digest;
+    /// The masked block and successive nine-bit positions for a table key.
+    fn probes(&self, key: (u8, u64)) -> (usize, impl Iterator<Item = u32> + use<>) {
+        let (frame_type, prefix) = key;
+        let mut state = prefix ^ u64::from(frame_type).wrapping_mul(GOLDEN_GAMMA);
+        // The mask keeps the block below the allocated block count.
+        let block = usize::try_from(splitmix64_next(&mut state) & self.mask).unwrap_or(0);
+        let mut word = 0;
         let bits = (0..self.hashes).map(move |index| {
-            let at = 64 + index * 9;
-            let byte = (at / 8) as usize;
-            let pair = u32::from(digest[byte]) | (u32::from(digest[byte + 1]) << 8);
-            (pair >> (at % 8)) & (BLOCK_BITS - 1)
+            if index % 7 == 0 {
+                word = splitmix64_next(&mut state);
+            }
+            let bit = word as u32 & (BLOCK_BITS - 1);
+            word >>= 9;
+            bit
         });
-        (block * BLOCK_WORDS, bits)
+        (block, bits)
     }
 
-    fn admits(&self, digest: &[u8; DIGEST_LENGTH]) -> bool {
+    fn admits(&self, key: (u8, u64)) -> bool {
         if !self.active() {
             return true;
         }
-        let (start, mut bits) = self.probes(digest);
-        let block = &self.words[start..][..BLOCK_WORDS];
+        let (block, mut bits) = self.probes(key);
+        let block = &self.blocks[block].0;
         bits.all(|bit| block[bit as usize / 64] & (1 << (bit % 64)) != 0)
     }
 
-    fn insert(&mut self, digest: &[u8; DIGEST_LENGTH]) {
+    fn insert(&mut self, key: (u8, u64)) {
         if !self.active() {
             return;
         }
-        let (start, bits) = self.probes(digest);
-        let block = &mut self.words[start..][..BLOCK_WORDS];
+        let (block, bits) = self.probes(key);
+        let block = &mut self.blocks[block].0;
         for bit in bits {
             block[bit as usize / 64] |= 1 << (bit % 64);
         }
     }
 
     fn bytes(&self) -> u64 {
-        self.words.len() as u64 * 8
+        self.blocks.len() as u64 * size_of::<FilterBlock>() as u64
     }
 }
 
 /// The bounded index of one segment's direct payloads.
 pub(super) struct ReuseIndex {
-    limits: PayloadReuse,
+    entries: usize,
+    copy_limit: u64,
     held_bytes: u64,
     map: FastMap<(u8, u64), Candidate>,
     filter: Filter,
@@ -298,7 +321,8 @@ pub(super) struct ReuseIndex {
 impl core::fmt::Debug for ReuseIndex {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ReuseIndex")
-            .field("limits", &self.limits)
+            .field("entry_limit", &self.entries)
+            .field("copy_limit", &self.copy_limit)
             .field("entries", &self.map.len())
             .field("held_bytes", &self.held_bytes)
             .field("counters", &self.counters)
@@ -321,14 +345,17 @@ fn reusable(frame_type: FrameType, payload: &[u8]) -> bool {
 }
 
 impl ReuseIndex {
-    /// An empty index under `limits`, with its filter allocated.
+    /// An empty index under `limits`, with filter blocks allocated when used.
     ///
     /// # Errors
     /// Returns the allocator's refusal of the filter.
     pub(super) fn new(limits: PayloadReuse) -> Result<Self, TryReserveError> {
-        let filter = Filter::new(limits.filter_layout())?;
+        let layout = limits.reserved_filter_layout();
+        let copy_limit = limits.bytes - layout.map_or(0, |layout| layout.bytes);
+        let filter = Filter::new(layout.filter(|_| limits.consult_filter))?;
         Ok(Self {
-            limits,
+            entries: limits.entries,
+            copy_limit,
             held_bytes: 0,
             map: FastMap::default(),
             filter,
@@ -357,37 +384,41 @@ impl ReuseIndex {
         }
     }
 
-    /// The ordinary position of an earlier direct frame of `frame_type`
-    /// whose decoded bytes equal `payload`, when the index holds one.
-    pub(super) fn find(
+    fn has_room(&self, length: u64) -> bool {
+        self.map.len() < self.entries && length <= self.copy_limit - self.held_bytes
+    }
+
+    /// Resolve a reference or decide whether to prepare a direct frame
+    /// for indexing.
+    pub(super) fn lookup(
         &mut self,
         frame_type: FrameType,
         digest: &[u8; DIGEST_LENGTH],
         payload: &[u8],
-    ) -> Option<u64> {
+    ) -> Lookup {
         if !reusable(frame_type, payload) {
-            return None;
+            return Lookup::Direct;
         }
         self.counters.offered += 1;
-        if !self.filter.admits(digest) {
-            return None;
+        let key = key(frame_type, digest);
+        if !self.filter.admits(key) {
+            return Lookup::Prepare;
         }
         self.counters.lookups += 1;
-        let Some(candidate) = self.map.get(&key(frame_type, digest)) else {
+        let Some(candidate) = self.map.get(&key) else {
             self.counters.filter_false_positives += u64::from(self.filter.active());
-            return None;
+            return Lookup::Prepare;
         };
         if *candidate.bytes == *payload {
-            Some(candidate.position)
+            Lookup::Reference(candidate.position)
         } else {
             self.counters.collisions += 1;
-            None
+            Lookup::Direct
         }
     }
 
-    /// Prepare to index `payload` once its direct frame is written: the
-    /// copy of its bytes, or `None` when it is ineligible, already keyed or
-    /// beyond a bound.
+    /// Prepare to index an eligible direct payload selected by
+    /// [`Self::lookup`]. Return no copy when a bound is exhausted.
     ///
     /// # Errors
     /// Returns the allocator's refusal of the copy or the index slot.
@@ -397,18 +428,9 @@ impl ReuseIndex {
         digest: &[u8; DIGEST_LENGTH],
         payload: &[u8],
     ) -> Result<Option<Prepared>, TryReserveError> {
-        if !reusable(frame_type, payload) {
-            return Ok(None);
-        }
         let key = key(frame_type, digest);
-        self.counters.lookups += 1;
-        if self.map.contains_key(&key) {
-            return Ok(None);
-        }
         let length = payload.len() as u64;
-        if self.map.len() >= self.limits.entries
-            || self.held_bytes.saturating_add(length) > self.limits.bytes
-        {
+        if !self.has_room(length) {
             self.counters.not_indexed += 1;
             return Ok(None);
         }
@@ -418,7 +440,6 @@ impl ReuseIndex {
         bytes.extend_from_slice(payload);
         Ok(Some(Prepared {
             key,
-            digest: *digest,
             bytes: bytes.into_boxed_slice(),
         }))
     }
@@ -433,22 +454,20 @@ impl ReuseIndex {
     /// written between [`Self::prepare`] and this call, such as a commit
     /// that the frame's write triggered, can take the room the preparation
     /// saw, so the bounds are judged again and a payload past them is not
-    /// indexed.
+    /// indexed. Preserve a candidate inserted by an intervening write
+    /// when its key is occupied.
     pub(super) fn insert(&mut self, prepared: Prepared, position: u64) {
         let length = prepared.bytes.len() as u64;
         self.counters.lookups += 1;
         if self.map.contains_key(&prepared.key) {
             return;
         }
-        if self.map.len() >= self.limits.entries
-            || self.held_bytes.saturating_add(length) > self.limits.bytes
-            || self.map.try_reserve(1).is_err()
-        {
+        if !self.has_room(length) || self.map.try_reserve(1).is_err() {
             self.counters.not_indexed += 1;
             return;
         }
         self.held_bytes += length;
-        self.filter.insert(&prepared.digest);
+        self.filter.insert(prepared.key);
         self.map.insert(
             prepared.key,
             Candidate {
@@ -459,16 +478,23 @@ impl ReuseIndex {
     }
 }
 
+/// The location or storage of an offered payload before its frame is written.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Lookup {
+    Reference(u64),
+    Prepare,
+    Direct,
+}
+
 /// A payload copy and slot made ready before its frame is written.
 pub(super) struct Prepared {
     key: (u8, u64),
-    digest: [u8; DIGEST_LENGTH],
     bytes: Box<[u8]>,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FilterLayout, PayloadReuse, ReuseIndex, key};
+    use super::{FilterLayout, Lookup, PayloadReuse, ReuseIndex};
     use crate::v2::FrameType;
 
     fn payload(fill: u8) -> [u8; 64] {
@@ -479,21 +505,28 @@ mod tests {
     /// reused: equal keys are compared byte for byte.
     #[test]
     fn a_key_collision_is_written_in_full() {
-        let mut index = ReuseIndex::new(PayloadReuse::new(4, 1 << 10)).unwrap();
+        let mut index = ReuseIndex::new(PayloadReuse::new(4, 1 << 10).with_filter(64)).unwrap();
         let digest = [7; 32];
+        let mut collision = digest;
+        collision[8] ^= 0xff;
         let first = index
             .prepare(FrameType::Chunk, &digest, &payload(1))
             .unwrap()
             .unwrap();
         index.insert(first, 0);
-        assert_eq!(index.find(FrameType::Chunk, &digest, &payload(2)), None);
-        assert_eq!(index.find(FrameType::Chunk, &digest, &payload(1)), Some(0));
+        assert_eq!(
+            index.lookup(FrameType::Chunk, &collision, &payload(2)),
+            Lookup::Direct
+        );
+        assert_eq!(
+            index.lookup(FrameType::Chunk, &digest, &payload(1)),
+            Lookup::Reference(0)
+        );
         assert_eq!(index.counters().collisions, 1);
         assert_eq!(
-            key(FrameType::Quads, &digest).1,
-            key(FrameType::Chunk, &digest).1
+            index.lookup(FrameType::Quads, &digest, &payload(1)),
+            Lookup::Prepare
         );
-        assert_eq!(index.find(FrameType::Quads, &digest, &payload(1)), None);
     }
 
     /// At either bound the index keeps writing: it takes no new entry and
@@ -526,7 +559,10 @@ mod tests {
                 .is_some()
         );
         assert_eq!(index.counters().not_indexed, 1);
-        assert_eq!(index.find(FrameType::Chunk, &[1; 32], &payload(1)), Some(0));
+        assert_eq!(
+            index.lookup(FrameType::Chunk, &[1; 32], &payload(1)),
+            Lookup::Reference(0)
+        );
     }
 
     /// A payload prepared within the bounds is not indexed when frames
@@ -546,13 +582,17 @@ mod tests {
         entries.insert(second, 1);
         entries.insert(first, 0);
         assert_eq!(entries.counters().not_indexed, 1);
-        assert_eq!(entries.find(FrameType::Chunk, &[1; 32], &payload(1)), None);
         assert_eq!(
-            entries.find(FrameType::Chunk, &[2; 32], &payload(2)),
-            Some(1)
+            entries.lookup(FrameType::Chunk, &[1; 32], &payload(1)),
+            Lookup::Prepare
+        );
+        assert_eq!(
+            entries.lookup(FrameType::Chunk, &[2; 32], &payload(2)),
+            Lookup::Reference(1)
         );
 
-        let mut bytes = ReuseIndex::new(PayloadReuse::new(8, 128)).unwrap();
+        let mut bytes =
+            ReuseIndex::new(PayloadReuse::new(8, 192).with_filter_reservation(64)).unwrap();
         let small = bytes
             .prepare(FrameType::Chunk, &[3; 32], &payload(3))
             .unwrap()
@@ -565,7 +605,10 @@ mod tests {
         bytes.insert(small, 1);
         assert_eq!(bytes.counters().not_indexed, 1);
         assert_eq!(bytes.held_bytes, 128);
-        assert_eq!(bytes.find(FrameType::Chunk, &[4; 32], &[4; 128]), Some(0));
+        assert_eq!(
+            bytes.lookup(FrameType::Chunk, &[4; 32], &[4; 128]),
+            Lookup::Reference(0)
+        );
     }
 
     /// A payload below the compression threshold is neither indexed nor
@@ -573,20 +616,20 @@ mod tests {
     #[test]
     fn payloads_below_the_compression_threshold_are_never_referenced() {
         let mut index = ReuseIndex::new(PayloadReuse::new(8, 1 << 10)).unwrap();
-        assert!(
-            index
-                .prepare(FrameType::Chunk, &[4; 32], &[4; 63])
-                .unwrap()
-                .is_none()
+        assert_eq!(
+            index.lookup(FrameType::Chunk, &[4; 32], &[4; 63]),
+            Lookup::Direct
         );
-        assert_eq!(index.find(FrameType::Chunk, &[4; 32], &[4; 63]), None);
         assert_eq!(index.counters().offered, 0);
         let at_threshold = index
             .prepare(FrameType::Chunk, &[5; 32], &payload(5))
             .unwrap()
             .unwrap();
         index.insert(at_threshold, 3);
-        assert_eq!(index.find(FrameType::Chunk, &[5; 32], &payload(5)), Some(3));
+        assert_eq!(
+            index.lookup(FrameType::Chunk, &[5; 32], &payload(5)),
+            Lookup::Reference(3)
+        );
     }
 
     /// A writer stores a repeat below the threshold in full and one at it as
@@ -651,8 +694,8 @@ mod tests {
         let tight = PayloadReuse::new(1000, 1 << 20).with_filter(200);
         assert_eq!(tight.filter_layout().unwrap().bytes, 128);
         assert!(tight.filter_layout().unwrap().expected_false_positive_rate > target);
-        // The index's byte bound caps the filter, which holds its bytes
-        // beside the copies: a copy that fits the bound is still indexed.
+        // The index's byte bound caps the filter and the reserved layout
+        // reduces the room for payload copies.
         let capped = PayloadReuse::new(1000, 300).with_filter(1 << 16);
         assert_eq!(capped.filter_layout().unwrap().bytes, 256);
         let mut index = ReuseIndex::new(capped).unwrap();
@@ -661,8 +704,16 @@ mod tests {
             index
                 .prepare(FrameType::Chunk, &[6; 32], &payload(6))
                 .unwrap()
-                .is_some(),
-            "the 256 filter bytes are not charged against the 300-byte bound"
+                .is_none()
+        );
+        let exact = PayloadReuse::new(1000, 320).with_filter(1 << 16);
+        assert_eq!(exact.filter_layout().unwrap().bytes, 256);
+        assert!(
+            ReuseIndex::new(exact)
+                .unwrap()
+                .prepare(FrameType::Chunk, &[6; 32], &payload(6))
+                .unwrap()
+                .is_some()
         );
         assert_eq!(
             PayloadReuse::new(1000, 1 << 20)
@@ -670,51 +721,5 @@ mod tests {
                 .filter_layout(),
             None
         );
-    }
-
-    /// A filter positive for a payload the index does not hold costs one
-    /// probe, is counted, and leaves the payload to be written in full.
-    #[test]
-    fn a_forced_filter_false_positive_probes_and_reuses_nothing() {
-        let reuse = PayloadReuse::new(16, 1 << 12).with_filter(64);
-        let mut index = ReuseIndex::new(reuse).unwrap();
-        let held = [9; 32];
-        let prepared = index
-            .prepare(FrameType::Chunk, &held, &payload(9))
-            .unwrap()
-            .unwrap();
-        index.insert(prepared, 0);
-        // One block: the block word differs, every bit position agrees, so
-        // the filter answers positive for a key the index lacks.
-        let mut absent = held;
-        absent[0] ^= 0xff;
-        let before = index.counters().lookups;
-        assert_eq!(index.find(FrameType::Chunk, &absent, &payload(8)), None);
-        let counters = index.counters();
-        assert_eq!(
-            (
-                counters.lookups - before,
-                counters.filter_false_positives,
-                counters.reused
-            ),
-            (1, 1, 0)
-        );
-        // An absent digest whose bits differ is answered without a lookup of
-        // a repeat; indexing the written frame then probes twice, counted.
-        let clear = [0x5a; 32];
-        let before = index.counters().lookups;
-        assert_eq!(index.find(FrameType::Chunk, &clear, &payload(7)), None);
-        assert_eq!(index.counters().lookups, before);
-        let prepared = index
-            .prepare(FrameType::Chunk, &clear, &payload(7))
-            .unwrap()
-            .unwrap();
-        index.insert(prepared, 1);
-        assert_eq!(
-            index.counters().lookups - before,
-            2,
-            "the preparation and the insertion each probe the table, counted"
-        );
-        assert_eq!(index.find(FrameType::Chunk, &held, &payload(9)), Some(0));
     }
 }

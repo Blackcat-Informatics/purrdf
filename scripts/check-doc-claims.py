@@ -380,25 +380,17 @@ _RDFLIB_LEDGER = (
 )
 
 
-def load_xfail_ledger_sizes() -> dict[str, int]:
-    """How many strict xfails each Python ledger actually holds.
-
-    The scoreboard rows carrying these numbers were already gated; the PROSE naming
-    the ledger files was not, and drifted to 5 and 24 against real values of 4 and 1
-    — inside the same document, a few lines from the correct figures. Deriving both
-    from the TOML makes the two statements one measurement.
-    """
-    sizes: dict[str, int] = {}
+def load_xfail_ledger_cases() -> dict[str, set[str]]:
+    """Read the strict xfail case IDs from their independent Python ledgers."""
+    cases: dict[str, set[str]] = {}
     for key, path in (("compat", _COMPAT_LEDGER), ("rdflib", _RDFLIB_LEDGER)):
         if not path.is_file():
             raise SystemExit(
                 f"check-doc-claims: {path.relative_to(_REPO)} is missing; the ledger "
                 f"prose claim cannot be checked, so do not leave it unchecked"
             )
-        with path.open("rb") as handle:
-            entries = tomllib.load(handle).get("xfail", {})
-        sizes[key] = len(entries)
-    return sizes
+        cases[key] = set(tomllib.loads(_read(path))["xfail"])
+    return cases
 
 
 def load_rule_extensions() -> list[str]:
@@ -2985,44 +2977,47 @@ def regime_count_claim() -> list[str]:
     return problems
 
 
-def xfail_ledger_prose_claim(sizes: dict[str, int]) -> list[str]:
-    """The prose naming each Python xfail ledger must state its real size.
-
-    The scoreboard ROWS carrying these counts were already gated, so the document
-    held the correct numbers and, a hundred lines later, two wrong ones describing
-    the same ledgers. A reader has no way to know which of the two the gate covers.
-    Both are now derived from `len(ledger["xfail"])`.
-    """
-    problems: list[str] = []
-    text = _read(_CONFORMANCE)
+def xfail_ledger_prose_claim(cases: dict[str, set[str]]) -> list[str]:
+    """Require each count in the residuals paragraph to match its own ledger."""
     rel = _CONFORMANCE.relative_to(_REPO)
-    expectations = (
-        (
-            "compat",
-            r"`purrdf\.compat` parity ledger \(\*\*(?P<n>\d+)\*\* strict xfails?\)",
-            _COMPAT_LEDGER,
-        ),
-        (
-            "rdflib",
-            r"vendored tests \(\*\*(?P<n>\d+)\*\* strict\s+xfails?\)",
-            _RDFLIB_LEDGER,
-        ),
+    found = re.findall(
+        r"^\s*- \*\*rdflib drop-in residuals\*\* — (\w+) rdflib-suite \+ "
+        r"(\w+) compat-parity strict\s+xfails?\.",
+        _read(_CONFORMANCE),
+        re.MULTILINE,
     )
-    for key, pattern, ledger in expectations:
-        found = re.findall(pattern, text)
-        if len(found) != 1:
+    if len(found) != 1:
+        return [
+            f"{rel}: expected one rdflib drop-in residuals paragraph with both "
+            f"ledger counts, found {len(found)}"
+        ]
+    problems: list[str] = []
+    for count, (key, ledger) in zip(
+        found[0], (("rdflib", _RDFLIB_LEDGER), ("compat", _COMPAT_LEDGER)), strict=True
+    ):
+        size = len(cases[key])
+        if _int(count) != size:
             problems.append(
-                f"{rel}: the {key} xfail-ledger prose — expected exactly one match, "
-                f"found {len(found)}. The sentence was reworded or removed; update "
-                f"the pattern in scripts/check-doc-claims.py so the claim stays "
-                f"checked (pattern: {pattern})"
+                f"{rel}: rdflib drop-in residuals state {count} {key} xfails, "
+                f"but {ledger.relative_to(_REPO)} holds {size}"
             )
-            continue
-        if _int(found[0]) != sizes[key]:
-            problems.append(
-                f"{rel}: the {key} xfail-ledger prose says {found[0]} strict xfail(s) "
-                f"but {ledger.relative_to(_REPO)} holds {sizes[key]}"
-            )
+    return problems
+
+
+def rdflib_migration_cases_claim(cases: dict[str, set[str]]) -> list[str]:
+    """Match the linked migration cases to the two ledgers by case ID."""
+    guide = _REPO / "docs/book/src/interop/rdflib.md"
+    documented = re.findall(r"\[`([^`]+\.py::[^`]+)`\]\[[^\]]+\]", _read(guide))
+    expected = cases["rdflib"] | cases["compat"]
+    present = set(documented)
+    problems: list[str] = []
+    rel = guide.relative_to(_REPO)
+    if missing := expected - present:
+        problems.append(f"{rel}: missing linked ledger cases: {', '.join(sorted(missing))}")
+    if stale := present - expected:
+        problems.append(f"{rel}: stale linked ledger cases: {', '.join(sorted(stale))}")
+    if len(documented) != len(present):
+        problems.append(f"{rel}: duplicate linked ledger cases")
     return problems
 
 
@@ -6694,8 +6689,10 @@ def main(argv: list[str]) -> int:
     checked += 1
     problems.extend(extension_disclosure_claim(load_rule_extensions()))
     checked += 1
-    problems.extend(xfail_ledger_prose_claim(load_xfail_ledger_sizes()))
-    checked += 2
+    xfail_cases = load_xfail_ledger_cases()
+    problems.extend(xfail_ledger_prose_claim(xfail_cases))
+    problems.extend(rdflib_migration_cases_claim(xfail_cases))
+    checked += 3
     problems.extend(regime_count_claim())
     checked += 1
     codec_problems, codec_checked = codec_table_claim()

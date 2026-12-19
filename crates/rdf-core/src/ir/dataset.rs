@@ -3006,6 +3006,13 @@ const _: fn() = || {
     assert_send_sync::<TermValue>();
 };
 
+impl purrdf_hash::error::StructuredError for QueryIndexAllocationError {
+    purrdf_hash::error_visit! {
+        Permutation(cause) => "query-index-permutation" { "cause" => Cause(cause) },
+        StatementHistogram(cause) => "query-index-statement-histogram" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

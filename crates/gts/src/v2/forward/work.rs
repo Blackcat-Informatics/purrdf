@@ -70,6 +70,11 @@ impl<'keys> ForwardWork<'keys> {
         self.initial
     }
 
+    #[cfg(test)]
+    pub(super) fn observed_debits(&self) -> &[crate::v2::read::ObservedDebit] {
+        self.cryptographic.observed_debits()
+    }
+
     /// The stop of the key-input schedule, as the failure a call of the
     /// stream returns before it reads or observes anything.
     ///

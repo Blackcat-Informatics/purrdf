@@ -31,6 +31,7 @@ mod cargo_source_policy;
 mod census;
 mod conformance_cases;
 mod crate_docs;
+mod error_inspection;
 mod glossary;
 mod job_homes;
 mod layout;
@@ -66,6 +67,7 @@ Usage: helper-census [--root DIR] [--ledger FILE] <mode>
        helper-census --build-dir-sizes DIR
        helper-census [--root DIR] --conformance-cases RESULTS_DIR
                      [--write | --export SLICE]
+       helper-census [--root DIR] --error-inspection
        helper-census [--root DIR] --non-rust-ratchet
                      (--base REV | --merge-base-with REF)
                      --target (index | worktree | rev:REV)
@@ -100,6 +102,8 @@ Modes:
                      links a missing file, the book's SUMMARY.md does not list
                      exactly the guide pages, or a crate root does not link
                      its book page
+  --error-inspection fail when a shipping type implements Error without
+                     StructuredError and is not in error-inspection-exempt.txt
   --write-book-guides
                      generate the guide pages of the book under
                      docs/book/src/guides/ from the usage guide, the
@@ -161,6 +165,7 @@ enum Mode {
     PythonBindingTests,
     WorkflowSecurity,
     CrateDocs,
+    ErrorInspection,
     BookGuides,
     NonRustRatchet,
     ConformanceCases(PathBuf),
@@ -248,6 +253,7 @@ fn parse_arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, 
             "--python-binding-tests" => set(Mode::PythonBindingTests, &mut mode)?,
             "--workflow-security" => set(Mode::WorkflowSecurity, &mut mode)?,
             "--crate-docs" => set(Mode::CrateDocs, &mut mode)?,
+            "--error-inspection" => set(Mode::ErrorInspection, &mut mode)?,
             "--write-book-guides" => set(Mode::BookGuides, &mut mode)?,
             "--non-rust-ratchet" => set(Mode::NonRustRatchet, &mut mode)?,
             "--conformance-cases" => set(
@@ -389,6 +395,9 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
         Mode::CrateDocs => {
             return crate_docs::run(&arguments.workspace_root());
         }
+        Mode::ErrorInspection => {
+            return error_inspection::run(&arguments.workspace_root());
+        }
         Mode::BookGuides => {
             return book_guides::run(&arguments.workspace_root());
         }
@@ -495,6 +504,7 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
         | Mode::PythonBindingTests
         | Mode::WorkflowSecurity
         | Mode::CrateDocs
+        | Mode::ErrorInspection
         | Mode::BookGuides => {
             unreachable!("handled above")
         }

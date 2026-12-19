@@ -1317,6 +1317,7 @@ impl From<&EvalError> for FailureCode {
             | EvalError::AllocationFailed { .. }
             | EvalError::Dataset(_)
             | EvalError::Internal(_)
+            | EvalError::FunctionBodyOutcome { .. }
             | EvalError::Invariant(_)
             | EvalError::Data(_)
             | EvalError::Function(_)
@@ -1375,6 +1376,8 @@ impl From<&RemoteError> for FailureCode {
             | RemoteError::ExchangeIdExhausted => Self::Evaluation,
             RemoteError::Transport(_)
             | RemoteError::Decode(_)
+            | RemoteError::ResultsDecode { .. }
+            | RemoteError::Forwarded(_)
             | RemoteError::Disabled
             | RemoteError::OpaqueRedirect { .. } => Self::ServiceFailed,
             RemoteError::Unconfigured(_) | RemoteError::NoSource => Self::ServiceUnconfigured,

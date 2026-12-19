@@ -811,7 +811,16 @@ mod tests {
             let mut identifiers = Vec::new();
             let mut folds = Vec::new();
             let fed = stream.feed(wire, |event| match event {
-                Event::Frame { position, .. } => positions.push(position),
+                // Every settled output that names a frame position counts as
+                // delivery of that frame, diagnostics included. A provisional
+                // frame is not settled output and is not counted.
+                Event::Frame { position, .. }
+                | Event::Content { position, .. }
+                | Event::MalformedContent { position, .. }
+                | Event::UnknownContent { position, .. }
+                | Event::FormedCapacity { position, .. }
+                | Event::Signatures { position, .. }
+                | Event::Parity { position, .. } => positions.push(position),
                 Event::Identifier(arrival, id) => identifiers.push((arrival.position, id)),
                 Event::Fold(fold) => folds.push((fold.position, fold.state)),
                 _ => {}

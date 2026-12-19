@@ -152,6 +152,21 @@ pub use terms::screen_comparison_terms_with_memory;
 mod result;
 pub use result::Canonicalized;
 mod order;
+impl<E, Ev> purrdf_hash::error::StructuredError for ViewCanonError<E, Ev>
+where
+    E: purrdf_hash::error::StructuredError,
+    Ev: purrdf_hash::error::StructuredError,
+{
+    purrdf_hash::error_visit! {
+        NotReady { checkpoint, error, evidence } => "view-canon-not-ready" {
+            "checkpoint" => Record(checkpoint),
+            "error" => Cause(error),
+            "evidence" => Record(evidence),
+        },
+        Refused(cause) => "view-canon-refused" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod order_tests;
 mod output;

@@ -347,6 +347,16 @@ pub(crate) struct Spent {
     remaining: u64,
     evaluations: u64,
     operations: Vec<(Operation, Outcome)>,
+    #[cfg(test)]
+    debits: Vec<ObservedDebit>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(in crate::v2) struct ObservedDebit {
+    pub(in crate::v2) stage: StageTag,
+    pub(in crate::v2) kind: &'static str,
+    pub(in crate::v2) units: u64,
 }
 
 /// The remaining value of one credit during a read, and the caller's signal.
@@ -357,6 +367,8 @@ pub(crate) struct Credit<'a> {
     ledger: Option<Ledger>,
     at: u64,
     evaluations: u64,
+    #[cfg(test)]
+    debits: Vec<ObservedDebit>,
 }
 
 impl<'a> Credit<'a> {
@@ -367,6 +379,8 @@ impl<'a> Credit<'a> {
             ledger: None,
             at: 0,
             evaluations: 0,
+            #[cfg(test)]
+            debits: Vec::new(),
         }
     }
 
@@ -379,10 +393,13 @@ impl<'a> Credit<'a> {
         });
     }
 
-    /// Drop every operation and outcome the ledger holds: the read has no
-    /// held frame and no pending loss, so no later boundary can reach one.
+    /// Drop every operation and outcome the live ledger holds: the read has no
+    /// held frame and no pending loss, so no later boundary can reach one. A
+    /// copy of the credit keeps its ledger: the live credit takes back what
+    /// the copy charged, and the live read charges it again if the copy drops
+    /// it.
     pub(crate) fn release_ledger(&mut self) {
-        if let Some(ledger) = &mut self.ledger {
+        if let Some(ledger) = self.ledger.as_mut().filter(|ledger| ledger.direct) {
             if !ledger.shared.is_empty() {
                 ledger.shared = Arc::default();
             }
@@ -596,6 +613,8 @@ impl<'a> Credit<'a> {
             remaining: self.remaining,
             evaluations: self.evaluations,
             operations,
+            #[cfg(test)]
+            debits: self.debits.clone(),
         })
     }
 
@@ -607,6 +626,10 @@ impl<'a> Credit<'a> {
     pub(crate) fn absorb(&mut self, spent: Spent) -> Result<(), TryReserveError> {
         self.remaining = spent.remaining;
         self.evaluations = spent.evaluations;
+        #[cfg(test)]
+        {
+            self.debits = spent.debits;
+        }
         if let Some(ledger) = &mut self.ledger {
             for (operation, outcome) in spent.operations {
                 ledger.put(operation, outcome)?;
@@ -627,6 +650,19 @@ impl<'a> Credit<'a> {
         self.remaining
     }
 
+    #[cfg(test)]
+    pub(in crate::v2) fn observed_debits(&self) -> &[ObservedDebit] {
+        &self.debits
+    }
+
+    #[cfg(test)]
+    pub(in crate::v2) fn name_last_debit(&mut self, kind: &'static str) {
+        self.debits
+            .last_mut()
+            .expect("a nonzero charge succeeded")
+            .kind = kind;
+    }
+
     /// Debit `units` for `stage`: the signal is observed first, then the
     /// credit is checked, and a failed debit spends nothing.
     ///
@@ -638,6 +674,16 @@ impl<'a> Credit<'a> {
         match u64::try_from(units) {
             Ok(units) if units <= self.remaining => {
                 self.remaining -= units;
+                #[cfg(test)]
+                if units != 0 {
+                    let kind = match stage {
+                        StageTag::SignatureVerification => "signature",
+                        StageTag::SealedKeyResolution => "unwrap",
+                        StageTag::SealedOpening => "opening",
+                        _ => "debit",
+                    };
+                    self.debits.push(ObservedDebit { stage, kind, units });
+                }
                 Ok(())
             }
             _ => Err(ReadStop::budget(stage)),
@@ -655,13 +701,20 @@ impl<'a> Credit<'a> {
         for &size in sizes {
             let units = 1 + u128::from(size).div_ceil(8);
             self.debit(units, stage)?;
+            #[cfg(test)]
+            self.name_last_debit("key_scan");
             sum += units;
         }
         let rounds = match sizes.len() {
             0 | 1 => 0,
             count => u128::from((count as u64 - 1).ilog2() + 1),
         };
-        self.debit(rounds * sum, stage)
+        self.debit(rounds * sum, stage)?;
+        #[cfg(test)]
+        if rounds != 0 {
+            self.name_last_debit("key_order");
+        }
+        Ok(())
     }
 
     /// Debit the caller key-input schedule: the stage boundary of tag 9, then
@@ -737,5 +790,33 @@ mod tests {
             800,
             "the same operation at another record is a different operation"
         );
+    }
+
+    /// A recovery projection that settles a pending frame and then has no
+    /// frame held releases its own ledger. The operations it charged are still
+    /// taken back by the live credit, so the live read that settles the same
+    /// frame later does not charge them again, while the live ledger itself is
+    /// released to keep its memory bounded.
+    #[test]
+    fn a_released_projection_hands_its_charges_to_the_live_credit() {
+        let mut live = Credit::new(1000, None);
+        live.keep_ledger();
+        live.locate(40);
+        let mut projection = live.clone();
+        projection
+            .debit_operation((StageTag::SealedOpening, &KEY, &ID, 3), 100)
+            .unwrap();
+        projection.release_ledger();
+        live.absorb(projection.spent().unwrap()).unwrap();
+        assert_eq!(live.remaining(), 900);
+        live.debit_operation((StageTag::SealedOpening, &KEY, &ID, 3), 100)
+            .unwrap();
+        assert_eq!(
+            live.remaining(),
+            900,
+            "the live read does not charge the projection's operation again"
+        );
+        live.release_ledger();
+        assert_eq!(live.ledger_len(), 0, "the live ledger is released");
     }
 }

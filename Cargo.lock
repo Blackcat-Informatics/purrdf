@@ -153,16 +153,25 @@ version = "5.1.2"
 [[package]]
 name = "purrdf-args"
 version = "5.1.2"
+dependencies = [
+ "purrdf-hash",
+ "purrdf-testkit",
+]
 
 [[package]]
 name = "purrdf-bench"
 version = "5.1.2"
 dependencies = [
+ "purrdf",
+ "purrdf-core",
  "purrdf-hash",
+ "purrdf-hnsw",
  "purrdf-iri",
  "purrdf-lex",
  "purrdf-model",
+ "purrdf-par",
  "purrdf-rdf",
+ "purrdf-sparql-eval",
  "purrdf-sparql-results",
  "purrdf-testkit",
  "purrdf-xsd",
@@ -846,6 +855,7 @@ dependencies = [
  "purrdf",
  "purrdf-core",
  "purrdf-events",
+ "purrdf-hash",
  "purrdf-lex",
  "purrdf-shapes",
  "purrdf-sparql-algebra",

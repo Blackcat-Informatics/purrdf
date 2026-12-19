@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use purrdf_core::StopSignal;
 use purrdf_gts::v2::sealing::{RecipientInput, SealingInputs, SegmentInput};
 use purrdf_gts::v2::{
-    BudgetResource, HeldKey, ReadFailure, ReadGraph, ReadLimits, ReadStop, ReadStopped,
+    BudgetResource, HeldKey, ReadFailure, ReadGraph, ReadLimits, ReadStop, ReadStopped, ReadWork,
     SignatureInputs, StageTag, StoppedChild, WholeFileRead, read_second_only_with_file_outcome,
     read_with_inputs,
 };
@@ -157,12 +157,64 @@ fn numbers(value: &json::Value) -> Vec<u64> {
 /// cancellation of that stage in that file.
 #[test]
 fn every_work_case_shares_the_credits_across_the_nested_reads() {
+    inspect_bundle_work(None);
+}
+
+type BundleWorkFields = Vec<(&'static str, json::Value)>;
+
+#[test]
+#[ignore = "requires the authenticated external GTS suite"]
+fn registry_three_nested_work_observations() {
+    use purrdf_hash::sha2::Sha256;
+    use std::io::Write as _;
+
+    let setting = |key| {
+        std::path::PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("set {key}")))
+    };
+    let root = setting("PURRDF_GTS_QUALIFICATION_VECTORS");
+    let suite = hex::encode(&Sha256::digest(
+        &std::fs::read(root.join("SHA256SUMS")).unwrap(),
+    ));
+    for (name, embedded) in [
+        ("work.json", WORK.as_bytes()),
+        ("bundle-read-order.bin", READ_ORDER),
+        ("bundle-signed-file-whole.bin", SIGNED),
+        ("bundle-signed-file-whole.json", SIGNED_CASE.as_bytes()),
+    ] {
+        assert_eq!(
+            std::fs::read(root.join("PF-bundle").join(name)).unwrap(),
+            embedded
+        );
+    }
+    let measured = hex::encode(&Sha256::digest(WORK.as_bytes()));
+    let mut rows = Vec::new();
+    inspect_bundle_work(Some(&mut |index, mut fields| {
+        fields.extend([
+            (
+                "id",
+                json::Value::from(format!("PF-bundle/work.json#{index}").as_str()),
+            ),
+            ("suite_sha256", json::Value::from(suite.as_str())),
+            ("input_sha256", json::Value::from(measured.as_str())),
+        ]);
+        rows.push(json::write_compact(&json::Value::object(fields)));
+    }));
+    assert_eq!(rows.len(), 11);
+    let output = setting("PURRDF_GTS_QUALIFICATION_NESTED");
+    let mut writer = std::io::BufWriter::new(std::fs::File::create_new(output).unwrap());
+    for row in rows {
+        writeln!(writer, "{row}").unwrap();
+    }
+    writer.flush().unwrap();
+}
+
+fn inspect_bundle_work(mut observe: Option<&mut dyn FnMut(usize, BundleWorkFields)>) {
     let manifest = json::read(SIGNED_CASE).unwrap();
     let held_bytes = held_key_bytes(&manifest);
     let work = json::read(WORK).unwrap();
     let cases = work["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 11);
-    for case in cases {
+    for (index, case) in cases.iter().enumerate() {
         let label = case["label"].as_str().unwrap();
         let (bytes, signed) = match case["base"].as_str().unwrap() {
             "bundle-read-order" => (READ_ORDER, false),
@@ -203,13 +255,12 @@ fn every_work_case_shares_the_credits_across_the_nested_reads() {
             if let Some(distinct) = case["distinct_reads"].as_u64() {
                 assert_eq!(read.len() as u64, distinct, "{label}");
             }
-            let (field, index) = match resource {
+            let (field, column) = match resource {
                 BudgetResource::Labelling => ("child_labelling_credits", 0),
                 BudgetResource::Cryptographic => ("child_cryptographic_credits", 1),
             };
-            let stated: Vec<u64> = credits.iter().map(|credit| credit[index]).collect();
+            let stated: Vec<u64> = credits.iter().map(|credit| credit[column]).collect();
             assert_eq!(stated, numbers(&case[field]), "{label}");
-            assert_eq!(case["remaining"].as_u64(), Some(0), "{label}");
             match resource {
                 BudgetResource::Labelling => limits.work.labelling_units = credit - 1,
                 BudgetResource::Cryptographic => limits.work.cryptographic_units = credit - 1,
@@ -228,6 +279,23 @@ fn every_work_case_shares_the_credits_across_the_nested_reads() {
                 "{label}"
             );
             assert_eq!(short.stage, Some(stage), "{label}");
+            // The same deterministic read completes at this credit and
+            // refuses its last debit one unit below it.
+            let remaining = 0_u64;
+            assert_eq!(case["remaining"].as_u64(), Some(remaining), "{label}");
+            if let Some(observe) = observe.as_deref_mut() {
+                let mut fields = vec![
+                    (
+                        field,
+                        json::Value::array(stated.into_iter().map(json::Value::from)),
+                    ),
+                    ("remaining", json::Value::from(remaining)),
+                ];
+                if resource == BudgetResource::Labelling {
+                    fields.push(("distinct_reads", json::Value::from(read.len() as u64)));
+                }
+                observe(index, fields);
+            }
             continue;
         }
         let expected_child = case["child"].as_u64().map(|child| StoppedChild {
@@ -274,6 +342,39 @@ fn every_work_case_shares_the_credits_across_the_nested_reads() {
             stage,
             "{label}"
         );
+        if let Some(observe) = observe.as_deref_mut() {
+            let child = stop.child.map_or(json::Value::Null, |child| {
+                let ordinal = names
+                    .iter()
+                    .position(|name| *name == child.name)
+                    .expect("stopped child was present in the native unrestricted run");
+                json::Value::from(ordinal as u64 + 1)
+            });
+            let mut fields = vec![
+                (
+                    "stop",
+                    json::Value::array(
+                        stopped_value(stop.stopped)
+                            .into_iter()
+                            .map(json::Value::from),
+                    ),
+                ),
+                ("child", child),
+            ];
+            if stop.stopped == ReadStopped::Cancelled {
+                let stage = stop
+                    .stage
+                    .expect("the named cancellation boundary has a stage");
+                fields.push((
+                    "diagnostic_stage",
+                    json::Value::array([
+                        json::Value::from(2_u64),
+                        json::Value::from(u64::from(stage.code())),
+                    ]),
+                ));
+            }
+            observe(index, fields);
+        }
     }
 }
 
@@ -611,13 +712,31 @@ impl SealedAndSigned {
     /// observation of the declared end, with the cryptographic credit
     /// `credit`.
     fn forward(&self, cuts: &[usize], credit: u64, sealing: &SealingInputs) -> ForwardRead {
-        use purrdf_gts::v2::forward::{Event, ResultCursor, Stream};
-        use purrdf_gts::v2::{ReadCapacity, ReadWork};
-
         let work = ReadWork {
             cryptographic_units: credit,
             ..ReadWork::default()
         };
+        self.forward_with(cuts, work, sealing)
+    }
+
+    /// A forward read of the file in the chunks that end at `cuts`, then an
+    /// observation of the declared end, with the credits `work`.
+    fn forward_with(&self, cuts: &[usize], work: ReadWork, sealing: &SealingInputs) -> ForwardRead {
+        self.forward_stepped(cuts, work, sealing).0
+    }
+
+    /// As [`Self::forward_with`], and the index of the step that was refused:
+    /// the chunk the failing feed took, or one past the last chunk for the
+    /// observation of the declared end.
+    fn forward_stepped(
+        &self,
+        cuts: &[usize],
+        work: ReadWork,
+        sealing: &SealingInputs,
+    ) -> (ForwardRead, Option<usize>) {
+        use purrdf_gts::v2::ReadCapacity;
+        use purrdf_gts::v2::forward::{Event, ResultCursor, Stream};
+
         let mut stream = Stream::with_work(
             ReadCapacity::default(),
             work,
@@ -636,12 +755,18 @@ impl SealedAndSigned {
             other => panic!("unexpected failure {other:?}"),
         };
         let mut start = 0;
-        for end in cuts.iter().copied().chain([self.wire.len()]) {
+        for (step, end) in cuts.iter().copied().chain([self.wire.len()]).enumerate() {
             let fed = stream.feed(&self.wire[start..end], |event| {
                 let position = match event {
-                    Event::Frame { position, .. }
-                    | Event::Signatures { position, .. }
-                    | Event::Content { position, .. } => position,
+                    Event::Frame {
+                        position, offset, ..
+                    } => {
+                        read.frame_offsets.push((position, offset));
+                        position
+                    }
+                    Event::Signatures { position, .. } | Event::Content { position, .. } => {
+                        position
+                    }
                     Event::Identifier(arrival, id) => {
                         read.identifiers.push((arrival.position, id));
                         arrival.position
@@ -658,14 +783,18 @@ impl SealedAndSigned {
             });
             if let Err(failure) = fed {
                 read.stop = Some(stopped(failure));
-                return read;
+                return (read, Some(step));
             }
             start = end;
         }
-        if let Err(failure) = stream.result_delta(true, &mut ResultCursor::default(), |_| {}) {
-            read.stop = Some(stopped(failure));
-        }
-        read
+        let refused = stream
+            .result_delta(true, &mut ResultCursor::default(), |_| {})
+            .err()
+            .map(|failure| {
+                read.stop = Some(stopped(failure));
+                cuts.len() + 1
+            });
+        (read, refused)
     }
 }
 
@@ -674,6 +803,8 @@ impl SealedAndSigned {
 struct ForwardRead {
     /// The item position of every frame event, in delivery order.
     positions: Vec<u64>,
+    /// The item position and byte offset of every settled frame.
+    frame_offsets: Vec<(u64, u64)>,
     /// The settled frames, in delivery order.
     folds: Vec<purrdf_gts::v2::forward::FrameFoldResult>,
     /// The identifier delivered for each frame position.
@@ -842,52 +973,92 @@ fn a_held_sealed_frame_delivers_nothing_before_its_healing_frame_is_debited() {
     let mut stopped_at_commit = 0;
     for credit in 0..total {
         let read = healed.forward(&[], credit, &sealing);
+        // The held frame and its healing commit are delivered together or not at all.
+        assert_eq!(
+            read.positions.contains(&3),
+            read.positions.contains(&4),
+            "credit {credit} delivered the held sealed frame without its healing commit, or the reverse"
+        );
         if read.stop == Some(StageTag::SignatureVerification) && !read.positions.contains(&4) {
             stopped_at_commit += 1;
-            assert!(
-                !read.positions.contains(&3),
-                "credit {credit} delivered the held sealed frame before the debit that stopped"
-            );
         }
     }
     assert!(stopped_at_commit > 0, "a short credit stops at the commit");
     let whole = healed.forward(&[], total, &sealing);
     assert_eq!(whole.stop, None);
-    assert!(whole.positions.contains(&3));
+    assert!(whole.positions.contains(&3) && whole.positions.contains(&4));
 }
 
-/// A read that stops at a debit of the boundary that settles a held frame has
-/// delivered the events of neither frame: the frames of the boundary are
-/// delivered together, or not at all, whatever credit the read had.
+/// A read that is refused at a debit of the boundary that settles a held frame
+/// has delivered the events of neither frame: the frames of the boundary are
+/// delivered together, or not at all, whatever credit the read had. The file
+/// is fed in three steps, the bytes before the healing frame, the healing frame
+/// and the rest, so the step that is refused is located by the feed and not by
+/// what the callback delivered.
 fn assert_settled_together(file: &SealedAndSigned, held: u64, healing: u64) {
     let sealing = file.sealing();
     let total = forward_total(file, &sealing);
-    let mut stopped_between = 0;
-    for credit in 0..total {
-        let read = file.forward(&[], credit, &sealing);
-        let delivered = (
-            read.positions.contains(&held),
-            read.positions.contains(&healing),
-        );
-        assert!(
-            delivered.0 == delivered.1,
-            "credit {credit} delivered the frame at {held} and not the frame at {healing}, or the reverse"
-        );
-        let at_boundary = matches!(
-            read.stop,
+    let work = |credit| ReadWork {
+        cryptographic_units: credit,
+        ..ReadWork::default()
+    };
+    let at_boundary = |stop: Option<StageTag>| {
+        matches!(
+            stop,
             Some(
                 StageTag::SealedKeyResolution
                     | StageTag::SealedOpening
                     | StageTag::SignatureVerification
             )
+        )
+    };
+    let ample = file.forward(&[], total, &sealing);
+    let offset_of = |position: u64| {
+        let (_, offset) = ample
+            .frame_offsets
+            .iter()
+            .find(|(at, _)| *at == position)
+            .expect("the frame is delivered");
+        usize::try_from(*offset).expect("an offset of a small file")
+    };
+    // Three steps: the bytes before the healing frame, the healing frame, and
+    // the rest, so a refusal of a later frame is not read as the boundary's.
+    let cuts = [offset_of(healing), offset_of(healing + 1)];
+    let mut stopped_at_healer = 0;
+    for credit in 0..total {
+        let (read, refused) = file.forward_stepped(&cuts, work(credit), &sealing);
+        let delivered = (
+            read.positions.contains(&held),
+            read.positions.contains(&healing),
         );
-        // A stop counts for the boundary only once the frame before the held
-        // frame is delivered: a stop at an earlier sealed frame is not one.
-        if !delivered.0 && at_boundary && read.positions.contains(&(held - 1)) {
-            stopped_between += 1;
+        match refused {
+            // Refused before the healing frame was fed, or at its boundary:
+            // neither frame of the boundary is delivered.
+            Some(0 | 1) => {
+                assert_eq!(
+                    delivered,
+                    (false, false),
+                    "credit {credit} was refused before the boundary settled and delivered a frame at {held} or {healing}"
+                );
+                if refused == Some(1)
+                    && at_boundary(read.stop)
+                    && read.positions.contains(&(held - 1))
+                {
+                    stopped_at_healer += 1;
+                }
+            }
+            // The boundary settled: both frames are delivered together.
+            _ => assert_eq!(
+                delivered,
+                (true, true),
+                "credit {credit} settled the boundary and did not deliver both frames"
+            ),
         }
     }
-    assert!(stopped_between > 0, "a short credit stops at the boundary");
+    assert!(
+        stopped_at_healer > 0,
+        "a short credit stops at the boundary of the healing frame"
+    );
     let threshold = (0..=total)
         .find(|credit| {
             file.forward(&[], *credit, &sealing)
@@ -895,33 +1066,29 @@ fn assert_settled_together(file: &SealedAndSigned, held: u64, healing: u64) {
                 .contains(&healing)
         })
         .expect("the whole credit delivers the healing frame");
-    let below = file.forward(&[], threshold - 1, &sealing);
+    let (below, refused) = file.forward_stepped(&cuts, work(threshold - 1), &sealing);
+    assert_eq!(
+        refused,
+        Some(1),
+        "one credit below the healer's debit is refused by the feed of the healing frame"
+    );
+    assert!(
+        at_boundary(below.stop) && below.positions.contains(&(held - 1)),
+        "one credit below the healer's debit stops at the boundary: {:?}",
+        below.stop
+    );
     assert!(
         !below.positions.contains(&held) && !below.positions.contains(&healing),
         "one credit below the healer's debit delivers neither frame"
     );
+    let (exact, refused) = file.forward_stepped(&cuts, work(threshold), &sealing);
     assert!(
-        matches!(
-            below.stop,
-            Some(
-                StageTag::SealedKeyResolution
-                    | StageTag::SealedOpening
-                    | StageTag::SignatureVerification
-            )
-        ) && below.positions.contains(&(held - 1)),
-        "one credit below the healer's debit stops at the boundary: {:?}",
-        below.stop
+        !matches!(refused, Some(0 | 1)),
+        "the exact threshold settles the boundary"
     );
-    let exact = file.forward(&[], threshold, &sealing);
     assert!(
         exact.positions.contains(&held) && exact.positions.contains(&healing),
         "the exact threshold delivers both frames"
-    );
-    assert!(
-        file.forward(&[], total, &sealing)
-            .positions
-            .contains(&healing),
-        "the whole credit delivers both"
     );
 }
 
@@ -1011,15 +1178,19 @@ fn a_held_keys_frame_delivers_nothing_before_the_next_frame_is_debited() {
         ) {
             // The keys frame is delivered with the sealed frame that heals
             // it, and only once that frame's debits are made.
-            assert!(
-                !read.positions.contains(&1) || read.positions.contains(&2),
-                "credit {credit}"
+            assert_eq!(
+                read.positions.contains(&1),
+                read.positions.contains(&2),
+                "credit {credit}: the keys frame and its healing frame are delivered together or not at all"
             );
             stops.push((stage, read.positions.contains(&1)));
         }
     }
     assert!(stops.contains(&(StageTag::SealedKeyResolution, false)));
     assert!(stops.contains(&(StageTag::SealedOpening, false)));
+    let whole = healed.forward(&[], total, &sealing);
+    assert_eq!(whole.stop, None, "the exact credit completes the read");
+    assert!(whole.positions.contains(&1) && whole.positions.contains(&2));
 }
 
 purrdf_testkit::prop_test! {
@@ -1048,4 +1219,53 @@ purrdf_testkit::prop_test! {
         let chunked = file.forward(&cuts, credit, &sealing);
         purrdf_testkit::prop_assert_eq!(chunked, whole);
     }
+}
+
+/// A forward read runs no labelling, so it debits no labelling credit: with no
+/// labelling credit at all it completes with the delivery of a read that has
+/// plenty, while the whole read of the same file is refused at a labelling
+/// stage, and a forward read short of cryptographic credit is still refused
+/// at the key-input schedule (tag 9) and at the signature verification (tag 5).
+#[test]
+fn a_forward_read_debits_no_labelling_but_debits_the_cryptographic_stages() {
+    let file = SealedAndSigned::new();
+    let sealing = file.sealing();
+    let total = whole_total(&file, &sealing);
+    let ample = file.forward(&[], total, &sealing);
+    assert_eq!(ample.stop, None);
+
+    // The valid neighbour: no labelling credit, enough cryptographic credit.
+    let no_labelling = ReadWork {
+        labelling_units: 0,
+        cryptographic_units: total,
+    };
+    assert_eq!(file.forward_with(&[], no_labelling, &sealing), ample);
+
+    // The same file is refused by a whole read with no labelling credit, at a
+    // labelling stage, so the forward read's completion is not an empty file.
+    let mut limits = ReadLimits::default();
+    limits.work.labelling_units = 0;
+    let refused =
+        read_second_only_with_file_outcome(&file.wire, limits, &file.signatures(), Some(&sealing))
+            .expect_err("a whole read needs labelling credit");
+    let ReadFailure::Stopped(stop) = refused.failure else {
+        panic!("the whole read is stopped");
+    };
+    assert!(matches!(
+        stop.stopped,
+        ReadStopped::Budget {
+            resource: BudgetResource::Labelling,
+            ..
+        }
+    ));
+
+    // The cryptographic neighbours are refused with ample labelling credit.
+    assert_eq!(
+        file.forward(&[], 0, &sealing).stop,
+        Some(StageTag::KeyInputValidation)
+    );
+    assert_eq!(
+        file.forward(&[], total - 1, &sealing).stop,
+        Some(StageTag::SignatureVerification)
+    );
 }

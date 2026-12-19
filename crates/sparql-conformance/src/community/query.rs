@@ -16,7 +16,7 @@ use crate::{
 };
 
 impl Corpus {
-    fn query_case(&self, case: &Case<'_>) -> Result<SparqlTestCase, String> {
+    pub(super) fn query_case(&self, case: &Case<'_>) -> Result<SparqlTestCase, String> {
         let query = case.case.query.as_deref().ok_or("query path is absent")?;
         let query_iri = Self::artifact_iri(&self.relative(&self.path(case, query)?)?);
         let scope = purrdf_iri::BaseScope::rooted(
@@ -83,7 +83,10 @@ impl Corpus {
     }
 
     /// Parse only an already admitted artifact, against that artifact's own IRI.
-    fn query_document(&self, path: &Path) -> Result<Arc<purrdf_core::RdfDataset>, String> {
+    pub(super) fn query_document(
+        &self,
+        path: &Path,
+    ) -> Result<Arc<purrdf_core::RdfDataset>, String> {
         let base = Self::artifact_iri(&self.relative(path)?);
         purrdf::parse_dataset(&read(path)?, "text/turtle", Some(&base))
             .map_err(|error| format!("{}: {error}", path.display()))

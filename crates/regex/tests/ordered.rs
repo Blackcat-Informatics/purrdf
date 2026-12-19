@@ -269,3 +269,23 @@ fn named_replacements_resolve_greedy_references_and_reset_absent_groups() {
     assert!(actual.captures_read_at(&mut slots, input, 1).is_none());
     assert_eq!(slots.get(2), None);
 }
+
+/// A search that outruns its step budget is refused with the budget it had, the work it
+/// asked for and the state ceiling, and a request inside the same budget still succeeds.
+#[test]
+fn an_exhausted_match_budget_reports_what_was_left_and_what_was_requested() {
+    let re = Regex::new("(ab){1,100}c").unwrap();
+    let input = "ab".repeat(4096);
+    let mut limits = purrdf_regex::MatchLimits {
+        steps: 8,
+        states: 4,
+    };
+    let refused = re
+        .try_is_match(&input, &mut limits)
+        .expect_err("the budget is far below the input length");
+    assert_eq!(refused.steps, limits.steps);
+    assert_eq!(refused.maximum_states, 4);
+    assert!(refused.requested > refused.steps, "{refused:?}");
+    let mut ample = purrdf_regex::MatchLimits::default();
+    assert_eq!(re.try_is_match("abc", &mut ample), Ok(true));
+}

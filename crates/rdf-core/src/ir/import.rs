@@ -115,7 +115,7 @@ pub(crate) fn record_values_from<D: DatasetView<ReadError = Infallible>>(
     rows.map(|(kind, q)| {
         let value = |id| {
             view.term_value(id).map_err(|error| {
-                crate::RdfDiagnostic::error("rdf-ir-record-term", error.to_string())
+                crate::RdfDiagnostic::from_native_cause("rdf-ir-record-term", error)
             })
         };
         Ok(super::mutable::RecordValues {

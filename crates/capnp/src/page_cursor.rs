@@ -190,3 +190,15 @@ pub fn write_fallible_select_cursor_page<D: FallibleDatasetView + Sync, R>(
 ) -> Result<WriteReceipt, FallibleCursorPageError<D>> {
     write_cursor(cursor, rows, ordinal, target, limits)
 }
+
+impl<Query, Read> purrdf_hash::error::StructuredError for CursorPageError<Query, Read>
+where
+    Query: purrdf_hash::error::StructuredError,
+    Read: purrdf_hash::error::StructuredError,
+{
+    purrdf_hash::error_visit! {
+        Source(cause) => "capnp-cursor-source" { "cause" => Cause(cause) },
+        Preparation(cause) => "capnp-cursor-preparation" { "cause" => Cause(cause) },
+        Write(cause) => "capnp-cursor-write" { "cause" => Cause(cause) },
+    }
+}

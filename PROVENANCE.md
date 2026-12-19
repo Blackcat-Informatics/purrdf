@@ -859,6 +859,43 @@ tests recompute those values from sealed members and project them from the check
 | `segment-writer.gts` | `2ca480ab3ab23143223c373463a9234008fc27b6f634179e7f466625cad77696` | The same writer without source times: five records, receipt bounds only |
 | `segment-canonical.gts` | `e279fbfc573237a39338c1f875f2de833498040b62e0f8422f892d88e006b69f` | The live-segment records compacted to canonical form with a closing index |
 
+## External embedding corpus (`glove-25-angular`)
+
+Vector-retrieval measurement on independent data uses the ANN-Benchmarks
+dataset `glove-25-angular`. It is fetched on demand to a path outside the
+repository and is never committed; only its pins are recorded here.
+
+| Field | Value |
+|---|---|
+| Source | `http://ann-benchmarks.com/glove-25-angular.hdf5`, 127,359,688 bytes |
+| Producer | ANN-Benchmarks, revision `2e081ad32c1eccab72dcb739ad886c310b90f715` (`ann_benchmarks/datasets.py`, function `glove`); the host object has ETag `"01faaa6b417718d616658a8c867c54ae-16"` and Last-Modified 2024-12-09 01:22:30 GMT |
+| Embeddings | GloVe Twitter 27B, 25 dimensions (`glove.twitter.27B.zip`, member `glove.twitter.27B.25d.txt`), Stanford NLP |
+| Licence | Embeddings: Public Domain Dedication and License v1.0 (`http://www.opendatacommons.org/licenses/pddl/1.0/`), as stated for the pre-trained word vectors on the GloVe project page. Producer code: MIT |
+| Metric | angular (cosine distance); the stored vectors are the raw GloVe values, not unit-normalized |
+| Precision | `float32` rows, 25 columns |
+| Split | `train` 1,183,514 rows; `test` 10,000 held-out queries, disjoint from `train` and in the same embedding space |
+| Ground truth | `neighbors` (10,000 x 100, `int32` row indexes into `train`) and `distances` (10,000 x 100, `float32`) computed by the producer by exhaustive search, independently of this repository |
+| Row identifiers | the zero-based row index into `train`; the dataset carries no tokens |
+| Fetched | 2026-12-17T19:06:02Z |
+
+Digests (SHA-256):
+
+| Object | Digest |
+|---|---|
+| whole HDF5 file | `51004cb0ae962159f0db507a51fec2b395de14b166f55976c89f16bd2f8b6391` |
+| `train` (little-endian raw) | `5879d463108e602b81f2fb431db209d4f6500d55103d8aac063a20978d2ab634` |
+| `test` (little-endian raw) | `35099372ca1f558233bda0f455996b0d8e7988215068fc5f4584ffd49082a08d` |
+| `neighbors` (little-endian raw) | `bf8f64eaa52fd9510d24fe760c0f9b45e0d6ebea742df956f2b9884600815ba2` |
+| `distances` (little-endian raw) | `2b4a1e04c1e99ab73d5695acbc5a0f3965a1fd018025951a99d334a57281039f` |
+
+The raw digests are of the bytes `h5dump -b LE -d /<name> -o <file>` writes.
+The same digests are committed as `crates/bench/pins/glove-25-angular.json`, the
+file the `vector-lane` command reads and enforces; a fetched file or extracted
+array that differs from it is refused.
+The licence statement was read from an archived copy of the GloVe project page
+and the producer repository's licence; only the technical question was sent to
+those hosts.
+
 ## Rete interchange
 
 The rete export and its qualification (`crates/rdf/src/rete_export.rs`,
@@ -868,3 +905,28 @@ the public specification and command documentation of `caviri/rete` at tag
 of the `rete` command built unmodified from that commit. No upstream source
 was copied. The export writes the RDF 1.2 N-Triples and N-Quads term syntax
 through `purrdf_lex::term_syntax`.
+
+## Independent engines for the community corpus
+
+The community corpus is run through Apache Jena and pySHACL as separate
+processes, fetched by digest into an ignored arena and never vendored. The
+acquisition refuses an artifact whose SHA-256 differs from the one recorded in
+`corpora/community/engines/pins.json` and verifies the Jena archive signature
+against the pinned signer.
+
+| Artifact | Licence | SHA-256 |
+|---|---|---|
+| Apache Jena 6.2.0 binary archive | Apache-2.0 | `14c12ef4aa2f0078a473be4b10b015e0e0b85e767d6867e8581679de8fec3f6e` |
+| Eclipse Temurin JDK 21.0.12+8, linux x64 | GPL-2.0-only with Classpath-exception-2.0 | `e4446ff06a276155697597cc0f1b15da004ff083f4964a35271ecee567177370` |
+| pySHACL 0.40.1, RDFLib 7.6.0 and OWL-RL 7.6.2 hash lock | Apache-2.0, BSD-3-Clause, W3C Software Notice and License | `640d0f88d19e46c6c272af87ce22904bdc0105913b71c7ec119e8d950c6446c9` |
+
+The pin file records the Jena signature, the Apache release keys and the digest of
+the hash lock. The lock file records the SHA-256 of each of its wheels. The
+specification clauses behind each triage entry are the SHACL Recommendation and the
+SPARQL 1.1 Query Language Recommendation.
+[Apache Jena 6.2.0 distribution](https://archive.apache.org/dist/jena/binaries/apache-jena-6.2.0.tar.gz) ·
+[Apache Jena release keys](https://downloads.apache.org/jena/KEYS) ·
+[Temurin 21.0.12+8 release](https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.12%2B8) ·
+[pySHACL](https://pypi.org/project/pyshacl/0.40.1/) ·
+[RDFLib](https://pypi.org/project/rdflib/7.6.0/) ·
+[OWL-RL](https://pypi.org/project/owlrl/7.6.2/)

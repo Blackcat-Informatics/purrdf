@@ -91,6 +91,14 @@ pub(crate) fn value_error(message: String, diagnostic: &RdfDiagnostic) -> PyErr 
     })
 }
 
+/// [`value_error`] for `message`, with the diagnostic's original native cause attached
+/// as `native_cause` and `native_cause_json` when it retains one.
+///
+/// Callable with or without the GIL held, like [`value_error`].
+pub(crate) fn native_value_error(message: String, diagnostic: &RdfDiagnostic) -> PyErr {
+    Python::attach(|py| native_error_with_message(py, message, diagnostic))
+}
+
 /// Preserve the existing diagnostic presentation and original native cause fields.
 pub(crate) fn native_error(py: Python<'_>, diagnostic: &RdfDiagnostic) -> PyErr {
     native_error_with_message(py, diagnostic.to_string(), diagnostic)

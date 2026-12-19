@@ -101,7 +101,7 @@ impl PyStore {
                 base_ref,
                 input_options.as_deref(),
             )
-            .map_err(|e| presentation::value_error(format!("load error: {e}"), &e))?;
+            .map_err(|e| presentation::native_value_error(format!("load error: {e}"), &e))?;
             insert_loaded_document(inner, &quads, declared, next_scope_ref)
                 .map_err(super::load_value_error)?;
             Ok(prefixes)
@@ -445,7 +445,7 @@ impl PyStore {
                 ),
             };
             let dataset = dataset_from_quads_verbatim(&quads, &declared)
-                .map_err(|e| presentation::value_error(format!("dump error: {e}"), &e))?;
+                .map_err(|e| presentation::native_value_error(format!("dump error: {e}"), &e))?;
             // ONE serialization call, not a configured/unconfigured pair: the JSON-LD
             // options are an axis of the same options value the base and the graph
             // selection travel on, so a base cannot reach one arm and miss the other.
@@ -460,7 +460,7 @@ impl PyStore {
                 },
             )
             .map(|outcome| outcome.bytes)
-            .map_err(|e| presentation::value_error(format!("dump error: {e}"), &e))
+            .map_err(|e| presentation::native_value_error(format!("dump error: {e}"), &e))
         })?;
         match output {
             Some(output) => {
