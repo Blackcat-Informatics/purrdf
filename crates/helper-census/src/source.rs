@@ -870,8 +870,31 @@ impl Workspace {
         self.resolve(&absolute)
             .or_else(|| self.resolve(&format!("{module}::{}", written.join("::"))))
             .or_else(|| {
-                let (root, _) = absolute.split_once("::")?;
-                matches!(root, "std" | "core" | "alloc").then_some(absolute)
+                let known = if let Some((root, _)) = absolute.split_once("::") {
+                    matches!(root, "std" | "core" | "alloc")
+                } else {
+                    matches!(
+                        absolute.as_str(),
+                        "bool"
+                            | "char"
+                            | "str"
+                            | "u8"
+                            | "u16"
+                            | "u32"
+                            | "u64"
+                            | "u128"
+                            | "usize"
+                            | "i8"
+                            | "i16"
+                            | "i32"
+                            | "i64"
+                            | "i128"
+                            | "isize"
+                            | "f32"
+                            | "f64"
+                    )
+                };
+                known.then_some(absolute)
             })
     }
 

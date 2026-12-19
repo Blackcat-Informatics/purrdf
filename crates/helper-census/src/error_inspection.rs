@@ -9,9 +9,9 @@
 //! targets. It resolves the target path, plain type aliases and qualified
 //! standard library arguments. A generic inspection may require additional
 //! bounds on its payload. An error declaration uses the `Error` trait name
-//! in an impl block, or uses `error_source!`,
-//! `error_sources!` or `message_error!` declare it. The shared message macro
-//! also implements inspection. The scan recognizes impls using the
+//! in an impl block or invokes `error_source!`, `error_sources!`, or
+//! `message_error!`. The shared message macro also implements inspection.
+//! The scan recognizes impls using the
 //! `StructuredError` trait name and item macros whose matcher binds the
 //! inspection target. The macro definition and invocation share a source module.
 //!
@@ -368,32 +368,6 @@ fn argument_identity(workspace: &Workspace, module: &str, argument: &Argument) -
         Argument::Path(path) => {
             let name = workspace
                 .resolve_error_path(module, path)
-                .or_else(|| {
-                    let [primitive] = path.as_slice() else {
-                        return None;
-                    };
-                    matches!(
-                        primitive.as_str(),
-                        "bool"
-                            | "char"
-                            | "str"
-                            | "u8"
-                            | "u16"
-                            | "u32"
-                            | "u64"
-                            | "u128"
-                            | "usize"
-                            | "i8"
-                            | "i16"
-                            | "i32"
-                            | "i64"
-                            | "i128"
-                            | "isize"
-                            | "f32"
-                            | "f64"
-                    )
-                    .then(|| primitive.clone())
-                })
                 .unwrap_or_else(|| format!("{module}::{}", path.join("::")));
             format!("\0path {name}")
         }
@@ -675,6 +649,28 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert!(found[0].contains("alpha::Refusal"));
         let matching = format!("{source}\nimpl StructuredError for Refusal {{}}");
+        assert_eq!(problems(&matching, ""), NONE);
+    }
+
+    /// A primitive alias shares its target with a direct spelling of the primitive.
+    #[test]
+    fn inspection_resolves_a_primitive_argument_alias() {
+        let source = "
+            pub struct Refusal<T>(T);
+            mod first {
+                type Arg = u8;
+                impl std::error::Error for crate::Refusal<Arg> {}
+            }
+            mod shadow {
+                pub struct u8;
+                impl StructuredError for crate::Refusal<u8> {}
+            }
+        ";
+        let found = problems(source, "");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("alpha::Refusal"));
+        let matching =
+            format!("{source}\nmod third {{\nimpl StructuredError for crate::Refusal<u8> {{}}\n}}");
         assert_eq!(problems(&matching, ""), NONE);
     }
 
