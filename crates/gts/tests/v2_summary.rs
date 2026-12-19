@@ -721,7 +721,14 @@ fn a_summary_reported_at_the_declared_end_is_judged_by_its_interval() {
             malformed,
         ]);
         let mut stream = Stream::new(ReadCapacity::default());
-        stream.feed(&file, |_| {}).unwrap();
+        stream
+            .feed(&file, |event| {
+                assert!(
+                    !matches!(event, Event::Fold(frame) if frame.position == 4),
+                    "the healed summary is held until the declared end"
+                );
+            })
+            .unwrap();
         let mut seen = None;
         stream
             .result_delta(true, &mut ResultCursor::default(), |change| {
@@ -1775,7 +1782,7 @@ fn summary_range_checks_the_rows_own_definition() {
         })
         .unwrap();
     let file = writer.into_inner();
-    assert_eq!(source_findings(&file), [(6, false)]);
+    assert_eq!(source_findings(&file), [(6, false, FrameFold::NotContent)]);
     assert_eq!(
         source_claims_forward(&file),
         [(6, Some(SummaryClaim::Verified))]
@@ -2366,7 +2373,7 @@ fn offset_of_nth_frame(file: &[u8], code: u64, mut skip: usize) -> usize {
 
 /// The claim a string index gets when a damaged item sits before it, so that
 /// its frame is decided at the end of the input and not as it arrives.
-fn string_index_claim_at_end(filter_of: &[u8]) -> (Option<SummaryClaim>, Option<SummaryClaim>) {
+fn string_index_claim_at_end(filter_of: &[u8]) -> Option<SummaryClaim> {
     let mut writer = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
     let name = writer.add_blob(TEXT, None).unwrap();
     writer.add_commit().unwrap();
@@ -2384,14 +2391,12 @@ fn string_index_claim_at_end(filter_of: &[u8]) -> (Option<SummaryClaim>, Option<
     let before = offset_of_frame(&file, STRING_INDEX);
     file.splice(before..before, [0x00]);
     let mut stream = Stream::new(ReadCapacity::default());
-    let mut arrived = None;
     stream
         .feed(&file, |event| {
-            if let Event::Fold(frame) = event
-                && frame.frame_type == Some(STRING_INDEX)
-            {
-                arrived = Some(frame.findings.index_claim);
-            }
+            assert!(
+                !matches!(event, Event::Fold(frame) if frame.frame_type == Some(STRING_INDEX)),
+                "the string index is held until the declared end"
+            );
         })
         .unwrap();
     let mut ended = None;
@@ -2404,7 +2409,7 @@ fn string_index_claim_at_end(filter_of: &[u8]) -> (Option<SummaryClaim>, Option<
             }
         })
         .unwrap();
-    (arrived.flatten(), ended.flatten())
+    ended.flatten()
 }
 
 /// Protects P5-23f at the end of the input: a string index decided there is
@@ -2412,9 +2417,9 @@ fn string_index_claim_at_end(filter_of: &[u8]) -> (Option<SummaryClaim>, Option<
 /// unit and contradicted when it does not.
 #[test]
 fn a_string_index_decided_at_the_end_of_the_input_is_compared() {
-    let (_, verified) = string_index_claim_at_end(TEXT);
+    let verified = string_index_claim_at_end(TEXT);
     assert_eq!(verified, Some(SummaryClaim::Verified));
-    let (_, contradicted) = string_index_claim_at_end(b"unrelated bytes entirely 0123456789");
+    let contradicted = string_index_claim_at_end(b"unrelated bytes entirely 0123456789");
     assert_eq!(contradicted, Some(SummaryClaim::Contradicted));
 }
 
@@ -2816,7 +2821,7 @@ const SOURCE_ERRORS: &[u8] = include_bytes!("fixtures/v2/P5/source-index.errors.
 const SOURCE_OMITTED: &[u8] = include_bytes!("fixtures/v2/P5/source-index.omitted.bin");
 
 /// The source index claim findings of a whole read, by item position.
-fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
+fn source_findings(file: &[u8]) -> Vec<(usize, bool, FrameFold)> {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
         panic!("a generation 2 file")
     };
@@ -2829,7 +2834,7 @@ fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
                 .frame_content_findings(wire.segment, wire.position)
                 .unwrap()
                 .any(|finding| finding == FrameRecordFinding::SourceIndex);
-            (wire.position, failed)
+            (wire.position, failed, wire.fold)
         })
         .collect()
 }
@@ -2842,20 +2847,33 @@ fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
 fn each_source_index_family_is_derived_and_compared() {
     let matching = source_findings(SOURCE_ALL);
     assert_eq!(matching.len(), 6);
-    assert!(matching.iter().all(|(_, failed)| !failed), "{matching:?}");
+    assert!(
+        matching
+            .iter()
+            .all(|(_, failed, fold)| !failed && *fold == FrameFold::NotContent),
+        "{matching:?}"
+    );
     let omitted = source_findings(SOURCE_OMITTED);
     assert_eq!(omitted.len(), 6);
-    assert!(omitted.iter().all(|(_, failed)| *failed), "{omitted:?}");
+    assert!(omitted.iter().all(|(_, failed, _)| *failed), "{omitted:?}");
     // Items 15 and 16 are a matching index and a malformed one; items 17 and
     // 18 state postings the records do not support.
     let errors = source_findings(SOURCE_ERRORS);
-    let claims: Vec<(usize, bool)> = errors
+    let claims: Vec<(usize, bool, FrameFold)> = errors
         .into_iter()
-        .filter(|(position, _)| *position >= 15)
+        .filter(|(position, _, _)| *position >= 15)
         .collect();
-    assert!(claims.contains(&(15, false)), "{claims:?}");
     assert!(
-        claims.contains(&(17, true)) && claims.contains(&(18, true)),
+        claims.contains(&(15, false, FrameFold::NotContent)),
+        "{claims:?}"
+    );
+    assert!(
+        claims
+            .iter()
+            .any(|(position, failed, _)| *position == 17 && *failed)
+            && claims
+                .iter()
+                .any(|(position, failed, _)| *position == 18 && *failed),
         "{claims:?}"
     );
 }
@@ -2935,7 +2953,11 @@ fn a_chunk_only_pack_has_no_blob_declaration_postings() {
         assert_eq!(source_claims_forward(&file), [(2, Some(expected))]);
         assert_eq!(
             source_findings(&file),
-            [(2, expected == SummaryClaim::Contradicted)]
+            [(
+                2,
+                expected == SummaryClaim::Contradicted,
+                FrameFold::NotContent
+            )]
         );
     }
 }
