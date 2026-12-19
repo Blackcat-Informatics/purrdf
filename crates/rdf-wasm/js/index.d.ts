@@ -3889,7 +3889,7 @@ export function xsdValueCompare(
  */
 export class GtsSummaryPlan {
   free(): void;
-  /** The zero-based file-relative ordinal of the plan's segment. */
+  /** Zero-based file-relative segment ordinal. */
   readonly segment: bigint;
   /** Whether the covered row frames are excluded from the scan. */
   readonly exclude: boolean;
