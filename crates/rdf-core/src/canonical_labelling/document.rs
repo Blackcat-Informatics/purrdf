@@ -437,3 +437,11 @@ pub fn write_document<W: TextOut + ?Sized>(
     }
     Ok(())
 }
+
+impl purrdf_hash::error::StructuredError for DocumentError {
+    purrdf_hash::error_visit! {
+        Truncated => "labelling-document-truncated" {},
+        Tag(tag) => "labelling-document-tag" { "tag" => Unsigned(u128::from(*tag)) },
+        NotText => "labelling-document-not-text" {},
+    }
+}

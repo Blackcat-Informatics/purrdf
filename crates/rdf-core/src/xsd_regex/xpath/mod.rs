@@ -910,6 +910,14 @@ mod tests {
     }
 }
 
+impl<S> purrdf_hash::error::StructuredError for OwnedPatternError<S> {
+    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        // The caller's admission account is retained by the value and is not an
+        // error field; the original native refusal is the semantic content.
+        self.value.visit(visitor);
+    }
+}
+
 #[cfg(test)]
 mod publication_fixtures {
     use super::{OwnedPatternValue, Publication};

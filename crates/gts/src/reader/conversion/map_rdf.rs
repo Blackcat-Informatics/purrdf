@@ -136,6 +136,15 @@ fn blank_label(label: &Blank) -> Result<Vec<u8>, FoldError> {
     Ok(label)
 }
 
+impl purrdf_hash::error::StructuredError for Failure {
+    purrdf_hash::error_visit! {
+        Fold(cause) => "conversion-map-rdf-fold" { "cause" => Cause(cause) },
+        MissingSourceTerm(id) => "conversion-map-rdf-missing-source-term" {
+            "id" => Unsigned(*id as u128),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

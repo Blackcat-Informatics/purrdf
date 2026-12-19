@@ -173,7 +173,7 @@ impl PurrdfError {
                 error.with_execution_receipt(&receipt)
             }
             purrdf_validate::ShapesError::Storage(error) => {
-                Self::from_diagnostic(PurrdfStatus::StorageError, &error.into())
+                Self::from_owned_diagnostic(PurrdfStatus::StorageError, error.into())
             }
             purrdf_validate::ShapesError::Imports(error) => Self::shapes_import(&error),
             other => Self::native_shacl(other),
@@ -494,6 +494,79 @@ pub unsafe extern "C" fn purrdf_error_presentation_json(err: *const PurrdfError)
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn purrdf_error_free(err: *mut PurrdfError) {
     unsafe { free_handle::<PurrdfError>(err) }
+}
+
+fn text_value(text: &std::ffi::CStr) -> purrdf_hash::error::ErrorValue<'_> {
+    text.to_str().map_or_else(
+        |_| purrdf_hash::error::ErrorValue::Bytes(text.to_bytes()),
+        purrdf_hash::error::ErrorValue::Text,
+    )
+}
+
+impl purrdf_hash::error::StructuredError for PurrdfStatus {
+    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        visitor.variant("capi-status");
+        visitor.value(
+            Some("code"),
+            purrdf_hash::error::ErrorValue::Signed(i128::from(*self as i32)),
+        );
+    }
+}
+
+impl purrdf_hash::error::StructuredError for PurrdfError {
+    fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+        use purrdf_hash::error::ErrorValue;
+        let optional =
+            |text: &'error Option<CString>| text.as_deref().map_or(ErrorValue::Absent, text_value);
+        visitor.variant("capi-error");
+        visitor.value(Some("status"), ErrorValue::Record(&self.code));
+        visitor.value(
+            Some("message"),
+            self.message.to_str().map_or_else(
+                |_| ErrorValue::Bytes(self.message.to_bytes()),
+                ErrorValue::Message,
+            ),
+        );
+        visitor.value(Some("dimension"), optional(&self.dimension));
+        visitor.value(Some("diagnostic"), optional(&self.diagnostic));
+        visitor.value(Some("execution_receipt"), optional(&self.execution_receipt));
+        match &self.import {
+            None => visitor.value(Some("import_kind"), ErrorValue::Absent),
+            Some(import) => {
+                visitor.value(Some("import_kind"), text_value(&import.kind));
+                visitor.begin_list(Some("import_iris"), import.iris.len());
+                for iri in &import.iris {
+                    visitor.value(None, text_value(iri));
+                }
+                visitor.end_list();
+            }
+        }
+        let details = self.details.as_deref();
+        visitor.value(
+            Some("canonicalization_json"),
+            details.map_or(ErrorValue::Absent, |d| optional(&d.canonicalization_json)),
+        );
+        visitor.value(
+            Some("native_cause_json"),
+            details.map_or(ErrorValue::Absent, |d| optional(&d.native_cause_json)),
+        );
+        visitor.value(
+            Some("inspection_failure"),
+            details
+                .and_then(|d| d.inspection_failure.as_ref())
+                .map_or(ErrorValue::Absent, |cause| ErrorValue::Cause(cause)),
+        );
+        visitor.value(
+            Some("original_cause"),
+            match details.and_then(|d| d.original_cause.as_ref()) {
+                None => ErrorValue::Absent,
+                Some(OriginalCause::Canonical(cause)) => ErrorValue::Cause(cause),
+                Some(OriginalCause::Diagnostic(cause)) => ErrorValue::Cause(cause),
+                Some(OriginalCause::Profile(cause)) => ErrorValue::Cause(cause),
+                Some(OriginalCause::Product(cause)) => ErrorValue::Cause(cause),
+            },
+        );
+    }
 }
 
 #[cfg(test)]

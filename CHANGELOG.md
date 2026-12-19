@@ -167,6 +167,21 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   labelling credit, and stops with `ReadFailure::Stopped` before any append
   when it runs out. The sparse answer states its credits in the new
   `RangeAnswer::work` field.
+- Breaking: `purrdf_datalog::chase::TerminationError` is no longer `Copy`. Its
+  `FrozenClosure` variant boxes the original evaluation error of the frozen
+  implication closure, so a caller that copied the value clones it or borrows it.
+  A rank-evidence failure that was `InvalidEvidence` is now `RankCountMismatch`,
+  `RankViolation` (with the two nodes and their two ranks) or
+  `OriginWithoutPosition`, and a failure of the frozen implication dictionary or
+  closure is `FrozenDictionary` or `FrozenClosure`; `InvalidEvidence` remains for a
+  violation that holds no operand. The enum is `#[non_exhaustive]`, so a matching
+  caller already has a wildcard arm; add arms for the new variants where a
+  `InvalidEvidence` arm handled rank evidence.
+- Breaking: `purrdf_gts::ConversionError::Physical` holds a
+  `Box<dyn purrdf_hash::error::NativeError>` where it held a
+  `Box<dyn std::error::Error + Send + Sync>`, so its typed fields are inspectable
+  without rendering. `source()` still returns the cause as a `dyn Error`; a caller
+  that downcast the box downcasts `&**cause as &dyn std::error::Error` instead.
 
 ### Security
 
@@ -206,6 +221,37 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   without formatting or allocating a diagnostic. Owned cell storage still
   uses its original allocation account. Existing accessors keep their error
   propagation and admission behavior.
+- **Breaking: a SPARQL grammar refusal retains a typed reason.**
+  `ParseError::Syntax::reason` is a `Box<SyntaxReason>` where it was a `String`.
+  `SyntaxReason` (`purrdf_sparql_algebra::syntax_reason`) names the violated rule and
+  keeps its operands, such as the offending token, the expected set or the
+  conflicting variable. `Display` text is unchanged, so a caller that printed or
+  compared `reason` uses `reason.to_string()`, and one that branches on the cause
+  matches the `SyntaxReason` variant. `ParseError::syntax` takes
+  `impl Into<SyntaxReason>`: a `&str` or `String` converts to
+  `SyntaxReason::Message`. `ParseError::Position` reports a byte offset that no
+  source position can express.
+- **Breaking: `ValidationError` keeps the validator's own causes.**
+  `ValidationError::Invalid` holds a `&'static str` where it held a `String`, and
+  `ValidationError::Iri` carries the original IRI refusal of a relative IRI in the
+  algebra. The enum is not `#[non_exhaustive]`: a caller that matches it
+  exhaustively adds an `Iri` arm and reads `Invalid` as `&str`.
+  `ValidationError::owned_bytes` reports the admitted storage a dropped refusal
+  releases.
+- **Breaking: the `sparql-parse-syntax` inspection record nests its reason.**
+  The `reason` field of the structured record is the `SyntaxReason` cause, with its
+  own variant code and fields, where it was text. A consumer of the structured
+  record reads the message from the nested cause's rendering or its fields; the
+  `Display` of `ParseError` is unchanged.
+- A `SERVICE` response that the SPARQL-results JSON decoder refuses is
+  `RemoteError::ResultsDecode`, which keeps the decoder's grammar, format or
+  language-tag refusal (`ResultsDecodeCause`), where it was `RemoteError::Decode`
+  holding rendered text. A forwarded in-process evaluation failure with no variant of
+  its own is `RemoteError::Forwarded`. Both classify as `SilencedKind::Decode` and
+  report the same failure code as `Decode`, and `EvalError::remote` builds
+  `EvalError::Remote` for them. A caller that matched `RemoteError::Decode` to find a
+  malformed results document also matches `ResultsDecode`; the enum is
+  `#[non_exhaustive]`.
 
 ### Text search
 

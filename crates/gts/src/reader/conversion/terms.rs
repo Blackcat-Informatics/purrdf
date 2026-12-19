@@ -540,6 +540,28 @@ fn read_triple<'a>(
     Ok(SourceTerm::Triple(triple))
 }
 
+impl purrdf_hash::error::StructuredError for Failure {
+    purrdf_hash::error_visit! {
+        Decode(cause) => "conversion-term-decode" { "cause" => Cause(cause) },
+        Allocation(cause) => "conversion-term-allocation" { "cause" => Cause(cause) },
+        Semantic(finding) => "conversion-term-semantic" { "finding" => Record(finding) },
+        Write(cause) => "conversion-term-write" { "cause" => Cause(cause) },
+        Encode(cause) => "conversion-term-encode" { "cause" => Cause(cause) },
+    }
+}
+
+impl purrdf_hash::error::StructuredError for Finding {
+    purrdf_hash::error_visit! {
+        Reference => "conversion-finding-reference" {},
+        BlobDigest => "conversion-finding-blob-digest" {},
+        Payload => "conversion-finding-payload" {},
+        Shape => "conversion-finding-shape" {},
+        Position => "conversion-finding-position" {},
+        RowShape => "conversion-finding-row-shape" {},
+        FrameShape => "conversion-finding-frame-shape" {},
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

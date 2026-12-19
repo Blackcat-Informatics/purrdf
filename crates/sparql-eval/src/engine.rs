@@ -794,8 +794,11 @@ fn admit_algebra_with<const CONTEXTUAL: bool>(
     parameters: &crate::DetHashSet<Variable>,
 ) -> Result<Option<Query>, RdfDiagnostic> {
     admit_structure_with::<CONTEXTUAL>(query)?;
-    crate::property_fn_plan::plan_query(query, relations, aggregates, parameters)
-        .map_err(|e| RdfDiagnostic::error(e.diagnostic_code(), e.to_string()))
+    crate::property_fn_plan::plan_query(query, relations, aggregates, parameters).map_err(|e| {
+        let code = e.diagnostic_code().to_owned();
+        let message = e.to_string();
+        RdfDiagnostic::from_native_error(code, message, e).unwrap_or_else(RdfDiagnostic::from)
+    })
 }
 
 /// A parse-memoizing cache keyed on `(base IRI, extension-function namespace set,
@@ -5813,7 +5816,8 @@ impl std::fmt::Display for EvaluationFailure {
 impl std::error::Error for EvaluationFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Diagnostic(_) | Self::RetainedDiagnostic(_) => None,
+            Self::Diagnostic(error) => Some(error),
+            Self::RetainedDiagnostic(error) => Some(error.diagnostic()),
             Self::Evaluation(error) => Some(error),
         }
     }
@@ -7579,22 +7583,34 @@ fn admit_structure_with_memory<const CONTEXTUAL: bool>(
 ) -> Result<(), EvaluationFailure> {
     crate::stack::height::admit_query_with_memory(query, memory)?;
     crate::user_fn::validate_standard_algebra_with_memory(query_pattern(query), memory)?;
-    let validation = if CONTEXTUAL {
-        query.validate_with_memory(memory)
-    } else {
-        query.validate_ordinary_with_memory(memory)
+    // The validation walk owns no part of the query. Its frame can move the
+    // refusal's storage into the diagnostic without recharging or retaining
+    // the caller's other allocations.
+    let mut validation_frame =
+        crate::workspace::LexicalFrame::new(memory.admission_mut().workspace());
+    let validation = {
+        let mut validation_memory = purrdf_lex::allocation::Memory::new(&mut validation_frame);
+        if CONTEXTUAL {
+            query.validate_with_memory(&mut validation_memory)
+        } else {
+            query.validate_ordinary_with_memory(&mut validation_memory)
+        }
     };
-    validation.map_err(|error| match error {
-        purrdf_sparql_algebra::ValidationError::Storage(error) => memory
-            .admission_mut()
+    match validation {
+        Ok(()) => Ok(()),
+        Err(purrdf_sparql_algebra::ValidationError::Storage(error)) => Err(validation_frame
             .storage_error(error, "prepared algebra validation")
-            .into(),
-        error => EvaluationFailure::native_diagnostic(
-            "native-sparql-algebra",
-            &error,
-            memory.admission_mut().workspace(),
-        ),
-    })
+            .into()),
+        Err(error) => {
+            validation_frame.resize_live(error.owned_bytes())?;
+            let diagnostic = crate::RetainedDiagnostic::from_native(
+                error,
+                |_| "native-sparql-algebra",
+                validation_frame,
+            )?;
+            Err(EvaluationFailure::RetainedDiagnostic(diagnostic))
+        }
+    }
 }
 
 fn check_plan_matches_registries_with_memory(
@@ -7692,17 +7708,16 @@ fn admit_structure(query: &Query) -> Result<(), RdfDiagnostic> {
 
 fn admit_structure_with<const CONTEXTUAL: bool>(query: &Query) -> Result<(), RdfDiagnostic> {
     crate::stack::height::admit_query(query).map_err(|error| {
-        RdfDiagnostic::error(
-            eval_diagnostic_code(&error, "native-sparql-algebra"),
-            error.to_string(),
-        )
+        let code = eval_diagnostic_code(&error, "native-sparql-algebra").to_owned();
+        let message = error.to_string();
+        RdfDiagnostic::from_native_error(code, message, error).unwrap_or_else(RdfDiagnostic::from)
     })?;
     (if CONTEXTUAL {
         query.validate()
     } else {
         query.validate_ordinary()
     })
-    .map_err(|error| RdfDiagnostic::error("native-sparql-algebra", error.to_string()))
+    .map_err(|error| RdfDiagnostic::from_native_cause("native-sparql-algebra", error))
 }
 
 /// The **options-dependent** half of [`check_plan_matches_relations`]: the plan must
@@ -8284,6 +8299,14 @@ fn resolve_governed_with_prefix<D: DatasetView + Sync, R>(
         }),
         value,
     ))
+}
+
+impl purrdf_hash::error::StructuredError for EvaluationFailure {
+    purrdf_hash::error_visit! {
+        Diagnostic(cause) => "evaluation-failure-diagnostic" { "cause" => Cause(cause) },
+        RetainedDiagnostic(cause) => "evaluation-failure-retained-diagnostic" { "cause" => Cause(cause) },
+        Evaluation(cause) => "evaluation-failure-evaluation" { "cause" => Cause(cause) },
+    }
 }
 
 #[cfg(test)]
@@ -11217,6 +11240,41 @@ mod tests {
             "the accepted query must still produce its real answer — one `:a :knows :b` \
              row — rather than merely being accepted: {rows:?}"
         );
+    }
+
+    /// Prepared algebra revalidation publishes the IRI refusal and keeps its
+    /// grant with the diagnostic after all validation scratch has been dropped.
+    #[test]
+    fn revalidation_retains_the_iri_refusal_under_its_original_grant() {
+        use crate::workspace::{LexicalFrame, owned_row_regressions::account};
+        use purrdf_lex::allocation::Memory;
+        use purrdf_sparql_algebra::ValidationError;
+        use std::sync::atomic::Ordering;
+
+        let (workspace, ledger, base) = account(65_536);
+        let capability = workspace.capability();
+        let mut frame = LexicalFrame::new(&capability);
+        let mut memory = Memory::new(&mut frame);
+        let valid = select_over_predicate("http://ex/knows");
+        admit_structure_with_memory::<true>(&valid, &mut memory).expect("absolute predicate");
+
+        let invalid = select_over_predicate("http://ex/<bad>");
+        let admitted = memory.admitted_bytes();
+        let failure = admit_structure_with_memory::<true>(&invalid, &mut memory)
+            .expect_err("malformed predicate");
+        let validation = std::error::Error::source(&failure)
+            .and_then(std::error::Error::source)
+            .and_then(<dyn std::error::Error>::downcast_ref::<ValidationError>);
+        assert!(matches!(validation, Some(ValidationError::Iri(_))));
+        let EvaluationFailure::RetainedDiagnostic(report) = failure else {
+            panic!("validation failure must retain its diagnostic");
+        };
+        assert_eq!(report.code, "native-sparql-algebra");
+        assert_eq!(memory.admitted_bytes(), admitted);
+        assert!(ledger.live.load(Ordering::Relaxed) > base);
+        drop(report);
+        drop(frame);
+        assert_eq!(ledger.live.load(Ordering::Relaxed), base);
     }
 
     /// **The evaluation's depth guard measures the stack the evaluation runs on: a plan

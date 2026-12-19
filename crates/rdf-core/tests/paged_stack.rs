@@ -6,6 +6,8 @@
 #[path = "support/statistics.rs"]
 mod statistics;
 
+use purrdf_hash::error::ErrorValue;
+use purrdf_testkit::error_capture::Capture;
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -367,7 +369,18 @@ fn historical_prefix_checks_and_owns_only_selected_sources() {
     evidence(&view);
     assert_eq!(later.generation_reads.load(Ordering::Relaxed), checks);
     assert_eq!(later.reads.load(Ordering::Relaxed), reads);
-    assert!(matches!(stack.snapshot(), Err(PagedStackError::Read(_))));
+    let drifted = stack
+        .snapshot()
+        .expect_err("a source whose generation drifted is refused");
+    assert!(matches!(drifted, PagedStackError::Read(_)), "{drifted:?}");
+    let read = Capture::read(&drifted);
+    assert_eq!(read.code, "paged-stack-read");
+    let snapshot = read.child("cause");
+    assert_eq!(snapshot.code, "paged-query-source-snapshot");
+    assert!(matches!(snapshot.field("source"), ErrorValue::Unsigned(1)));
+    let stale = snapshot.child("cause");
+    assert_eq!(stale.code, "paged-query-stale-generation");
+    assert!(matches!(stale.field("actual"), ErrorValue::Unsigned(8)));
     assert!(matches!(
         stack.snapshot_at(1),
         Err(PagedStackSnapshotError::Stack(PagedStackError::Read(_)))

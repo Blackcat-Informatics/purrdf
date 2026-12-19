@@ -59,6 +59,10 @@ const CASES: &[(&str, &[&str])] = &[
         &["isomorphic refusal crosses the wasm boundary as a JavaScript Error"],
     ),
     (
+        "codec-native-cause.test.mjs",
+        &["an unusable base IRI exposes the native IRI error's fields"],
+    ),
+    (
         "shacl_tools.test.mjs",
         &[
             "wasm_shacl_apply_rules: maxStoredFacts reaches the evaluator and names the host control",
@@ -158,6 +162,10 @@ const CASES: &[(&str, &[&str])] = &[
     (
         "fixed-state.test.mjs",
         &["fixed state 64-bit fields cross the host boundary exactly as BigInt"],
+    ),
+    (
+        "fixed-state-native-cause.test.mjs",
+        &["a refused host value keeps its structured fields in the native cause"],
     ),
     (
         "trap-poison.test.mjs",

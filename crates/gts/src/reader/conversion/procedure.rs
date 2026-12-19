@@ -204,7 +204,7 @@ pub enum ConversionError {
     /// conversion stop.
     ReadStopped(v2::ReadStop),
     /// Allocation, storage or implementation failure outside the semantic result.
-    Physical(Box<dyn Error + Send + Sync>),
+    Physical(Box<dyn purrdf_hash::error::NativeError>),
     /// Native storage refusal, retained inline without allocating an error owner.
     Allocation(TryReserveError),
 }
@@ -228,7 +228,7 @@ impl Error for ConversionError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Stopped(_) | Self::ReadStopped(_) => None,
-            Self::Physical(cause) => Some(cause.as_ref()),
+            Self::Physical(cause) => Some(&**cause),
             Self::Allocation(cause) => Some(cause),
         }
     }
@@ -1182,10 +1182,40 @@ fn stop(reason: ConversionReason, offset: u64) -> ConversionError {
     ConversionStop { reason, offset }.into()
 }
 
-fn physical(error: impl Error + Send + Sync + 'static) -> ConversionError {
+fn physical(error: impl purrdf_hash::error::NativeError + 'static) -> ConversionError {
     match purrdf_lex::allocation::try_boxed(error) {
         Ok(cause) => ConversionError::Physical(cause),
         Err(cause) => ConversionError::Allocation(cause),
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ConversionReason {
+    purrdf_hash::error_visit! {
+        SourceDamaged => "conversion-source-damaged" {},
+        SourceNotDecodable => "conversion-source-not-decodable" {},
+        UnrepresentableTerm => "conversion-unrepresentable-term" {},
+        UnrepresentableFrame => "conversion-unrepresentable-frame" {},
+        SourceNotDeterministic => "conversion-source-not-deterministic" {},
+        SourceExceedsCapacity => "conversion-source-exceeds-capacity" {},
+        ContentMismatch => "conversion-content-mismatch" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ConversionStop {
+    purrdf_hash::error_visit! {
+        @record self { reason, offset } => "conversion-stop" {
+            "reason" => Record(&self.reason),
+            "offset" => ByteCount(u128::from(self.offset)),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ConversionError {
+    purrdf_hash::error_visit! {
+        Stopped(stop) => "conversion-stopped" { "stop" => Record(stop) },
+        ReadStopped(stop) => "conversion-read-stopped" { "stop" => Cause(stop) },
+        Physical(cause) => "conversion-physical" { "cause" => Cause(&**cause) },
+        Allocation(cause) => "conversion-allocation" { "cause" => Cause(cause) },
     }
 }
 
@@ -1720,7 +1750,7 @@ mod tests {
         assert!(matches!(
             fold.account_decoded(damaged(refusal.clone()), 7, capacity),
             Err(ConversionError::Physical(error)) if matches!(
-                error.downcast_ref::<PayloadError>(),
+                (&*error as &dyn Error).downcast_ref::<PayloadError>(),
                 Some(PayloadError::Damaged(PayloadCause::DecodedCbor { cause, .. }))
                     if **cause == refusal
             )
