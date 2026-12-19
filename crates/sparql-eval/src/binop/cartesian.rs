@@ -225,11 +225,11 @@ mod tests {
         let left: RowBag<_> = values[..2]
             .iter()
             .copied()
-            .map(|value| [value].into_iter().collect())
+            .map(|value| std::iter::once(value).collect())
             .collect();
         let right: RowBag<_> = values
             .into_iter()
-            .map(|value| [value].into_iter().collect())
+            .map(|value| std::iter::once(value).collect())
             .collect();
         let input = CartesianInput {
             left: &left,
