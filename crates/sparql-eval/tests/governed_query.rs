@@ -1894,7 +1894,9 @@ fn a_fallible_view_returns_incomplete_answers_with_both_meters() {
             assert_eq!(row_count(certified.result()), 2);
             assert_eq!(evidence.governors.tripped, Some(*tripped));
         }
-        other => panic!("expected an exhausted budget, got: {other:?}"),
+        other @ GovernedFallibleOutcome::Complete(_) => {
+            panic!("expected an exhausted budget, got: {other:?}")
+        }
     }
     assert_eq!(outcome.evidence().view.consumed_pages, 1);
     assert!(outcome.evidence().view.consumed_bytes > 0);
