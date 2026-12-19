@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::collections::TryReserveError;
 
 use purrdf_lex::allocation::try_boxed;
+use purrdf_lex::cbor::head::head_len;
 
 use super::{
     GraphReader, InitialReadEvidence, Segment, Unit, VerifiedBlob, read_with_observations,
@@ -52,6 +53,18 @@ pub enum SubstringDecision {
     Exclude,
 }
 
+impl SubstringDecision {
+    /// The registry's ASCII text for this decision.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Possible => "possible",
+            Self::Exclude => "exclude",
+        }
+    }
+}
+
 /// A substring probe result for the exact requested occurrence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubstringPlan {
@@ -63,6 +76,97 @@ pub struct SubstringPlan {
     pub index_id: Option<Digest>,
     /// First qualifying signer when the probe authorizes exclusion.
     pub signer: Option<Digest>,
+}
+
+impl SubstringPlan {
+    fn encoded_response_bytes(&self) -> usize {
+        const OPTION_PREFIX_BYTES: usize = 2;
+        let digest = head_len(DIGEST_LENGTH as u64) + DIGEST_LENGTH;
+        let optional_digest = |present| OPTION_PREFIX_BYTES + usize::from(present) * digest;
+        // The unit name is [1, digest]. Segment is a host coordinate.
+        let unit_name = head_len(2) + head_len(1) + digest;
+        let target = head_len(4)
+            + head_len(self.target.position)
+            + OPTION_PREFIX_BYTES
+            + self.target.member.map_or(0, head_len)
+            + unit_name
+            + head_len(self.target.name.length);
+        let decision = self.decision.as_str().len();
+        head_len(4)
+            + head_len(decision as u64)
+            + decision
+            + target
+            + optional_digest(self.index_id.is_some())
+            + optional_digest(self.signer.is_some())
+    }
+}
+
+/// An occurrence and its work grant in an ordered, single-literal probe batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubstringProbe {
+    /// The requested occurrence, identified by its exact coordinate and name.
+    pub target: SubstringTarget,
+    /// Maximum number of potential filter tests for this occurrence.
+    pub probe_limit: u64,
+}
+
+/// Refusal to produce the complete ordered list of substring decisions.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum SubstringPlanBatchError {
+    /// The number of requested occurrences exceeds the read's item grant.
+    ItemLimit {
+        /// Number of requested occurrences, counting repeats.
+        attempted: u64,
+        /// Inclusive occurrence ceiling.
+        limit: u64,
+    },
+    /// The encoded decisions exceed the caller's output grant.
+    OutputLimit {
+        /// Encoded bytes through the first decision beyond the ceiling.
+        attempted: u128,
+        /// Inclusive encoded byte ceiling.
+        limit: u64,
+    },
+    /// The result list could not acquire storage.
+    Allocation(TryReserveError),
+}
+
+impl core::fmt::Display for SubstringPlanBatchError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::ItemLimit { attempted, limit } => {
+                write!(
+                    f,
+                    "{attempted} substring probes exceed the item ceiling of {limit}"
+                )
+            }
+            Self::OutputLimit { attempted, limit } => {
+                write!(
+                    f,
+                    "{attempted} substring decision bytes exceed the output ceiling of {limit}"
+                )
+            }
+            Self::Allocation(error) => error.fmt(f),
+        }
+    }
+}
+
+purrdf_lex::error_source!(SubstringPlanBatchError { Allocation });
+purrdf_lex::variant_from!(SubstringPlanBatchError { Allocation(TryReserveError) });
+
+impl purrdf_hash::error::StructuredError for SubstringPlanBatchError {
+    purrdf_hash::error_visit! {
+        ItemLimit { attempted, limit } => "gts-substring-plan-item-limit" {
+            "attempted" => Unsigned(u128::from(*attempted)),
+            "limit" => Unsigned(u128::from(*limit)),
+        },
+        OutputLimit { attempted, limit } => "gts-substring-plan-output-limit" {
+            "attempted" => ByteCount(*attempted),
+            "limit" => ByteCount(u128::from(*limit)),
+        },
+        Allocation(cause) => "gts-substring-plan-allocation" { "cause" => Cause(cause) },
+    }
 }
 
 /// Coverage of the exact match result for one occurrence.
@@ -106,6 +210,7 @@ pub enum SubstringVisit<N = u64> {
 /// The caller authenticates the audience whose opaque label it supplies.
 pub struct WholeSubstringRead<'a> {
     audience: &'a [u8],
+    item_limit: u64,
     literal_limit: u64,
     occurrences: Vec<UnitOccurrence<'a>>,
     blobs: Vec<VerifiedBlob<'a>>,
@@ -124,6 +229,7 @@ impl<'a> WholeSubstringRead<'a> {
         evidence.authorize(signatures);
         Self {
             audience,
+            item_limit: limits.second_generation.items,
             literal_limit: limits.second_generation.payload.decoded_bytes_per_frame,
             occurrences: evidence.occurrences,
             blobs: Vec::new(),
@@ -151,6 +257,7 @@ impl<'a> WholeSubstringRead<'a> {
     ) -> Result<Self, ReadError> {
         let mut checked = Self {
             audience,
+            item_limit: limits.second_generation.items,
             literal_limit: limits.second_generation.payload.decoded_bytes_per_frame,
             occurrences: Vec::new(),
             blobs: Vec::new(),
@@ -212,6 +319,57 @@ impl<'a> WholeSubstringRead<'a> {
         probe_limit: u64,
     ) -> SubstringPlan {
         self.select(target, audience, literal, probe_limit).0
+    }
+
+    /// Admit the occurrence count before transferring or reading a probe batch.
+    ///
+    /// # Errors
+    /// Returns the item limit refusal when the count exceeds the inclusive ceiling.
+    pub const fn admit_probe_count(
+        count: usize,
+        item_limit: u64,
+    ) -> Result<(), SubstringPlanBatchError> {
+        if count as u64 > item_limit {
+            return Err(SubstringPlanBatchError::ItemLimit {
+                attempted: count as u64,
+                limit: item_limit,
+            });
+        }
+        Ok(())
+    }
+
+    /// Return decisions for one literal in the supplied occurrence order.
+    ///
+    /// The read's item ceiling counts all requested entries, including repeats.
+    /// The output ceiling counts the sum of the P1 encoded decision records
+    /// under P7 §3.9d. Exact fit succeeds. Each decision uses its own probe
+    /// limit and only the evidence of this read and the supplied audience.
+    ///
+    /// # Errors
+    /// Returns an item, encoded output, or allocation refusal without any
+    /// partial list.
+    pub fn probe_plans(
+        &self,
+        probes: &[SubstringProbe],
+        audience: &[u8],
+        literal: &[u8],
+        output_limit: u64,
+    ) -> Result<Vec<SubstringPlan>, SubstringPlanBatchError> {
+        Self::admit_probe_count(probes.len(), self.item_limit)?;
+        let mut plans = Vec::new();
+        let mut encoded = 0;
+        for probe in probes {
+            let plan = self.probe(probe.target, audience, literal, probe.probe_limit);
+            encoded += plan.encoded_response_bytes() as u128;
+            if encoded > u128::from(output_limit) {
+                return Err(SubstringPlanBatchError::OutputLimit {
+                    attempted: encoded,
+                    limit: output_limit,
+                });
+            }
+            push(&mut plans, plan)?;
+        }
+        Ok(plans)
     }
 
     /// Select one occurrence and report its exact match offsets in order,

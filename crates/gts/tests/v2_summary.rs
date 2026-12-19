@@ -2865,6 +2865,12 @@ fn whole_substrings_follow_the_frozen_unit_plans() {
             targets.push(plan.target);
             count += 1;
         }
+        if label == "three-unit-join" {
+            let item_limit = 16;
+            limits.second_generation.items = item_limit;
+            let collection = WholeSubstringRead::read(file, limits, &inputs, audience).unwrap();
+            check_frozen_substring_plan_batches(&collection, plans, audience, item_limit);
+        }
         if let Some(offsets) = result
             .get("stream_match_offsets")
             .and_then(json::Value::as_array)
@@ -2884,6 +2890,91 @@ fn whole_substrings_follow_the_frozen_unit_plans() {
         }
     }
     assert_eq!(count, 20);
+}
+
+fn check_frozen_substring_plan_batches(
+    checked: &purrdf_gts::v2::WholeSubstringRead<'_>,
+    unit_rows: &[json::Value],
+    audience: &[u8],
+    item_limit: u64,
+) {
+    use purrdf_gts::v2::{SubstringPlanBatchError, SubstringProbe};
+
+    let collection = json::read(include_str!("fixtures/v2/P5/collection-search.json")).unwrap();
+    let units: Vec<_> = unit_rows
+        .iter()
+        .map(|row| substring_plan(&row["plan"]).target)
+        .collect();
+    let mut cases = 0;
+    for case in collection["cases"].as_array().unwrap() {
+        let label = case["label"].as_str().unwrap();
+        if !matches!(label, "ordered-repeat" | "short-output") {
+            continue;
+        }
+        let input = &case["input"];
+        assert_eq!(input["source_case"].as_str(), Some("three-unit-join"));
+        let literal = purrdf_hash::hex::decode(input["literal_hex"].as_str().unwrap()).unwrap();
+        let limit = input["output_limit"].as_u64().unwrap();
+        let probe_limit = input["probe_limit"].as_u64().unwrap();
+        let probes: Vec<_> = input["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|position| {
+                let position = position.as_u64().unwrap();
+                let target = units.iter().find(|unit| unit.position == position).unwrap();
+                SubstringProbe {
+                    target: *target,
+                    probe_limit,
+                }
+            })
+            .collect();
+        assert_eq!(probes.len(), 6);
+        let result = checked.probe_plans(&probes, audience, &literal, limit);
+        if label == "ordered-repeat" {
+            let expected: Vec<_> = case["result"]["plans"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| substring_plan(&row["plan"]))
+                .collect();
+            assert_eq!(limit, 732);
+            assert_eq!(result.unwrap(), expected);
+
+            let mut repeated: Vec<_> = probes
+                .iter()
+                .copied()
+                .cycle()
+                .take(usize::try_from(item_limit).unwrap())
+                .collect();
+            assert_eq!(
+                checked
+                    .probe_plans(&repeated, audience, &literal, u64::MAX)
+                    .unwrap()
+                    .len() as u64,
+                item_limit,
+            );
+            repeated.push(probes[0]);
+            assert!(matches!(
+                checked.probe_plans(&repeated, audience, &literal, u64::MAX),
+                Err(SubstringPlanBatchError::ItemLimit { attempted, limit })
+                    if attempted == item_limit + 1 && limit == item_limit
+            ));
+        } else {
+            assert_eq!(case["result"]["outcome"].as_str(), Some("limit"));
+            assert_eq!(case["result"]["returned_plans"].as_u64(), Some(0));
+            assert_eq!(limit, 731);
+            assert!(matches!(
+                result,
+                Err(SubstringPlanBatchError::OutputLimit {
+                    attempted: 732,
+                    limit: 731
+                })
+            ));
+        }
+        cases += 1;
+    }
+    assert_eq!(cases, 2);
 }
 
 fn substring_fixture(name: &str) -> &'static [u8] {

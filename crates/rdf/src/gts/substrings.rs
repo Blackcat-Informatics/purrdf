@@ -7,8 +7,8 @@ use core::ops::ControlFlow;
 
 use purrdf_gts::reader::{GtsReadLimitError, GtsReadLimits};
 use purrdf_gts::v2::{
-    SignatureInputs, SubstringCoverage, SubstringDecision, SubstringSearch, SubstringTarget,
-    SubstringVisit, WholeSubstringRead,
+    SignatureInputs, SubstringCoverage, SubstringPlan, SubstringPlanBatchError, SubstringProbe,
+    SubstringSearch, SubstringTarget, SubstringVisit, WholeSubstringRead,
 };
 use purrdf_hash::error::NativeError;
 use purrdf_lex::allocation::{Memory, Resident, retain_native_cause};
@@ -132,11 +132,7 @@ impl GtsSubstringResult {
     /// Stable host label of the native probe decision.
     #[must_use]
     pub const fn decision(&self) -> &'static str {
-        match self.search.plan.decision {
-            SubstringDecision::Unknown => "unknown",
-            SubstringDecision::Possible => "possible",
-            SubstringDecision::Exclude => "exclude",
-        }
+        self.search.plan.decision.as_str()
     }
 
     /// Stable host label of the native scan coverage.
@@ -157,6 +153,48 @@ impl GtsSubstringResult {
             SubstringCoverage::Excluded | SubstringCoverage::Incomplete => 0,
         }
     }
+}
+
+/// Admit a plan-only substring batch before transferring its input.
+///
+/// # Errors
+/// Returns a diagnostic when the number of probes exceeds the read's item ceiling.
+pub fn admit_gts_substring_probes(
+    count: usize,
+    limits: GtsReadLimits,
+) -> Result<(), RdfDiagnostic> {
+    WholeSubstringRead::admit_probe_count(count, limits.items as u64).map_err(plan_batch_diagnostic)
+}
+
+/// Probe ordered occurrences of one literal against a completed GTS read.
+///
+/// The item ceiling counts each request. The output ceiling counts the
+/// encoded probe decisions under P7 §3.9d and accepts an exact fit.
+/// # Errors
+/// Returns a read, item, encoded output, or allocation diagnostic. A refusal
+/// yields no partial result.
+pub fn probe_gts_substring_plans(
+    bytes: &[u8],
+    audience: &[u8],
+    probes: &[SubstringProbe],
+    literal: &[u8],
+    limits: GtsReadLimits,
+    signatures: &SignatureInputs<'_>,
+    output_limit: u64,
+) -> Result<Vec<SubstringPlan>, RdfDiagnostic> {
+    admit_gts_substring_probes(probes.len(), limits)?;
+    read_image(bytes, audience, limits, signatures)?
+        .probe_plans(probes, audience, literal, output_limit)
+        .map_err(plan_batch_diagnostic)
+}
+
+fn plan_batch_diagnostic(error: SubstringPlanBatchError) -> RdfDiagnostic {
+    let code = if matches!(error, SubstringPlanBatchError::Allocation(_)) {
+        "gts-substring-plan-allocation"
+    } else {
+        "gts-substring-plan-limit"
+    };
+    native_diagnostic(code, error)
 }
 
 /// Search a batch in request order using one completed read of the immutable

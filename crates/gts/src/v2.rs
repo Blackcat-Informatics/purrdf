@@ -88,12 +88,12 @@ pub use read::{
     ReadLabellingLimits, ReadLimits, ReadStop, ReadStopped, ReadWork, RebuildResult, RebuildState,
     RecoveryRefusal, ResyncOpener, ResyncPast, ResyncReach, Resynchronization, SegmentDurability,
     SegmentExtent, SkippedSegment, SourceReadFailure, StageTag, StateFold, StoppedChild,
-    SubstringCoverage, SubstringDecision, SubstringPlan, SubstringSearch, SubstringTarget,
-    SubstringVisit, UncommittedTail, UnopenedFile, UnprotectedTail, UnreferencedUnit, VerifiedBlob,
-    Visibility, WholeFileRead, WholeSubstringRead, detect_generation_with_capacity, read,
-    read_second_only_with_file_outcome, read_v2_with_failed_source, read_with_file_outcome,
-    read_with_inputs, read_with_limits, read_with_limits_and_signature_inputs,
-    read_with_signature_inputs,
+    SubstringCoverage, SubstringDecision, SubstringPlan, SubstringPlanBatchError, SubstringProbe,
+    SubstringSearch, SubstringTarget, SubstringVisit, UncommittedTail, UnopenedFile,
+    UnprotectedTail, UnreferencedUnit, VerifiedBlob, Visibility, WholeFileRead, WholeSubstringRead,
+    detect_generation_with_capacity, read, read_second_only_with_file_outcome,
+    read_v2_with_failed_source, read_with_file_outcome, read_with_inputs, read_with_limits,
+    read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
 pub(crate) use read::{ConversionRead, ReportError};
 pub use rows::{DecodedRows, Row, RowHeader, RowOrder};

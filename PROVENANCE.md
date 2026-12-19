@@ -305,12 +305,17 @@ and [P5 sections 4.6](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b
 and [4.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P5.md#47-source-indexes).
 Whole-read unit selection applies the occurrence, probe and signature
 requirements of [P7 section 3.9b](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#39b-unit-substring-selection).
+Ordered probe decisions use the output grant in
+[P7 section 3.9d](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P7.md#39d-collection-and-boundary-selection).
 Logical unit joins follow [P4 section 1.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P4.md#11-unit-occurrences-for-substring-search).
 The probe and exact-match controls use the
 [FX-114 examples](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/FIXTURES.md#fx-114-verified-negatives-and-necessary-scans).
 The `P5/string-index.*` fixtures are byte copies from the
 [same corpus revision](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P5),
 checked against its `vectors/v2/SHA256SUMS`.
+The [collection search fixture](crates/gts/tests/fixtures/v2/P5/collection-search.json)
+`e051d151d3617908bf9444db113d9d888f096969bd7b93fcdf441ee517c72666`
+is a byte copy from the same revision.
 The certification admission cases `P11/admission.json` and the matching
 `P11/INDEX.md` are byte copies from the same revision, checked against the same
 digest list. The generic carrier checks follow
