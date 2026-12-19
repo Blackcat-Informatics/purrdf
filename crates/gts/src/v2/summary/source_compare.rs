@@ -963,7 +963,7 @@ pub(in crate::v2) fn typed_source_key(
 
 fn typed_value_bytes(value: TypedValue<'_>) -> Option<u128> {
     let unsigned = |value| head::head_len(value) as u128;
-    let signed = |value| {
+    let signed = |value: i128| {
         u64::try_from(if value < 0 { !value } else { value })
             .ok()
             .map(unsigned)
