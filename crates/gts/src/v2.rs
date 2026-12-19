@@ -83,7 +83,10 @@ pub use read::binding_sources::{
     BindingSourceIndex, BindingSourcePlan, BindingSourceProbe, BindingSourceRead, SourceDecision,
     SourceIndexEntry, SourcePlan,
 };
-pub use read::statement_sources::{StatementComponent, StatementSourceProbe, StatementSourceRead};
+pub use read::dictionary_sources::{DictionarySourceProbe, DictionarySourceRead};
+pub use read::statement_sources::{
+    StatementComponent, StatementSourceProbe, StatementSourceRead, TripleComponent,
+};
 pub use read::summary_read::{SummaryGraphQuery, SummaryGraphScan, SummaryRead, SummaryScanError};
 pub use read::suppression_sources::SuppressionSourceRead;
 pub use read::{

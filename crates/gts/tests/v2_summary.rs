@@ -3937,6 +3937,132 @@ fn adjacency_source_probes_admit_explicit_empty_graphs() {
     }
 }
 
+/// Frozen item thirteen keeps both physical aliases and locates the immediate
+/// parent of a nested triple through the definition index.
+#[test]
+fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
+    use purrdf_gts::v2::{
+        DictionarySourceProbe, DictionarySourceRead, HeldKey, Line, RdfFold, SignatureInputs,
+        SourceDecision, Term, TripleComponent,
+    };
+    use purrdf_hash::hex::{decode, decode_32};
+
+    let data = json::read(include_str!("fixtures/v2/P5/source-index.json")).unwrap();
+    let case = data["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["label"].as_str() == Some("all-families"))
+        .unwrap();
+    let author = &case["read"]["held_keys"][0];
+    let key_id = decode_32(author[0].as_str().unwrap()).unwrap();
+    let public_key = decode(author[2].as_str().unwrap()).unwrap();
+    let signatures = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            key_id,
+            algorithm: author[1].as_u64().unwrap(),
+            public_key: &public_key,
+        }],
+    );
+    let frozen = case["result"]["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|plan| plan["item"].as_u64() == Some(13))
+        .unwrap();
+    let aliases: Vec<_> = frozen["plan"][3]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| [pair[0].as_u64().unwrap(), pair[1].as_u64().unwrap()])
+        .collect();
+    assert_eq!(aliases, [[0, 0], [0, 4]]);
+
+    let ReadGraph::Second(graph) = read(SOURCE_ALL, ReadCapacity::default()).unwrap() else {
+        panic!("the fixture is a generation two file");
+    };
+    let mut fold = graph.rdf;
+    let target = fold
+        .lines()
+        .find_map(|line| match line {
+            Line::ReifierBinding([_, target], _) => Some(target),
+            _ => None,
+        })
+        .unwrap();
+    let Some(Term::Triple([_, _, nested])) = fold.term(target) else {
+        panic!("the reifier has a triple target");
+    };
+    let nested = *nested;
+    assert!(matches!(fold.term(nested), Some(Term::Triple(_))));
+    let subject = fold.intern_term(Term::Iri("urn:s".into())).unwrap();
+    assert_eq!(
+        TermKey::Iri("urn:s").digest(),
+        decode_32(frozen["test"][1].as_str().unwrap()).unwrap()
+    );
+    let absent = fold.intern_term(Term::Iri("urn:unrelated".into())).unwrap();
+    let audience = b"example";
+    let limits = ReadLimits::default();
+    let sources =
+        DictionarySourceRead::read(SOURCE_ALL, limits, &signatures, None, audience).unwrap();
+    let index = sources.indexes(audience).next().unwrap();
+    assert_eq!(
+        (index.family, index.revision, index.position + 1),
+        (SourceIndexFamily::Dictionary, 1, 13)
+    );
+    assert_eq!(
+        index.identifier,
+        decode_32(frozen["plan"][4][1].as_str().unwrap()).unwrap()
+    );
+    assert_eq!(index.first_frame, frozen["plan"][1].as_u64().unwrap());
+    assert_eq!(index.frame_count, frozen["plan"][2].as_u64().unwrap());
+
+    let parent = |slot, term| DictionarySourceProbe::ParentComponent { slot, term };
+    let term = DictionarySourceProbe::Definition;
+    let select = |fold: &RdfFold, probe, limit| {
+        sources
+            .select(index, audience, fold, probe, u64::MAX, limit)
+            .unwrap()
+    };
+    let probes: &[(DictionarySourceProbe, &[[u64; 2]])] = &[
+        (term(subject), &aliases),
+        (term(absent), &[]),
+        (term(nested), &[[0, 6]]),
+        (term(target), &[[0, 7]]),
+        (parent(TripleComponent::Subject, subject), &[[0, 6], [0, 7]]),
+        (parent(TripleComponent::Object, nested), &[[0, 7]]),
+        (parent(TripleComponent::Object, target), &[]),
+    ];
+    for (probe, expected) in probes {
+        let plan = select(&fold, *probe, expected.len() as u64);
+        assert_eq!(plan.decision, SourceDecision::Restrict);
+        assert_eq!(plan.locations, *expected);
+        assert_eq!(plan.signer, Some(key_id));
+    }
+    for plan in [
+        select(&fold, term(subject), 1),
+        select(&fold, parent(TripleComponent::Predicate, nested), 2),
+        select(&RdfFold::default(), term(subject), 2),
+        sources
+            .select(index, b"other", &fold, term(subject), u64::MAX, 2)
+            .unwrap(),
+    ] {
+        assert_eq!(plan.decision, SourceDecision::Scan);
+        assert!(plan.locations.is_empty());
+    }
+    for (segment, expected) in [(0, SourceDecision::Restrict), (1, SourceDecision::Scan)] {
+        let blank = fold
+            .intern_term(Term::Blank {
+                segment,
+                label: b"unmatched".as_slice().into(),
+            })
+            .unwrap();
+        let plan = select(&fold, term(blank), 0);
+        assert_eq!(plan.decision, expected);
+        assert!(plan.locations.is_empty());
+    }
+}
+
 /// The source index claim findings of a whole read, by item position.
 fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {

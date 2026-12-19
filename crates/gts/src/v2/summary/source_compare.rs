@@ -268,13 +268,24 @@ impl StatementKey<'_> {
                 tuple_key(&[Part::Text("r"), Part::Bytes(graph), Part::Bytes(reifier)])
             }
             Self::Target(term) => tuple_key(&[Part::Text("target"), Part::Bytes(term)]),
-            Self::Component(index, term) => {
-                tuple_key(&[Part::Text("part"), Part::Uint(index), Part::Bytes(term)])
-            }
+            Self::Component(index, term) => component_source_key(index, term),
             Self::AnnotationPredicate(term) => tuple_key(&[Part::Text("ap"), Part::Bytes(term)]),
             Self::AnnotationObject(term) => tuple_key(&[Part::Text("ao"), Part::Bytes(term)]),
         }
     }
+}
+
+/// The posting key for one immediate component of a triple source definition.
+pub(in crate::v2) fn component_source_key(
+    slot: u64,
+    component: &[u8; DIGEST_LENGTH],
+) -> [u8; DIGEST_LENGTH] {
+    tuple_key(&[Part::Text("part"), Part::Uint(slot), Part::Bytes(component)])
+}
+
+/// The posting key for an exact dictionary definition.
+pub(in crate::v2) fn definition_source_key(term: &[u8; DIGEST_LENGTH]) -> [u8; DIGEST_LENGTH] {
+    tuple_key(&[Part::Text("def"), Part::Bytes(term)])
 }
 
 /// The fields of a revision one adjacency posting.
@@ -648,22 +659,14 @@ impl Derivation<'_, '_> {
             match family {
                 DICTIONARY => {
                     let digest = self.digest(term)?;
-                    self.push(
-                        &tuple_key(&[Part::Text("def"), Part::Bytes(&digest)]),
-                        position,
-                        ordinal,
-                    )?;
+                    self.push(&definition_source_key(&digest), position, ordinal)?;
                     if let Some(Term::Triple(components)) =
                         self.fold.term_after(term, self.prefix.map(|p| p.fold))
                     {
                         for (index, component) in (*components).into_iter().enumerate() {
                             let component = self.digest(component)?;
                             self.push(
-                                &tuple_key(&[
-                                    Part::Text("part"),
-                                    Part::Uint(index as u64),
-                                    Part::Bytes(&component),
-                                ]),
+                                &component_source_key(index as u64, &component),
                                 position,
                                 ordinal,
                             )?;

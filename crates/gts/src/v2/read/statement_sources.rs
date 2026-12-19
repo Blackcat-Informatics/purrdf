@@ -14,13 +14,26 @@ use crate::v2::{
 
 /// The immediate slot of a quoted triple.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StatementComponent {
+pub enum TripleComponent {
     /// The subject slot.
     Subject = 0,
     /// The predicate slot.
     Predicate = 1,
     /// The object slot.
     Object = 2,
+}
+
+/// The immediate slot tested by a statement source probe.
+pub type StatementComponent = TripleComponent;
+
+impl TripleComponent {
+    pub(super) fn admits(self, term: Option<&Term<'_>>) -> bool {
+        match self {
+            Self::Subject => matches!(term, Some(Term::Iri(_) | Term::Blank { .. })),
+            Self::Predicate => matches!(term, Some(Term::Iri(_))),
+            Self::Object => term.is_some(),
+        }
+    }
 }
 
 /// One revision one statement test over term handles from the supplied fold.
@@ -138,15 +151,7 @@ impl StatementSourceProbe {
                 (term, None, 42)
             }
             // ["part", slot, D(term)]
-            Self::Component { slot, term }
-                if match slot {
-                    StatementComponent::Subject => resource(term),
-                    StatementComponent::Predicate => iri(term),
-                    StatementComponent::Object => true,
-                } =>
-            {
-                (term, None, 41)
-            }
+            Self::Component { slot, term } if slot.admits(fold.term(term)) => (term, None, 41),
             // ["ap", D(predicate)] or ["ao", D(object)]
             Self::AnnotationPredicate(term) if iri(term) => (term, None, 38),
             Self::AnnotationObject(term) => (term, None, 38),

@@ -353,13 +353,11 @@ mod tests {
         }
     }
 
-    /// The whole read finding and the forward claim of the one source index
-    /// of `family` over the terms and quads frames that states `groups`.
-    fn judged(
+    fn indexed_segment(
         mut segment: Segment,
         family: SourceIndexFamily,
         mut groups: Vec<PostingGroup>,
-    ) -> (bool, Option<SummaryClaim>) {
+    ) -> Vec<u8> {
         groups.sort_by(|a, b| (&a.key, a.position).cmp(&(&b.key, b.position)));
         let index = SourceIndex {
             family,
@@ -370,8 +368,12 @@ mod tests {
         };
         segment.writer.add_source_index(&index).unwrap();
         segment.writer.add_commit().unwrap();
-        let file = segment.writer.into_inner();
-        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+        segment.writer.into_inner()
+    }
+
+    /// The whole read finding and forward claim of the source index.
+    fn source_claim(file: &[u8]) -> (bool, Option<SummaryClaim>) {
+        let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
             panic!("a generation 2 file")
         };
         let wire = graph
@@ -385,7 +387,7 @@ mod tests {
             .any(|finding| finding == FrameRecordFinding::SourceIndex);
         let mut claim = None;
         Stream::new(ReadCapacity::default())
-            .feed(&file, |event| {
+            .feed(file, |event| {
                 if let Event::Fold(frame) = event
                     && frame.frame_type == Some(26)
                 {
@@ -394,6 +396,14 @@ mod tests {
             })
             .unwrap();
         (failed, claim)
+    }
+
+    fn judged(
+        segment: Segment,
+        family: SourceIndexFamily,
+        groups: Vec<PostingGroup>,
+    ) -> (bool, Option<SummaryClaim>) {
+        source_claim(&indexed_segment(segment, family, groups))
     }
 
     const VERIFIED: (bool, Option<SummaryClaim>) = (false, Some(SummaryClaim::Verified));
@@ -428,7 +438,12 @@ mod tests {
     /// takes the residual key alone and the other definitions keep their
     /// own. A residual that omits one of the two is a false claim.
     #[test]
-    fn a_by_reference_definition_has_the_residual_key_in_the_dictionary_family() {
+    fn dictionary_source_keeps_by_reference_definitions_in_residual_locations() {
+        use crate::v2::{
+            DictionarySourceProbe, DictionarySourceRead, RdfFold, ReadLimits, SignatureInputs,
+            SourceDecision, Term,
+        };
+
         let terms = segment().terms;
         let dictionary = SourceIndexFamily::Dictionary;
         let stated = |residual: &[u64]| {
@@ -443,8 +458,48 @@ mod tests {
         fn residual_key() -> Vec<u8> {
             residual()
         }
-        assert_eq!(judged(segment(), dictionary, stated(&[3, 4])), VERIFIED);
+        let file = indexed_segment(segment(), dictionary, stated(&[3, 4]));
+        assert_eq!(source_claim(&file), VERIFIED);
         assert_eq!(judged(segment(), dictionary, stated(&[4])), CONTRADICTED);
+
+        let audience = b"example";
+        let sources = DictionarySourceRead::read(
+            &file,
+            ReadLimits::default(),
+            &SignatureInputs::default(),
+            None,
+            audience,
+        )
+        .unwrap();
+        let index = sources.indexes(audience).next().unwrap();
+        let mut fold = RdfFold::default();
+        let subject = fold.intern_term(Term::Iri(S.into())).unwrap();
+        let datatype = fold.intern_term(Term::Iri(DATATYPE.into())).unwrap();
+        let lexical = fold
+            .intern_term(Term::Typed {
+                lexical: "a lexical form held by a value".into(),
+                datatype,
+            })
+            .unwrap();
+        let lookup = |term, limit| {
+            sources
+                .select(
+                    index,
+                    audience,
+                    &fold,
+                    DictionarySourceProbe::Definition(term),
+                    u64::MAX,
+                    limit,
+                )
+                .unwrap()
+        };
+        let subject_hits = lookup(subject, 3);
+        assert_eq!(subject_hits.decision, SourceDecision::Order);
+        assert_eq!(subject_hits.locations, [[terms, 0], [terms, 3], [terms, 4]]);
+        let lexical_hits = lookup(lexical, 2);
+        assert_eq!(lexical_hits.decision, SourceDecision::Order);
+        assert_eq!(lexical_hits.locations, [[terms, 3], [terms, 4]]);
+        assert_eq!(lookup(subject, 2).decision, SourceDecision::Scan);
     }
 
     /// Protects P5-23g for the typed value family: only a tag 7 definition

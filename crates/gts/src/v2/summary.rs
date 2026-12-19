@@ -45,7 +45,8 @@ pub use evidence::{SummaryEvidence, SummaryPlan, SummarySelection, SummaryTest, 
 pub use filter::{MembershipFilter, TermKey, TermKeyForm};
 pub(super) use source_compare::{
     AdjacencyKey, Mark, Source, StatementKey, claim as source_claim, compare_source_index,
-    external_term_digests, probe_suppression_key, reference_source, source_locations, term_marks,
+    component_source_key, definition_source_key, external_term_digests, probe_suppression_key,
+    reference_source, source_locations, term_marks,
 };
 pub use source_compare::{binding_referent_key, binding_term_key, blob_declaration_key};
 pub(super) use source_index::{check as check_source_index, head_length, head_length_wide};

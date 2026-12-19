@@ -62,18 +62,20 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   segment, released with the segment; a registry earlier than 3 retains
   nothing. A frame decided at the end of the input resolves its term
   identifiers through the settled prefix, so no definition is copied.
-- **Source selection from a whole read.** `BindingSourceRead`,
-  `StatementSourceRead`, `SuppressionSourceRead` and `AdjacencySourceRead`
-  retain one directory entry per admitted index of the selected family and
-  borrow its verified posting payload from the immutable image. Probes select
+- **Source selection from a whole read.** The binding, statement, suppression,
+  adjacency and dictionary selectors retain one directory entry per admitted
+  index of the selected family and borrow its verified posting payload from
+  the immutable image. Probes select
   occurrences without reading source frame bodies or checking signatures again.
   External term probes admit each reachable definition once against the
   decoded size and nesting limits, including terms shared across query
   fields. The digest walk reuses
   component digests and borrows literal annotations from the query. Posting
   comparison and selection share tuple encoders. Suppression tuples stream
-  into the digest and the same encoder measures their decoded charge. Only
-  matching and residual locations are retained within the caller's location limit.
+  into the digest and the same encoder measures their decoded charge.
+  Dictionary probes retain every physical alias of a definition and the
+  locations of immediate parents and residual definitions. Selection retains
+  matching and residual locations within the caller's location limit.
   A verified claim with no qualifying signature can prioritize those
   locations. A sealed,
   unverified or unavailable comparison leaves the full interval eligible for
