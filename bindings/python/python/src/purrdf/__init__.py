@@ -76,6 +76,8 @@ _GTS_EXPORTS = (
     "select_gts_summaries",
     "select_gts_source_index",
     "probe_gts_substrings",
+    "probe_gts_substring_plans",
+    "search_gts_joined_substrings",
     "gts_from_rdf12_bytes",
     "compile_gts_native",
     "compile_gts_with_report",
