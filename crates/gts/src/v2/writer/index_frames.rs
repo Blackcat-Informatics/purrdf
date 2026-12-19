@@ -1,0 +1,596 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The writers of a `string_index` (P5-23d) and a `source_index` (P5-23g).
+//!
+//! Both frames are stored plainly, so neither is compressed or referenced.
+
+use std::io::{self, Write};
+
+use purrdf_lex::cbor::head;
+
+use super::summary::{SummaryLaw, refused};
+use super::{
+    Buffer, Digest, FrameType, SegmentWriteError, SegmentWriter, StoredForm, payload_digest,
+};
+use crate::v2::fields::{Fields, write_option, write_uint};
+use crate::v2::snapshot::transport::REGISTRY;
+use crate::v2::summary::{self, UnitFilter, head_length, head_length_wide};
+use crate::v2::working::Working;
+use crate::v2::{BLAKE3_256, MalformedReason, WireError};
+
+/// A filter over the keys of one unit occurrence (P5-23d).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StringIndex {
+    /// The ordinary position of the blob, chunk or pack the occurrence is in.
+    pub target_position: u64,
+    /// The pack member, absent for a blob or a chunk.
+    pub member: Option<u64>,
+    /// The name of the occurrence: its `H_ctx(unit, bytes)` digest.
+    pub target_name: Digest,
+    /// The length of the occurrence in bytes.
+    pub target_length: u64,
+    /// The law of the index.
+    pub law: SummaryLaw,
+    /// The filter of the occurrence's keys.
+    pub filter: UnitFilter,
+}
+
+/// The `source_index_family` of a posting group (P2 §9b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceIndexFamily {
+    /// Terms, referents and declarations.
+    Binding = 1,
+    /// Reifier targets and annotations.
+    Statement = 2,
+    /// Hiding selectors.
+    Suppression = 3,
+    /// Graph-scoped edges and empty graphs.
+    Adjacency = 4,
+    /// Definitions and triple components.
+    Dictionary = 5,
+    /// Ordered typed definitions and residuals.
+    TypedValue = 6,
+}
+
+/// The ordinals of one key at one ordinary position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingGroup {
+    /// The posting key: 32 bytes, or 17 in the typed value family.
+    pub key: Vec<u8>,
+    /// The ordinary position of the source frame.
+    pub position: u64,
+    /// The zero-based ordinals within the frame, strictly increasing.
+    pub ordinals: Vec<u64>,
+}
+
+/// Posting groups over an interval of the ordinary frames of a segment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceIndex {
+    /// The family of the groups.
+    pub family: SourceIndexFamily,
+    /// The law of the index.
+    pub law: SummaryLaw,
+    /// The ordinary position of the first covered frame.
+    pub first_frame: u64,
+    /// The number of covered frames.
+    pub frame_count: u64,
+    /// The groups, ascending by key then position.
+    pub groups: Vec<PostingGroup>,
+}
+
+fn string_index_payload(filter: &UnitFilter) -> Result<Vec<u8>, SegmentWriteError> {
+    let mut out = Buffer::default();
+    head::write_head(&mut out, head::ARRAY, 4)?;
+    write_uint(&mut out, filter.seed())?;
+    write_uint(&mut out, filter.segment_length())?;
+    write_uint(&mut out, filter.segment_count())?;
+    head::write_bytes(&mut out, filter.fingerprints())?;
+    Ok(out.0)
+}
+
+fn string_index_content(index: &StringIndex) -> io::Result<Vec<u8>> {
+    let mut out = Buffer::default();
+    head::write_head(&mut out, head::ARRAY, 6)?;
+    write_uint(&mut out, index.target_position)?;
+    write_option(&mut out, index.member, |out, member| {
+        write_uint(out, member)
+    })?;
+    head::write_head(&mut out, head::ARRAY, 2)?;
+    write_uint(&mut out, BLAKE3_256)?;
+    head::write_bytes(&mut out, &index.target_name)?;
+    write_uint(&mut out, index.target_length)?;
+    write_uint(&mut out, 1)?;
+    write_uint(&mut out, index.law as u64)?;
+    Ok(out.0)
+}
+
+/// Encode one group deterministically: a list of differences unless a bitmap
+/// is strictly shorter.
+fn group(out: &mut Buffer, group: &PostingGroup) -> Result<(), SegmentWriteError> {
+    let ([base, .., last] | [base @ last]) = group.ordinals.as_slice() else {
+        return Err(refused(MalformedReason::WrongLength));
+    };
+    let mut list = head_length(group.ordinals.len() as u64 - 1);
+    for pair in group.ordinals.windows(2) {
+        let [before, after] = pair else {
+            continue;
+        };
+        if after <= before {
+            return Err(refused(MalformedReason::UnorderedOrRepeated));
+        }
+        list += head_length(after - before);
+    }
+    let bytes = u128::from(last - base) / 8 + 1;
+    let bitmap = head_length_wide(bytes) + bytes;
+    head::write_head(out, head::ARRAY, 5)?;
+    head::write_bytes(out, &group.key)?;
+    write_uint(out, group.position)?;
+    write_uint(out, *base)?;
+    if bitmap < list {
+        out.write_all(&[0xf5])?;
+        let size = usize::try_from(bytes).map_err(io::Error::other)?;
+        let mut bits = Vec::new();
+        bits.try_reserve_exact(size).map_err(io::Error::other)?;
+        bits.resize(size, 0_u8);
+        for ordinal in &group.ordinals {
+            let offset = ordinal - base;
+            bits[(offset / 8) as usize] |= 1 << (offset % 8);
+        }
+        head::write_bytes(out, &bits)?;
+    } else {
+        out.write_all(&[0xf4])?;
+        head::write_head(out, head::ARRAY, group.ordinals.len() as u64 - 1)?;
+        for pair in group.ordinals.windows(2) {
+            if let [before, after] = pair {
+                write_uint(out, after - before)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn source_index_payload(index: &SourceIndex) -> Result<Vec<u8>, SegmentWriteError> {
+    let mut out = Buffer::default();
+    head::write_head(&mut out, head::ARRAY, index.groups.len() as u64)?;
+    for entry in &index.groups {
+        group(&mut out, entry)?;
+    }
+    Ok(out.0)
+}
+
+fn failure(failure: &Working) -> SegmentWriteError {
+    match *failure {
+        Working::Malformed(error) => SegmentWriteError::Summary(error),
+        // A registry three frame has no code a later registry holds.
+        Working::Later(offset) => {
+            SegmentWriteError::Summary(WireError::new(MalformedReason::UnregisteredValue, offset))
+        }
+    }
+}
+
+impl<W: Write> SegmentWriter<W> {
+    /// Append a `string_index` frame (P5-23d).
+    ///
+    /// The frame is ordinary, noncritical and non-transparent, stored plainly
+    /// and contributes nothing to the fold. Indexes of one segment are in
+    /// strictly increasing order of target position, then member. The writer
+    /// judges the frame with the admission a reader applies to the same bytes.
+    /// The caller names the occurrence and builds the filter from its bytes;
+    /// the writer does not read the target. An index discloses the keys of
+    /// its unit and permits tests of guessed bytes.
+    ///
+    /// # Errors
+    /// Returns [`SegmentWriteError::SummaryRegistry`] for a segment below
+    /// registry version three, [`SegmentWriteError::Summary`] for a frame a
+    /// reader refuses at admission and a sink or allocation error otherwise.
+    /// An admission refusal leaves the index order unchanged and the writer
+    /// usable. It may flush pending term definitions before checking the
+    /// index. The refused index frame itself is not written.
+    pub fn add_string_index(&mut self, index: &StringIndex) -> Result<Digest, SegmentWriteError> {
+        if !self.references {
+            return Err(SegmentWriteError::SummaryRegistry);
+        }
+        self.ensure_open()?;
+        self.flush_pending_terms()?;
+        let payload = string_index_payload(&index.filter)?;
+        let content = string_index_content(index)?;
+        let mut state = self.summaries;
+        summary::check_string_index(Fields::new(&content), &payload, REGISTRY, &mut state)
+            .map_err(|error| failure(&error))?;
+        let identifier = self.append_plain(FrameType::StringIndex, &payload, &content)?;
+        self.summaries = state;
+        Ok(identifier)
+    }
+
+    /// Append a `source_index` frame (P5-23g).
+    ///
+    /// The frame is ordinary, noncritical and non-transparent, stored plainly
+    /// and contributes nothing to the fold. Intervals of one family are
+    /// disjoint and increasing and cover only frames before the index. Each
+    /// group is written as a difference list unless a bitmap is strictly
+    /// shorter. The writer judges the frame with the admission a reader
+    /// applies to the same bytes and does not derive the groups from the
+    /// records they cover.
+    ///
+    /// # Errors
+    /// As [`Self::add_string_index`].
+    pub fn add_source_index(&mut self, index: &SourceIndex) -> Result<Digest, SegmentWriteError> {
+        if !self.references {
+            return Err(SegmentWriteError::SummaryRegistry);
+        }
+        self.ensure_open()?;
+        self.flush_pending_terms()?;
+        let payload = source_index_payload(index)?;
+        let mut content = Vec::new();
+        content.try_reserve_exact(40).map_err(io::Error::other)?;
+        content.push(0x85);
+        write_uint(&mut content, index.family as u64)?;
+        write_uint(&mut content, 1)?;
+        write_uint(&mut content, index.law as u64)?;
+        write_uint(&mut content, index.first_frame)?;
+        write_uint(&mut content, index.frame_count)?;
+        let position = self.range.count().get() - 1;
+        let mut state = self.summaries;
+        summary::check_source_index(
+            Fields::new(&content),
+            &payload,
+            position,
+            REGISTRY,
+            &mut state,
+        )
+        .map_err(|error| failure(&error))?;
+        let identifier = self.append_plain(FrameType::SourceIndex, &payload, &content)?;
+        self.summaries = state;
+        Ok(identifier)
+    }
+
+    fn append_plain(
+        &mut self,
+        frame_type: FrameType,
+        payload: &[u8],
+        content: &[u8],
+    ) -> Result<Digest, SegmentWriteError> {
+        self.check_distribution_size(
+            frame_type,
+            crate::v2::FrameField::DecodedLength,
+            payload.len() as u64,
+        )?;
+        self.append_stored(
+            frame_type,
+            core::iter::once(payload),
+            payload.len() as u64,
+            &payload_digest(payload),
+            StoredForm::Plain,
+            |output| output.write_all(content),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v2::LiteralValue;
+    use crate::v2::forward::{Event, FrameFold, Stream};
+    use crate::v2::summary::{SummaryClaim, TermKey};
+    use crate::v2::writer::rdf::{Definition, Form, RdfFrameSink};
+    use crate::v2::writer::summary::{Membership, SegmentSummary, SummaryBound, ValueRange};
+    use crate::v2::{
+        FrameRecordFinding, ReadCapacity, ReadGraph, Row, RowOrder, Term, TermOrder, read,
+    };
+    use purrdf_hash::sha2::Sha256;
+
+    const S: &str = "https://example.org/s";
+    const P: &str = "https://example.org/p";
+    const DATATYPE: &str = "https://example.org/datatype";
+
+    /// The key of the tuple of a text and byte strings.
+    fn framed(tag: &str, parts: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        head::write_head(&mut out, head::ARRAY, 1 + parts.len() as u64).unwrap();
+        head::write_text(&mut out, tag).unwrap();
+        for part in parts {
+            head::write_bytes(&mut out, part).unwrap();
+        }
+        Sha256::digest(&out).to_vec()
+    }
+
+    /// The residual key of the families that hash a tuple.
+    fn residual() -> Vec<u8> {
+        Sha256::digest(&[0x80]).to_vec()
+    }
+
+    fn digest(iri: &str) -> [u8; 32] {
+        TermKey::Iri(iri).digest()
+    }
+
+    /// A segment of the IRIs `s`, `p` and a datatype, a tag 5 definition and
+    /// a tag 7 definition, and a quads frame at ordinary position `rows`
+    /// with one row that uses the tag 5 definition and one that does not.
+    struct Segment {
+        writer: SegmentWriter<Vec<u8>>,
+        terms: u64,
+        rows: u64,
+    }
+
+    fn segment() -> Segment {
+        let mut writer =
+            SegmentWriter::open_registry(Vec::new(), 3, None, None, None, None).unwrap();
+        let lexical = writer.add_value(b"a lexical form held by a value").unwrap();
+        let octets = writer.add_value(b"octets held by a value").unwrap();
+        let terms = writer.range.count().get() - 1;
+        writer
+            .write_term_batch(
+                &[
+                    Definition::Iri(S),
+                    Definition::Iri(P),
+                    Definition::Iri(DATATYPE),
+                    Definition::LiteralRef(lexical, Form::Typed(2)),
+                    Definition::ValueRef(octets),
+                ],
+                0,
+                TermOrder::Arrival,
+                1,
+            )
+            .unwrap();
+        let rows = writer.range.count().get() - 1;
+        writer
+            .write_row_batch(
+                FrameType::Quads,
+                &[Row::Quad([0, 1, 3], None), Row::Quad([0, 1, 2], None)],
+                RowOrder::Unordered,
+            )
+            .unwrap();
+        Segment {
+            writer,
+            terms,
+            rows,
+        }
+    }
+
+    fn group(key: Vec<u8>, position: u64, ordinals: &[u64]) -> PostingGroup {
+        PostingGroup {
+            key,
+            position,
+            ordinals: ordinals.to_vec(),
+        }
+    }
+
+    /// The whole read finding and the forward claim of the one source index
+    /// of `family` over the terms and quads frames that states `groups`.
+    fn judged(
+        mut segment: Segment,
+        family: SourceIndexFamily,
+        mut groups: Vec<PostingGroup>,
+    ) -> (bool, Option<SummaryClaim>) {
+        groups.sort_by(|a, b| (&a.key, a.position).cmp(&(&b.key, b.position)));
+        let index = SourceIndex {
+            family,
+            law: SummaryLaw::Candidate,
+            first_frame: segment.terms,
+            frame_count: segment.rows + 1 - segment.terms,
+            groups,
+        };
+        segment.writer.add_source_index(&index).unwrap();
+        segment.writer.add_commit().unwrap();
+        let file = segment.writer.into_inner();
+        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+            panic!("a generation 2 file")
+        };
+        let wire = graph
+            .frame_wire
+            .iter()
+            .find(|wire| wire.frame_type == Some(26))
+            .unwrap();
+        let failed = graph
+            .frame_content_findings(wire.segment, wire.position)
+            .unwrap()
+            .any(|finding| finding == FrameRecordFinding::SourceIndex);
+        let mut claim = None;
+        Stream::new(ReadCapacity::default())
+            .feed(&file, |event| {
+                if let Event::Fold(frame) = event
+                    && frame.frame_type == Some(26)
+                {
+                    claim = frame.findings.index_claim;
+                }
+            })
+            .unwrap();
+        (failed, claim)
+    }
+
+    const VERIFIED: (bool, Option<SummaryClaim>) = (false, Some(SummaryClaim::Verified));
+    const CONTRADICTED: (bool, Option<SummaryClaim>) = (true, Some(SummaryClaim::Contradicted));
+
+    /// Protects P5-23g for the adjacency family: a row that uses a tag 5
+    /// definition takes the residual key alone, and a row that does not
+    /// keeps its three keys. A residual at another ordinal and no residual
+    /// are false claims.
+    #[test]
+    fn a_row_using_a_by_reference_term_has_the_residual_key_alone() {
+        let (s, p, o) = (digest(S), digest(P), digest(DATATYPE));
+        let adjacency = SourceIndexFamily::Adjacency;
+        let rows = segment().rows;
+        let stated = |residual_at: Option<u64>| {
+            let mut groups = vec![
+                group(framed("out", &[&[], &p, &s]), rows, &[1]),
+                group(framed("in", &[&[], &p, &o]), rows, &[1]),
+                group(framed("pred", &[&[], &p]), rows, &[1]),
+            ];
+            if let Some(at) = residual_at {
+                groups.push(group(residual(), rows, &[at]));
+            }
+            groups
+        };
+        assert_eq!(judged(segment(), adjacency, stated(Some(0))), VERIFIED);
+        assert_eq!(judged(segment(), adjacency, stated(Some(1))), CONTRADICTED);
+        assert_eq!(judged(segment(), adjacency, stated(None)), CONTRADICTED);
+    }
+
+    /// Protects P5-23g for the dictionary family: a definition of tag 5 or 7
+    /// takes the residual key alone and the other definitions keep their
+    /// own. A residual that omits one of the two is a false claim.
+    #[test]
+    fn a_by_reference_definition_has_the_residual_key_in_the_dictionary_family() {
+        let terms = segment().terms;
+        let dictionary = SourceIndexFamily::Dictionary;
+        let stated = |residual: &[u64]| {
+            let mut groups: Vec<_> = [S, P, DATATYPE]
+                .iter()
+                .enumerate()
+                .map(|(at, iri)| group(framed("def", &[&digest(iri)]), terms, &[at as u64]))
+                .collect();
+            groups.push(group(residual_key(), terms, residual));
+            groups
+        };
+        fn residual_key() -> Vec<u8> {
+            residual()
+        }
+        assert_eq!(judged(segment(), dictionary, stated(&[3, 4])), VERIFIED);
+        assert_eq!(judged(segment(), dictionary, stated(&[4])), CONTRADICTED);
+    }
+
+    /// Protects P5-23g for the typed value family: only a tag 7 definition
+    /// contributes, as 17 zero bytes. A tag 5 definition contributes
+    /// nothing, so stating it is a false claim.
+    #[test]
+    fn only_a_tag_seven_definition_has_the_typed_residual() {
+        let terms = segment().terms;
+        let typed = SourceIndexFamily::TypedValue;
+        let stated = |ordinal: u64| vec![group(vec![0; 17], terms, &[ordinal])];
+        assert_eq!(judged(segment(), typed, stated(4)), VERIFIED);
+        assert_eq!(judged(segment(), typed, stated(3)), CONTRADICTED);
+    }
+
+    /// Protects P5-23b and P5-23c. An admitted tag 5 definition contradicts a
+    /// range when named as its predicate or used as a matching quad's object.
+    /// An undeclared tag 5 definition leaves the corresponding range unverified.
+    /// The matching inline value verifies the range independently, even
+    /// when a row with a different predicate has a missing object.
+    #[test]
+    fn range_distinguishes_admitted_and_unavailable_reference_terms() {
+        use SummaryClaim::{Contradicted, Unverified, Verified};
+
+        let mut writer =
+            SegmentWriter::open_registry(Vec::new(), 3, None, None, None, None).unwrap();
+        let text = "a lexical form held by a value";
+        let lexical = writer.add_value(text.as_bytes()).unwrap();
+        let zero = LiteralValue::Integer(0);
+        let dense: Vec<_> = (1..=128).map(LiteralValue::Integer).collect();
+        let mut definitions = vec![
+            Definition::Iri(S),
+            Definition::Iri(P),
+            Definition::Iri(DATATYPE),
+            Definition::LiteralRef(lexical, Form::Typed(2)),
+            Definition::Value(&zero),
+        ];
+        definitions.extend(dense.iter().map(Definition::Value));
+        let other_predicate = definitions.len() as u64;
+        definitions.push(Definition::Iri("https://example.org/other-predicate"));
+        let undeclared = definitions.len() as u64;
+        definitions.push(Definition::LiteralRef(
+            crate::v2::ValueName {
+                length: lexical.length + 1,
+                ..lexical
+            },
+            Form::Typed(2),
+        ));
+        writer
+            .write_term_batch(&definitions, 0, TermOrder::Arrival, 1)
+            .unwrap();
+        let missing = definitions.len() as u64;
+        let by_reference = Row::Quad([0, 1, 3], None);
+        let inline = Row::Quad([0, 1, 4], None);
+        let missing_match = Row::Quad([0, 1, missing], None);
+        let missing_other = Row::Quad([0, other_predicate, missing], None);
+        let missing_reference = Row::Quad([0, 1, undeclared], None);
+        let cases: [(&[Row], u64); 8] = [
+            (&[by_reference], 1),
+            (&[inline], 1),
+            (&[by_reference, missing_match], 1),
+            (&[missing_match, by_reference], 1),
+            (&[inline, missing_other], 1),
+            (&[inline], 3),
+            (&[inline], undeclared),
+            (&[missing_reference], 1),
+        ];
+        let first = writer.range.count().get() - 1;
+        for (rows, _) in cases {
+            writer
+                .write_row_batch(FrameType::Quads, rows, RowOrder::Unordered)
+                .unwrap();
+        }
+        for (offset, (_, predicate)) in cases.into_iter().enumerate() {
+            writer
+                .add_summary(&SegmentSummary {
+                    first_frame: first + offset as u64,
+                    frame_count: 1,
+                    value_range: Some(ValueRange {
+                        law: SummaryLaw::Candidate,
+                        predicate,
+                        min: SummaryBound::Integer(0),
+                        max: SummaryBound::Integer(0),
+                    }),
+                    membership: Some(Membership {
+                        law: SummaryLaw::Candidate,
+                        filter: summary::MembershipFilter::new(64, 1, [0; 8]).unwrap(),
+                    }),
+                })
+                .unwrap();
+        }
+        writer.add_commit().unwrap();
+        let file = writer.into_inner();
+        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+            panic!("a generation 2 file")
+        };
+        let by_reference_frame = graph
+            .frame_wire
+            .iter()
+            .find(|frame| frame.frame_type == Some(FrameType::Quads as u64))
+            .unwrap();
+        assert_eq!(by_reference_frame.fold, FrameFold::Folded);
+        assert!(
+            graph
+                .rdf
+                .terms()
+                .any(|term| { matches!(term, Term::Typed { lexical, .. } if lexical == text) })
+        );
+        let mut exact = ReadCapacity::default();
+        exact.payload.decoded_bytes_per_read = graph
+            .frame_wire
+            .iter()
+            .filter_map(|frame| frame.decoded_length)
+            .sum();
+        let ReadGraph::Second(graph) = read(&file, exact).unwrap() else {
+            panic!("the generation 2 file fits the exact decoded limit")
+        };
+        let claims: Vec<_> = graph
+            .summaries()
+            .iter()
+            .map(|evidence| [evidence.range_claim(), evidence.membership_claim()])
+            .collect();
+        let expected = [
+            (Contradicted, Unverified),
+            (Verified, Contradicted),
+            (Unverified, Unverified),
+            (Unverified, Unverified),
+            (Verified, Unverified),
+            (Contradicted, Contradicted),
+            (Unverified, Contradicted),
+            (Unverified, Unverified),
+        ]
+        .map(|(range, membership)| [Some(range), Some(membership)]);
+        assert_eq!(claims, expected);
+        let mut forward = Vec::new();
+        Stream::new(exact)
+            .feed(&file, |event| {
+                if let Event::Fold(frame) = event
+                    && frame.frame_type == Some(FrameType::Summary as u64)
+                {
+                    forward.push(frame.findings.summary_claims);
+                }
+            })
+            .unwrap();
+        assert_eq!(forward, expected);
+    }
+}

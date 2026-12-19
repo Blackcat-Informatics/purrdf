@@ -13,6 +13,14 @@ const CASES: &[(&str, &[&str])] = &[
         &["GTS dataset methods authenticate before publishing owned datasets"],
     ),
     (
+        "gts-summary.test.mjs",
+        &["selectGtsSummaries follows the frozen plans and refuses unreadable input"],
+    ),
+    (
+        "gts-substrings.test.mjs",
+        &["GTS substring batches preserve BigInt targets and typed host refusals"],
+    ),
+    (
         "reasoning-positive-host.test.mjs",
         &["positive world proofs preserve frozen native bytes and retained cause handles"],
     ),

@@ -552,27 +552,37 @@ impl<'a> FrameEnvelope<'a> {
                     registry,
                 )
             }
-            // A content value the segment's own registry does not assign.
-            FrameType::StringIndex | FrameType::SourceIndex => {
-                let refusal = self
-                    .content_value_refusal(kind as u64, registry)
-                    .filter(|value| !(value.above && registry.get() > REGISTRY_VERSION))?;
-                return Some(ReadFailure::Wire(WireError::new(
-                    MalformedReason::UnregisteredValue,
-                    refusal.offset,
-                )));
+            _ => return None,
+        };
+        Some(working_failure(kind, &checked.err()?))
+    }
+
+    /// The R11 check of a `summary`, `string_index` or `source_index` frame at
+    /// ordinary position `position` (P5-23a, P5-23d, P5-23g) over its content
+    /// record and verified decoded payload. A passing frame advances the
+    /// order held in `intervals`. Any other type passes unjudged.
+    pub(super) fn index_error(
+        &self,
+        kind: FrameType,
+        payload: &[u8],
+        position: u64,
+        registry: NonZeroU64,
+        intervals: &mut super::summary::Intervals,
+    ) -> Option<ReadFailure> {
+        let content = self.read_field(FrameField::Content);
+        let checked = match kind {
+            FrameType::Summary => {
+                super::summary::check(content, payload, position, registry, intervals)
+            }
+            FrameType::StringIndex => {
+                super::summary::check_string_index(content, payload, registry, intervals)
+            }
+            FrameType::SourceIndex => {
+                super::summary::check_source_index(content, payload, position, registry, intervals)
             }
             _ => return None,
         };
-        Some(match checked.err()? {
-            super::working::Working::Malformed(error) => ReadFailure::Wire(error),
-            super::working::Working::Later(offset) => {
-                ReadFailure::Content(super::ContentError::UnknownEnumeration {
-                    code: kind as u64,
-                    offset,
-                })
-            }
-        })
+        checked.err().map(|failure| working_failure(kind, &failure))
     }
 
     pub(super) fn commit_claim(
@@ -1017,4 +1027,17 @@ pub(super) fn check_content_shape(frame_type: u64, fields: Fields<'_>) -> Result
 fn read_commit_claim<'a>(fields: &mut Fields<'a>) -> Result<CommitClaim<'a>, WireError> {
     let (count, root) = fields.count_and_digest()?;
     Ok(CommitClaim { count, root })
+}
+
+/// The read failure of a content check that did not pass.
+fn working_failure(kind: FrameType, failure: &super::working::Working) -> ReadFailure {
+    match failure {
+        super::working::Working::Malformed(error) => ReadFailure::Wire(*error),
+        super::working::Working::Later(offset) => {
+            ReadFailure::Content(super::ContentError::UnknownEnumeration {
+                code: kind as u64,
+                offset: *offset,
+            })
+        }
+    }
 }

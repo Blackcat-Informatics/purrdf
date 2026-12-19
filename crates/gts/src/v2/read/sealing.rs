@@ -171,7 +171,7 @@ impl<'a> GraphReader<'a, '_> {
                         if kind == InnerKind::Terms {
                             self.observe_terms_frame(&mut checked, offset, segment)?;
                         } else {
-                            self.observe_rows(checked, offset, ordinal, segment)?;
+                            self.observe_rows(checked, None, (offset, ordinal), segment)?;
                         }
                     }
                     InnerKind::Bindings | InnerKind::Suppress => {

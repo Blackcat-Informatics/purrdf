@@ -150,6 +150,11 @@ import init, {
   version,
   xsdCanonicalLexical,
   xsdValueCompare,
+  selectGtsSummaries,
+  GtsSummaryPlan,
+  admitGtsSubstringRequests,
+  probeGtsSubstrings as probeGtsSubstringsNative,
+  GtsSubstringPlan,
   yamlSourceExport,
   yamlSourceReconstruct,
   YamlSourceCause,
@@ -159,6 +164,7 @@ import init, {
   flattenDocument,
   frameDocument,
 } from "./pkg/purrdf_wasm.js";
+import { captureGtsColumn } from "./pkg/purrdf_bytes.mjs";
 import {
   assertAsyncQueries,
   assertNotPoisoned,
@@ -1723,6 +1729,39 @@ export async function streamToDataset(quadStream) {
   return sink.finish();
 }
 
+function probeGtsSubstrings(
+  bytes, audience, coordinates, memberPresent, targetDigests, literalLengths,
+  literals, readLimits, maxRequests, maxMatches, maxLiteralBytes, heldKeyIds, heldAlgorithms,
+  heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+) {
+  assertNotPoisoned();
+  const [imageView, imageBytes] = captureGtsColumn(bytes, "Uint8Array");
+  const [coordinateView, coordinateCount] = captureGtsColumn(coordinates, "BigUint64Array");
+  const [memberView, memberCount] = captureGtsColumn(memberPresent, "Uint8Array");
+  const [digestView, digestCount] = captureGtsColumn(targetDigests, "Uint8Array");
+  const [lengthView, lengthCount] = captureGtsColumn(literalLengths, "Uint32Array");
+  const [literalView, literalBytes] = captureGtsColumn(literals, "Uint8Array");
+  admitGtsSubstringRequests(
+    BigInt(coordinateCount), BigInt(memberCount), BigInt(digestCount), BigInt(lengthCount),
+    maxRequests, maxMatches, BigInt(imageBytes), BigInt(literalBytes), readLimits, maxLiteralBytes,
+  );
+  let remaining = literalBytes;
+  for (let index = 0; index < lengthCount; index += 1) {
+    remaining -= lengthView[index];
+    if (remaining < 0) {
+      throw new Error("the substring literal lengths exceed the literal bytes");
+    }
+  }
+  if (remaining !== 0) {
+    throw new Error("the substring literal lengths leave unused bytes");
+  }
+  return probeGtsSubstringsNative(
+    imageView, audience, coordinateView, memberView, digestView, lengthView,
+    literalView, readLimits, maxRequests, maxMatches, heldKeyIds, heldAlgorithms,
+    heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  );
+}
+
 export {
   AuthenticatedGtsImportV1,
   GtsReadLimits,
@@ -1809,6 +1848,11 @@ export {
   version,
   xsdCanonicalLexical,
   xsdValueCompare,
+  selectGtsSummaries,
+  GtsSummaryPlan,
+  admitGtsSubstringRequests,
+  probeGtsSubstrings,
+  GtsSubstringPlan,
   yamlSourceExport,
   yamlSourceReconstruct,
   YamlSourceCause,

@@ -73,6 +73,8 @@ _GTS_EXPORTS = (
     "GtsBlobExportReport",
     "GtsExportResult",
     "gts_from_quads",
+    "select_gts_summaries",
+    "probe_gts_substrings",
     "gts_from_rdf12_bytes",
     "compile_gts_native",
     "compile_gts_with_report",

@@ -162,6 +162,8 @@ impl Segment {
             base_direct: &self.direct,
             direct: self.direct.continuation(),
             carrier: self.carrier.clone(),
+            summaries: self.summaries,
+            summary_store: crate::v2::summary::Store::after(&self.summary_store),
         })
     }
 

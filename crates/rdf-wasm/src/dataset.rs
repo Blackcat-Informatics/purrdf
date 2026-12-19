@@ -472,7 +472,7 @@ impl AuthenticatedGtsImportV1 {
 #[wasm_bindgen]
 #[derive(Clone, Copy, Debug)]
 pub struct GtsReadLimits {
-    inner: purrdf::gts::reader::GtsReadLimits,
+    pub(crate) inner: purrdf::gts::reader::GtsReadLimits,
 }
 
 #[wasm_bindgen]
