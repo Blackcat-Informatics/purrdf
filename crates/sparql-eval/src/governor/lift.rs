@@ -1164,7 +1164,7 @@ mod tests {
         let union = GraphPattern::union(plan.clone(), bgp());
         let before_last = ascend(&union, 0, lifted.clone());
         assert_eq!(before_last.bound(), SpineClass::Unknown);
-        assert!(before_last.rows().is_empty());
+        assert_eq!(&before_last.rows().rows[..], &[]);
         assert_eq!(
             before_last.barrier().map(NonMonotoneBarrier::operator),
             Some("Union")
