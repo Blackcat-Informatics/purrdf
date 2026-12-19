@@ -103,7 +103,10 @@ mod fixed_state;
 mod gts_substrings;
 mod gts_summary;
 pub use fixed_state::FixedState;
-pub use gts_substrings::{GtsSubstringPlan, admit_gts_substring_requests, probe_gts_substrings};
+pub use gts_substrings::{
+    GtsJoinedSubstringResult, GtsSubstringPlan, admit_gts_joined_substring_requests,
+    admit_gts_substring_requests, probe_gts_substrings, search_gts_joined_substrings,
+};
 pub use gts_summary::{GtsSummaryPlan, select_gts_summaries};
 pub mod geo;
 #[doc(hidden)]

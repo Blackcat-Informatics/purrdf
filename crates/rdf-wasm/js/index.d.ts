@@ -4000,3 +4000,65 @@ export function probeGtsSubstrings(
   heldPublicKeyLengths: Uint32Array,
   trustedKeyIds: Uint8Array,
 ): GtsSubstringPlan[];
+
+/** An owned search result for one ordered stream of exact GTS occurrences. */
+export class GtsJoinedSubstringResult {
+  private constructor();
+  free(): void;
+  readonly coverage: "scanned" | "incomplete";
+  readonly bodyBytes: bigint;
+  readonly matches: bigint[];
+}
+
+/**
+ * Check joined substring column counts and transfer sizes before copying.
+ * The count of occurrence rows is also checked against the read's item limit.
+ */
+export function admitGtsJoinedSubstringRequests(
+  coordinates: bigint,
+  memberPresent: bigint,
+  targetDigests: bigint,
+  occurrenceCounts: bigint,
+  literalLengths: bigint,
+  maxRequests: bigint,
+  maxMatches: bigint,
+  encodedBytes: bigint,
+  literalBytes: bigint,
+  readLimits: GtsReadLimits,
+  maxLiteralBytes: bigint,
+): void;
+
+/**
+ * Search caller-ordered streams on one immutable GTS read. Each occurrence
+ * has four coordinates in order (segment, position, member, decoded length),
+ * one member flag and one 32-byte digest. Set the flag to one for a verified
+ * pack member and to zero for a standalone frame. The occurrence counts and
+ * literal lengths partition the respective columns into one stream and one
+ * literal per request. Repeating an occurrence repeats its bytes in the
+ * logical stream. A missing occurrence yields incomplete coverage and no
+ * offsets. The package admits dimensions and encoded and literal transfer
+ * sizes before copying. The read item limit bounds all occurrence rows and
+ * the total decoded byte limit bounds cumulative exact scans. Exceeding a
+ * limit throws without a partial batch. Free each result after consuming it.
+ * The key columns use the same layout as `selectGtsSummaries` and their
+ * dimensions and public key lengths are checked before copying.
+ */
+export function searchGtsJoinedSubstrings(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  coordinates: BigUint64Array,
+  memberPresent: Uint8Array,
+  targetDigests: Uint8Array,
+  occurrenceCounts: Uint32Array,
+  literalLengths: Uint32Array,
+  literals: Uint8Array,
+  readLimits: GtsReadLimits,
+  maxRequests: bigint,
+  maxMatches: bigint,
+  maxLiteralBytes: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsJoinedSubstringResult[];
