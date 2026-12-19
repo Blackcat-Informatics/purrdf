@@ -202,7 +202,7 @@ impl<'a> StatementSourceRead<'a> {
 }
 
 impl StatementSourceProbe {
-    fn key(
+    pub(super) fn key(
         self,
         fold: &RdfFold,
         segment: u64,

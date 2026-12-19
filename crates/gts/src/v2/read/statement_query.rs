@@ -7,7 +7,6 @@ use core::ops::Range;
 use std::collections::TryReserveError;
 
 use super::binding_sources::SourceIndexRead;
-use super::statement_sources::StatementSourceRead;
 use super::{InitialReadEvidence, SelectionCapture, read_with_observations};
 use crate::FastSet;
 use crate::v2::fields::push;
@@ -131,8 +130,7 @@ impl StatementMatches<'_> {
 
 /// Resolved statement rows and signed index evidence for one immutable image.
 pub struct StatementQueryRead<'a> {
-    audience: &'a [u8],
-    sources: StatementSourceRead<'a>,
+    sources: SourceIndexRead<'a>,
     rows: StatementRows,
     fold: RdfFold,
 }
@@ -185,16 +183,15 @@ impl<'a> StatementQueryRead<'a> {
         {
             row.hidden = graph.references.visible.hides_line(row.line);
         }
-        let sources = StatementSourceRead(SourceIndexRead::from_evidence(
+        let sources = SourceIndexRead::from_evidence(
             audience,
             limits,
             graph
                 .source_indexes
                 .take()
                 .map_or_else(Vec::new, |(_, entries)| entries),
-        ));
+        );
         Ok(Some(Self {
-            audience,
             sources,
             rows,
             fold: graph.rdf,
@@ -218,15 +215,13 @@ impl<'a> StatementQueryRead<'a> {
         let probes = query.pattern.probes();
         let mut bindings = RowRanges::all(&self.rows.bindings).map_err(query_allocation)?;
         let mut annotations = RowRanges::all(&self.rows.annotations).map_err(query_allocation)?;
-        for index in self.sources.indexes(self.audience) {
+        for evidence in self.sources.entries() {
             for probe in probes.into_iter().flatten() {
-                let plan = self.sources.select(
-                    index,
-                    self.audience,
-                    query.operands,
-                    probe,
+                let plan = self.sources.select_retained(
+                    evidence,
                     query.payload_limit,
                     query.location_limit,
+                    |segment, limits| probe.key(query.operands, segment, limits),
                 )?;
                 if plan.decision == SourceDecision::Restrict {
                     let candidates = if matches!(probe, StatementSourceProbe::Component { .. }) {
@@ -235,7 +230,7 @@ impl<'a> StatementQueryRead<'a> {
                         &mut annotations
                     };
                     candidates
-                        .intersect(index, &plan.locations)
+                        .intersect(evidence.index(), &plan.locations)
                         .map_err(query_allocation)?;
                 }
             }

@@ -1443,14 +1443,14 @@ fn statement_selection_intersects_one_row_and_preserves_duplicate_occurrences() 
     )
     .unwrap()
     .unwrap();
-    let select = |components| {
+    let select = |components, annotation_predicate, annotation_object| {
         source
             .select(StatementQuery {
                 operands: &operands,
                 pattern: StatementPattern {
                     components,
-                    annotation_predicate: Some(predicate),
-                    annotation_object: Some(object),
+                    annotation_predicate: Some(annotation_predicate),
+                    annotation_object: Some(annotation_object),
                 },
                 include_hidden: false,
                 payload_limit: u64::MAX,
@@ -1458,7 +1458,8 @@ fn statement_selection_intersects_one_row_and_preserves_duplicate_occurrences() 
             })
             .unwrap()
     };
-    let selected = select([Some(subject), Some(predicate), Some(object)]);
+    let components = [Some(subject), Some(predicate), Some(object)];
+    let selected = select(components, predicate, object);
     let [first, annotation, duplicate, repeated_annotation] = selected.rows() else {
         panic!("two physical copies each of the matching binding and joined annotation");
     };
@@ -1467,9 +1468,16 @@ fn statement_selection_intersects_one_row_and_preserves_duplicate_occurrences() 
     assert_ne!(first.location, duplicate.location);
     assert_ne!(annotation.location, repeated_annotation.location);
     assert_eq!(
-        select([Some(subject), Some(predicate), Some(other)]).rows(),
+        select(
+            [Some(subject), Some(predicate), Some(other)],
+            predicate,
+            object
+        )
+        .rows(),
         []
     );
+    assert!(select(components, other, object).rows().is_empty());
+    assert!(select(components, predicate, other).rows().is_empty());
     let ReadGraph::Second(graph) = read(&image, ReadCapacity::default()).unwrap() else {
         panic!("the writer emits a generation two file");
     };
@@ -1507,6 +1515,10 @@ fn statement_source_operands_admit_exact_capacity_and_keep_handles_after_refusal
         Err(SourceTermsError::Utf8(_))
     ));
     let first = terms.add_iri(b"urn:s").unwrap();
+    assert!(matches!(
+        terms.add_blank(7, b"x"),
+        Err(SourceTermsError::Capacity(_))
+    ));
     let second = terms.add_blank(7, b"").unwrap();
     assert!(matches!(
         terms.add_blank(8, b""),

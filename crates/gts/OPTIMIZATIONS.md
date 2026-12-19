@@ -85,8 +85,9 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   comparison and selection share tuple encoders. Suppression tuples stream
   into the digest and the same encoder measures their decoded charge.
   A prepared statement read retains admitted reifier and annotation
-  occurrences and their suppression verdicts. Each selection locates signed
-  postings in physical row order and intersects only the covered ranges.
+  occurrences and their suppression verdicts. Each selection walks the
+  retained directory once, reads signed postings in physical row order and
+  intersects only the covered ranges.
   The exact matcher visits the remaining occurrences, including gaps in
   coverage, and joins by resolved reifier. Visible selection discards
   suppressed rows before the join. Whole selection keeps their original

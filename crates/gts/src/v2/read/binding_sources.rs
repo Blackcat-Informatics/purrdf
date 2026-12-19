@@ -335,6 +335,20 @@ impl<'a> SourceIndexRead<'a> {
         let Some(entry) = self.entry(index, audience) else {
             return Ok(SourcePlan::FULL_SCAN);
         };
+        self.select_retained(entry, payload_limit, location_limit, key)
+    }
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "preserve the native allocation failure"
+    )]
+    pub(super) fn select_retained<K: Into<SourceKey>>(
+        &self,
+        entry: &SourceEvidence<'a>,
+        payload_limit: u64,
+        location_limit: u64,
+        key: impl FnOnce(u64, ReadLimits) -> Result<Option<K>, TryReserveError>,
+    ) -> Result<SourcePlan, ReadError> {
         let Some(payload) = entry
             .verified
             .as_deref()
@@ -342,7 +356,7 @@ impl<'a> SourceIndexRead<'a> {
         else {
             return Ok(SourcePlan::FULL_SCAN);
         };
-        let Some(key) = key(index.segment, self.limits).map_err(|error| ReadError {
+        let Some(key) = key(entry.index.segment, self.limits).map_err(|error| ReadError {
             offset: entry.offset,
             failure: error.into(),
         })?
@@ -443,6 +457,10 @@ impl SourceIndexEntry {
 }
 
 impl<'a> SourceEvidence<'a> {
+    pub(super) const fn index(&self) -> SourceIndexEntry {
+        self.index
+    }
+
     pub(in crate::v2) const fn new(
         index: SourceIndexEntry,
         offset: usize,
