@@ -3656,6 +3656,107 @@ fn suppression_source_probes_select_the_frozen_entries() {
     assert_eq!(scan.decision, SourceDecision::Scan);
 }
 
+/// The frozen typed value index restricts an authenticated signed range.
+#[test]
+fn typed_value_source_probes_select_the_frozen_range() {
+    use TypedValue::{Integer, Time, Unsigned};
+    use purrdf_gts::v2::{
+        HeldKey, SignatureInputs, SourceDecision, TypedValue, TypedValueSourceRead,
+    };
+    use purrdf_hash::hex::{decode, decode_32};
+
+    let data = json::read(include_str!("fixtures/v2/P5/source-index.json")).unwrap();
+    let case = data["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["label"].as_str() == Some("all-families"))
+        .unwrap();
+    let author = &case["read"]["held_keys"][0];
+    let key_id = decode_32(author[0].as_str().unwrap()).unwrap();
+    let public_key = decode(author[2].as_str().unwrap()).unwrap();
+    let signatures = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            key_id,
+            algorithm: author[1].as_u64().unwrap(),
+            public_key: &public_key,
+        }],
+    );
+    let audience = b"example";
+    let sources = TypedValueSourceRead::read(
+        SOURCE_ALL,
+        ReadLimits::default(),
+        &signatures,
+        None,
+        audience,
+    )
+    .unwrap();
+    let index = sources.indexes(audience).next().unwrap();
+    assert_eq!(index.position + 1, 14);
+    for frozen in case["result"]["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|plan| plan["item"].as_u64() == Some(index.position + 1))
+    {
+        let expected = &frozen["plan"];
+        let range = [0, 1].map(|i| {
+            let endpoint = &frozen["test"][i];
+            assert_eq!(endpoint[0].as_u64(), Some(3));
+            Integer(i128::from(endpoint[1].as_i64().unwrap()))
+        });
+        let plan = sources.select(index, audience, range, u64::MAX, 1).unwrap();
+        assert_eq!(plan.decision, SourceDecision::Restrict);
+        assert_eq!(plan.signer, Some(key_id));
+        assert_eq!(
+            plan.index_id,
+            Some(decode_32(expected[4][1].as_str().unwrap()).unwrap())
+        );
+        assert_eq!(plan.first_frame, expected[1].as_u64().unwrap());
+        assert_eq!(plan.frame_count, expected[2].as_u64().unwrap());
+        assert!(
+            plan.locations.iter().copied().eq(expected[3]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|pair| [pair[0].as_u64().unwrap(), pair[1].as_u64().unwrap()]))
+        );
+    }
+
+    let plan = |range, locations| {
+        sources
+            .select(index, audience, range, u64::MAX, locations)
+            .unwrap()
+    };
+    assert_eq!(plan([Integer(7); 2], 1).locations, [[0, 5]]);
+    assert!(plan([Integer(8); 2], 1).locations.is_empty());
+    assert_eq!(plan([Integer(7); 2], 0).decision, SourceDecision::Scan);
+    let max_integer = i128::from(u64::MAX);
+    let last_time = Time {
+        seconds: 253_402_300_799,
+        nanoseconds: 999_999_999,
+    };
+    for valid in [[Integer(max_integer); 2], [last_time; 2]] {
+        assert_eq!(plan(valid, 1).decision, SourceDecision::Restrict);
+    }
+    for invalid in [
+        [Integer(8), Integer(7)],
+        [Integer(7), Unsigned(7)],
+        [Integer(max_integer + 1); 2],
+        [Time {
+            seconds: 253_402_300_800,
+            nanoseconds: 999_999_999,
+        }; 2],
+        [Time {
+            seconds: 253_402_300_799,
+            nanoseconds: 1_000_000_000,
+        }; 2],
+    ] {
+        assert_eq!(plan(invalid, 1).decision, SourceDecision::Scan);
+    }
+}
+
 /// The frozen adjacency index preserves the four dense ordinals and indexes
 /// projected reifier bindings and annotations along with ordinary quads.
 #[test]

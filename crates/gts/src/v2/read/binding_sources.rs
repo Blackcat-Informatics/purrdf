@@ -11,7 +11,7 @@ use super::{FrameSignatures, InitialReadEvidence, SelectionCapture, read_with_ob
 use crate::v2::fields::Fields;
 use crate::v2::sealing::SealingInputs;
 use crate::v2::summary::{
-    ParentDefinition, authorize_prefixes, binding_referent_key, binding_term_key,
+    ParentDefinition, SourceKey, authorize_prefixes, binding_referent_key, binding_term_key,
     external_term_digests, source_locations,
 };
 use crate::v2::{
@@ -276,13 +276,13 @@ impl<'a> SourceIndexRead<'a> {
         clippy::result_large_err,
         reason = "preserve the native allocation failure"
     )]
-    pub(super) fn select(
+    pub(super) fn select<K: Into<SourceKey>>(
         &self,
         index: SourceIndexEntry,
         audience: &[u8],
         payload_limit: u64,
         location_limit: u64,
-        key: impl FnOnce(u64, ReadLimits) -> Result<Option<Digest>, TryReserveError>,
+        key: impl FnOnce(u64, ReadLimits) -> Result<Option<K>, TryReserveError>,
     ) -> Result<SourcePlan, ReadError> {
         let Some(entry) = self.entry(index, audience) else {
             return Ok(SourcePlan::FULL_SCAN);
@@ -301,7 +301,7 @@ impl<'a> SourceIndexRead<'a> {
             return Ok(SourcePlan::FULL_SCAN);
         };
         let Some(locations) =
-            source_locations(payload, &key, location_limit).map_err(|error| ReadError {
+            source_locations(payload, key.into(), location_limit).map_err(|error| ReadError {
                 offset: entry.offset,
                 failure: error.into(),
             })?

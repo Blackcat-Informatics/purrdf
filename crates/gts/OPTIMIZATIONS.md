@@ -63,10 +63,10 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   nothing. A frame decided at the end of the input resolves its term
   identifiers through the settled prefix, so no definition is copied.
 - **Source selection from a whole read.** The binding, statement, suppression,
-  adjacency and dictionary selectors retain one directory entry per admitted
-  index of the selected family and borrow its verified posting payload from
-  the immutable image. Probes select
-  occurrences without reading source frame bodies or checking signatures again.
+  adjacency, dictionary and typed value selectors retain one directory entry
+  per admitted index of the selected family and borrow its verified posting
+  payload from the immutable image. Probes select occurrences without reading
+  source frame bodies or checking signatures again.
   External term probes admit each reachable definition once against the
   decoded size and nesting limits, including terms shared across query
   fields. The digest walk reuses
@@ -80,6 +80,9 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   mappings and the terms reachable from them within the decoded read budget.
   The walk visits each parent identity once, keeps its physical aliases, and
   charges each posting lookup against the shared payload limit.
+  Typed value probes admit the encoded range before deriving ordered keys.
+  Selection includes residual definitions and keeps octet digests as candidates
+  for exact byte comparison.
   A verified claim with no qualifying signature can prioritize those
   locations. A sealed,
   unverified or unavailable comparison leaves the full interval eligible for

@@ -89,6 +89,7 @@ pub use read::statement_sources::{
 };
 pub use read::summary_read::{SummaryGraphQuery, SummaryGraphScan, SummaryRead, SummaryScanError};
 pub use read::suppression_sources::SuppressionSourceRead;
+pub use read::typed_value_sources::TypedValueSourceRead;
 pub use read::{
     BlobEntry, BudgetResource, BundleCheck, BundleWriteProblem, DetectionCapacity, ExternalBlob,
     FileEnd, FileFinding, FrameRecordFinding, FrameRecordParts, FrameSignatures, FrameWireFindings,

@@ -44,10 +44,10 @@ pub(super) use evidence::{EvidenceEntries, MembershipPayload};
 pub use evidence::{SummaryEvidence, SummaryPlan, SummarySelection, SummaryTest, select_summaries};
 pub use filter::{MembershipFilter, TermKey, TermKeyForm};
 pub(super) use source_compare::{
-    AdjacencyKey, Mark, ParentCapture, ParentDefinition, Source, StatementKey,
+    AdjacencyKey, Mark, ParentCapture, ParentDefinition, Source, SourceKey, StatementKey,
     claim as source_claim, compare_source_index, compare_source_index_with_parents,
     component_source_key, definition_source_key, external_term_digests, probe_suppression_key,
-    reference_source, source_locations, term_marks,
+    reference_source, source_locations, term_marks, typed_source_key,
 };
 pub use source_compare::{binding_referent_key, binding_term_key, blob_declaration_key};
 pub(super) use source_index::{check as check_source_index, head_length, head_length_wide};

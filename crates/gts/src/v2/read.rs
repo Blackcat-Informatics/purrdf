@@ -68,6 +68,7 @@ pub(super) mod statement_sources;
 pub(super) mod substrings;
 pub(super) mod summary_read;
 pub(super) mod suppression_sources;
+pub(super) mod typed_value_sources;
 mod work;
 
 pub use substrings::{

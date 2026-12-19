@@ -18,18 +18,20 @@ use purrdf_hash::sha2::Sha256;
 use purrdf_iri::vocab::rdf;
 use purrdf_lex::cbor::head;
 
-use super::Typed;
 use super::compare::ComparisonError::Unavailable;
 use super::compare::{ComparisonError, Digests, Store, SummaryClaim};
 use super::filter::TermKey;
 use super::source_index::TYPED_VALUE;
+use super::{NANOSECONDS, SECONDS, Typed};
 use crate::v2::fields::Fields;
 use crate::v2::rdf::dictionary::DictionaryPrefix;
 use crate::v2::rdf::{
     Line, LiteralValue, RdfFold, RowDisposition, RowScope, SegmentDictionary, Term, TermId,
 };
 use crate::v2::references::{Binding, LocalTerms, Referent, Suppression};
-use crate::v2::{DIGEST_LENGTH, FrameType, NESTING_LIMIT, ReadFailure, ReadLimits, Row};
+use crate::v2::{
+    DIGEST_LENGTH, FrameType, NESTING_LIMIT, ReadFailure, ReadLimits, Row, TypedValue,
+};
 use crate::{FastMap, FastSet};
 
 const BINDING: u64 = 1;
@@ -836,6 +838,79 @@ fn ordered_key(value: Typed, octets: Option<&[u8]>) -> Option<[u8; 17]> {
     Some(key)
 }
 
+/// A verified source payload test after encoding its query terms.
+pub(in crate::v2) enum SourceKey {
+    Digest([u8; DIGEST_LENGTH]),
+    TypedRange { first: [u8; 17], last: [u8; 17] },
+}
+
+impl From<[u8; DIGEST_LENGTH]> for SourceKey {
+    fn from(digest: [u8; DIGEST_LENGTH]) -> Self {
+        Self::Digest(digest)
+    }
+}
+
+/// Encode an admitted P5 typed range under the P7 decoded test ceiling.
+pub(in crate::v2) fn typed_source_key(
+    [lower, upper]: [TypedValue<'_>; 2],
+    limits: ReadLimits,
+) -> Option<SourceKey> {
+    let first = Typed::of(lower);
+    let last = Typed::of(upper);
+    // Charge [lower, upper], including its array head.
+    let encoded = 1 + typed_value_bytes(lower)? + typed_value_bytes(upper)?;
+    if encoded > u128::from(limits.second_generation.payload.decoded_bytes_per_frame)
+        || first.kind() != last.kind()
+        || first > last
+    {
+        return None;
+    }
+    if let TypedValue::Octets(bytes) = lower {
+        let TypedValue::Octets(other) = upper else {
+            return None;
+        };
+        if bytes != other {
+            return None;
+        }
+        let key = ordered_key(first, Some(bytes))?;
+        return Some(SourceKey::TypedRange {
+            first: key,
+            last: key,
+        });
+    }
+    Some(SourceKey::TypedRange {
+        first: ordered_key(first, None)?,
+        last: ordered_key(last, None)?,
+    })
+}
+
+fn typed_value_bytes(value: TypedValue<'_>) -> Option<u128> {
+    let unsigned = |value| head::head_len(value) as u128;
+    let signed = |value| {
+        u64::try_from(if value < 0 { !value } else { value })
+            .ok()
+            .map(unsigned)
+    };
+    // Every value record has a one-byte array head and a one-byte kind.
+    let body = match value {
+        TypedValue::Boolean(_) => 1,
+        TypedValue::Unsigned(value) => unsigned(value),
+        TypedValue::Integer(value) => signed(value)?,
+        TypedValue::Time {
+            seconds,
+            nanoseconds,
+        } => {
+            let (seconds, nanoseconds) = (i128::from(seconds), u64::from(nanoseconds));
+            if !((SECONDS.0..=SECONDS.1).contains(&seconds) && nanoseconds < NANOSECONDS) {
+                return None;
+            }
+            signed(seconds)? + unsigned(nanoseconds)
+        }
+        TypedValue::Octets(bytes) => unsigned(bytes.len() as u64) + bytes.len() as u128,
+    };
+    Some(2 + body)
+}
+
 /// The postings an admitted `source_index` payload states, sorted, or `None`
 /// when a group cannot be expanded.
 fn stated(payload: &[u8]) -> Comparison<Vec<Posting>> {
@@ -889,17 +964,30 @@ fn walk_postings(
     fields.finish().map_err(|_| Unavailable)
 }
 
-/// Select the matching and residual locations of a verified digest-key payload.
+/// Select the matching and residual locations of a verified source payload.
 pub(in crate::v2) fn source_locations(
     payload: &[u8],
-    key: &[u8; DIGEST_LENGTH],
+    key: SourceKey,
     limit: u64,
 ) -> Result<Option<Vec<[u64; 2]>>, TryReserveError> {
-    let residual = tuple_key(&[]);
+    let digest_residual;
+    let residual: &[u8] = match key {
+        SourceKey::Digest(_) => {
+            digest_residual = tuple_key(&[]);
+            &digest_residual
+        }
+        SourceKey::TypedRange { .. } => &[0; 17],
+    };
     let mut locations = FastSet::default();
     match walk_postings(payload, |posting, position, ordinal| {
+        let selected = match &key {
+            SourceKey::Digest(key) => posting == key,
+            SourceKey::TypedRange { first, last } => {
+                first.as_slice() <= posting && posting <= last.as_slice()
+            }
+        };
         let location = [position, ordinal];
-        if (posting == key || posting == residual) && !locations.contains(&location) {
+        if (selected || posting == residual) && !locations.contains(&location) {
             if locations.len() as u64 >= limit {
                 return Err(Unavailable);
             }

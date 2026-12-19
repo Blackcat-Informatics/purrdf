@@ -41,7 +41,7 @@ impl ParentWalk<'_> {
                 return Ok(None);
             };
             remaining = after_lookup;
-            let Some(candidates) = source_locations(self.payload, &key, self.location_limit)?
+            let Some(candidates) = source_locations(self.payload, key.into(), self.location_limit)?
             else {
                 return Ok(None);
             };

@@ -597,12 +597,50 @@ mod tests {
     /// contributes, as 17 zero bytes. A tag 5 definition contributes
     /// nothing, so stating it is a false claim.
     #[test]
-    fn only_a_tag_seven_definition_has_the_typed_residual() {
+    fn typed_value_source_selection_preserves_the_tag_seven_residual() {
+        use crate::v2::{
+            ReadLimits, SignatureInputs, SourceDecision, TypedValue, TypedValueSourceRead,
+        };
+
         let terms = segment().terms;
         let typed = SourceIndexFamily::TypedValue;
         let stated = |ordinal: u64| vec![group(vec![0; 17], terms, &[ordinal])];
-        assert_eq!(judged(segment(), typed, stated(4)), VERIFIED);
+        let file = indexed_segment(segment(), typed, stated(4));
+        assert_eq!(source_claim(&file), VERIFIED);
         assert_eq!(judged(segment(), typed, stated(3)), CONTRADICTED);
+
+        let audience = b"example";
+        let sources = TypedValueSourceRead::read(
+            &file,
+            ReadLimits::default(),
+            &SignatureInputs::default(),
+            None,
+            audience,
+        )
+        .unwrap();
+        let index = sources.indexes(audience).next().unwrap();
+        let octets = TypedValue::Octets(b"octets held by a value");
+        let plan = sources
+            .select(index, audience, [octets; 2], u64::MAX, 1)
+            .unwrap();
+        assert_eq!(
+            (plan.decision, plan.locations),
+            (SourceDecision::Order, vec![[terms, 4]])
+        );
+        let plan = sources
+            .select(
+                index,
+                audience,
+                [octets, TypedValue::Octets(b"other")],
+                u64::MAX,
+                1,
+            )
+            .unwrap();
+        assert_eq!(plan.decision, SourceDecision::Scan);
+        let plan = sources
+            .select(index, audience, [octets; 2], u64::MAX, 0)
+            .unwrap();
+        assert_eq!(plan.decision, SourceDecision::Scan);
     }
 
     /// Protects P5-23c: a summary membership over a row that uses a tag 5
