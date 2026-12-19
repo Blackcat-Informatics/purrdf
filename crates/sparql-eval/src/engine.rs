@@ -5816,7 +5816,8 @@ impl std::fmt::Display for EvaluationFailure {
 impl std::error::Error for EvaluationFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Diagnostic(_) | Self::RetainedDiagnostic(_) => None,
+            Self::Diagnostic(error) => Some(error),
+            Self::RetainedDiagnostic(error) => Some(error.diagnostic()),
             Self::Evaluation(error) => Some(error),
         }
     }
@@ -11261,13 +11262,14 @@ mod tests {
         let admitted = memory.admitted_bytes();
         let failure = admit_structure_with_memory::<true>(&invalid, &mut memory)
             .expect_err("malformed predicate");
+        let validation = std::error::Error::source(&failure)
+            .and_then(std::error::Error::source)
+            .and_then(<dyn std::error::Error>::downcast_ref::<ValidationError>);
+        assert!(matches!(validation, Some(ValidationError::Iri(_))));
         let EvaluationFailure::RetainedDiagnostic(report) = failure else {
             panic!("validation failure must retain its diagnostic");
         };
         assert_eq!(report.code, "native-sparql-algebra");
-        let validation = std::error::Error::source(report.diagnostic())
-            .and_then(<dyn std::error::Error>::downcast_ref::<ValidationError>);
-        assert!(matches!(validation, Some(ValidationError::Iri(_))));
         assert_eq!(memory.admitted_bytes(), admitted);
         assert!(ledger.live.load(Ordering::Relaxed) > base);
         drop(report);

@@ -469,8 +469,13 @@ impl Workspace {
                             item.impl_token.span.byte_range().start,
                         ))
                     {
-                        self.errors_seen
-                            .impl_block(context.package, place.file, item);
+                        self.errors_seen.impl_block(
+                            context.package,
+                            place.module,
+                            place.file,
+                            place.source,
+                            item,
+                        );
                     }
                     self.walk_impl(context, place, item);
                 }
@@ -487,6 +492,7 @@ impl Workspace {
                             context.package,
                             place.module,
                             place.file,
+                            place.source,
                             item,
                         );
                     }
@@ -820,6 +826,19 @@ impl Workspace {
     fn resolve_written(&self, module: &str, written: &[String]) -> Option<String> {
         let absolute = self.absolutise(module, written)?;
         self.resolve(&absolute)
+    }
+
+    /// Resolve an error type, retaining the written qualification for a type
+    /// defined by an item macro whose generated declaration is absent.
+    pub(crate) fn error_owner(&self, module: &str, written: &[String]) -> Option<String> {
+        let local = format!("{module}::{}", written.join("::"));
+        self.resolve_written(module, written)
+            .or_else(|| self.resolve(&local))
+            .or_else(|| match written.first()?.as_str() {
+                "crate" | "self" | "super" => self.absolutise(module, written),
+                first if self.crates.contains(first) => self.absolutise(module, written),
+                _ => Some(local),
+            })
     }
 
     /// The absolute form of a path written inside `module`.

@@ -1,30 +1,32 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The error-inspection gate: every shipping type that implements
-//! `std::error::Error` also implements `purrdf_hash::error::StructuredError`,
-//! so a consumer records its variant and fields without rendering it.
+//! The error-inspection gate pairs shipping `std::error::Error` declarations
+//! with `purrdf_hash::error::StructuredError` declarations for the same target.
 //!
 //! The scan reads shipping library, binary and build-script source reached
-//! through `mod` declarations, as the rest of the census does. It matches an
-//! error to its inspection by package and type name. A type counts as an error
+//! through `mod` declarations. It resolves the target's path and distinguishes
+//! concrete generic arguments. A generic inspection may require additional
+//! bounds on its payload. A type counts as an error
 //! when an `impl Error for T` block names it, or when `error_source!`,
 //! `error_sources!` or `message_error!` declare it. The shared message macro
 //! also implements inspection. The scan recognizes direct inspection impls
-//! and item macros with an inspection impl in their expansion and an
-//! unqualified invocation after their definition in the same source module.
+//! and local item macros whose matcher binds the target of an inspection impl.
 //!
 //! Development and host tooling packages ([`TOOLING`]) are outside the gate.
 //!
 //! `error-inspection-exempt.txt` lists the types that do not yet have an
-//! implementation, one `package::Type` per line, with `#` comments. An entry
+//! implementation, one package-qualified type path per line. An entry
 //! naming a type that is no longer an error, or that is inspected, fails the
 //! gate, so the list only shrinks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::TokenStream;
+use proc_macro2::TokenTree::{Group, Ident, Punct};
+use syn::parse::{ParseStream, Parser};
+use syn::spanned::Spanned;
 
 use crate::source::{Disk, Tree, Workspace};
 
@@ -49,27 +51,39 @@ const DECLARING_MACROS: &[&str] = &["error_source", "error_sources"];
 /// The macro that defines error structs and enums inside its invocation.
 const DEFINING_MACRO: &str = "message_error";
 
-/// Where an error type is declared.
+/// A shipping declaration to resolve after the workspace walk.
 #[derive(Debug, Clone)]
-pub(crate) struct Site {
-    /// The repository-relative file.
+struct Declaration {
+    package: String,
+    module: String,
     file: String,
+    path: Vec<String>,
+    arguments: String,
+    error: bool,
+    inspection: bool,
 }
 
 /// Error declarations and inspection implementations seen in shipping source.
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
-    /// Every error type, by `(package, type name)`, with each declaration.
-    errors: BTreeMap<(String, String), Vec<Site>>,
-    /// How many inspection implementations each `(package, type name)` has.
-    inspected: BTreeMap<(String, String), usize>,
+    declarations: Vec<Declaration>,
     /// The latest local definition of each macro, by package, module, file and name.
-    inspector_macros: BTreeMap<(String, String, String, String), bool>,
+    inspector_macros: BTreeMap<(String, String, String, String), Option<Inspector>>,
 }
 
 impl Facts {
     /// Record an `impl` block.
-    pub(crate) fn impl_block(&mut self, package: &str, file: &str, item: &syn::ItemImpl) {
+    pub(crate) fn impl_block(
+        &mut self,
+        package: &str,
+        module: &str,
+        file: &str,
+        source: &str,
+        item: &syn::ItemImpl,
+    ) {
+        if TOOLING.contains(&package) {
+            return;
+        }
         let Some((path, _)) = &item.trait_ else {
             return;
         };
@@ -79,15 +93,23 @@ impl Facts {
         let syn::Type::Path(owner) = item.self_ty.as_ref() else {
             return;
         };
-        let Some(owner) = owner.path.segments.last() else {
+        let (error, inspection) = match trait_name.ident.to_string().as_str() {
+            "Error" => (true, false),
+            "StructuredError" => (false, true),
+            _ => return,
+        };
+        let Some((path, arguments)) = type_target(&owner.path, source, &item.generics) else {
             return;
         };
-        let key = (package.to_owned(), owner.ident.to_string());
-        match trait_name.ident.to_string().as_str() {
-            "Error" => self.declare(key, file),
-            "StructuredError" => *self.inspected.entry(key).or_default() += 1,
-            _ => {}
-        }
+        self.declarations.push(Declaration {
+            package: package.to_owned(),
+            module: module.to_owned(),
+            file: file.to_owned(),
+            path,
+            arguments,
+            error,
+            inspection,
+        });
     }
 
     /// Record an item macro: a definition or an invocation.
@@ -96,8 +118,12 @@ impl Facts {
         package: &str,
         module: &str,
         file: &str,
+        source: &str,
         item: &syn::ItemMacro,
     ) {
+        if TOOLING.contains(&package) {
+            return;
+        }
         let Some(name) = item.mac.path.segments.last().map(|s| s.ident.to_string()) else {
             return;
         };
@@ -106,130 +132,208 @@ impl Facts {
             if let Some(defined) = &item.ident {
                 self.inspector_macros.insert(
                     macro_key(defined.to_string()),
-                    expands_inspection(&item.mac.tokens),
+                    Inspector::from_definition(&item.mac.tokens),
                 );
             }
             return;
         }
-        if DECLARING_MACROS.contains(&name.as_str()) {
-            if let Some(owner) = leading_path_name(&item.mac.tokens) {
-                self.declare((package.to_owned(), owner), file);
-            }
-        } else if name == DEFINING_MACRO {
+        let mut record = |path, arguments, error, inspection| {
+            self.declarations.push(Declaration {
+                package: package.to_owned(),
+                module: module.to_owned(),
+                file: file.to_owned(),
+                path,
+                arguments,
+                error,
+                inspection,
+            });
+        };
+        if name == DEFINING_MACRO {
+            let path = &item.mac.path.segments;
+            let shared = path.len() == 2 && path[0].ident == "purrdf_lex";
             for owner in defined_types(&item.mac.tokens) {
-                let key = (package.to_owned(), owner);
-                self.declare(key.clone(), file);
-                let path = &item.mac.path.segments;
-                if path.len() == 2 && path[0].ident == "purrdf_lex" {
-                    *self.inspected.entry(key).or_default() += 1;
+                record(vec![owner], String::new(), true, shared);
+            }
+        } else {
+            let error = DECLARING_MACROS.contains(&name.as_str());
+            let owner = if error {
+                Inspector::default().target(&item.mac.tokens)
+            } else if item.mac.path.segments.len() == 1 {
+                self.inspector_macros
+                    .get(&macro_key(name))
+                    .and_then(Option::as_ref)
+                    .and_then(|inspector| inspector.target(&item.mac.tokens))
+            } else {
+                None
+            };
+            if let Some(owner) = owner
+                && let Some((path, arguments)) =
+                    type_target(&owner.path, source, &syn::Generics::default())
+            {
+                record(path, arguments, error, !error);
+            }
+        }
+    }
+}
+
+/// The simple argument prefix before a local macro's inspection target.
+#[derive(Debug, Default)]
+struct Inspector {
+    separators: Vec<char>,
+}
+
+impl Inspector {
+    fn from_definition(tokens: &TokenStream) -> Option<Self> {
+        let tokens: Vec<_> = tokens.clone().into_iter().collect();
+        let [
+            Group(matcher),
+            Punct(equal),
+            Punct(arrow),
+            Group(expansion),
+            tail @ ..,
+        ] = tokens.as_slice()
+        else {
+            return None;
+        };
+        if equal.as_char() != '='
+            || arrow.as_char() != '>'
+            || !tail
+                .iter()
+                .all(|token| matches!(token, Punct(p) if matches!(p.as_char(), ';' | ',')))
+        {
+            return None;
+        }
+        let target = inspection_parameter(&expansion.stream())?;
+        let mut matcher = matcher.stream().into_iter();
+        let mut separators = Vec::new();
+        loop {
+            let (Some(Punct(dollar)), Some(Ident(name)), Some(Punct(colon)), Some(Ident(kind))) = (
+                matcher.next(),
+                matcher.next(),
+                matcher.next(),
+                matcher.next(),
+            ) else {
+                return None;
+            };
+            if dollar.as_char() != '$'
+                || colon.as_char() != ':'
+                || !matches!(kind.to_string().as_str(), "ident" | "path" | "ty")
+            {
+                return None;
+            }
+            if name == target {
+                return Some(Self { separators });
+            }
+            match matcher.next() {
+                Some(Punct(separator)) if matches!(separator.as_char(), ',' | ';') => {
+                    separators.push(separator.as_char());
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn target(&self, tokens: &TokenStream) -> Option<syn::TypePath> {
+        let parse = |input: ParseStream<'_>| {
+            for &separator in &self.separators {
+                input.parse::<syn::Type>()?;
+                match separator {
+                    ',' => _ = input.parse::<syn::Token![,]>()?,
+                    _ => _ = input.parse::<syn::Token![;]>()?,
                 }
             }
-        } else if item.mac.path.segments.len() == 1
-            && self.inspector_macros.get(&macro_key(name)) == Some(&true)
-        {
-            let mut idents = BTreeSet::new();
-            collect_idents(&item.mac.tokens, &mut idents);
-            for ident in idents {
-                *self
-                    .inspected
-                    .entry((package.to_owned(), ident))
-                    .or_default() += 1;
-            }
-        }
-    }
-
-    fn declare(&mut self, key: (String, String), file: &str) {
-        if TOOLING.contains(&key.0.as_str()) {
-            return;
-        }
-        self.errors.entry(key).or_default().push(Site {
-            file: file.to_owned(),
-        });
-    }
-
-    /// How many inspection implementations `(package, name)` has.
-    fn inspection_count(&self, package: &str, name: &str) -> usize {
-        self.inspected
-            .get(&(package.to_owned(), name.to_owned()))
-            .copied()
-            .unwrap_or(0)
+            let target = input.parse::<syn::TypePath>()?;
+            input.parse::<TokenStream>()?;
+            Ok(target)
+        };
+        parse.parse2(tokens.clone()).ok()
     }
 }
 
-/// Find an item-level inspection impl inside a macro transcriber.
-fn expands_inspection(tokens: &TokenStream) -> bool {
+/// A single metavariable used as the inspection impl's complete self type.
+fn inspection_parameter(tokens: &TokenStream) -> Option<proc_macro2::Ident> {
     let mut tokens = tokens.clone().into_iter();
     while let Some(token) = tokens.next() {
-        if matches!(token, TokenTree::Punct(punct) if punct.as_char() == '=')
-            && matches!(tokens.next(), Some(TokenTree::Punct(punct)) if punct.as_char() == '>')
-            && let Some(TokenTree::Group(expansion)) = tokens.next()
-            && inspection_impl(&expansion.stream())
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn inspection_impl(tokens: &TokenStream) -> bool {
-    let mut tokens = tokens.clone().into_iter();
-    while let Some(token) = tokens.next() {
-        if !matches!(token, TokenTree::Ident(ident) if ident == "impl") {
+        if !matches!(token, Ident(ident) if ident == "impl") {
             continue;
         }
         let mut last = None;
         for token in tokens.by_ref() {
             match token {
-                TokenTree::Ident(ident) if ident == "for" => {
-                    if last.is_some_and(|last| last == "StructuredError") {
-                        return true;
-                    }
+                Ident(ident) if ident == "for" => {
                     break;
                 }
-                TokenTree::Ident(ident) => last = Some(ident),
-                TokenTree::Punct(punct) if punct.as_char() == ':' => {}
+                Ident(ident) => last = Some(ident),
+                Punct(punct) if matches!(punct.as_char(), ':' | '$') => {}
                 _ => break,
             }
         }
-    }
-    false
-}
-
-fn collect_idents(tokens: &TokenStream, into: &mut BTreeSet<String>) {
-    for tree in tokens.clone() {
-        match tree {
-            TokenTree::Ident(ident) => {
-                into.insert(ident.to_string());
-            }
-            TokenTree::Group(group) => collect_idents(&group.stream(), into),
-            _ => {}
+        if last.is_some_and(|last| last == "StructuredError")
+            && let (Some(Punct(dollar)), Some(Ident(parameter)), Some(Group(body))) =
+                (tokens.next(), tokens.next(), tokens.next())
+            && dollar.as_char() == '$'
+            && body.delimiter() == proc_macro2::Delimiter::Brace
+        {
+            return Some(parameter);
         }
     }
+    None
 }
 
-/// The last identifier of the leading `a::b::C` path of `tokens`.
-fn leading_path_name(tokens: &TokenStream) -> Option<String> {
-    let mut last = None;
-    let mut expecting_ident = true;
-    let mut iterator = tokens.clone().into_iter().peekable();
-    while let Some(tree) = iterator.next() {
-        match tree {
-            TokenTree::Ident(ident) if expecting_ident => {
-                last = Some(ident.to_string());
-                expecting_ident = false;
-            }
-            TokenTree::Punct(punct) if punct.as_char() == ':' && !expecting_ident => {
-                // `::` is two joint colons; consume the second.
-                if matches!(iterator.peek(), Some(TokenTree::Punct(next)) if next.as_char() == ':')
-                {
-                    iterator.next();
+/// Keep the owner path and the self type's specialization separately.
+fn type_target(
+    path: &syn::Path,
+    source: &str,
+    generics: &syn::Generics,
+) -> Option<(Vec<String>, String)> {
+    let owner = path.segments.last()?;
+    let mut arguments = String::new();
+    if !owner.arguments.is_empty() {
+        let parameters: Vec<_> = generics
+            .params
+            .iter()
+            .map(|parameter| match parameter {
+                syn::GenericParam::Lifetime(parameter) => parameter.lifetime.ident.to_string(),
+                syn::GenericParam::Type(parameter) => parameter.ident.to_string(),
+                syn::GenericParam::Const(parameter) => parameter.ident.to_string(),
+            })
+            .collect();
+        signature(
+            crate::source::relex(source, owner.arguments.span(), false),
+            &parameters,
+            &mut arguments,
+        );
+    }
+    let written = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect();
+    Some((written, arguments))
+}
+
+fn signature(tokens: TokenStream, parameters: &[String], output: &mut String) {
+    use std::fmt::Write as _;
+
+    for token in tokens {
+        match token {
+            Ident(name) => {
+                if let Some(index) = parameters.iter().position(|p| name == p) {
+                    let _ = write!(output, "\0{index} ");
+                } else {
+                    let _ = write!(output, "{name} ");
                 }
-                expecting_ident = true;
             }
-            _ => break,
+            Group(group) => {
+                let _ = write!(output, "{:?} ", group.delimiter());
+                signature(group.stream(), parameters, output);
+                output.push_str("\0end ");
+            }
+            token => {
+                let _ = write!(output, "{token} ");
+            }
         }
     }
-    last
 }
 
 /// The names following `struct` or `enum` at any depth of `tokens`.
@@ -238,13 +342,13 @@ fn defined_types(tokens: &TokenStream) -> Vec<String> {
     let mut previous_declares = false;
     for tree in tokens.clone() {
         match tree {
-            TokenTree::Ident(ident) => {
+            Ident(ident) => {
                 if previous_declares {
                     found.push(ident.to_string());
                 }
                 previous_declares = ident == "struct" || ident == "enum";
             }
-            TokenTree::Group(group) => {
+            Group(group) => {
                 previous_declares = false;
                 found.extend(defined_types(&group.stream()));
             }
@@ -254,7 +358,7 @@ fn defined_types(tokens: &TokenStream) -> Vec<String> {
     found
 }
 
-/// The exemption entries of `tree`: `(package, type name)` with the line.
+/// The exemption entries of `tree`: `(package, type path)` with the line.
 fn exemptions(tree: &dyn Tree, problems: &mut Vec<String>) -> Vec<((String, String), usize)> {
     let Some(text) = tree.read(EXEMPT) else {
         problems.push(format!("{EXEMPT} is missing"));
@@ -271,7 +375,7 @@ fn exemptions(tree: &dyn Tree, problems: &mut Vec<String>) -> Vec<((String, Stri
                 entries.push(((package.to_owned(), name.to_owned()), index + 1));
             }
             _ => problems.push(format!(
-                "{EXEMPT}:{} entry `{line}` is not `package::Type`",
+                "{EXEMPT}:{} entry `{line}` is not a package-qualified type path",
                 index + 1
             )),
         }
@@ -281,30 +385,48 @@ fn exemptions(tree: &dyn Tree, problems: &mut Vec<String>) -> Vec<((String, Stri
 
 /// Every violation found in the walked `workspace`, in a stable order.
 pub(crate) fn check(workspace: &Workspace, tree: &dyn Tree) -> Vec<String> {
-    let facts = &workspace.errors_seen;
     let mut problems = Vec::new();
     let exempt = exemptions(tree, &mut problems);
     let exempt_keys: BTreeSet<&(String, String)> = exempt.iter().map(|(key, _)| key).collect();
-    for ((package, name), sites) in &facts.errors {
-        let missing = sites
-            .len()
-            .saturating_sub(facts.inspection_count(package, name));
-        if missing > 0 && !exempt_keys.contains(&(package.clone(), name.clone())) {
+    let mut errors = BTreeMap::<_, Vec<_>>::new();
+    let mut inspected = BTreeMap::<_, usize>::new();
+    for declaration in &workspace.errors_seen.declarations {
+        let Some(owner) = workspace.error_owner(&declaration.module, &declaration.path) else {
+            continue;
+        };
+        let root = format!("{}::", declaration.package.replace('-', "_"));
+        let name = owner.strip_prefix(&root).unwrap_or(&owner).to_owned();
+        let key = ((declaration.package.clone(), name), &declaration.arguments);
+        if declaration.inspection {
+            *inspected.entry(key.clone()).or_default() += 1;
+        }
+        if declaration.error {
+            errors.entry(key).or_default().push(&declaration.file);
+        }
+    }
+    let mut missing_types = BTreeSet::new();
+    let mut error_types = BTreeSet::new();
+    for (key @ ((package, name), _), sites) in &errors {
+        error_types.insert((package.clone(), name.clone()));
+        let missing = sites.len() > inspected.get(key).copied().unwrap_or(0);
+        if missing
+            && missing_types.insert((package.clone(), name.clone()))
+            && !exempt_keys.contains(&(package.clone(), name.clone()))
+        {
             problems.push(format!(
                 "{package}::{name} ({}) implements Error without StructuredError",
-                sites[0].file
+                sites[0]
             ));
         }
     }
-    for ((package, name), line) in &exempt {
-        let key = (package.clone(), name.clone());
-        let Some(sites) = facts.errors.get(&key) else {
+    for (key @ (package, name), line) in &exempt {
+        if !error_types.contains(key) {
             problems.push(format!(
                 "{EXEMPT}:{line} exempts {package}::{name}, which is not a shipping error type"
             ));
             continue;
-        };
-        if sites.len() <= facts.inspection_count(package, name) {
+        }
+        if !missing_types.contains(key) {
             problems.push(format!(
                 "{EXEMPT}:{line} exempts {package}::{name}, which is inspected; remove the entry"
             ));
@@ -328,7 +450,7 @@ pub(crate) fn run(root: &Path) -> Result<std::process::ExitCode, String> {
     let problems = check(&workspace, &disk);
     if problems.is_empty() {
         println!(
-            "error inspection: every shipping error type implements StructuredError or is listed in {EXEMPT}"
+            "error inspection: every shipping error declaration has a matching inspection declaration or is listed in {EXEMPT}"
         );
         return Ok(std::process::ExitCode::SUCCESS);
     }
@@ -386,8 +508,10 @@ mod tests {
     fn an_inspector_macro_covers_the_types_it_is_invoked_for() {
         let covered = "macro_rules! inspect { ($t:ty) => { impl purrdf_hash::error::StructuredError for $t {} }; }\npub struct One;\nimpl std::error::Error for One {}\ninspect!(One);\n";
         assert_eq!(problems(covered, ""), NONE);
-        let other = "macro_rules! inspect { ($t:ty) => { impl purrdf_hash::error::StructuredError for $t {} }; }\npub struct One;\nimpl std::error::Error for One {}\npub struct Two;\nimpl std::error::Error for Two {}\ninspect!(One);\n";
-        assert_eq!(problems(other, "").len(), 1);
+        let other = "macro_rules! inspect { ($t:ty, $unused:ty) => { impl purrdf_hash::error::StructuredError for $t {} }; }\npub struct One;\nimpl std::error::Error for One {}\npub struct Two;\nimpl std::error::Error for Two {}\ninspect!(One, Two);\n";
+        let found = problems(other, "");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("alpha::Two"));
         let mention = "macro_rules! label { ($t:ty) => { stringify!(StructuredError) }; }\npub struct Bare;\nimpl std::error::Error for Bare {}\nlabel!(Bare);\n";
         assert_eq!(problems(mention, "").len(), 1);
     }
@@ -422,8 +546,26 @@ mod tests {
         );
         let found = check(&Workspace::walk(&tree), &tree);
         assert_eq!(found.len(), 2);
-        assert!(found[0].contains("alpha::Two"));
+        assert!(found[0].contains("alpha::uncovered::Two"));
         assert!(found[1].contains("beta::Three"));
+    }
+
+    /// Distinct owners and concrete generic arguments cannot cover each other.
+    #[test]
+    fn inspection_matches_the_specific_owner_and_implementation_target() {
+        let source = "
+            mod first { pub struct Same<T>(pub T); }
+            mod second { pub struct Same<T>(pub T); }
+            use first::Same as Original;
+            impl std::error::Error for Original<u8> {}
+            impl StructuredError for second::Same<u8> {}
+            impl StructuredError for Original<u16> {}
+        ";
+        let found = problems(source, "");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("alpha::first::Same"));
+        let matching = format!("{source}\nimpl StructuredError for first::Same<u8> {{}}");
+        assert_eq!(problems(&matching, ""), NONE);
     }
 
     /// An exemption excuses an uninspected error; an entry that names an
