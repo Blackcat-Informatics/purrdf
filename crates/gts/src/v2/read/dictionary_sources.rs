@@ -1,19 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Whole-read selection over dictionary source occurrences.
+//! Selection over dictionary source occurrences.
 
+use core::num::NonZeroUsize;
 use std::collections::TryReserveError;
 
 use super::binding_sources::{SourceIndexEntry, SourceIndexRead, SourcePlan};
 use crate::v2::sealing::SealingInputs;
 use crate::v2::summary::{component_source_key, definition_source_key, external_term_digests};
 use crate::v2::{
-    DIGEST_LENGTH, RdfFold, ReadError, ReadLimits, SignatureInputs, SourceIndexFamily, TermId,
-    TripleComponent,
+    DIGEST_LENGTH, RdfFold, ReadError, ReadFailure, ReadLimits, SignatureInputs, SourceIndexFamily,
+    TermId, TripleComponent,
 };
 
 mod parents;
+pub(in crate::v2) use parents::ForwardParents;
 use parents::{ParentTerms, ParentWalk};
 
 /// One revision one dictionary test over handles from the supplied term fold.
@@ -84,6 +86,41 @@ impl<'a> DictionarySourceRead<'a> {
         })
     }
 
+    /// Read consecutive fragments of an immutable image and retain settled
+    /// dictionary source evidence for the authenticated audience.
+    ///
+    /// The forward read applies the second-generation capacity and work
+    /// credits. Only complete framing yields a directory. The settled parent
+    /// evidence and each candidate under comparison have separate logical
+    /// bounds, both set by the read's decoded byte limit. A candidate that
+    /// exceeds the available settled bound still supports direct probes with
+    /// verified postings.
+    ///
+    /// # Errors
+    /// Returns the native forward-read or evidence allocation failure.
+    pub fn read_forward(
+        bytes: &'a [u8],
+        fragment_bytes: NonZeroUsize,
+        limits: ReadLimits,
+        signatures: SignatureInputs<'_>,
+        sealing: Option<&SealingInputs>,
+        audience: &'a [u8],
+    ) -> Result<Self, ReadFailure> {
+        let sources = crate::v2::forward::selection::read_source_indexes(
+            bytes,
+            fragment_bytes,
+            limits,
+            signatures,
+            sealing,
+            audience,
+            SourceIndexFamily::Dictionary,
+        )?;
+        Ok(Self {
+            sources,
+            parent_terms: None,
+        })
+    }
+
     /// List admitted dictionary indexes in file order for the original audience.
     pub fn indexes(&self, audience: &[u8]) -> impl Iterator<Item = SourceIndexEntry> + '_ {
         self.sources.indexes(audience)
@@ -148,9 +185,13 @@ impl<'a> DictionarySourceRead<'a> {
         let Some(entry) = self.sources.entry(index, audience) else {
             return Ok(SourcePlan::FULL_SCAN);
         };
-        let (Some(terms), Some(definitions), Some(payload)) = (
-            &self.parent_terms,
-            entry.parents.as_deref(),
+        let parents = entry
+            .forward_parents
+            .as_ref()
+            .map(ForwardParents::evidence)
+            .or_else(|| entry.parents.as_deref().zip(self.parent_terms.as_ref()));
+        let (Some((definitions, terms)), Some(payload)) = (
+            parents,
             entry
                 .verified
                 .as_deref()

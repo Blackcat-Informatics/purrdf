@@ -3671,15 +3671,63 @@ fn binding_source_probes_admit_literal_and_triple_definitions() {
     assert_eq!(plan(&ample, &fold, too_deep).decision, SourceDecision::Scan);
 }
 
+fn assert_frozen_source_plan(plan: &purrdf_gts::v2::SourcePlan, expected: &json::Value) {
+    use purrdf_hash::hex::decode_32;
+
+    let digest = |tagged: &json::Value| {
+        assert_eq!(tagged[0].as_u64(), Some(2));
+        Some(decode_32(tagged[1].as_str().unwrap()).unwrap())
+    };
+    assert_eq!(Some(plan.decision.label()), expected[0].as_str());
+    assert_eq!(Some(plan.first_frame), expected[1].as_u64());
+    assert_eq!(Some(plan.frame_count), expected[2].as_u64());
+    assert!(
+        plan.locations.iter().copied().eq(expected[3]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| [pair[0].as_u64().unwrap(), pair[1].as_u64().unwrap()]))
+    );
+    assert_eq!(plan.index_id, digest(&expected[4]));
+    assert_eq!(plan.signer, digest(&expected[5]));
+}
+
+fn frozen_source_term_digest(
+    fold: &purrdf_gts::v2::RdfFold,
+    id: purrdf_gts::v2::TermId,
+) -> [u8; 32] {
+    use purrdf_gts::v2::Term;
+
+    let key = match fold.term(id).unwrap() {
+        Term::Iri(iri) => TermKey::Iri(iri),
+        Term::Blank { label, .. } => TermKey::Blank(label),
+        Term::Typed { lexical, datatype } => {
+            let Some(Term::Iri(iri)) = fold.term(*datatype) else {
+                panic!("the fixture's literal has a datatype IRI");
+            };
+            TermKey::Literal {
+                lexical,
+                form: TermKeyForm::Typed,
+                annotation: iri,
+            }
+        }
+        Term::Triple(components) => {
+            TermKey::Triple(components.map(|term| frozen_source_term_digest(fold, term)))
+        }
+        _ => panic!("the fixture's source terms are IRIs, blanks, typed literals or triples"),
+    };
+    key.digest()
+}
+
 /// The frozen statement index selects the nested target at its immediate slot,
 /// along with reifier, exact target, component and annotation occurrences.
 #[test]
 fn statement_source_probes_select_the_frozen_occurrences() {
     use purrdf_gts::v2::{
-        Line, SignatureInputs, SourceDecision, StatementComponent, StatementSourceProbe,
+        HeldKey, Line, SignatureInputs, SourceDecision, StatementComponent, StatementSourceProbe,
         StatementSourceRead, Term,
     };
-    use purrdf_hash::hex::decode_32;
+    use purrdf_hash::hex::{decode, decode_32};
 
     let ReadGraph::Second(graph) = read(SOURCE_ALL, ReadCapacity::default()).unwrap() else {
         panic!("the fixture is a generation two file");
@@ -3749,6 +3797,61 @@ fn statement_source_probes_select_the_frozen_occurrences() {
     assert_eq!(index.frame_count, frozen["plan"][2].as_u64().unwrap());
 
     let component = |slot, term| StatementSourceProbe::Component { slot, term };
+    let author = &case["read"]["held_keys"][0];
+    let key_id = decode_32(author[0].as_str().unwrap()).unwrap();
+    let public_key = decode(author[2].as_str().unwrap()).unwrap();
+    let inputs = || {
+        SignatureInputs::new(
+            vec![key_id],
+            vec![HeldKey {
+                key_id,
+                algorithm: author[1].as_u64().unwrap(),
+                public_key: &public_key,
+            }],
+        )
+    };
+    let trusted_whole =
+        StatementSourceRead::read(SOURCE_ALL, limits, &inputs(), None, audience).unwrap();
+    let trusted_forward = StatementSourceRead::read_forward(
+        SOURCE_ALL,
+        NonZeroUsize::MIN,
+        limits,
+        inputs(),
+        None,
+        audience,
+    )
+    .unwrap();
+    let signed_plans = case["result"]["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|plan| plan["item"].as_u64() == Some(10));
+    assert_eq!(signed_plans.clone().count(), 2);
+    for frozen in signed_plans {
+        let test = &frozen["test"];
+        assert_eq!(test[0].as_str(), Some("part"));
+        let (slot, term) = match test[1].as_u64() {
+            Some(0) => (StatementComponent::Subject, predicate),
+            Some(2) => (StatementComponent::Object, nested),
+            _ => panic!("the fixture queries subject and object slots"),
+        };
+        assert_eq!(
+            frozen_source_term_digest(&fold, term),
+            decode_32(test[2].as_str().unwrap()).unwrap()
+        );
+        let probe = component(slot, term);
+        let location_limit = frozen["plan"][3].as_array().unwrap().len() as u64;
+        let trusted = trusted_whole
+            .select(index, audience, &fold, probe, u64::MAX, location_limit)
+            .unwrap();
+        assert_frozen_source_plan(&trusted, &frozen["plan"]);
+        assert_eq!(
+            trusted_forward
+                .select(index, audience, &fold, probe, u64::MAX, location_limit)
+                .unwrap(),
+            trusted
+        );
+    }
     let reifier_rows: &[[u64; 2]] = if (reifier, binding_graph) == (annotated, annotation_graph) {
         &[[2, 0], [3, 0]]
     } else {
@@ -3838,10 +3941,10 @@ fn statement_source_probes_select_the_frozen_occurrences() {
 #[test]
 fn suppression_source_probes_select_the_frozen_entries() {
     use purrdf_gts::v2::{
-        Binding, Line, Referent, SignatureInputs, SourceDecision, Suppression,
+        Binding, HeldKey, Line, Referent, SignatureInputs, SourceDecision, Suppression,
         SuppressionSourceRead, Term, ValueName,
     };
-    use purrdf_hash::hex::decode_32;
+    use purrdf_hash::hex::{decode, decode_32};
 
     let ReadGraph::Second(graph) = read(SOURCE_ALL, ReadCapacity::default()).unwrap() else {
         panic!("the fixture is a generation two file");
@@ -3915,6 +4018,74 @@ fn suppression_source_probes_select_the_frozen_entries() {
     assert_eq!(index.frame_count, frozen["plan"][2].as_u64().unwrap());
 
     let exact = Suppression::Annotation(annotation, graph);
+    let author = &case["read"]["held_keys"][0];
+    let key_id = decode_32(author[0].as_str().unwrap()).unwrap();
+    let public_key = decode(author[2].as_str().unwrap()).unwrap();
+    let inputs = || {
+        SignatureInputs::new(
+            vec![key_id],
+            vec![HeldKey {
+                key_id,
+                algorithm: author[1].as_u64().unwrap(),
+                public_key: &public_key,
+            }],
+        )
+    };
+    let trusted_whole =
+        SuppressionSourceRead::read(SOURCE_ALL, limits, &inputs(), None, audience).unwrap();
+    let trusted_forward = SuppressionSourceRead::read_forward(
+        SOURCE_ALL,
+        NonZeroUsize::MIN,
+        limits,
+        inputs(),
+        None,
+        audience,
+    )
+    .unwrap();
+    let signed_plans = case["result"]["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|plan| plan["item"].as_u64() == Some(11));
+    assert_eq!(signed_plans.clone().count(), 2);
+    for frozen in signed_plans {
+        let test = &frozen["test"];
+        assert_eq!(test[0].as_str(), Some("hide"));
+        let selector = &test[1];
+        let probe = match selector[0].as_u64() {
+            Some(3) => {
+                assert_eq!(
+                    frozen_source_term_digest(&fold, urn_s),
+                    decode_32(selector[1].as_str().unwrap()).unwrap()
+                );
+                Suppression::Reifier(urn_s)
+            }
+            Some(7) => {
+                for (term, expected) in annotation.into_iter().zip(selector[1].as_array().unwrap())
+                {
+                    assert_eq!(
+                        frozen_source_term_digest(&fold, term),
+                        decode_32(expected.as_str().unwrap()).unwrap()
+                    );
+                }
+                assert_eq!(graph, None);
+                assert_eq!(selector[1][3][0].as_u64(), Some(1));
+                exact
+            }
+            _ => panic!("the fixture queries reifier and annotation suppression"),
+        };
+        let location_limit = frozen["plan"][3].as_array().unwrap().len() as u64;
+        let trusted = trusted_whole
+            .select(index, audience, &fold, probe, u64::MAX, location_limit)
+            .unwrap();
+        assert_frozen_source_plan(&trusted, &frozen["plan"]);
+        assert_eq!(
+            trusted_forward
+                .select(index, audience, &fold, probe, u64::MAX, location_limit)
+                .unwrap(),
+            trusted
+        );
+    }
     let tests: &[(Suppression<_>, &[[u64; 2]])] = &[
         (Suppression::Term(object), &[]),
         (Suppression::Quad(quad, quad_graph), &[]),
@@ -4546,14 +4717,16 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
     let author = &case["read"]["held_keys"][0];
     let key_id = decode_32(author[0].as_str().unwrap()).unwrap();
     let public_key = decode(author[2].as_str().unwrap()).unwrap();
-    let signatures = SignatureInputs::new(
-        vec![key_id],
-        vec![HeldKey {
-            key_id,
-            algorithm: author[1].as_u64().unwrap(),
-            public_key: &public_key,
-        }],
-    );
+    let signatures = || {
+        SignatureInputs::new(
+            vec![key_id],
+            vec![HeldKey {
+                key_id,
+                algorithm: author[1].as_u64().unwrap(),
+                public_key: &public_key,
+            }],
+        )
+    };
     let frozen = case["result"]["plans"]
         .as_array()
         .unwrap()
@@ -4617,8 +4790,18 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
     let audience = b"example";
     let limits = ReadLimits::default();
     let sources =
-        DictionarySourceRead::read(SOURCE_ALL, limits, &signatures, None, audience).unwrap();
+        DictionarySourceRead::read(SOURCE_ALL, limits, &signatures(), None, audience).unwrap();
     let index = sources.indexes(audience).next().unwrap();
+    let forward = DictionarySourceRead::read_forward(
+        SOURCE_ALL,
+        NonZeroUsize::MIN,
+        limits,
+        signatures(),
+        None,
+        audience,
+    )
+    .unwrap();
+    assert!(sources.indexes(audience).eq(forward.indexes(audience)));
     assert_eq!(
         (index.family, index.revision, index.position + 1),
         (SourceIndexFamily::Dictionary, 1, 13)
@@ -4648,6 +4831,19 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
     ];
     for (probe, expected) in probes {
         let plan = select(&fold, *probe, expected.len() as u64);
+        assert_eq!(
+            forward
+                .select(
+                    index,
+                    audience,
+                    &fold,
+                    *probe,
+                    u64::MAX,
+                    expected.len() as u64
+                )
+                .unwrap(),
+            plan
+        );
         assert_eq!(plan.decision, SourceDecision::Restrict);
         assert_eq!(plan.locations, *expected);
         assert_eq!(plan.signer, Some(key_id));
@@ -4683,8 +4879,8 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
             .unwrap();
     // The two parent hops and the final miss each examine the entire payload.
     let exact = 3 * payload.as_bytes().unwrap().len() as u64;
-    let walk = |payload, locations| {
-        sources
+    let walk = |reader: &DictionarySourceRead<'_>, payload, locations| {
+        reader
             .select_ancestors(
                 index,
                 audience,
@@ -4695,11 +4891,27 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
             )
             .unwrap()
     };
-    let ancestors = walk(exact, 2);
+    let ancestors = walk(&sources, exact, 2);
     assert_eq!(ancestors.decision, SourceDecision::Restrict);
     assert_eq!(ancestors.locations, [[0, 6], [0, 7]]);
     assert_eq!(ancestors.signer, Some(key_id));
-    for refused in [walk(exact - 1, 2), walk(exact, 1)] {
+    assert_eq!(walk(&forward, exact, 2), ancestors);
+    let prefix = &SOURCE_ALL[..offset_of_nth_frame(SOURCE_ALL, 26, 5)];
+    let final_index = DictionarySourceRead::read_forward(
+        prefix,
+        NonZeroUsize::MIN,
+        limits,
+        signatures(),
+        None,
+        audience,
+    )
+    .unwrap();
+    let end_plan = walk(&final_index, exact, 2);
+    assert_eq!(end_plan.decision, SourceDecision::Order);
+    assert_eq!(end_plan.locations, ancestors.locations);
+    for (payload, locations) in [(exact - 1, 2), (exact, 1)] {
+        let refused = walk(&sources, payload, locations);
+        assert_eq!(walk(&forward, payload, locations), refused);
         assert_eq!(refused.decision, SourceDecision::Scan);
         assert_eq!(refused.locations, [] as [[u64; 2]; 0]);
     }
@@ -4715,6 +4927,19 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
         .unwrap();
     assert_eq!(different.decision, SourceDecision::Restrict);
     assert_eq!(different.locations, [] as [[u64; 2]; 0]);
+    assert_eq!(
+        forward
+            .select_ancestors(
+                index,
+                audience,
+                &ancestor_terms,
+                (TripleComponent::Object, alternate),
+                exact,
+                0,
+            )
+            .unwrap(),
+        different
+    );
 }
 
 /// The source index claim findings of a whole read, by item position.

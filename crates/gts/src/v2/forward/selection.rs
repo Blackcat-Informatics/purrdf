@@ -15,13 +15,14 @@ use super::{ContentFinding, Event, FrameFoldResult, PayloadVerdict, SegmentOpene
 use crate::v2::fields::{copy_bytes, push};
 use crate::v2::rdf::dictionary::DictionaryPrefix;
 use crate::v2::read::binding_sources::{SourceEvidence, SourceIndexRead, authorize};
+use crate::v2::read::dictionary_sources::ForwardParents;
 use crate::v2::read::substrings::Substrings;
 use crate::v2::read::summary_read::{SummaryRow, SummarySegment};
 use crate::v2::sealing::SealingInputs;
 use crate::v2::stored_reference::ReferenceTargets;
 use crate::v2::summary::{
-    EvidenceEntries, MembershipPayload, Occurrence, Store, UnitClaim, compare_source_index,
-    compare_string_index_frame, source_claim,
+    EvidenceEntries, MembershipPayload, Occurrence, ParentCapture, Store, UnitClaim,
+    compare_source_index_with_parents, compare_string_index_frame, source_claim,
 };
 use crate::v2::{
     DIGEST_LENGTH, FrameEnvelope, FrameField, FrameSignatures, FrameType, PayloadRefusal, RdfFold,
@@ -35,7 +36,7 @@ pub(super) enum Capture {
     None,
     Summary,
     Substring,
-    SourceIndex(SourceIndexFamily),
+    SourceIndex(SourceIndexFamily, u64),
 }
 
 impl Capture {
@@ -85,23 +86,51 @@ impl Capture {
         let Some((family, interval)) = source_claim(content) else {
             return Ok((None, None));
         };
-        let claim =
-            compare_source_index(store, family, interval, payload, position, context, targets)?;
-        let evidence = if let (Self::SourceIndex(requested), Some(identifier)) = (self, identifier)
+        let admitted = if let (Self::SourceIndex(requested, bytes), Some(identifier)) =
+            (self, identifier)
             && requested as u64 == family
-            && let Some(entry) = SourceIndexEntry::admitted(
+        {
+            SourceIndexEntry::admitted(
                 (segment, position, identifier),
                 requested,
                 content,
                 interval,
-            ) {
+            )
+            .map(|entry| (entry, bytes))
+        } else {
+            None
+        };
+        let mut parents = admitted
+            .filter(|(entry, _)| entry.family == SourceIndexFamily::Dictionary)
+            .map(|(_, bytes)| ParentCapture::new(bytes));
+        let claim = compare_source_index_with_parents(
+            store,
+            family,
+            interval,
+            payload,
+            position,
+            context,
+            (targets, parents.as_mut()),
+        )?;
+        let evidence = if let Some((entry, bytes)) = admitted {
             // Keep the payload checked at settlement, including after link
             // healing or a replay.
             let verified = (claim == SummaryClaim::Verified)
                 .then(|| copy_bytes(payload))
                 .transpose()?;
+            let parents = if verified.is_some()
+                && let Some((_, definitions)) = parents.and_then(ParentCapture::into_entries)
+            {
+                ForwardParents::capture(definitions, (context.1, context.2.map(|p| p.fold)), bytes)?
+            } else {
+                None
+            };
             Some(FrameSelection::SourceIndex(try_boxed(
-                PendingSourceIndex { entry, verified },
+                PendingSourceIndex {
+                    entry,
+                    verified,
+                    parents,
+                },
             )?))
         } else {
             None
@@ -264,6 +293,13 @@ pub(super) struct PendingStringIndex {
 pub(super) struct PendingSourceIndex {
     entry: SourceIndexEntry,
     verified: Option<Vec<u8>>,
+    parents: Option<ForwardParents>,
+}
+
+impl PendingSourceIndex {
+    fn parent_bytes(&self) -> u64 {
+        self.parents.as_ref().map_or(0, ForwardParents::bytes)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -337,6 +373,7 @@ impl SelectionRecord {
 pub(super) struct SettledSelection {
     pub(super) segments: Vec<SummarySegment>,
     pub(super) frames: Vec<SelectionRecord>,
+    parent_bytes: u64,
 }
 
 impl SettledSelection {
@@ -364,7 +401,7 @@ impl SettledSelection {
         replacement: bool,
         capture: Capture,
     ) -> Result<(), ReadFailure> {
-        let capacity_refused = matches!(capture, Capture::SourceIndex(_))
+        let capacity_refused = matches!(capture, Capture::SourceIndex(..))
             && (matches!(
                 frame.checks.payload,
                 PayloadVerdict::Unchecked(PayloadRefusal::TotalDecoded(_))
@@ -380,13 +417,18 @@ impl SettledSelection {
                     .rposition(|old| (old.segment, old.position) == (frame.segment, frame.position))
             })
             .flatten();
+        if let Some(index) = retained
+            && let Some(FrameSelection::SourceIndex(source)) = &self.frames[index].selection
+        {
+            self.parent_bytes -= source.parent_bytes();
+        }
         if !take {
             if let Some(index) = retained {
                 self.frames.swap_remove(index);
             }
             return Ok(());
         }
-        let record = SelectionRecord {
+        let mut record = SelectionRecord {
             segment: frame.segment,
             position: frame.position,
             offset: frame.offset,
@@ -394,6 +436,15 @@ impl SettledSelection {
             signatures: frame.signatures,
             capacity_refused,
         };
+        if let Capture::SourceIndex(SourceIndexFamily::Dictionary, limit) = capture
+            && let Some(FrameSelection::SourceIndex(source)) = &mut record.selection
+        {
+            if source.parent_bytes() <= limit - self.parent_bytes {
+                self.parent_bytes += source.parent_bytes();
+            } else {
+                source.parents = None;
+            }
+        }
         if let Some(index) = retained {
             self.frames[index] = record;
         } else {
@@ -513,14 +564,13 @@ impl SettledSelection {
         for mut record in self.frames {
             record.keep_signatures(&mut signatures)?;
             if let Some(FrameSelection::SourceIndex(index)) = record.selection {
-                push(
-                    &mut entries,
-                    SourceEvidence::new(
-                        index.entry,
-                        record.offset as usize,
-                        index.verified.map(Cow::Owned),
-                    ),
-                )?;
+                let mut evidence = SourceEvidence::new(
+                    index.entry,
+                    record.offset as usize,
+                    index.verified.map(Cow::Owned),
+                );
+                evidence.forward_parents = index.parents;
+                push(&mut entries, evidence)?;
             }
         }
         authorize(&mut entries, &signatures);
@@ -603,7 +653,10 @@ pub(in crate::v2) fn read_source_indexes<'a>(
         limits,
         signatures,
         sealing,
-        Capture::SourceIndex(family),
+        Capture::SourceIndex(
+            family,
+            limits.second_generation.payload.decoded_bytes_per_read,
+        ),
     )?
     .into_sources(limits, audience)
 }

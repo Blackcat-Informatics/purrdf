@@ -411,6 +411,7 @@ pub(in crate::v2) struct SourceEvidence<'a> {
     pub(super) verified: Option<Cow<'a, [u8]>>,
     signer: Option<Digest>,
     pub(super) parents: Option<Vec<ParentDefinition>>,
+    pub(in crate::v2) forward_parents: Option<super::dictionary_sources::ForwardParents>,
 }
 
 impl SourceIndexEntry {
@@ -453,6 +454,7 @@ impl<'a> SourceEvidence<'a> {
             verified,
             signer: None,
             parents: None,
+            forward_parents: None,
         }
     }
 

@@ -100,6 +100,7 @@ impl StructuredError for ReadFailure {
         },
         OmittedContent => "gts-v2-read-omitted-content" {},
         ForwardStopped => "gts-v2-read-forward-stopped" {},
+        DictionarySelectionAllocation(cause) => "gts-v2-read-dictionary-selection-allocation" { "cause" => Cause(cause) },
         ForwardInputTooLong => "gts-v2-read-forward-input-too-long" {},
     }
 }
