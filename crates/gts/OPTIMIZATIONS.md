@@ -48,12 +48,13 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 - **String index comparison without a second read.** A registry 3 whole read
   records, for each blob, chunk and pack member, its name and length, and tests
   every key of the unit it names against the filter in place, with no key set
-  allocated. The forward read moves each verified unit's retained bytes into
-  comparison storage until its segment ends. The direct payload store for
-  reference resolution has separate ownership. Each verified unit body is a
-  disjoint part of its admitted decoded payload, including inside a pack.
-  The read's decoded byte limit therefore bounds the body bytes retained for
-  comparison. A refused allocation returns an error.
+  allocated. The forward read records the position and type of the direct
+  payload and the checked range of each verified unit, including pack members
+  and units reached through stored references. String-index comparison
+  resolves those ranges through the same direct payload store as stored
+  references. Substring selection copies the clear units it captures for the
+  completed result. The read's decoded byte limit bounds the direct payload
+  backing. A refused allocation returns an error.
 - **Source index comparison from retained records.** A registry 3 read keeps,
   for each frame a source index can cover, the records its keys derive from:
   the term range of a `terms` frame, the bindings, suppressions and blob

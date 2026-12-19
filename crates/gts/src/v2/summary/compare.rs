@@ -10,6 +10,7 @@
 //! again.
 
 use core::num::NonZeroU64;
+use core::ops::Range;
 use std::collections::TryReserveError;
 
 use super::filter::{TermKey, TermKeyForm, annotation_digest, literal_digest, position_in};
@@ -20,6 +21,7 @@ use crate::v2::rdf::dictionary::DictionaryPrefix;
 use crate::v2::rdf::{
     Line, LiteralDirection, RdfFold, RowDisposition, RowScope, SegmentDictionary, Term, TermId,
 };
+use crate::v2::stored_reference::{ReferenceTargets, TargetLookup};
 use crate::v2::{DIGEST_LENGTH, FrameType, Row};
 
 /// The outcome of one claim's comparison.
@@ -95,9 +97,16 @@ pub(in crate::v2) struct Store<'b> {
     inline: FastMap<u64, Typed>,
     /// Reused across the summaries of this segment.
     digests: DigestCache,
-    /// The bytes of each verified occurrence, by `(position, member)`, kept
-    /// by a reader that does not retain its input.
-    bodies: FastMap<(u64, u64), Vec<u8>>,
+    /// Where each verified forward occurrence's body lies in a verified
+    /// direct payload, keyed by the occurrence's own position and member.
+    bodies: FastMap<(u64, u64), UnitBody>,
+}
+
+#[derive(Debug)]
+struct UnitBody {
+    origin: u64,
+    kind: FrameType,
+    range: Range<usize>,
 }
 
 impl<'b> Store<'b> {
@@ -321,24 +330,32 @@ impl Store<'_> {
             .or_else(|| self.base.and_then(|base| base.source_at(position)))
     }
 
-    /// Keep the occurrences of the unit frame at `position`, and the bytes of
-    /// each verified one, as a reader that does not retain its input sees
-    /// them: one entry for a blob or chunk, one per member of a pack.
+    /// Keep the occurrences of a forward unit frame. The verified parts
+    /// refer to ranges of the decoded payload at the direct origin.
     pub(in crate::v2) fn retain_unit_frame(
         &mut self,
         position: u64,
-        packed: bool,
-        members: Vec<(Occurrence, Vec<u8>)>,
+        origin: u64,
+        kind: FrameType,
+        members: Vec<(Occurrence, Option<Range<usize>>)>,
     ) -> Result<(), TryReserveError> {
         let mut occurrences = Vec::new();
         occurrences.try_reserve_exact(members.len())?;
-        for (member, (occurrence, bytes)) in members.into_iter().enumerate() {
+        for (member, (occurrence, range)) in members.into_iter().enumerate() {
             occurrences.push(occurrence);
-            if matches!(occurrence, Occurrence::Verified { .. }) {
-                self.retain_body(position, member as u64, bytes)?;
+            if let Some(range) = range {
+                self.bodies.try_reserve(1)?;
+                self.bodies.insert(
+                    (position, member as u64),
+                    UnitBody {
+                        origin,
+                        kind,
+                        range,
+                    },
+                );
             }
         }
-        if packed {
+        if kind == FrameType::Pack {
             return self.retain_units(position, Units::Members(occurrences));
         }
         match occurrences.first() {
@@ -347,25 +364,22 @@ impl Store<'_> {
         }
     }
 
-    /// Keep the bytes of a verified occurrence.
-    fn retain_body(
-        &mut self,
-        position: u64,
-        member: u64,
-        bytes: Vec<u8>,
-    ) -> Result<(), TryReserveError> {
-        self.bodies.try_reserve(1)?;
-        self.bodies.insert((position, member), bytes);
-        Ok(())
-    }
-
-    /// The retained bytes of the occurrence a claim names.
-    pub(in crate::v2) fn body(&self, claim: &UnitClaim<'_>) -> Option<&[u8]> {
-        let key = (claim.target, claim.member.unwrap_or(0));
-        self.bodies
-            .get(&key)
-            .map(Vec::as_slice)
-            .or_else(|| self.base.and_then(|base| base.body(claim)))
+    /// Resolve a verified occurrence in the active direct-payload history.
+    pub(in crate::v2) fn body<'t>(
+        &self,
+        claim: &UnitClaim<'_>,
+        targets: &'t impl ReferenceTargets,
+    ) -> Option<&'t [u8]> {
+        if claim.target < self.base_len() {
+            return self.base?.body(claim, targets);
+        }
+        let body = self
+            .bodies
+            .get(&(claim.target, claim.member.unwrap_or(0)))?;
+        let TargetLookup::Verified(payload) = targets.lookup(body.origin, body.kind as u64) else {
+            return None;
+        };
+        payload.get(body.range.clone())
     }
 
     /// Resolve the occurrence a claim at ordinary position `index` names.

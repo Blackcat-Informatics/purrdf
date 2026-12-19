@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use core::num::NonZeroU64;
+use core::ops::Range;
 
 use crate::v2::fields::Fields;
 use crate::v2::read::blob::forward::{self as blobs, Record};
@@ -67,8 +68,8 @@ pub(super) struct Content<'a> {
     /// The rows of the last row frame when every row folded, with the scope
     /// each resolved in, for the comparison of a summary.
     retained: Option<(Vec<crate::v2::Row>, crate::v2::rdf::RowScope)>,
-    /// The unit occurrences of the last unit frame, with the bytes of each
-    /// verified one, for the comparison of a string index.
+    /// The unit occurrences of the last unit frame, with the decoded payload
+    /// ranges of verified units, for comparison with a string index.
     units: Option<RetainedUnits>,
     /// The source records of the last clear terms, bindings, suppression or
     /// blob frame, for the comparison of a `source_index`.
@@ -78,10 +79,10 @@ pub(super) struct Content<'a> {
 /// The occurrences of one unit frame as the forward read saw them.
 #[derive(Debug)]
 pub(super) struct RetainedUnits {
-    pub(super) packed: bool,
+    pub(super) kind: FrameType,
     /// One entry per member of a pack, or the one entry of a blob or chunk:
-    /// its occurrence and the verified bytes.
-    pub(super) members: Vec<(crate::v2::summary::Occurrence, Vec<u8>)>,
+    /// its occurrence and the range of its verified bytes.
+    pub(super) members: Vec<(crate::v2::summary::Occurrence, Option<Range<usize>>)>,
 }
 
 impl Content<'_> {
@@ -404,7 +405,7 @@ impl Content<'_> {
                 let mut retained = ((collect_sources || capture_units)
                     && matches!(kind, FrameType::Chunk | FrameType::Blob | FrameType::Pack))
                 .then(|| RetainedUnits {
-                    packed,
+                    kind,
                     members: Vec::new(),
                 });
                 checks.unit_mismatches =
@@ -413,7 +414,7 @@ impl Content<'_> {
                             checks.unit_count += 1;
                         }
                         if let Some(retained) = &mut retained {
-                            retained.observe(index, &record)?;
+                            retained.observe(index, &record, bytes)?;
                         }
                         if collect_sources
                             && let Record::Declaration {
@@ -525,29 +526,48 @@ fn entry_status(admission: &EntryAdmission<bool>, findings: &mut RowFindings) ->
 
 impl RetainedUnits {
     /// Retain an occurrence at the member position assigned by the decoder.
-    fn observe(&mut self, index: u64, record: &Record<'_>) -> Result<(), ReadFailure> {
-        use crate::v2::fields::{copy_bytes, push};
+    fn observe(
+        &mut self,
+        index: u64,
+        record: &Record<'_>,
+        payload: &[u8],
+    ) -> Result<(), ReadFailure> {
+        use crate::v2::fields::push;
         use crate::v2::summary::Occurrence;
 
         let at = usize::try_from(index).map_err(|_| ReadFailure::ForwardInputTooLong)?;
         let entry = match record {
-            Record::Unit { name, bytes } => (
-                Occurrence::Verified {
-                    digest: name.digest,
-                    length: name.length,
-                },
-                copy_bytes(bytes)?,
-            ),
-            Record::UnitMismatch(_) => (Occurrence::Unavailable, Vec::new()),
+            Record::Unit { name, bytes } => {
+                // The decoder returns the entire payload or a pack member
+                // borrowed from it. Record only the checked subslice range.
+                let start = bytes
+                    .as_ptr()
+                    .addr()
+                    .checked_sub(payload.as_ptr().addr())
+                    .ok_or(ReadFailure::MissingContent)?;
+                let end = start
+                    .checked_add(bytes.len())
+                    .filter(|&end| end <= payload.len())
+                    .ok_or(ReadFailure::MissingContent)?;
+                (
+                    Occurrence::Verified {
+                        digest: name.digest,
+                        length: name.length,
+                    },
+                    Some(start..end),
+                )
+            }
+            Record::UnitMismatch(_) => (Occurrence::Unavailable, None),
             Record::Declaration { kind, .. }
-                if self.packed && matches!(kind, FrameType::Recipe | FrameType::Value) =>
+                if self.kind == FrameType::Pack
+                    && matches!(kind, FrameType::Recipe | FrameType::Value) =>
             {
-                (Occurrence::Ineligible, Vec::new())
+                (Occurrence::Ineligible, None)
             }
             Record::Declaration { .. } => return Ok(()),
         };
         while self.members.len() < at {
-            push(&mut self.members, (Occurrence::Unavailable, Vec::new()))?;
+            push(&mut self.members, (Occurrence::Unavailable, None))?;
         }
         if self.members.len() == at {
             push(&mut self.members, entry)?;

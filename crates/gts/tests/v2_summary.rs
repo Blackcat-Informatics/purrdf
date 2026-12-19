@@ -2371,20 +2371,89 @@ fn offset_of_nth_frame(file: &[u8], code: u64, mut skip: usize) -> usize {
     panic!("no frame of type {code}")
 }
 
+/// A compressed direct frame and a stored reference share one retained
+/// backing during forward string-index comparison.
+#[test]
+fn forward_string_index_reuses_one_retained_payload_backing() {
+    use purrdf_gts::v2::{FrameCompression, PayloadReuse};
+
+    let counts = [256, 8_192];
+    let retained = counts.map(|repeat| {
+        let bytes = TEXT.repeat(repeat);
+        let mut writer =
+            SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(8, bytes.len() as u64))
+                .unwrap()
+                .compressed(FrameCompression::level(3).unwrap());
+        let name = writer.add_blob(&bytes, None).unwrap();
+        let reused_name = writer.add_blob(&bytes, Some("text/plain")).unwrap();
+        assert_eq!(reused_name, name);
+        writer
+            .add_string_index(&StringIndex {
+                target_position: 1,
+                member: None,
+                target_name: name,
+                target_length: bytes.len() as u64,
+                law: SummaryLaw::Candidate,
+                filter: UnitFilter::for_unit(&bytes, 7).unwrap(),
+            })
+            .unwrap();
+        writer.add_commit().unwrap();
+        let file = writer.into_inner();
+        for (ordinal, storage) in [(0, [0x83, 2]), (1, [0x82, 3])] {
+            let offset = offset_of_nth_frame(&file, FrameType::Blob as u64, ordinal);
+            let item = Item::first(&file[offset..]).unwrap().unwrap();
+            let envelope = item.frame().unwrap().unwrap();
+            assert!(envelope.field(FrameField::Storage).starts_with(&storage));
+        }
+
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut claim = None;
+        let window = CurrentThreadWindow::open();
+        stream
+            .feed(&file, |event| {
+                if let Event::Fold(frame) = event
+                    && frame.frame_type == Some(STRING_INDEX)
+                {
+                    claim = frame.findings.index_claim;
+                }
+            })
+            .unwrap();
+        let retained = window.close().retained_bytes;
+        assert_eq!(claim, Some(SummaryClaim::Verified));
+        drop(stream);
+        retained
+    });
+    let growth = retained[1] - retained[0];
+    let one_payload = i64::try_from((counts[1] - counts[0]) * TEXT.len()).unwrap();
+    // Fixed frame counts keep the index and stream metadata comparable.
+    // Allow space for different compressed frame lengths and buffer classes.
+    let slack = 16 * 1024;
+    assert!(
+        (one_payload - slack..=one_payload + slack).contains(&growth),
+        "retained growth {growth}, expected one backing of {one_payload} bytes"
+    );
+}
+
 /// The claim a string index gets when a damaged item sits before it, so that
 /// its frame is decided at the end of the input and not as it arrives.
 fn string_index_claim_at_end(filter_of: &[u8]) -> Option<SummaryClaim> {
-    let mut writer = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
-    let name = writer.add_blob(TEXT, None).unwrap();
+    use purrdf_gts::v2::PayloadReuse;
+
+    let bytes = TEXT.repeat(2);
+    let mut writer =
+        SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(8, bytes.len() as u64)).unwrap();
+    let name = writer.add_blob(&bytes, None).unwrap();
     writer.add_commit().unwrap();
+    writer.add_blob(&bytes, Some("text/plain")).unwrap();
+    assert_eq!(writer.reuse_counters().unwrap().reused, 1);
     writer
         .add_string_index(&StringIndex {
-            target_position: 0,
+            target_position: 2,
             member: None,
             target_name: name,
-            target_length: TEXT.len() as u64,
+            target_length: bytes.len() as u64,
             law: SummaryLaw::Candidate,
-            filter: UnitFilter::for_unit(filter_of, 7).unwrap(),
+            filter: UnitFilter::for_unit(&filter_of.repeat(2), 7).unwrap(),
         })
         .unwrap();
     let mut file = writer.into_inner();

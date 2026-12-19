@@ -831,8 +831,8 @@ impl EndChain<'_> {
     /// contributed, for the comparison of a later index.
     fn retain_comparison_inputs(
         &mut self,
-        ordinary: u64,
-        capture_units: bool,
+        (kind, ordinary, origin): (FrameType, u64, u64),
+        capture: Option<&[u8]>,
     ) -> Result<(Option<u64>, Option<FrameSelection>), ReadFailure> {
         let mut count = None;
         let mut selection = None;
@@ -847,13 +847,15 @@ impl EndChain<'_> {
                 .retain_source(ordinary, source)
                 .map_err(ReadFailure::from)?;
         }
-        if let Some(units) = self.content.take_units() {
+        if let Some(units) = self.content.take_units()
+            && units.kind == kind
+        {
             selection = FrameSelection::retain_units(
                 &mut self.summary_store,
                 units,
-                self.ordinal,
-                ordinary,
-                capture_units,
+                (self.ordinal, ordinary),
+                origin,
+                capture,
             )?;
         }
         Ok((count, selection))
@@ -979,6 +981,7 @@ impl EndChain<'_> {
                 1
             });
         let wire = envelope.check_wire_with_link(link, self.registry);
+        let reference = wire.payload.reference_position();
         budget
             .visibility
             .observe(wire.frame_type, Some(self.registry));
@@ -1292,7 +1295,10 @@ impl EndChain<'_> {
             };
             match result {
                 Ok(Some(mut checks)) => {
-                    let (count, units) = self.retain_comparison_inputs(ordinary, capture_units)?;
+                    let (count, units) = self.retain_comparison_inputs(
+                        (kind, ordinary, reference.unwrap_or(ordinary)),
+                        capture_units.then_some(bytes),
+                    )?;
                     selection = units;
                     if budget.output.selection == Capture::Summary {
                         selection =
@@ -1397,6 +1403,7 @@ impl EndChain<'_> {
                             &envelope,
                             payload,
                             (self.ordinal, ordinary, link.effective_identifier),
+                            &self.direct.layered(self.base_direct, ordinary),
                         )?;
                 }
                 _ => {}

@@ -41,6 +41,7 @@ pub(super) struct Decided<'e, 'p> {
     parity_check: Option<ParityCheck<'e>>,
     fold: FrameFold,
     ordinary: u64,
+    payload_origin: u64,
     unsealed: Option<Result<sealing::Unsealed, ReadFailure>>,
     prepared_key: Option<Result<Prepared, ReadFailure>>,
     /// The payload budget as it stood before the decoded length of the inner
@@ -518,6 +519,7 @@ impl Segment {
             span_start,
         } = location;
         let wire = envelope.check_wire_with_link(link, self.registry);
+        let reference = wire.payload.reference_position();
         let payload = match evidence {
             FramePayload::Checked(prepared) => prepared.restore(&envelope)?,
             FramePayload::Stored(stored) => {
@@ -639,6 +641,7 @@ impl Segment {
             parity_check,
             fold,
             ordinary,
+            payload_origin: reference.unwrap_or(ordinary),
             unsealed,
             prepared_key,
             inner_budget: None,
@@ -708,6 +711,7 @@ impl Segment {
             parity_check,
             mut fold,
             ordinary,
+            payload_origin,
             unsealed,
             prepared_key,
             inner_budget,
@@ -1003,6 +1007,7 @@ impl Segment {
                 &envelope,
                 payload,
                 (segment, ordinary, link.effective_identifier),
+                &self.direct.before(ordinary),
             )?;
         }
         if fold == FrameFold::NotContent
@@ -1126,13 +1131,15 @@ impl Segment {
                             .retain_source(ordinary, source)
                             .map_err(ReadFailure::from)?;
                     }
-                    if let Some(units) = self.content.take_units() {
+                    if let Some(units) = self.content.take_units()
+                        && units.kind == kind
+                    {
                         let units = FrameSelection::retain_units(
                             &mut self.summary_store,
                             units,
-                            segment,
-                            ordinary,
-                            capture_units,
+                            (segment, ordinary),
+                            payload_origin,
+                            capture_units.then_some(bytes),
                         )?;
                         if units.is_some() {
                             selection = units;
