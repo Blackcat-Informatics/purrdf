@@ -143,7 +143,8 @@ purrdf_hash::debug_non_exhaustive!(['a] BindingSourceRead<'a> {});
 impl<'a> BindingSourceRead<'a> {
     /// Read an immutable image, retaining its admitted binding source indexes.
     /// The caller authenticates the audience that the opaque label names.
-    /// An incomplete read yields no usable directory.
+    /// The directory requires completed framing without an interrupted read.
+    /// Each entry's usable evidence covers only its verified source interval.
     ///
     /// # Errors
     /// Returns the underlying whole-read or allocation failure.

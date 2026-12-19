@@ -514,7 +514,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ancestors.decision, SourceDecision::Scan);
-        assert!(ancestors.locations.is_empty());
+        assert_eq!(ancestors.locations, [] as [[u64; 2]; 0]);
     }
 
     /// Parent traversal keeps physical aliases while following their common
