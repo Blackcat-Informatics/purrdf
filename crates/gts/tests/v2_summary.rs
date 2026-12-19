@@ -721,7 +721,14 @@ fn a_summary_reported_at_the_declared_end_is_judged_by_its_interval() {
             malformed,
         ]);
         let mut stream = Stream::new(ReadCapacity::default());
-        stream.feed(&file, |_| {}).unwrap();
+        stream
+            .feed(&file, |event| {
+                assert!(
+                    !matches!(event, Event::Fold(frame) if frame.position == 4),
+                    "the healed summary is held until the declared end"
+                );
+            })
+            .unwrap();
         let mut seen = None;
         stream
             .result_delta(true, &mut ResultCursor::default(), |change| {
@@ -1775,7 +1782,7 @@ fn summary_range_checks_the_rows_own_definition() {
         })
         .unwrap();
     let file = writer.into_inner();
-    assert_eq!(source_findings(&file), [(6, false)]);
+    assert_eq!(source_findings(&file), [(6, false, FrameFold::NotContent)]);
     assert_eq!(
         source_claims_forward(&file),
         [(6, Some(SummaryClaim::Verified))]
@@ -2379,34 +2386,175 @@ fn offset_of_nth_frame(file: &[u8], code: u64, mut skip: usize) -> usize {
     panic!("no frame of type {code}")
 }
 
-/// The claim a string index gets when a damaged item sits before it, so that
-/// its frame is decided at the end of the input and not as it arrives.
-fn string_index_claim_at_end(filter_of: &[u8]) -> (Option<SummaryClaim>, Option<SummaryClaim>) {
-    let mut writer = SegmentWriter::new_structural_indexed(Vec::new()).unwrap();
-    let name = writer.add_blob(TEXT, None).unwrap();
-    writer.add_commit().unwrap();
-    writer
-        .add_string_index(&StringIndex {
+/// A later stored reference can still use a compressed direct frame after
+/// forward string-index comparison retires that frame's occurrence.
+#[test]
+fn forward_string_index_reuses_one_retained_payload_backing() {
+    use purrdf_gts::v2::{FrameCompression, PayloadReuse};
+
+    let counts = [256, 8_192];
+    let retained = counts.map(|repeat| {
+        let bytes = TEXT.repeat(repeat);
+        let mut writer =
+            SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(8, bytes.len() as u64))
+                .unwrap()
+                .compressed(FrameCompression::level(3).unwrap());
+        let name = writer.add_blob(&bytes, None).unwrap();
+        let index = StringIndex {
             target_position: 0,
             member: None,
             target_name: name,
-            target_length: TEXT.len() as u64,
+            target_length: bytes.len() as u64,
             law: SummaryLaw::Candidate,
-            filter: UnitFilter::for_unit(filter_of, 7).unwrap(),
+            filter: UnitFilter::for_unit(&bytes, 7).unwrap(),
+        };
+        writer.add_string_index(&index).unwrap();
+        let reused_name = writer.add_blob(&bytes, Some("text/plain")).unwrap();
+        assert_eq!(reused_name, name);
+        writer
+            .add_string_index(&StringIndex {
+                target_position: 2,
+                ..index
+            })
+            .unwrap();
+        writer.add_commit().unwrap();
+        let file = writer.into_inner();
+        for (ordinal, storage) in [(0, [0x83, 2]), (1, [0x82, 3])] {
+            let offset = offset_of_nth_frame(&file, FrameType::Blob as u64, ordinal);
+            let item = Item::first(&file[offset..]).unwrap().unwrap();
+            let envelope = item.frame().unwrap().unwrap();
+            assert!(envelope.field(FrameField::Storage).starts_with(&storage));
+        }
+
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut claims = Vec::new();
+        let window = CurrentThreadWindow::open();
+        stream
+            .feed(&file, |event| {
+                if let Event::Fold(frame) = event
+                    && frame.frame_type == Some(STRING_INDEX)
+                {
+                    claims.push(frame.findings.index_claim);
+                }
+            })
+            .unwrap();
+        let retained = window.close().retained_bytes;
+        assert_eq!(claims, [Some(SummaryClaim::Verified); 2]);
+        drop(stream);
+        retained
+    });
+    let growth = retained[1] - retained[0];
+    let one_payload = i64::try_from((counts[1] - counts[0]) * TEXT.len()).unwrap();
+    // Fixed frame counts keep the index and stream metadata comparable.
+    // Allow space for different compressed frame lengths and buffer classes.
+    let slack = 16 * 1024;
+    assert!(
+        (one_payload - slack..=one_payload + slack).contains(&growth),
+        "retained growth {growth}, expected one backing of {one_payload} bytes"
+    );
+}
+
+/// An admitted pack index retires the member prefix while leaving later
+/// members available, and the last member retires the remaining directory.
+#[test]
+fn forward_string_indexes_release_compared_pack_members() {
+    use purrdf_gts::v2::{PackMember, PayloadReuse};
+
+    let bodies: Vec<_> = (0_u32..1024).map(u32::to_be_bytes).collect();
+    let members: Vec<_> = bodies
+        .iter()
+        .map(|bytes| PackMember::Blob {
+            bytes,
+            media_type: None,
+        })
+        .collect();
+    let mut writer =
+        SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(8, 128 * 1024)).unwrap();
+    let size = NonZeroUsize::new(bodies.len() * 4).unwrap();
+    let pack = writer.add_pack(&members, size).unwrap();
+    let index = |position, name, member: usize| StringIndex {
+        target_position: position,
+        member: Some(member as u64),
+        target_name: name,
+        target_length: 4,
+        law: SummaryLaw::Candidate,
+        filter: UnitFilter::for_unit(&bodies[member], 7).unwrap(),
+    };
+    let last = bodies.len() - 1;
+    for member in [0, last] {
+        writer
+            .add_string_index(&index(pack.position, pack.members[member], member))
+            .unwrap();
+    }
+    let reused = writer.add_pack(&members, size).unwrap();
+    assert_eq!(writer.reuse_counters().unwrap().reused, 1);
+    writer
+        .add_string_index(&index(reused.position, reused.members[last], last))
+        .unwrap();
+    writer.add_commit().unwrap();
+    let file = writer.into_inner();
+    let last_direct_index = offset_of_nth_frame(&file, STRING_INDEX, 1);
+    let reused_pack = offset_of_nth_frame(&file, FrameType::Pack as u64, 1);
+    let parts = [
+        &file[..last_direct_index],
+        &file[last_direct_index..reused_pack],
+        &file[reused_pack..],
+    ];
+    let mut stream = Stream::new(ReadCapacity::default());
+    for (part, bytes) in parts.into_iter().enumerate() {
+        let mut claim = None;
+        let window = CurrentThreadWindow::open();
+        stream
+            .feed(bytes, |event| {
+                if let Event::Fold(frame) = event
+                    && frame.frame_type == Some(STRING_INDEX)
+                {
+                    claim = frame.findings.index_claim;
+                }
+            })
+            .unwrap();
+        let change = window.close().retained_bytes;
+        assert_eq!(claim, Some(SummaryClaim::Verified));
+        if part == 1 {
+            // The input and backing remain live. The directory of 1024
+            // occurrences accounts for at least 32 bytes per name.
+            assert!(change < -16_384, "retained bytes changed by {change}");
+        }
+    }
+}
+
+/// The claim a string index gets when a damaged item sits before it, so that
+/// its frame is decided at the end of the input and not as it arrives.
+fn string_index_claim_at_end(filter_of: &[u8]) -> Option<SummaryClaim> {
+    use purrdf_gts::v2::PayloadReuse;
+
+    let bytes = TEXT.repeat(2);
+    let mut writer =
+        SegmentWriter::new_reusing(Vec::new(), PayloadReuse::new(8, bytes.len() as u64)).unwrap();
+    let name = writer.add_blob(&bytes, None).unwrap();
+    writer.add_commit().unwrap();
+    writer.add_blob(&bytes, Some("text/plain")).unwrap();
+    assert_eq!(writer.reuse_counters().unwrap().reused, 1);
+    writer
+        .add_string_index(&StringIndex {
+            target_position: 2,
+            member: None,
+            target_name: name,
+            target_length: bytes.len() as u64,
+            law: SummaryLaw::Candidate,
+            filter: UnitFilter::for_unit(&filter_of.repeat(2), 7).unwrap(),
         })
         .unwrap();
     let mut file = writer.into_inner();
     let before = offset_of_frame(&file, STRING_INDEX);
     file.splice(before..before, [0x00]);
     let mut stream = Stream::new(ReadCapacity::default());
-    let mut arrived = None;
     stream
         .feed(&file, |event| {
-            if let Event::Fold(frame) = event
-                && frame.frame_type == Some(STRING_INDEX)
-            {
-                arrived = Some(frame.findings.index_claim);
-            }
+            assert!(
+                !matches!(event, Event::Fold(frame) if frame.frame_type == Some(STRING_INDEX)),
+                "the string index is held until the declared end"
+            );
         })
         .unwrap();
     let mut ended = None;
@@ -2419,7 +2567,7 @@ fn string_index_claim_at_end(filter_of: &[u8]) -> (Option<SummaryClaim>, Option<
             }
         })
         .unwrap();
-    (arrived.flatten(), ended.flatten())
+    ended.flatten()
 }
 
 /// Protects P5-23f at the end of the input: a string index decided there is
@@ -2427,9 +2575,9 @@ fn string_index_claim_at_end(filter_of: &[u8]) -> (Option<SummaryClaim>, Option<
 /// unit and contradicted when it does not.
 #[test]
 fn a_string_index_decided_at_the_end_of_the_input_is_compared() {
-    let (_, verified) = string_index_claim_at_end(TEXT);
+    let verified = string_index_claim_at_end(TEXT);
     assert_eq!(verified, Some(SummaryClaim::Verified));
-    let (_, contradicted) = string_index_claim_at_end(b"unrelated bytes entirely 0123456789");
+    let contradicted = string_index_claim_at_end(b"unrelated bytes entirely 0123456789");
     assert_eq!(contradicted, Some(SummaryClaim::Contradicted));
 }
 
@@ -2483,8 +2631,12 @@ fn whole_substrings_join_only_the_supplied_occurrences() {
     let mut writer = writer(0).compressed(FrameCompression::level(3).unwrap());
     let pack = writer
         .add_pack(
-            &[PackMember::Chunk(b"a"), PackMember::Chunk(b"a")],
-            NonZeroUsize::new(2).unwrap(),
+            &[
+                PackMember::Chunk(b"a"),
+                PackMember::Chunk(b"a"),
+                PackMember::Chunk(b"b"),
+            ],
+            NonZeroUsize::new(3).unwrap(),
         )
         .unwrap();
     writer.add_commit().unwrap();
@@ -2497,14 +2649,14 @@ fn whole_substrings_join_only_the_supplied_occurrences() {
         audience,
     )
     .unwrap();
-    let [first, second] = checked.occurrences(audience).collect::<Vec<_>>()[..] else {
-        panic!("two equal units at distinct member positions");
+    let [first, second, third] = checked.occurrences(audience).collect::<Vec<_>>()[..] else {
+        panic!("three units at distinct member positions");
     };
     assert_eq!(first.name, second.name);
     assert_eq!(first.position, pack.position);
     assert_eq!([first.member, second.member], [Some(0), Some(1)]);
     let missing = SubstringTarget {
-        member: Some(2),
+        member: Some(3),
         ..first
     };
     let search = checked
@@ -2527,6 +2679,17 @@ fn whole_substrings_join_only_the_supplied_occurrences() {
         .unwrap();
     assert_eq!(joined, Some(4));
     assert_eq!(offsets, [0, 1]);
+    offsets.clear();
+    let joined = checked
+        .search_joined(
+            &[third, first, third, second],
+            audience,
+            b"baba",
+            |offset| offsets.push(offset),
+        )
+        .unwrap();
+    assert_eq!(joined, Some(4));
+    assert_eq!(offsets, [0]);
     for (targets, requested_audience, literal) in [
         (
             [first, missing, second],
@@ -4230,7 +4393,7 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
 }
 
 /// The source index claim findings of a whole read, by item position.
-fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
+fn source_findings(file: &[u8]) -> Vec<(usize, bool, FrameFold)> {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {
         panic!("a generation 2 file")
     };
@@ -4243,7 +4406,7 @@ fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
                 .frame_content_findings(wire.segment, wire.position)
                 .unwrap()
                 .any(|finding| finding == FrameRecordFinding::SourceIndex);
-            (wire.position, failed)
+            (wire.position, failed, wire.fold)
         })
         .collect()
 }
@@ -4256,20 +4419,34 @@ fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
 fn each_source_index_family_is_derived_and_compared() {
     let matching = source_findings(SOURCE_ALL);
     assert_eq!(matching.len(), 6);
-    assert!(matching.iter().all(|(_, failed)| !failed), "{matching:?}");
+    assert!(
+        matching
+            .iter()
+            .all(|(_, failed, fold)| !failed && *fold == FrameFold::NotContent),
+        "{matching:?}"
+    );
     let omitted = source_findings(SOURCE_OMITTED);
     assert_eq!(omitted.len(), 6);
-    assert!(omitted.iter().all(|(_, failed)| *failed), "{omitted:?}");
+    assert!(omitted.iter().all(|(_, failed, _)| *failed), "{omitted:?}");
     // Items 15 and 16 are a matching index and a malformed one; items 17 and
     // 18 state postings the records do not support.
     let errors = source_findings(SOURCE_ERRORS);
-    let claims: Vec<(usize, bool)> = errors
+    let claims: Vec<(usize, bool, FrameFold)> = errors
         .into_iter()
-        .filter(|(position, _)| *position >= 15)
+        .filter(|(position, _, _)| *position >= 15)
         .collect();
-    assert!(claims.contains(&(15, false)), "{claims:?}");
     assert!(
-        claims.contains(&(17, true)) && claims.contains(&(18, true)),
+        claims.contains(&(15, false, FrameFold::NotContent)),
+        "{claims:?}"
+    );
+    assert!(claims.contains(&(16, false, OPAQUE)), "{claims:?}");
+    assert!(
+        claims
+            .iter()
+            .any(|(position, failed, _)| *position == 17 && *failed)
+            && claims
+                .iter()
+                .any(|(position, failed, _)| *position == 18 && *failed),
         "{claims:?}"
     );
 }
@@ -4349,7 +4526,11 @@ fn a_chunk_only_pack_has_no_blob_declaration_postings() {
         assert_eq!(source_claims_forward(&file), [(2, Some(expected))]);
         assert_eq!(
             source_findings(&file),
-            [(2, expected == SummaryClaim::Contradicted)]
+            [(
+                2,
+                expected == SummaryClaim::Contradicted,
+                FrameFold::NotContent
+            )]
         );
     }
 }
@@ -4403,41 +4584,41 @@ fn projected_reference_sources_resolve_the_settled_dictionary() {
 fn source_indexes_decided_at_the_end_of_the_input_are_compared() {
     for (file, matching) in [(SOURCE_ALL, true), (SOURCE_OMITTED, false)] {
         let mut file = file.to_vec();
-        let before = offset_of_nth_frame(&file, 26, 5);
+        let source_offsets: [usize; 6] =
+            core::array::from_fn(|skip| offset_of_nth_frame(&file, SOURCE_INDEX, skip));
+        let [arrivals @ .., before] = source_offsets;
         file.splice(before..before, [0x00]);
         let mut stream = Stream::new(ReadCapacity::default());
-        let mut on_arrival = 0;
+        let mut on_arrival = Vec::new();
         stream
             .feed(&file, |event| {
                 if let Event::Fold(frame) = event
-                    && frame.frame_type == Some(26)
+                    && frame.frame_type == Some(SOURCE_INDEX)
                 {
-                    on_arrival += 1;
+                    on_arrival.push(frame.offset);
                 }
             })
             .unwrap();
         assert_eq!(
-            on_arrival, 5,
+            on_arrival,
+            arrivals.map(|offset| offset as u64),
             "the damaged item holds the last frame to the end"
         );
         let mut ended = Vec::new();
         stream
             .result_delta(true, &mut ResultCursor::default(), |change| {
                 if let FrameFoldChange::Set(frame) = change
-                    && frame.frame_type == Some(26)
+                    && frame.frame_type == Some(SOURCE_INDEX)
                 {
-                    ended.push(frame.findings.index_claim);
+                    ended.push((frame.offset, frame.findings.index_claim));
                 }
             })
             .unwrap();
-        let [claim] = ended.as_slice() else {
-            panic!("one source index is decided at the end: {ended:?}")
-        };
         let expected = if matching {
             SummaryClaim::Verified
         } else {
             SummaryClaim::Contradicted
         };
-        assert_eq!(*claim, Some(expected));
+        assert_eq!(ended, [(before as u64 + 1, Some(expected))]);
     }
 }

@@ -9,8 +9,8 @@ use std::collections::TryReserveError;
 use std::fmt;
 use std::io::{self, Write};
 
+use purrdf_hash::error::ErrorValue;
 use purrdf_iri::vocab::rdf;
-use purrdf_lex::allocation::try_boxed;
 use purrdf_xsd::datatype::XSD_NON_NEGATIVE_INTEGER;
 
 use crate::FastSet;
@@ -24,7 +24,9 @@ use crate::v2::{
     TermId, TypedValue, read_with_inputs,
 };
 
-use super::{MemberIdentity, PageVocabulary, RollSetError, RollSetMember, summarize_fold};
+use super::{
+    MemberIdentity, PageVocabulary, RollSetError, RollSetMember, boxed_read_error, summarize_fold,
+};
 
 const BIND_CONTENT: &str = "https://w3id.org/gts/pf/rollset#content";
 const BIND_HEAD: &str = "https://w3id.org/gts/pf/rollset#head";
@@ -224,12 +226,43 @@ impl std::error::Error for CatalogueError {
     }
 }
 
+impl purrdf_hash::error::StructuredError for CatalogueError {
+    purrdf_hash::error_visit! {
+        Read(cause) => "gts-roll-set-catalogue-read" { "cause" => Cause(cause.as_ref()) },
+        NotRollSet => "gts-roll-set-catalogue-profile-missing" {},
+        Profile(finding) => "gts-roll-set-catalogue-profile" {
+            "profile" => Unsigned(u128::from(finding.check.profile() as u8)),
+            "check" => Unsigned(u128::from(finding.check.number())),
+            "segment" => Unsigned(u128::from(finding.segment)),
+            "position" => Value(finding.position.map_or(ErrorValue::Absent, |value| ErrorValue::Unsigned(u128::from(value)))),
+            "offset" => Value(finding.offset.map_or(ErrorValue::Absent, |value| ErrorValue::ByteCount(u128::from(value)))),
+            "length" => Value(finding.length.map_or(ErrorValue::Absent, |value| ErrorValue::ByteCount(u128::from(value)))),
+            "count" => Value(finding.count.map_or(ErrorValue::Absent, |value| ErrorValue::Unsigned(u128::from(value)))),
+        },
+        MissingEvidence => "gts-roll-set-catalogue-evidence" {},
+        UnsealedMember => "gts-roll-set-catalogue-unsealed-member" {},
+        MemberPages(cause) => "gts-roll-set-catalogue-member-pages" { "cause" => Cause(cause) },
+        Resource(cause) => "gts-roll-set-catalogue-resource" { "cause" => Cause(cause) },
+        Fold(cause) => "gts-roll-set-catalogue-fold" { "cause" => Cause(cause) },
+        Write(cause) => "gts-roll-set-catalogue-write" { "cause" => Cause(cause) },
+        Io(cause) => "gts-roll-set-catalogue-io" { "cause" => Cause(cause) },
+        WriterFailed => "gts-roll-set-catalogue-writer-failed" {},
+        Settings => "gts-roll-set-catalogue-settings" {},
+        AppendHistory => "gts-roll-set-catalogue-append-history" {},
+        MemberIdentity => "gts-roll-set-catalogue-member-identity" {},
+        Ordinal { expected, actual } => "gts-roll-set-catalogue-ordinal" {
+            "expected" => Unsigned(u128::from(*expected)), "actual" => Unsigned(u128::from(*actual)),
+        },
+        EventPredicates => "gts-roll-set-catalogue-event-predicates" {},
+        MemberTimes(ordinal) => "gts-roll-set-catalogue-member-times" {
+            "ordinal" => Unsigned(u128::from(*ordinal)),
+        },
+    }
+}
+
 impl CatalogueError {
     pub(super) fn read(error: ReadError) -> Self {
-        match try_boxed(error) {
-            Ok(error) => Self::Read(error),
-            Err(error) => Self::Resource(error),
-        }
+        boxed_read_error(error, Self::Read, Self::Resource)
     }
 }
 

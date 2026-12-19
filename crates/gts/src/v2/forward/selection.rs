@@ -15,6 +15,7 @@ use super::{Event, FrameFoldResult, SegmentOpener, Stream, Tail};
 use crate::v2::fields::{copy_bytes, push};
 use crate::v2::read::substrings::Substrings;
 use crate::v2::read::summary_read::{SummaryRow, SummarySegment};
+use crate::v2::stored_reference::ReferenceTargets;
 use crate::v2::summary::{
     EvidenceEntries, MembershipPayload, Occurrence, Store, UnitClaim, compare_string_index_frame,
 };
@@ -43,13 +44,14 @@ impl Capture {
         envelope: &FrameEnvelope<'_>,
         payload: &[u8],
         (segment, position, identifier): (u64, u64, Option<[u8; DIGEST_LENGTH]>),
+        targets: &impl ReferenceTargets,
     ) -> Result<(Option<SummaryClaim>, Option<FrameSelection>), ReadFailure> {
         let claim = compare_string_index_frame(
             store,
             envelope.read_field(FrameField::Content),
             payload,
             position,
-            |claim, _| store.body(claim),
+            |claim, _| store.body(claim, targets),
         );
         let selection = if self == Self::Substring {
             FrameSelection::string_index(envelope, claim, segment, position, identifier)?
@@ -78,16 +80,15 @@ impl FrameSelection {
     pub(super) fn retain_units(
         store: &mut Store<'_>,
         units: RetainedUnits,
-        segment: u64,
-        position: u64,
-        capture: bool,
+        (segment, position): (u64, u64),
+        origin: u64,
+        capture: Option<&[u8]>,
     ) -> Result<Option<Self>, ReadFailure> {
-        let selection = if capture {
-            Self::units(&units, segment, position)?
-        } else {
-            None
+        let selection = match capture {
+            Some(payload) => Self::units(&units, segment, position, payload)?,
+            None => None,
         };
-        store.retain_unit_frame(position, units.packed, units.members)?;
+        store.retain_unit_frame(position, origin, units.kind, units.members)?;
         Ok(selection)
     }
 
@@ -95,16 +96,20 @@ impl FrameSelection {
         units: &RetainedUnits,
         segment: u64,
         position: u64,
+        payload: &[u8],
     ) -> Result<Option<Self>, ReadFailure> {
         let mut bodies = Vec::new();
-        for (member, (occurrence, bytes)) in units.members.iter().enumerate() {
-            if let Occurrence::Verified { digest, length } = *occurrence {
+        for (member, (occurrence, range)) in units.members.iter().enumerate() {
+            if let (Occurrence::Verified { digest, length }, Some(range)) = (*occurrence, range) {
                 let target = SubstringTarget {
                     segment,
                     position,
-                    member: units.packed.then_some(member as u64),
+                    member: (units.kind == FrameType::Pack).then_some(member as u64),
                     name: ValueName { digest, length },
                 };
+                let bytes = payload
+                    .get(range.clone())
+                    .ok_or(ReadFailure::MissingContent)?;
                 push(&mut bodies, (target, copy_bytes(bytes)?))?;
             }
         }

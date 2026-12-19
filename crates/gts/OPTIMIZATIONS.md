@@ -48,20 +48,26 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 - **String index comparison without a second read.** A registry 3 whole read
   records, for each blob, chunk and pack member, its name and length, and tests
   every key of the unit it names against the filter in place, with no key set
-  allocated. The forward read moves each verified unit's retained bytes into
-  comparison storage until its segment ends. The direct payload store for
-  reference resolution has separate ownership. Each verified unit body is a
-  disjoint part of its admitted decoded payload, including inside a pack.
-  The read's decoded byte limit therefore bounds the body bytes retained for
-  comparison. A refused allocation returns an error.
-- **Source index comparison from retained records.** A registry 3 read keeps,
-  for each frame a source index can cover, the records its keys derive from:
-  the term range of a `terms` frame, the bindings, suppressions and blob
-  declarations of a reference frame. A source index is judged against them
-  when it is read, with no second read. The cost is those records for one
-  segment, released with the segment; a registry earlier than 3 retains
-  nothing. A frame decided at the end of the input resolves its term
-  identifiers through the settled prefix, so no definition is copied.
+  allocated. The forward read records the position and type of the direct
+  payload and the checked range of each verified unit, including pack members
+  and units reached through stored references. String-index comparison
+  resolves those ranges through the same direct payload store as stored
+  references. After comparing an admitted index, the forward read drops
+  occurrence metadata through the index's target in position and member order.
+  It retains later pack members and keeps direct payloads available through
+  segment end. Substring selection copies the clear units it captures for the
+  completed result. The read's decoded byte limit bounds the direct payload
+  backing. A refused allocation returns an error.
+- **Source index comparison from retained records.** In a registry 3 forward
+  read, each admitted row frame records its column and run boundaries and
+  original dictionary scope. Summary and source-index comparisons walk the
+  verified payload from the direct store without retaining a second row
+  buffer. The forward store keeps at most one comparison record for each
+  admitted binding, suppression, term definition or blob declaration.
+  The item and decoded-byte limits bound the number of records. Unavailable
+  comparison records leave the corresponding claims unverified. The reader
+  releases these records at segment end. A frame decided at the end of the
+  input can resolve its terms through the settled prefix.
 - **Source selection from a whole read.** The binding, statement, suppression,
   adjacency, dictionary and typed value selectors retain one directory entry
   per admitted index of the selected family and borrow its verified posting
@@ -175,11 +181,12 @@ explicit trusted-input choice.
   each payload of at least 64 bytes that saves more than 16 bytes as one
   independent zstd frame; parity frames and empty payloads stay plain, and the
   segment reads to the same fold and the same frame identifiers as its plain
-  equivalent. One compressor and its output buffer live as long as the writer,
-  so a frame costs its compression work, not a rebuilt match finder. On the
-  `gts_v2_live_compression` bench (4,000 log lines of about 150 bytes, 592 KB of
-  payload, about 117 bytes of envelope and parity per frame) the whole segment
-  is 1,062,373 bytes plain, 858,192 at level 1 and 3, 858,065 at level 6 and 12,
+  equivalent. One compressor and its output buffer live as long as the writer.
+  A writer with a `Send` sink can move between threads with that workspace
+  intact. The `gts_v2_live_compression` bench uses 4,000 log lines of about
+  150 bytes, with 592 KB of payload and about 117 bytes of envelope and parity
+  per frame. The whole segment is 1,062,373 bytes plain, 858,192 at levels 1
+  and 3, 858,065 at levels 6 and 12,
   and 852,883 at level 19, so short records leave a level choice little to gain;
   larger records gain more. Writer time on a loaded host (report-only): plain
   11 ms, level 1 32 ms, level 3 34 ms, level 6 36 ms, level 12 42 ms, level 19

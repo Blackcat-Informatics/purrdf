@@ -29,7 +29,7 @@ use crate::v2::{
 
 use super::arrival::{Arrival, ArrivalFinality, ArrivalKind, ArrivalStatus};
 use super::chain::{AdjacentLinks, Chain};
-use super::content::{Content, ContentChecks, Input, Value};
+use super::content::{Content, ContentChecks, ContentOptions, Input, Value};
 use super::dictionary::Values;
 use super::index::{self, Claim, PrefixClaim};
 use super::offsets::Lengths;
@@ -831,29 +831,35 @@ impl EndChain<'_> {
     /// contributed, for the comparison of a later index.
     fn retain_comparison_inputs(
         &mut self,
-        ordinary: u64,
-        capture_units: bool,
+        (kind, ordinary, origin): (FrameType, u64, u64),
+        capture: Option<&[u8]>,
     ) -> Result<(Option<u64>, Option<FrameSelection>), ReadFailure> {
         let mut count = None;
         let mut selection = None;
-        if let Some((rows, scope)) = self.content.take_rows() {
-            count = Some(rows.len() as u64);
-            self.summary_store
-                .retain_rows(ordinary, rows, scope)
-                .map_err(ReadFailure::from)?;
+        if let Some(rows) = self.content.take_rows()
+            && rows.layout.frame_type() == kind
+        {
+            count = rows.complete.then_some(rows.layout.count());
+            self.summary_store.retain_direct_rows(
+                (ordinary, origin, kind),
+                rows.layout,
+                rows.scope,
+                rows.complete,
+            );
         }
-        if let Some(source) = self.content.take_source() {
+        if self.registry >= crate::v2::snapshot::transport::REGISTRY {
             self.summary_store
-                .retain_source(ordinary, source)
-                .map_err(ReadFailure::from)?;
+                .retain_forward_source(ordinary, kind, self.content.take_source());
         }
-        if let Some(units) = self.content.take_units() {
+        if let Some(units) = self.content.take_units()
+            && units.kind == kind
+        {
             selection = FrameSelection::retain_units(
                 &mut self.summary_store,
                 units,
-                self.ordinal,
-                ordinary,
-                capture_units,
+                (self.ordinal, ordinary),
+                origin,
+                capture,
             )?;
         }
         Ok((count, selection))
@@ -979,6 +985,7 @@ impl EndChain<'_> {
                 1
             });
         let wire = envelope.check_wire_with_link(link, self.registry);
+        let reference = wire.payload.reference_position();
         budget
             .visibility
             .observe(wire.frame_type, Some(self.registry));
@@ -1238,13 +1245,14 @@ impl EndChain<'_> {
             && let (Some(kind), Some(bytes)) = (kind, decoded)
         {
             let capture_units = budget.output.selection.clear_units(kind);
+            let options = ContentOptions {
+                capture_units,
+                compare_sources: true,
+            };
             let mut check = |input: Input<'_>| {
-                let checks = self.content.check(
-                    input,
-                    capture_units,
-                    &mut budget.values,
-                    &mut budget.formed,
-                )?;
+                let checks =
+                    self.content
+                        .check(input, options, &mut budget.values, &mut budget.formed)?;
                 let units = checks.unit_count;
                 Ok((checks, units))
             };
@@ -1292,7 +1300,10 @@ impl EndChain<'_> {
             };
             match result {
                 Ok(Some(mut checks)) => {
-                    let (count, units) = self.retain_comparison_inputs(ordinary, capture_units)?;
+                    let (count, units) = self.retain_comparison_inputs(
+                        (kind, ordinary, reference.unwrap_or(ordinary)),
+                        capture_units.then_some(bytes),
+                    )?;
                     selection = units;
                     if budget.output.selection == Capture::Summary {
                         selection =
@@ -1356,9 +1367,11 @@ impl EndChain<'_> {
                             dictionary,
                             store,
                             self.content.comparison_prefix(),
+                            self.content.comparison_references(),
                             self.registry,
                         ),
                         budget.output.selection == Capture::Summary,
+                        &self.direct.layered(self.base_direct, ordinary),
                     )? {
                         findings.summary_claims = compared.claims;
                         selection = FrameSelection::summary(
@@ -1387,6 +1400,7 @@ impl EndChain<'_> {
                                 self.content.comparison_prefix(),
                                 self.registry,
                             ),
+                            &self.direct.layered(self.base_direct, ordinary),
                         )?);
                     }
                 }
@@ -1397,7 +1411,9 @@ impl EndChain<'_> {
                             &envelope,
                             payload,
                             (self.ordinal, ordinary, link.effective_identifier),
+                            &self.direct.layered(self.base_direct, ordinary),
                         )?;
+                    self.summary_store.retire_unit_frames(&self.summaries);
                 }
                 _ => {}
             }

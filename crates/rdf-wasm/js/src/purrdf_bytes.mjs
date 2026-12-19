@@ -11,6 +11,9 @@ const tag = descriptor(typedArray, Symbol.toStringTag).get;
 const length = descriptor(typedArray, "byteLength").get;
 const offset = descriptor(typedArray, "byteOffset").get;
 const buffer = descriptor(typedArray, "buffer").get;
+const elements = descriptor(typedArray, "length").get;
+const values = typedArray.values;
+const columnTypes = { Uint8Array: Bytes, Uint32Array, BigUint64Array };
 const arrayBufferLength = descriptor(ArrayBuffer.prototype, "byteLength").get;
 const set = Bytes.prototype.set;
 const empty = new Bytes(0);
@@ -30,6 +33,18 @@ export function captureBytes(value) {
   // Validate detached or out-of-bounds views without changing any caller bytes.
   apply(set, value, [empty]);
   return new Bytes(backing, apply(offset, value, []), apply(length, value, []));
+}
+
+// Capture the typed-array extent without copying, including fixed views of
+// shared or resizable buffers. Match the column's exact element type.
+export function captureGtsColumn(value, kind) {
+  if (apply(tag, value, []) !== kind) {
+    throw new TypeError(`GTS substring columns must use ${kind}`);
+  }
+  apply(values, value, []);
+  const size = apply(elements, value, []);
+  const Column = columnTypes[kind];
+  return [new Column(apply(buffer, value, []), apply(offset, value, []), size), size];
 }
 
 // Return a host number intact; Rust checks its portable range before conversion.

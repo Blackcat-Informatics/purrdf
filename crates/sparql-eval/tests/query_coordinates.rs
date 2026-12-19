@@ -314,6 +314,8 @@ fn bounded_coordinate_owners_price_real_allocations_and_release_after_last_outpu
                 &QueryGovernors::METERED,
             )
             .unwrap()
+            .into_complete()
+            .unwrap()
             .result
     });
     let measurement = window.close();

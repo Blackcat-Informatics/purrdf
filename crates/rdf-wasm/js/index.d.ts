@@ -4013,15 +4013,36 @@ export class GtsSubstringPlan {
 }
 
 /**
+ * Check substring request column counts and the image and literal transfer
+ * sizes before copying any arrays. Throws for inconsistent dimensions,
+ * invalid ceilings or an exceeded limit.
+ */
+export function admitGtsSubstringRequests(
+  coordinates: bigint,
+  memberPresent: bigint,
+  targetDigests: bigint,
+  literalLengths: bigint,
+  maxRequests: bigint,
+  maxMatches: bigint,
+  encodedBytes: bigint,
+  literalBytes: bigint,
+  readLimits: GtsReadLimits,
+  maxLiteralBytes: bigint,
+): void;
+
+/**
  * Probe one immutable file in request order under one audience, read and
  * trust policy. The coordinate table has five values per request in order:
  * segment, ordinary position, member, decoded length, and probe limit.
  * Set the member-present flag to one for a verified blob or chunk member of a
  * clear pack and to zero for a standalone blob or chunk frame. The digest
  * and literal tables concatenate each request's bytes in the same order.
- * The total decoded byte limit also bounds cumulative exact scans.
- * Exceeding that limit or maxMatches throws without returning partial
- * results. Free each result after consuming it.
+ * Before copying arrays into WASM, the package checks request column and
+ * literal lengths, maxRequests, maxLiteralBytes and the encoded input
+ * limit in readLimits. The total decoded byte limit also bounds
+ * cumulative exact scans. Exceeding any batch
+ * limit throws without returning partial results. Free each result after
+ * consuming it.
  */
 export function probeGtsSubstrings(
   bytes: Uint8Array,
@@ -4032,7 +4053,9 @@ export function probeGtsSubstrings(
   literalLengths: Uint32Array,
   literals: Uint8Array,
   readLimits: GtsReadLimits,
+  maxRequests: bigint,
   maxMatches: bigint,
+  maxLiteralBytes: bigint,
   heldKeyIds: Uint8Array,
   heldAlgorithms: Uint8Array,
   heldPublicKeys: Uint8Array,

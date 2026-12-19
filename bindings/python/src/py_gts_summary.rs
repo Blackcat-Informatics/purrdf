@@ -7,9 +7,10 @@
 //! its plans to dictionaries. It adds no semantics: every refusal that is a
 //! full scan in the engine is a full-scan plan here.
 
-use pyo3::exceptions::{PyOverflowError, PyValueError};
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
+use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PyString};
 
 use purrdf_gts::v2::{
     HeldKey, ReadCapacity, SignatureInputs, SummaryBound, SummarySelection, SummaryTest, TermKey,
@@ -127,18 +128,24 @@ fn bound(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Option<SummaryBound>>
     representable(value.py(), bound)
 }
 
+fn sequence_len(value: &Bound<'_, PyAny>) -> PyResult<usize> {
+    // SAFETY: the bound value owns a live reference on the attached Python
+    // thread. The protocol check borrows it for this call only.
+    if value.is_instance_of::<PyString>() || unsafe { ffi::PySequence_Check(value.as_ptr()) } == 0 {
+        return Err(PyTypeError::new_err("expected a sequence"));
+    }
+    value.len()
+}
+
 fn spec(test: &Bound<'_, PyAny>) -> PyResult<Spec> {
-    let (head, rest): (String, Vec<Bound<'_, PyAny>>) = {
-        let items: Vec<Bound<'_, PyAny>> = test.extract()?;
-        let mut items = items.into_iter();
-        let head = items
-            .next()
-            .ok_or_else(|| PyValueError::new_err("a summary test is not empty"))?
-            .extract()?;
-        (head, items.collect())
-    };
+    let test_len = sequence_len(test)?;
+    if test_len == 0 {
+        return Err(PyValueError::new_err("a summary test is not empty"));
+    }
+    let head = test.get_item(0)?;
+    let head = head.cast::<PyString>()?.to_str()?;
     let arity = |count: usize| {
-        if rest.len() == count {
+        if test_len == count + 1 {
             Ok(())
         } else {
             Err(PyValueError::new_err(format!(
@@ -146,12 +153,15 @@ fn spec(test: &Bound<'_, PyAny>) -> PyResult<Spec> {
             )))
         }
     };
-    Ok(match head.as_str() {
+    let field = |index| test.get_item(index + 1);
+    Ok(match head {
         "range" => {
             arity(4)?;
-            let predicate = rest[0].extract()?;
-            let kind: String = rest[1].extract()?;
-            let (Some(low), Some(high)) = (bound(&kind, &rest[2])?, bound(&kind, &rest[3])?) else {
+            let predicate = field(0)?.extract()?;
+            let kind = field(1)?;
+            let kind = kind.cast::<PyString>()?.to_str()?;
+            let (Some(low), Some(high)) = (bound(kind, &field(2)?)?, bound(kind, &field(3)?)?)
+            else {
                 return Ok(Spec::FullScan);
             };
             Spec::Range {
@@ -162,16 +172,17 @@ fn spec(test: &Bound<'_, PyAny>) -> PyResult<Spec> {
         }
         "iri" => {
             arity(1)?;
-            Spec::Iri(rest[0].extract()?)
+            Spec::Iri(field(0)?.extract()?)
         }
         "literal" => {
             arity(3)?;
-            let lexical = rest[0].extract()?;
-            let form: String = rest[1].extract()?;
-            let annotation = rest[2].extract()?;
+            let lexical = field(0)?.extract()?;
+            let form = field(1)?;
+            let form = form.cast::<PyString>()?.to_str()?;
+            let annotation = field(2)?.extract()?;
             Spec::Literal {
                 lexical,
-                form: match form.as_str() {
+                form: match form {
                     "typed" => TermKeyForm::Typed,
                     "language" => TermKeyForm::Language,
                     "language-ltr" => TermKeyForm::LanguageLtr,
@@ -184,10 +195,13 @@ fn spec(test: &Bound<'_, PyAny>) -> PyResult<Spec> {
         "triple" => {
             arity(3)?;
             let part = |value: &Bound<'_, PyAny>| -> PyResult<Option<[u8; 32]>> {
-                Ok(value.extract::<Vec<u8>>()?.try_into().ok())
+                if sequence_len(value)? != 32 {
+                    return Ok(None);
+                }
+                value.extract().map(Some)
             };
             let [Some(subject), Some(predicate), Some(object)] =
-                [part(&rest[0])?, part(&rest[1])?, part(&rest[2])?]
+                [part(&field(0)?)?, part(&field(1)?)?, part(&field(2)?)?]
             else {
                 return Ok(Spec::FullScan);
             };
@@ -195,8 +209,8 @@ fn spec(test: &Bound<'_, PyAny>) -> PyResult<Spec> {
         }
         "blank" => {
             arity(2)?;
-            let label = rest[1].extract()?;
-            let Some(segment) = representable(test.py(), rest[0].extract())? else {
+            let label = field(1)?.extract()?;
+            let Some(segment) = representable(test.py(), field(0)?.extract())? else {
                 return Ok(Spec::FullScan);
             };
             Spec::Blank { segment, label }
@@ -236,10 +250,17 @@ fn plan_dict<'py>(py: Python<'py>, selection: &SummarySelection) -> PyResult<Bou
 /// `(key_id, algorithm, public_key)` and `trusted_keys` key identifiers; an
 /// exclusion needs a trusted key. Each plan states its file-relative
 /// `segment` and the fields `exclude`, `first_frame`, `frame_count`, `kind`,
-/// `summary_id` and `signer`. Frame positions are relative to the segment.
-/// Reuse a plan only for the exact immutable bytes, test, registry, limits and trust
-/// inputs that produced it. An inapplicable test gives a full scan. A read
-/// refusal raises `ValueError`.
+/// `summary_id` and `signer`. `first_frame` is a zero-based position among
+/// the segment's ordinary frames, and `frame_count` gives the interval's
+/// length in ordinary frames. This numbering starts after the opener and skips
+/// transparent frames.
+///
+/// Reuse a plan only for the exact immutable bytes, test, registry, limits and
+/// trust inputs that produced it. An inapplicable test, such as a `"decimal"`
+/// range, gives a full-scan plan for each admitted summary. A plan with zero
+/// frames and absent identifiers directs the caller to scan without pruning.
+/// A range tuple missing a bound raises `ValueError` before the read. A read
+/// refusal also raises `ValueError`.
 #[pyfunction]
 #[allow(
     clippy::needless_pass_by_value,

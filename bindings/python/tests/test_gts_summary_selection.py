@@ -80,21 +80,38 @@ def test_the_plan_identifies_its_segment() -> None:
         ("range", "urn:p", "unsigned", 9, 8),
         ("literal", "7", "unsupported", "urn:datatype"),
         ("triple", bytes(31), bytes(32), bytes(32)),
+        ("triple", bytes(32), bytes(33), bytes(32)),
         ("blank", 1 << 64, b"z"),
     ):
         assert _select(case, signed + unsigned, test) == [
             full_scan, full_scan | {"segment": 1}
         ]
+    class IndexedDigest:
+        value = bytes(32)
+
+        def __len__(self):
+            return len(self.value)
+
+        def __getitem__(self, index):
+            return self.value[index]
+
     for test in (
         ("literal", "7", "typed", "urn:datatype"),
-        ("triple", bytes(32), bytes(32), bytes(32)),
+        ("triple", bytes(32), bytearray(32), IndexedDigest()),
         ("blank", 0, b"z"),
     ):
         assert _select(case, signed, test)[0]["kind"] == 2
     with pytest.raises(TypeError):
         _select(case, signed, ("range", "urn:p", "unsigned", "8", 9))
+    with pytest.raises(TypeError):
+        _select(case, signed, ("triple", "x", bytes(32), bytes(32)))
+
+    class ShortRange(tuple):
+        def __iter__(self):
+            pytest.fail("a malformed summary operand must be refused before iteration")
+
     with pytest.raises(ValueError, match="4 fields"):
-        _select(case, signed, ("range", "urn:p", "unsigned", 8))
+        _select(case, signed, ShortRange(("range", "urn:p", "unsigned", 8)))
 
 
 def test_a_file_that_is_not_gts_is_refused_not_scanned() -> None:

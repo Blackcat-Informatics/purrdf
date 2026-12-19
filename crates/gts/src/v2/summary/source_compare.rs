@@ -26,9 +26,10 @@ use super::{NANOSECONDS, SECONDS, Typed};
 use crate::v2::fields::Fields;
 use crate::v2::rdf::dictionary::DictionaryPrefix;
 use crate::v2::rdf::{
-    Line, LiteralValue, RdfFold, RowDisposition, RowScope, SegmentDictionary, Term, TermId,
+    Line, LiteralValue, RdfFold, RowDisposition, SegmentDictionary, Term, TermId,
 };
-use crate::v2::references::{Binding, LocalTerms, Referent, Suppression};
+use crate::v2::references::{Binding, Leaf, LocalTerms, Referent, Suppression};
+use crate::v2::stored_reference::ReferenceTargets;
 use crate::v2::{
     DIGEST_LENGTH, FrameType, NESTING_LIMIT, ReadFailure, ReadLimits, Row, TypedValue,
 };
@@ -98,10 +99,18 @@ pub(in crate::v2) enum Source {
     Blobs(Vec<(u64, [u8; DIGEST_LENGTH])>),
 }
 
+/// Retain at most one derived record per admitted source record.
+fn retain_records<T>(records: impl Iterator<Item = T>, count: usize) -> Option<Vec<T>> {
+    let mut retained = Vec::new();
+    retained.try_reserve_exact(count).ok()?;
+    retained.extend(records);
+    Some(retained)
+}
+
 /// Resolve a binding or suppression leaf against the dictionary as it stands.
 fn resolve_leaf(
     (dictionary, prefix): (&SegmentDictionary, Option<DictionaryPrefix<'_>>),
-    leaf: crate::v2::references::Leaf<'_>,
+    leaf: Leaf<'_>,
 ) -> Resolved {
     use crate::v2::references::LeafNode;
     let mut nodes = leaf.nodes();
@@ -129,21 +138,89 @@ pub(in crate::v2) fn term_marks(
     first: u64,
     definitions: &[crate::v2::TermDefinition<'_>],
 ) -> Result<Vec<(u64, Mark)>, TryReserveError> {
-    use crate::v2::TermDefinition;
-    let mut marks = Vec::new();
-    for (at, definition) in definitions.iter().enumerate() {
-        let id = first.saturating_add(at as u64);
-        let mark = match definition {
-            TermDefinition::LiteralRef(..) => Mark::Literal,
-            TermDefinition::ValueRef(_) => Mark::Octets,
-            TermDefinition::Value(value) => Mark::Inline(Typed::of(*value)),
-            TermDefinition::Triple(components) => Mark::Triple(*components),
-            _ => continue,
-        };
-        marks.try_reserve(1)?;
-        marks.push((id, mark));
+    let mut retained = Vec::new();
+    for mark in definition_marks(first, definitions) {
+        retained.try_reserve(1)?;
+        retained.push(mark);
     }
-    Ok(marks)
+    Ok(retained)
+}
+
+fn definition_marks<'a>(
+    first: u64,
+    definitions: &'a [crate::v2::TermDefinition<'_>],
+) -> impl Iterator<Item = (u64, Mark)> + Clone + 'a {
+    use crate::v2::TermDefinition;
+    definitions
+        .iter()
+        .enumerate()
+        .filter_map(move |(at, definition)| {
+            let id = first.saturating_add(at as u64);
+            let mark = match definition {
+                TermDefinition::LiteralRef(..) => Mark::Literal,
+                TermDefinition::ValueRef(_) => Mark::Octets,
+                TermDefinition::Value(value) => Mark::Inline(Typed::of(*value)),
+                TermDefinition::Triple(components) => Mark::Triple(*components),
+                _ => return None,
+            };
+            Some((id, mark))
+        })
+}
+
+pub(in crate::v2) fn retain_term_marks(
+    first: u64,
+    definitions: &[crate::v2::TermDefinition<'_>],
+) -> Option<Vec<(u64, Mark)>> {
+    let records = definition_marks(first, definitions);
+    let count = records.clone().count();
+    retain_records(records, count)
+}
+
+fn resolve_binding(
+    binding: Binding<Leaf<'_>>,
+    terms: (&SegmentDictionary, Option<DictionaryPrefix<'_>>),
+) -> Binding<Resolved> {
+    Binding {
+        term: resolve_leaf(terms, binding.term),
+        referent: binding.referent,
+    }
+}
+
+fn resolve_suppression(
+    suppression: Suppression<Leaf<'_>>,
+    terms: (&SegmentDictionary, Option<DictionaryPrefix<'_>>),
+) -> Suppression<Resolved> {
+    let Ok(suppression) =
+        suppression.try_map(|leaf| Ok::<_, core::convert::Infallible>(resolve_leaf(terms, leaf)));
+    suppression
+}
+
+pub(in crate::v2) fn retain_bindings(
+    entries: Vec<Binding<Leaf<'_>>>,
+    terms: (&SegmentDictionary, Option<DictionaryPrefix<'_>>),
+) -> Option<Source> {
+    let count = entries.len();
+    retain_records(
+        entries
+            .into_iter()
+            .map(|entry| resolve_binding(entry, terms)),
+        count,
+    )
+    .map(Source::Bindings)
+}
+
+pub(in crate::v2) fn retain_suppressions(
+    entries: Vec<Suppression<Leaf<'_>>>,
+    terms: (&SegmentDictionary, Option<DictionaryPrefix<'_>>),
+) -> Option<Source> {
+    let count = entries.len();
+    retain_records(
+        entries
+            .into_iter()
+            .map(|entry| resolve_suppression(entry, terms)),
+        count,
+    )
+    .map(Source::Suppressions)
 }
 
 /// The source of a clear bindings or suppression payload, with the terms
@@ -163,10 +240,7 @@ pub(in crate::v2) fn reference_source(
             let mut resolved = Vec::new();
             resolved.try_reserve_exact(entries.len())?;
             for entry in entries {
-                resolved.push(Binding {
-                    term: resolve_leaf(terms, entry.term),
-                    referent: entry.referent,
-                });
+                resolved.push(resolve_binding(entry, terms));
             }
             Some(Source::Bindings(resolved))
         }
@@ -176,9 +250,7 @@ pub(in crate::v2) fn reference_source(
             let mut resolved = Vec::new();
             resolved.try_reserve_exact(entries.len())?;
             for entry in entries {
-                let Ok(entry) = entry
-                    .try_map(|leaf| Ok::<_, core::convert::Infallible>(resolve_leaf(terms, leaf)));
-                resolved.push(entry);
+                resolved.push(resolve_suppression(entry, terms));
             }
             Some(Source::Suppressions(resolved))
         }
@@ -550,6 +622,7 @@ impl ParentCapture {
 
 struct Derivation<'a, 'b> {
     store: &'a Store<'b>,
+    targets: &'a dyn ReferenceTargets,
     dictionary: &'a SegmentDictionary,
     fold: &'a RdfFold,
     prefix: Option<DictionaryPrefix<'a>>,
@@ -580,9 +653,12 @@ impl Derivation<'_, '_> {
     }
 
     fn rows(&mut self, family: u64, position: u64) -> Comparison<()> {
-        let (rows, scope) = self.store.rows_at(position).ok_or(Unavailable)?;
-        let scope: RowScope = *scope;
-        for (ordinal, &row) in rows.iter().enumerate() {
+        let (rows, scope) = self
+            .store
+            .rows_at(position, self.targets, true)
+            .ok_or(Unavailable)?;
+        for (ordinal, row) in rows.enumerate() {
+            let row = row.map_err(|_| Unavailable)?;
             let ordinal = ordinal as u64;
             // A row that depends on a by-reference definition takes the
             // residual key alone, if its kind contributes to the family.
@@ -1035,8 +1111,17 @@ pub(in crate::v2) fn compare_source_index(
         Option<DictionaryPrefix<'_>>,
         NonZeroU64,
     ),
+    targets: &dyn ReferenceTargets,
 ) -> Result<SummaryClaim, TryReserveError> {
-    compare_source_index_with_parents(store, family, interval, payload, position, context, None)
+    compare_source_index_with_parents(
+        store,
+        family,
+        interval,
+        payload,
+        position,
+        context,
+        (targets, None),
+    )
 }
 
 pub(in crate::v2) fn compare_source_index_with_parents(
@@ -1051,10 +1136,10 @@ pub(in crate::v2) fn compare_source_index_with_parents(
         Option<DictionaryPrefix<'_>>,
         NonZeroU64,
     ),
-    parents: Option<&mut ParentCapture>,
+    (targets, parents): (&dyn ReferenceTargets, Option<&mut ParentCapture>),
 ) -> Result<SummaryClaim, TryReserveError> {
     let (dictionary, fold, prefix, _) = context;
-    if store.opaque_before(position) {
+    if store.opaque_before(position) || store.missing_terms_before(position) {
         return Ok(SummaryClaim::Unverified);
     }
     let stated = match stated(payload) {
@@ -1077,6 +1162,7 @@ pub(in crate::v2) fn compare_source_index_with_parents(
     }
     let mut derivation = Derivation {
         store,
+        targets,
         dictionary,
         fold,
         prefix,

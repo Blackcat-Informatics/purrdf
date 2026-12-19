@@ -3,10 +3,9 @@
 
 # `purrdf-sparql-governors` — SPARQL Execution Governor Profile
 
-English | [简体中文（profile v24）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
+English | [简体中文（profile v25）](SPARQL-GOVERNOR-PROFILE.zh-Hans.md)
 
-**Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 24
-&nbsp;·&nbsp; **Editor:** Patrick Audley, Blackcat Informatics® Inc.
+**Profile identifier:** `purrdf-sparql-governors` &nbsp;·&nbsp; **Profile version:** 25
 
 Every value in this document is readable from the library rather than only from
 here — `purrdf_sparql_eval::GOVERNOR_PROFILE_ID`, `GOVERNOR_PROFILE_VERSION`,
@@ -85,9 +84,10 @@ Two structural rules keep that from decaying into "sometimes you get a wrong
 answer":
 
 * **A truncated result is never returned in the shape of a complete one.** A
-  governed call returns `GovernedOutcome`, whose `BudgetExhausted` arm is a
-  distinct type carrying its certificate. `SparqlResult` and `CompleteSparqlResult`
-  still mean "this is the answer".
+  governed call carries its certificate in a separate outcome. The typed resource
+  trip travels in `GovernedOutcome::BudgetExhausted` or
+  `GovernedFallibleOutcome::Incomplete`. `CompleteSparqlResult` certifies a
+  complete answer after the source's final ready checkpoint.
 * **A genuine evaluation error outranks every governor** (§6). Reporting an
   exhausted budget for a query that could not have been answered at all would hand
   a caller a partial answer to a question that has none.
@@ -172,9 +172,9 @@ own accounting; a different execution receipt accounts retained values independe
 The arena proxy sums each owned value's lexical/IRI payload plus 32 bytes per term;
 identity reservations likewise charge the retained label's bytes plus 32.
 
-Ordinary computed output is checkpointed at the operator commit boundary, after its
+Ordinary computed output is checkpointed at commit, after its
 exact arena growth is knowable. Reported consumption can exceed the ceiling by that
-operator's growth. Pre-admitting `CONCAT`, `REPLACE`, aggregate and extension-function
+growth. Pre-admitting `CONCAT`, `REPLACE`, aggregate and extension-function
 output would require guessing bytes before the value exists.
 
 Concrete source-input reservations and each fresh blank mint checkpoint immediately.
@@ -436,16 +436,19 @@ answer they could have had; it can never cost them a wrong one.
 
 ## 7. The answer-completeness interval
 
-A truncated execution returns `BudgetExhausted { tripped, evidence, partial }`. The
-`partial` field is `PartialAnswers`, a **three-way interval** rather than a yes/no —
-the two bounds are genuinely different licences, and collapsing them would either
-forbid a sound use or permit an unsound one.
+A resource trip returns `BudgetExhausted` for an infallible view or `Incomplete`
+for a fallible view that reaches a final ready checkpoint. The fallible outcome
+retains the answer bound, its allocated result storage and both receipts.
+Source, allocator, evaluator and engine control failures return typed errors.
+Host cancellation and deadlines return typed stop errors on the fallible
+route. Complete-only graph publication rejects a governor trip before publishing.
+`PartialAnswers` represents three answer bounds.
 
 | Arm | What is proven | What it licenses |
 |---|---|---|
 | `Certain(rows)` | a certified **lower** bound: every row here is an answer | admitting the rows as answers; the query may have more |
 | `AtMost(rows)` | a certified **upper** bound: every answer is here, but some rows here may not be answers | **only the negative reading** — a row absent from this result is definitively not an answer |
-| `Unknown(barrier)` | neither bound survived to the root | nothing; **no row crosses at all**. The `NonMonotoneBarrier` names the operator that withheld them, which is what tells a caller whether a larger budget or a different query is the way forward |
+| `Unknown(barrier)` | neither bound survived to the root | no rows. The `NonMonotoneBarrier` identifies the algebra node where the bound failed |
 
 The certificate is computed by a static analysis over the algebra, in terms of
 **prefix**-monotonicity rather than subset-monotonicity. That distinction is
@@ -470,8 +473,7 @@ middle of the output rather than from its end.
 ### 7.2 The schema of a partial result
 
 A complete result reports the columns the query produces. A partial result reports
-the columns of the operator arms that were **actually evaluated**, and for four
-operators those differ: when the **left** arm of `JOIN`, `OPTIONAL`, `LATERAL` or
+the columns of the evaluated branches. When the **left** arm of `JOIN`, `OPTIONAL`, `LATERAL` or
 `UNION` truncates, only the left arm's columns are reported. The right arm is
 deliberately never evaluated — starting a fresh subtree after the budget is spent is
 unbounded work a governor must not license — and this engine chooses column *order*
@@ -585,7 +587,7 @@ next and produce an intermittent, essentially undiscoverable bug.
 | Constant | Value / how to read it |
 |---|---|
 | `GOVERNOR_PROFILE_ID` | `purrdf-sparql-governors` |
-| `GOVERNOR_PROFILE_VERSION` | `24` |
+| `GOVERNOR_PROFILE_VERSION` | `25` |
 | `GOVERNOR_PROFILE_DIGEST` | derived — see below |
 | `STOP_POLL_FUEL` | `4093` |
 
@@ -602,7 +604,7 @@ no entry encodes two ways and no two distinct schedules encode alike. A consumer
 therefore recompute it from this document alone:
 
 ```sh
-{ printf 'purrdf-sparql-governors\n24\n'
+{ printf 'purrdf-sparql-governors\n25\n'
   printf '%s\t1\n' algebra-node-entry committed-output-row bgp-candidate-quad \
     path-frontier-expansion row-expression-evaluation user-function-invocation \
     remote-request-issued remote-row-ingested update-mutated-quad \
@@ -611,7 +613,7 @@ therefore recompute it from this document alone:
     exists-probe-answered exists-definition-answered \
     exists-inner-solutions-consumed property-function-work native-function-work
 } | sha256sum
-# 79b12a2b5f4c09d3e397c93bb930aeaa47917ca48a9564d9dd37fe5a2a704eee
+# eeca9661a1161aa0f0f36da4d5fceef09d12b9ea09cbf3bd975296eab93e8a20
 ```
 
 PurRDF derives this identity with `purrdf_hash::sha2::Sha256`. The digest
@@ -748,7 +750,7 @@ increment it. That restraint is what makes the number worth pinning.
 | 10 | fuel schedule byte-identical; each scratch arena charges its own retention independently of aggregate buffers/state and child arenas, so an unrelated scratch charge cannot hide later computed values. Concrete identity registration, fresh blank mints and stateful child reservation copies checkpoint scratch growth immediately. Incomplete expression/template/list/SERVICE output is withheld and staged UPDATE publication is aborted on a trip. Scratch consumption and the point at which a scratch ceiling trips can move |
 | 11 | fuel schedule byte-identical; eligible positive operands of ordinary joins receive incoming bindings, replacing independent-relation work with indexed candidate visits and carried rows. OPTIONAL evaluates its positive right operand per driver occurrence, moving node-entry counts and row-charge order; eligible correlated EXISTS/NOT EXISTS uses native restrictions and the first-witness definition path, moving candidate and existence-evidence charges. Carried columns change intermediate-cell widths, and admission forecasts the seeded plan with relation-local join domains. Complete answers keep their scope and bag multiplicity; fuel totals and budget-cut points can move |
 | 12 | fuel schedule and query charges byte-identical; governed UPDATE polls before each bulk named-graph declaration withdrawal and after freezing its private branch before publication. Metadata-only work and the final publication boundary can observe a stop earlier, while declarations remain distinct from charged quad mutations |
-| **13** | The schedule is unchanged; what `row-expression-evaluation` counts and when a scratch ceiling trips move, because `xsd:integer` and `xsd:decimal` became exact at every size: an operation on a value past machine words runs on the arbitrary-precision tower, where one product of two million-digit integers is billions of limb operations, and a value of one-digit coefficient can have a million-digit rendering (squaring `0.1` doubles its scale). Priced by one `row-expression-evaluation` like any expression, a chain of squarings could run until memory ran out under every ceiling. Every tower operation — arithmetic, comparison, unary functions, casts, the rendering of a result, `SUM`/`AVG`/`MIN`/`MAX`/`ORDER BY` and the statistical aggregates over such values, and any division under a non-default policy — now charges `row-expression-evaluation` once per base-`1e9` limb operation of its own cost bound, computed from the operand sizes alone, and admits its working bytes against the scratch-byte ceiling (refused when they would not fit beside everything already minted; not added to the running total), before it runs. Machine-word operands charge nothing extra, so a query whose numbers fit machine words buys exactly the execution it bought under v12. The charges reach the governor in evaluation order on every host: a governed `FILTER`, `BIND`, `GROUP BY` or `OPTIONAL` filter can fork under fuel/scratch ceilings when no other caller-set ceiling prevents it, each worker records every charge its rows, groups or left rows make from inside their evaluation (fuel, explicit scratch, transient working sets and the arena's growth, each admitted against the headroom at the fork), and the ordered commit makes them again in source order on the evaluation's own context, counting the workers' mints into its arena as it goes. Trips, consumption and answers are therefore those of the loops run in order (as the `wasm32` build runs them) at every thread count, and as there a trip inside an expression withholds the operator's output. A caller's fuel or scratch ceiling selects small blocks its workers take in input order; the workers share one running total of their spend, minted bytes included, and every worker stops once that total passes the headroom, the commit then tripping where the in-order loop does or finishing the loop in order from the first item a worker stopped at, so what a loop holds past its ceiling is about one headroom plus each worker's unreported sharing interval and row in flight. Stop-only and unlimited metering use normal chunks with the same ordered accounting. Cell accounting and forecast admission remain engaged even when the common row-ceiling helper discards a bound whose outer solution-vector layout is unrepresentable. Reachable cell limits keep bounded sequential production; bookkeeping-only cells permit eligible native and CLI `--fuel` OPTIONAL filters to fork, with fallible output reservation and ordered concatenation. Historically, on 4,400 rows of 3,125-digit integers raised to the 32nd power (about 1.75 MB of scratch per row; 67 MB to load the data), peak memory is 130, 231 and 284 MB on 1, 8 and 32 threads under a 100,000,000-byte ceiling, and 438, 505 and 536 MB under a 400,000,000-byte one. A forked loop of v12 dropped the terms its workers minted and did not keep (a query's constants, intermediate values), so it charged less scratch than the same loop run in order: `SELECT (UCASE("abc") AS ?u) {}` charges 148 bytes (74 under v12) and the `concat` corpus cases 465 (353), `exists-inner-counters` charges 153 (76), and a custom aggregate's scratch over-bound certifies the in-order fold's (empty) prefix |
+| **13** | The schedule is unchanged; what `row-expression-evaluation` counts and when a scratch ceiling trips move, because `xsd:integer` and `xsd:decimal` became exact at every size: an operation on a value past machine words runs on the arbitrary-precision tower, where one product of two million-digit integers is billions of limb operations, and a value of one-digit coefficient can have a million-digit rendering (squaring `0.1` doubles its scale). Priced by one `row-expression-evaluation` like any expression, a chain of squarings could run until memory ran out under every ceiling. Every tower operation — arithmetic, comparison, unary functions, casts, the rendering of a result, `SUM`/`AVG`/`MIN`/`MAX`/`ORDER BY` and the statistical aggregates over such values, and any division under a non-default policy — now charges `row-expression-evaluation` once per base-`1e9` limb operation of its own cost bound, computed from the operand sizes alone, and admits its working bytes against the scratch-byte ceiling (refused when they would not fit beside everything already minted; not added to the running total), before it runs. Machine-word operands charge nothing extra, so a query whose numbers fit machine words buys exactly the execution it bought under v12. The charges reach the governor in evaluation order on every host: a governed `FILTER`, `BIND`, `GROUP BY` or `OPTIONAL` filter can fork under fuel/scratch ceilings when no other caller-set ceiling prevents it, each worker records every charge its rows, groups or left rows make from inside their evaluation (fuel, explicit scratch, transient working sets and the arena's growth, each admitted against the headroom at the fork), and the ordered commit makes them again in source order on the evaluation's own context, counting the workers' mints into its arena as it goes. Trips, consumption and answers are therefore those of the loops run in order (as the `wasm32` build runs them) at every thread count, and as there a trip inside an expression withholds its enclosing bag. A caller's fuel or scratch ceiling selects small blocks its workers take in input order; the workers share one running total of their spend, minted bytes included, and every worker stops once that total passes the headroom, the commit then tripping where the in-order loop does or finishing the loop in order from the first item a worker stopped at, so what a loop holds past its ceiling is about one headroom plus each worker's unreported sharing interval and row in flight. Stop-only and unlimited metering use normal chunks with the same ordered accounting. Cell accounting and forecast admission remain engaged even when the common row-ceiling helper discards a bound whose outer solution-vector layout is unrepresentable. Reachable cell limits keep bounded sequential production; bookkeeping-only cells permit eligible native and CLI `--fuel` OPTIONAL filters to fork, with fallible output reservation and ordered concatenation. Historically, on 4,400 rows of 3,125-digit integers raised to the 32nd power (about 1.75 MB of scratch per row; 67 MB to load the data), peak memory is 130, 231 and 284 MB on 1, 8 and 32 threads under a 100,000,000-byte ceiling, and 438, 505 and 536 MB under a 400,000,000-byte one. A forked loop of v12 dropped the terms its workers minted and did not keep (a query's constants, intermediate values), so it charged less scratch than the same loop run in order: `SELECT (UCASE("abc") AS ?u) {}` charges 148 bytes (74 under v12) and the `concat` corpus cases 465 (353), `exists-inner-counters` charges 153 (76), and a custom aggregate's scratch over-bound certifies the in-order fold's (empty) prefix |
 | **14** | The schedule is unchanged. Exact arithmetic uses the workspace's shared binary `u64` integer engine. Numeric costs account for eight-byte limbs, multiplication and division working storage, and the decimal parsing/rendering base conversions. Admission reads constant-time binary size bounds; an uncertain decimal digit bound cannot trigger an exact-exponent shortcut. Machine-word dispatch and its inline `i128` operations remain unchanged. Remeasure arbitrary-precision fuel and scratch ceilings against the regenerated corpus. |
 | **15** | The schedule is unchanged. Evidence-bearing `EXISTS`/`NOT EXISTS` retains the original body and every alternative witness rather than using the ordinary definition path's synthetic first-witness `Slice`; node/output charges follow the actual body. |
 | **16** | Appends `native-function-work`. A native extension kernel admits its physical storage and charges its documented internal work chunks through the same caller's governor, polling between chunks. The previous seventeen labels retain their order and unit costs. Queries without these native calls retain their schedule. Remeasure ceilings for the selected kernel and profile. |
@@ -760,6 +762,7 @@ increment it. That restraint is what makes the number worth pinning.
 | **22** | The schedule is unchanged. `SECONDS` copies the seconds field of its argument's lexical form as written (`05.500`) instead of rendering the parsed value, so it charges the bytes of that field and no decimal rendering work. Unary plus returns its operand term as written and charges nothing. The render charge of a computed whole decimal wider than the inline representation prices its `.0`, two bytes more than before. Remeasure fuel and scratch ceilings even when answers are unchanged. |
 | **23** | Charge labels and prices are unchanged. Logical UDF depth is caller-settable: ordinary queries and `METERED` default to 32; `UNBOUNDED` or explicit removal eliminates that limit. Suspended functions and operators retain admitted continuations on the heap. Remeasure scratch and truncation boundaries against the regenerated corpus, and explicitly select a larger or unlimited depth when measuring deep recursion. |
 | **24** | The schedule is unchanged. `live-bytes` joins the governed dimensions: a native prepared `SELECT` run under a live-byte ceiling admits its evaluator workspace against an inclusive ceiling, runs allocation-bearing work sequentially and reports the granted peak; a trip is a typed incomplete outcome. A query that sets no live-byte ceiling charges and trips exactly as under v23. Size a ceiling from the peak a repeat execution reports. |
+| **25** | The charge schedule is unchanged. Cartesian joins check the host stop signal before admitting each product row. Governed SELECT cursors can deliver committed UNION rows before starting the next arm when the intermediate-cell ceiling is unbounded. |
 
 Version **15** keeps the charge schedule unchanged. Evidence-bearing
 `EXISTS`/`NOT EXISTS` evaluates the original body, retaining every alternative
@@ -777,7 +780,7 @@ ceilings and stop cut points.
 A version bump is not a drop-in upgrade, and the list is short because each item is
 a thing a pinned number can silently stop meaning:
 
-1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `24` — the version
+1. **Re-read `GOVERNOR_PROFILE_VERSION`** and confirm it now reads `25` — the version
    this section describes, and the one every other step below re-verifies against —
    then **re-read `GOVERNOR_PROFILE_DIGEST`** and confirm it matches the schedule you
    intend to price against. If the digest moved but the version did not, the build is
@@ -799,9 +802,8 @@ a thing a pinned number can silently stop meaning:
    build. A profile version without corpus evidence is a claim, not a receipt.
 5. **Re-check any simultaneous-trip handling** if §6 moved: which governor a caller
    sees for a query that breaches two ceilings at once is part of this contract.
-6. **Re-check caller-defined stop checkpoints.** v12 adds declaration-work and
-   post-freeze UPDATE checkpoints; a deterministic signal can stop at a different
-   boundary even though every row fuel cost is unchanged.
+6. **Re-check caller-defined stop checkpoints.** Profile v25 polls between Cartesian
+   product rows. A deterministic signal can stop inside the join at the next row.
 7. **Nothing needs re-verifying for the wall deadline**, because nothing was
    guaranteed about it in the first place (§1). Do not treat a changed deadline trip
    point as a regression.
@@ -816,7 +818,7 @@ them at no extra cost.
 | Field | Source |
 |---|---|
 | profile id | `purrdf_sparql_eval::GOVERNOR_PROFILE_ID` → `purrdf-sparql-governors` |
-| profile version | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `24` |
+| profile version | `purrdf_sparql_eval::GOVERNOR_PROFILE_VERSION` → `25` |
 | profile digest | `purrdf_sparql_eval::GOVERNOR_PROFILE_DIGEST` (§10) |
 | stop-poll interval | `purrdf_sparql_eval::STOP_POLL_FUEL` → `4093` |
 | corpus digest | `purrdf_sparql_eval::GOVERNOR_CORPUS_DIGEST` (§11.1) |

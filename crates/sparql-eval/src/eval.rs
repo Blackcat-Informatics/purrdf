@@ -4771,17 +4771,19 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
                         DeliveryTarget::Parent(target)
                         | DeliveryTarget::ApplicationRight(target) => {
                             let consumer = self.stream_mut(target)?;
-                            let committed_projection = ctx.cursor_delivery.requires_commit_units()
+                            let committed_delivery = ctx.cursor_delivery.requires_commit_units()
                                 && consumer.consumed
                                 && !application_right
                                 && matches!(
                                     consumer.kind,
-                                    StreamKind::Project { .. } | StreamKind::Slice { .. }
+                                    StreamKind::Project { .. }
+                                        | StreamKind::Slice { .. }
+                                        | StreamKind::Union { .. }
                                 );
                             // A pure wrapper maps its source's already licensed
                             // unit, including a certified partial. Polling here
                             // would add a stop coordinate absent from its native body.
-                            if !committed_projection
+                            if !committed_delivery
                                 && (ctx.expression_barrier.observed().is_some()
                                     || ctx.stop_check().is_some())
                             {
@@ -5591,8 +5593,15 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
             return Ok(None);
         }
         let consumed = self.delivery_is_consumed(target, ctx)?;
+        let streaming_union = matches!(node, GraphPattern::Union { .. })
+            && ctx.governor_state().is_none_or(|state| {
+                state
+                    .caller_ceiling(purrdf_core::ResourceDimension::IntermediateCells)
+                    .is_none()
+            });
         if consumed
             && ctx.cursor_delivery.requires_commit_units()
+            && !streaming_union
             && !matches!(
                 node,
                 GraphPattern::Project { .. }
@@ -5602,6 +5611,7 @@ impl<'a, I: ViewTermId, P: Copy + Send + Sync> OrdinaryState<'a, I, P> {
         {
             // Charged/stateful children finish in original operator-major order.
             // A final join still streams its product after its factors settle.
+            // A cell-limited UNION needs the concatenated schema before cutting rows.
             if !matches!(
                 node,
                 GraphPattern::Bgp { .. }
@@ -7806,8 +7816,6 @@ fn run_ordinary<'a, 'd: 'a, D: DatasetView + Sync>(
                     };
                     if let Some(plan) = plan {
                         if runner.ctx.bgp_cursor_sources.is_some()
-                            && !(runner.ctx.cursor_delivery.requires_commit_units()
-                                && matches!(current_pattern, GraphPattern::Union { .. }))
                             && runner.state.active.as_ref().is_some_and(|boundary| {
                                 boundary.awaiting_delivery() && boundary.physical.is_none()
                             })

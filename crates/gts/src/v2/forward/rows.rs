@@ -3,7 +3,7 @@
 
 use core::{fmt, num::NonZeroU64};
 
-use crate::v2::rows::OrderKey;
+use crate::v2::rows::{OrderKey, RowLayout};
 use crate::v2::{
     DecodedRows, FoldError, FrameType, MalformedReason, ReadFailure, Row, RowDisposition,
     RowFindings, RowHeader, RowOrder, WireError,
@@ -120,9 +120,11 @@ impl Rows {
         payload: &[u8],
         dictionary: &'a mut Dictionary<'_>,
         deliver: Option<impl FnMut(u64, RowValue<'a>, ArrivalStatus)>,
-    ) -> Result<(bool, RowFindings, Vec<Row>), ReadFailure> {
+    ) -> Result<(bool, RowFindings, RowLayout), ReadFailure> {
         let previous = slot(kind).and_then(|slot| self.last[slot].take());
-        let mut decoded = header.decode(payload).map_err(ReadFailure::Content)?;
+        let (mut decoded, layout) = header
+            .decode_with_layout(payload)
+            .map_err(ReadFailure::Content)?;
         dictionary
             .check_annotations(&decoded.rows)
             .map_err(|error| match error {
@@ -140,7 +142,7 @@ impl Rows {
             }
             self.last[slot] = decoded.rows.last().map(|row| row.order_key());
         }
-        Ok((decoded.declared_order_violated, findings, decoded.rows))
+        Ok((decoded.declared_order_violated, findings, layout))
     }
 }
 

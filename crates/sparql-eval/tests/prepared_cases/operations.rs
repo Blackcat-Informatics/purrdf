@@ -20,9 +20,10 @@ use purrdf_sparql_algebra::{
 };
 use purrdf_sparql_eval::governor::GovernorState;
 use purrdf_sparql_eval::{
-    CancellationFlag, FallibleSparqlError, GovernedEvidence, GovernedOutcome, HttpExchangeRequest,
-    HttpFailure, HttpOutcome, HttpRemoteQuerySource, HttpResponse, HttpStatus, NativeSparqlEngine,
-    PreparedQuery, QueryGovernors, QueryOptions, ShaclPrebinding,
+    CancellationFlag, FallibleSparqlError, GovernedEvidence, GovernedFallibleOutcome,
+    GovernedOutcome, HttpExchangeRequest, HttpFailure, HttpOutcome, HttpRemoteQuerySource,
+    HttpResponse, HttpStatus, NativeSparqlEngine, PreparedQuery, QueryGovernors, QueryOptions,
+    ShaclPrebinding,
 };
 
 const SELECT: &str =
@@ -155,6 +156,8 @@ fn prepared_fallible_calls_match_text_and_shared_receipts_for_every_query_form()
                         &options,
                         &QueryGovernors::METERED,
                     )
+                    .unwrap()
+                    .into_complete()
                     .unwrap();
                 let plan = engine
                     .query_prepared_governed_fallible_view(
@@ -164,6 +167,8 @@ fn prepared_fallible_calls_match_text_and_shared_receipts_for_every_query_form()
                         &options,
                         &QueryGovernors::METERED,
                     )
+                    .unwrap()
+                    .into_complete()
                     .unwrap();
                 let state = metered();
                 let shared = engine
@@ -174,6 +179,8 @@ fn prepared_fallible_calls_match_text_and_shared_receipts_for_every_query_form()
                         &options,
                         &state,
                     )
+                    .unwrap()
+                    .into_complete()
                     .unwrap();
                 assert_eq!(
                     text.evidence.view, plan.evidence.view,
@@ -221,6 +228,8 @@ fn compiler_constructed_plans_execute_without_text_or_cache_activity() {
             &QueryOptions::EMPTY,
             &QueryGovernors::METERED,
         )
+        .unwrap()
+        .into_complete()
         .unwrap();
     let text = NativeSparqlEngine::new()
         .query_governed_fallible_view(
@@ -233,6 +242,8 @@ fn compiler_constructed_plans_execute_without_text_or_cache_activity() {
             &QueryOptions::EMPTY,
             &QueryGovernors::METERED,
         )
+        .unwrap()
+        .into_complete()
         .unwrap();
     assert_eq!(worker.plan_cache_stats().misses, 0);
     assert_eq!(worker.plan_cache_stats().hits, 0);
@@ -255,7 +266,7 @@ fn repeated_prepared_calls_own_independent_budgets_and_certified_answers() {
         GovernedEvidence<PagedQueryEvidence>,
     )> = None;
     for _ in 0..2 {
-        let error = engine
+        let outcome = engine
             .query_prepared_governed_fallible_view(
                 &paged.query_view(PagedQueryLimits::UNBOUNDED),
                 &prepared,
@@ -263,12 +274,12 @@ fn repeated_prepared_calls_own_independent_budgets_and_certified_answers() {
                 &QueryOptions::EMPTY,
                 &governors,
             )
-            .unwrap_err();
-        let FallibleSparqlError::BudgetExhausted {
+            .unwrap();
+        let GovernedFallibleOutcome::Incomplete {
             tripped,
             partial,
             evidence,
-        } = error
+        } = outcome
         else {
             panic!("a healthy view must report its exhausted governor");
         };
@@ -321,6 +332,8 @@ fn shared_prepared_fallible_operations_keep_both_meters_and_certified_prefixes()
                 &QueryOptions::EMPTY,
                 &state,
             )
+            .unwrap()
+            .into_complete()
             .unwrap();
         assert_eq!(result.result.solutions().expect("SELECT shape").1.len(), 1);
         assert_eq!(result.evidence.view.consumed_bytes, 101);
@@ -347,7 +360,7 @@ fn shared_prepared_fallible_operations_keep_both_meters_and_certified_prefixes()
     let limited = Arc::new(GovernorState::new(
         &QueryGovernors::METERED.with_max_answers(2),
     ));
-    let error = engine
+    let outcome = engine
         .query_prepared_governed_fallible_in_operation(
             &view,
             &prepared,
@@ -355,12 +368,12 @@ fn shared_prepared_fallible_operations_keep_both_meters_and_certified_prefixes()
             &QueryOptions::EMPTY,
             &limited,
         )
-        .unwrap_err();
-    let FallibleSparqlError::BudgetExhausted {
+        .unwrap();
+    let GovernedFallibleOutcome::Incomplete {
         tripped,
         partial,
         evidence,
-    } = error
+    } = outcome
     else {
         panic!("expected typed exhaustion");
     };
@@ -600,6 +613,8 @@ fn healthy_prepared_views_keep_query_errors_and_registry_admission_typed() {
                 &QueryGovernors::METERED,
             )
         }
+        .unwrap()
+        .into_complete()
         .unwrap();
         let (variables, rows) = support::solutions(answer.result);
         assert_eq!(variables, ["this", "value"]);
@@ -645,6 +660,8 @@ fn explicit_per_call_source_replaces_options_remote_and_preserves_receipts() {
             &QueryOptions::EMPTY.with_remote(Some(&replaced)),
             &QueryGovernors::METERED,
         )
+        .unwrap()
+        .into_complete()
         .unwrap();
     let direct = engine
         .query_prepared_governed_fallible_view(
@@ -654,6 +671,8 @@ fn explicit_per_call_source_replaces_options_remote_and_preserves_receipts() {
             &QueryOptions::EMPTY.with_remote(Some(&source)),
             &QueryGovernors::METERED,
         )
+        .unwrap()
+        .into_complete()
         .unwrap();
     assert_eq!(replaced_calls.load(Ordering::Relaxed), 0);
     assert_eq!(support::row_count(&answer.result), 1);
