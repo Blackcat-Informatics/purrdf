@@ -142,6 +142,55 @@ All 11 current PF-bundle work-credit operations match the strict comparison.
 The observations cover stops before and inside child reads, the credits
 reported at child entry, and cancellation at the named child boundary.
 
+## GTS v2 forward prefix comparison
+
+The native prefix observer covers the current P7 chunking, declared end,
+every-prefix and prefix-guarantee descriptions. It reports each job identity,
+the measured input and suite digests, the encoded final report, and the
+ordered arrivals, report digest and plain file, segment and frame
+observations at each requested point. It requires the
+complete ten-job selection without duplicates. Each job compares one-byte
+feeds with the widest feeds that preserve the scheduled boundaries. The
+chunking job also compares feeds capped at seven and 4,096 bytes, with every
+feed ending at or before the next observation point. For the every-prefix
+jobs, a fresh native read declares end at each prefix and must reproduce
+the live point's encoded report and arrival listing.
+
+Use the same pinned supplier checkout `GTS` and a fresh output directory
+`OUT` as in the work-credit comparison.
+
+```sh
+for name in stream-chunking stream-end-declared stream-every-prefix stream-prefix-guarantee
+do
+  entry="P7/$name.json"
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current --entry "$entry" --verify
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current --entry "$entry" --list \
+    >> "$OUT/prefix-jobs.jsonl"
+done
+export PURRDF_GTS_QUALIFICATION_VECTORS="$GTS/vectors/v2"
+export PURRDF_GTS_QUALIFICATION_JOBS="$OUT/prefix-jobs.jsonl"
+export PURRDF_GTS_QUALIFICATION_OUTPUT="$OUT/observed-prefix.jsonl"
+cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
+  v2::forward::session::tests::registry_three_forward_prefix_observations
+for name in stream-chunking stream-end-declared stream-every-prefix stream-prefix-guarantee
+do
+  entry="P7/$name.json"
+  jq -c --arg prefix "$entry#" 'select(.id | startswith($prefix))' \
+    "$OUT/observed-prefix.jsonl" > "$OUT/$name.observed.jsonl"
+  python3 -B "$GTS/scripts/check_v2_conformance.py" --scope current --entry "$entry" \
+    --compare "$OUT/$name.observed.jsonl"
+done
+```
+
+The strict checker matches zero of these ten native records. PurRDF declares
+both reader generations and PF-stream checks. The frozen records declare a
+second-generation-only reader and an empty profile list. These declarations
+change the encoded final reports and their intermediate digests. Under PurRDF's
+declarations, the pinned supplier reference matches all ten native records,
+including the encoded reports, ordered arrivals and plain observations at
+all 87 stream points.
+[Supplier forward reader](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/python/src/gts/v2/stream.py)
+
 ## Single conformance matrix
 
 The native Rust W3C harnesses **and** the Python rdflib drop-in gate are

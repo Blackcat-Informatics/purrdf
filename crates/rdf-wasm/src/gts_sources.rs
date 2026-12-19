@@ -3,19 +3,27 @@
 
 //! Whole-image source selection through the JavaScript host boundary.
 
+use core::cell::RefCell;
+
 use purrdf::gts::authenticated_gts_read_limits_v1;
 use purrdf::gts::reader::{GtsReadLimitError, GtsReadLimits as NativeReadLimits};
 use purrdf::gts::v2::{
-    BindingSourceProbe, Referent, SourceIndexRequest, SourceSelection, SourceSelectionProbe,
-    TypedValue, select_source_index,
+    BindingSourceProbe, Referent, SourceIndexFamily, SourceIndexRequest, SourceQueryTerms,
+    SourceSelection, SourceSelectionProbe, StatementSourceProbe, TripleComponent, TypedValue,
+    select_source_index,
 };
-use purrdf_lex::allocation::{Memory, Resident, StorageError, string_with_reserve};
+use purrdf_lex::allocation::{Memory, Resident, Shared, StorageError, string_with_reserve};
 use wasm_bindgen::prelude::*;
 
 use crate::dataset::GtsReadLimits;
 use crate::gts_summary::{copy_identifier, gts_error_to_js, signature_inputs};
 use crate::host::{ByteCaptureError, CapturedBytes};
 use crate::operation::{coded_type_error, native_diagnostic_to_js};
+
+mod statement;
+mod terms;
+pub use statement::{GtsStatementPattern, GtsStatementSelection, select_gts_statements};
+pub use terms::GtsSourceTerms;
 
 #[derive(Debug)]
 enum Probe {
@@ -25,9 +33,11 @@ enum Probe {
     Declaration([u8; 32]),
     ScalarRange([TypedValue<'static>; 2]),
     OctetRange([Vec<u8>; 2]),
+    Statement(Shared<RefCell<SourceQueryTerms>>, StatementSourceProbe),
+    Unbound(SourceIndexFamily),
 }
 
-/// An immutable binding or typed value source test.
+/// An immutable source test.
 #[wasm_bindgen]
 #[derive(Debug)]
 pub struct GtsSourceProbe {
@@ -144,6 +154,86 @@ impl GtsSourceProbe {
             inner: Probe::OctetRange([lower, upper]),
         }
     }
+
+    /// Test a reifier in the selected named or default graph.
+    ///
+    /// # Errors
+    /// Throws for an invalid handle representation or failed arena ownership.
+    #[wasm_bindgen(js_name = statementReifier)]
+    pub fn statement_reifier(
+        terms: &GtsSourceTerms,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] reifier: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] graph: Option<JsValue>,
+    ) -> Result<Self, JsValue> {
+        Self::statement(
+            terms,
+            StatementSourceProbe::Reifier {
+                reifier: bigint(reifier)?,
+                graph: graph.as_ref().map(bigint).transpose()?,
+            },
+        )
+    }
+
+    /// Test the entire quoted triple bound to a reifier.
+    ///
+    /// # Errors
+    /// Throws for an invalid handle representation or failed arena ownership.
+    #[wasm_bindgen(js_name = statementTarget)]
+    pub fn statement_target(
+        terms: &GtsSourceTerms,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] triple: &JsValue,
+    ) -> Result<Self, JsValue> {
+        Self::statement(terms, StatementSourceProbe::Target(bigint(triple)?))
+    }
+
+    /// Test the subject (slot 0), predicate (slot 1) or object (slot 2) of
+    /// a quoted triple.
+    ///
+    /// # Errors
+    /// Throws for an invalid slot, handle representation or failed arena ownership.
+    #[wasm_bindgen(js_name = statementComponent)]
+    pub fn statement_component(
+        terms: &GtsSourceTerms,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] slot: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] term: &JsValue,
+    ) -> Result<Self, JsValue> {
+        let slot = TripleComponent::from_slot(bigint(slot)?)
+            .ok_or_else(|| JsError::new("statement component slot must be 0, 1 or 2"))?;
+        Self::statement(
+            terms,
+            StatementSourceProbe::Component {
+                slot,
+                term: bigint(term)?,
+            },
+        )
+    }
+
+    /// Test an annotation predicate.
+    ///
+    /// # Errors
+    /// Throws for an invalid handle representation or failed arena ownership.
+    #[wasm_bindgen(js_name = annotationPredicate)]
+    pub fn annotation_predicate(
+        terms: &GtsSourceTerms,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] term: &JsValue,
+    ) -> Result<Self, JsValue> {
+        Self::statement(
+            terms,
+            StatementSourceProbe::AnnotationPredicate(bigint(term)?),
+        )
+    }
+
+    /// Test an annotation object.
+    ///
+    /// # Errors
+    /// Throws for an invalid handle representation or failed arena ownership.
+    #[wasm_bindgen(js_name = annotationObject)]
+    pub fn annotation_object(
+        terms: &GtsSourceTerms,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] term: &JsValue,
+    ) -> Result<Self, JsValue> {
+        Self::statement(terms, StatementSourceProbe::AnnotationObject(bigint(term)?))
+    }
 }
 
 fn bigint<T: TryFrom<JsValue>>(value: &JsValue) -> Result<T, JsValue> {
@@ -158,7 +248,25 @@ fn bigint<T: TryFrom<JsValue>>(value: &JsValue) -> Result<T, JsValue> {
 }
 
 impl GtsSourceProbe {
-    fn native(&self) -> SourceSelectionProbe<'_> {
+    fn statement(
+        terms: &GtsSourceTerms,
+        probe: StatementSourceProbe<u64>,
+    ) -> Result<Self, JsValue> {
+        let resolved = {
+            let arena = terms.inner.try_borrow().map_err(|_| terms::busy())?;
+            probe.try_map(|id| arena.handle(id))
+        };
+        let inner = match resolved {
+            Ok(probe) => Probe::Statement(terms.inner.try_clone().map_err(gts_error_to_js)?, probe),
+            Err(_) => Probe::Unbound(SourceIndexFamily::Statement),
+        };
+        Ok(Self { inner })
+    }
+
+    fn with_native<T>(
+        &self,
+        select: impl FnOnce(SourceSelectionProbe<'_>) -> Result<T, JsValue>,
+    ) -> Result<T, JsValue> {
         let binding = match &self.inner {
             Probe::Iri(text) => BindingSourceProbe::TermIri(text),
             Probe::Blank { segment, label } => BindingSourceProbe::TermBlank {
@@ -167,15 +275,20 @@ impl GtsSourceProbe {
             },
             Probe::Referent(value) => BindingSourceProbe::Referent(value),
             Probe::Declaration(id) => BindingSourceProbe::Declaration(id),
-            Probe::ScalarRange(range) => return SourceSelectionProbe::TypedValue(*range),
+            Probe::ScalarRange(range) => return select(SourceSelectionProbe::TypedValue(*range)),
             Probe::OctetRange([lower, upper]) => {
-                return SourceSelectionProbe::TypedValue([
+                return select(SourceSelectionProbe::TypedValue([
                     TypedValue::Octets(lower),
                     TypedValue::Octets(upper),
-                ]);
+                ]));
             }
+            Probe::Statement(terms, probe) => {
+                let terms = terms.try_borrow().map_err(|_| terms::busy())?;
+                return select(SourceSelectionProbe::Statement(terms.fold(), *probe));
+            }
+            Probe::Unbound(family) => return select(SourceSelectionProbe::Unbound(*family)),
         };
-        SourceSelectionProbe::Binding(binding)
+        select(SourceSelectionProbe::Binding(binding))
     }
 }
 
@@ -294,7 +407,7 @@ fn capture_error(error: ByteCaptureError, limits: NativeReadLimits) -> JsValue {
     }
 }
 
-/// Read an immutable image and select a binding or typed value source index.
+/// Read an immutable image and select an admitted source index.
 /// The caller authenticates the audience. Missing evidence yields a full
 /// scan. Check matching records and residuals at any selected locations.
 /// The key columns have the layout accepted by `selectGtsSummaries`.
@@ -321,13 +434,10 @@ pub fn select_gts_source_index(
     held_public_key_lengths: &[u32],
     trusted_key_ids: &[u8],
 ) -> Result<GtsSourceIndexPlan, JsValue> {
-    let request = SourceIndexRequest {
-        segment: bigint(segment)?,
-        position: bigint(position)?,
-        probe: probe.native(),
-        payload_limit: bigint(payload_limit)?,
-        location_limit: bigint(location_limit)?,
-    };
+    let segment = bigint(segment)?;
+    let position = bigint(position)?;
+    let payload_limit = bigint(payload_limit)?;
+    let location_limit = bigint(location_limit)?;
     let limits = read_limits.inner;
     let data = CapturedBytes::capture(data, limits.encoded_input_bytes)
         .map_err(|error| capture_error(error, limits))?;
@@ -338,14 +448,23 @@ pub fn select_gts_source_index(
         held_public_key_lengths,
         trusted_key_ids,
     )?;
-    select_source_index(
-        &data.bytes,
-        authenticated_gts_read_limits_v1(limits),
-        &signatures,
-        None,
-        audience,
-        request,
-    )
-    .map(|selection| GtsSourceIndexPlan { selection })
-    .map_err(gts_error_to_js)
+    probe.with_native(|probe| {
+        let request = SourceIndexRequest {
+            segment,
+            position,
+            probe,
+            payload_limit,
+            location_limit,
+        };
+        select_source_index(
+            &data.bytes,
+            authenticated_gts_read_limits_v1(limits),
+            &signatures,
+            None,
+            audience,
+            request,
+        )
+        .map(|selection| GtsSourceIndexPlan { selection })
+        .map_err(gts_error_to_js)
+    })
 }

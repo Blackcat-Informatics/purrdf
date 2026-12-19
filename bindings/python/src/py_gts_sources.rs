@@ -4,8 +4,9 @@
 use purrdf::gts::authenticated_gts_read_limits_v1;
 use purrdf_gts::reader::GtsReadLimitError;
 use purrdf_gts::v2::{
-    BindingSourceProbe, Referent, SourceIndexRequest, SourceSelection, SourceSelectionProbe,
-    TypedValue, select_source_index,
+    BindingSourceProbe, LiteralDirection, Referent, SourceIndexFamily, SourceIndexRequest,
+    SourceQueryTerms, SourceSelection, SourceSelectionProbe, StatementQuery, StatementQueryRead,
+    StatementSourceProbe, TripleComponent, TypedValue, select_source_index,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -14,6 +15,58 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 use crate::py_gts::native_gts_error;
 use crate::py_gts_summary::{HeldKeyRow, digest, signature_inputs};
 use crate::py_gts_view::PyGtsReadLimits;
+
+/// Exact external terms for source queries. Text inputs are UTF-8 bytes.
+#[pyclass(name = "GtsSourceTerms")]
+pub(crate) struct PyGtsSourceTerms(SourceQueryTerms);
+
+#[pymethods]
+impl PyGtsSourceTerms {
+    #[new]
+    fn new(read_limits: PyRef<'_, PyGtsReadLimits>) -> Self {
+        Self(SourceQueryTerms::new(read_limits.inner))
+    }
+
+    fn add_iri(&mut self, utf8: &Bound<'_, PyBytes>) -> PyResult<u64> {
+        self.0.add_iri(utf8.as_bytes()).map_err(native_gts_error)
+    }
+
+    fn add_blank(&mut self, segment: u64, label: &Bound<'_, PyBytes>) -> PyResult<u64> {
+        self.0
+            .add_blank(segment, label.as_bytes())
+            .map_err(native_gts_error)
+    }
+
+    fn add_typed(&mut self, lexical: &Bound<'_, PyBytes>, datatype: u64) -> PyResult<u64> {
+        self.0
+            .add_typed(lexical.as_bytes(), datatype)
+            .map_err(native_gts_error)
+    }
+
+    #[pyo3(signature = (lexical, language, direction = None))]
+    fn add_language(
+        &mut self,
+        lexical: &Bound<'_, PyBytes>,
+        language: &Bound<'_, PyBytes>,
+        direction: Option<&str>,
+    ) -> PyResult<u64> {
+        let direction = match direction {
+            None => None,
+            Some("ltr") => Some(LiteralDirection::LeftToRight),
+            Some("rtl") => Some(LiteralDirection::RightToLeft),
+            Some(_) => return Err(PyValueError::new_err("direction must be 'ltr' or 'rtl'")),
+        };
+        self.0
+            .add_language(lexical.as_bytes(), language.as_bytes(), direction)
+            .map_err(native_gts_error)
+    }
+
+    fn add_triple(&mut self, subject: u64, predicate: u64, object: u64) -> PyResult<u64> {
+        self.0
+            .add_triple([subject, predicate, object])
+            .map_err(native_gts_error)
+    }
+}
 
 enum Endpoint<'py> {
     Scalar(TypedValue<'static>),
@@ -58,6 +111,7 @@ enum Probe<'py> {
     Referent(Referent),
     Declaration([u8; 32]),
     Range([Endpoint<'py>; 2]),
+    Statement(PyRef<'py, PyGtsSourceTerms>, StatementSourceProbe<u64>),
 }
 
 impl<'py> Probe<'py> {
@@ -92,6 +146,26 @@ impl<'py> Probe<'py> {
                 ) = test.extract()?;
                 Self::Range([Endpoint::parse(&lower)?, Endpoint::parse(&upper)?])
             }
+            "statement-reifier" => {
+                let (_, terms, reifier, graph): (Bound<'py, PyString>, _, _, _) = test.extract()?;
+                Self::Statement(terms, StatementSourceProbe::Reifier { reifier, graph })
+            }
+            "statement-component" => {
+                let (_, terms, slot, term): (Bound<'py, PyString>, _, _, _) = test.extract()?;
+                let slot = TripleComponent::from_slot(slot).ok_or_else(|| {
+                    PyValueError::new_err("statement component slot must be 0, 1 or 2")
+                })?;
+                Self::Statement(terms, StatementSourceProbe::Component { slot, term })
+            }
+            "statement-target" | "annotation-predicate" | "annotation-object" => {
+                let (_, terms, term): (Bound<'py, PyString>, _, _) = test.extract()?;
+                let probe = match kind {
+                    "statement-target" => StatementSourceProbe::Target(term),
+                    "annotation-predicate" => StatementSourceProbe::AnnotationPredicate(term),
+                    _ => StatementSourceProbe::AnnotationObject(term),
+                };
+                Self::Statement(terms, probe)
+            }
             kind => {
                 return Err(PyValueError::new_err(format!(
                     "unknown source test {kind:?}"
@@ -114,6 +188,12 @@ impl<'py> Probe<'py> {
                     lower.value(),
                     upper.value(),
                 ]));
+            }
+            Self::Statement(terms, probe) => {
+                return Ok(probe.try_map(|id| terms.0.handle(id)).map_or(
+                    SourceSelectionProbe::Unbound(SourceIndexFamily::Statement),
+                    |probe| SourceSelectionProbe::Statement(terms.0.fold(), probe),
+                ));
             }
         };
         Ok(SourceSelectionProbe::Binding(binding))
@@ -146,8 +226,11 @@ fn result_dict(py: Python<'_>, result: SourceSelection) -> PyResult<Bound<'_, Py
 /// Each endpoint is a pair of a kind and a value. Kinds are `"boolean"`,
 /// `"unsigned"`, `"integer"`, `"time"` and `"octets"`. A time value is a
 /// pair of seconds and nanoseconds. Octets and labels are bytes. All digests
-/// are 32 bytes. The caller authenticates the audience and verifies surviving
-/// records. Missing evidence or an exceeded probe limit returns a full scan.
+/// are 32 bytes. Statement tests take a `GtsSourceTerms` arena followed by
+/// the test's term handles. Component slots are 0 for subject, 1 for
+/// predicate and 2 for object. The caller authenticates the audience and
+/// verifies surviving records. Missing evidence or an exceeded probe limit
+/// returns a full scan.
 #[pyfunction]
 #[pyo3(signature = (data, audience, target, test, *, read_limits, payload_limit, location_limit, held_keys=Vec::new(), trusted_keys=Vec::new()))]
 #[expect(
@@ -200,4 +283,103 @@ pub(crate) fn select_gts_source_index<'py>(
         })
         .map_err(native_gts_error)?;
     result_dict(py, result)
+}
+
+/// Select exact statements in a generation two source.
+///
+/// Absent handles are wildcards. A supplied annotation field requires an
+/// annotation that matches on the resolved reifier. By default suppressed
+/// rows cannot qualify either side of the join. The result gives examined
+/// rows and selected occurrences in physical order. Each occurrence is
+/// `(segment, position, ordinal, annotation_count, hidden, sealed)` with a
+/// count of `None` for a binding. The host requires a complete clear
+/// generation two source. Unopened sealed content raises a native read
+/// error. A generation one input returns `None`.
+#[pyfunction]
+#[pyo3(signature = (data, audience, terms, components, *, annotation_predicate=None, annotation_object=None, include_hidden=false, read_limits, payload_limit, location_limit, held_keys=Vec::new(), trusted_keys=Vec::new()))]
+#[expect(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    clippy::result_large_err,
+    reason = "PyO3 extracts the typed query and preserves native read failures"
+)]
+pub(crate) fn select_gts_statements<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyBytes>,
+    audience: &Bound<'py, PyBytes>,
+    terms: PyRef<'_, PyGtsSourceTerms>,
+    components: (Option<u64>, Option<u64>, Option<u64>),
+    annotation_predicate: Option<u64>,
+    annotation_object: Option<u64>,
+    include_hidden: bool,
+    read_limits: PyRef<'_, PyGtsReadLimits>,
+    payload_limit: u64,
+    location_limit: u64,
+    held_keys: Vec<HeldKeyRow>,
+    trusted_keys: Vec<Vec<u8>>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let (data, audience, limits) = (data.as_bytes(), audience.as_bytes(), read_limits.inner);
+    if data.len() > limits.encoded_input_bytes {
+        return Err(native_gts_error(GtsReadLimitError::input(
+            data.len(),
+            limits,
+        )));
+    }
+    let pattern = terms
+        .0
+        .statement_pattern(components.into(), [annotation_predicate, annotation_object])
+        .map_err(native_gts_error)?;
+    let query = StatementQuery {
+        operands: terms.0.fold(),
+        pattern,
+        include_hidden,
+        payload_limit,
+        location_limit,
+    };
+    let signatures = signature_inputs(&held_keys, &trusted_keys)?;
+    let selected = py
+        .detach(|| -> Result<_, purrdf_gts::v2::ReadError> {
+            let Some(source) = StatementQueryRead::read(
+                data,
+                authenticated_gts_read_limits_v1(limits),
+                &signatures,
+                None,
+                audience,
+            )?
+            else {
+                return Ok(None);
+            };
+            let matches = source.select(query)?;
+            Ok(Some((matches.examined_rows(), matches.into_rows())))
+        })
+        .map_err(native_gts_error)?;
+    let Some((examined, rows)) = selected else {
+        return Ok(None);
+    };
+    if rows.len() > limits.rows {
+        return Err(native_gts_error(GtsReadLimitError::rows(
+            rows.len(),
+            limits,
+        )));
+    }
+    let out = PyDict::new(py);
+    out.set_item("examined_rows", examined)?;
+    out.set_item(
+        "rows",
+        PyList::new(
+            py,
+            rows.into_iter().map(|row| {
+                let [position, ordinal] = row.location;
+                (
+                    row.segment,
+                    position,
+                    ordinal,
+                    row.annotation_count(),
+                    row.hidden,
+                    row.sealed,
+                )
+            }),
+        )?,
+    )?;
+    Ok(Some(out))
 }

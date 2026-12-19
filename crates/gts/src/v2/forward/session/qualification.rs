@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Observations from the native forward reader for the pinned work-credit jobs.
+//! Observations from the native forward reader for selected supplier jobs.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
@@ -140,7 +140,9 @@ impl Delivered {
             Event::Fold(frame) | Event::FoldReplaced(frame) => put_frame(&mut self.frames, frame),
             Event::ItemFinding(item) => self.items.push(item),
             Event::Profile(profile) => self.profiles.push(profile),
-            Event::Identifier(arrival, _) | Event::Arrival(arrival, _) => {
+            Event::Identifier(arrival, _)
+            | Event::Arrival(arrival, _)
+            | Event::IndexClaim(arrival, _, _) => {
                 self.listing.push(arrival_value(arrival));
             }
             _ => {}
@@ -249,6 +251,13 @@ struct Observation {
     encoded: Result<Vec<u8>, ReadStopped>,
 }
 
+#[derive(Clone, Copy)]
+enum PointDetail {
+    Work,
+    Prefix,
+    FreshPrefix,
+}
+
 fn feed_to(
     stream: &mut Stream<'_>,
     delivery: &mut Delivered,
@@ -263,20 +272,27 @@ fn feed_to(
     Ok(())
 }
 
-fn replay(input: &[u8], case: &Json, chunk_size: usize) -> Observation {
+fn replay(input: &[u8], case: &Json, chunk_size: usize, detail: PointDetail) -> Observation {
     assert_eq!(text(&case["capacity"]["access"]), "forward");
     let (capacity, work, labelling) = limits(&case["capacity"]);
-    let inputs = &case["read"];
-    assert_eq!(
-        uint(&inputs["registry_version"]),
-        crate::v2::REGISTRY_VERSION
-    );
-    let public_keys: Vec<_> = array(&inputs["held_keys"])
-        .iter()
-        .map(|key| hex::decode(text(&key[2])).expect("held public key hex"))
-        .collect();
-    let signatures = signature_inputs(inputs, &public_keys);
-    let mut stream = Stream::with_work(capacity, work, signatures, None);
+    let inputs = case.get("read");
+    let public_keys: Vec<_> = inputs.map_or_else(Vec::new, |inputs| {
+        assert_eq!(
+            uint(&inputs["registry_version"]),
+            crate::v2::REGISTRY_VERSION
+        );
+        array(&inputs["held_keys"])
+            .iter()
+            .map(|key| hex::decode(text(&key[2])).expect("held public key hex"))
+            .collect()
+    });
+    let start = || {
+        let signatures = inputs.map_or_else(SignatureInputs::default, |inputs| {
+            signature_inputs(inputs, &public_keys)
+        });
+        Stream::with_work(capacity, work, signatures, None)
+    };
+    let mut stream = start();
     let mut delivery = Delivered::default();
     let mut points = Vec::new();
     let mut boundaries = Vec::new();
@@ -301,6 +317,20 @@ fn replay(input: &[u8], case: &Json, chunk_size: usize) -> Observation {
                 break;
             }
         };
+        if matches!(detail, PointDetail::FreshPrefix) {
+            let mut fresh = start();
+            let mut standalone = Delivered::default();
+            feed_to(&mut fresh, &mut standalone, &input[..next], input.len())
+                .expect("fresh native prefix feed");
+            let independent = standalone
+                .report(&fresh, true, labelling)
+                .expect("fresh native prefix at declared end");
+            assert!(
+                report == independent,
+                "fresh prefix at byte {at} differs from the live point (end={end})"
+            );
+            assert_eq!(delivery.listing, standalone.listing, "fresh prefix at {at}");
+        }
         if !end && (points.is_empty() || next > position) {
             boundaries.push(work_record(
                 &stream,
@@ -309,12 +339,16 @@ fn replay(input: &[u8], case: &Json, chunk_size: usize) -> Observation {
             ));
         }
         position = next;
-        points.push(Json::object([
+        let mut fields = vec![
             ("at", Json::from(at)),
             ("end", Json::from(end)),
             ("listing", Json::array(delivery.listing.iter().cloned())),
             ("result_sha256", Json::from(digest(&report).as_str())),
-        ]));
+        ];
+        if !matches!(detail, PointDetail::Work) {
+            fields.extend(prefix::details(&report));
+        }
+        points.push(Json::object(fields));
         encoded = Ok(report);
     }
     if encoded.is_ok() && position < input.len() {
@@ -335,59 +369,82 @@ fn observe_job(root: &Path, job: &Json, suite: &str) -> Json {
     let (entry, row) = id.rsplit_once('#').expect("case entry and row");
     let row = row.parse::<usize>().expect("numeric row");
     assert_eq!(text(&job["scope"]), "current");
+    assert_eq!(text(&job["access"]), "forward");
     assert_eq!(text(&job["suite_sha256"]), suite);
+    assert!(job.get("recipe").is_none(), "{id}: source needs a recipe");
+    let supplemental_work = array(&job["fields"])
+        .iter()
+        .any(|field| text(field) == "result");
     let description = load_json(&root.join(entry));
     let case = &array(&description["cases"])[row];
     let input = fs::read(root.join(text(&job["input_file"]))).expect("authenticated byte input");
     let measured = digest(&input);
     assert_eq!(measured, text(&job["input_sha256"]), "{id}");
-    let whole = replay(&input, case, input.len());
-    let fragmented = replay(&input, case, 1);
+    let detail = if supplemental_work {
+        PointDetail::Work
+    } else if entry == "P7/stream-every-prefix.json" {
+        PointDetail::FreshPrefix
+    } else {
+        PointDetail::Prefix
+    };
+    let wide = replay(&input, case, input.len(), detail);
     assert!(
-        whole == fragmented,
+        wide == replay(&input, case, 1, detail),
         "{id}: byte fragmentation changed the observation"
     );
-    let (result_field, result) = match whole.encoded {
+    if id == "P7/stream-chunking.json#0" {
+        for chunk_size in [7, 4096] {
+            assert!(
+                wide == replay(&input, case, chunk_size, detail),
+                "{id}: {chunk_size}-byte chunks changed the observation"
+            );
+        }
+    }
+    let (result_field, result) = match wide.encoded {
         Ok(bytes) => ("read_result", bytes),
         Err(stop) => ("read_stopped", stop_record(stop)),
     };
-    Json::object([
+    let mut fields = vec![
         ("id", Json::from(id)),
         ("suite_sha256", Json::from(suite)),
         ("input_sha256", Json::from(measured.as_str())),
         (result_field, Json::from(hex::encode(&result).as_str())),
-        ("stream_points", Json::array(whole.points)),
-        (
+        ("stream_points", Json::array(wide.points)),
+    ];
+    if supplemental_work {
+        fields.push((
             "result",
             Json::object([
                 (
                     "chunk_sizes",
                     Json::array([Json::from(input.len() as u64), Json::from(1_u64)]),
                 ),
-                ("work_at_boundaries", Json::array(whole.work)),
-                ("retained_listing", Json::array(whole.listing)),
+                ("work_at_boundaries", Json::array(wide.work)),
+                ("retained_listing", Json::array(wide.listing)),
             ]),
-        ),
-    ])
+        ));
+    }
+    Json::object(fields)
 }
 
-#[test]
-#[ignore = "requires the authenticated external GTS suite and a comparison job list"]
-fn registry_three_forward_work_observations() {
+pub(super) fn run_jobs(expected: &[&str]) {
     let settings =
         |key| PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("set {key}")));
     let root = settings("PURRDF_GTS_QUALIFICATION_VECTORS");
     let jobs = fs::read_to_string(settings("PURRDF_GTS_QUALIFICATION_JOBS"))
         .expect("qualification job list");
     let suite = digest(&fs::read(root.join("SHA256SUMS")).expect("suite manifest"));
-    let observations: Vec<_> = jobs
+    let jobs: Vec<_> = jobs
         .lines()
-        .map(|line| {
-            let job = json::read(line).expect("qualification job JSON");
-            observe_job(&root, &job, &suite)
-        })
+        .map(|line| json::read(line).expect("qualification job JSON"))
         .collect();
-    assert_eq!(observations.len(), 3, "three current forward work jobs");
+    let mut identities: Vec<_> = jobs.iter().map(|job| text(&job["id"])).collect();
+    identities.sort_unstable();
+    assert_eq!(identities, expected, "selected current forward jobs");
+    let observations: Vec<_> = jobs
+        .iter()
+        .map(|job| observe_job(&root, job, &suite))
+        .collect();
     let output = settings("PURRDF_GTS_QUALIFICATION_OUTPUT");
     let mut writer = BufWriter::new(File::create_new(&output).expect("new observation output"));
     for observed in observations {
@@ -396,4 +453,15 @@ fn registry_three_forward_work_observations() {
     writer.flush().expect("flush observations");
 }
 
+#[test]
+#[ignore = "requires the authenticated external GTS suite and a comparison job list"]
+fn registry_three_forward_work_observations() {
+    run_jobs(&[
+        "P7/stream-budget-fragmentation.json#0",
+        "P7/stream-budget-fragmentation.json#1",
+        "P7/stream-pending-signature-budget.json#1",
+    ]);
+}
+
+mod prefix;
 mod supplemental;

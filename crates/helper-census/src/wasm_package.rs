@@ -21,6 +21,10 @@ const CASES: &[(&str, &[&str])] = &[
         &["GTS source plans preserve full-width coordinates and native read refusals"],
     ),
     (
+        "gts-statement-sources.test.mjs",
+        &["GTS statement probes keep nested operands after the Wasm arena wrapper is freed"],
+    ),
+    (
         "gts-substrings.test.mjs",
         &["GTS substring batches preserve BigInt targets and typed host refusals"],
     ),

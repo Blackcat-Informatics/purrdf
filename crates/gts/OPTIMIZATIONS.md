@@ -84,6 +84,15 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   reuses component digests and borrows literal annotations from the query. Posting
   comparison and selection share tuple encoders. Suppression tuples stream
   into the digest and the same encoder measures their decoded charge.
+  A prepared statement read retains admitted reifier and annotation
+  occurrences and their suppression verdicts. Each selection walks the
+  retained directory once, reads signed postings in physical row order and
+  intersects only the covered ranges. It computes each admitted probe key
+  once per segment, where blank-node operands are scoped.
+  The exact matcher visits the remaining occurrences, including gaps in
+  coverage, and joins by resolved reifier. Visible selection discards
+  suppressed rows before the join. Whole selection keeps their original
+  counts and verdicts.
   Dictionary probes retain every physical alias of a definition and the
   locations of immediate parents and residual definitions. Selection retains
   matching and residual locations within the caller's location limit.

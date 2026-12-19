@@ -67,6 +67,7 @@ _gts.__doc__ = (
 # them under `purrdf.gts` for discoverability. Names absent at runtime are skipped.
 _GTS_EXPORTS = (
     "GtsReadLimits",
+    "GtsSourceTerms",
     "GtsBlobLimits",
     "GtsBlobUsage",
     "GtsBlobOmission",
@@ -75,6 +76,7 @@ _GTS_EXPORTS = (
     "gts_from_quads",
     "select_gts_summaries",
     "select_gts_source_index",
+    "select_gts_statements",
     "probe_gts_substrings",
     "probe_gts_substring_plans",
     "search_gts_joined_substrings",

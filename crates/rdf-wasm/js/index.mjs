@@ -153,10 +153,14 @@ import init, {
   selectGtsSummaries,
   GtsSummaryPlan,
   selectGtsSourceIndex as wasmSelectGtsSourceIndex,
+  selectGtsStatements as wasmSelectGtsStatements,
   GtsSourceIndexPlan,
   GtsSourceProbe,
   admitGtsJoinedSubstringRequests,
   admitGtsSubstringPlanRequests,
+  GtsSourceTerms,
+  GtsStatementPattern,
+  GtsStatementSelection,
   admitGtsSubstringRequests,
   probeGtsSubstringPlans as probeGtsSubstringPlansNative,
   probeGtsSubstrings as probeGtsSubstringsNative,
@@ -191,12 +195,28 @@ function selectGtsSourceIndex(...args) {
   return wasmSelectGtsSourceIndex(...args);
 }
 
+function selectGtsStatements(...args) {
+  assertNotPoisoned();
+  return wasmSelectGtsStatements(...args);
+}
+
 // The generated argument conversions can run before the native poison gate.
-for (const name of ["bindingIri", "bindingBlank", "bindingTarget", "scalarRange", "timeRange", "octetRange"]) {
+for (const name of [
+  "bindingIri", "bindingBlank", "bindingTarget", "scalarRange", "timeRange", "octetRange",
+  "statementReifier", "statementTarget", "statementComponent", "annotationPredicate", "annotationObject",
+]) {
   const buildProbe = GtsSourceProbe[name];
   GtsSourceProbe[name] = (...args) => {
     assertNotPoisoned();
     return buildProbe(...args);
+  };
+}
+
+for (const name of ["addIri", "addBlank", "addTyped", "addLanguage", "addTriple"]) {
+  const add = GtsSourceTerms.prototype[name];
+  GtsSourceTerms.prototype[name] = function (...args) {
+    assertNotPoisoned();
+    return add.apply(this, args);
   };
 }
 
@@ -1958,10 +1978,14 @@ export {
   selectGtsSummaries,
   GtsSummaryPlan,
   selectGtsSourceIndex,
+  selectGtsStatements,
   GtsSourceIndexPlan,
   GtsSourceProbe,
   admitGtsJoinedSubstringRequests,
   admitGtsSubstringPlanRequests,
+  GtsSourceTerms,
+  GtsStatementPattern,
+  GtsStatementSelection,
   admitGtsSubstringRequests,
   probeGtsSubstringPlans,
   probeGtsSubstrings,

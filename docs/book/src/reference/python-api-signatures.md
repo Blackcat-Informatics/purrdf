@@ -854,6 +854,18 @@ def select_gts_summaries(
     refusal also raises ``ValueError``.
     """
 
+class GtsSourceTerms:
+    """Arena of exact GTS source terms. Text arguments are UTF-8 bytes."""
+
+    def __init__(self, read_limits: GtsReadLimits) -> None: ...
+    def add_iri(self, utf8: bytes) -> int: ...
+    def add_blank(self, segment: int, label: bytes) -> int: ...
+    def add_typed(self, lexical: bytes, datatype: int) -> int: ...
+    def add_language(
+        self, lexical: bytes, language: bytes, direction: TypingLiteral["ltr", "rtl"] | None = ...
+    ) -> int: ...
+    def add_triple(self, subject: int, predicate: int, object: int) -> int: ...
+
 _GtsSourceEndpoint = (
     tuple[TypingLiteral["boolean"], bool]
     | tuple[TypingLiteral["unsigned", "integer"], int]
@@ -865,12 +877,15 @@ _GtsSourceTest = (
     | tuple[TypingLiteral["blank"], int, bytes]
     | tuple[TypingLiteral["blob", "frame", "state", "declaration"], bytes]
     | tuple[TypingLiteral["range"], _GtsSourceEndpoint, _GtsSourceEndpoint]
+    | tuple[TypingLiteral["statement-reifier"], GtsSourceTerms, int, int | None]
+    | tuple[TypingLiteral["statement-component"], GtsSourceTerms, TypingLiteral[0, 1, 2], int]
+    | tuple[TypingLiteral["statement-target", "annotation-predicate", "annotation-object"], GtsSourceTerms, int]
 )
 
 class _GtsSourcePlan(TypedDict):
     segment: int
     position: int
-    family: TypingLiteral[1, 6]
+    family: TypingLiteral[1, 2, 6]
     decision: TypingLiteral["scan", "order", "restrict"]
     first_frame: int
     frame_count: int
@@ -890,16 +905,46 @@ def select_gts_source_index(
     held_keys: list[tuple[bytes, int, bytes]] = ...,
     trusted_keys: list[bytes] = ...,
 ) -> _GtsSourcePlan:
-    """Select a binding or typed value source index of an immutable image.
+    """Select a source index of an immutable image.
 
     The target is a file-relative segment and ordinary index position.
     Physical locations give an ordinary frame position and record ordinal.
+    Component slots are 0 for subject, 1 for predicate and 2 for object.
     For ``order``, prioritize those locations and scan the other occurrences.
     For ``restrict``, check the listed locations within the interval and scan
     outside that interval. Check every surviving matching or residual record.
     Use the plan only for the exact image, test, audience, trust and limits.
     Missing evidence or an exceeded probe limit returns a scan. A refused
     read raises a native GTS error.
+    """
+
+class _GtsStatementSelection(TypedDict):
+    examined_rows: int
+    rows: list[tuple[int, int, int, int | None, bool, bool]]
+
+def select_gts_statements(
+    data: bytes,
+    audience: bytes,
+    terms: GtsSourceTerms,
+    components: tuple[int | None, int | None, int | None],
+    *,
+    annotation_predicate: int | None = ...,
+    annotation_object: int | None = ...,
+    include_hidden: bool = ...,
+    read_limits: GtsReadLimits,
+    payload_limit: int,
+    location_limit: int,
+    held_keys: list[tuple[bytes, int, bytes]] = ...,
+    trusted_keys: list[bytes] = ...,
+) -> _GtsStatementSelection | None:
+    """Join exact RDF statement occurrences from a complete generation two source.
+
+    Each physical row contains segment, position, ordinal, annotation count,
+    hidden flag and sealed flag. Reifier bindings have no annotation count.
+    Suppressed rows participate only when include_hidden is true.
+    The host requires a complete clear generation two source. Unopened
+    sealed content raises a native read error. A generation one source
+    returns None.
     """
 
 _GtsSubstringTarget = tuple[int, int, int | None, bytes, int]
@@ -1863,12 +1908,14 @@ _gts_to_parquet = gts_to_parquet
 _select_gts_summaries = select_gts_summaries
 
 _select_gts_source_index = select_gts_source_index
+_select_gts_statements = select_gts_statements
 _probe_gts_substrings = probe_gts_substrings
 _probe_gts_substring_plans = probe_gts_substring_plans
 _search_gts_joined_substrings = search_gts_joined_substrings
 _RdfDataset = RdfDataset
 _GtsFoldViewNative = GtsFoldViewNative
 _GtsReadLimits = GtsReadLimits
+_GtsSourceTerms = GtsSourceTerms
 _gts_GtsBlobLimits = GtsBlobLimits
 _gts_GtsBlobUsage = GtsBlobUsage
 _gts_GtsBlobOmission = GtsBlobOmission
@@ -1902,15 +1949,14 @@ class gts:
     gts_to_parquet = _gts_to_parquet
     select_gts_summaries = _select_gts_summaries
     select_gts_source_index = _select_gts_source_index
+    select_gts_statements = _select_gts_statements
     probe_gts_substrings = _probe_gts_substrings
     probe_gts_substring_plans = _probe_gts_substring_plans
     search_gts_joined_substrings = _search_gts_joined_substrings
-    # The two TYPES of this namespace, so spelled with an explicit `TypeAlias`: the
-    # function re-exports above are values a caller CALLS, but these are written in
-    # annotation position, where a plain assignment reads to a type checker as a
-    # variable and is rejected.
+    # Declare these types with `TypeAlias` for use in annotations.
     RdfDataset: TypeAlias = _RdfDataset
     GtsFoldViewNative: TypeAlias = _GtsFoldViewNative
+    GtsSourceTerms: TypeAlias = _GtsSourceTerms
 
 class _ArtifactRecord:
 

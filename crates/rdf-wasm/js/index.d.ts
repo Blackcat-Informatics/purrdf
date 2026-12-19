@@ -3933,7 +3933,17 @@ export function selectGtsSummaries(
   trustedKeyIds: Uint8Array,
 ): GtsSummaryPlan[];
 
-/** An immutable binding or typed value source test. */
+/** Arena for exact external GTS probe terms. */
+export class GtsSourceTerms {
+  constructor(readLimits: GtsReadLimits);
+  free(): void;
+  addIri(utf8: Uint8Array): bigint;
+  addBlank(segment: bigint, label: Uint8Array): bigint;
+  addTyped(lexical: Uint8Array, datatype: bigint): bigint;
+  addLanguage(lexical: Uint8Array, language: Uint8Array, direction?: "ltr" | "rtl"): bigint;
+  addTriple(subject: bigint, predicate: bigint, object: bigint): bigint;
+}
+
 export class GtsSourceProbe {
   private constructor();
   free(): void;
@@ -3952,6 +3962,12 @@ export class GtsSourceProbe {
     upperNanoseconds: bigint,
   ): GtsSourceProbe;
   static octetRange(lower: Uint8Array, upper: Uint8Array): GtsSourceProbe;
+  static statementReifier(terms: GtsSourceTerms, reifier: bigint, graph?: bigint): GtsSourceProbe;
+  static statementTarget(terms: GtsSourceTerms, triple: bigint): GtsSourceProbe;
+  /** Select subject (0), predicate (1) or object (2). */
+  static statementComponent(terms: GtsSourceTerms, slot: 0n | 1n | 2n, term: bigint): GtsSourceProbe;
+  static annotationPredicate(terms: GtsSourceTerms, term: bigint): GtsSourceProbe;
+  static annotationObject(terms: GtsSourceTerms, term: bigint): GtsSourceProbe;
 }
 
 /** The requested source index coordinates and verified plan. */
@@ -3960,7 +3976,7 @@ export class GtsSourceIndexPlan {
   free(): void;
   readonly segment: bigint;
   readonly position: bigint;
-  readonly family: 1 | 6;
+  readonly family: 1 | 2 | 6;
   readonly decision: "scan" | "order" | "restrict";
   readonly firstFrame: bigint;
   readonly frameCount: bigint;
@@ -3971,7 +3987,7 @@ export class GtsSourceIndexPlan {
 }
 
 /**
- * Select a binding or typed value source index from one completed read.
+ * Select a binding, statement or typed value source index from one completed read.
  * Supply a byte view backed by a non-shared ArrayBuffer.
  * A probe is borrowed and can be reused. Free each plan after consuming it.
  * Use a plan only with its exact image, probe, audience, trust and limits.
@@ -3994,6 +4010,50 @@ export function selectGtsSourceIndex(
   heldPublicKeyLengths: Uint32Array,
   trustedKeyIds: Uint8Array,
 ): GtsSourceIndexPlan;
+
+/** Exact component and annotation tests. Absent handles are wildcards. */
+export class GtsStatementPattern {
+  constructor(
+    terms: GtsSourceTerms,
+    subject?: bigint,
+    predicate?: bigint,
+    object?: bigint,
+    annotationPredicate?: bigint,
+    annotationObject?: bigint,
+  );
+  free(): void;
+}
+
+/** Matched physical occurrences from the prepared source. */
+export class GtsStatementSelection {
+  private constructor();
+  free(): void;
+  readonly examinedRows: bigint;
+  /** Each row gives its segment, position, ordinal, annotation count, hidden and sealed flags. */
+  readonly rows: BigUint64Array;
+}
+
+/**
+ * Select statements from a complete clear generation two source.
+ * Include hidden rows in joins and results by passing true for includeHidden.
+ * Counts are zero for reifier bindings. Flags are zero or one.
+ * Unopened sealed content throws a native read error. A generation one
+ * source returns undefined. Free each returned selection.
+ */
+export function selectGtsStatements(
+  bytes: Uint8Array,
+  audience: Uint8Array,
+  pattern: GtsStatementPattern,
+  includeHidden: boolean,
+  readLimits: GtsReadLimits,
+  payloadLimit: bigint,
+  locationLimit: bigint,
+  heldKeyIds: Uint8Array,
+  heldAlgorithms: Uint8Array,
+  heldPublicKeys: Uint8Array,
+  heldPublicKeyLengths: Uint32Array,
+  trustedKeyIds: Uint8Array,
+): GtsStatementSelection | undefined;
 
 /** An owned whole-read byte-probe result for one exact GTS occurrence. */
 export class GtsSubstringPlan {
