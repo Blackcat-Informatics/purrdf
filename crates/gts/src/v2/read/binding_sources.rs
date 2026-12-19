@@ -54,7 +54,7 @@ pub enum BindingSourceProbe<'a> {
     TermIri(&'a str),
     /// A blank term within one segment of this immutable image.
     TermBlank {
-        /// File-relative segment ordinal of the blank.
+        /// Segment ordinal in the image supplied to [`BindingSourceRead::read`].
         segment: u64,
         /// Exact opaque label bytes from that segment.
         label: &'a [u8],
@@ -63,8 +63,8 @@ pub enum BindingSourceProbe<'a> {
     Term {
         /// Query terms, including every component of the requested term.
         fold: &'a RdfFold,
-        /// Term handle from this fold. Blank components name their segment in
-        /// the original image.
+        /// Term handle from this fold. Blank components use segment ordinals
+        /// in the image supplied to [`BindingSourceRead::read`].
         term: TermId,
     },
     /// Bindings that name this exact tagged blob, frame or state referent.

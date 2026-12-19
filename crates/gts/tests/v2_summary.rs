@@ -3302,6 +3302,27 @@ fn binding_source_probes_admit_literal_and_triple_definitions() {
         assert_eq!(selected.decision, SourceDecision::Order);
         assert_eq!(selected.locations, [[position, ordinal]]);
     }
+    let shared_datatype = fold
+        .intern_term(Term::Triple([predicate, predicate, typed]))
+        .unwrap();
+    let absent = plan(&sources, &fold, shared_datatype);
+    assert_eq!(absent.decision, SourceDecision::Order);
+    assert!(absent.locations.is_empty());
+    // The 40-byte tuple and 39-byte literal leave 112 bytes for the
+    // datatype IRI definition whose two headers and tag take four bytes.
+    for (len, expected) in [(108, SourceDecision::Order), (109, SourceDecision::Scan)] {
+        let text = format!("urn:{}", "x".repeat(len - 4));
+        let datatype = fold.intern_term(Term::Iri(text.into())).unwrap();
+        let typed = fold
+            .intern_term(Term::Typed {
+                lexical: lexical.into(),
+                datatype,
+            })
+            .unwrap();
+        let selected = plan(&sources, &fold, typed);
+        assert_eq!(selected.decision, expected);
+        assert!(selected.locations.is_empty());
+    }
     assert_eq!(plan(&shorter, &fold, triple).decision, SourceDecision::Scan);
     assert_eq!(plan(&shorter, &fold, literal).locations, [[position, 0]]);
     assert_eq!(

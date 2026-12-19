@@ -90,6 +90,7 @@ impl<'a> StatementSourceRead<'a> {
 
     /// Select matching and residual locations. Use the returned decision to
     /// decide where to scan and compare actual statement terms at those locations.
+    /// Blank components use segment ordinals in the image supplied to [`Self::read`].
     /// A missing term, invalid slot or scope, unavailable claim, mismatched
     /// audience, or exceeded byte or location limit returns a full scan.
     ///

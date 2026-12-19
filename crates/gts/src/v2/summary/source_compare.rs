@@ -313,7 +313,14 @@ pub(in crate::v2) fn external_term_digests<const N: usize>(
                 segment: scope,
                 label,
             }) if *scope == segment => 2 + string(label.len()),
-            Some(Term::Typed { lexical, .. } | Term::Language { lexical, .. }) => {
+            Some(Term::Typed { lexical, datatype }) => {
+                // P3 §2.4 points to a separate IRI definition. Its fields
+                // have their own root, outside the nesting of this term.
+                pending.try_reserve(1)?;
+                pending.push((*datatype, 1));
+                37 + string(lexical.len())
+            }
+            Some(Term::Language { lexical, .. }) => {
                 // [2, lexical, form, SHA-256(E(annotation))]
                 37 + string(lexical.len())
             }
