@@ -43,3 +43,14 @@ def test_whole_substring_batch_preserves_targets_and_typed_limits():
             max_requests=1, max_matches=0, held_keys=(None,),
         )
     assert refusal.value.code == "gts-substring-request-limit"
+
+    class OversizedDigest(list):
+        def __iter__(self):
+            raise AssertionError("oversized digests must be refused before iteration")
+
+    bad_target = (0, 0, None, OversizedDigest(digest + b"\0"), 38)
+    with pytest.raises(ValueError, match="expected a sequence of length 32"):
+        purrdf.probe_gts_substrings(
+            b"", b"audience", ((bad_target, b"blob", 2),),
+            read_limits=limits, max_requests=1, max_matches=0,
+        )

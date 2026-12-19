@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { GtsReadLimits, probeGtsSubstrings, ready } from "../index.mjs";
+import { GtsReadLimits, admitGtsSubstringRequests, probeGtsSubstrings, ready } from "../index.mjs";
 
 await ready();
 
@@ -44,9 +44,27 @@ test("GTS substring batches preserve BigInt targets and typed host refusals", ()
     assert.throws(() => probe(2n, 0n), error => (
       error instanceof Error && error.code === "gts-substring-match-limit"
     ));
-    assert.throws(() => probe(1n, 0n, Uint8Array.of(2, 0)), error => (
-      error instanceof Error && error.code === "gts-substring-request-limit"
-    ));
+    admitGtsSubstringRequests(10n, 2n, 64n, 2n, 2n, 0n);
+    assert.throws(
+      () => admitGtsSubstringRequests((1n << 64n) + 10n, 2n, 64n, 2n, 2n, 0n),
+      /request column length exceeds the unsigned 64-bit range/,
+    );
+    const priorSet = Object.getOwnPropertyDescriptor(BigUint64Array.prototype, "set");
+    Object.defineProperty(BigUint64Array.prototype, "set", {
+      configurable: true,
+      value() { assert.fail("request coordinates copied before count admission"); },
+    });
+    try {
+      assert.throws(() => probe(1n, 0n, Uint8Array.of(2, 0)), error => (
+        error instanceof Error && error.code === "gts-substring-request-limit"
+      ));
+    } finally {
+      if (priorSet) {
+        Object.defineProperty(BigUint64Array.prototype, "set", priorSet);
+      } else {
+        delete BigUint64Array.prototype.set;
+      }
+    }
 
     const pack = readFileSync(new URL(
       "../../../gts/tests/fixtures/v2/P4/pack-compressed.one-frame.bin", import.meta.url,

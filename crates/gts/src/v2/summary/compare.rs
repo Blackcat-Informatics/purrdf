@@ -22,8 +22,9 @@ use crate::v2::rdf::dictionary::DictionaryPrefix;
 use crate::v2::rdf::{
     Line, LiteralDirection, RdfFold, RowDisposition, RowScope, SegmentDictionary, Term, TermId,
 };
+use crate::v2::rows::{RowLayout, RowWalk};
 use crate::v2::stored_reference::{ReferenceTargets, TargetLookup};
-use crate::v2::{DIGEST_LENGTH, FrameType, Row};
+use crate::v2::{ContentError, DIGEST_LENGTH, FrameType, Row};
 
 /// The outcome of one claim's comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,13 +88,14 @@ pub(in crate::v2) struct Store<'b> {
     facts: Vec<Fact>,
     /// Earliest summary position with a preceding unavailable source.
     first_opaque: Option<u64>,
-    rows: FastMap<u64, (Vec<Row>, RowScope)>,
+    rows: FastMap<u64, (RetainedRows, RowScope)>,
     units: FastMap<u64, Units>,
     /// Forward occurrences need ranges; whole readers keep the smaller
     /// directory above and leave this map unallocated.
     forward_units: FastMap<u64, ForwardUnits>,
     /// The records of clear terms, bindings, suppression and blob frames.
     sources: FastMap<u64, super::source_compare::Source>,
+    first_missing_terms: Option<u64>,
     /// The definitions that depend on a by-reference one, by identifier.
     tainted: FastMap<u64, super::source_compare::Taint>,
     /// Inline values by original definition, even when another definition
@@ -103,6 +105,37 @@ pub(in crate::v2) struct Store<'b> {
     digests: DigestCache,
     /// The last string index compared by this forward store.
     retired_units: Option<Order>,
+}
+
+#[derive(Debug)]
+enum RetainedRows {
+    Owned(Vec<Row>),
+    Direct {
+        origin: u64,
+        kind: FrameType,
+        layout: RowLayout,
+        complete: bool,
+    },
+}
+
+#[allow(
+    clippy::large_enum_variant,
+    reason = "borrowed comparison cursors stay on the stack without a per-frame allocation"
+)]
+pub(super) enum Rows<'a> {
+    Owned(core::slice::Iter<'a, Row>),
+    Direct(RowWalk<'a>),
+}
+
+impl Iterator for Rows<'_> {
+    type Item = Result<Row, ContentError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Owned(rows) => rows.next().copied().map(Ok),
+            Self::Direct(rows) => rows.next(),
+        }
+    }
 }
 
 impl<'b> Store<'b> {
@@ -132,10 +165,34 @@ impl<'b> Store<'b> {
         self.facts.get(at).copied()
     }
 
-    pub(super) fn rows_at(&self, position: u64) -> Option<&(Vec<Row>, RowScope)> {
-        self.rows
-            .get(&position)
-            .or_else(|| self.base.and_then(|base| base.rows_at(position)))
+    pub(super) fn rows_at<'a>(
+        &'a self,
+        position: u64,
+        targets: &'a dyn ReferenceTargets,
+        require_complete: bool,
+    ) -> Option<(Rows<'a>, RowScope)> {
+        if position < self.base_len() {
+            return self.base?.rows_at(position, targets, require_complete);
+        }
+        let (rows, scope) = self.rows.get(&position)?;
+        let rows = match rows {
+            RetainedRows::Owned(rows) => Rows::Owned(rows.iter()),
+            RetainedRows::Direct {
+                origin,
+                kind,
+                layout,
+                complete,
+            } => {
+                if require_complete && !complete {
+                    return None;
+                }
+                let TargetLookup::Verified(bytes) = targets.lookup(*origin, *kind as u64) else {
+                    return None;
+                };
+                Rows::Direct(layout.walk(bytes).ok()?)
+            }
+        };
+        Some((rows, *scope))
     }
 
     fn units_at(&self, position: u64) -> Option<&Units> {
@@ -154,6 +211,15 @@ impl<'b> Store<'b> {
     pub(super) fn opaque_before(&self, position: u64) -> bool {
         self.first_opaque.is_some_and(|first| first <= position)
             || self.base.is_some_and(|base| base.opaque_before(position))
+    }
+
+    /// Whether original term-definition metadata is unavailable at this point.
+    pub(super) fn missing_terms_before(&self, position: u64) -> bool {
+        self.first_missing_terms
+            .is_some_and(|first| first < position)
+            || self
+                .base
+                .is_some_and(|base| base.missing_terms_before(position))
     }
 
     /// Record an admitted ordinary position or an unavailable source.
@@ -192,8 +258,37 @@ impl<'b> Store<'b> {
         scope: RowScope,
     ) -> Result<(), TryReserveError> {
         self.rows.try_reserve(1)?;
-        self.rows.insert(position, (rows, scope));
+        self.rows
+            .insert(position, (RetainedRows::Owned(rows), scope));
         Ok(())
+    }
+
+    /// Keep a descriptor for a clear forward row payload.
+    ///
+    /// A failed reservation leaves this frame unavailable for row comparison.
+    pub(in crate::v2) fn retain_direct_rows(
+        &mut self,
+        (position, origin, kind): (u64, u64, FrameType),
+        layout: RowLayout,
+        scope: RowScope,
+        complete: bool,
+    ) {
+        if self.rows.try_reserve(1).is_ok() {
+            self.rows.insert(
+                position,
+                (
+                    RetainedRows::Direct {
+                        origin,
+                        kind,
+                        layout,
+                        complete,
+                    },
+                    scope,
+                ),
+            );
+        } else {
+            self.rows.remove(&position);
+        }
     }
 }
 
@@ -312,6 +407,28 @@ impl UnitClaim<'_> {
 }
 
 impl Store<'_> {
+    /// Retain admitted forward source records. A comparison refusal leaves
+    /// the affected source unavailable and keeps the ordinary frame intact.
+    pub(in crate::v2) fn retain_forward_source(
+        &mut self,
+        position: u64,
+        kind: FrameType,
+        source: Option<super::source_compare::Source>,
+    ) {
+        if kind == FrameType::Sealed {
+            return;
+        }
+        if let Some(source) = source
+            && self.retain_source(position, source).is_ok()
+        {
+            return;
+        }
+        self.sources.remove(&position);
+        if kind == FrameType::Terms {
+            self.first_missing_terms.get_or_insert(position);
+        }
+    }
+
     /// Keep the occurrences of the unit frame at `position`.
     pub(in crate::v2) fn retain_units(
         &mut self,
@@ -330,13 +447,19 @@ impl Store<'_> {
         mut source: super::source_compare::Source,
     ) -> Result<(), TryReserveError> {
         use super::source_compare::{Mark, Source, Taint};
+        self.sources.try_reserve(1)?;
         if let Source::Terms { marks, .. } = &mut source {
+            let inline = marks
+                .iter()
+                .filter(|(_, mark)| matches!(mark, Mark::Inline(_)))
+                .count();
+            self.inline.try_reserve(inline)?;
+            self.tainted.try_reserve(marks.len() - inline)?;
             for (id, mark) in core::mem::take(marks) {
                 let taint = match mark {
                     Mark::Literal => Taint::Literal,
                     Mark::Octets => Taint::Octets,
                     Mark::Inline(value) => {
-                        self.inline.try_reserve(1)?;
                         self.inline.insert(id, value);
                         continue;
                     }
@@ -350,11 +473,9 @@ impl Store<'_> {
                         Taint::Triple
                     }
                 };
-                self.tainted.try_reserve(1)?;
                 self.tainted.insert(id, taint);
             }
         }
-        self.sources.try_reserve(1)?;
         self.sources.insert(position, source);
         Ok(())
     }
@@ -529,12 +650,13 @@ pub(in crate::v2) fn compare(
     interval: (u64, u64),
     summary_position: u64,
     context: (&SegmentDictionary, &RdfFold, Option<DictionaryPrefix<'_>>),
+    targets: &dyn ReferenceTargets,
 ) -> Result<Outcome, TryReserveError> {
     let (dictionary, fold, prefix) = context;
     let (first, count) = interval;
     // A sealed frame, or one that could contribute terms or rows unseen,
     // anywhere through the summary leaves every claim unverified.
-    if store.opaque_before(summary_position) {
+    if store.opaque_before(summary_position) || store.missing_terms_before(summary_position) {
         return Ok(Outcome {
             range: entries.range.as_ref().map(|_| SummaryClaim::Unverified),
             membership: entries
@@ -567,16 +689,23 @@ pub(in crate::v2) fn compare(
         if !fact.rows {
             continue;
         }
-        let Some((rows, scope)) = store.rows_at(position).filter(|_| fact.folded) else {
+        let Some((rows, scope)) = store
+            .rows_at(position, targets, false)
+            .filter(|_| fact.folded)
+        else {
             complete = false;
             continue;
         };
-        for &row in rows {
-            let resolved = dictionary.resolve_scoped_row_after(row, *scope, prefix);
+        for row in rows {
+            let Ok(row) = row else {
+                complete = false;
+                break;
+            };
             if let Some(range) = &mut range {
-                range.observe(row, resolved, store);
+                range.observe(row, scope, store);
             }
             if let Some((entry, claim)) = &mut membership {
+                let resolved = dictionary.resolve_scoped_row_after(row, scope, prefix);
                 match observe_membership(entry, *claim, row, resolved, store, &mut digests) {
                     Ok(observed) => *claim = observed,
                     Err(error) => {
@@ -603,6 +732,8 @@ pub(in crate::v2) fn compare(
 /// Compare range extrema as each resolved quad arrives.
 struct RangeComparison<'a> {
     entry: &'a RangeEntry,
+    dictionary: &'a SegmentDictionary,
+    prefix: Option<DictionaryPrefix<'a>>,
     predicate: Result<TermId, SummaryClaim>,
     finding: Option<SummaryClaim>,
     least: Option<Typed>,
@@ -612,7 +743,11 @@ struct RangeComparison<'a> {
 impl<'a> RangeComparison<'a> {
     fn new(
         entry: &'a RangeEntry,
-        (dictionary, fold, prefix): (&SegmentDictionary, &RdfFold, Option<DictionaryPrefix<'_>>),
+        (dictionary, fold, prefix): (
+            &'a SegmentDictionary,
+            &RdfFold,
+            Option<DictionaryPrefix<'a>>,
+        ),
     ) -> Self {
         let predicate = dictionary
             .readable_after(entry.predicate, prefix)
@@ -629,6 +764,8 @@ impl<'a> RangeComparison<'a> {
             });
         Self {
             entry,
+            dictionary,
+            prefix,
             predicate,
             finding: None,
             least: None,
@@ -636,26 +773,42 @@ impl<'a> RangeComparison<'a> {
         }
     }
 
-    fn observe(&mut self, row: Row, resolved: RowDisposition, store: &Store<'_>) {
-        let (Row::Quad([_, _, object], _), Ok(predicate), None) =
+    fn observe(&mut self, row: Row, scope: RowScope, store: &Store<'_>) {
+        let (Row::Quad([_, written_predicate, object], _), Ok(predicate), finding) =
             (row, self.predicate, self.finding)
         else {
             return;
         };
-        let RowDisposition::Accepted(Line::Quad([_, p, _], _)) = resolved else {
+        if finding == Some(SummaryClaim::Unverified) {
+            return;
+        }
+        let readable = |id| {
+            (scope.defines(id) && scope.admits(id))
+                .then(|| self.dictionary.readable_after(id, self.prefix))
+                .flatten()
+        };
+        let Some(p) = readable(written_predicate) else {
             self.finding = Some(SummaryClaim::Unverified);
             return;
         };
         if p != predicate {
             return;
         }
-        let Some(value) = store
-            .inline(object)
-            .filter(|value| value.kind() == self.entry.kind)
-        else {
+        let inline = store.inline(object);
+        if !scope.defines(object)
+            || !scope.admits(object)
+            || (inline.is_none() && store.taint(object).is_none() && readable(object).is_none())
+        {
+            self.finding = Some(SummaryClaim::Unverified);
+            return;
+        }
+        let Some(value) = inline.filter(|value| value.kind() == self.entry.kind) else {
             self.finding = Some(SummaryClaim::Contradicted);
             return;
         };
+        if finding.is_some() {
+            return;
+        }
         if self.least.is_none_or(|least| value < least) {
             self.least = Some(value);
         }
@@ -665,11 +818,11 @@ impl<'a> RangeComparison<'a> {
     }
 
     fn finish(self, complete: bool) -> SummaryClaim {
-        if let Err(claim) = self.predicate {
-            return claim;
-        }
         if !complete {
             return SummaryClaim::Unverified;
+        }
+        if let Err(claim) = self.predicate {
+            return claim;
         }
         self.finding.unwrap_or_else(|| {
             if (self.least, self.greatest) == (Some(self.entry.min), Some(self.entry.max)) {
@@ -898,6 +1051,7 @@ pub(in crate::v2) fn compare_summary_frame(
         NonZeroU64,
     ),
     capture_selection: bool,
+    targets: &dyn ReferenceTargets,
 ) -> Result<Option<ComparedSummary>, TryReserveError> {
     let (Some(interval), Ok(entries)) =
         (super::interval(content), super::entries(payload, registry))
@@ -905,7 +1059,7 @@ pub(in crate::v2) fn compare_summary_frame(
         return Ok(None);
     };
     let context = (dictionary, fold, prefix);
-    let outcome = compare(store, &entries, interval, position, context)?;
+    let outcome = compare(store, &entries, interval, position, context, targets)?;
     let selection = if capture_selection {
         Some((
             interval,

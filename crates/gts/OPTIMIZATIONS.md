@@ -58,14 +58,16 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   segment end. Substring selection copies the clear units it captures for the
   completed result. The read's decoded byte limit bounds the direct payload
   backing. A refused allocation returns an error.
-- **Source index comparison from retained records.** A registry 3 read keeps,
-  for each frame a source index can cover, the records its keys derive from:
-  the term range of a `terms` frame, the bindings, suppressions and blob
-  declarations of a reference frame. A source index is judged against them
-  when it is read, with no second read. The cost is those records for one
-  segment, released with the segment; a registry earlier than 3 retains
-  nothing. A frame decided at the end of the input resolves its term
-  identifiers through the settled prefix, so no definition is copied.
+- **Source index comparison from retained records.** In a registry 3 forward
+  read, each admitted row frame records its column and run boundaries and
+  original dictionary scope. Summary and source-index comparisons walk the
+  verified payload from the direct store without retaining a second row
+  buffer. The forward store keeps at most one comparison record for each
+  admitted binding, suppression, term definition or blob declaration.
+  The item and decoded-byte limits bound the number of records. Unavailable
+  comparison records leave the corresponding claims unverified. The reader
+  releases these records at segment end. A frame decided at the end of the
+  input can resolve its terms through the settled prefix.
 - **Unit filters built once.** A unit's membership filter is built by peeling
   from the keys of the unit with a fixed seed and integer-only geometry, so
   the same unit gives the same filter bytes on every target.

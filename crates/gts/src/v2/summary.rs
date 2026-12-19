@@ -45,7 +45,8 @@ pub use evidence::{SummaryEvidence, SummaryPlan, SummarySelection, SummaryTest, 
 pub use filter::{MembershipFilter, TermKey, TermKeyForm};
 pub use source_compare::blob_declaration_key;
 pub(super) use source_compare::{
-    Mark, Source, claim as source_claim, compare_source_index, reference_source, term_marks,
+    Mark, Source, claim as source_claim, compare_source_index, reference_source, retain_bindings,
+    retain_suppressions, retain_term_marks, term_marks,
 };
 pub(super) use source_index::{check as check_source_index, head_length, head_length_wide};
 pub(super) use string_index::check as check_string_index;

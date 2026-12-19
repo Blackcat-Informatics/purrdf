@@ -126,6 +126,34 @@ impl GtsSubstringPlan {
     }
 }
 
+/// Validate the element counts and ceilings for a substring request batch.
+///
+/// Supply the lengths of the coordinate, member flag, digest byte and literal
+/// length arrays. This check receives only counts and reads no array contents.
+///
+/// # Errors
+/// Refuses invalid column lengths or native batch ceilings.
+#[wasm_bindgen(js_name = admitGtsSubstringRequests)]
+pub fn admit_gts_substring_requests(
+    #[wasm_bindgen(unchecked_param_type = "bigint")] coordinates: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "bigint")] member_present: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "bigint")] target_digests: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "bigint")] literal_lengths: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "bigint")] max_requests: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "bigint")] max_matches: JsValue,
+) -> Result<(), JsValue> {
+    admit_request_columns(
+        [
+            request_column_length(coordinates)?,
+            request_column_length(member_present)?,
+            request_column_length(target_digests)?,
+            request_column_length(literal_lengths)?,
+        ],
+        batch_limits(max_requests, max_matches)?,
+    )
+    .map(|_| ())
+}
+
 /// Probe a batch against one GTS image, using the supplied audience, read
 /// limits and signature keys. Returns one result per request in input order.
 ///
@@ -137,9 +165,9 @@ impl GtsSubstringPlan {
 /// use the same layout as `selectGtsSummaries`.
 ///
 /// # Errors
-/// Invalid column or ceiling representations throw. The request ceiling
-/// is checked before collecting rows or keys in Rust. A native read or
-/// batch limit refusal throws with its diagnostic.
+/// Invalid column or ceiling representations throw. The package checks
+/// column shape and the request ceiling before copying arrays into WASM.
+/// A native read or batch limit refusal throws with its diagnostic.
 #[wasm_bindgen(js_name = probeGtsSubstrings)]
 #[allow(
     clippy::too_many_arguments,
@@ -162,32 +190,18 @@ pub fn probe_gts_substrings(
     held_public_key_lengths: &[u32],
     trusted_key_ids: &[u8],
 ) -> Result<Vec<GtsSubstringPlan>, JsValue> {
-    let batch_limits = GtsSubstringBatchLimits {
-        max_requests: batch_ceiling(
-            max_requests,
-            "maxRequests must be a bigint",
-            "maxRequests exceeds the host result range",
-        )?,
-        max_matches: batch_ceiling(
-            max_matches,
-            "maxMatches must be a bigint",
-            "maxMatches exceeds the host result range",
-        )?,
-    };
-    let (coordinates, coordinate_tail) = coordinates.as_chunks::<5>();
-    let (digests, digest_tail) = target_digests.as_chunks::<32>();
-    let count = coordinates.len();
-    if !coordinate_tail.is_empty()
-        || !digest_tail.is_empty()
-        || digests.len() != count
-        || member_present.len() != count
-        || literal_lengths.len() != count
-    {
-        return Err(JsError::new("the substring request columns disagree in length").into());
-    }
-    batch_limits
-        .admit_requests(count)
-        .map_err(native_diagnostic_to_js)?;
+    let batch_limits = batch_limits(max_requests, max_matches)?;
+    let count = admit_request_columns(
+        [
+            coordinates.len() as u64,
+            member_present.len() as u64,
+            target_digests.len() as u64,
+            literal_lengths.len() as u64,
+        ],
+        batch_limits,
+    )?;
+    let coordinates = coordinates.as_chunks::<5>().0;
+    let digests = target_digests.as_chunks::<32>().0;
     let signatures = signature_inputs(
         held_key_ids,
         held_algorithms,
@@ -252,12 +266,61 @@ pub fn probe_gts_substrings(
         .map_err(|cause| native_diagnostic_to_js(cause.into()))
 }
 
+fn admit_request_columns(
+    [coordinates, member_present, digests, literal_lengths]: [u64; 4],
+    limits: GtsSubstringBatchLimits,
+) -> Result<usize, JsValue> {
+    let count = coordinates / 5;
+    if !coordinates.is_multiple_of(5)
+        || !digests.is_multiple_of(32)
+        || digests / 32 != count
+        || member_present != count
+        || literal_lengths != count
+    {
+        return Err(JsError::new("the substring request columns disagree in length").into());
+    }
+    let count = usize::try_from(count)
+        .map_err(|_| JsError::new("substring request count exceeds the host result range"))?;
+    limits
+        .admit_requests(count)
+        .map_err(native_diagnostic_to_js)?;
+    Ok(count)
+}
+
+fn batch_limits(
+    max_requests: JsValue,
+    max_matches: JsValue,
+) -> Result<GtsSubstringBatchLimits, JsValue> {
+    Ok(GtsSubstringBatchLimits {
+        max_requests: batch_ceiling(
+            max_requests,
+            "maxRequests must be a bigint",
+            "maxRequests exceeds the host result range",
+        )?,
+        max_matches: batch_ceiling(
+            max_matches,
+            "maxMatches must be a bigint",
+            "maxMatches exceeds the host result range",
+        )?,
+    })
+}
+
 fn batch_ceiling(value: JsValue, invalid: &str, outside: &str) -> Result<usize, JsValue> {
+    usize::try_from(unsigned_bigint(value, invalid, outside)?)
+        .map_err(|_| JsError::new(outside).into())
+}
+
+fn request_column_length(value: JsValue) -> Result<u64, JsValue> {
+    unsigned_bigint(
+        value,
+        "substring request column lengths must be bigints",
+        "substring request column length exceeds the unsigned 64-bit range",
+    )
+}
+
+fn unsigned_bigint(value: JsValue, invalid: &str, outside: &str) -> Result<u64, JsValue> {
     if !value.is_bigint() {
         return Err(JsError::new(invalid).into());
     }
-    u64::try_from(value)
-        .ok()
-        .and_then(|count| usize::try_from(count).ok())
-        .ok_or_else(|| JsError::new(outside).into())
+    u64::try_from(value).map_err(|_| JsError::new(outside).into())
 }

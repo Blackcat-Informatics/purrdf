@@ -152,7 +152,8 @@ import init, {
   xsdValueCompare,
   selectGtsSummaries,
   GtsSummaryPlan,
-  probeGtsSubstrings,
+  admitGtsSubstringRequests,
+  probeGtsSubstrings as probeGtsSubstringsNative,
   GtsSubstringPlan,
   yamlSourceExport,
   yamlSourceReconstruct,
@@ -163,6 +164,7 @@ import init, {
   flattenDocument,
   frameDocument,
 } from "./pkg/purrdf_wasm.js";
+import { captureGtsColumn } from "./pkg/purrdf_bytes.mjs";
 import {
   assertAsyncQueries,
   assertNotPoisoned,
@@ -1727,6 +1729,27 @@ export async function streamToDataset(quadStream) {
   return sink.finish();
 }
 
+function probeGtsSubstrings(
+  bytes, audience, coordinates, memberPresent, targetDigests, literalLengths,
+  literals, readLimits, maxRequests, maxMatches, heldKeyIds, heldAlgorithms,
+  heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+) {
+  const [coordinateView, coordinateCount] = captureGtsColumn(coordinates, "BigUint64Array");
+  const [memberView, memberCount] = captureGtsColumn(memberPresent, "Uint8Array");
+  const [digestView, digestCount] = captureGtsColumn(targetDigests, "Uint8Array");
+  const [lengthView, lengthCount] = captureGtsColumn(literalLengths, "Uint32Array");
+  const [literalView] = captureGtsColumn(literals, "Uint8Array");
+  admitGtsSubstringRequests(
+    BigInt(coordinateCount), BigInt(memberCount), BigInt(digestCount), BigInt(lengthCount),
+    maxRequests, maxMatches,
+  );
+  return probeGtsSubstringsNative(
+    bytes, audience, coordinateView, memberView, digestView, lengthView,
+    literalView, readLimits, maxRequests, maxMatches, heldKeyIds, heldAlgorithms,
+    heldPublicKeys, heldPublicKeyLengths, trustedKeyIds,
+  );
+}
+
 export {
   AuthenticatedGtsImportV1,
   GtsReadLimits,
@@ -1815,6 +1838,7 @@ export {
   xsdValueCompare,
   selectGtsSummaries,
   GtsSummaryPlan,
+  admitGtsSubstringRequests,
   probeGtsSubstrings,
   GtsSubstringPlan,
   yamlSourceExport,

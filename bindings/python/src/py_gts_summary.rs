@@ -236,10 +236,17 @@ fn plan_dict<'py>(py: Python<'py>, selection: &SummarySelection) -> PyResult<Bou
 /// `(key_id, algorithm, public_key)` and `trusted_keys` key identifiers; an
 /// exclusion needs a trusted key. Each plan states its file-relative
 /// `segment` and the fields `exclude`, `first_frame`, `frame_count`, `kind`,
-/// `summary_id` and `signer`. Frame positions are relative to the segment.
-/// Reuse a plan only for the exact immutable bytes, test, registry, limits and trust
-/// inputs that produced it. An inapplicable test gives a full scan. A read
-/// refusal raises `ValueError`.
+/// `summary_id` and `signer`. `first_frame` is a zero-based position among
+/// the segment's ordinary frames, and `frame_count` gives the interval's
+/// length in ordinary frames. This numbering starts after the opener and skips
+/// transparent frames.
+///
+/// Reuse a plan only for the exact immutable bytes, test, registry, limits and
+/// trust inputs that produced it. An inapplicable test, such as a `"decimal"`
+/// range, gives a full-scan plan for each admitted summary. A plan with zero
+/// frames and absent identifiers directs the caller to scan without pruning.
+/// A range tuple missing a bound raises `ValueError` before the read. A read
+/// refusal also raises `ValueError`.
 #[pyfunction]
 #[allow(
     clippy::needless_pass_by_value,

@@ -65,15 +65,21 @@ pub(super) struct Content<'a> {
     registry: NonZeroU64,
     dictionary: Dictionary<'a>,
     rows: Rows,
-    /// The rows of the last row frame when every row folded, with the scope
-    /// each resolved in, for the comparison of a summary.
-    retained: Option<(Vec<crate::v2::Row>, crate::v2::rdf::RowScope)>,
+    /// Comparison inputs from the last decoded row frame.
+    retained: Option<RetainedRows>,
     /// The unit occurrences of the last unit frame, with the decoded payload
     /// ranges of verified units, for comparison with a string index.
     units: Option<RetainedUnits>,
     /// The source records of the last clear terms, bindings, suppression or
     /// blob frame, for the comparison of a `source_index`.
     source: Option<crate::v2::summary::Source>,
+}
+
+#[derive(Debug)]
+pub(super) struct RetainedRows {
+    pub(super) layout: crate::v2::rows::RowLayout,
+    pub(super) scope: crate::v2::rdf::RowScope,
+    pub(super) complete: bool,
 }
 
 /// The occurrences of one unit frame as the forward read saw them.
@@ -110,8 +116,8 @@ impl Content<'_> {
         }
     }
 
-    /// Take the rows the last row frame retained for a summary comparison.
-    pub(super) fn take_rows(&mut self) -> Option<(Vec<crate::v2::Row>, crate::v2::rdf::RowScope)> {
+    /// Take the admitted row layout for comparison over the direct payload.
+    pub(super) const fn take_rows(&mut self) -> Option<RetainedRows> {
         self.retained.take()
     }
 
@@ -181,25 +187,25 @@ impl Content<'_> {
         &mut self,
         position: u64,
         input: Input<'_>,
-        capture_units: bool,
+        options: ContentOptions,
         values: &mut Values<'_>,
         formed: &mut FormedBudget,
         emit: impl FnMut(Arrival, Value<'_>),
     ) -> Result<ContentChecks, ReadFailure> {
-        self.admit(position, input, capture_units, values, formed, Some(emit))
+        self.admit(position, input, options, values, formed, Some(emit))
     }
 
     pub(super) fn check(
         &mut self,
         input: Input<'_>,
-        capture_units: bool,
+        options: ContentOptions,
         values: &mut Values<'_>,
         formed: &mut FormedBudget,
     ) -> Result<ContentChecks, ReadFailure> {
         self.admit(
             0,
             input,
-            capture_units,
+            options,
             values,
             formed,
             None::<fn(Arrival, Value<'_>)>,
@@ -210,7 +216,10 @@ impl Content<'_> {
         &mut self,
         position: u64,
         input: Input<'_>,
-        capture_units: bool,
+        ContentOptions {
+            capture_units,
+            compare_sources,
+        }: ContentOptions,
         values: &mut Values<'_>,
         formed: &mut FormedBudget,
         mut emit: Option<impl FnMut(Arrival, Value<'_>)>,
@@ -238,6 +247,8 @@ impl Content<'_> {
             }
         };
         let mut checks = ContentChecks::default();
+        let compare_sources =
+            compare_sources && self.registry >= crate::v2::snapshot::transport::REGISTRY;
         if let Some(rows) = RowHeader::read_verified(kind, content, self.registry) {
             let row_header = match rows {
                 Ok(header) => header,
@@ -247,7 +258,7 @@ impl Content<'_> {
                 }
             };
             let scope = self.dictionary.terms().row_scope();
-            let (order, rows, decoded) = self.rows.observe(
+            let (order, rows, layout) = self.rows.observe(
                 kind,
                 row_header,
                 bytes,
@@ -265,9 +276,11 @@ impl Content<'_> {
             )?;
             checks.order_violated = order;
             checks.rows = rows;
-            self.retained = (self.registry >= crate::v2::snapshot::transport::REGISTRY
-                && rows == RowFindings::default())
-            .then_some((decoded, scope));
+            self.retained = compare_sources.then_some(RetainedRows {
+                layout,
+                scope,
+                complete: rows == RowFindings::default(),
+            });
             return Ok(checks);
         }
         match kind {
@@ -299,30 +312,27 @@ impl Content<'_> {
                         return Err(ReadFailure::Content(cause));
                     }
                 };
-                let marks = match u64::try_from(reservation.start) {
-                    Ok(first) if self.registry >= crate::v2::snapshot::transport::REGISTRY => {
-                        crate::v2::summary::term_marks(first, &decoded.terms)
-                            .map_err(ReadFailure::from)?
-                    }
-                    _ => Vec::new(),
+                let source = if compare_sources
+                    && let (Ok(first), Ok(count)) = (
+                        u64::try_from(reservation.start),
+                        u64::try_from(reservation.end - reservation.start),
+                    ) {
+                    crate::v2::summary::retain_term_marks(first, &decoded.terms).map(|marks| {
+                        crate::v2::summary::Source::Terms {
+                            first,
+                            count,
+                            marks,
+                        }
+                    })
+                } else {
+                    None
                 };
                 checks.terms = Some(
                     self.dictionary
                         .observe(values, &reservation, Some(decoded))
                         .map_err(ReadFailure::Fold)?,
                 );
-                if self.registry >= crate::v2::snapshot::transport::REGISTRY
-                    && let (Ok(first), Ok(count)) = (
-                        u64::try_from(reservation.start),
-                        u64::try_from(reservation.end - reservation.start),
-                    )
-                {
-                    self.source = Some(crate::v2::summary::Source::Terms {
-                        first,
-                        count,
-                        marks,
-                    });
-                }
+                self.source = source;
                 if arrivals {
                     for at in reservation.start..reservation.end {
                         let id = at as u64;
@@ -350,7 +360,7 @@ impl Content<'_> {
                 let bindings =
                     decode_bindings(bytes, count, self.registry).map_err(ReadFailure::Content)?;
                 let terms = self.local_terms();
-                for (index, binding) in bindings.into_iter().enumerate() {
+                for (index, binding) in bindings.iter().copied().enumerate() {
                     let admission = terms
                         .binding_status(binding, &self.dictionary.references)
                         .map_err(ReadFailure::Fold)?;
@@ -364,7 +374,12 @@ impl Content<'_> {
                         Value::Binding(binding),
                     );
                 }
-                self.retain_reference_source(kind, bytes)?;
+                if compare_sources {
+                    self.source = crate::v2::summary::retain_bindings(
+                        bindings,
+                        (self.dictionary.terms(), self.dictionary.prefix),
+                    );
+                }
             }
             FrameType::Suppress => {
                 let mut content = content;
@@ -373,7 +388,7 @@ impl Content<'_> {
                 let entries = decode_suppressions(bytes, count, self.registry)
                     .map_err(ReadFailure::Content)?;
                 let terms = self.local_terms();
-                for (index, entry) in entries.into_iter().enumerate() {
+                for (index, entry) in entries.iter().copied().enumerate() {
                     let admission = terms
                         .suppression_status(entry, &self.dictionary.references)
                         .map_err(ReadFailure::Fold)?;
@@ -391,7 +406,12 @@ impl Content<'_> {
                         Value::Entry(entry),
                     );
                 }
-                self.retain_reference_source(kind, bytes)?;
+                if compare_sources {
+                    self.source = crate::v2::summary::retain_suppressions(
+                        entries,
+                        (self.dictionary.terms(), self.dictionary.prefix),
+                    );
+                }
             }
             FrameType::Chunk
             | FrameType::Blob
@@ -400,9 +420,8 @@ impl Content<'_> {
             | FrameType::Pack
             | FrameType::External => {
                 let packed = kind == FrameType::Pack;
-                let collect_sources = self.registry >= crate::v2::snapshot::transport::REGISTRY;
-                let mut blob_names = Vec::new();
-                let mut retained = ((collect_sources || capture_units)
+                let mut blob_names = compare_sources.then(Vec::new);
+                let mut retained = ((compare_sources || capture_units)
                     && matches!(kind, FrameType::Chunk | FrameType::Blob | FrameType::Pack))
                 .then(|| RetainedUnits {
                     kind,
@@ -416,14 +435,13 @@ impl Content<'_> {
                         if let Some(retained) = &mut retained {
                             retained.observe(index, &record, bytes)?;
                         }
-                        if collect_sources
-                            && let Record::Declaration {
-                                kind: FrameType::Blob | FrameType::Recipe | FrameType::External,
-                                name,
-                                ..
-                            } = &record
+                        if let Record::Declaration {
+                            kind: FrameType::Blob | FrameType::Recipe | FrameType::External,
+                            name,
+                            ..
+                        } = &record
                         {
-                            crate::v2::fields::push(&mut blob_names, (index, name.digest))?;
+                            push_source_record(&mut blob_names, (index, name.digest));
                         }
                         let (category, source) = match record {
                             Record::Declaration {
@@ -454,9 +472,9 @@ impl Content<'_> {
                         Ok(())
                     })?;
                 self.units = retained;
-                if collect_sources && (packed || !blob_names.is_empty()) {
-                    self.source = Some(crate::v2::summary::Source::Blobs(blob_names));
-                }
+                self.source = blob_names
+                    .filter(|names| packed || !names.is_empty())
+                    .map(crate::v2::summary::Source::Blobs);
             }
             FrameType::Commit
             | FrameType::Index
@@ -474,27 +492,28 @@ impl Content<'_> {
         Ok(checks)
     }
 
-    fn retain_reference_source(
-        &mut self,
-        kind: FrameType,
-        bytes: &[u8],
-    ) -> Result<(), ReadFailure> {
-        if self.registry >= crate::v2::snapshot::transport::REGISTRY {
-            self.source = crate::v2::summary::reference_source(
-                kind,
-                bytes,
-                self.registry,
-                (self.dictionary.terms(), self.dictionary.prefix),
-            )?;
-        }
-        Ok(())
-    }
-
     fn local_terms(&self) -> LocalTerms<'_> {
         let dictionary = self.dictionary.terms();
         LocalTerms::new(dictionary, dictionary.row_scope(), &self.dictionary.fold)
             .with_prefix(self.dictionary.prefix)
     }
+}
+
+fn push_source_record<T>(records: &mut Option<Vec<T>>, record: T) {
+    let Some(retained) = records else {
+        return;
+    };
+    if retained.try_reserve(1).is_err() {
+        *records = None;
+        return;
+    }
+    retained.push(record);
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ContentOptions {
+    pub(super) capture_units: bool,
+    pub(super) compare_sources: bool,
 }
 
 #[derive(Clone, Copy)]

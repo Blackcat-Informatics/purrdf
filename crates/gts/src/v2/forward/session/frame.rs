@@ -353,6 +353,7 @@ impl Segment {
                 self.content.comparison_prefix(),
                 self.registry,
             ),
+            &self.direct.before(position),
         )?))
     }
 
@@ -377,6 +378,7 @@ impl Segment {
                 self.registry,
             ),
             capture_selection,
+            &self.direct.before(position),
         )
         .map_err(ReadFailure::from)
     }
@@ -429,7 +431,8 @@ impl Segment {
         let mut values = context.values.suffix();
         let mut formed = context.formed.clone();
         let mut check = |input: Input<'_>| {
-            let checks = content.check(input, false, &mut values, &mut formed)?;
+            let checks =
+                content.check(input, ContentOptions::default(), &mut values, &mut formed)?;
             let units = checks.unit_count;
             Ok((checks, units))
         };
@@ -1064,11 +1067,15 @@ impl Segment {
             && let (Some(kind), Some(bytes)) = (kind, inner)
         {
             let capture_units = context.selection.clear_units(kind);
+            let options = ContentOptions {
+                capture_units,
+                compare_sources: true,
+            };
             let mut observe = |input: Input<'_>| {
                 let checks = self.content.observe(
                     position,
                     input,
-                    capture_units,
+                    options,
                     &mut context.values,
                     &mut context.formed,
                     |arrival, value| emit(Event::Arrival(arrival, value)),
@@ -1113,24 +1120,31 @@ impl Segment {
             };
             match result {
                 Ok(checks) => {
-                    if let Some((rows, scope)) = self.content.take_rows() {
-                        if context.selection == Capture::Summary {
+                    if let Some(rows) = self.content.take_rows()
+                        && rows.layout.frame_type() == kind
+                    {
+                        if context.selection == Capture::Summary && rows.complete {
                             selection = FrameSelection::rows(
                                 kind,
                                 ordinary,
-                                Some(rows.len() as u64),
+                                Some(rows.layout.count()),
                                 &envelope,
                                 self.registry,
                             );
                         }
-                        self.summary_store
-                            .retain_rows(ordinary, rows, scope)
-                            .map_err(ReadFailure::from)?;
+                        self.summary_store.retain_direct_rows(
+                            (ordinary, payload_origin, kind),
+                            rows.layout,
+                            rows.scope,
+                            rows.complete,
+                        );
                     }
-                    if let Some(source) = self.content.take_source() {
-                        self.summary_store
-                            .retain_source(ordinary, source)
-                            .map_err(ReadFailure::from)?;
+                    if self.registry >= crate::v2::snapshot::transport::REGISTRY {
+                        self.summary_store.retain_forward_source(
+                            ordinary,
+                            kind,
+                            self.content.take_source(),
+                        );
                     }
                     if let Some(units) = self.content.take_units()
                         && units.kind == kind

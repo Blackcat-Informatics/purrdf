@@ -29,7 +29,7 @@ use crate::v2::{
 
 use super::arrival::{Arrival, ArrivalFinality, ArrivalKind, ArrivalStatus};
 use super::chain::{AdjacentLinks, Chain};
-use super::content::{Content, ContentChecks, Input, Value};
+use super::content::{Content, ContentChecks, ContentOptions, Input, Value};
 use super::dictionary::Values;
 use super::index::{self, Claim, PrefixClaim};
 use super::offsets::Lengths;
@@ -836,16 +836,20 @@ impl EndChain<'_> {
     ) -> Result<(Option<u64>, Option<FrameSelection>), ReadFailure> {
         let mut count = None;
         let mut selection = None;
-        if let Some((rows, scope)) = self.content.take_rows() {
-            count = Some(rows.len() as u64);
-            self.summary_store
-                .retain_rows(ordinary, rows, scope)
-                .map_err(ReadFailure::from)?;
+        if let Some(rows) = self.content.take_rows()
+            && rows.layout.frame_type() == kind
+        {
+            count = rows.complete.then_some(rows.layout.count());
+            self.summary_store.retain_direct_rows(
+                (ordinary, origin, kind),
+                rows.layout,
+                rows.scope,
+                rows.complete,
+            );
         }
-        if let Some(source) = self.content.take_source() {
+        if self.registry >= crate::v2::snapshot::transport::REGISTRY {
             self.summary_store
-                .retain_source(ordinary, source)
-                .map_err(ReadFailure::from)?;
+                .retain_forward_source(ordinary, kind, self.content.take_source());
         }
         if let Some(units) = self.content.take_units()
             && units.kind == kind
@@ -1241,13 +1245,14 @@ impl EndChain<'_> {
             && let (Some(kind), Some(bytes)) = (kind, decoded)
         {
             let capture_units = budget.output.selection.clear_units(kind);
+            let options = ContentOptions {
+                capture_units,
+                compare_sources: true,
+            };
             let mut check = |input: Input<'_>| {
-                let checks = self.content.check(
-                    input,
-                    capture_units,
-                    &mut budget.values,
-                    &mut budget.formed,
-                )?;
+                let checks =
+                    self.content
+                        .check(input, options, &mut budget.values, &mut budget.formed)?;
                 let units = checks.unit_count;
                 Ok((checks, units))
             };
@@ -1365,6 +1370,7 @@ impl EndChain<'_> {
                             self.registry,
                         ),
                         budget.output.selection == Capture::Summary,
+                        &self.direct.layered(self.base_direct, ordinary),
                     )? {
                         findings.summary_claims = compared.claims;
                         selection = FrameSelection::summary(
@@ -1393,6 +1399,7 @@ impl EndChain<'_> {
                                 self.content.comparison_prefix(),
                                 self.registry,
                             ),
+                            &self.direct.layered(self.base_direct, ordinary),
                         )?);
                     }
                 }

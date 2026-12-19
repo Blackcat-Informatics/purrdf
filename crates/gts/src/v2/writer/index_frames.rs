@@ -270,11 +270,14 @@ impl<W: Write> SegmentWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::v2::forward::{Event, Stream};
+    use crate::v2::LiteralValue;
+    use crate::v2::forward::{Event, FrameFold, Stream};
     use crate::v2::summary::{SummaryClaim, TermKey};
     use crate::v2::writer::rdf::{Definition, Form, RdfFrameSink};
-    use crate::v2::writer::summary::{Membership, SegmentSummary};
-    use crate::v2::{FrameRecordFinding, ReadCapacity, ReadGraph, Row, RowOrder, TermOrder, read};
+    use crate::v2::writer::summary::{Membership, SegmentSummary, SummaryBound, ValueRange};
+    use crate::v2::{
+        FrameRecordFinding, ReadCapacity, ReadGraph, Row, RowOrder, Term, TermOrder, read,
+    };
     use purrdf_hash::sha2::Sha256;
 
     const S: &str = "https://example.org/s";
@@ -459,49 +462,62 @@ mod tests {
         assert_eq!(judged(segment(), typed, stated(3)), CONTRADICTED);
     }
 
-    /// Protects P5-23c: a summary membership over a row that uses a tag 5
-    /// definition is unverified, while the same filter over a row that uses
-    /// none is judged and contradicted.
+    /// Protects P5-23b and P5-23c. A readable tag 5 object contradicts a range
+    /// that requires an inline value and leaves membership unverified.
+    /// The matching inline value verifies the range independently, even
+    /// when a row with a different predicate has a missing object.
     #[test]
-    fn membership_over_a_by_reference_row_is_unverified() {
+    fn a_by_reference_object_contradicts_a_range_and_leaves_membership_unverified() {
+        use SummaryClaim::{Contradicted, Unverified, Verified};
+
         let mut writer =
             SegmentWriter::open_registry(Vec::new(), 3, None, None, None, None).unwrap();
-        let lexical = writer.add_value(b"a lexical form held by a value").unwrap();
+        let text = "a lexical form held by a value";
+        let lexical = writer.add_value(text.as_bytes()).unwrap();
+        let zero = LiteralValue::Integer(0);
+        let dense: Vec<_> = (1..=128).map(LiteralValue::Integer).collect();
+        let mut definitions = vec![
+            Definition::Iri(S),
+            Definition::Iri(P),
+            Definition::Iri(DATATYPE),
+            Definition::LiteralRef(lexical, Form::Typed(2)),
+            Definition::Value(&zero),
+        ];
+        definitions.extend(dense.iter().map(Definition::Value));
+        let other_predicate = definitions.len() as u64;
+        definitions.push(Definition::Iri("https://example.org/other-predicate"));
         writer
-            .write_term_batch(
-                &[
-                    Definition::Iri(S),
-                    Definition::Iri(P),
-                    Definition::Iri(DATATYPE),
-                    Definition::LiteralRef(lexical, Form::Typed(2)),
-                ],
-                0,
-                TermOrder::Arrival,
-                1,
-            )
+            .write_term_batch(&definitions, 0, TermOrder::Arrival, 1)
             .unwrap();
-        let by_reference = writer.range.count().get() - 1;
-        writer
-            .write_row_batch(
-                FrameType::Quads,
-                &[Row::Quad([0, 1, 3], None)],
-                RowOrder::Unordered,
-            )
-            .unwrap();
-        let plain = writer.range.count().get() - 1;
-        writer
-            .write_row_batch(
-                FrameType::Quads,
-                &[Row::Quad([0, 1, 2], None)],
-                RowOrder::Unordered,
-            )
-            .unwrap();
-        for first_frame in [by_reference, plain] {
+        let missing = definitions.len() as u64;
+        let by_reference = Row::Quad([0, 1, 3], None);
+        let inline = Row::Quad([0, 1, 4], None);
+        let missing_match = Row::Quad([0, 1, missing], None);
+        let missing_other = Row::Quad([0, other_predicate, missing], None);
+        let row_batches: [&[Row]; 5] = [
+            &[by_reference],
+            &[inline],
+            &[by_reference, missing_match],
+            &[missing_match, by_reference],
+            &[inline, missing_other],
+        ];
+        let first = writer.range.count().get() - 1;
+        for rows in row_batches {
+            writer
+                .write_row_batch(FrameType::Quads, rows, RowOrder::Unordered)
+                .unwrap();
+        }
+        for first_frame in first..first + row_batches.len() as u64 {
             writer
                 .add_summary(&SegmentSummary {
                     first_frame,
                     frame_count: 1,
-                    value_range: None,
+                    value_range: Some(ValueRange {
+                        law: SummaryLaw::Candidate,
+                        predicate: 1,
+                        min: SummaryBound::Integer(0),
+                        max: SummaryBound::Integer(0),
+                    }),
                     membership: Some(Membership {
                         law: SummaryLaw::Candidate,
                         filter: summary::MembershipFilter::new(64, 1, [0; 8]).unwrap(),
@@ -514,17 +530,52 @@ mod tests {
         let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
             panic!("a generation 2 file")
         };
+        let by_reference_frame = graph
+            .frame_wire
+            .iter()
+            .find(|frame| frame.frame_type == Some(FrameType::Quads as u64))
+            .unwrap();
+        assert_eq!(by_reference_frame.fold, FrameFold::Folded);
+        assert!(
+            graph
+                .rdf
+                .terms()
+                .any(|term| { matches!(term, Term::Typed { lexical, .. } if lexical == text) })
+        );
+        let mut exact = ReadCapacity::default();
+        exact.payload.decoded_bytes_per_read = graph
+            .frame_wire
+            .iter()
+            .filter_map(|frame| frame.decoded_length)
+            .sum();
+        let ReadGraph::Second(graph) = read(&file, exact).unwrap() else {
+            panic!("the generation 2 file fits the exact decoded limit")
+        };
         let claims: Vec<_> = graph
             .summaries()
             .iter()
-            .map(crate::v2::SummaryEvidence::membership_claim)
+            .map(|evidence| (evidence.range_claim(), evidence.membership_claim()))
             .collect();
-        assert_eq!(
-            claims,
-            [
-                Some(SummaryClaim::Unverified),
-                Some(SummaryClaim::Contradicted)
-            ]
-        );
+        let expected = [
+            (Contradicted, Unverified),
+            (Verified, Contradicted),
+            (Unverified, Unverified),
+            (Unverified, Unverified),
+            (Verified, Unverified),
+        ]
+        .map(|(range, membership)| (Some(range), Some(membership)));
+        assert_eq!(claims, expected);
+        let mut forward = Vec::new();
+        Stream::new(exact)
+            .feed(&file, |event| {
+                if let Event::Fold(frame) = event
+                    && frame.frame_type == Some(FrameType::Summary as u64)
+                {
+                    let [range, membership] = frame.findings.summary_claims;
+                    forward.push((range, membership));
+                }
+            })
+            .unwrap();
+        assert_eq!(forward, expected);
     }
 }

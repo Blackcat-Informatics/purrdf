@@ -4550,6 +4550,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             payload,
             position,
             (&segment.dictionary, &self.graph.rdf, None, segment.registry),
+            &super::stored_reference::NoTargets,
         )?;
         if claim == super::summary::SummaryClaim::Contradicted {
             self.graph
@@ -4579,6 +4580,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             interval,
             position,
             (&segment.dictionary, &self.graph.rdf, None),
+            &super::stored_reference::NoTargets,
         )?;
         for finding in report_frame::summary_findings(outcome.claims()) {
             self.graph.record_content_finding(offset, finding)?;

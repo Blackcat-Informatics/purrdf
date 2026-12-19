@@ -841,10 +841,17 @@ def select_gts_summaries(
     exclusion needs a key in ``trusted_keys`` whose material is in
     ``held_keys``. Each plan has a zero-based file-relative ``segment`` and
     the fields ``exclude``, ``first_frame``, ``frame_count``, ``kind``,
-    ``summary_id`` and ``signer``. Frame positions are relative to the segment.
-    Reuse a plan only for the exact immutable bytes, test, registry, limits
-    and trust inputs that produced it. An inapplicable test gives zero frames
-    and absent identifiers. A refused read raises ``ValueError``.
+    ``summary_id`` and ``signer``. ``first_frame`` is a zero-based position among
+    the segment's ordinary frames, and ``frame_count`` gives the interval's
+    length in ordinary frames. This numbering starts after the opener and skips
+    transparent frames.
+
+    Reuse a plan only for the exact immutable bytes, test, registry, limits and
+    trust inputs that produced it. An inapplicable test, such as a ``"decimal"``
+    range, gives a full-scan plan for each admitted summary. A plan with zero
+    frames and absent identifiers directs the caller to scan without pruning.
+    A range tuple missing a bound raises ``ValueError`` before the read. A read
+    refusal also raises ``ValueError``.
     """
 
 _GtsSubstringTarget = tuple[int, int, int | None, bytes, int]
@@ -871,14 +878,18 @@ def probe_gts_substrings(
 ) -> list[_GtsSubstringPlan]:
     """Probe one immutable GTS image in request order under one audience.
 
-    Requests hold the exact target, literal bytes and probe limit. Each target
-    holds the segment, ordinary position, member, unit digest and decoded
-    byte length. Supply the member position for a verified blob or chunk in a
-    clear pack and ``None`` for a standalone blob or chunk frame. The request
-    limit bounds the batch before row extraction. The match limit bounds
-    the number of offsets in the returned batch. The total decoded byte
-    limit also bounds cumulative exact scans. Read and limit failures
-    return no results and raise a native GTS error.
+    Requests hold the exact target, literal bytes and ``probe_limit``. Each
+    target holds the segment, ordinary position, member, 32-byte unit digest
+    and decoded byte length. Supply the member position for a verified blob or
+    chunk in a clear pack and ``None`` for a standalone blob or chunk frame.
+    An invalid digest length raises ``ValueError`` before the image is read.
+
+    ``probe_limit`` bounds each request's filter tests. Exceeding it can leave
+    the decision ``"unknown"`` and still allow an exact scan of an available
+    body. ``read_limits.total_decoded_bytes`` bounds cumulative exact-scan bytes,
+    and ``max_matches`` bounds the number of returned offsets. The request limit
+    bounds the batch before row extraction. Read and limit failures return no
+    results and raise a native GTS error.
     """
 
 def gts_from_quads(data: bytes, *, format: RdfFormat, profile: str=..., transform: list[str] | None=..., base: str | None=...) -> bytes:

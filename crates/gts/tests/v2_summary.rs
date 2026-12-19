@@ -3155,41 +3155,41 @@ fn projected_reference_sources_resolve_the_settled_dictionary() {
 fn source_indexes_decided_at_the_end_of_the_input_are_compared() {
     for (file, matching) in [(SOURCE_ALL, true), (SOURCE_OMITTED, false)] {
         let mut file = file.to_vec();
-        let before = offset_of_nth_frame(&file, 26, 5);
+        let source_offsets: [usize; 6] =
+            core::array::from_fn(|skip| offset_of_nth_frame(&file, SOURCE_INDEX, skip));
+        let [arrivals @ .., before] = source_offsets;
         file.splice(before..before, [0x00]);
         let mut stream = Stream::new(ReadCapacity::default());
-        let mut on_arrival = 0;
+        let mut on_arrival = Vec::new();
         stream
             .feed(&file, |event| {
                 if let Event::Fold(frame) = event
-                    && frame.frame_type == Some(26)
+                    && frame.frame_type == Some(SOURCE_INDEX)
                 {
-                    on_arrival += 1;
+                    on_arrival.push(frame.offset);
                 }
             })
             .unwrap();
         assert_eq!(
-            on_arrival, 5,
+            on_arrival,
+            arrivals.map(|offset| offset as u64),
             "the damaged item holds the last frame to the end"
         );
         let mut ended = Vec::new();
         stream
             .result_delta(true, &mut ResultCursor::default(), |change| {
                 if let FrameFoldChange::Set(frame) = change
-                    && frame.frame_type == Some(26)
+                    && frame.frame_type == Some(SOURCE_INDEX)
                 {
-                    ended.push(frame.findings.index_claim);
+                    ended.push((frame.offset, frame.findings.index_claim));
                 }
             })
             .unwrap();
-        let [claim] = ended.as_slice() else {
-            panic!("one source index is decided at the end: {ended:?}")
-        };
         let expected = if matching {
             SummaryClaim::Verified
         } else {
             SummaryClaim::Contradicted
         };
-        assert_eq!(*claim, Some(expected));
+        assert_eq!(ended, [(before as u64 + 1, Some(expected))]);
     }
 }

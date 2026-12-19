@@ -10,11 +10,11 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PySequence};
 
 use crate::py_gts::native_gts_error;
-use crate::py_gts_summary::{HeldKeyRow, digest, signature_inputs};
+use crate::py_gts_summary::{HeldKeyRow, signature_inputs};
 use crate::py_gts_view::PyGtsReadLimits;
 use crate::py_store::presentation::native_error;
 
-type TargetRow = (u64, u64, Option<u64>, Vec<u8>, u64);
+type TargetRow = (u64, u64, Option<u64>, [u8; 32], u64);
 type RequestRow<'py> = (TargetRow, Bound<'py, PyBytes>, u64);
 
 fn result_dict(py: Python<'_>, result: GtsSubstringResult) -> PyResult<Bound<'_, PyDict>> {
@@ -44,8 +44,14 @@ fn result_dict(py: Python<'_>, result: GtsSubstringResult) -> PyResult<Bound<'_,
 /// audience and trust inputs. Each request is `(target, literal, probe_limit)`,
 /// where the target is
 /// `(segment, position, member, digest, length)`. Supply a 32-byte unit
-/// digest and use `None` for a standalone blob or chunk frame. Returns results in
-/// request order. The batch count is checked before row or key extraction.
+/// digest and use `None` for a standalone blob or chunk frame. An invalid
+/// digest length raises `ValueError` before the image is read.
+///
+/// `probe_limit` bounds each request's filter tests. Exceeding it can leave
+/// the decision `unknown` and still allow an exact scan of an available body.
+/// `read_limits.total_decoded_bytes` bounds cumulative exact-scan bytes, and
+/// `max_matches` bounds returned offsets. The batch count is checked before
+/// row or key extraction. The function returns results in request order.
 /// Read and batch limit refusals raise native GTS errors.
 #[pyfunction]
 #[pyo3(signature = (data, audience, requests, *, read_limits, max_requests, max_matches, held_keys=None, trusted_keys=None))]
@@ -96,7 +102,7 @@ pub(crate) fn probe_gts_substrings<'py>(
                 position: *position,
                 member: *member,
                 name: ValueName {
-                    digest: digest(name, "a target unit digest")?,
+                    digest: *name,
                     length: *length,
                 },
             },

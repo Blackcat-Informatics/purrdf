@@ -3951,14 +3951,29 @@ export class GtsSubstringPlan {
 }
 
 /**
+ * Check the substring request column lengths and batch ceilings using only
+ * element counts. Supply unsigned 64-bit lengths. Throws for invalid or
+ * inconsistent lengths, invalid ceilings, or an exceeded request limit.
+ */
+export function admitGtsSubstringRequests(
+  coordinates: bigint,
+  memberPresent: bigint,
+  targetDigests: bigint,
+  literalLengths: bigint,
+  maxRequests: bigint,
+  maxMatches: bigint,
+): void;
+
+/**
  * Probe one immutable file in request order under one audience, read and
  * trust policy. The coordinate table has five values per request in order:
  * segment, ordinary position, member, decoded length, and probe limit.
  * Set the member-present flag to one for a verified blob or chunk member of a
  * clear pack and to zero for a standalone blob or chunk frame. The digest
  * and literal tables concatenate each request's bytes in the same order.
- * Rust checks maxRequests before collecting the batch. The total decoded
- * byte limit also bounds cumulative exact scans. Exceeding any batch
+ * The package checks request column lengths and maxRequests before any
+ * array is copied into WASM. The total decoded byte limit also bounds
+ * cumulative exact scans. Exceeding any batch
  * limit throws without returning partial results. Free each result after
  * consuming it.
  */
