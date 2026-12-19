@@ -211,7 +211,7 @@ The container test inputs come unchanged from the
 Whole-file checks and ordered listings for file trees follow
 [PF-files](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-files.md)
 and the unchanged [file-tree profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/PF-files).
-Whole-file catalogue checks follow
+Catalogue authoring, whole-file checks and holder reconciliation follow
 [PF-rollset](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/PF-rollset.md).
 The reader test inputs come unchanged from the
 [rollset profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/PF-rollset).
@@ -850,8 +850,8 @@ contain; they are outside the conformance statement. `basic.json` agrees.
 The three files in `crates/gts/tests/fixtures/v2/roll-set/` are sealed units written by
 the Sparrow consumer's segment writer, supplied as byte copies that are never regenerated.
 Each unit carries one page per flush, stated as RDF lines under the consumer's own vocabulary
-(receipt bounds, optional event bounds, record count), and the roll-set catalogue tests
-recompute a catalogue entry from those pages.
+for receipt bounds, optional event bounds and record count. The catalogue rebuild
+tests recompute those values from sealed members and project them from the checked catalogue.
 
 | File | SHA-256 | Content |
 |---|---|---|

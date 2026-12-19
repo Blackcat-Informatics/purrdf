@@ -1,59 +1,43 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The roll-set catalogue: one record per sealed member of a roll set.
+//! PF-rollset catalogues for sealed GTS members.
 //!
-//! A catalogue is an append-only sequence of records. Each record is a `u32`
-//! little-endian payload length followed by the payload: the identity as a `u16`
-//! length and its UTF-8 bytes, then the ordinal, the receipt bounds, a presence
-//! byte with the event bounds (zero words when absent), the record count and the
-//! digest of the sealed unit, with every integer little-endian. The reader
-//! returns the members in append order. A final record that ends early is not an
-//! error: the members before it are kept and its offset is reported by
-//! [`ReadCatalogue::torn_tail`]. A caller that appends to such a catalogue
-//! truncates it to that offset first.
-//!
-//! A member's catalogue entry is recomputed from the sealed unit itself with
-//! [`summarize_unit`]: the bounds and the record count are the minimum, maximum
-//! and sum over the pages the unit carries, read through the predicates a caller
-//! names in a [`PageVocabulary`]. No stored catalogue is consulted.
+//! The catalogue is a generation two GTS file with profile 7. Receipt bounds
+//! order the members, and caller-supplied predicates can carry event bounds.
+//! Whole reads check the catalogue's own RDF; the separate holder procedure
+//! compares member identities against files the caller supplies.
 
-use std::collections::BTreeSet;
 use std::fmt;
-use std::io::{self, Write};
 use std::num::NonZeroU64;
 
 use super::{DIGEST_LENGTH, Line, RdfFold, ReadCapacity, ReadError, ReadGraph, Term, TermId, read};
-use crate::FastMap;
 use crate::wire::blake3_256;
+use crate::{FastMap, FastSet};
+use purrdf_lex::allocation::try_boxed;
 use purrdf_xsd::XsdDatatype;
 use purrdf_xsd::numeric::parse_integer_typed;
 use purrdf_xsd::temporal::{days_from_civil, parse_datetime, parse_datetime_stamp};
 
-/// Bytes of the length prefix that opens every record.
-const PREFIX_BYTES: usize = 4;
-/// Bytes of the identity length field inside a record.
-const IDENTITY_LENGTH_BYTES: usize = 2;
-/// Bytes of the fixed fields that follow the identity inside a record: the
-/// ordinal, the receipt bounds, the event presence byte, the event bounds (zero
-/// when absent), the record count and the digest.
-const FIXED_BYTES: usize = 8 * 6 + 1 + DIGEST_LENGTH;
-/// The fewest bytes a record payload holds: a one-byte identity and the fixed fields.
-const MIN_PAYLOAD: usize = IDENTITY_LENGTH_BYTES + 1 + FIXED_BYTES;
-/// The most bytes a record payload holds: the longest identity and the fixed fields.
-const MAX_PAYLOAD: usize = IDENTITY_LENGTH_BYTES + (u16::MAX as usize) + FIXED_BYTES;
+mod catalogue;
+mod holder;
+pub use catalogue::{
+    AuthoredBinding, Catalogue, CatalogueBinding, CatalogueError, CatalogueMember,
+    CatalogueSettings, CatalogueWriter, SealedMember, read_catalogue, rebuild_catalogue,
+};
+pub use holder::{
+    CatalogueTimes, HolderRefusal, MemberAgreement, MemberInput, MemberObservation, OrderFinding,
+    OrderObservation, Reconciliation, select_by_events, select_by_receipt,
+};
 
 /// Why a catalogue value, record or write is refused.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum RollSetError {
-    /// The identity is empty.
-    EmptyIdentity,
-    /// The identity is longer than a record can hold.
-    IdentityTooLong {
-        /// The byte length supplied.
-        bytes: usize,
-    },
+    /// The member identity is not an absolute IRI.
+    InvalidIdentity,
+    /// The allocator refused application metadata storage.
+    Resource(std::collections::TryReserveError),
     /// The interval starts after it ends.
     InvalidBounds {
         /// The supplied first time.
@@ -63,18 +47,6 @@ pub enum RollSetError {
     },
     /// The member records no event: a sealed unit holds at least one record.
     NoRecords,
-    /// A member with this identity is already in the catalogue.
-    Duplicate(MemberIdentity),
-    /// The record that starts at `offset` does not follow the record grammar.
-    Malformed {
-        /// Byte offset of the malformed record.
-        offset: usize,
-    },
-    /// The sink refused a write or a flush.
-    Io(io::Error),
-    /// An earlier append failed, so the sink may hold part of a record and the
-    /// writer refuses every further append.
-    WriterFailed,
     /// A page predicate is empty: the vocabulary is the caller's and has no default.
     EmptyPredicate(PageField),
     /// The tick length is zero nanoseconds.
@@ -146,34 +118,12 @@ impl PageField {
 impl fmt::Display for RollSetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyIdentity => f.write_str("the member identity is empty"),
-            Self::IdentityTooLong { bytes } => {
-                write!(
-                    f,
-                    "the member identity is {bytes} bytes, more than a record holds"
-                )
-            }
+            Self::InvalidIdentity => f.write_str("a member identity must be an absolute IRI"),
+            Self::Resource(error) => error.fmt(f),
             Self::InvalidBounds { first, last } => {
                 write!(f, "the interval starts at {first} after it ends at {last}")
             }
             Self::NoRecords => f.write_str("the member records no event"),
-            Self::Duplicate(identity) => {
-                write!(
-                    f,
-                    "a member named {} is already in the catalogue",
-                    identity.as_str()
-                )
-            }
-            Self::Malformed { offset } => {
-                write!(
-                    f,
-                    "the record at byte {offset} does not follow the catalogue grammar"
-                )
-            }
-            Self::Io(error) => write!(f, "the catalogue sink refused a write: {error}"),
-            Self::WriterFailed => f.write_str(
-                "an earlier append failed and the sink may hold part of a record; the writer refuses further appends",
-            ),
             Self::EmptyPredicate(field) => {
                 write!(f, "the predicate for the page {} is empty", field.name())
             }
@@ -212,9 +162,18 @@ impl fmt::Display for RollSetError {
 impl std::error::Error for RollSetError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(error) => Some(error),
+            Self::Resource(error) => Some(error),
             Self::Read(error) => Some(&**error),
             _ => None,
+        }
+    }
+}
+
+impl RollSetError {
+    fn read(error: ReadError) -> Self {
+        match try_boxed(error) {
+            Ok(error) => Self::Read(error),
+            Err(error) => Self::Resource(error),
         }
     }
 }
@@ -224,19 +183,19 @@ impl std::error::Error for RollSetError {
 pub struct MemberIdentity(Box<str>);
 
 impl MemberIdentity {
-    /// Names a member.
-    ///
+    /// Names a member with its absolute IRI.
     /// # Errors
-    /// Returns [`RollSetError::EmptyIdentity`] for an empty name and
-    /// [`RollSetError::IdentityTooLong`] for one longer than `u16::MAX` bytes.
+    /// Returns an error for an invalid IRI or refused allocation.
     pub fn new(name: &str) -> Result<Self, RollSetError> {
-        if name.is_empty() {
-            return Err(RollSetError::EmptyIdentity);
+        if !matches!(purrdf_iri::is_absolute(name), Ok(true)) {
+            return Err(RollSetError::InvalidIdentity);
         }
-        if name.len() > usize::from(u16::MAX) {
-            return Err(RollSetError::IdentityTooLong { bytes: name.len() });
-        }
-        Ok(Self(name.into()))
+        let mut owned = String::new();
+        owned
+            .try_reserve_exact(name.len())
+            .map_err(RollSetError::Resource)?;
+        owned.push_str(name);
+        Ok(Self(owned.into_boxed_str()))
     }
 
     /// The name of the member.
@@ -356,208 +315,6 @@ impl RollSetMember {
     pub const fn digest(&self) -> &[u8; DIGEST_LENGTH] {
         &self.digest
     }
-
-    fn encode(&self, out: &mut Vec<u8>) {
-        let identity = self.identity.as_str().as_bytes();
-        let payload = IDENTITY_LENGTH_BYTES + identity.len() + FIXED_BYTES;
-        // The identity length is at most `u16::MAX` by construction, and the
-        // payload length at most `u16::MAX` plus the fixed fields, far below `u32::MAX`.
-        out.extend_from_slice(&u32::try_from(payload).unwrap_or(u32::MAX).to_le_bytes());
-        out.extend_from_slice(
-            &u16::try_from(identity.len())
-                .unwrap_or(u16::MAX)
-                .to_le_bytes(),
-        );
-        out.extend_from_slice(identity);
-        out.extend_from_slice(&self.ordinal.to_le_bytes());
-        out.extend_from_slice(&self.receipt.first.to_le_bytes());
-        out.extend_from_slice(&self.receipt.last.to_le_bytes());
-        let (present, events) = self
-            .events
-            .map_or((0_u8, Bounds { first: 0, last: 0 }), |events| {
-                (1_u8, events)
-            });
-        out.push(present);
-        out.extend_from_slice(&events.first.to_le_bytes());
-        out.extend_from_slice(&events.last.to_le_bytes());
-        out.extend_from_slice(&self.records.get().to_le_bytes());
-        out.extend_from_slice(&self.digest);
-    }
-}
-
-/// Appends members to a catalogue, refusing a second member with the same identity.
-#[derive(Debug)]
-pub struct RollSetWriter<W: Write> {
-    sink: W,
-    identities: BTreeSet<MemberIdentity>,
-    failed: bool,
-}
-
-impl<W: Write> RollSetWriter<W> {
-    /// Starts appending to a catalogue whose members are `existing`, in the
-    /// order they were read from it. The sink must already end on a record
-    /// boundary: a catalogue read with a torn tail is truncated to its torn offset
-    /// first.
-    pub fn new(sink: W, existing: &[RollSetMember]) -> Self {
-        Self {
-            sink,
-            identities: existing.iter().map(|m| m.identity.clone()).collect(),
-            failed: false,
-        }
-    }
-
-    /// Appends one member and flushes the sink. A refused member writes no bytes.
-    ///
-    /// # Errors
-    /// Returns [`RollSetError::Duplicate`] when the identity is already recorded,
-    /// [`RollSetError::Io`] when the sink refuses the write or the flush, and
-    /// [`RollSetError::WriterFailed`] for every append after such a failure. The
-    /// sink may then hold part of a record, so the caller recovers it with
-    /// [`Self::into_inner`] and reconciles its contents before it creates another
-    /// writer.
-    pub fn append(&mut self, member: &RollSetMember) -> Result<(), RollSetError> {
-        if self.failed {
-            return Err(RollSetError::WriterFailed);
-        }
-        if self.identities.contains(&member.identity) {
-            return Err(RollSetError::Duplicate(member.identity.clone()));
-        }
-        let mut bytes = Vec::new();
-        member.encode(&mut bytes);
-        let written = self.sink.write_all(&bytes).and_then(|()| self.sink.flush());
-        if let Err(error) = written {
-            self.failed = true;
-            return Err(RollSetError::Io(error));
-        }
-        self.identities.insert(member.identity.clone());
-        Ok(())
-    }
-
-    /// Returns the sink.
-    pub fn into_inner(self) -> W {
-        self.sink
-    }
-}
-
-/// The members of a catalogue read in append order, and where its bytes stop
-/// being a complete record.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[must_use]
-pub struct ReadCatalogue {
-    members: Vec<RollSetMember>,
-    torn_tail: Option<usize>,
-}
-
-impl ReadCatalogue {
-    /// The complete members, in append order.
-    #[must_use]
-    pub fn members(&self) -> &[RollSetMember] {
-        &self.members
-    }
-
-    /// The byte offset of a final record that ends early, or `None` when the
-    /// catalogue ends on a record boundary. The caller truncates the catalogue to
-    /// this offset before it appends to it.
-    #[must_use]
-    pub const fn torn_tail(&self) -> Option<usize> {
-        self.torn_tail
-    }
-}
-
-/// Reads the complete members of a catalogue, in append order.
-///
-/// # Errors
-/// Returns [`RollSetError::Malformed`] for a complete record outside the grammar
-/// and [`RollSetError::Duplicate`] for a repeated identity. A final record that
-/// ends early is not an error; it is reported by [`ReadCatalogue::torn_tail`].
-pub fn read_members(bytes: &[u8]) -> Result<ReadCatalogue, RollSetError> {
-    let mut members = Vec::new();
-    let mut identities = BTreeSet::new();
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let rest = &bytes[offset..];
-        let Some(prefix) = rest.get(..PREFIX_BYTES) else {
-            return Ok(ReadCatalogue {
-                members,
-                torn_tail: Some(offset),
-            });
-        };
-        // A complete prefix is written whole before any payload byte, so a torn
-        // write cannot change it. A length no record can carry is corruption.
-        let Ok(payload_len) = usize::try_from(u32::from_le_bytes([
-            prefix[0], prefix[1], prefix[2], prefix[3],
-        ])) else {
-            return Err(RollSetError::Malformed { offset });
-        };
-        if !(MIN_PAYLOAD..=MAX_PAYLOAD).contains(&payload_len) {
-            return Err(RollSetError::Malformed { offset });
-        }
-        let Some(payload) = rest.get(PREFIX_BYTES..PREFIX_BYTES + payload_len) else {
-            return Ok(ReadCatalogue {
-                members,
-                torn_tail: Some(offset),
-            });
-        };
-        let member = decode(payload).ok_or(RollSetError::Malformed { offset })?;
-        if !identities.insert(member.identity.clone()) {
-            return Err(RollSetError::Duplicate(member.identity));
-        }
-        members.push(member);
-        offset += PREFIX_BYTES + payload.len();
-    }
-    Ok(ReadCatalogue {
-        members,
-        torn_tail: None,
-    })
-}
-
-fn decode(payload: &[u8]) -> Option<RollSetMember> {
-    let identity_len = usize::from(u16::from_le_bytes(
-        payload.get(..IDENTITY_LENGTH_BYTES)?.try_into().ok()?,
-    ));
-    let rest = payload.get(IDENTITY_LENGTH_BYTES..)?;
-    if rest.len() != identity_len + FIXED_BYTES {
-        return None;
-    }
-    let (name, fixed) = rest.split_at(identity_len);
-    let identity = MemberIdentity::new(std::str::from_utf8(name).ok()?).ok()?;
-    let word = |at: usize| -> Option<u64> {
-        Some(u64::from_le_bytes(fixed.get(at..at + 8)?.try_into().ok()?))
-    };
-    let receipt = Bounds::new(word(8)?, word(16)?).ok()?;
-    // The presence byte at 24 selects the event bounds at 25 and 33. An absent
-    // interval is written as zero words, so a record has one encoding.
-    let events = match *fixed.get(24)? {
-        0 => {
-            if word(25)? != 0 || word(33)? != 0 {
-                return None;
-            }
-            None
-        }
-        1 => Some(Bounds::new(word(25)?, word(33)?).ok()?),
-        _ => return None,
-    };
-    let digest: [u8; DIGEST_LENGTH] = fixed.get(49..49 + DIGEST_LENGTH)?.try_into().ok()?;
-    RollSetMember::new(identity, word(0)?, receipt, events, word(41)?, digest).ok()
-}
-
-/// The members whose receipt bounds overlap `query`, in the order given.
-pub fn select_by_receipt(
-    members: &[RollSetMember],
-    query: Bounds,
-) -> impl Iterator<Item = &RollSetMember> {
-    members.iter().filter(move |m| m.receipt.overlaps(query))
-}
-
-/// The members whose event bounds overlap `query`, in the order given. A member
-/// with no event bounds is never selected by this function.
-pub fn select_by_events(
-    members: &[RollSetMember],
-    query: Bounds,
-) -> impl Iterator<Item = &RollSetMember> {
-    members
-        .iter()
-        .filter(move |m| m.events.is_some_and(|events| events.overlaps(query)))
 }
 
 /// The predicates and time unit that read page bounds out of a sealed unit.
@@ -726,15 +483,19 @@ pub fn summarize_unit(
     vocabulary: &PageVocabulary,
     capacity: ReadCapacity,
 ) -> Result<UnitSummary, RollSetError> {
-    let ReadGraph::Second(graph) =
-        read(unit, capacity).map_err(|error| RollSetError::Read(Box::new(error)))?
-    else {
+    let ReadGraph::Second(graph) = read(unit, capacity).map_err(RollSetError::read)? else {
         return Err(RollSetError::NotSecondGeneration);
     };
-    let rdf = graph
-        .into_complete_rdf()
-        .map_err(|error| RollSetError::Read(Box::new(error)))?;
-    let pages = collect_pages(&rdf, vocabulary)?;
+    let rdf = graph.into_complete_rdf().map_err(RollSetError::read)?;
+    summarize_fold(&rdf, vocabulary, blake3_256(unit))
+}
+
+fn summarize_fold(
+    rdf: &RdfFold,
+    vocabulary: &PageVocabulary,
+    digest: [u8; DIGEST_LENGTH],
+) -> Result<UnitSummary, RollSetError> {
+    let pages = collect_pages(rdf, vocabulary)?;
     if pages.is_empty() {
         return Err(RollSetError::NoPages);
     }
@@ -743,7 +504,7 @@ pub fn summarize_unit(
     let mut events: Option<(u64, u64)> = None;
     let mut with_events = 0_usize;
     for (subject, fields) in &pages {
-        let name = || page_name(&rdf, *subject);
+        let name = || page_name(rdf, *subject);
         let get = |field: PageField| fields.values[field as usize];
         let required = |field: PageField| {
             get(field).ok_or_else(|| RollSetError::MissingPageField {
@@ -782,32 +543,8 @@ pub fn summarize_unit(
             first: from,
             last: to,
         }),
-        digest: blake3_256(unit),
+        digest,
     })
-}
-
-/// Rebuilds the catalogue members from the sealed units themselves, in the order
-/// given. Each unit is a member identity, its ordinal and its bytes; every entry
-/// is derived with [`summarize_unit`] and no stored catalogue is read.
-///
-/// # Errors
-/// Returns the first error [`summarize_unit`] returns for a unit, and
-/// [`RollSetError::Duplicate`] when two units carry the same identity. No member
-/// is returned when any unit is refused.
-pub fn rebuild_catalogue<'a>(
-    units: impl IntoIterator<Item = (MemberIdentity, u64, &'a [u8])>,
-    vocabulary: &PageVocabulary,
-    capacity: ReadCapacity,
-) -> Result<Vec<RollSetMember>, RollSetError> {
-    let mut identities = BTreeSet::new();
-    let mut members = Vec::new();
-    for (identity, ordinal, unit) in units {
-        if !identities.insert(identity.clone()) {
-            return Err(RollSetError::Duplicate(identity));
-        }
-        members.push(summarize_unit(unit, vocabulary, capacity)?.into_member(identity, ordinal));
-    }
-    Ok(members)
 }
 
 fn widen(current: Option<(u64, u64)>, page: Bounds) -> (u64, u64) {
@@ -830,7 +567,7 @@ fn collect_pages(
 ) -> Result<Vec<(TermId, PageFields)>, RollSetError> {
     // A page is a subject that states the receipt-start predicate. Only those
     // subjects are validated, so a non-page never fails the summary.
-    let mut starts: FastMap<TermId, ()> = FastMap::default();
+    let mut starts = FastSet::default();
     for line in rdf.lines() {
         let Line::Quad([subject, predicate, _], _) = line else {
             continue;
@@ -838,8 +575,11 @@ fn collect_pages(
         let Some(Term::Iri(predicate)) = rdf.term(predicate) else {
             continue;
         };
-        if vocabulary.field_of(predicate) == Some(PageField::ReceiptFrom) {
-            starts.insert(subject, ());
+        if vocabulary.field_of(predicate) == Some(PageField::ReceiptFrom)
+            && !starts.contains(&subject)
+        {
+            starts.try_reserve(1).map_err(RollSetError::Resource)?;
+            starts.insert(subject);
         }
     }
     let mut index: FastMap<TermId, usize> = FastMap::default();
@@ -848,7 +588,7 @@ fn collect_pages(
         let Line::Quad([subject, predicate, object], _) = line else {
             continue;
         };
-        if !starts.contains_key(&subject) {
+        if !starts.contains(&subject) {
             continue;
         }
         let Some(Term::Iri(predicate)) = rdf.term(predicate) else {
@@ -857,10 +597,16 @@ fn collect_pages(
         let Some(field) = vocabulary.field_of(predicate) else {
             continue;
         };
-        let at = *index.entry(subject).or_insert_with(|| {
-            pages.push((subject, PageFields::default()));
-            pages.len() - 1
-        });
+        let at = if let Some(&at) = index.get(&subject) {
+            at
+        } else {
+            index.try_reserve(1).map_err(RollSetError::Resource)?;
+            let at = pages.len();
+            crate::v2::fields::push(&mut pages, (subject, PageFields::default()))
+                .map_err(RollSetError::Resource)?;
+            index.insert(subject, at);
+            at
+        };
         let malformed = || RollSetError::MalformedPageField {
             page: page_name(rdf, subject),
             field,
@@ -951,18 +697,6 @@ mod tests {
         XSD_POSITIVE_INTEGER, XSD_STRING, XSD_UNSIGNED_LONG,
     };
 
-    fn member(name: &str, ordinal: u64, receipt: (u64, u64), events: (u64, u64)) -> RollSetMember {
-        RollSetMember::new(
-            MemberIdentity::new(name).unwrap(),
-            ordinal,
-            Bounds::new(receipt.0, receipt.1).unwrap(),
-            Some(Bounds::new(events.0, events.1).unwrap()),
-            3,
-            [ordinal as u8; DIGEST_LENGTH],
-        )
-        .unwrap()
-    }
-
     /// A member's bounds are refused only when the first time is after the
     /// last; equal endpoints are a valid single-instant interval.
     #[test]
@@ -978,7 +712,11 @@ mod tests {
     #[test]
     fn a_member_must_record_at_least_one_record() {
         let bounds = Bounds::new(1, 2).unwrap();
-        let identity = MemberIdentity::new("unit").unwrap();
+        assert!(matches!(
+            MemberIdentity::new("unit"),
+            Err(RollSetError::InvalidIdentity)
+        ));
+        let identity = MemberIdentity::new("urn:example:unit").unwrap();
         assert!(matches!(
             RollSetMember::new(
                 identity.clone(),
@@ -997,318 +735,6 @@ mod tests {
                 .get(),
             1
         );
-    }
-
-    /// An empty identity is refused; a one-byte identity is accepted.
-    #[test]
-    fn an_identity_must_be_nonempty() {
-        assert!(matches!(
-            MemberIdentity::new(""),
-            Err(RollSetError::EmptyIdentity)
-        ));
-        assert_eq!(MemberIdentity::new("x").unwrap().as_str(), "x");
-    }
-
-    /// An identity of more than `u16::MAX` bytes is refused; one of exactly
-    /// `u16::MAX` bytes is accepted.
-    #[test]
-    fn an_identity_longer_than_a_record_holds_is_refused() {
-        let longest = usize::from(u16::MAX);
-        assert!(matches!(
-            MemberIdentity::new(&"i".repeat(longest + 1)),
-            Err(RollSetError::IdentityTooLong { bytes }) if bytes == longest + 1
-        ));
-        assert_eq!(
-            MemberIdentity::new(&"i".repeat(longest))
-                .unwrap()
-                .as_str()
-                .len(),
-            longest
-        );
-    }
-
-    /// Members written and read back come out in append order, with every field
-    /// intact, including a member that states no event bounds.
-    #[test]
-    fn members_round_trip_in_append_order() {
-        let first = member("alpha", 1, (10, 20), (9, 19));
-        let second = member("beta", 2, (21, 30), (21, 30));
-        let receipt_only = RollSetMember::new(
-            MemberIdentity::new("gamma").unwrap(),
-            3,
-            Bounds::new(31, 40).unwrap(),
-            None,
-            2,
-            [3; DIGEST_LENGTH],
-        )
-        .unwrap();
-        let mut writer = RollSetWriter::new(Vec::new(), &[]);
-        writer.append(&first).unwrap();
-        writer.append(&second).unwrap();
-        writer.append(&receipt_only).unwrap();
-        let bytes = writer.into_inner();
-        let read = read_members(&bytes).unwrap();
-        assert_eq!(read.members(), [first, second, receipt_only]);
-        assert_eq!(read.torn_tail(), None);
-    }
-
-    /// A member whose identity is already recorded is refused before any byte is
-    /// written, so the catalogue keeps exactly the members it had.
-    #[test]
-    fn a_duplicate_identity_is_refused_and_writes_nothing() {
-        let original = member("alpha", 1, (10, 20), (9, 19));
-        let mut writer = RollSetWriter::new(Vec::new(), std::slice::from_ref(&original));
-        assert!(matches!(
-            writer.append(&member("alpha", 2, (30, 40), (30, 40))),
-            Err(RollSetError::Duplicate(_))
-        ));
-        assert_eq!(writer.into_inner(), Vec::<u8>::new());
-    }
-
-    /// A sink that fails its flush after the bytes of a record reached it.
-    struct FlushFailsOnce {
-        bytes: Vec<u8>,
-        pending: bool,
-    }
-
-    impl Write for FlushFailsOnce {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.bytes.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            if std::mem::take(&mut self.pending) {
-                Err(io::Error::other("flush refused"))
-            } else {
-                Ok(())
-            }
-        }
-    }
-
-    /// A failed flush leaves the record in the sink, so the writer refuses every
-    /// later append rather than writing the same identity again. A sound writer
-    /// beside it still appends once and still rejects the duplicate.
-    #[test]
-    fn a_failed_flush_poisons_its_writer_and_a_sound_writer_still_appends() {
-        let first = member("alpha", 1, (10, 20), (9, 19));
-        let mut failing = RollSetWriter::new(
-            FlushFailsOnce {
-                bytes: Vec::new(),
-                pending: true,
-            },
-            &[],
-        );
-        assert!(matches!(failing.append(&first), Err(RollSetError::Io(_))));
-        assert!(matches!(
-            failing.append(&first),
-            Err(RollSetError::WriterFailed)
-        ));
-        assert!(matches!(
-            failing.append(&member("beta", 2, (21, 30), (21, 30))),
-            Err(RollSetError::WriterFailed)
-        ));
-        let mut expected = Vec::new();
-        first.encode(&mut expected);
-        assert_eq!(failing.into_inner().bytes, expected);
-
-        let mut sound = RollSetWriter::new(Vec::new(), &[]);
-        sound.append(&first).unwrap();
-        assert!(matches!(
-            sound.append(&first),
-            Err(RollSetError::Duplicate(_))
-        ));
-        assert_eq!(sound.into_inner(), expected);
-    }
-
-    /// A catalogue ending inside its final record keeps the complete members before
-    /// it and reports the torn record's offset, whether the cut falls inside its
-    /// payload or its length prefix. A cut on a record boundary reports no tear.
-    #[test]
-    fn a_torn_final_record_keeps_the_members_before_it() {
-        let mut writer = RollSetWriter::new(Vec::new(), &[]);
-        writer
-            .append(&member("alpha", 1, (10, 20), (9, 19)))
-            .unwrap();
-        let first_end = writer.into_inner().len();
-        let mut writer = RollSetWriter::new(Vec::new(), &[]);
-        writer
-            .append(&member("alpha", 1, (10, 20), (9, 19)))
-            .unwrap();
-        writer
-            .append(&member("beta", 2, (21, 30), (21, 30)))
-            .unwrap();
-        let bytes = writer.into_inner();
-        for cut in [bytes.len() - 1, first_end + 2] {
-            let read = read_members(&bytes[..cut]).unwrap();
-            assert_eq!(read.members().len(), 1);
-            assert_eq!(read.torn_tail(), Some(first_end));
-        }
-        let boundary = read_members(&bytes[..first_end]).unwrap();
-        assert_eq!(boundary.members().len(), 1);
-        assert_eq!(boundary.torn_tail(), None);
-    }
-
-    /// A length prefix no record can carry is corruption and is refused, even when
-    /// fewer bytes follow it than the prefix names. A plausible prefix whose payload
-    /// is cut short is a torn tail beside it.
-    #[test]
-    fn an_impossible_length_prefix_is_malformed_and_a_short_payload_is_torn() {
-        let mut writer = RollSetWriter::new(Vec::new(), &[]);
-        writer
-            .append(&member("alpha", 1, (10, 20), (9, 19)))
-            .unwrap();
-        let valid = writer.into_inner();
-        let mut impossible = valid.clone();
-        impossible.extend_from_slice(&1_u32.to_le_bytes());
-        impossible.push(0);
-        assert!(matches!(
-            read_members(&impossible),
-            Err(RollSetError::Malformed { offset }) if offset == valid.len()
-        ));
-        let mut short = valid.clone();
-        short.extend_from_slice(&200_u32.to_le_bytes());
-        short.push(0);
-        let read = read_members(&short).unwrap();
-        assert_eq!(read.members().len(), 1);
-        assert_eq!(read.torn_tail(), Some(valid.len()));
-    }
-
-    /// The prefix bounds are exact. A prefix one above `MAX_PAYLOAD` or one below
-    /// `MIN_PAYLOAD` is malformed even with few bytes behind it; a prefix equal to
-    /// either limit whose payload is cut short is a torn tail that keeps the
-    /// members before it.
-    #[test]
-    fn the_length_prefix_bounds_are_exact() {
-        let mut writer = RollSetWriter::new(Vec::new(), &[]);
-        writer
-            .append(&member("alpha", 1, (10, 20), (9, 19)))
-            .unwrap();
-        let valid = writer.into_inner();
-        let with_prefix = |prefix: u32| {
-            let mut bytes = valid.clone();
-            bytes.extend_from_slice(&prefix.to_le_bytes());
-            bytes.extend_from_slice(&[0; 3]);
-            read_members(&bytes)
-        };
-        let max = u32::try_from(MAX_PAYLOAD).unwrap();
-        let min = u32::try_from(MIN_PAYLOAD).unwrap();
-        for impossible in [u32::MAX, max + 1, min - 1] {
-            assert!(
-                matches!(
-                    with_prefix(impossible),
-                    Err(RollSetError::Malformed { offset }) if offset == valid.len()
-                ),
-                "prefix {impossible}"
-            );
-        }
-        for limit in [min, max] {
-            let read = with_prefix(limit).unwrap();
-            assert_eq!(read.members().len(), 1, "prefix {limit}");
-            assert_eq!(read.torn_tail(), Some(valid.len()), "prefix {limit}");
-        }
-    }
-
-    /// A record at each identity-length limit writes and reads back, and its
-    /// encoded size is the limit the reader enforces.
-    #[test]
-    fn records_at_the_identity_length_limits_round_trip() {
-        for (length, payload) in [(1, MIN_PAYLOAD), (usize::from(u16::MAX), MAX_PAYLOAD)] {
-            let original = member(&"i".repeat(length), 1, (10, 20), (9, 19));
-            let mut writer = RollSetWriter::new(Vec::new(), &[]);
-            writer.append(&original).unwrap();
-            let bytes = writer.into_inner();
-            assert_eq!(bytes.len(), PREFIX_BYTES + payload);
-            let read = read_members(&bytes).unwrap();
-            assert_eq!(read.members(), std::slice::from_ref(&original));
-            assert_eq!(read.torn_tail(), None);
-        }
-    }
-
-    /// A complete record that breaks the record grammar is malformed, whichever
-    /// field breaks it; the uncorrupted record beside them reads.
-    #[test]
-    fn a_complete_record_outside_the_grammar_is_malformed() {
-        let mut writer = RollSetWriter::new(Vec::new(), &[]);
-        writer
-            .append(&member("alpha", 1, (10, 20), (9, 19)))
-            .unwrap();
-        let valid = writer.into_inner();
-        assert_eq!(read_members(&valid).unwrap().members().len(), 1);
-        let cases: [(&str, Corrupt); 5] = [
-            ("identity is not UTF-8", |b| {
-                b[PREFIX_BYTES + IDENTITY_LENGTH_BYTES] = 0xFF;
-            }),
-            ("identity length disagrees with the payload", |b| {
-                b[PREFIX_BYTES] = 4;
-            }),
-            ("inverted receipt bounds", |b| {
-                let at = PREFIX_BYTES + IDENTITY_LENGTH_BYTES + 5 + 8;
-                b[at..at + 8].copy_from_slice(&21_u64.to_le_bytes());
-            }),
-            ("inverted event bounds", |b| {
-                let at = PREFIX_BYTES + IDENTITY_LENGTH_BYTES + 5 + 8 * 3 + 1;
-                b[at..at + 8].copy_from_slice(&20_u64.to_le_bytes());
-            }),
-            ("zero record count", |b| {
-                let at = PREFIX_BYTES + IDENTITY_LENGTH_BYTES + 5 + 8 * 5 + 1;
-                b[at..at + 8].copy_from_slice(&0_u64.to_le_bytes());
-            }),
-        ];
-        for (name, corrupt) in cases {
-            let mut bytes = valid.clone();
-            corrupt(&mut bytes);
-            assert!(
-                matches!(
-                    read_members(&bytes),
-                    Err(RollSetError::Malformed { offset: 0 })
-                ),
-                "{name}"
-            );
-        }
-    }
-
-    /// The reader refuses a catalogue that repeats an identity, and reads the same
-    /// two members when their identities differ.
-    #[test]
-    fn a_repeated_identity_is_refused_by_the_reader() {
-        let mut first = RollSetWriter::new(Vec::new(), &[]);
-        first
-            .append(&member("alpha", 1, (10, 20), (9, 19)))
-            .unwrap();
-        let mut bytes = first.into_inner();
-        let mut again = RollSetWriter::new(Vec::new(), &[]);
-        again
-            .append(&member("alpha", 2, (30, 40), (30, 40)))
-            .unwrap();
-        bytes.extend(again.into_inner());
-        assert!(matches!(
-            read_members(&bytes),
-            Err(RollSetError::Duplicate(identity)) if identity.as_str() == "alpha"
-        ));
-        let mut two = RollSetWriter::new(Vec::new(), &[]);
-        two.append(&member("alpha", 1, (10, 20), (9, 19))).unwrap();
-        let mut beta = RollSetWriter::new(Vec::new(), &[]);
-        beta.append(&member("beta", 2, (30, 40), (30, 40))).unwrap();
-        let mut distinct = two.into_inner();
-        distinct.extend(beta.into_inner());
-        assert_eq!(read_members(&distinct).unwrap().members().len(), 2);
-    }
-
-    /// A query selects every member whose bounds share a time with it, including
-    /// a member that ends exactly where the query starts, and nothing beyond.
-    #[test]
-    fn selection_includes_equal_endpoints_and_both_bounds_are_independent() {
-        let members = [
-            member("early", 1, (1, 5), (1, 2)),
-            member("late", 2, (6, 9), (8, 9)),
-        ];
-        let query = Bounds::new(5, 5).unwrap();
-        let by_receipt: Vec<_> = select_by_receipt(&members, query)
-            .map(|m| m.identity().as_str())
-            .collect();
-        assert_eq!(by_receipt, ["early"]);
-        assert!(select_by_events(&members, query).next().is_none());
     }
 
     const VOCAB: &str = "urn:sparrow:vocab:";
@@ -1349,69 +775,19 @@ mod tests {
         assert_eq!(summary.receipt(), Bounds::new(7, 9).unwrap());
         assert_eq!(summary.events(), Some(Bounds::new(5, 9).unwrap()));
         assert_eq!(summary.digest(), &blake3_256(EVENT_UNIT));
-        let member = summary.into_member(MemberIdentity::new("unit-a").unwrap(), 3);
+        let member = summary.into_member(MemberIdentity::new("urn:example:unit-a").unwrap(), 3);
         assert_eq!(member.ordinal(), 3);
         assert_eq!(member.events(), Some(Bounds::new(5, 9).unwrap()));
     }
 
-    /// A unit whose pages carry no event bounds becomes a member with none. It
-    /// round-trips through the catalogue, is selected by its receipt bounds, and is
-    /// never selected by its event bounds. Naming no event predicates ignores the
-    /// bounds a unit does carry.
+    /// A caller may omit event predicates, or the unit may carry only receipt bounds.
     #[test]
-    fn a_unit_without_event_bounds_is_a_member_selected_by_receipt_only() {
+    fn a_unit_without_event_bounds_has_a_receipt_summary() {
         let live = summarize(LIVE_UNIT, true).unwrap();
         assert_eq!(live.records().get(), 5);
         assert_eq!(live.receipt(), Bounds::new(1, 2).unwrap());
         assert_eq!(live.events(), None);
-        let member = live.into_member(MemberIdentity::new("unit-b").unwrap(), 0);
-        assert_eq!(member.events(), None);
-        let mut writer = RollSetWriter::new(Vec::new(), &[]);
-        writer.append(&member).unwrap();
-        let bytes = writer.into_inner();
-        let read = read_members(&bytes).unwrap();
-        assert_eq!(read.members(), std::slice::from_ref(&member));
-        let universe = Bounds::new(0, u64::MAX).unwrap();
-        assert!(select_by_events(read.members(), universe).next().is_none());
-        assert_eq!(select_by_receipt(read.members(), universe).count(), 1);
         assert_eq!(summarize(EVENT_UNIT, false).unwrap().events(), None);
-    }
-
-    /// The presence byte of an event interval is zero or one, and an absent
-    /// interval is zero words. A record with any other presence byte, or with
-    /// nonzero words under an absent interval, is malformed; the same member with
-    /// its canonical encoding reads.
-    #[test]
-    fn an_absent_event_interval_has_one_encoding() {
-        let receipt_only = RollSetMember::new(
-            MemberIdentity::new("gamma").unwrap(),
-            3,
-            Bounds::new(31, 40).unwrap(),
-            None,
-            2,
-            [3; DIGEST_LENGTH],
-        )
-        .unwrap();
-        let mut writer = RollSetWriter::new(Vec::new(), &[]);
-        writer.append(&receipt_only).unwrap();
-        let bytes = writer.into_inner();
-        assert_eq!(
-            read_members(&bytes).unwrap().members(),
-            std::slice::from_ref(&receipt_only)
-        );
-        let presence = PREFIX_BYTES + IDENTITY_LENGTH_BYTES + "gamma".len() + 8 + 16;
-        let mut bad_presence = bytes.clone();
-        bad_presence[presence] = 2;
-        assert!(matches!(
-            read_members(&bad_presence),
-            Err(RollSetError::Malformed { offset: 0 })
-        ));
-        let mut nonzero_absent = bytes;
-        nonzero_absent[presence + 1] = 1;
-        assert!(matches!(
-            read_members(&nonzero_absent),
-            Err(RollSetError::Malformed { offset: 0 })
-        ));
     }
 
     /// Compaction to canonical form with a closing index keeps the pages, so
@@ -1495,8 +871,6 @@ mod tests {
         Iri(&'static str),
     }
 
-    /// A change that breaks one field of an encoded record.
-    type Corrupt = fn(&mut Vec<u8>);
     type Page = Vec<(&'static str, Object)>;
     /// The error a case must raise, or `None` when the unit must summarise.
     type Expect = Option<fn(&RollSetError) -> bool>;
@@ -1807,17 +1181,11 @@ mod tests {
         assert_eq!(summary.records().get(), 4);
         assert_eq!(summary.receipt(), Bounds::new(7, 9).unwrap());
         assert_eq!(summary.events(), None);
-        let members = [summary.into_member(MemberIdentity::new("mixed").unwrap(), 0)];
         let query = Bounds::new(5, 6).unwrap();
-        assert_eq!(
-            select_by_receipt(&members, Bounds::new(8, 8).unwrap()).count(),
-            1
-        );
-        assert_eq!(select_by_events(&members, query).count(), 0);
+        assert!(summary.receipt().overlaps(Bounds::new(8, 8).unwrap()));
         let whole = summarize(&unit_of(&base_pages()), true).unwrap();
         assert_eq!(whole.events(), Some(Bounds::new(5, 9).unwrap()));
-        let members = [whole.into_member(MemberIdentity::new("whole").unwrap(), 0)];
-        assert_eq!(select_by_events(&members, query).count(), 1);
+        assert!(whole.events().unwrap().overlaps(query));
     }
 
     /// A truncated unit does not read, and a first generation file is not a
@@ -1834,40 +1202,6 @@ mod tests {
             Err(RollSetError::NotSecondGeneration)
         ));
         assert!(summarize(EVENT_UNIT, true).is_ok());
-    }
-
-    /// The rebuilt catalogue is derived from the sealed units alone: it equals the
-    /// members built by hand from each unit's summary, in the order given, and a
-    /// unit whose pages disagree about event bounds still rebuilds, with none.
-    /// Two units under one identity are refused beside the distinct pair.
-    #[test]
-    fn a_rebuilt_catalogue_equals_the_members_summarised_by_hand() {
-        let mixed = unit_of(&[page((7, 8), Some((5, 6)), 2), page((8, 9), None, 2)]);
-        let name = |text: &str| MemberIdentity::new(text).unwrap();
-        let units = [
-            (name("event"), 0, EVENT_UNIT),
-            (name("live"), 1, LIVE_UNIT),
-            (name("canonical"), 2, CANONICAL_UNIT),
-            (name("mixed"), 3, mixed.as_slice()),
-        ];
-        let by_hand: Vec<RollSetMember> = units
-            .iter()
-            .map(|(identity, ordinal, unit)| {
-                summarize(unit, true)
-                    .unwrap()
-                    .into_member(identity.clone(), *ordinal)
-            })
-            .collect();
-        let rebuilt =
-            rebuild_catalogue(units.clone(), &vocabulary(true), ReadCapacity::default()).unwrap();
-        assert_eq!(rebuilt, by_hand);
-        assert_eq!(rebuilt[3].events(), None);
-        assert_eq!(rebuilt[3].records().get(), 4);
-        let repeated = [units[0].clone(), (name("event"), 1, LIVE_UNIT)];
-        assert!(matches!(
-            rebuild_catalogue(repeated, &vocabulary(true), ReadCapacity::default()),
-            Err(RollSetError::Duplicate(identity)) if identity.as_str() == "event"
-        ));
     }
 
     /// A time literal is read in the `xsd:dateTime` grammar and counted in whole

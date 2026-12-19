@@ -571,6 +571,17 @@ impl<W: Write> SegmentWriter<W> {
         Self::open_registry(sink, 1, parity, index, profile, canonical)
     }
 
+    pub(in crate::v2) fn new_roll_set(sink: W) -> io::Result<Self> {
+        Self::open_registry(
+            sink,
+            super::REGISTRY_VERSION,
+            None,
+            None,
+            Some(Profile::RollSet),
+            None,
+        )
+    }
+
     fn open_registry(
         sink: W,
         registry: u64,

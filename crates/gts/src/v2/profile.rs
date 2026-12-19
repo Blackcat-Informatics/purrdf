@@ -15,7 +15,7 @@ use super::{FrameType, Profile, RdfGraph, ReadError, TermId, Visibility};
 
 pub(in crate::v2) mod container;
 pub(in crate::v2) mod files;
-mod roll_set;
+pub(in crate::v2) mod roll_set;
 pub use container::{ContainerCheck, ContainerListing};
 pub use files::{FilePermission, FilesCheck, FilesEntry};
 pub use roll_set::RollSetCheck;
