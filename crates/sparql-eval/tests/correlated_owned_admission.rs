@@ -129,6 +129,8 @@ fn all_public_forms_and_routes_share_native_correlated_scopes_and_owned_outputs(
                             &QueryGovernors::METERED,
                         )
                         .expect("complete governed correlated entry")
+                        .into_complete()
+                        .unwrap()
                         .result
                 }
                 _ => {
@@ -141,6 +143,8 @@ fn all_public_forms_and_routes_share_native_correlated_scopes_and_owned_outputs(
                             &QueryGovernors::METERED,
                         )
                         .expect("complete prepared governed correlated entry")
+                        .into_complete()
+                        .unwrap()
                         .result
                 }
             };
@@ -233,6 +237,8 @@ fn service_public_forms_direct_prepared_and_governed_price_the_real_native_produ
                             &QueryGovernors::METERED,
                         )
                         .unwrap()
+                        .into_complete()
+                        .unwrap()
                         .result
                 }
                 _ => {
@@ -244,6 +250,8 @@ fn service_public_forms_direct_prepared_and_governed_price_the_real_native_produ
                             &options,
                             &QueryGovernors::METERED,
                         )
+                        .unwrap()
+                        .into_complete()
                         .unwrap()
                         .result
                 }

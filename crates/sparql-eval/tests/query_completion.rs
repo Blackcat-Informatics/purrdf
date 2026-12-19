@@ -17,10 +17,10 @@ use purrdf_core::{
     StopCause, TermId, TermValue, TrippedGovernor, ViewOperationStatus, WorkspaceReservation,
 };
 use purrdf_sparql_eval::{
-    CancellationFlag, FallibleScopedResult, FallibleSparqlError, FallibleSparqlResult,
-    GovernedEvidence, GovernorState, NativeSparqlEngine, PartialAnswers, PreparedQuery,
-    QueryGovernors, QueryOptions, RetainedDrainStartError, RetainedQueryExplanation,
-    ShaclPrebinding, StopSignal,
+    CancellationFlag, FallibleScopedResult, FallibleSparqlError, GovernedEvidence,
+    GovernedFallibleOutcome, GovernedFallibleSparqlResult, GovernorState, NativeSparqlEngine,
+    PartialAnswers, PreparedQuery, QueryGovernors, QueryOptions, RetainedDrainStartError,
+    RetainedQueryExplanation, ShaclPrebinding, StopSignal,
 };
 
 #[global_allocator]
@@ -1313,7 +1313,9 @@ fn materialized_existing_cells_use_actual_payload_admission() {
                 &QueryOptions::EMPTY,
                 &QueryGovernors::METERED,
             )
-            .expect("short cells fit actual admission despite a conservative view certificate");
+            .expect("short cells fit actual admission despite a conservative view certificate")
+            .into_complete()
+            .unwrap();
         let (variables, rows) = answer.result.solutions().expect("complete SELECT");
         assert_eq!(variables, expected_variables);
         assert_eq!(rows, expected_rows);
@@ -1347,8 +1349,8 @@ fn partial_materialized_cells_keep_actual_payload_admission() {
             &QueryOptions::EMPTY,
             &QueryGovernors::METERED.with_max_answers(7),
         )
-        .expect_err("the answer governor stops a positive query");
-    let FallibleSparqlError::BudgetExhausted {
+        .expect("the ready source returns its governed settlement");
+    let GovernedFallibleOutcome::Incomplete {
         partial: PartialAnswers::Certain(partial),
         ..
     } = error
@@ -1405,7 +1407,9 @@ fn healthy_query_routes_hold_execution_admission_through_final_checkpoint() {
                             &QueryOptions::EMPTY,
                             &QueryGovernors::METERED,
                         )
-                        .expect("healthy governed query"),
+                        .expect("healthy governed query")
+                        .into_complete()
+                        .unwrap(),
                     engine,
                     prepared,
                     state,
@@ -1420,7 +1424,9 @@ fn healthy_query_routes_hold_execution_admission_through_final_checkpoint() {
                             &QueryOptions::EMPTY,
                             &QueryGovernors::METERED,
                         )
-                        .expect("healthy per-call prepared query"),
+                        .expect("healthy per-call prepared query")
+                        .into_complete()
+                        .unwrap(),
                     engine,
                     prepared,
                     state,
@@ -1434,7 +1440,9 @@ fn healthy_query_routes_hold_execution_admission_through_final_checkpoint() {
                             &QueryOptions::EMPTY,
                             &state,
                         )
-                        .expect("healthy shared operation");
+                        .expect("healthy shared operation")
+                        .into_complete()
+                        .unwrap();
                     assert_eq!(answer.evidence.governors, state.evidence());
                     assert_complete_query(&source, answer, engine, prepared, state);
                 }
@@ -1694,13 +1702,12 @@ fn governed_explain_matches_bound_query_receipts_and_original_ownership() {
                 &QueryOptions::EMPTY,
                 &governors,
             );
-            let expected = match &direct {
-                Ok(answer) => answer.evidence.governors.clone(),
-                Err(error) => {
-                    assert!(matches!(error, FallibleSparqlError::BudgetExhausted { .. }));
-                    error.evidence().governors.clone()
-                }
-            };
+            let expected = direct
+                .as_ref()
+                .expect("a healthy measurement returns a governed answer")
+                .evidence()
+                .governors
+                .clone();
             let prepared = engine.prepare_query(query, request.base_iri).unwrap();
             let prepared_answer = engine.query_prepared_governed_fallible_view(
                 &source,
@@ -1710,7 +1717,7 @@ fn governed_explain_matches_bound_query_receipts_and_original_ownership() {
                 &governors,
             );
             let prepared_evidence = match &prepared_answer {
-                Ok(answer) => &answer.evidence.governors,
+                Ok(answer) => &answer.evidence().governors,
                 Err(error) => &error.evidence().governors,
             };
             assert_eq!(prepared_evidence, &expected, "prepared request: {query}");
@@ -1770,18 +1777,16 @@ fn governed_explain_preserves_remote_refusal_and_zero_request_limit() {
             QueryOptions::EMPTY.with_remote(if configured { Some(&provider) } else { None });
         let request =
             request("SELECT ?s WHERE { SERVICE <https://example.org/remote> { ?s ?p ?o } }");
-        let direct = engine
-            .query_governed_fallible_view(&source, request, &options, &governors)
-            .expect_err("a missing provider cannot complete a remote query");
+        let direct = engine.query_governed_fallible_view(&source, request, &options, &governors);
         let measured =
             engine.explain_governed_fallible_view(&source, request, &options, &governors);
         match &direct {
-            FallibleSparqlError::BudgetExhausted { .. } => {
+            Ok(outcome @ GovernedFallibleOutcome::Incomplete { .. }) => {
                 let (explanation, receipt) = measured.expect("a governor stop has a ledger");
-                assert_eq!(&receipt.governors, &direct.evidence().governors);
+                assert_eq!(&receipt.governors, &outcome.evidence().governors);
                 assert_eq!(explanation.evidence(), &receipt.governors);
             }
-            FallibleSparqlError::Query { .. } => {
+            Err(direct @ FallibleSparqlError::Query { .. }) => {
                 let error = measured.expect_err("the original provider refusal remains fatal");
                 assert_eq!(
                     error.diagnostic().unwrap().to_string(),
@@ -2143,7 +2148,7 @@ fn prepared_governed(
     prepared: &PreparedQuery,
     governors: &QueryGovernors,
     shared: bool,
-) -> FallibleSparqlResult<RefusedRead, GovernedEvidence<Receipt>> {
+) -> GovernedFallibleSparqlResult<RefusedRead, GovernedEvidence<Receipt>> {
     let now = coordinate_time();
     let options = QueryOptions::EMPTY.with_now(&now).with_entropy_seed(0);
     if shared {
@@ -2216,11 +2221,11 @@ fn the_final_prepared_checkpoint_outranks_every_ready_evaluator_outcome() {
             let healthy_outcome =
                 prepared_governed(&engine, &healthy, &prepared, &governors, shared);
             match &healthy_outcome {
-                Ok(complete) => assert_supplied_coordinates(&complete.evidence.coordinates),
+                Ok(outcome) => assert_supplied_coordinates(&outcome.evidence().coordinates),
                 Err(error) => assert_supplied_coordinates(&error.evidence().coordinates),
             }
             let healthy_governors = match (expected, healthy_outcome) {
-                (ReadyOutcome::Complete, Ok(complete)) => {
+                (ReadyOutcome::Complete, Ok(GovernedFallibleOutcome::Complete(complete))) => {
                     assert_eq!(
                         complete.result.solutions().expect("SELECT shape").1.len(),
                         1
@@ -2241,7 +2246,7 @@ fn the_final_prepared_checkpoint_outranks_every_ready_evaluator_outcome() {
                 }
                 (
                     ReadyOutcome::Budget,
-                    Err(FallibleSparqlError::BudgetExhausted {
+                    Ok(GovernedFallibleOutcome::Incomplete {
                         tripped,
                         partial,
                         evidence,
@@ -2364,6 +2369,8 @@ fn materialized_coordinate_receipts_balance_with_retained_engine_and_plan() {
                     &QueryGovernors::METERED,
                 )
             }
+            .unwrap()
+            .into_complete()
             .unwrap()
         };
         // Warm the existing immutable plan/cache owners, with no supplied coordinate.
@@ -2774,6 +2781,8 @@ fn borrowed_producers_keep_frozen_snapshot_and_original_result_owners() {
                 &QueryOptions::EMPTY.with_env(&environment),
                 &QueryGovernors::METERED,
             )
+            .unwrap()
+            .into_complete()
             .unwrap();
         assert_eq!(answer.result.solutions(), expected.solutions());
         assert_eq!(pulls.unmetered.load(Ordering::Relaxed), 0);
@@ -2898,22 +2907,39 @@ fn borrowed_producers_stop_inside_pulls_and_preserve_storage_failure_precedence(
                     assert_source_refusal(answer, &source, RefusedRead::FinalRead(source.site));
                 assert!(error.evidence().governors.tripped.is_some());
             } else {
-                let error = answer.expect_err("a stopped pull cannot publish completion");
-                let FallibleSparqlError::BudgetExhausted {
-                    tripped, evidence, ..
-                } = &error
-                else {
-                    panic!("typed governor stop: {error:?}");
+                let (tripped, evidence) = match (cancelled, answer) {
+                    (
+                        true,
+                        Err(FallibleSparqlError::BudgetExhausted {
+                            tripped, evidence, ..
+                        }),
+                    )
+                    | (
+                        false,
+                        Ok(GovernedFallibleOutcome::Incomplete {
+                            tripped, evidence, ..
+                        }),
+                    ) => (tripped, evidence),
+                    (_, other) => panic!("typed governor stop: {other:?}"),
                 };
-                assert_eq!(evidence.governors.tripped, Some(*tripped));
+                assert_eq!(evidence.governors.tripped, Some(tripped));
                 if cancelled {
                     assert_eq!(
-                        *tripped,
+                        tripped,
                         TrippedGovernor::Stopped {
                             cause: StopCause::Cancelled
                         }
                     );
                     assert_eq!(examined, 2);
+                } else {
+                    assert_eq!(
+                        tripped,
+                        TrippedGovernor::Budget {
+                            dimension: purrdf_core::ResourceDimension::Fuel,
+                            limit: 16,
+                            consumed: 17,
+                        }
+                    );
                 }
                 assert!(!evidence.view.failed);
                 source.assert_receipt(&evidence.view);
@@ -3024,18 +3050,18 @@ fn borrowed_producers_keep_partial_rows_after_the_query_scope_ends() {
         Arc::from("partial-snapshot"),
         pulls.clone(),
     )));
-    let error = engine
+    let outcome = engine
         .query_governed_fallible_view(
             &source,
             request(STORED_QUERY),
             &QueryOptions::EMPTY.with_env(&environment),
             &QueryGovernors::METERED.with_max_answers(1),
         )
-        .expect_err("answer ceiling preserves a prefix");
-    let FallibleSparqlError::BudgetExhausted {
+        .expect("answer ceiling preserves a prefix");
+    let GovernedFallibleOutcome::Incomplete {
         partial: PartialAnswers::Certain(partial),
         ..
-    } = error
+    } = outcome
     else {
         panic!("positive producer must retain a certified partial result");
     };

@@ -2073,7 +2073,14 @@ pub const GOVERNOR_PROFILE_ID: &str = "purrdf-sparql-governors";
 /// work runs sequentially while the ceiling is engaged, and the evidence reports
 /// the granted peak. A query that sets no live-byte ceiling charges and trips
 /// exactly as under v23.
-pub const GOVERNOR_PROFILE_VERSION: u32 = 24;
+///
+/// # v25
+///
+/// The charge schedule stays unchanged. Cartesian joins poll configured host
+/// stops before admitting each product row. Governed SELECT cursors can forward
+/// committed UNION rows before starting the next arm when the intermediate-cell
+/// ceiling is unbounded.
+pub const GOVERNOR_PROFILE_VERSION: u32 = 25;
 
 /// The charge schedule, as data rather than as scattered literals.
 ///
@@ -3155,7 +3162,7 @@ mod tests {
             *GOVERNOR_PROFILE_DIGEST, pinned,
             "the published digest is derived from the shipped table"
         );
-        assert_eq!(GOVERNOR_PROFILE_VERSION, 24);
+        assert_eq!(GOVERNOR_PROFILE_VERSION, 25);
         assert_eq!(CHARGE_SCHEDULE[17], ("native-function-work", 1));
         let historical = &CHARGE_SCHEDULE[..17];
         assert_eq!(

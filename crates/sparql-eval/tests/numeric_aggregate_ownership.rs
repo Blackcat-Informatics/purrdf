@@ -131,6 +131,8 @@ fn exact_mean_refusal_stays_an_aggregate_code_in_an_admitted_receipt() {
             &QueryOptions::EMPTY.with_division(DivisionPolicy::Exact),
             &QueryGovernors::METERED,
         )
+        .unwrap()
+        .into_complete()
         .unwrap();
     assert_eq!(
         complete.result.solutions().unwrap().1,
@@ -262,8 +264,13 @@ fn all_ten_native_statistics_keep_original_owners_through_every_query_door() {
                 .map_err(|failure| format!("{failure:?}")),
             2 => engine
                 .query_governed_fallible_view(&source, request, &options, &QueryGovernors::METERED)
-                .map(|complete| complete.result)
-                .map_err(|failure| format!("{failure:?}")),
+                .map_err(|failure| format!("{failure:?}"))
+                .and_then(|outcome| {
+                    outcome
+                        .into_complete()
+                        .map_err(|incomplete| format!("{incomplete:?}"))
+                })
+                .map(|complete| complete.result),
             _ => engine
                 .query_prepared_governed_fallible_view(
                     &source,
@@ -272,8 +279,13 @@ fn all_ten_native_statistics_keep_original_owners_through_every_query_door() {
                     &options,
                     &QueryGovernors::METERED,
                 )
-                .map(|complete| complete.result)
-                .map_err(|failure| format!("{failure:?}")),
+                .map_err(|failure| format!("{failure:?}"))
+                .and_then(|outcome| {
+                    outcome
+                        .into_complete()
+                        .map_err(|incomplete| format!("{incomplete:?}"))
+                })
+                .map(|complete| complete.result),
         }
         .expect("every native statistical door is supported");
         let measured = window.close();
@@ -321,6 +333,8 @@ fn statistical_duration_interpolation_and_exact_variance_codes_use_native_kernel
             &options,
             &QueryGovernors::METERED,
         )
+        .unwrap()
+        .into_complete()
         .unwrap();
     let measured = window.close();
     assert_eq!(
@@ -346,6 +360,8 @@ fn statistical_duration_interpolation_and_exact_variance_codes_use_native_kernel
             &options,
             &QueryGovernors::METERED,
         )
+        .unwrap()
+        .into_complete()
         .unwrap();
     assert_eq!(complete.result.solutions().unwrap().1, vec![vec![None]]);
     assert_eq!(
@@ -434,6 +450,8 @@ fn statistical_big_integer_states_and_outputs_are_physically_admitted() {
             &options,
             &QueryGovernors::METERED,
         )
+        .unwrap()
+        .into_complete()
         .unwrap();
     let measured = window.close();
     assert_eq!(complete.result.solutions().unwrap().1, expected);

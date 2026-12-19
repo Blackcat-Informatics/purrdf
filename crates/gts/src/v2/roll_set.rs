@@ -106,15 +106,21 @@ pub enum PageField {
 }
 
 impl PageField {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::ReceiptFrom => "receipt start",
-            Self::ReceiptTo => "receipt end",
-            Self::EventFrom => "event start",
-            Self::EventTo => "event end",
-            Self::Records => "record count",
-        }
+    const fn labels(self) -> PageFieldLabels {
+        let (code, name) = match self {
+            Self::ReceiptFrom => ("receipt-from", "receipt start"),
+            Self::ReceiptTo => ("receipt-to", "receipt end"),
+            Self::EventFrom => ("event-from", "event start"),
+            Self::EventTo => ("event-to", "event end"),
+            Self::Records => ("records", "record count"),
+        };
+        PageFieldLabels { code, name }
     }
+}
+
+struct PageFieldLabels {
+    code: &'static str,
+    name: &'static str,
 }
 
 impl fmt::Display for RollSetError {
@@ -127,13 +133,17 @@ impl fmt::Display for RollSetError {
             }
             Self::NoRecords => f.write_str("the member records no event"),
             Self::EmptyPredicate(field) => {
-                write!(f, "the predicate for the page {} is empty", field.name())
+                write!(
+                    f,
+                    "the predicate for the page {} is empty",
+                    field.labels().name
+                )
             }
             Self::ReusedPredicate(field) => {
                 write!(
                     f,
                     "the predicate for the page {} is already assigned",
-                    field.name()
+                    field.labels().name
                 )
             }
             Self::ZeroTick => f.write_str("a tick of zero nanoseconds measures no time"),
@@ -141,20 +151,20 @@ impl fmt::Display for RollSetError {
             Self::NotSecondGeneration => f.write_str("the sealed unit is not a generation 2 file"),
             Self::NoPages => f.write_str("the sealed unit carries no page"),
             Self::MissingPageField { page, field } => {
-                write!(f, "the page {page} states no {}", field.name())
+                write!(f, "the page {page} states no {}", field.labels().name)
             }
             Self::RepeatedPageField { page, field } => {
                 write!(
                     f,
                     "the page {page} states its {} more than once",
-                    field.name()
+                    field.labels().name
                 )
             }
             Self::MalformedPageField { page, field } => {
                 write!(
                     f,
                     "the {} of the page {page} is not a usable value",
-                    field.name()
+                    field.labels().name
                 )
             }
             Self::PartialEventBounds { page } => {
@@ -178,13 +188,40 @@ impl std::error::Error for RollSetError {
     }
 }
 
-impl RollSetError {
-    fn read(error: ReadError) -> Self {
-        match try_boxed(error) {
-            Ok(error) => Self::Read(error),
-            Err(error) => Self::Resource(error),
-        }
+impl purrdf_hash::error::StructuredError for RollSetError {
+    purrdf_hash::error_visit! {
+        InvalidIdentity => "gts-roll-set-invalid-identity" {},
+        Resource(cause) => "gts-roll-set-resource" { "cause" => Cause(cause) },
+        InvalidBounds { first, last } => "gts-roll-set-invalid-bounds" {
+            "first" => Unsigned(u128::from(*first)), "last" => Unsigned(u128::from(*last)),
+        },
+        NoRecords => "gts-roll-set-no-records" {},
+        EmptyPredicate(field) => "gts-roll-set-empty-predicate" { "field" => Code(field.labels().code) },
+        ReusedPredicate(field) => "gts-roll-set-reused-predicate" { "field" => Code(field.labels().code) },
+        ZeroTick => "gts-roll-set-zero-tick" {},
+        Read(cause) => "gts-roll-set-read" { "cause" => Cause(cause.as_ref()) },
+        NotSecondGeneration => "gts-roll-set-generation" {},
+        NoPages => "gts-roll-set-no-pages" {},
+        MissingPageField { page, field } => "gts-roll-set-missing-page-field" {
+            "page" => Text(page), "field" => Code(field.labels().code),
+        },
+        RepeatedPageField { page, field } => "gts-roll-set-repeated-page-field" {
+            "page" => Text(page), "field" => Code(field.labels().code),
+        },
+        MalformedPageField { page, field } => "gts-roll-set-malformed-page-field" {
+            "page" => Text(page), "field" => Code(field.labels().code),
+        },
+        PartialEventBounds { page } => "gts-roll-set-partial-event-bounds" { "page" => Text(page) },
+        RecordCountOverflow => "gts-roll-set-record-count-overflow" {},
     }
+}
+
+fn boxed_read_error<E>(
+    error: ReadError,
+    read: impl FnOnce(Box<ReadError>) -> E,
+    resource: impl FnOnce(std::collections::TryReserveError) -> E,
+) -> E {
+    try_boxed(error).map_or_else(resource, read)
 }
 
 /// The stable identity of a member of a roll set.
@@ -501,10 +538,11 @@ pub fn summarize_unit(
     vocabulary: &PageVocabulary,
     capacity: ReadCapacity,
 ) -> Result<UnitSummary, RollSetError> {
-    let ReadGraph::Second(graph) = read(unit, capacity).map_err(RollSetError::read)? else {
+    let read_error = |error| boxed_read_error(error, RollSetError::Read, RollSetError::Resource);
+    let ReadGraph::Second(graph) = read(unit, capacity).map_err(read_error)? else {
         return Err(RollSetError::NotSecondGeneration);
     };
-    let rdf = graph.into_complete_rdf().map_err(RollSetError::read)?;
+    let rdf = graph.into_complete_rdf().map_err(read_error)?;
     summarize_fold(&rdf, vocabulary, blake3_256(unit))
 }
 

@@ -125,6 +125,8 @@ fn bounded_matrix(query: &str, mut check: impl FnMut(&RetainedSparqlResult)) {
                         &QueryGovernors::METERED,
                     )
                     .unwrap()
+                    .into_complete()
+                    .unwrap()
                     .result
             }
             _ => {
@@ -136,6 +138,8 @@ fn bounded_matrix(query: &str, mut check: impl FnMut(&RetainedSparqlResult)) {
                         &QueryOptions::EMPTY,
                         &QueryGovernors::METERED,
                     )
+                    .unwrap()
+                    .into_complete()
                     .unwrap()
                     .result
             }
