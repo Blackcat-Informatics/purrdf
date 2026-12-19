@@ -84,6 +84,7 @@ pub use read::binding_sources::{
 };
 pub use read::statement_sources::{StatementComponent, StatementSourceProbe, StatementSourceRead};
 pub use read::summary_read::{SummaryGraphQuery, SummaryGraphScan, SummaryRead, SummaryScanError};
+pub use read::suppression_sources::SuppressionSourceRead;
 pub use read::{
     BlobEntry, BudgetResource, BundleCheck, BundleWriteProblem, DetectionCapacity, ExternalBlob,
     FileEnd, FileFinding, FrameRecordFinding, FrameRecordParts, FrameSignatures, FrameWireFindings,

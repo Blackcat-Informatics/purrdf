@@ -3512,6 +3512,150 @@ fn statement_source_probes_select_the_frozen_occurrences() {
     assert_eq!(scan.decision, SourceDecision::Scan);
 }
 
+/// A hidden annotation still occurs in the frozen suppression index.
+/// Lookup keeps its physical ordinal and accepts each legal selector kind.
+#[test]
+fn suppression_source_probes_select_the_frozen_entries() {
+    use purrdf_gts::v2::{
+        Binding, Line, Referent, SignatureInputs, SourceDecision, Suppression,
+        SuppressionSourceRead, Term, ValueName,
+    };
+    use purrdf_hash::hex::decode_32;
+
+    let ReadGraph::Second(graph) = read(SOURCE_ALL, ReadCapacity::default()).unwrap() else {
+        panic!("the fixture is a generation two file");
+    };
+    let mut fold = graph.rdf;
+    let (annotation, graph) = fold
+        .lines()
+        .find_map(|line| match line {
+            Line::Annotation(terms, _, graph) => Some((terms, graph)),
+            _ => None,
+        })
+        .unwrap();
+    let (reification, reifier_graph) = fold
+        .lines()
+        .find_map(|line| match line {
+            Line::ReifierBinding(terms, graph) => Some((terms, graph)),
+            _ => None,
+        })
+        .unwrap();
+    let (quad, quad_graph) = fold
+        .lines()
+        .find_map(|line| match line {
+            Line::Quad(terms, graph) => Some((terms, graph)),
+            _ => None,
+        })
+        .unwrap();
+    let [_, predicate, object] = annotation;
+    let urn_s = fold.intern_term(Term::Iri("urn:s".into())).unwrap();
+    let other_graph = fold
+        .intern_term(Term::Iri("urn:other-graph".into()))
+        .unwrap();
+    let blob = ValueName::of(b"kayak").digest;
+    let audience = b"example";
+    let limits = ReadLimits::default();
+    let signatures = SignatureInputs::default();
+    let sources =
+        SuppressionSourceRead::read(SOURCE_ALL, limits, &signatures, None, audience).unwrap();
+    let index = sources.indexes(audience).next().unwrap();
+    assert_eq!(
+        (index.family, index.revision, index.position + 1),
+        (SourceIndexFamily::Suppression, 1, 11)
+    );
+    let data = json::read(include_str!("fixtures/v2/P5/source-index.json")).unwrap();
+    let case = data["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["label"].as_str() == Some("all-families"))
+        .unwrap();
+    let frozen = case["result"]["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|plan| plan["item"].as_u64() == Some(11))
+        .unwrap();
+    assert_eq!(
+        index.identifier,
+        decode_32(frozen["plan"][4][1].as_str().unwrap()).unwrap()
+    );
+    assert_eq!(index.first_frame, frozen["plan"][1].as_u64().unwrap());
+    assert_eq!(index.frame_count, frozen["plan"][2].as_u64().unwrap());
+
+    let exact = Suppression::Annotation(annotation, graph);
+    let tests: &[(Suppression<_>, &[[u64; 2]])] = &[
+        (Suppression::Term(object), &[]),
+        (Suppression::Quad(quad, quad_graph), &[]),
+        (Suppression::Reifier(urn_s), &[]),
+        (Suppression::Graph(other_graph), &[]),
+        (Suppression::Blob(blob), &[]),
+        (Suppression::ReifierBinding(reification, reifier_graph), &[]),
+        (exact, &[[6, 0]]),
+        (Suppression::Annotation(annotation, Some(other_graph)), &[]),
+        (
+            Suppression::Binding(Binding {
+                term: urn_s,
+                referent: Referent::Blob(blob),
+            }),
+            &[],
+        ),
+    ];
+    for (probe, expected) in tests {
+        let plan = sources
+            .select(
+                index,
+                audience,
+                &fold,
+                *probe,
+                u64::MAX,
+                expected.len() as u64,
+            )
+            .unwrap();
+        assert_eq!(plan.decision, SourceDecision::Order);
+        assert_eq!(plan.locations, *expected);
+        assert_eq!(plan.index_id, Some(index.identifier));
+    }
+    for (scope, expected) in [
+        (index.segment, SourceDecision::Order),
+        (index.segment + 1, SourceDecision::Scan),
+    ] {
+        let blank = fold
+            .intern_term(Term::Blank {
+                segment: scope,
+                label: b"unmatched".as_slice().into(),
+            })
+            .unwrap();
+        let triple = fold
+            .intern_term(Term::Triple([blank, predicate, object]))
+            .unwrap();
+        let probe = Suppression::Term(triple);
+        let plan = sources
+            .select(index, audience, &fold, probe, u64::MAX, 0)
+            .unwrap();
+        assert_eq!(plan.decision, expected);
+        assert!(plan.locations.is_empty());
+    }
+    for (audience, payload, locations) in [
+        (audience.as_slice(), 0, 1),
+        (audience.as_slice(), u64::MAX, 0),
+        (b"other".as_slice(), u64::MAX, 1),
+    ] {
+        let plan = sources
+            .select(index, audience, &fold, exact, payload, locations)
+            .unwrap();
+        assert_eq!(plan.decision, SourceDecision::Scan);
+        assert!(plan.locations.is_empty());
+    }
+    let rejected =
+        SuppressionSourceRead::read(SOURCE_OMITTED, limits, &signatures, None, audience).unwrap();
+    let contradicted = rejected.indexes(audience).next().unwrap();
+    let scan = rejected
+        .select(contradicted, audience, &fold, exact, u64::MAX, 1)
+        .unwrap();
+    assert_eq!(scan.decision, SourceDecision::Scan);
+}
+
 /// The source index claim findings of a whole read, by item position.
 fn source_findings(file: &[u8]) -> Vec<(usize, bool)> {
     let ReadGraph::Second(graph) = read(file, ReadCapacity::default()).unwrap() else {

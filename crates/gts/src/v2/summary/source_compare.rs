@@ -28,7 +28,7 @@ use crate::v2::rdf::dictionary::DictionaryPrefix;
 use crate::v2::rdf::{
     Line, LiteralValue, RdfFold, RowDisposition, RowScope, SegmentDictionary, Term, TermId,
 };
-use crate::v2::references::{Binding, Referent, Suppression};
+use crate::v2::references::{Binding, LocalTerms, Referent, Suppression};
 use crate::v2::{DIGEST_LENGTH, FrameType, NESTING_LIMIT, ReadFailure, ReadLimits, Row};
 use crate::{FastMap, FastSet};
 
@@ -215,8 +215,6 @@ enum Part<'a> {
     Text(&'a str),
     Bytes(&'a [u8]),
     Uint(u64),
-    /// An already encoded value.
-    Encoded(&'a [u8]),
     BlobName(&'a [u8; DIGEST_LENGTH]),
     Referent(&'a Referent),
 }
@@ -230,7 +228,6 @@ fn tuple_key(parts: &[Part<'_>]) -> [u8; 32] {
             Part::Text(text) => head::write_text(&mut sink, text),
             Part::Bytes(bytes) => head::write_bytes(&mut sink, bytes),
             Part::Uint(value) => head::write_head(&mut sink, head::UNSIGNED, value),
-            Part::Encoded(bytes) => io::Write::write_all(&mut sink, bytes),
             Part::BlobName(digest) => crate::v2::references::write_blob_name(&mut sink, digest),
             Part::Referent(referent) => crate::v2::references::write_referent(&mut sink, referent),
         };
@@ -296,8 +293,9 @@ pub(in crate::v2) fn external_term_digests<const N: usize>(
     let nesting = limits.second_generation_nesting_depth.min(NESTING_LIMIT);
     let mut seen = FastSet::default();
     let mut pending = Vec::new();
-    pending.try_reserve(N)?;
-    pending.extend(roots.iter().flatten().map(|&root| (root, 1)));
+    let starting_terms = roots.iter().flatten();
+    pending.try_reserve(starting_terms.clone().count())?;
+    pending.extend(starting_terms.map(|&root| (root, 1)));
     let string = |len: usize| super::head_length_wide(len as u128) + len as u128;
     while let Some((id, depth)) = pending.pop() {
         // Each definition is an array whose fields stand one level deeper.
@@ -350,6 +348,100 @@ pub(in crate::v2) fn external_term_digests<const N: usize>(
         }
     }
     Ok(Some(resolved))
+}
+
+/// One suppression test with potentially shared external term definitions.
+pub(in crate::v2) fn probe_suppression_key(
+    fold: &RdfFold,
+    probe: Suppression<TermId>,
+    segment: u64,
+    limits: ReadLimits,
+) -> Result<Option<[u8; DIGEST_LENGTH]>, TryReserveError> {
+    let mut size = SuppressionTupleBytes(0);
+    // Every term field in the encoded tuple holds a digest of this width.
+    let _ = write_suppression_tuple(&mut size, &probe, |sink, _| {
+        head::write_bytes(sink, &[0; DIGEST_LENGTH])
+    });
+    let Some(digests) = external_term_digests(
+        fold,
+        LocalTerms::suppression_leaves(probe),
+        segment,
+        limits,
+        size.0,
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut terms = digests.into_iter().flatten();
+    // Both walks visit the leaves in P3 field order.
+    Ok(probe
+        .try_map(|_| terms.next().ok_or(Unavailable))
+        .ok()
+        .map(|entry| suppression_key(&entry)))
+}
+
+struct SuppressionTupleBytes(u64);
+
+impl io::Write for SuppressionTupleBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // The tuple holds fixed-width digest fields and at most four leaves.
+        self.0 += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn suppression_key(entry: &Suppression<[u8; DIGEST_LENGTH]>) -> [u8; DIGEST_LENGTH] {
+    let mut sink = Tuple(Sha256::new());
+    // The sink never fails.
+    let _ = write_suppression_tuple(&mut sink, entry, |sink, digest| {
+        head::write_bytes(sink, digest)
+    });
+    sink.0.finalize()
+}
+
+fn write_suppression_tuple<W: io::Write, T>(
+    out: &mut W,
+    entry: &Suppression<T>,
+    mut term: impl FnMut(&mut W, &T) -> io::Result<()>,
+) -> io::Result<()> {
+    head::write_head(out, head::ARRAY, 2)?;
+    head::write_text(out, "hide")?;
+    head::write_head(out, head::ARRAY, 2)?;
+    head::write_head(out, head::UNSIGNED, entry.kind() as u64)?;
+    match entry {
+        Suppression::Term(value) | Suppression::Reifier(value) | Suppression::Graph(value) => {
+            term(out, value)
+        }
+        Suppression::Quad(leaves, graph) | Suppression::Annotation(leaves, graph) => {
+            write_suppression_row(out, leaves, graph.as_ref(), term)
+        }
+        Suppression::ReifierBinding(leaves, graph) => {
+            write_suppression_row(out, leaves, graph.as_ref(), term)
+        }
+        Suppression::Blob(digest) => crate::v2::references::write_blob_name(out, digest),
+        Suppression::Binding(binding) => {
+            head::write_head(out, head::ARRAY, 2)?;
+            term(out, &binding.term)?;
+            crate::v2::references::write_referent(out, &binding.referent)
+        }
+    }
+}
+
+fn write_suppression_row<W: io::Write, T>(
+    out: &mut W,
+    leaves: &[T],
+    graph: Option<&T>,
+    mut term: impl FnMut(&mut W, &T) -> io::Result<()>,
+) -> io::Result<()> {
+    head::write_head(out, head::ARRAY, leaves.len() as u64 + 1)?;
+    for leaf in leaves {
+        term(out, leaf)?;
+    }
+    crate::v2::fields::write_option(out, graph, term)
 }
 
 /// The revision one binding posting key for an exact tagged P3 referent.
@@ -611,107 +703,32 @@ impl Derivation<'_, '_> {
     fn suppressions(&mut self, position: u64, entries: &[Suppression<Resolved>]) -> Comparison<()> {
         for (ordinal, entry) in entries.iter().enumerate() {
             self.residual = false;
-            let encoded = self.entry(entry)?;
+            let entry = entry.try_map(|leaf| self.suppressed_term_digest(leaf))?;
             let key = if self.residual {
-                Self::residual_key(SUPPRESSION)
+                tuple_key(&[])
             } else {
-                tuple_key(&[Part::Text("hide"), Part::Encoded(&encoded)]).to_vec()
+                suppression_key(&entry)
             };
             self.push(&key, position, ordinal as u64)?;
         }
         Ok(())
     }
 
-    /// The suppression entry with every local term leaf replaced by its
-    /// digest, as the wire record `[kind, fields]`.
-    fn entry(&mut self, entry: &Suppression<Resolved>) -> Comparison<Vec<u8>> {
-        let mut out = Vec::new();
-        let kind = |out: &mut Vec<u8>, tag: u64| {
-            head::write_head(out, head::ARRAY, 2).map_err(|_| Unavailable)?;
-            head::write_head(out, head::UNSIGNED, tag).map_err(|_| Unavailable)
-        };
-        let fields = |out: &mut Vec<u8>, count: u64| {
-            head::write_head(out, head::ARRAY, count).map_err(|_| Unavailable)
-        };
-        match entry {
-            Suppression::Term(term) | Suppression::Reifier(term) | Suppression::Graph(term) => {
-                let tag = match entry {
-                    Suppression::Term(_) => 1,
-                    Suppression::Reifier(_) => 3,
-                    _ => 4,
-                };
-                kind(&mut out, tag)?;
-                self.leaf(&mut out, *term)?;
-            }
-            Suppression::Quad(terms, graph) => {
-                kind(&mut out, 2)?;
-                fields(&mut out, 4)?;
-                for term in terms {
-                    self.leaf(&mut out, *term)?;
-                }
-                self.option(&mut out, *graph)?;
-            }
-            Suppression::Annotation(terms, graph) => {
-                kind(&mut out, 7)?;
-                fields(&mut out, 4)?;
-                for term in terms {
-                    self.leaf(&mut out, *term)?;
-                }
-                self.option(&mut out, *graph)?;
-            }
-            Suppression::ReifierBinding(terms, graph) => {
-                kind(&mut out, 6)?;
-                fields(&mut out, 3)?;
-                for term in terms {
-                    self.leaf(&mut out, *term)?;
-                }
-                self.option(&mut out, *graph)?;
-            }
-            Suppression::Blob(digest) => {
-                kind(&mut out, 5)?;
-                crate::v2::references::write_blob_name(&mut out, digest)
-                    .map_err(|_| Unavailable)?;
-            }
-            Suppression::Binding(binding) => {
-                kind(&mut out, 8)?;
-                fields(&mut out, 2)?;
-                self.leaf(&mut out, binding.term)?;
-                crate::v2::references::write_referent(&mut out, &binding.referent)
-                    .map_err(|_| Unavailable)?;
-            }
-        }
-        Ok(out)
-    }
-
-    fn leaf(&mut self, out: &mut Vec<u8>, leaf: Resolved) -> Comparison<()> {
+    fn suppressed_term_digest(&mut self, leaf: Resolved) -> Comparison<[u8; DIGEST_LENGTH]> {
         match leaf {
             Resolved::Local(id, term) => {
                 if self.store.taint(id).is_some() {
                     self.residual = true;
-                    return Ok(());
+                    // A residual record is keyed by the empty tuple.
+                    return Ok([0; DIGEST_LENGTH]);
                 }
-                let digest = self.digest(term.ok_or(Unavailable)?)?;
-                head::write_bytes(out, &digest).map_err(|_| Unavailable)
+                self.digest(term.ok_or(Unavailable)?)
             }
             Resolved::Residual => {
                 self.residual = true;
-                Ok(())
+                Ok([0; DIGEST_LENGTH])
             }
             Resolved::Unkeyable => Err(Unavailable),
-        }
-    }
-
-    fn option(&mut self, out: &mut Vec<u8>, graph: Option<Resolved>) -> Comparison<()> {
-        match graph {
-            None => {
-                head::write_head(out, head::ARRAY, 1).map_err(|_| Unavailable)?;
-                head::write_head(out, head::UNSIGNED, 1).map_err(|_| Unavailable)
-            }
-            Some(term) => {
-                head::write_head(out, head::ARRAY, 2).map_err(|_| Unavailable)?;
-                head::write_head(out, head::UNSIGNED, 2).map_err(|_| Unavailable)?;
-                self.leaf(out, term)
-            }
         }
     }
 }
