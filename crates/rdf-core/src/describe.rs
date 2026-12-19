@@ -100,8 +100,15 @@ type ReifierDeclaration<I> = (I, I, Option<I>);
 type AnnotationBinding<I> = (I, I, Option<I>);
 type AnnotationRow<I> = (I, I, I, Option<I>);
 
+/// A read failure of a caller-supplied dataset view. Its error type carries no
+/// inspection contract, so its rendering is the only description there is.
 fn read_diagnostic(error: impl std::fmt::Display) -> RdfDiagnostic {
     RdfDiagnostic::error("rdf-describe-source-read", error.to_string())
+}
+
+/// A read failure of the native dataset, with its original typed cause.
+fn native_read_diagnostic(error: impl purrdf_hash::error::NativeError + 'static) -> RdfDiagnostic {
+    RdfDiagnostic::from_native_cause("rdf-describe-source-read", error)
 }
 
 fn insert<K: Eq + Hash, V, S: Admission + ?Sized>(
@@ -506,7 +513,7 @@ pub fn intern_view_term_with_memory<D: DatasetView, S: Admission + ?Sized>(
 /// Returns source or RDF construction diagnostics.
 pub fn describe(dataset: &RdfDataset, subject: &str) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     Describer::try_new(dataset)
-        .map_err(read_diagnostic)?
+        .map_err(native_read_diagnostic)?
         .describe_iri(subject)
 }
 

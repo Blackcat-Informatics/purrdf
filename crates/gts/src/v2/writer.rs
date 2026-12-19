@@ -1032,8 +1032,8 @@ impl<W: Write> SegmentWriter<W> {
         self.check_distribution_size(frame_type, FrameField::DecodedLength, payload.len() as u64)?;
         let digest = payload_digest(payload);
         let prepared = match self.reuse.as_deref_mut() {
-            Some(index) => {
-                if let Some(target) = index.find(frame_type, &digest, payload) {
+            Some(index) => match index.lookup(frame_type, &digest, payload) {
+                reuse::Lookup::Reference(target) => {
                     let result = self.append_stored(
                         frame_type,
                         core::iter::empty(),
@@ -1049,10 +1049,11 @@ impl<W: Write> SegmentWriter<W> {
                     }
                     return result;
                 }
-                index
+                reuse::Lookup::Prepare => index
                     .prepare(frame_type, &digest, payload)
-                    .map_err(io::Error::other)?
-            }
+                    .map_err(io::Error::other)?,
+                reuse::Lookup::Direct => None,
+            },
             None => None,
         };
         let position = self.range.count().get() - 1;

@@ -1336,7 +1336,7 @@ fn parse_lines_sequential<S: SpanCollector>(
 fn check_line_columns(raw: &str, line: u64) -> Result<(), RdfDiagnostic> {
     if raw.len() >= u32::MAX as usize {
         Position::column_after(raw).map_err(|error| {
-            RdfDiagnostic::error("native-codec-limit", error.to_string())
+            RdfDiagnostic::from_native_cause("native-codec-limit", error)
                 .with_location(RdfLocation::default().with_line(line))
         })?;
     }

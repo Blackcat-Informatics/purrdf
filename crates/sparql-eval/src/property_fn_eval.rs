@@ -4493,6 +4493,12 @@ fn reaches_with_memory(
     Ok(found)
 }
 
+impl purrdf_hash::error::StructuredError for CallReadRefusal {
+    purrdf_hash::error_visit! {
+        @record self { reason } => "call-read-refusal" { "reason" => Message(&self.reason) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;

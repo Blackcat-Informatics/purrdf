@@ -147,3 +147,26 @@ pub(crate) fn run(
         })
     })
 }
+
+impl purrdf_hash::error::StructuredError for Exhaustion {
+    purrdf_hash::error_visit! {
+        @record self { resource, actual, limit } => "fingerprint-exhaustion" {
+            "resource" => Code(self.resource),
+            "actual" => Unsigned(self.actual()),
+            "limit" => Unsigned(self.limit()),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for Failure {
+    purrdf_hash::error_visit! {
+        Native { cause, exhaustion } => "fingerprint-native" {
+            "cause" => Cause(cause),
+            "exhaustion" => Value(exhaustion.as_ref().map_or(
+                purrdf_hash::error::ErrorValue::Absent,
+                |limit| purrdf_hash::error::ErrorValue::Record(limit),
+            )),
+        },
+        Io(cause) => "fingerprint-io" { "cause" => Cause(cause) },
+    }
+}

@@ -945,6 +945,27 @@ pub fn deskolemize(dataset: &RdfDataset, authority: &str) -> Result<RdfDataset, 
     rebuild_dataset(dataset, &mut Deskolemizer { prefix, existing })
 }
 
+impl purrdf_hash::error::StructuredError for SkolemError {
+    purrdf_hash::error_visit! {
+        Invalid(cause) => "skolem-invalid" { "cause" => Cause(cause) },
+        Storage(cause) => "skolem-storage" { "cause" => Cause(cause) },
+        InvalidAuthority { authority, reason } => "skolem-invalid-authority" {
+            "authority" => Text(authority),
+            "reason" => Code(reason),
+        },
+        ReservedGenid { iri } => "skolem-reserved-genid" { "iri" => Iri(iri) },
+        MalformedGenid { iri, reason } => "skolem-malformed-genid" {
+            "iri" => Iri(iri),
+            "reason" => Code(reason),
+        },
+        GenidInIriOnlyPosition { iri } => "skolem-genid-in-iri-only-position" { "iri" => Iri(iri) },
+        BlankCollision { label, scope } => "skolem-blank-collision" {
+            "label" => Text(label),
+            "scope" => Unsigned(u128::from(scope.ordinal())),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

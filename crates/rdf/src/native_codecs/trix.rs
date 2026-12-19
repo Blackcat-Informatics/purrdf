@@ -17,7 +17,8 @@
 //! loss.
 
 use super::syntax::{
-    ClassicTerm, CodecName, check_language_tag, element_text, freeze_classic_rows_declaring,
+    ClassicTerm, CodecName, check_absolute_iri, check_language_tag, element_text,
+    freeze_classic_rows_declaring,
 };
 use purrdf_core::sink::{TextOut, TextSink};
 use purrdf_core::xml_escape::Context;
@@ -333,9 +334,7 @@ fn validate_language_tag(language: &str) -> Result<(), RdfDiagnostic> {
 /// here. The empty stand-in could only say "no base IRI is in scope", which was false for
 /// anyone who had passed `--base`.
 fn validate_iri(value: &str, base: &purrdf_iri::BaseScope) -> Result<(), RdfDiagnostic> {
-    base.resolve_absolute_only(value)
-        .map(|_| ())
-        .map_err(|error| RdfDiagnostic::error(error.diagnostic_code(), format!("TriX: {error}")))
+    check_absolute_iri(TRIX, value, base)
 }
 
 /// Blank-node label contract for `<id>` element text: the same

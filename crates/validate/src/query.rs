@@ -536,6 +536,13 @@ pub fn rule_execution_receipt_value_with_sources(
         .into())
 }
 
+impl purrdf_hash::error::StructuredError for CoordinateInputError {
+    purrdf_hash::error_visit! {
+        Now(cause) => "coordinate-input-now" { "cause" => Cause(cause) },
+        EntropySeed(cause) => "coordinate-input-entropy-seed" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ENGINE_LABEL, provenance};

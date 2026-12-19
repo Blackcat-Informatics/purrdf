@@ -523,3 +523,70 @@ fn check(parameter: CParameter, value: Option<u32>) -> Result<(), ParameterError
     }
     Ok(())
 }
+
+impl purrdf_hash::error::StructuredError for CParameter {
+    purrdf_hash::error_visit! {
+        WindowLog => "zstd-parameter-window-log" {},
+        HashLog => "zstd-parameter-hash-log" {},
+        ChainLog => "zstd-parameter-chain-log" {},
+        SearchLog => "zstd-parameter-search-log" {},
+        MinMatch => "zstd-parameter-min-match" {},
+        TargetLength => "zstd-parameter-target-length" {},
+        Strategy => "zstd-parameter-strategy" {},
+        EnableLongDistanceMatching => "zstd-parameter-enable-long-distance-matching" {},
+        LdmHashLog => "zstd-parameter-ldm-hash-log" {},
+        LdmMinMatch => "zstd-parameter-ldm-min-match" {},
+        LdmBucketSizeLog => "zstd-parameter-ldm-bucket-size-log" {},
+        LdmHashRateLog => "zstd-parameter-ldm-hash-rate-log" {},
+    }
+}
+
+impl purrdf_hash::error::StructuredError for Bounds {
+    purrdf_hash::error_visit! {
+        @record self { lower_bound, upper_bound } => "zstd-parameter-bounds" {
+            "lower_bound" => Signed(i128::from(self.lower_bound)),
+            "upper_bound" => Signed(i128::from(self.upper_bound)),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ParameterError {
+    purrdf_hash::error_visit! {
+        OutOfBounds { parameter, value, bounds } => "zstd-parameter-out-of-bounds" {
+            "parameter" => Record(parameter),
+            "value" => Signed(i128::from(*value)),
+            "bounds" => Record(bounds),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bounds, CParameter, CompressionParameters, ParameterError};
+    use crate::encoding::CompressionLevel;
+
+    /// An out-of-range knob is refused with the parameter, the rejected value and the
+    /// range it had to fall in; the largest accepted value still builds.
+    #[test]
+    fn a_knob_outside_its_range_is_refused_with_parameter_value_and_bounds() {
+        let refused = CompressionParameters::builder(CompressionLevel::Fastest)
+            .window_log(31)
+            .build()
+            .expect_err("window log 31 is above the encoder ceiling");
+        assert_eq!(
+            refused,
+            ParameterError::OutOfBounds {
+                parameter: CParameter::WindowLog,
+                value: 31,
+                bounds: Bounds {
+                    lower_bound: 10,
+                    upper_bound: 30,
+                },
+            }
+        );
+        CompressionParameters::builder(CompressionLevel::Fastest)
+            .window_log(30)
+            .build()
+            .expect("window log 30 is the largest accepted value");
+    }
+}

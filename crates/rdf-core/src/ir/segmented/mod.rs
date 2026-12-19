@@ -524,3 +524,10 @@ impl SegmentedProvider for SegmentedBytes {
         Ok(())
     }
 }
+
+impl purrdf_hash::error::StructuredError for SegmentedExportError {
+    purrdf_hash::error_visit! {
+        Source(cause) => "segmented-export-source" { "cause" => Cause(cause) },
+        Output(cause) => "segmented-export-output" { "cause" => Cause(cause) },
+    }
+}

@@ -176,6 +176,15 @@ impl<S: Admission> ScopeCounters<S> {
     }
 }
 
+impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for ScopeError<E> {
+    purrdf_hash::error_visit! {
+        NonCanonicalConstraints => "query-scope-non-canonical-constraints" {},
+        Aborted => "query-scope-aborted" {},
+        Callback(cause) => "query-scope-callback" { "cause" => Cause(cause) },
+        Storage(cause) => "query-scope-storage" { "cause" => Cause(cause) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

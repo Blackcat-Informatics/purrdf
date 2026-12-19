@@ -5026,6 +5026,15 @@ impl QueryEngine {
 #[cfg(all(test, target_arch = "wasm32"))]
 pub use tests::{__purrdf_test_exchange_terminal, __purrdf_test_open_exchange};
 
+impl purrdf_hash::error::StructuredError for OptionsError {
+    purrdf_hash::error_visit! {
+        @record self { message, type_error } => "options" {
+            "message" => Message(&self.message),
+            "type_error" => Boolean(self.type_error),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use purrdf_core::SparqlEngine as _;
@@ -9420,5 +9429,32 @@ _:e shnex:filterShape [ sh:pattern "^(a)\\1$" ] ; shnex:nodes [ shnex:var "focus
         );
         assert_eq!(status, RunStatus::Outcome);
         job.finish();
+    }
+}
+
+#[cfg(test)]
+mod structured_inspection {
+    use super::HostNetworkProfile;
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+
+    /// A refused network profile keeps its caller-facing message tagged as a message
+    /// and its error class as a Boolean, not as prose; a valid profile succeeds.
+    #[test]
+    fn a_refused_network_profile_reports_its_message_and_error_class() {
+        assert!(HostNetworkProfile::parse("secure-v1").is_ok());
+        let refusal = HostNetworkProfile::parse("open").expect_err("an unknown profile");
+        let capture = Capture::read(&refusal);
+        assert_eq!(capture.code, "options");
+        assert!(matches!(
+            capture.field("message"),
+            ErrorValue::Message(
+                "query option networkProfile must be \"secure-v1\" or \"v4-unrestricted\", got \"open\""
+            )
+        ));
+        assert!(matches!(
+            capture.field("type_error"),
+            ErrorValue::Boolean(false)
+        ));
     }
 }

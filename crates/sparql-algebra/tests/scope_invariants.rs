@@ -6,12 +6,15 @@
 #[path = "support/patterns.rs"]
 mod patterns;
 
+use purrdf_lex::allocation::{Ceiling, Memory, Resident, StorageError};
 use purrdf_sparql_algebra::scope::{validate_pattern, validate_quad, validate_query};
+use purrdf_sparql_algebra::syntax_reason::SyntaxReason;
 use purrdf_sparql_algebra::{
-    AggregateExpression, AggregateFunction, BlankNode, Child, Expression, GraphPattern,
-    GraphUpdateOperation, GroundTerm, NamedNodePattern, ObserverRole, OrderExpression, ParseError,
-    PropertyFunctionCall, QuadPattern, Query, QueryDataset, ScopeError, ScopeHazard, ScopeRegion,
-    ScopeSite, SparqlParser, TermPattern, TriplePattern, Variable, try_pattern_to_select_query,
+    AggregateExpression, AggregateFunction, BlankNode, CarrierError, Child, Expression,
+    GraphPattern, GraphUpdateOperation, GroundTerm, NamedNodePattern, ObserverRole,
+    OrderExpression, ParseError, PropertyFunctionCall, QuadPattern, Query, QueryDataset,
+    ScopeError, ScopeHazard, ScopeRegion, ScopeSite, SparqlParser, TermPattern, TriplePattern,
+    Variable, try_pattern_to_select_query, try_pattern_to_select_query_with_memory,
 };
 
 const WITNESS: &str = "joint";
@@ -123,6 +126,48 @@ fn each_pattern_observer_has_a_typed_role_and_the_same_legacy_refusal() {
         assert_eq!(query.validate(), Err(legacy.clone()));
         assert_eq!(query.custom_function_calls(), Err(legacy));
     }
+}
+
+#[test]
+fn carrier_scope_diagnostic_requires_space_in_the_caller_account() {
+    let projection = |variable| GraphPattern::Project {
+        inner: Child::new(GraphPattern::empty_bgp()),
+        variables: vec![variable],
+    };
+    let hidden = projection(Variable::hidden(WITNESS));
+    let reason_bytes = size_of::<SyntaxReason>();
+    let mut short = Ceiling(reason_bytes - 1);
+    let mut memory = Memory::new(&mut short);
+    assert!(matches!(
+        try_pattern_to_select_query_with_memory(&hidden, &mut memory),
+        Err(CarrierError::Storage(StorageError::AdmissionFailed))
+    ));
+    assert_eq!(memory.admitted_bytes(), 0);
+
+    let mut exact = Ceiling(reason_bytes);
+    let mut memory = Memory::new(&mut exact);
+    let error = try_pattern_to_select_query_with_memory(&hidden, &mut memory)
+        .expect_err("a hidden projection has no query-text representation");
+    let CarrierError::Parse(error) = error else {
+        panic!("expected a carrier syntax refusal, got {error:?}");
+    };
+    assert!(matches!(
+        &error,
+        ParseError::Syntax { reason, at: 0 }
+            if matches!(**reason, SyntaxReason::Scope(ScopeError {
+                role: ObserverRole::Projection,
+                ..
+            }))
+    ));
+    assert_eq!(memory.admitted_bytes(), reason_bytes);
+    assert_eq!(error.owned_bytes(), Some(memory.admitted_bytes()));
+
+    let visible = projection(Variable::new(WITNESS));
+    let text = try_pattern_to_select_query_with_memory(&visible, &mut Memory::new(&mut Resident))
+        .expect("an ordinary projection can be serialized");
+    SparqlParser::new()
+        .parse_query(&text)
+        .expect("the serialized ordinary projection parses");
 }
 
 #[test]
