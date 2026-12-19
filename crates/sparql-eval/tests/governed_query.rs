@@ -1905,6 +1905,8 @@ fn a_fallible_view_returns_incomplete_answers_with_both_meters() {
 /// A merged UNION cell ceiling returns an admitted prefix as a successful partial answer.
 #[test]
 fn fallible_cell_governor_preserves_the_admitted_union_prefix() {
+    use purrdf_sparql_eval::eval::SelectCompletion;
+
     let dataset = fixture();
     let engine = NativeSparqlEngine::new();
     let query = "SELECT ?left ?right WHERE {
@@ -1949,22 +1951,32 @@ fn fallible_cell_governor_preserves_the_admitted_union_prefix() {
     assert_eq!(prefix.result().solutions().unwrap(), (columns, &rows[..2]));
 
     let prepared = engine.prepare_query(query, None).unwrap();
-    let mut cursor = engine
-        .open_select_cursor_governed_fallible_view(
-            dataset.as_ref(),
-            &prepared,
-            &[],
-            &QueryOptions::EMPTY,
-            &QueryGovernors::UNBOUNDED.with_max_intermediate_cells(4),
-        )
-        .unwrap();
+    let open = || {
+        engine
+            .open_select_cursor_governed_fallible_view(
+                dataset.as_ref(),
+                &prepared,
+                &[],
+                &QueryOptions::EMPTY,
+                &QueryGovernors::UNBOUNDED.with_max_intermediate_cells(4),
+            )
+            .unwrap()
+    };
+    let mut early = open();
+    assert!(early.next_row().unwrap().is_some());
+    assert!(matches!(
+        early.settle().unwrap().query.completion,
+        SelectCompletion::ConsumerStopped
+    ));
+
+    let mut cursor = open();
     assert!(cursor.next_row().unwrap().is_some());
     assert!(cursor.next_row().unwrap().is_some());
     assert!(cursor.next_row().unwrap().is_none());
     let settled = cursor.settle().unwrap().query;
     assert!(matches!(
         settled.completion,
-        purrdf_sparql_eval::eval::SelectCompletion::Truncated { tripped: cursor_trip, .. }
+        SelectCompletion::Truncated { tripped: cursor_trip, .. }
             if cursor_trip == tripped
     ));
 }
@@ -2051,6 +2063,283 @@ fn governed_union_delivers_committed_rows_before_opening_the_second_arm() {
             assert!(matches!(settlement.completion, SelectCompletion::Complete));
         }
     }
+}
+
+/// A finite cell ceiling streams fixed-layout arms and stops at the first excess row.
+#[test]
+fn finite_cells_deliver_union_prefix_before_remote_arm() {
+    use purrdf_sparql_eval::eval::SelectCompletion;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dataset = fixture();
+    let engine = NativeSparqlEngine::new();
+    let prepared = engine
+        .prepare_query(
+            "SELECT ?remote ?left WHERE {
+                { VALUES ?left { \"left one\" \"left two\" } }
+                UNION
+                { SELECT ?remote WHERE {
+                    SERVICE <https://query.example/sparql> { BIND(\"ok\" AS ?remote) }
+                } LIMIT 1 }
+            }",
+            None,
+        )
+        .unwrap();
+    for (cell_cap, remote_cap) in [(6, 0), (4, 1), (6, 1)] {
+        let calls = AtomicUsize::new(0);
+        let source = HttpRemoteQuerySource::new(|request: HttpExchangeRequest<'_>| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            one_remote_binding(request)
+        });
+        let options = QueryOptions::EMPTY.with_remote(Some(&source));
+        let governors = QueryGovernors::UNBOUNDED
+            .with_max_intermediate_cells(cell_cap)
+            .with_max_remote_requests(remote_cap);
+        let mut cursor = engine
+            .open_select_cursor_governed_fallible_view(
+                dataset.as_ref(),
+                &prepared,
+                &[],
+                &options,
+                &governors,
+            )
+            .unwrap();
+        for value in ["left one", "left two"] {
+            let row = cursor.next_row().unwrap().unwrap();
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+            assert_eq!(row.cells().len(), 2);
+            assert!(row.cells()[0].is_none());
+            let term = row.cells()[1].unwrap();
+            assert_eq!(
+                row.context()
+                    .scratch
+                    .try_value_of(row.context().dataset, term)
+                    .unwrap(),
+                purrdf_core::TermValue::simple_literal(value),
+            );
+        }
+        let right = cursor.next_row().unwrap();
+        if remote_cap == 0 || cell_cap == 4 {
+            assert!(right.is_none());
+        } else {
+            let row = right.unwrap();
+            assert_eq!(row.cells().len(), 2);
+            assert!(row.cells()[1].is_none());
+            let term = row.cells()[0].unwrap();
+            assert_eq!(
+                row.context()
+                    .scratch
+                    .try_value_of(row.context().dataset, term)
+                    .unwrap(),
+                purrdf_core::TermValue::simple_literal("ok"),
+            );
+            assert!(cursor.next_row().unwrap().is_none());
+        }
+        let settled = cursor.settle().unwrap().query;
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            usize::try_from(remote_cap).unwrap()
+        );
+        if remote_cap == 0 {
+            assert!(matches!(
+                settled.completion,
+                SelectCompletion::Truncated {
+                    tripped: TrippedGovernor::Budget {
+                        dimension: ResourceDimension::RemoteRequests,
+                        limit: 0,
+                        consumed: 1,
+                    },
+                    ..
+                }
+            ));
+        } else if cell_cap == 4 {
+            assert!(matches!(
+                settled.completion,
+                SelectCompletion::Truncated {
+                    tripped: TrippedGovernor::Budget {
+                        dimension: ResourceDimension::IntermediateCells,
+                        limit: 4,
+                        consumed: 6,
+                    },
+                    ..
+                }
+            ));
+        } else {
+            assert!(matches!(settled.completion, SelectCompletion::Complete));
+            assert_eq!(
+                settled
+                    .governors
+                    .unwrap()
+                    .consumed_in(ResourceDimension::IntermediateCells),
+                6
+            );
+        }
+    }
+}
+
+/// A UNION cursor only delivers independently known answers when a later arm has an upper bound.
+#[test]
+fn union_cursor_withholds_upper_only_arm_rows() {
+    use purrdf_sparql_eval::eval::SelectCompletion;
+
+    let engine = NativeSparqlEngine::new();
+    let dataset = fixture();
+    let source = HttpRemoteQuerySource::new(one_remote_binding);
+    let options = QueryOptions::EMPTY.with_remote(Some(&source));
+    let prepared = engine
+        .prepare_query(
+            "SELECT ?remote {
+                { VALUES ?remote { \"certain\" } }
+                UNION { SELECT ?remote {
+                    VALUES ?remote { \"ok\" }
+                    MINUS { SERVICE <https://query.example/sparql> { BIND(\"ok\" AS ?remote) } }
+                } }
+                UNION { VALUES ?remote { \"tail\" } }
+            }",
+            None,
+        )
+        .unwrap();
+    for remote_cap in [0, 1] {
+        let governors = QueryGovernors::UNBOUNDED
+            .with_max_intermediate_cells(3)
+            .with_max_remote_requests(remote_cap);
+        let mut cursor = engine
+            .open_select_cursor_governed_fallible_view(
+                dataset.as_ref(),
+                &prepared,
+                &[],
+                &options,
+                &governors,
+            )
+            .unwrap();
+        let mut rows = Vec::new();
+        while let Some(row) = cursor.next_row().unwrap() {
+            let term = row.cells()[0].unwrap();
+            rows.push(
+                row.context()
+                    .scratch
+                    .try_value_of(row.context().dataset, term)
+                    .unwrap(),
+            );
+        }
+        let settled = cursor.settle().unwrap().query;
+        let certain = purrdf_core::TermValue::simple_literal("certain");
+        if remote_cap == 0 {
+            assert_eq!(rows, [certain]);
+            assert!(matches!(
+                settled.completion,
+                SelectCompletion::Truncated {
+                    tripped: TrippedGovernor::Budget {
+                        dimension: ResourceDimension::RemoteRequests,
+                        ..
+                    },
+                    answers: PartialAnswers::Certain(_),
+                }
+            ));
+        } else {
+            assert_eq!(
+                rows,
+                [certain, purrdf_core::TermValue::simple_literal("tail")]
+            );
+            assert!(matches!(settled.completion, SelectCompletion::Complete));
+        }
+    }
+}
+
+/// A later workspace refusal preserves already admitted UNION rows in the retained answer.
+#[test]
+fn live_bytes_return_a_nonempty_union_prefix() {
+    use purrdf_sparql_eval::remote::{
+        RemoteError, ResolvedBindings, ServiceRequest, ServiceResolver, ServiceWorkspaceCertificate,
+    };
+    use std::fmt::Write as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Reached(AtomicUsize);
+
+    impl ServiceResolver for Reached {
+        fn workspace_certificate(
+            &self,
+            _: ServiceRequest<'_>,
+        ) -> Option<ServiceWorkspaceCertificate> {
+            Some(ServiceWorkspaceCertificate { peak_bytes: 0 })
+        }
+
+        fn resolve(&self, request: ServiceRequest<'_>) -> Result<ResolvedBindings, RemoteError> {
+            if let Some(tripped) = request.stop_trip() {
+                return Err(tripped);
+            }
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(ResolvedBindings {
+                variables: Vec::new(),
+                rows: Vec::new(),
+                cell_limit_exceeded_at: None,
+            })
+        }
+    }
+
+    let engine = NativeSparqlEngine::new();
+    let dataset = fixture();
+    let mut query = String::from(
+        "SELECT ?v {
+            { VALUES ?v { 1 2 3 } }
+            UNION { SERVICE <https://example.org/check> {} }
+            UNION { VALUES ?v {",
+    );
+    for value in 4..=1024 {
+        write!(query, " {value}").unwrap();
+    }
+    query.push_str(" } } }");
+    let prepared = engine.prepare_query(&query, None).unwrap();
+    let reached = Reached::default();
+    let options = QueryOptions::EMPTY
+        .with_remote(Some(&reached))
+        .with_entropy_seed(1);
+    let run = |limit| {
+        reached.0.store(0, Ordering::Relaxed);
+        engine
+            .query_prepared_governed_fallible_view(
+                dataset.as_ref(),
+                &prepared,
+                &[],
+                &options,
+                &QueryGovernors::UNBOUNDED.with_max_live_bytes(limit),
+            )
+            .expect("resource exhaustion is a typed answer")
+    };
+    let _ = run(10_000_000);
+    let complete = run(10_000_000).into_complete().unwrap();
+    assert_eq!(reached.0.load(Ordering::Relaxed), 1);
+    let (columns, rows) = complete.result.solutions().unwrap();
+    assert_eq!(rows.len(), 1024);
+    let limit = complete
+        .evidence
+        .governors
+        .consumed_in(ResourceDimension::LiveBytes)
+        - 1;
+    let GovernedFallibleOutcome::Incomplete {
+        tripped,
+        partial,
+        evidence,
+    } = run(limit)
+    else {
+        panic!("the smaller ceiling should stop after producing a prefix");
+    };
+    assert_eq!(reached.0.load(Ordering::Relaxed), 1);
+    assert!(matches!(
+        tripped,
+        TrippedGovernor::Budget { dimension: ResourceDimension::LiveBytes, limit: ceiling, .. }
+            if ceiling == limit
+    ));
+    assert_eq!(evidence.governors.tripped(), Some(tripped));
+    let PartialAnswers::Certain(prefix) = partial else {
+        panic!("the completed first arm should still certify a partial answer");
+    };
+    let (partial_columns, partial_rows) = prefix.result().solutions().unwrap();
+    assert_eq!(partial_columns, columns);
+    assert!(partial_rows.len() >= 3);
+    assert_eq!(partial_rows, &rows[..partial_rows.len()]);
 }
 
 #[test]
