@@ -4883,4 +4883,6 @@ impl<'keys> Stream<'keys> {
 }
 
 #[cfg(test)]
+mod qualification;
+#[cfg(test)]
 mod tests;
