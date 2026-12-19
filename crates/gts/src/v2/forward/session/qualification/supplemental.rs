@@ -138,7 +138,7 @@ fn sealed(frozen: &Frozen<'_>) -> Vec<Json> {
                 .map(|key| hex::decode(text(&key[2])).expect("held public key"))
                 .collect();
             let inputs = &read["sealing_input"];
-            assert_eq!(array(&inputs["segment_keys"]), []);
+            assert_eq!(array(&inputs["segment_keys"]), [] as [Json; 0]);
             let [recipient] = array(&inputs["recipient_keys"]) else {
                 panic!("the sealed example has one recipient");
             };
