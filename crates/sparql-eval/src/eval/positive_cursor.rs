@@ -437,8 +437,13 @@ impl<'a, 'i, I: ViewTermId, P: Copy + Send + Sync> State<'a, 'i, I, P> {
                                 continue 'descend;
                             } else {
                                 self.inputs.release(self.input.take());
-                                Ok(Lift::at_admitted(node, &workspace)?
-                                    .finish(crate::binop::concat_union(std::iter::empty(), ctx)?))
+                                Ok(
+                                    Lift::at_admitted(node, &workspace)?.finish(
+                                        SolutionSeq::empty(
+                                            crate::solution::VarSchema::empty_shared(),
+                                        ),
+                                    ),
+                                )
                             }
                         }
                         _ => {
@@ -567,20 +572,57 @@ impl<'a, 'i, I: ViewTermId, P: Copy + Send + Sync> State<'a, 'i, I, P> {
                         match lift.absorb(ordinal, child) {
                             None => {
                                 self.inputs.release(producer);
-                                Ok(lift.withheld())
+                                if blocks.iter().any(|arm| !arm.rows.is_empty()) {
+                                    crate::binop::concat_union(
+                                        blocks,
+                                        ctx,
+                                        lift,
+                                        crate::binop::UnionTail::Withheld,
+                                    )
+                                } else {
+                                    Ok(lift.withheld())
+                                }
                             }
                             Some(rows) => {
-                                blocks.push(rows)?;
+                                if let Err(error) = blocks.push(rows) {
+                                    self.inputs.release(producer);
+                                    completed = self.finish(
+                                        node,
+                                        crate::binop::recover_completed_union(blocks, ctx, error),
+                                        ctx,
+                                    );
+                                    continue;
+                                }
                                 let GraphPattern::Union { arms } = node else {
                                     return Err(EvalError::internal("positive arm lost its UNION"));
                                 };
                                 if self.stopped || lift.is_truncated() || ordinal + 1 == arms.len()
                                 {
                                     self.inputs.release(producer);
-                                    Ok(lift.finish(crate::binop::concat_union(blocks, ctx)?))
+                                    crate::binop::concat_union(
+                                        blocks,
+                                        ctx,
+                                        lift,
+                                        crate::binop::UnionTail::Absorbed,
+                                    )
                                 } else {
-                                    self.reserve()?;
-                                    let next = position.child(&arms[ordinal + 1])?;
+                                    let next = match self
+                                        .reserve()
+                                        .and_then(|()| position.child(&arms[ordinal + 1]))
+                                    {
+                                        Ok(next) => next,
+                                        Err(error) => {
+                                            self.inputs.release(producer);
+                                            completed = self.finish(
+                                                node,
+                                                crate::binop::recover_completed_union(
+                                                    blocks, ctx, error,
+                                                ),
+                                                ctx,
+                                            );
+                                            continue;
+                                        }
+                                    };
                                     let boundary = self.active.take();
                                     self.push(Frame {
                                         position: position.clone(),

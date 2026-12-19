@@ -52,6 +52,7 @@ use super::{
 mod dispatch_report;
 mod end_output;
 mod frame;
+mod nesting;
 mod segment_frame;
 use super::work::ForwardWork;
 use crate::v2::read::{Credit, ReadWork, Spent};
@@ -276,6 +277,7 @@ pub struct Stream<'keys> {
     replays: Vec<Replay>,
     fresh: Vec<Replay>,
     limits: ReadCapacity,
+    nesting_depth: usize,
     observed: u64,
     left_out: u64,
     segment: Option<Box<Segment>>,
@@ -1384,25 +1386,21 @@ impl EndChain<'_> {
                     }
                 }
                 Some(FrameType::SourceIndex) => {
-                    if let Some((family, interval)) =
-                        crate::v2::summary::source_claim(envelope.read_field(FrameField::Content))
-                    {
-                        let (dictionary, store) = self.content.comparison_context();
-                        findings.index_claim = Some(crate::v2::summary::compare_source_index(
+                    let (dictionary, fold) = self.content.comparison_context();
+                    (findings.index_claim, selection) =
+                        budget.output.selection.compare_source_index(
                             &self.summary_store,
-                            family,
-                            interval,
+                            &envelope,
                             payload,
-                            ordinary,
+                            (self.ordinal, ordinary, link.effective_identifier),
                             (
                                 dictionary,
-                                store,
+                                fold,
                                 self.content.comparison_prefix(),
                                 self.registry,
                             ),
                             &self.direct.layered(self.base_direct, ordinary),
-                        )?);
-                    }
+                        )?;
                 }
                 Some(FrameType::StringIndex) => {
                     (findings.index_claim, selection) =
@@ -1781,14 +1779,14 @@ impl<'keys> Stream<'keys> {
             self.context.decode_errors,
             work,
         )
+        .with_nesting_depth(self.nesting_depth)
         .at_origin(origin);
         *self = fresh;
     }
 
     fn at_origin(mut self, origin: u64) -> Self {
         self.origin = origin;
-        self.input =
-            InputItem::starting_at(origin, self.limits.payload.stored_bytes_per_frame, origin);
+        self.input = self.new_input(origin);
         self.last_scanned_end = origin;
         self
     }
@@ -1806,6 +1804,7 @@ impl<'keys> Stream<'keys> {
             replays: Vec::new(),
             fresh: Vec::new(),
             limits,
+            nesting_depth: crate::v2::NESTING_LIMIT,
             observed: 0,
             left_out: 0,
             segment: None,
@@ -2212,7 +2211,7 @@ impl<'keys> Stream<'keys> {
             && !pending.framing_decided
         {
             let last = self.previous.as_ref().expect("the pending frame was last");
-            let run = CompleteRun::new(last.prefix.end(), remaining);
+            let run = CompleteRun::new(last.prefix.end(), remaining, self.nesting_depth);
             let result = self.probe_end_run(
                 &run,
                 (&last.prefix, &last.past, pending.before.as_ref()),
@@ -2228,7 +2227,7 @@ impl<'keys> Stream<'keys> {
         if !output.end || read_failed || input.start() == input.end() {
             return Ok(None);
         }
-        let run = CompleteRun::new(input.end(), remaining);
+        let run = CompleteRun::new(input.end(), remaining, self.nesting_depth);
         let following = KeptPrefix::new(input.end(), 0);
         let preceding = self.previous.as_ref().filter(|_| self.pending.is_none());
         self.probe_end_run(
@@ -2746,7 +2745,8 @@ impl<'keys> Stream<'keys> {
                     self.context.sealing,
                     self.context.decode_errors,
                     self.context.work.clone(),
-                );
+                )
+                .with_nesting_depth(self.nesting_depth);
                 projection.origin = self.origin;
                 projection.context.failures = self.context.failures.try_clone()?;
                 projection.context.selection = output.selection;
@@ -2978,7 +2978,11 @@ impl<'keys> Stream<'keys> {
             return Ok(false);
         };
         let end = input.end();
-        let run = CompleteRun::new(last.prefix.end(), self.limits.items - self.observed);
+        let run = CompleteRun::new(
+            last.prefix.end(),
+            self.limits.items - self.observed,
+            self.nesting_depth,
+        );
         let offset = last.prefix.start();
         let (start, before, past) =
             self.scan_prefix(&last.prefix, &last.past, pending.before.as_ref(), false);
@@ -3023,7 +3027,11 @@ impl<'keys> Stream<'keys> {
         let Some(bytes) = input.whole() else {
             return Ok(false);
         };
-        let run = CompleteRun::new(input.end(), self.limits.items - self.observed);
+        let run = CompleteRun::new(
+            input.end(),
+            self.limits.items - self.observed,
+            self.nesting_depth,
+        );
         let preceding = self.previous.as_ref().filter(|_| self.pending.is_none());
         let (start, before, past) = self.scan_prefix(input, &self.item_past, preceding, false);
         let mut budget = self.context.payload.clone();
@@ -3051,14 +3059,7 @@ impl<'keys> Stream<'keys> {
         // The in-flight item never becomes a counted item or a frame.
         self.settle_pending(None, emit)?;
         self.span_in_flight = None;
-        let replaced = core::mem::replace(
-            &mut self.input,
-            InputItem::starting_at(
-                offset,
-                self.limits.payload.stored_bytes_per_frame,
-                self.origin,
-            ),
-        );
+        let replaced = self.take_input(offset);
         let preceding = self.previous.take().map(|item| item.prefix);
         self.resume(offset, damage, recovered, self.previous_link(), emit)?;
         self.replay_recovery_prefix(start, at, [preceding, Some(replaced.prefix)])?;
@@ -3438,7 +3439,11 @@ impl<'keys> Stream<'keys> {
                 InputStep::Lost(_, error)
                     if matches!(error.kind(), DecodeErrorKind::Depth { .. }) =>
                 {
-                    self.stop_at_nesting(&error, self.input.prefix.start());
+                    self.stop_at_nesting(
+                        error,
+                        self.input.prefix.start(),
+                        self.input.nesting_depth(),
+                    )?;
                     return Ok(&bytes[bytes.len()..]);
                 }
                 InputStep::Lost(consumed, _) => {
@@ -3448,14 +3453,7 @@ impl<'keys> Stream<'keys> {
                 InputStep::Complete(consumed) => {
                     self.observed += 1;
                     let end = self.input.prefix.end();
-                    let item = core::mem::replace(
-                        &mut self.input,
-                        InputItem::starting_at(
-                            end,
-                            self.limits.payload.stored_bytes_per_frame,
-                            self.origin,
-                        ),
-                    );
+                    let item = self.take_input(end);
                     let past = core::mem::replace(&mut self.item_past, self.past.clone());
                     self.accept_complete(item, past, emit)?;
                     bytes = &bytes[consumed..];
@@ -3463,17 +3461,6 @@ impl<'keys> Stream<'keys> {
             }
         }
         Ok(bytes)
-    }
-
-    /// End the read at the first item deeper than the nesting bound.
-    fn stop_at_nesting(&mut self, error: &purrdf_lex::cbor::StructuralError, boundary: u64) {
-        if self.stop.is_none() {
-            self.stop = Some(Tail::NestingDepth {
-                offset: error.offset(),
-                boundary,
-                count: crate::v2::NESTING_LIMIT as u64 + 1,
-            });
-        }
     }
 
     /// Drop the ledger of charged operations once no frame is held and no
@@ -3534,10 +3521,7 @@ impl<'keys> Stream<'keys> {
     ) -> Result<(), ReadFailure> {
         self.span_in_flight = None;
         let end = self.input.prefix.end();
-        let item = core::mem::replace(
-            &mut self.input,
-            InputItem::starting_at(end, self.limits.payload.stored_bytes_per_frame, self.origin),
-        );
+        let item = self.take_input(end);
         if self
             .pending
             .as_ref()
@@ -3719,17 +3703,14 @@ impl<'keys> Stream<'keys> {
             past,
         } = recovered;
         let encoded_opener = &bytes[..length];
+        self.admit_recovery_depth(encoded_opener, start)?;
         let item = Item::first(encoded_opener)
             .map_err(ReadFailure::Framing)?
             .ok_or(ReadFailure::Empty)?;
         let opener = Header::decode_resync(item).map_err(ReadFailure::Wire)?;
         self.observed += 1;
         self.left_out += u64::from(start > damaged_start);
-        self.input = InputItem::starting_at(
-            start + length as u64,
-            self.limits.payload.stored_bytes_per_frame,
-            self.origin,
-        );
+        self.input = self.new_input(start + length as u64);
         emit(Event::Recovered {
             damaged_start,
             opener: start,
@@ -3808,7 +3789,7 @@ impl<'keys> Stream<'keys> {
                     )?;
                     return Ok(());
                 }
-                Generation::Second => {}
+                Generation::Second => item.admit_initial_opener()?,
             }
         }
         let envelope = item.frame().and_then(FrameCapture::envelope);
@@ -4100,7 +4081,7 @@ impl<'keys> Stream<'keys> {
             .stored_bytes_per_frame
             .saturating_add(crate::v2::RESYNC_MAX_BYTES as u64);
         CompleteLoss {
-            run: CompleteRun::new(end, self.limits.items - self.observed),
+            run: CompleteRun::new(end, self.limits.items - self.observed, self.nesting_depth),
             frame,
             held: KeptPrefix::new(end, cap),
             previous_heals,
@@ -4147,7 +4128,7 @@ impl<'keys> Stream<'keys> {
                 .expect("the complete run is holding input")
                 .run
                 .last_complete_boundary();
-            self.stop_at_nesting(&error, boundary);
+            self.stop_at_nesting(error, boundary, self.nesting_depth)?;
             return Ok(&bytes[bytes.len()..]);
         }
         // Proof: the same function borrowed the loss mutably above with its
@@ -4235,7 +4216,7 @@ impl<'keys> Stream<'keys> {
                 return Err(ReadFailure::Framing(cause));
             }
             InputStep::Lost(_, cause) if matches!(cause.kind(), DecodeErrorKind::Depth { .. }) => {
-                self.stop_at_nesting(&cause, self.input.prefix.start());
+                self.stop_at_nesting(cause, self.input.prefix.start(), self.input.nesting_depth())?;
                 return Ok(&bytes[bytes.len()..]);
             }
             InputStep::Lost(consumed, _) => (consumed, false),
@@ -4252,10 +4233,7 @@ impl<'keys> Stream<'keys> {
             .take()
             .expect("the failed item is awaiting a witness");
         let end = self.input.prefix.end();
-        let witness = core::mem::replace(
-            &mut self.input,
-            InputItem::starting_at(end, self.limits.payload.stored_bytes_per_frame, self.origin),
-        );
+        let witness = self.take_input(end);
         loss.run.hold_witness(end, delimitable);
         let past = self.item_past.clone();
         if witness.prefix.whole().is_none() {
@@ -4425,15 +4403,7 @@ impl<'keys> Stream<'keys> {
             // A result projection can regard the retained witness prefix as
             // its input end. The permanent reader always has a full witness.
             let end = self.input.prefix.end();
-            core::mem::replace(
-                &mut self.input,
-                InputItem::starting_at(
-                    end,
-                    self.limits.payload.stored_bytes_per_frame,
-                    self.origin,
-                ),
-            )
-            .prefix
+            self.take_input(end).prefix
         } else {
             loss.held
         };

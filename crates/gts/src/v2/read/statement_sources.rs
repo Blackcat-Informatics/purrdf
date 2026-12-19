@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Whole-read selection over statement source occurrences.
+//! Selection over statement source occurrences.
+
+use core::num::NonZeroUsize;
 
 use std::collections::TryReserveError;
 
@@ -9,7 +11,8 @@ use super::binding_sources::{SourceIndexEntry, SourceIndexRead, SourcePlan};
 use crate::v2::sealing::SealingInputs;
 use crate::v2::summary::{StatementKey, external_term_digests};
 use crate::v2::{
-    DIGEST_LENGTH, RdfFold, ReadError, ReadLimits, SignatureInputs, SourceIndexFamily, Term, TermId,
+    DIGEST_LENGTH, RdfFold, ReadError, ReadFailure, ReadLimits, SignatureInputs, SourceIndexFamily,
+    Term, TermId,
 };
 
 /// The immediate slot of a quoted triple.
@@ -87,6 +90,34 @@ impl<'a> StatementSourceRead<'a> {
     ) -> Result<Self, ReadError> {
         SourceIndexRead::read(
             bytes,
+            limits,
+            signatures,
+            sealing,
+            audience,
+            SourceIndexFamily::Statement,
+        )
+        .map(Self)
+    }
+
+    /// Read consecutive fragments of an immutable image and retain settled
+    /// statement source evidence for the authenticated audience.
+    ///
+    /// The forward read applies the second-generation capacity, caller
+    /// nesting ceiling and work credits. Only complete framing yields a directory.
+    ///
+    /// # Errors
+    /// Returns the native forward-read or evidence allocation failure.
+    pub fn read_forward(
+        bytes: &'a [u8],
+        fragment_bytes: NonZeroUsize,
+        limits: ReadLimits,
+        signatures: SignatureInputs<'_>,
+        sealing: Option<&SealingInputs>,
+        audience: &'a [u8],
+    ) -> Result<Self, ReadFailure> {
+        crate::v2::forward::selection::read_source_indexes(
+            bytes,
+            fragment_bytes,
             limits,
             signatures,
             sealing,
