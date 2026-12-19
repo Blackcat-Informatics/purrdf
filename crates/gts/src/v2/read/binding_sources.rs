@@ -8,10 +8,12 @@ use purrdf_lex::cbor::head;
 use super::{FrameSignatures, InitialReadEvidence, SelectionCapture, read_with_observations};
 use crate::v2::fields::Fields;
 use crate::v2::sealing::SealingInputs;
-use crate::v2::summary::{authorize_prefixes, binding_locations, binding_term_key};
+use crate::v2::summary::{
+    authorize_prefixes, binding_locations, binding_referent_key, binding_term_key,
+};
 use crate::v2::{
-    DIGEST_LENGTH, ReadError, ReadGraph, ReadLimits, SignatureInputs, SummaryClaim, SummaryLaw,
-    TermKey, blob_declaration_key,
+    DIGEST_LENGTH, ReadError, ReadGraph, ReadLimits, Referent, SignatureInputs, SummaryClaim,
+    SummaryLaw, TermKey, blob_declaration_key,
 };
 
 type Digest = [u8; DIGEST_LENGTH];
@@ -40,6 +42,8 @@ pub struct BindingSourceIndex {
 pub enum BindingSourceProbe<'a> {
     /// The term arm of a binding whose term is the supplied absolute IRI.
     TermIri(&'a str),
+    /// Bindings that name this exact tagged blob, frame or state referent.
+    Referent(&'a Referent),
     /// A blob declaration of the supplied unit name.
     Declaration(&'a Digest),
 }
@@ -208,6 +212,15 @@ impl BindingSourceProbe<'_> {
                     && len <= capacity.formed_bytes
                     && matches!(purrdf_iri::is_absolute(iri), Ok(true)))
                 .then(|| binding_term_key(&TermKey::Iri(iri).digest()))
+            }
+            Self::Referent(referent) => {
+                // ["ref", [tag, digest]]; a blob also wraps its algorithm
+                // and digest in the qualified-name array.
+                let encoded = match referent {
+                    Referent::Blob(_) => 43,
+                    Referent::Frame(_) | Referent::State(_) => 41,
+                };
+                (encoded <= ceiling).then(|| binding_referent_key(referent))
             }
             Self::Declaration(digest) => {
                 // ["decl", [1, digest]].

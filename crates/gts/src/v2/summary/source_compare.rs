@@ -218,6 +218,7 @@ enum Part<'a> {
     /// An already encoded value.
     Encoded(&'a [u8]),
     BlobName(&'a [u8; DIGEST_LENGTH]),
+    Referent(&'a Referent),
 }
 
 fn tuple_key(parts: &[Part<'_>]) -> [u8; 32] {
@@ -231,6 +232,7 @@ fn tuple_key(parts: &[Part<'_>]) -> [u8; 32] {
             Part::Uint(value) => head::write_head(&mut sink, head::UNSIGNED, value),
             Part::Encoded(bytes) => io::Write::write_all(&mut sink, bytes),
             Part::BlobName(digest) => crate::v2::references::write_blob_name(&mut sink, digest),
+            Part::Referent(referent) => crate::v2::references::write_referent(&mut sink, referent),
         };
     }
     sink.0.finalize()
@@ -247,6 +249,11 @@ pub fn blob_declaration_key(digest: &[u8; DIGEST_LENGTH]) -> [u8; 32] {
 
 pub(in crate::v2) fn binding_term_key(term: &[u8; DIGEST_LENGTH]) -> [u8; DIGEST_LENGTH] {
     tuple_key(&[Part::Text("term"), Part::Bytes(term)])
+}
+
+/// The revision one binding posting key for an exact tagged P3 referent.
+pub(in crate::v2) fn binding_referent_key(referent: &Referent) -> [u8; DIGEST_LENGTH] {
+    tuple_key(&[Part::Text("ref"), Part::Referent(referent)])
 }
 
 /// A posting: the key, the ordinary position and the ordinal in the frame.
@@ -475,13 +482,6 @@ impl Derivation<'_, '_> {
         Ok(())
     }
 
-    fn referent(referent: &Referent) -> Vec<u8> {
-        let mut out = Vec::new();
-        // A vector never fails.
-        let _ = crate::v2::references::write_referent(&mut out, referent);
-        out
-    }
-
     fn residual_key(family: u64) -> Vec<u8> {
         if family == TYPED_VALUE {
             vec![0; 17]
@@ -504,13 +504,8 @@ impl Derivation<'_, '_> {
                         continue;
                     }
                     let term = self.digest(term.ok_or(Unavailable)?)?;
-                    let referent = Self::referent(&binding.referent);
                     self.push(&binding_term_key(&term), position, ordinal)?;
-                    self.push(
-                        &tuple_key(&[Part::Text("ref"), Part::Encoded(&referent)]),
-                        position,
-                        ordinal,
-                    )?;
+                    self.push(&binding_referent_key(&binding.referent), position, ordinal)?;
                 }
             }
         }
@@ -585,7 +580,8 @@ impl Derivation<'_, '_> {
                 kind(&mut out, 8)?;
                 fields(&mut out, 2)?;
                 self.leaf(&mut out, binding.term)?;
-                out.extend_from_slice(&Self::referent(&binding.referent));
+                crate::v2::references::write_referent(&mut out, &binding.referent)
+                    .map_err(|_| Unavailable)?;
             }
         }
         Ok(out)

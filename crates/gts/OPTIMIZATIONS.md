@@ -64,11 +64,13 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   identifiers through the settled prefix, so no definition is copied.
 - **Binding-source selection from a whole read.** `BindingSourceRead`
   retains one directory entry per admitted binding index and borrows its
-  verified posting payload from the immutable image. Queries for an IRI or
-  a blob declaration visit the posting payload without reading source frame
-  bodies or checking signatures again. Only matching and residual locations
-  are retained within the caller's location limit. A verified claim with no
-  qualifying signature can prioritize those locations. A sealed,
+  verified posting payload from the immutable image. Queries for an IRI,
+  tagged referent or blob declaration visit the posting payload without
+  reading source frame bodies or checking signatures again. Referent keys
+  stream the wire encoding directly into the posting-key digest. Only matching
+  and residual locations are retained within the caller's location limit.
+  A verified claim with no qualifying signature can prioritize those
+  locations. A sealed,
   unverified or unavailable comparison leaves the full interval eligible for
   scanning.
 - **Unit filters built once.** A unit's membership filter is built by peeling

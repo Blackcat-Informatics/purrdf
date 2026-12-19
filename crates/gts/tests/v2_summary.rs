@@ -2834,7 +2834,8 @@ const SOURCE_OMITTED: &[u8] = include_bytes!("fixtures/v2/P5/source-index.omitte
 #[test]
 fn binding_source_plans_require_complete_and_authorized_evidence() {
     use purrdf_gts::v2::{
-        BindingSourceProbe, BindingSourceRead, HeldKey, SignatureInputs, SourceDecision,
+        BindingSourceProbe, BindingSourceRead, HeldKey, Referent, SignatureInputs, SourceDecision,
+        ValueName,
     };
     use purrdf_hash::hex::{decode, decode_32};
 
@@ -2898,6 +2899,30 @@ fn binding_source_plans_require_complete_and_authorized_evidence() {
                 .iter()
                 .map(|location| [location[0].as_u64().unwrap(), location[1].as_u64().unwrap()]))
         );
+    }
+
+    // Both source bindings name the blob. The unresolved second binding
+    // remains a candidate even when the same digest is tested under a different tag.
+    let digest = ValueName::of(b"kayak").digest;
+    let referent_cases: &[(Referent, &[[u64; 2]])] = &[
+        (Referent::Blob(digest), &[[5, 0], [5, 1]]),
+        (Referent::Frame(digest), &[[5, 1]]),
+        (Referent::State(digest), &[[5, 1]]),
+    ];
+    for (referent, locations) in referent_cases {
+        let plan = trusted
+            .select(
+                index,
+                audience,
+                BindingSourceProbe::Referent(referent),
+                payload_bytes,
+                locations.len() as u64,
+            )
+            .unwrap();
+        assert_eq!(plan.decision, SourceDecision::Restrict);
+        assert_eq!(plan.locations.as_slice(), *locations);
+        assert_eq!(plan.index_id, Some(identifier));
+        assert_eq!(plan.signer, Some(key_id));
     }
 
     let sealed_case = named("sealed-prefix");
