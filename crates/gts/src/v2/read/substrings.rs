@@ -299,6 +299,14 @@ impl<'a> WholeSubstringRead<'a> {
         Ok(checked)
     }
 
+    #[cfg(test)]
+    pub(in crate::v2) fn verified_index_items(&self) -> Vec<u64> {
+        self.occurrences
+            .iter()
+            .filter_map(|unit| unit.index.as_ref().map(|index| index.position + 1))
+            .collect()
+    }
+
     /// List the verified clear unit occurrences for the authorized audience.
     pub fn occurrences(&self, audience: &[u8]) -> impl Iterator<Item = SubstringTarget> + '_ {
         let allowed = audience == self.audience;
@@ -686,10 +694,16 @@ impl BodyLocation {
         blobs: &'b [VerifiedBlob<'_>],
         retained_units: &'b [Cow<'_, [u8]>],
     ) -> Option<&'b [u8]> {
-        match self {
+        let bytes = match self {
             Self::Blob(index) => blobs.get(index).map(|blob| blob.bytes.as_ref()),
             Self::Retained(index) => retained_units.get(index).map(Cow::as_ref),
+        };
+        #[cfg(test)]
+        if let Some(body) = bytes {
+            let counter = &crate::v2::frame::BODY_BYTES;
+            counter.set(counter.get() + body.len() as u64);
         }
+        bytes
     }
 }
 

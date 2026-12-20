@@ -576,28 +576,30 @@ miri: ## Check SmallVec storage and BLAKE3 streaming under Miri (own lane, NOT p
 
 # The supplier checker authenticates every input of each selected entry.
 .PHONY: gts-v2-forward
-gts-v2-forward: ## Compare the pinned P7 forward work and prefix jobs.
+gts-v2-forward: ## Compare the pinned forward, index, reference and locator jobs.
 	@set -eu; \
 	: "$${GTS:?set GTS to the pinned supplier checkout}" "$${OUT:?set OUT to a new output directory}"; \
 	mkdir "$$OUT"; \
 	export PURRDF_GTS_QUALIFICATION_VECTORS="$$GTS/vectors/v2"; \
 	checker="$$GTS/scripts/check_v2_conformance.py"; \
-	for group in work prefix; do \
+	for group in work prefix indexed; do \
 		case "$$group" in \
-			work) entries="budget-fragmentation pending-signature-budget"; module=qualification ;; \
-			prefix) entries="chunking end-declared every-prefix prefix-guarantee"; module=tests ;; \
+			work) entries="P7/stream-budget-fragmentation P7/stream-pending-signature-budget"; observer=qualification::registry_three_forward_work_observations ;; \
+			prefix) entries="P7/stream-chunking P7/stream-end-declared P7/stream-every-prefix P7/stream-prefix-guarantee"; observer=tests::registry_three_forward_prefix_observations ;; \
+			indexed) entries="P1/payload-reference P5/segment-summary P5/string-index P5/source-index P10/snapshot-publication/locator"; observer=qualification::registry_three_indexed_observations ;; \
 		esac; \
 		export PURRDF_GTS_QUALIFICATION_JOBS="$$OUT/$$group.jobs.jsonl"; \
 		export PURRDF_GTS_QUALIFICATION_OUTPUT="$$OUT/$$group.observed.jsonl"; \
 		for name in $$entries; do \
-			python3 -B "$$checker" --scope current --entry "P7/stream-$$name.json" --list >> "$$PURRDF_GTS_QUALIFICATION_JOBS"; \
+			python3 -B "$$checker" --scope current --entry "$$name.json" --list >> "$$PURRDF_GTS_QUALIFICATION_JOBS"; \
 		done; \
 		cargo test --locked -p purrdf-gts --lib -- --exact --ignored \
-			"v2::forward::session::$${module}::registry_three_forward_$${group}_observations"; \
+			"v2::forward::session::$$observer"; \
 		for name in $$entries; do \
-			entry="P7/stream-$$name.json"; \
-			jq -ec --arg prefix "$$entry#" 'select(.id | startswith($$prefix))' "$$PURRDF_GTS_QUALIFICATION_OUTPUT" > "$$OUT/$$name.jsonl"; \
-			python3 -B "$$checker" --scope current --entry "$$entry" --compare "$$OUT/$$name.jsonl"; \
+			entry="$$name.json"; \
+			rows="$$OUT/$${name##*/}.jsonl"; \
+			jq -ec --arg prefix "$$entry#" 'select(.id | startswith($$prefix))' "$$PURRDF_GTS_QUALIFICATION_OUTPUT" > "$$rows"; \
+			python3 -B "$$checker" --scope current --entry "$$entry" --compare "$$rows"; \
 		done; \
 	done
 

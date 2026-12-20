@@ -539,7 +539,9 @@ impl io::Write for SuppressionTupleBytes {
     }
 }
 
-fn suppression_key(entry: &Suppression<[u8; DIGEST_LENGTH]>) -> [u8; DIGEST_LENGTH] {
+pub(in crate::v2) fn suppression_key(
+    entry: &Suppression<[u8; DIGEST_LENGTH]>,
+) -> [u8; DIGEST_LENGTH] {
     let mut sink = Tuple(Sha256::new());
     // The sink never fails.
     let _ = write_suppression_tuple(&mut sink, entry, |sink, digest| {

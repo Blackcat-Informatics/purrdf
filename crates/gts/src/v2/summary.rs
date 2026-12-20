@@ -43,6 +43,8 @@ pub(super) use evidence::authorize_prefixes;
 pub(super) use evidence::{EvidenceEntries, MembershipPayload};
 pub use evidence::{SummaryEvidence, SummaryPlan, SummarySelection, SummaryTest, select_summaries};
 pub use filter::{MembershipFilter, TermKey, TermKeyForm};
+#[cfg(test)]
+pub(super) use source_compare::suppression_key;
 pub(super) use source_compare::{
     AdjacencyKey, Mark, ParentCapture, ParentDefinition, Source, SourceKey, StatementKey,
     claim as source_claim, compare_source_index_with_parents, component_source_key,

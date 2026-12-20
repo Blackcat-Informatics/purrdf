@@ -487,11 +487,14 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts
-            vectors/v2/P7
+            vectors/v2/P1
+            vectors/v2/P5
             vectors/v2/P6
+            vectors/v2/P7
+            vectors/v2/P10
             docs/v2
 
-      - name: Compare GTS forward reads with the supplier corpus
+      - name: Compare GTS reads and index operations with the supplier corpus
         if: matrix.shard == 'lib'
         run: make gts-v2-forward GTS="$GITHUB_WORKSPACE/.stage/gts-supplier" OUT="$RUNNER_TEMP/gts-forward"
 

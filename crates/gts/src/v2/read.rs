@@ -3092,7 +3092,20 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             cryptographic_units: self.cryptographic_initial - self.cryptographic.remaining(),
             ..WholeReadCharge::default()
         };
-        if observations_complete && offset == self.bytes.len() && self.graph.framing_tail.is_none()
+        let selection = !self.graph.summaries.is_empty()
+            || self.graph.summary_rows.is_some()
+            || self.graph.substrings.is_some()
+            || self.graph.source_indexes.is_some();
+        if observations_complete
+            && offset == self.bytes.len()
+            && self.graph.framing_tail.is_none()
+            && (!selection
+                || (self.graph.skipped_segments.is_empty()
+                    && self
+                        .graph
+                        .readable_openers
+                        .iter()
+                        .all(|(_, _, state)| state.current())))
         {
             // Both records are retained as each settled frame is delivered.
             // A held frame is delivered before its witness and an opener

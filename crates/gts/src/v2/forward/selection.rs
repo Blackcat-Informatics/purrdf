@@ -377,10 +377,12 @@ pub(super) struct SettledSelection {
     pub(super) segments: Vec<SummarySegment>,
     pub(super) frames: Vec<SelectionRecord>,
     parent_bytes: u64,
+    noncurrent_opener: bool,
 }
 
 impl SettledSelection {
     fn opener(&mut self, opener: SegmentOpener) -> Result<(), ReadFailure> {
+        self.noncurrent_opener |= !opener.state.current();
         if let Some(prior) = self.segments.last_mut() {
             prior.end = match opener.preceding_damage {
                 Some(Tail::Torn { offset, .. }) => offset,
@@ -629,7 +631,11 @@ impl SettledSelection {
         output.capture_selection(capture);
         let point = stream.observe_end_with(&mut output)?.point;
         admission?;
-        if !point.end || point.position != bytes.len() as u64 || point.tail.is_some() {
+        if selection.noncurrent_opener
+            || !point.end
+            || point.position != bytes.len() as u64
+            || point.tail.is_some()
+        {
             return Ok(Self::default());
         }
         if let Some(last) = selection.segments.last_mut() {

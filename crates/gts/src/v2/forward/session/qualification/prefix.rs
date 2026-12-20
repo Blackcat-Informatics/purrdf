@@ -16,12 +16,16 @@ pub(super) fn uint(value: &cbor::Value) -> u64 {
         .expect("P7 record unsigned integer")
 }
 
-fn optional_uint(value: &cbor::Value) -> Json {
+pub(super) fn optional(value: &cbor::Value) -> Option<u64> {
     match array(value) {
-        [tag] if uint(tag) == 1 => Json::Null,
-        [tag, value] if uint(tag) == 2 => Json::from(uint(value)),
+        [tag] if uint(tag) == 1 => None,
+        [tag, value] if uint(tag) == 2 => Some(uint(value)),
         other => panic!("unsupported P7 unsigned option: {other:?}"),
     }
+}
+
+fn optional_uint(value: &cbor::Value) -> Json {
+    optional(value).map_or(Json::Null, Json::from)
 }
 
 fn finding(value: &cbor::Value) -> Json {
@@ -58,7 +62,7 @@ fn finding(value: &cbor::Value) -> Json {
     };
     Json::array([
         Json::from(name),
-        match optional_uint(reason).as_u64() {
+        match optional(reason) {
             None => Json::Null,
             Some(code) => Json::from(match code {
                 4 => "wrong_type",

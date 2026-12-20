@@ -1544,6 +1544,32 @@ fn selection_follows_the_frozen_plans() {
         if label == "attested" {
             let truncated = forward(&file[..file.len() - 1]);
             assert!(truncated.summaries().is_empty(), "{label}");
+
+            // A verified prefix cannot authorize exclusions for a file with
+            // a noncurrent opener, even when the last segment is empty.
+            for registry in [3, 4] {
+                let mut tail = FRAME_HEAD;
+                tail[3] = registry;
+                let joined = [file, &tail].concat();
+                let whole = graph_with_fixture_key(&joined, true, ReadCapacity::default());
+                let [prefix] = whole.summaries() else {
+                    panic!("prefix summary")
+                };
+                let checked = SummaryRead::read_forward(
+                    &joined,
+                    NonZeroUsize::MIN,
+                    ReadLimits::default(),
+                    inputs(),
+                )
+                .unwrap();
+                if registry == 3 {
+                    assert_eq!(prefix.select(&test).unwrap(), expected);
+                    assert_eq!(checked.summaries()[0].select(&test).unwrap(), expected);
+                } else {
+                    assert_eq!(prefix.select(&test).unwrap(), SummaryPlan::FULL_SCAN);
+                    assert!(checked.summaries().is_empty());
+                }
+            }
         }
         run += 1;
     }
@@ -2833,19 +2859,29 @@ fn a_string_index_decided_at_the_end_of_the_input_is_compared() {
     assert_eq!(contradicted, Some(SummaryClaim::Contradicted));
 }
 
-/// The complete frozen compressed pack exposes the verified first chunk as
+/// A compressed pack exposes the verified first chunk as
 /// an exact unit without creating a blob declaration for it.
 #[test]
-fn whole_substrings_scan_the_frozen_compressed_chunk() {
+fn whole_substrings_scan_a_compressed_chunk() {
     use purrdf_gts::v2::{
-        ReadLimits, SignatureInputs, SubstringCoverage, SubstringTarget, ValueName,
-        WholeSubstringRead,
+        FrameCompression, PackMember, ReadLimits, SignatureInputs, SubstringCoverage,
+        SubstringTarget, ValueName, WholeSubstringRead,
     };
 
-    let file = include_bytes!("fixtures/v2/P4/pack-compressed.one-frame.bin");
+    let mut chunk = [0_u8; 1024];
+    chunk[..3].copy_from_slice(b"abc");
+    let mut writer = writer(0).compressed(FrameCompression::level(3).unwrap());
+    writer
+        .add_pack(
+            &[PackMember::Chunk(&chunk)],
+            NonZeroUsize::new(chunk.len()).unwrap(),
+        )
+        .unwrap();
+    writer.add_commit().unwrap();
+    let file = writer.into_inner();
     let audience = b"attachments";
     let checked = WholeSubstringRead::read(
-        file,
+        &file,
         ReadLimits::default(),
         &SignatureInputs::default(),
         audience,
@@ -2855,7 +2891,7 @@ fn whole_substrings_scan_the_frozen_compressed_chunk() {
         segment: 0,
         position: 0,
         member: Some(0),
-        name: ValueName::of(b"abc"),
+        name: ValueName::of(&chunk),
     };
     let mut offsets = Vec::new();
     let found = checked
@@ -2866,7 +2902,12 @@ fn whole_substrings_scan_the_frozen_compressed_chunk() {
         purrdf_gts::v2::SubstringDecision::Unknown
     );
     assert_eq!(found.plan.index_id, None);
-    assert_eq!(found.coverage, SubstringCoverage::Scanned { body_bytes: 3 });
+    assert_eq!(
+        found.coverage,
+        SubstringCoverage::Scanned {
+            body_bytes: chunk.len() as u64
+        }
+    );
     assert_eq!(offsets, [0]);
     assert!(checked.occurrences(audience).any(|unit| unit == target));
 }

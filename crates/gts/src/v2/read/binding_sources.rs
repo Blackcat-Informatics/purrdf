@@ -507,3 +507,58 @@ pub(in crate::v2) fn authorize(entries: &mut [SourceEvidence<'_>], signatures: &
         signatures,
     );
 }
+
+// The supplier's selection requests carry the term digests after substitution.
+// Keep this representation internal. Public probes start with admitted terms.
+#[cfg(test)]
+impl<'a> SourceIndexRead<'a> {
+    pub(in crate::v2) fn observed(
+        access: &str,
+        bytes: &'a [u8],
+        limits: ReadLimits,
+        signatures: SignatureInputs<'_>,
+        audience: &'a [u8],
+        family: SourceIndexFamily,
+    ) -> Self {
+        match access {
+            "whole" => Self::read(bytes, limits, &signatures, None, audience, family).unwrap(),
+            "forward" => crate::v2::forward::selection::read_source_indexes(
+                bytes,
+                NonZeroUsize::MIN,
+                limits,
+                signatures,
+                None,
+                audience,
+                family,
+            )
+            .unwrap(),
+            _ => panic!("unsupported source index access {access}"),
+        }
+    }
+
+    pub(in crate::v2) fn admitted_items(&self) -> impl Iterator<Item = (u64, bool)> + '_ {
+        self.entries
+            .iter()
+            .map(|e| (e.index.position + 1, e.verified.is_some()))
+    }
+
+    pub(in crate::v2) fn probe_key(
+        &self,
+        audience: &[u8],
+        item: u64,
+        payload_limit: u64,
+        location_limit: u64,
+        key: SourceKey,
+    ) -> SourcePlan {
+        let index = self
+            .entries
+            .iter()
+            .find(|e| e.index.position + 1 == item)
+            .expect("admitted index")
+            .index;
+        self.select(index, audience, payload_limit, location_limit, |_, _| {
+            Ok(Some(key))
+        })
+        .unwrap()
+    }
+}

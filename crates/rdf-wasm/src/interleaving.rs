@@ -91,6 +91,12 @@ pub const LEDGER: &[ThreadLocal] = &[
         reason: TEST_ONLY,
     },
     ThreadLocal {
+        file: "crates/gts/src/v2/frame.rs",
+        name: "BODY_BYTES",
+        safety: Safety::NotCompiledIn,
+        reason: TEST_ONLY,
+    },
+    ThreadLocal {
         file: "crates/gts/src/v2/header/resync.rs",
         name: "MARKER_STEPS",
         safety: Safety::NotCompiledIn,

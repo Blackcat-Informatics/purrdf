@@ -443,6 +443,10 @@ impl<'a> FrameEnvelope<'a> {
     #[must_use]
     pub fn field(&self, field: FrameField) -> &'a [u8] {
         let index = field as usize;
+        #[cfg(test)]
+        if matches!(field, FrameField::Payload) {
+            BODY_BYTES.set(BODY_BYTES.get() + self.field_length(field));
+        }
         &self.bytes[self.ends[index - 1]..self.ends[index]]
     }
 
@@ -1040,4 +1044,9 @@ fn working_failure(kind: FrameType, failure: &super::working::Working) -> ReadFa
             })
         }
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static BODY_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }

@@ -10,13 +10,13 @@ import pytest
 
 def test_whole_substring_batch_preserves_targets_and_typed_limits():
     root = Path(__file__).resolve().parents[3]
-    image = (root / "crates/gts/tests/fixtures/v2/P5/parity-base.bin").read_bytes()
+    image = (root / "crates/gts/tests/fixtures/v2/P5/string-index.plain.bin").read_bytes()
     digest = bytes.fromhex(
-        "768d616e09d0ebde2228f7a5611507825fe8c0b8468dc65fbc7195129d8093bf"
+        "b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a3"
     )
-    first = (0, 0, None, digest, 38)
-    missing = (0, (1 << 64) - 1, None, digest, 38)
-    requests = ((first, b"blob", 2), (missing, b"F", 0))
+    first = (0, 0, None, digest, 5)
+    missing = (0, (1 << 64) - 1, None, digest, 5)
+    requests = ((first, b"yak", 0), (missing, b"F", 0))
     limits = purrdf.GtsReadLimits(encoded_input_bytes=len(image))
     result, absent = purrdf.gts.probe_gts_substrings(
         image, b"audience", requests, read_limits=limits, max_requests=2, max_matches=1
@@ -27,8 +27,8 @@ def test_whole_substring_batch_preserves_targets_and_typed_limits():
         "index_id": None,
         "signer": None,
         "coverage": "scanned",
-        "body_bytes": 38,
-        "matches": [8],
+        "body_bytes": 5,
+        "matches": [2],
     }
     assert absent["target"] == missing
     assert absent["coverage"] == "incomplete"
@@ -48,9 +48,9 @@ def test_whole_substring_batch_preserves_targets_and_typed_limits():
         def __iter__(self):
             raise AssertionError("oversized digests must be refused before iteration")
 
-    bad_target = (0, 0, None, OversizedDigest(digest + b"\0"), 38)
+    bad_target = (0, 0, None, OversizedDigest(digest + b"\0"), 5)
     with pytest.raises(ValueError, match="expected a sequence of length 32"):
         purrdf.probe_gts_substrings(
-            b"", b"audience", ((bad_target, b"blob", 2),),
+            b"", b"audience", ((bad_target, b"yak", 0),),
             read_limits=limits, max_requests=1, max_matches=0,
         )
