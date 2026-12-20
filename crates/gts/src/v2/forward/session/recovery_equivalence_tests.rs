@@ -90,6 +90,8 @@ fn a_later_loss_can_recover_before_and_after_a_projected_opener() {
                 );
                 stream.read_failed(7);
                 assert_eq!(projected_resync_offsets(&stream, false), live);
+                let observed = stream.observe_end(&mut |_| {}).unwrap().point;
+                assert_eq!(observed.damage_before_failure, None, "{prefix:?}");
                 assert_eq!(stream.context.payload.charged(), 0);
             }
         }
@@ -129,6 +131,74 @@ fn a_passing_witness_is_scanned_only_for_the_next_loss() {
             projected_resync_offsets(&stream, true),
             Vec::from_iter(expected)
         );
+    }
+}
+
+/// A broken identifier can heal only while its witness survives. Both
+/// frames consume decoded credit before scanning the failing witness.
+#[test]
+fn a_held_witness_pays_for_its_payload_before_recovery_decides_healing() {
+    let file = |place| {
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer.add_blob(b"x", None).unwrap();
+        let opener = rebased_resync(place);
+        writer.add_blob(&opener, None).unwrap();
+        let mut bytes = writer.into_inner();
+        let start = Item::first(&bytes).unwrap().unwrap().bytes().len();
+        let length = Item::first(&bytes[start..]).unwrap().unwrap().bytes().len();
+        bytes[start + length - 2] ^= 1;
+        assert_eq!(bytes.pop(), Some(0x80));
+        bytes.extend([0x81, 0]);
+        bytes.insert(start, 0);
+        let offset = bytes
+            .windows(opener.len())
+            .position(|w| w == opener)
+            .unwrap();
+        (bytes, offset as u64, opener.len() as u64)
+    };
+    let (_, place, _) = file(300);
+    let (bytes, actual, length) = file(place);
+    assert_eq!(place, actual);
+    let exact = 1 + length + crate::v2::RESYNC_MAX_BYTES as u64;
+    for (credit, link) in [(exact - 1, LinkState::Healed), (exact, LinkState::Broken)] {
+        let mut limits = ReadCapacity::default();
+        limits.payload.decoded_bytes_per_read = credit;
+        let crate::v2::ReadGraph::Second(whole) = crate::v2::read(&bytes, limits).unwrap() else {
+            panic!()
+        };
+        let expected = (credit == exact).then_some(place);
+        assert_eq!(
+            whole.resynchronizations.first().map(|r| r.offset as u64),
+            expected
+        );
+        for width in [1, bytes.len()] {
+            let mut stream = Stream::new(limits);
+            for chunk in bytes.chunks(width) {
+                stream.feed(chunk, |_| {}).unwrap();
+            }
+            let mut first = None;
+            let observed = stream
+                .observe_end(&mut |frame| {
+                    if frame.segment == 0 && frame.position == 2 {
+                        first = Some(frame.checks.link);
+                    }
+                })
+                .unwrap();
+            assert_eq!(
+                projected_resync_offsets(&stream, true),
+                Vec::from_iter(expected)
+            );
+            assert_eq!(first, Some(link));
+            if credit < exact {
+                assert_eq!(
+                    observed.recovery,
+                    Some(RecoveryFinding::Capacity {
+                        offset: place,
+                        count: exact
+                    })
+                );
+            }
+        }
     }
 }
 
@@ -261,7 +331,13 @@ fn adjacent_losses_bound_observation_marker_work() {
     // The embedded resync claims a different offset. Its presence does
     // not create frame work at any subsequent item boundary.
     let misplaced = purrdf_lex::cbor::encode(&purrdf_lex::cbor::Value::Bytes(rebased_resync(0)));
-    for passing in [&[][..], &[0x82, 4, 0x80], &header, &misplaced] {
+    for passing in [
+        &[][..],
+        &[0x82, 4, 0x80],
+        &header,
+        &misplaced,
+        &[0x44, 0x8b, 2, 0x8b, 5],
+    ] {
         let mut bytes = header.clone();
         bytes.push(0);
         bytes.extend_from_slice(passing);

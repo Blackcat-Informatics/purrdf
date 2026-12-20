@@ -16,6 +16,7 @@ impl<'a> EndOutput<'a> {
             end,
             declared: false,
             spent: None,
+            work_from: None,
         }
     }
 
@@ -31,6 +32,7 @@ impl<'a> EndOutput<'a> {
             end: self.end,
             declared: self.declared,
             spent: None,
+            work_from: None,
         }
     }
 

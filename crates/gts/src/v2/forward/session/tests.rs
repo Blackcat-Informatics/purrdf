@@ -770,6 +770,41 @@ fn a_healed_frame_charges_each_subject_of_its_signature_record_once() {
         .unwrap();
     assert!(forward(whole + 68).is_ok());
     assert!(forward(whole + 67).is_err());
+
+    // A complete loss holds both the pending commit and its healer.
+    // One feed across both boundaries must still pay for both subjects.
+    let header = Item::first(&bytes).unwrap().unwrap().bytes().len();
+    bytes.insert(header, 0);
+    for width in [bytes.len(), 1] {
+        for credit in [whole + 67, whole + 68] {
+            let mut stream = Stream::with_work(
+                ReadCapacity::default(),
+                ReadWork {
+                    cryptographic_units: credit,
+                    ..ReadWork::default()
+                },
+                inputs(),
+                None,
+            );
+            let result = bytes
+                .chunks(width)
+                .try_for_each(|chunk| stream.feed(chunk, |_| {}));
+            if credit == whole + 67 {
+                assert!(matches!(result, Err(ReadFailure::Stopped(stop))
+                    if stop == crate::v2::ReadStop::budget(crate::v2::StageTag::SignatureVerification)));
+            } else {
+                result.unwrap();
+                assert_eq!(stream.context.work.credit().remaining(), 0);
+                let mut healed = false;
+                stream
+                    .observe_end(&mut |frame| {
+                        healed |= frame.position == 3 && frame.checks.link == LinkState::Healed;
+                    })
+                    .unwrap();
+                assert!(healed);
+            }
+        }
+    }
 }
 
 /// A frame with a damaged stored identifier is held until the next frame

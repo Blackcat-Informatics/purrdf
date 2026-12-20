@@ -4,11 +4,11 @@
 //! Recovery across losses retained at a stream observation.
 
 use super::{
-    CompleteRun, EndBudgets, EndChain, EndEvent, EndExtent, EndOutput, EndRecovery, Event, Header,
-    Item, ItemKind, KeptItem, KeptPrefix, MalformedReason, PayloadBudget, ReadFailure,
-    RecordHasher, RecoveryFinding, ResyncReach, Resynchronization, ScanError,
-    SegmentRecoveryRefusal, Stream, Tail, observed_item, opaque_classification, projection_suffix,
-    recovery_damage, scan_result_run,
+    CompleteRun, EndBudgets, EndChain, EndEvent, EndExtent, EndOutput, EndRecovery, Event,
+    FrameEnvelope, Header, Item, ItemKind, KeptItem, KeptPrefix, LinkCheck, LinkState,
+    MalformedReason, PayloadBudget, PendingPayload, ReadFailure, RecordHasher, RecoveryFinding,
+    ResyncReach, Resynchronization, ScanError, SegmentRecoveryRefusal, Stream, Tail, observed_item,
+    opaque_classification, projection_suffix, recovery_damage, scan_result_run,
 };
 use std::sync::Arc;
 
@@ -226,6 +226,12 @@ impl Stream<'_> {
                     &mut projection.context.payload.clone(),
                     output,
                 )?;
+                if output.work_from.is_none() {
+                    output.work_from = Some(projection.previous.as_ref().map_or_else(
+                        || projection.input.prefix.start(),
+                        |item| item.prefix.start(),
+                    ));
+                }
                 if output.spent.is_none() {
                     output.spent = Some(projection.context.work.credit().spent()?);
                 }
@@ -299,6 +305,15 @@ struct HeldWalk<'a> {
     position: u64,
 }
 
+/// A healed link stays provisional until the following frame survives
+/// recovery. Its payload has already consumed its share of decoded credit.
+struct Healing<'a> {
+    frame: FrameEnvelope<'a>,
+    link: LinkCheck,
+    extent: EndExtent<'a>,
+    payload: PendingPayload,
+}
+
 impl Stream<'_> {
     pub(super) fn retain_held<'a>(
         &'a self,
@@ -325,24 +340,61 @@ impl Stream<'_> {
         let mut boundary = loss.run.last_complete_boundary();
         let mut replay = None;
         let mut stop = self.stop;
+        let mut healing: Option<Healing<'_>> = None;
         loop {
             let rest = walk.rest()?;
             let (item, malformed) = observed_item(rest)?;
             let next = match item {
-                Some(current) => observed_item(&rest[current.bytes().len()..])?.0,
-                None => None,
+                Some(current) if healing.is_none() => {
+                    observed_item(&rest[current.bytes().len()..])?.0
+                }
+                _ => None,
             };
             let witness = next
                 .map(Item::frame)
                 .transpose()
                 .map_err(ReadFailure::Framing)?
                 .flatten();
-            let links = scope.as_ref().map(|s| (s.registry, s.chain.head()));
-            let passes = match item {
-                Some(current) => current
+            let envelope = item
+                .map(Item::frame)
+                .transpose()
+                .map_err(ReadFailure::Framing)?
+                .flatten();
+            let mut prepared = None;
+            let mut provisional = None;
+            let passes = if let (Some(frame), Some(chain)) = (envelope, scope.as_ref()) {
+                let head = healing
+                    .as_ref()
+                    .and_then(|held| held.link.effective_identifier.as_ref())
+                    .unwrap_or_else(|| chain.chain.head());
+                let wire = frame.check_wire(head, witness.as_ref(), chain.registry);
+                let framed = wire.passes_framing();
+                if framed && wire.link.state == LinkState::Healed {
+                    provisional = Some(wire.link);
+                }
+                // P1 §6.7 step 4 charges the failing frame before the
+                // candidate, even if recovery discards that frame.
+                if !framed || provisional.is_some() {
+                    let ordinal = chain.chain.next_ordinary() + u64::from(healing.is_some());
+                    let targets = chain
+                        .direct
+                        .layered(chain.base_direct, ordinal)
+                        .with_spool(budget.payload_mode.spool());
+                    let payload = budget.payload_mode.checked(frame.check_payload_with(
+                        wire.payload,
+                        budget.payload,
+                        &targets,
+                    ))?;
+                    prepared = Some(PendingPayload::save(payload));
+                }
+                framed
+            } else if let Some(current) = item {
+                let links = scope.as_ref().map(|s| (s.registry, s.chain.head()));
+                current
                     .passes_framing_test(links, witness.as_ref())
-                    .map_err(ReadFailure::Framing)?,
-                None => false,
+                    .map_err(ReadFailure::Framing)?
+            } else {
+                false
             };
             let mut recovery = None;
             let mut current = item;
@@ -387,6 +439,10 @@ impl Stream<'_> {
                         observation.recovery.get_or_insert(finding);
                         recovery = Some(finding);
                         current = Some(opener);
+                        // The opener accounts for damage before it. Only
+                        // a refusal or damage after it can precede a later
+                        // failed source request.
+                        point.damage_before_failure = None;
                         // P1 counts the delimited lookahead even when the
                         // resync supersedes it. Count the opener once, then
                         // delimit the bytes after it under the remaining limit.
@@ -456,7 +512,33 @@ impl Stream<'_> {
                     Err(ScanError::Frame(cause)) => return Err(ReadFailure::Framing(cause)),
                 }
             }
+            if let (Some(held), Some(chain)) = (healing.take(), scope.as_mut()) {
+                let link = if recovery.is_some() {
+                    held.frame
+                        .check_link(chain.chain.head(), None, chain.registry)
+                } else {
+                    held.link
+                };
+                point.left_out += chain.retain(
+                    held.frame,
+                    link,
+                    Some(&held.payload),
+                    budget,
+                    &self.context.signatures,
+                    held.extent,
+                )?;
+            }
             let Some(current) = current else {
+                if replay.is_some()
+                    && matches!(stop, Some(Tail::ReadFailed { .. }))
+                    && malformed
+                    && point.damage_before_failure.is_none()
+                {
+                    point.damage_before_failure = Some(Tail::Undelimitable {
+                        offset: walk.offset,
+                        length: rest.len() as u64,
+                    });
+                }
                 if (point.end || replay.is_some()) && stop.is_none() {
                     let length = rest.len() as u64;
                     let offset = walk.offset;
@@ -476,29 +558,30 @@ impl Stream<'_> {
                 bytes: Some(current.bytes()),
                 staged: None,
             };
-            let envelope = current.frame().map_err(ReadFailure::Framing)?;
-            let healed = envelope
-                .as_ref()
-                .zip(links)
-                .is_some_and(|(frame, (registry, head))| {
-                    frame.check_link(head, witness.as_ref(), registry).state
-                        == super::LinkState::Healed
-                });
             let ordinal = *next_ordinal;
-            point.left_out += self.retain_end_item(
-                (scope, next_ordinal),
-                (current, envelope),
-                witness.as_ref(),
-                None,
-                budget,
-                (extent, &walk.past, recovery),
-            )?;
+            if let (Some(link), Some(frame)) = (provisional, envelope) {
+                healing = Some(Healing {
+                    frame,
+                    link,
+                    extent,
+                    payload: prepared.ok_or(ReadFailure::MissingContent)?,
+                });
+            } else {
+                point.left_out += self.retain_end_item(
+                    (scope, next_ordinal),
+                    (current, if recovery.is_some() { None } else { envelope }),
+                    witness.as_ref(),
+                    prepared.as_ref(),
+                    budget,
+                    (extent, &walk.past, recovery),
+                )?;
+            }
             walk.position = if ordinal == *next_ordinal {
                 walk.position + 1
             } else {
                 1
             };
-            walk.prior = (passes && !healed).then(|| {
+            walk.prior = (passes && healing.is_none()).then(|| {
                 let mut past = walk.past.clone();
                 past.update(&current.bytes()[..1]);
                 (&current.bytes()[1..], past)
@@ -509,6 +592,12 @@ impl Stream<'_> {
                 boundary = walk.offset;
             }
         }
+        // Only the preceding passing item and the unfinished suffix
+        // can expose further frames when the next input arrives.
+        budget.output.work_from = Some(
+            walk.prior
+                .map_or(walk.offset, |(prior, _)| walk.offset - prior.len() as u64),
+        );
         point.segment_end =
             (*next_ordinal != 0).then(|| super::segment_end_at(point.tail, boundary));
         Ok(())

@@ -23,7 +23,7 @@ const PATTERN: &[u8; 20] = &[
     0x9b, 0xff, 0x87, 0x92,
 ];
 
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(in crate::v2) struct ResyncMarker {
     matched: usize,
 }
@@ -41,7 +41,7 @@ impl ResyncMarker {
 
     pub(in crate::v2) const BYTES: &'static [u8; 20] = PATTERN;
 
-    pub(in crate::v2) const fn prefix_len(&self) -> usize {
+    pub(in crate::v2) const fn prefix_len(self) -> usize {
         self.matched
     }
 

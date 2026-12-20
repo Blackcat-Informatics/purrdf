@@ -31,10 +31,11 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   further bytes after the marker decision. Adjacent failures without
   candidates cost their own bytes plus one lookahead. When framing stays
   fixed, only a new frame can add cryptographic work at a later boundary.
-  The live credit check tracks possible two-byte frame and resync prefixes
-  across the shared window. Without a possible frame, a marker alone
-  cannot cause a cryptographic debit. If both prefixes occur, check the
-  projected result because recovery can change the frame boundaries.
+  The live credit check processes each complete item boundary even
+  when one feed crosses several. It records the last possible frame
+  start and complete resync marker across the shared window. A marker
+  can expose a frame in the preceding passing item or the unfinished
+  suffix. The last projection supplies the start of that range.
   A live observation scans eligible complete items and undelimitable
   regions as it retains each item. It carries the current segment, links
   and decoded charges through intervening headers and frames. A subsequent

@@ -297,6 +297,23 @@ impl CompleteRun {
     /// complete items consumed before the stop and no byte of the failing
     /// item, so the caller retains exactly the bytes the run has moved past.
     pub(super) fn advance(&mut self, bytes: &[u8]) -> (usize, Result<(), StructuralError>) {
+        self.advance_until(bytes, false)
+    }
+
+    /// A live stream must apply P7 work at every complete item, even
+    /// when a single input buffer crosses several item boundaries.
+    pub(super) fn advance_boundary(
+        &mut self,
+        bytes: &[u8],
+    ) -> (usize, Result<(), StructuralError>) {
+        self.advance_until(bytes, true)
+    }
+
+    fn advance_until(
+        &mut self,
+        bytes: &[u8],
+        single: bool,
+    ) -> (usize, Result<(), StructuralError>) {
         let mut taken = 0;
         let mut completed = 0;
         while taken < bytes.len() && self.decision(false) == RunDecision::Waiting {
@@ -333,6 +350,9 @@ impl CompleteRun {
             }
             self.first = false;
             self.remaining_items -= 1;
+            if single && completed != 0 {
+                break;
+            }
         }
         (taken, Ok(()))
     }

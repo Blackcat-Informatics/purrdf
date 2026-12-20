@@ -524,6 +524,9 @@ struct CompleteLoss {
     charged_boundary: Option<u64>,
     /// Possible frame and resync prefixes through the failed item.
     prefix: WorkPrefixes,
+    /// Earliest source position whose frame may still appear in the
+    /// projected result at the next logical item boundary.
+    work_from: u64,
 }
 
 /// Only frames incur cryptographic work after key admission. A resync
@@ -533,25 +536,42 @@ struct CompleteLoss {
 struct WorkPrefixes {
     frame: Option<u64>,
     resync: Option<u64>,
+    marker: crate::v2::header::ResyncMarker,
 }
 
 impl WorkPrefixes {
     fn extend(&mut self, offset: u64, bytes: &[u8]) {
-        use crate::v2::{FRAME_FIELDS, FRAME_KIND, header::ResyncMarker};
+        use crate::v2::{FRAME_KIND, header::ResyncMarker};
 
-        let frame = [0x80 + FRAME_FIELDS as u8, FRAME_KIND as u8];
-        for (i, pair) in bytes.windows(2).enumerate() {
-            if pair == frame {
-                self.frame = Some(offset + i as u64);
-            } else if pair == &ResyncMarker::BYTES[..2] {
-                self.resync = Some(offset + i as u64);
+        for (i, &byte) in bytes.iter().enumerate() {
+            let matched = self.marker.prefix_len();
+            if matched == 0 && byte != ResyncMarker::BYTES[0] {
+                continue;
+            }
+            // The two arrays have the same canonical eleven-field head.
+            let at = offset + i as u64;
+            if matched == 1 && byte == FRAME_KIND as u8 {
+                self.frame = Some(at - 1);
+            }
+            if self.marker.advance(byte) {
+                self.resync = Some(at - matched as u64);
             }
         }
     }
 
-    fn bridge(&mut self, at: u64, left: &[u8], right: &[u8]) {
-        if let (Some(&last), Some(&first)) = (left.last(), right.first()) {
-            self.extend(at - 1, &[last, first]);
+    /// Only the marker that started before the held suffix can cross
+    /// this split. The shared window checks starts within the suffix.
+    fn bridge(&mut self, at: u64, held: &[u8]) {
+        use crate::v2::{FRAME_KIND, header::ResyncMarker};
+
+        let matched = self.marker.prefix_len();
+        if matched != 0 {
+            if matched == 1 && held.first() == Some(&(FRAME_KIND as u8)) {
+                self.frame = Some(at - 1);
+            }
+            if held.starts_with(&ResyncMarker::BYTES[matched..]) {
+                self.resync = Some(at - matched as u64);
+            }
         }
     }
 }
@@ -577,10 +597,9 @@ impl HeldWindow {
             return 0;
         }
         let read = (self.through - start) as usize;
-        let skip = read.saturating_sub(1);
-        self.prefixes.extend(start + skip as u64, &held[skip..]);
+        self.prefixes.extend(self.through, &held[read..]);
         self.through = end;
-        (held.len() - skip) as u64
+        (held.len() - read) as u64
     }
 }
 
@@ -796,6 +815,7 @@ pub(super) struct EndOutput<'a> {
     /// What the projection of the point spent from a copy of the live
     /// credit, for a stream that adopts the projection.
     spent: Option<Spent>,
+    work_from: Option<u64>,
 }
 
 fn segment_progress(
@@ -2558,6 +2578,7 @@ impl<'keys> Stream<'keys> {
         if let Some(scope) = scope {
             scope.project_progress(&mut budget.output, None);
         }
+        output.work_from = budget.output.work_from;
         Ok(observation)
     }
 
@@ -2822,6 +2843,7 @@ impl<'keys> Stream<'keys> {
                     witness_span: None,
                     charged_boundary: None,
                     prefix: WorkPrefixes::default(),
+                    work_from: 0,
                 };
                 self.apply_complete_recovery(loss, start, at, recovered, emit)?;
                 Ok(true)
@@ -3842,7 +3864,6 @@ impl<'keys> Stream<'keys> {
         if previous.is_none() {
             let (start, before, _) = self.scan_prefix(failed, past, preceding, loss.previous_heals);
             prefix.extend(start, before);
-            prefix.bridge(failed.start(), before, failed.bytes());
             prefix.extend(failed.start(), failed.bytes());
         }
         let first = previous.is_none()
@@ -3850,7 +3871,7 @@ impl<'keys> Stream<'keys> {
                 || matches!(&loss.frame, FailedFrame::New(f) if f.item.frame().is_some()));
         let start = loss.held.start();
         if let Some(bytes) = loss.held.whole() {
-            prefix.bridge(start, failed.bytes(), bytes);
+            prefix.bridge(start, bytes);
         }
         let Some(loss) = &mut self.complete_loss else {
             return Ok(());
@@ -3869,8 +3890,18 @@ impl<'keys> Stream<'keys> {
         // heal its predecessor. A possible resync requires the full walk
         // whenever a frame could straddle that boundary.
         let charge = first
-            || frame.is_some_and(|at| at >= previous.unwrap_or(start))
-            || (resync && (prefix.frame.is_some() || frame.is_some()));
+            || previous
+                .unwrap_or(start)
+                .checked_sub(start)
+                .and_then(|offset| usize::try_from(offset).ok())
+                .and_then(|offset| held.get(offset..))
+                .is_some_and(|next| {
+                    Item::classify_prefix(next, NonZeroU64::MAX) == Ok(ItemKind::Frame)
+                })
+            || (resync
+                && frame
+                    .or(prefix.frame)
+                    .is_some_and(|at| at >= loss.work_from));
         self.count_recovery_steps(steps);
         if charge {
             self.charge_observation()?;
@@ -3886,7 +3917,13 @@ impl<'keys> Stream<'keys> {
         self.count_recovery_steps(walked);
         let mut discard = |_: EndEvent| {};
         let mut output = EndOutput::at_point(false, &mut discard);
-        self.observe_point_with(&mut output)?;
+        let observation = self.observe_point_with(&mut output)?;
+        if let Some(loss) = &mut self.complete_loss {
+            loss.work_from = output
+                .work_from
+                .or(observation.point.segment_end)
+                .unwrap_or_else(|| loss.run.last_complete_boundary());
+        }
         if let Some(spent) = output.spent.take() {
             self.context.work.resume(spent)?;
         }
@@ -3907,6 +3944,7 @@ impl<'keys> Stream<'keys> {
             witness_span: None,
             charged_boundary: None,
             prefix: WorkPrefixes::default(),
+            work_from: 0,
         }
     }
 
@@ -3926,7 +3964,7 @@ impl<'keys> Stream<'keys> {
             .complete_loss
             .as_mut()
             .expect("the complete run is holding input");
-        let (consumed, outcome) = loss.run.advance(bytes);
+        let (consumed, outcome) = loss.run.advance_boundary(bytes);
         // The first item at depth `NESTING_LIMIT + 1` ends the read at its
         // first byte, in a loss as in the live walk. The complete items the
         // run moved past before that item are retained and charged first.
