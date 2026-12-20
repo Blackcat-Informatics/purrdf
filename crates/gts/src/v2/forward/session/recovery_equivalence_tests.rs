@@ -179,11 +179,17 @@ fn recovery_depth_uses_the_item_containing_the_refused_byte() {
 fn a_recovered_suffix_keeps_the_failed_request_position() {
     let mut bytes = SegmentWriter::new(Vec::new()).unwrap().into_inner();
     bytes.extend([0, 0x59]);
-    let opener = rebased_resync(bytes.len() as u64 + 2);
+    let start = bytes.len() as u64 + 2;
+    let opener = rebased_resync(start);
+    // The first scan exposes a second candidate inside the next item.
+    // Once the suffix hits the limit no further scan may run (P7 §3.1).
+    let second = rebased_resync(start + opener.len() as u64 + 2);
     let depth = crate::v2::NESTING_LIMIT;
-    let length = u16::try_from(opener.len() + depth + 2).unwrap();
+    let length = u16::try_from(opener.len() + 2 + second.len() + depth + 2).unwrap();
     bytes.extend(length.to_be_bytes());
     bytes.extend(opener);
+    bytes.extend([0x58, u8::try_from(second.len()).unwrap()]);
+    bytes.extend(second);
     let boundary = bytes.len() as u64;
     bytes.extend(std::iter::repeat_n(0x81, depth));
     let refused = bytes.len() as u64;
@@ -191,12 +197,14 @@ fn a_recovered_suffix_keeps_the_failed_request_position() {
     let mut stream = Stream::new(ReadCapacity::default());
     stream.feed(&bytes, |_| {}).unwrap();
     let end = stream.end_point().unwrap();
+    assert_eq!(projected_resync_offsets(&stream, true), [start]);
     assert_eq!(end.position, refused + 1);
     assert_eq!(end.segment_end, Some(boundary));
     assert!(matches!(end.tail, Some(Tail::NestingDepth {offset, ..}) if offset == refused));
     stream.read_failed(7);
     let failed = stream.end_point().unwrap();
     let offset = bytes.len() as u64;
+    assert_eq!(projected_resync_offsets(&stream, false), [start]);
     assert_eq!(failed.position, offset);
     assert_eq!(failed.tail, Some(Tail::ReadFailed { offset, length: 7 }));
     assert_eq!(failed.damage_before_failure, end.tail);

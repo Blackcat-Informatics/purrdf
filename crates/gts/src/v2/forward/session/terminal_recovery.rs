@@ -501,7 +501,9 @@ impl Stream<'_> {
                         if let Some(refusal) = refusal {
                             walk.bytes = &walk.bytes[..(offset - origin) as usize];
                             point.refuse_limit(refusal);
-                            stop = point.tail;
+                            // A later failed request owns the public tail.
+                            // The limit still ends this walk and all scans.
+                            stop = Some(refusal);
                         }
                         replay = Some(suffix);
                     }
