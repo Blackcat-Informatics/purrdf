@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use purrdf_core::StopSignal;
 
 use super::{
-    BufWriter, Delivered, File, Json, Path, PathBuf, ReadFailure, ResultCursor, SignatureInputs,
-    Stream, array, digest, fs, hex, json, key_id, limits, signature_inputs, stop_record, text,
-    uint, work_record,
+    BufWriter, Delivered, File, Frozen, Json, ReadFailure, ResultCursor, SignatureInputs, Stream,
+    array, digest, hex, json, key_id, limits, settings, signature_inputs, stop_record, text, uint,
+    vectors, work_record,
 };
 use crate::v2::sealing::{RecipientInput, SealingInputs};
 use crate::v2::{Header, Item, ReadCapacity, ReadStop, ReadWork, StageTag};
@@ -19,30 +19,6 @@ use std::io::Write as _;
 
 const SEALED: &str = "P7/read__budget__sealed-example";
 const CANCELLED: &str = "P7/read__budget__cancelled";
-
-struct Frozen<'a> {
-    root: &'a Path,
-    manifest: String,
-}
-
-impl Frozen<'_> {
-    fn bytes(&self, relative: &str) -> Vec<u8> {
-        let pin = self
-            .manifest
-            .lines()
-            .filter_map(|line| line.split_once("  "))
-            .find_map(|(pin, name)| (name == relative).then_some(pin))
-            .expect("supplemental input has a suite digest");
-        let bytes = fs::read(self.root.join(relative)).expect("frozen supplemental input");
-        assert_eq!(digest(&bytes), pin, "{relative}");
-        bytes
-    }
-
-    fn description(&self, base: &str) -> Json {
-        json::read_slice(&self.bytes(&format!("{base}.json")), json::Limits::DEFAULT)
-            .expect("pinned supplemental description")
-    }
-}
 
 #[derive(Debug)]
 struct SecondObservation(AtomicU64);
@@ -123,9 +99,9 @@ impl ForwardProbe {
     }
 }
 
-fn sealed(frozen: &Frozen<'_>) -> Vec<Json> {
+fn sealed(frozen: &Frozen) -> Vec<Json> {
     let fixture = format!("{SEALED}.json");
-    let description = frozen.description(SEALED);
+    let description = frozen.description(&format!("{SEALED}.json"));
     let bytes = frozen.bytes(&format!("{SEALED}.bin"));
     array(&description["cases"])
         .iter()
@@ -189,9 +165,9 @@ fn sealed(frozen: &Frozen<'_>) -> Vec<Json> {
         .collect()
 }
 
-fn cancellation(frozen: &Frozen<'_>) -> Vec<Json> {
+fn cancellation(frozen: &Frozen) -> Vec<Json> {
     let fixture = format!("{CANCELLED}.json");
-    let description = frozen.description(CANCELLED);
+    let description = frozen.description(&format!("{CANCELLED}.json"));
     let [signalled, control] = array(&description["cases"]) else {
         panic!("the cancellation fixture has two cases");
     };
@@ -235,15 +211,7 @@ fn cancellation(frozen: &Frozen<'_>) -> Vec<Json> {
 #[test]
 #[ignore = "requires the authenticated external GTS suite"]
 fn supplemental_registry_three_forward_work_observations() {
-    let settings =
-        |key| PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("set {key}")));
-    let root = settings("PURRDF_GTS_QUALIFICATION_VECTORS");
-    let manifest = fs::read_to_string(root.join("SHA256SUMS")).expect("suite manifest");
-    let suite = digest(manifest.as_bytes());
-    let frozen = Frozen {
-        root: &root,
-        manifest,
-    };
+    let (frozen, suite) = vectors();
     let mut cases = sealed(&frozen);
     cases.extend(cancellation(&frozen));
     assert_eq!(

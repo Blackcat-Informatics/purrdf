@@ -2,7 +2,7 @@
 
 //! P10 physical catalog observations from authenticated role-2 frames.
 
-use super::{Json, array, digest, fs, key_id, text, uint};
+use super::{Frozen, Json, array, key_id, text, uint};
 use crate::v2::{
     FrameField, Item, ReadCapacity, ReadGraph, read,
     snapshot::{
@@ -14,7 +14,6 @@ use crate::v2::{
 };
 use purrdf_lex::cbor::head;
 use std::cell::Cell;
-use std::path::Path;
 
 pub(super) const ENTRY: &str = "P10/snapshot-descriptors/physical/cases.json";
 
@@ -48,18 +47,9 @@ impl Segment {
     // These are immutable layout segments, without a publication suffix.
     // Authenticate the file, locate the manifest and close a private copy
     // for ordinary selection. The measured requests start at the manifest.
-    fn open(root: &Path, file: &str) -> Self {
+    fn open(frozen: &Frozen, file: &str) -> Self {
         let path = format!("P10/snapshot-descriptors/physical/{file}");
-        let sums = fs::read_to_string(root.join("SHA256SUMS")).unwrap();
-        let hash = sums
-            .lines()
-            .find_map(|line| {
-                let (hash, name) = line.split_once("  ")?;
-                (name == path).then_some(hash)
-            })
-            .unwrap();
-        let data = fs::read(root.join(path)).unwrap();
-        assert_eq!(digest(&data), hash);
+        let data = frozen.bytes(&path);
         let ReadGraph::Second(graph) = read(&data, ReadCapacity::default()).unwrap() else {
             panic!("generation 2")
         };
@@ -262,13 +252,13 @@ fn variant(binding: &Json) -> ProjectionVariant {
 // The detached assertion cases supply the two logical bindings separately
 // from the physical segments. The segments supply manifest and payload pins.
 fn covered(
-    root: &Path,
+    frozen: &Frozen,
     authority: &Json,
     binding: &Json,
     selected: &SnapshotSelection,
     entry: DescriptorEntry,
 ) -> bool {
-    let other = Segment::open(root, text(&authority["segment"]));
+    let other = Segment::open(frozen, text(&authority["segment"]));
     let attempts = Cell::new(0);
     let mut reader = other.reader(None, BOUNDS.requests, &attempts);
     let other = reader.select(&other.catalog, None).unwrap().unwrap();
@@ -355,7 +345,7 @@ impl Observation {
 }
 
 fn discover<R: SnapshotRangeInput>(
-    root: &Path,
+    frozen: &Frozen,
     case: &Json,
     segment: &Segment,
     selected: &SnapshotSelection,
@@ -374,8 +364,8 @@ fn discover<R: SnapshotRangeInput>(
     };
     let class = byte(served);
     let certificate = if let Some(file) = case.get("certificate_segment") {
-        let certificate = Segment::open(root, text(file)).certify(class);
-        let honest = Segment::open(root, text(&case["honest_segment"]));
+        let certificate = Segment::open(frozen, text(file)).certify(class);
+        let honest = Segment::open(frozen, text(&case["honest_segment"]));
         let attempts = Cell::new(0);
         let mut control = honest.reader(None, BOUNDS.requests, &attempts);
         let candidate = control.select(&honest.catalog, None).unwrap().unwrap();
@@ -402,9 +392,15 @@ fn discover<R: SnapshotRangeInput>(
     );
 }
 
-pub(super) fn observe(root: &Path, job: &Json, case: &Json, suite: &str, measured: &str) -> Json {
+pub(super) fn observe(
+    frozen: &Frozen,
+    job: &Json,
+    case: &Json,
+    suite: &str,
+    measured: &str,
+) -> Json {
     assert_eq!(text(&job["access"]), "operation");
-    let segment = Segment::open(root, text(&case["segment"]));
+    let segment = Segment::open(frozen, text(&case["segment"]));
     let attempts = Cell::new(0);
     let limit = case.get("request_limit").map_or(BOUNDS.requests, uint);
     let denied = case.get("withheld").map(|v| match text(v) {
@@ -445,14 +441,14 @@ pub(super) fn observe(root: &Path, job: &Json, case: &Json, suite: &str, measure
         out.record(result.map(|entry| usize::from(entry.is_some())));
     } else if let Some(authority) = case.get("authority") {
         let entry = lookup(&selected, &mut reader, 1, 1).unwrap().unwrap();
-        out.used = covered(root, authority, &case["binding"], &selected, entry);
+        out.used = covered(frozen, authority, &case["binding"], &selected, entry);
         out.finding = (!out.used).then_some("unverified");
         out.record(Ok(core_rows(&selected, &mut reader)));
     } else if let Some(family) = case.get("family") {
         assert_eq!(uint(family), 1);
         out.record(Ok(core_rows(&selected, &mut reader)));
     } else {
-        discover(root, case, &segment, &selected, &mut reader, &mut out);
+        discover(frozen, case, &segment, &selected, &mut reader, &mut out);
     }
     let mut fields = vec![
         ("id", job["id"].clone()),

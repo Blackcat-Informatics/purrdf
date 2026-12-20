@@ -17,6 +17,8 @@ use crate::FastSet;
 mod encode;
 mod field;
 pub(in crate::v2) mod forward;
+#[cfg(test)]
+pub(super) mod qualification;
 mod repair;
 mod resume;
 mod solve;
