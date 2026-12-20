@@ -23,7 +23,7 @@ pub(crate) struct PyGtsSourceTerms(SourceQueryTerms);
 #[pymethods]
 impl PyGtsSourceTerms {
     #[new]
-    fn new(read_limits: PyRef<'_, PyGtsReadLimits>) -> Self {
+    fn new(read_limits: &PyGtsReadLimits) -> Self {
         Self(SourceQueryTerms::new(read_limits.inner))
     }
 

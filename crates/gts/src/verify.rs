@@ -79,8 +79,9 @@ impl Keyring {
         self.keys.insert(kid.as_ref().to_vec(), key.into())
     }
 
-    /// Explicitly configure signatures that have no kid header. This does not
-    /// resolve any present identifier, including an empty one.
+    /// Configure generic COSE signatures that omit the key identifier.
+    /// This key never resolves a present identifier, including an empty one.
+    /// First-generation GTS files require the identifier before key lookup.
     pub fn insert_without_id(
         &mut self,
         key: impl Into<VerificationKey>,

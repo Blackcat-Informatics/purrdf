@@ -128,9 +128,11 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   supplying bytes. A UTF-8 error leaves the writer and its output intact.
   Pass a string slice to `Writer::with_composite_signer`. Decode byte-form
   identifiers with `str::from_utf8` before consuming a writer with that builder.
-  Keep original signed files with non-UTF-8 identifiers for legacy verification.
-  Pinning the key cannot make these headers valid. Before distributing a
-  compacted file, check that every recipient can verify its carried signatures.
+  Keep original signed files with missing or non-UTF-8 identifiers and a
+  compatible verifier. `Keyring::insert_without_id` applies to generic COSE
+  verification. A first-generation file must carry an identifier, which may
+  be empty. Before distributing a compacted file, check that every recipient
+  and rollback deployment can verify its carried signatures.
   Older verifiers may reject registered countersignatures even when the
   packaging signature is valid.
 
