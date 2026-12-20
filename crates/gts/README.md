@@ -524,19 +524,25 @@ encoding is ML-DSA seed followed by Ed25519 seed (64 bytes), public encoding
 is 1984 bytes and signature encoding 3373 bytes. These portable APIs obtain
 no ambient entropy and never silently replace failed signing with an output.
 
-`parse_sign1` is the one strict signing-envelope parser. It preserves exact
-received protected bytes for authentication, requires a supported protected alg
-and detached null payload, and rejects wrong/nested tags, trailing items,
-duplicate or ambiguous headers and unsupported critical instructions. Only alg and kid are processed
-as critical headers in this GTS signing contract; counter-signature headers
-are unsupported. Unknown noncritical metadata remains allowed. Typed keys and
-`verify_sig_with_key` dispatch the algorithm and require both composite halves.
-Kids are optional opaque byte strings per RFC 9052; typed APIs preserve absence
-distinctly from an explicit empty identifier, without an implicit encoding
-fallback. Supplied-key verification requires no kid. Existing String
-conveniences remain text-only and absent IDs never enter empty-ID lookup.
-Malformed/unsupported envelopes are invalid before lookup; supported envelopes
-without a resolved key remain unverified.
+Both detached Sign1 parsers preserve the original protected bytes for
+authentication. They require a supported protected algorithm, a null payload
+and unambiguous header labels. They reject nested or wrong tags, trailing
+items and unsupported critical instructions. The critical list can name
+only supported labels present in the protected map. These are `alg` and,
+for generic COSE, `kid`. Typed keys and `verify_sig_with_key` require
+both composite halves.
+
+For generic COSE, `parse_sign1` accepts an optional opaque byte string as
+`kid` and rejects countersignature headers. Supplied-key verification
+requires no identifier. The typed APIs distinguish absence from an empty
+identifier. String conveniences accept text only.
+
+For first-generation GTS, `parse_sign1_v1` requires a UTF-8 byte string as
+`kid` in the unprotected header. It admits registered countersignature
+structures as metadata. Their presence conveys no additional authentication.
+`verify_v1_signatures` rejects malformed headers before key lookup. A sound
+header with an unsupported algorithm or an unavailable key reports
+`unverified` with its identifier.
 
 ### A note on `vectors/manifest*.json`'s `generated_by` field
 

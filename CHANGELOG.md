@@ -117,6 +117,25 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ### Changed
 
+- The first-generation GTS file verifier checks the S1 protected-header
+  grammar before resolving a key. It requires a UTF-8 byte-string identifier
+  in the unprotected header and recognizes registered countersignature
+  structures. A malformed header reports `invalid` without an identifier.
+  A supported header whose key is unavailable reports `unverified` with its
+  identifier. The first-generation writers require a UTF-8 signing identifier.
+  Handle the result from `Writer::sign_ed25519_with`,
+  `StreamWriter::sign_ed25519_with` and `Writer::sign_composite_with` when
+  supplying bytes. A UTF-8 error leaves the writer and its output intact.
+  Pass a string slice to `Writer::with_composite_signer`. Decode byte-form
+  identifiers with `str::from_utf8` before consuming a writer with that builder.
+  Keep original signed files with missing or non-UTF-8 identifiers and a
+  compatible verifier. `Keyring::insert_without_id` applies to generic COSE
+  verification. A first-generation file must carry an identifier, which may
+  be empty. Before distributing a compacted file, check that every recipient
+  and rollback deployment can verify its carried signatures.
+  Older verifiers may reject registered countersignatures even when the
+  packaging signature is valid.
+
 - The `purrdf-model` CBOR writer and reader count the same depth: item depth,
   scalar leaf included. The writer refuses a value whose deepest item stands
   deeper than `Limits::max_depth`, a bignum counting its tag and byte string,

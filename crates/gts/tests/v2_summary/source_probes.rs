@@ -1476,8 +1476,8 @@ fn statement_selection_intersects_one_row_and_preserves_duplicate_occurrences() 
         .rows(),
         []
     );
-    assert!(select(components, other, object).rows().is_empty());
-    assert!(select(components, predicate, other).rows().is_empty());
+    assert_eq!(select(components, other, object).rows(), []);
+    assert_eq!(select(components, predicate, other).rows(), []);
     let ReadGraph::Second(graph) = read(&image, ReadCapacity::default()).unwrap() else {
         panic!("the writer emits a generation two file");
     };
