@@ -15,6 +15,7 @@ mod shard_query;
 mod shard_writer;
 mod shards;
 mod source;
+pub(super) use source::SourceIndex;
 mod tree;
 
 use std::io::{self, Write};
@@ -45,7 +46,7 @@ enum FamilyRoot<'a> {
 }
 
 /// Buffered frame bytes always grow fallibly, including a single large lexical form.
-struct BoundedBytes(Vec<u8>, usize);
+pub(super) struct BoundedBytes(pub(super) Vec<u8>, pub(super) usize);
 
 impl Write for BoundedBytes {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {

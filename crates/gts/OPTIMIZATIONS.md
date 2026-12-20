@@ -66,6 +66,24 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   benchmark measures a fresh reader at default capacity with 4 KiB feeds.
   It covers repeated one-byte items, repeated initial bytes of longer items,
   a committed segment before repeated zero bytes, and deterministic noise.
+- **Paged query descriptors.** The writer shares the layout's ranked
+  projection. It derives and sorts one family's rows at a time. The
+  reachability family uses the core iterative component algorithm on
+  the incident ranks. The writer holds at most 4,096 leaf addresses and
+  64 index addresses. Each frame fits the encoded and decoded page limits.
+  Certification compares every record with the independent projection.
+  A certified token, label, domain or value lookup fetches only intersecting
+  paths. Ordered value searches also visit the residual interval. A path
+  check reads the complete component graph under the caller's row limit.
+  Each visited component releases its outgoing edges during traversal.
+- **Shard blank maps.** A single leaf already covers both directions.
+  For a split map the writer sorts one member's transposed pairs at a
+  time and writes a second tree when the frame limit admits a member
+  with both roots at maximum width. This costs an additional pair per
+  blank during construction and additional blocks on disk. Certification
+  checks the inverse against the retained forward pairs by binary search.
+  A certified global blank lookup visits just its inverse path. Without
+  an inverse, a miss requires the complete forward map.
 - **Snapshot descriptor discovery.** A primary lookup visits one page
   at each level. Local certification visits every catalog page once and
   retains one record per required primary entry, clearing its served bits

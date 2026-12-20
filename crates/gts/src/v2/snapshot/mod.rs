@@ -8,6 +8,9 @@ mod descriptor;
 #[cfg(test)]
 pub(in crate::v2) use descriptor::{prefix_count, shapes};
 
+pub use descriptor::pages::{
+    CertifiedPages, PageFamily, PageFilter, PageKey, PageRecord, PageRequest,
+};
 #[cfg(test)]
 pub(in crate::v2) use descriptor::query::Decision;
 pub use descriptor::query::{

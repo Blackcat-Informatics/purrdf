@@ -380,6 +380,16 @@ Native snapshot dictionary, graph and permutation fixtures are byte copies of th
 The independent member publications and their global blank mappings come from the
 [P10 revision-two shard corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/9c28b9fdabe78db9ba66b167358917deebaa0b0b/vectors/v2/P10/snapshot-shards).
 
+The paged descriptor reader and writer follow
+[P10 sections 8.7 and 9](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/docs/v2/P10.md#87-paged-query-descriptors).
+The complete [descriptor segment](crates/gts/tests/fixtures/v2/P10/paged-descriptors.bin)
+has SHA-256 `909f22e8db2a58b8c4b6ce8b2551475077f6170c1f1f1008c78f12df224ee8f2`.
+It is a byte copy of the registry 3 segment for the
+[seven-quad projection](https://github.com/Blackcat-Informatics/gmeow-gts/blob/49b839649c3527ecccd380bbe4958fb6689c01a6/vectors/v2/P10/paged-descriptors.json).
+The standalone segment commits after its descriptor catalog. The local
+publication shares every byte through that catalog and adds the native
+layout before committing.
+
 The local registry 3 files under `crates/gts/tests/golden/snapshot`
 use the RDF rows from the publication, native layout, descriptor counts
 and shard corpora. The segment writer encodes each source and names its

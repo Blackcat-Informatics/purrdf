@@ -204,12 +204,13 @@ impl Decision {
         let descriptor = entry.descriptor;
         let serves = entry.classes & self.class.mask() != 0;
         let required = entry.requirement == 1 && serves;
+        let paged = super::pages::policy(descriptor.kind, descriptor.revision);
         let check = if !entry.known_policy()
-            || !matches!(descriptor.kind, 1..=4)
-            || descriptor.revision != 1
+            || (paged.is_none() && (!matches!(descriptor.kind, 1..=4) || descriptor.revision != 1))
         {
             Check::Unsupported
-        } else if (descriptor.kind == 3 && descriptor.coverage != 3)
+        } else if entry.paged_mismatch()
+            || (descriptor.kind == 3 && descriptor.coverage != 3)
             || (descriptor.kind == 4 && descriptor.coverage != 4)
         {
             Check::Payload
@@ -337,8 +338,9 @@ impl SnapshotSelection {
     /// Returns a selector error if the scan names another manifest, or a
     /// transport, storage, catalog or inspection error.
     /// Missing deciding evidence and unsupported claims are query outcomes.
-    /// This policy recognizes revision 1 of kinds 1 through 4. A client
-    /// lacking any of those grammars must return an unsupported inspection.
+    /// This policy recognizes kinds 1 through 4 at revision 1 and the paged
+    /// families of P10 §8.7. Return an unsupported inspection for any
+    /// grammar the client lacks.
     pub fn judge_descriptors<R: SnapshotRangeInput>(
         &self,
         reader: &mut SnapshotReader<R>,
@@ -401,6 +403,14 @@ impl SnapshotSelection {
                             DescriptorEffect::Finding(DescriptorFinding::Unsupported),
                         );
                     }
+                    Ok(discovery)
+                        if discovery.certificate.is_some_and(|proof| {
+                            proof.invalid_payload & query.class.mask() != 0
+                        }) =>
+                    {
+                        decision.block(DescriptorOutcome::Unsupported);
+                        observe(None, DescriptorEffect::Finding(DescriptorFinding::Payload));
+                    }
                     Ok(discovery) => {
                         for descriptor in discovery.descriptors {
                             apply(
@@ -408,7 +418,11 @@ impl SnapshotSelection {
                                 DescriptorEntry {
                                     descriptor,
                                     requirement: 1,
-                                    classes: query.class.mask(),
+                                    classes: super::pages::policy(
+                                        descriptor.kind,
+                                        descriptor.revision,
+                                    )
+                                    .map_or_else(|| query.class.mask(), |(_, classes)| classes),
                                 },
                             )?;
                         }

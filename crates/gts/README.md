@@ -350,9 +350,35 @@ projections, partition boundaries and blank mappings against the selected set.
 The certified set exposes its global `dictionary` and `scan`. Missing deciding
 members or blocks leave an incomplete result with its verified rows. A point scan
 translates bound global terms through the deciding dictionary pages. Returned
-rows need additional translations only for free slots. Blank maps are ordered
-by local position. A global blank can be found by its first verified mapping,
-but proving it absent from a member can require every blank-map page.
+rows need additional translations only for free slots. A forward blank map
+orders pairs by local position. A form 3 map also indexes global positions.
+Certification checks every inverse pair against the complete forward tree.
+A bound blank, including one inside a triple term, uses the inverse when
+present. Its absence excludes only that member. A missing deciding page
+leaves the interval incomplete. Without an inverse, proving absence can
+require every forward page.
+
+Use `write_native_with_pages` or `write_shard_set_with_pages` to include
+one or more `PageRequest` values. A catalog holds at most one instance
+of each family. The requests select label prefixes, token postings,
+graph and predicate statistics, distinct subject and object domains,
+ordered values or directed reachability. Select a graph and predicate
+in the global dictionary for the last four families. Supply a complete
+projection to `SnapshotSelection::certify_pages`. The reader checks
+every fence, parameter and row before issuing `CertifiedPages`. Check
+the returned scope against the selection and audience at use time.
+Establish core derivation and freshness separately.
+
+Pass the authenticated root to `CertifiedPages::scan` inside
+`judge_descriptors`. A token or label prefix can span several leaves.
+A domain miss excludes a bound term only for its exact role and scope.
+Keep all residuals in a range and recheck the comparison before sorting
+or slicing. Use the unfiltered records when the comparison promotes values.
+Statistics guide planning only. `positive_path_candidate` checks the
+component graph for one positive-length step or path. Verify candidates
+against the source edges and handle zero-length alternatives separately.
+A missing deciding page preserves the core answer in accelerator mode
+and leaves a required invocation incomplete.
 
 Use `v2::compact` to write canonical form 1 from a whole-file fold. It
 preserves hidden content and blob declarations, reports typed refusals
