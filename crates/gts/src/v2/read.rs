@@ -3096,9 +3096,10 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             || self.graph.summary_rows.is_some()
             || self.graph.substrings.is_some()
             || self.graph.source_indexes.is_some();
-        if observations_complete
+        let complete = observations_complete
             && offset == self.bytes.len()
-            && self.graph.framing_tail.is_none()
+            && self.graph.framing_tail.is_none();
+        if complete
             && (!selection
                 || (self.graph.skipped_segments.is_empty()
                     && self
@@ -3121,7 +3122,16 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 binding_sources::authorize(sources, &self.graph.signatures);
             }
         } else {
-            self.graph.substrings = None;
+            if !complete {
+                self.graph.substrings = None;
+            } else if let Some(substrings) = &mut self.graph.substrings {
+                substrings.scans_only(
+                    self.graph
+                        .readable_openers
+                        .iter()
+                        .filter_map(|(ordinal, _, state)| state.current().then_some(*ordinal)),
+                );
+            }
             self.graph.summary_rows = None;
             self.graph.source_indexes = None;
         }

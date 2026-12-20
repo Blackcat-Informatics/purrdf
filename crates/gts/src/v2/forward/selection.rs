@@ -382,7 +382,12 @@ pub(super) struct SettledSelection {
 
 impl SettledSelection {
     fn opener(&mut self, opener: SegmentOpener) -> Result<(), ReadFailure> {
-        self.noncurrent_opener |= !opener.state.current();
+        // Only current segments can supply clear bodies. If any opener
+        // fails, discard all interval and index evidence at settlement.
+        if !opener.state.current() {
+            self.noncurrent_opener = true;
+            return Ok(());
+        }
         if let Some(prior) = self.segments.last_mut() {
             prior.end = match opener.preceding_damage {
                 Some(Tail::Torn { offset, .. }) => offset,
@@ -548,6 +553,9 @@ impl SettledSelection {
                 _ => {}
             }
         }
+        if self.noncurrent_opener {
+            evidence.scans_only(self.segments.iter().map(|segment| segment.ordinal));
+        }
         Ok(WholeSubstringRead::from_forward(
             audience,
             limits,
@@ -631,7 +639,7 @@ impl SettledSelection {
         output.capture_selection(capture);
         let point = stream.observe_end_with(&mut output)?.point;
         admission?;
-        if selection.noncurrent_opener
+        if (selection.noncurrent_opener && capture != Capture::Substring)
             || !point.end
             || point.position != bytes.len() as u64
             || point.tail.is_some()

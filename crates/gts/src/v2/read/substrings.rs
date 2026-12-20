@@ -205,6 +205,8 @@ pub enum SubstringVisit<N = u64> {
 /// Substring evidence owned by a completed read of an immutable input.
 ///
 /// Verified clear blob and chunk occurrences expose their exact decoded bodies.
+/// A noncurrent opener withholds all filters. Exact scans remain available
+/// for verified clear units in readable registry 3 segments after final framing.
 /// The reader retains their decoded bytes once during the whole read.
 /// Selection cannot switch to another input or accept a replacement body.
 /// The caller authenticates the audience whose opaque label it supplies.
@@ -773,6 +775,18 @@ impl<'a> Substrings<'a> {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    // Both streams ascend by segment. A current segment can supply exact
+    // bytes even when the complete image cannot authorize any index.
+    pub(in crate::v2) fn scans_only(&mut self, current: impl Iterator<Item = u64>) {
+        let mut current = current.peekable();
+        self.occurrences.retain_mut(|record| {
+            let segment = record.target.segment;
+            while current.next_if(|ordinal| *ordinal < segment).is_some() {}
+            record.index = None;
+            current.peek() == Some(&segment)
+        });
     }
 
     pub(super) fn authorize(&mut self, signatures: &[FrameSignatures]) {

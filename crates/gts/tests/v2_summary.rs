@@ -3147,6 +3147,52 @@ fn substring_plan(value: &json::Value) -> purrdf_gts::v2::SubstringPlan {
     }
 }
 
+/// A noncurrent opener strips filter evidence from the entire image. A
+/// verified clear occurrence in a current segment remains scannable.
+#[test]
+fn exact_substring_scans_survive_loss_of_index_authority() {
+    use purrdf_gts::v2::{
+        ReadLimits, SignatureInputs, SubstringCoverage, SubstringDecision, WholeSubstringRead,
+    };
+
+    let file = substring_fixture("string-index.plain.bin");
+    let audience = b"attachments";
+    let limits = ReadLimits::default();
+    for registry in [3, 4] {
+        let mut tail = FRAME_HEAD;
+        tail[3] = registry;
+        let image = [file, &tail].concat();
+        let keys = SignatureInputs::default;
+        for found in [
+            WholeSubstringRead::read(&image, limits, &keys(), audience).unwrap(),
+            WholeSubstringRead::read_forward(&image, NonZeroUsize::MIN, limits, keys(), audience)
+                .unwrap(),
+        ] {
+            let target = found.occurrences(audience).next().expect("clear unit");
+            let mut hits = Vec::new();
+            let result = found
+                .search(target, audience, b"yak", 1, |offset| hits.push(offset))
+                .unwrap();
+            assert_eq!(hits, [2]);
+            assert_eq!(
+                result.coverage,
+                SubstringCoverage::Scanned { body_bytes: 5 }
+            );
+            assert_eq!(result.plan.index_id.is_some(), registry == 3);
+            if registry == 4 {
+                assert_eq!(result.plan.decision, SubstringDecision::Unknown);
+                assert_eq!(result.plan.signer, None);
+            }
+            let mut joined = Vec::new();
+            let scanned = found
+                .search_joined(&[target, target], audience, b"akk", |at| joined.push(at))
+                .unwrap();
+            assert_eq!(scanned, Some(10));
+            assert_eq!(joined, [3]);
+        }
+    }
+}
+
 /// Repacking retains the decoded unit and drops the original occurrence's
 /// selection evidence. Resolve a new target against the repacked read.
 #[test]
