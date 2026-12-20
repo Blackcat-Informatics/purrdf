@@ -630,6 +630,20 @@ fn observe_job(
     if admission::JOBS.contains(&id) {
         return admission::observe(root, job, suite, case, &input, &measured);
     }
+    if entry == crate::v2::snapshot::shapes::ENTRY {
+        assert_eq!(access, "operation");
+        assert_eq!(array(&job["fields"]), &[Json::from("expected")]);
+        let result = crate::v2::snapshot::shapes::observe(case, descriptors::BOUNDS);
+        return Json::object([
+            ("id", job["id"].clone()),
+            ("suite_sha256", Json::from(suite)),
+            ("input_sha256", Json::from(measured)),
+            ("expected", Json::from(result)),
+        ]);
+    }
+    if entry == descriptors::ENTRY {
+        return descriptors::observe(root, job, case, suite, &measured);
+    }
     if entry == locator::ENTRY {
         return locator::observe(root, job, suite, document, case, &input, &measured);
     }
@@ -787,7 +801,6 @@ enum Selection<'a> {
     DirectForward,
     Whole,
     Sparse,
-
     Indexed,
     AdmissionAndCollection,
 }
@@ -839,13 +852,15 @@ fn registry_three_admission_and_collection_observations() {
     run_selection(Selection::AdmissionAndCollection);
 }
 
+const INDEXED_JOBS: usize = 168;
+
 fn run_selection(selection: Selection<'_>) {
     let (root, suite) = vectors();
     let jobs = schedule(
         "PURRDF_GTS_QUALIFICATION_JOBS",
         match selection {
             Selection::Indexed => {
-                Some("0d741c6f5aa27afa037cdcbd131f717b944112427c54d250a9676dd2aeed529b")
+                Some("4498b8ed30b890ae27957c8a9f1e58907059b434578c12f22a6a18e4a0e4ed11")
             }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
@@ -859,7 +874,7 @@ fn run_selection(selection: Selection<'_>) {
         assert_eq!(
             jobs.len(),
             if matches!(selection, Selection::Indexed) {
-                92
+                INDEXED_JOBS
             } else {
                 4_397
             },
@@ -930,9 +945,8 @@ fn run_selection(selection: Selection<'_>) {
             Selection::Whole => 2_429,
             Selection::DirectForward => 89,
             Selection::Sparse => 100,
-
             Selection::AdmissionAndCollection => admission::JOBS.len() + 9,
-            Selection::Indexed => 92,
+            Selection::Indexed => INDEXED_JOBS,
         },
         "selected observation count"
     );
@@ -951,6 +965,7 @@ fn registry_three_forward_work_observations() {
 
 mod admission;
 mod collection;
+mod descriptors;
 mod indexes;
 mod locator;
 mod payload;

@@ -140,8 +140,10 @@ after a torn tail. The opener contributes to every subsequent frame
 identifier, commit and signature. Only files with registry 3 in every
 segment qualify as current output. The diagnostic reader preserves the
 original fields and findings. Use `RdfGraph::require_current_registry`
-to check all observed registry declarations. Complete RDF projection, co-signing,
-orphan closure and certification require registry 3 throughout.
+to check all observed registry declarations. Complete RDF projection,
+snapshot projection, co-signing, orphan closure and certification require
+registry 3 throughout. `read_state` describes the selected run alone.
+Use `snapshot_projection` to check the source before replay and labelling.
 An earlier opener also fails the canonical header check. A sparse
 answer describes only the requested range and cannot validate a file.
 Before publishing a canonical file, ensure that both the active and
@@ -259,6 +261,24 @@ required to serve it. Exact fallback retains any reads already charged.
 catalog pages for a named state, dataset or manifest. Supply a trusted
 publication pin to authenticate the inventory. Derivation and freshness each
 require their own evidence. A missing range or exhausted budget returns an error.
+
+Use `SnapshotSelection::lookup_descriptor` for one kind and revision.
+It returns a located claim. Use `DescriptorRef::read_payload` for the root
+and `DescriptorBlock::read_child` for up to two nested references. Check
+the grammar, policy codes and coverage of each supported descriptor before
+using its data. For required discovery call `required_descriptors` with
+the query class and `DescriptorLimits`. Bound the number of retained
+required primaries and returned matches separately. The first traversal
+verifies the full catalog and returns the matches and a certificate
+for the manifest and catalog pins. Reuse it
+for a class prefix or a certified clear bit. A withheld page or exhausted
+budget leaves discovery incomplete. A failed request identifies the
+deciding page. A capacity refusal during local certification identifies
+the root. Core scans read no descriptor pages.
+A catalog certificate verifies the routing and projection of required
+entries. Before pruning, verify the payload and its refinement law under
+the exact binding or authenticate an attestation of that law. Use
+`DescriptorScope::covers` to check the scope of the attestation.
 
 A whole generation-two read records each verified catalog and its immutable
 prefix length in `RdfGraph::snapshot_publications`. An incremental read emits

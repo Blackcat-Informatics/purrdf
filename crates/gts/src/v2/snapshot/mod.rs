@@ -4,6 +4,14 @@
 //! Bytewise state projections, signed assertions and bounded native snapshot publication.
 
 mod catalog;
+mod descriptor;
+#[cfg(test)]
+pub(in crate::v2) use descriptor::{prefix_count, shapes};
+
+pub use descriptor::{
+    CatalogCertificate, CatalogProblem, DescriptorBlock, DescriptorDiscovery, DescriptorEntry,
+    DescriptorLimits, DescriptorRef, DescriptorScope,
+};
 pub mod native;
 pub(in crate::v2) use catalog::{LOCATOR_POSITION, ObservedClose, linked_payload};
 mod object;
@@ -155,7 +163,7 @@ impl SnapshotProjection {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ProjectionError {
-    /// Replaying the named run failed.
+    /// The file registry check or replay of the named run failed.
     Read(ReadError),
     /// The read could not establish the state named by this selector.
     UnavailableState([u8; 32]),
@@ -194,10 +202,12 @@ impl purrdf_hash::error::StructuredError for ProjectionError {
 impl RdfGraph<'_> {
     /// Construct the bytewise projection of the run through the selected commit.
     ///
-    /// Each call consumes its import's labelled weight from the caller's shared account.
+    /// Every observed segment must declare registry 3, including segments after
+    /// the selected commit. Check this before replay or charging the import's
+    /// labelled weight to the caller's shared account.
     ///
     /// # Errors
-    /// Returns the replay, admission, storage or labelling failure.
+    /// Returns the registry, replay, admission, storage or labelling failure.
     #[expect(
         clippy::result_large_err,
         reason = "preserve the native read cause without allocating on failure"
@@ -209,6 +219,7 @@ impl RdfGraph<'_> {
         limit: Limit,
         capacity: &mut LabellingCapacity<'_>,
     ) -> Result<SnapshotProjection, ProjectionError> {
+        self.require_current_registry()?;
         let selected = self
             .read_state(&state)?
             .ok_or(ProjectionError::UnavailableState(state))?;

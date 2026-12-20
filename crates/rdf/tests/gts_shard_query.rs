@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! A production SPARQL join over the promoted P10 public shard exchange.
+//! A production SPARQL join over the registry 3 public shard exchange.
 use purrdf_gts::fixture::visible_snapshot_projection;
 use std::sync::Mutex;
 
@@ -20,12 +20,7 @@ use purrdf_sparql_eval::{FallibleSparqlError, NativeSparqlEngine, QueryOptions};
 
 macro_rules! fixture {
     ($name:literal) => {
-        include_bytes!(concat!(
-            "../../gts/tests/fixtures/v2/P10/snapshot-shards/",
-            $name,
-            ".bin"
-        ))
-        .as_slice()
+        include_bytes!(concat!("../../gts/tests/golden/snapshot/", $name, ".bin")).as_slice()
     };
 }
 const LIMITS: ShardQueryLimits = ShardQueryLimits {
@@ -67,7 +62,7 @@ fn object_withheld<'a>(
     })
 }
 
-// The promoted exchange uses plain snapshot payloads. Inspect the actual fetched
+// The public exchange uses plain snapshot payloads. Inspect the actual fetched
 // frame to distinguish a role-2 occurrence from a locator or closing segment.
 fn is_role_two((tag, start, length): (u8, u64, usize)) -> bool {
     use purrdf_gts::v2::{FrameField, Item};
@@ -112,15 +107,15 @@ fn request(query: &str) -> SparqlRequest<'_> {
 fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_members() {
     let source = visible_snapshot_projection(
         fixture!("source"),
-        "6c52de74c3d521f609ed1fe22758605448ce8769f32d6356b57162c1cdb846ae",
+        "9d48e70edd10babe11cd8a421fa810f636236aeb6a2a1f67bbf51b5dc8716d65",
     );
     let left = visible_snapshot_projection(
         fixture!("left-source"),
-        "912ba0edebc151cf94294759201c86f16c4496a819e69f6c0cfd0794ffaacb4c",
+        "d70ee6755269e5085541181c6ef91db4bac677f16156598818cdff6694a6c0af",
     );
     let right = visible_snapshot_projection(
         fixture!("right-source"),
-        "4e6b2c6560c2d6103f4e58628d9100741068a04e04851a4234bc7f0255212bce",
+        "fa5165950af4f1e14a18483765b6f40658e6be308135619164d0b9b83e1c072e",
     );
     let wire = fixture!("set-complete");
     let certification = Requests::default();

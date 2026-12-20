@@ -35,8 +35,8 @@ const BOUNDS: SnapshotBounds = SnapshotBounds {
 
 fn source() -> SnapshotProjection {
     visible_snapshot_projection(
-        include_bytes!("fixtures/v2/P10/snapshot-native-layout/source.bin"),
-        "6bd587a6419d08be6fe2f864f2a8940def3291be63791d4984a24a5341e79571",
+        include_bytes!("golden/snapshot/layout-source.bin"),
+        "69fedf84769c3f157be56b95bb0004d0546cb406071bb81da942f95794275c5b",
     )
 }
 
@@ -85,8 +85,8 @@ fn close(data: &[u8], p: &SnapshotProjection, loc: SnapshotLocation) -> (Vec<u8>
 #[test]
 fn withheld_descriptor_catalog_allows_certified_core_rows() {
     let source = visible_snapshot_projection(
-        include_bytes!("fixtures/v2/P10/snapshot-descriptors/counts-source.bin"),
-        "f8a40224e412e194225fca3a2be7c51796049bf3ec74353b8731ca4098ea4f36",
+        include_bytes!("golden/snapshot/counts-source.bin"),
+        "6c1ac2a0f3833d1e8201bd88ee126204b9a95270b12ac75659a100508185da91",
     );
     let layout = include_bytes!("fixtures/v2/P10/snapshot-descriptors/scoped-counts.bin");
     let loc = SnapshotLocation {
@@ -156,8 +156,8 @@ fn withheld_descriptor_catalog_allows_certified_core_rows() {
 #[test]
 fn forward_writer_reproduces_inline_and_located_single_page_families() {
     let p = visible_snapshot_projection(
-        include_bytes!("fixtures/v2/P10/snapshot-native-layout/tiny-source.bin"),
-        "5bb6782fbb1214d82f7b7b4dd934e226dda3c10393d5885382bc66f0227723c8",
+        include_bytes!("golden/snapshot/tiny-source.bin"),
+        "e8ad330592f8044c0d4fd7901efa79c90853881fb265ab8fae0730b93308cd59",
     );
     for (inline, expected) in [
         (

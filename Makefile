@@ -576,7 +576,7 @@ miri: ## Check SmallVec storage and BLAKE3 streaming under Miri (own lane, NOT p
 
 # The supplier checker authenticates every input of each selected entry.
 .PHONY: gts-v2-forward
-gts-v2-forward: ## Compare the pinned forward, index, reference and locator jobs.
+gts-v2-forward: ## Compare the pinned forward, index, reference, locator and catalog jobs.
 	@set -eu; \
 	: "$${GTS:?set GTS to the pinned supplier checkout}" "$${OUT:?set OUT to a new output directory}"; \
 	mkdir "$$OUT"; \
@@ -586,7 +586,7 @@ gts-v2-forward: ## Compare the pinned forward, index, reference and locator jobs
 		case "$$group" in \
 			work) entries="P7/stream-budget-fragmentation P7/stream-pending-signature-budget"; observer=qualification::registry_three_forward_work_observations ;; \
 			prefix) entries="P7/stream-chunking P7/stream-end-declared P7/stream-every-prefix P7/stream-prefix-guarantee"; observer=tests::registry_three_forward_prefix_observations ;; \
-			indexed) entries="P1/payload-reference P5/segment-summary P5/string-index P5/source-index P10/snapshot-publication/locator"; observer=qualification::registry_three_indexed_observations ;; \
+			indexed) entries="P1/payload-reference P5/segment-summary P5/string-index P5/source-index P10/snapshot-publication/locator P10/snapshot-descriptors/physical/cases P10/snapshot-descriptors/shapes"; observer=qualification::registry_three_indexed_observations ;; \
 		esac; \
 		export PURRDF_GTS_QUALIFICATION_JOBS="$$OUT/$$group.jobs.jsonl"; \
 		export PURRDF_GTS_QUALIFICATION_OUTPUT="$$OUT/$$group.observed.jsonl"; \
