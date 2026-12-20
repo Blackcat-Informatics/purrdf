@@ -64,6 +64,8 @@ pub enum DescriptorInspection {
     Payload,
     /// A deciding range was unavailable. Preserve the requested identity.
     Withheld(SnapshotLocation),
+    /// The caller's limits prevented reading this payload or detail.
+    Capacity(SnapshotLocation),
     /// The payload supplies only estimates or unverified candidates.
     Advisory,
     /// A proposed witness has no independent coverage evidence.
@@ -88,6 +90,8 @@ pub enum DescriptorFinding {
     Payload,
     /// A payload or child was unavailable.
     Withheld(SnapshotLocation),
+    /// The caller's limits prevented reading this payload or detail.
+    Capacity(SnapshotLocation),
     /// The coverage evidence is absent or outside its authenticated scope.
     Unverified,
     /// Local certification exhausted its grant at the specified catalog.
@@ -97,7 +101,7 @@ pub enum DescriptorFinding {
 /// Conclusion for the selected class after applying all deciding evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DescriptorOutcome {
-    /// The complete core scan supplied matches.
+    /// The core scan supplied a complete match set or an existence witness.
     Exact,
     /// Complete core evidence or a certified exclusion proves no match.
     Absent,
@@ -115,7 +119,7 @@ pub enum DescriptorOutcome {
 pub struct DescriptorDecision {
     /// The only conclusion the combined evidence permits.
     pub outcome: DescriptorOutcome,
-    /// Number of verified core rows for an incomplete distinct-quad count.
+    /// Minimum verified count, including a match beyond the output limit.
     pub lower_bound: Option<u64>,
     /// Tightest certified descriptor lower bound, independent of the core.
     pub descriptor_lower: Option<u64>,
@@ -134,13 +138,21 @@ pub(in crate::v2) struct Decision {
 }
 
 impl Decision {
-    pub(in crate::v2) fn new<T>(class: QueryClass, core: &NativeAnswer<T>) -> Self {
+    // Required discovery returns only required entries. Apply the same
+    // selection before inspecting claims supplied directly by a caller.
+    pub(in crate::v2) const fn selects(required: bool, requirement: u64) -> bool {
+        (requirement == 1) == required
+    }
+
+    pub(in crate::v2) fn new(class: QueryClass, grade: NativeAnswerGrade, rows: u64) -> Self {
         use NativeAnswerGrade as Grade;
-        let rows = core.rows.len() as u64;
-        let outcome = match core.grade {
+        let outcome = match grade {
             Grade::Exact if rows > 0 => DescriptorOutcome::Exact,
             Grade::Absent if rows == 0 => DescriptorOutcome::Absent,
             Grade::Exact | Grade::Absent => DescriptorOutcome::Failed,
+            Grade::Incomplete if class == QueryClass::Exists && rows > 0 => {
+                DescriptorOutcome::Exact
+            }
             Grade::Incomplete => DescriptorOutcome::Incomplete,
             Grade::UnsupportedOrder => DescriptorOutcome::Unsupported,
         };
@@ -171,9 +183,8 @@ impl Decision {
     }
 
     pub(in crate::v2) fn finish(self) -> DescriptorDecision {
-        let count = !self.blocked
-            && self.outcome == DescriptorOutcome::Incomplete
-            && self.class == QueryClass::Count;
+        let count =
+            self.outcome == DescriptorOutcome::Incomplete && self.class == QueryClass::Count;
         DescriptorDecision {
             outcome: self.outcome,
             lower_bound: count.then_some(self.rows),
@@ -204,9 +215,8 @@ impl Decision {
             Check::Payload
         } else {
             match inspect() {
-                Err(
-                    SnapshotError::DescriptorWithheld(at) | SnapshotError::DescriptorCapacity(at),
-                ) => Check::Withheld(at),
+                Err(SnapshotError::DescriptorWithheld(at)) => Check::Withheld(at),
+                Err(SnapshotError::DescriptorCapacity(at)) => Check::Capacity(at),
                 Err(
                     SnapshotError::Identity
                     | SnapshotError::Structure
@@ -223,6 +233,7 @@ impl Decision {
             Check::Binding => Finding::Binding,
             Check::Payload => Finding::Payload,
             Check::Withheld(at) => Finding::Withheld(at),
+            Check::Capacity(at) => Finding::Capacity(at),
             Check::UnverifiedWitness => Finding::Unverified,
             Check::Advisory if matches!(descriptor.coverage, 1 | 4) => Finding::Unverified,
             Check::Advisory => return Ok(DescriptorEffect::Ignored),
@@ -243,9 +254,13 @@ impl Decision {
             Check::Exclusion(_) if serves && descriptor.coverage == 1 => {
                 if self.rows != 0 || self.interval.is_some_and(|(lo, _)| lo > 0) {
                     self.outcome = DescriptorOutcome::Failed;
-                } else if !self.blocked && self.outcome == DescriptorOutcome::Incomplete {
-                    self.outcome = DescriptorOutcome::Absent;
+                } else {
+                    // A missing obligation can prevent a decision without
+                    // erasing evidence that contradicts another claim.
                     self.complete = true;
+                    if !self.blocked && self.outcome == DescriptorOutcome::Incomplete {
+                        self.outcome = DescriptorOutcome::Absent;
+                    }
                 }
                 return Ok(DescriptorEffect::Exclusion);
             }
@@ -268,7 +283,9 @@ impl Decision {
         if required {
             match finding {
                 Finding::Unverified => {}
-                Finding::Withheld(_) | Finding::Certification(_) => self.discovery_failure(),
+                Finding::Withheld(_) | Finding::Capacity(_) | Finding::Certification(_) => {
+                    self.discovery_failure();
+                }
                 Finding::Unsupported | Finding::Binding | Finding::Payload => {
                     self.block(DescriptorOutcome::Unsupported);
                 }
@@ -307,7 +324,7 @@ pub struct DescriptorQuery<'a> {
 impl SnapshotSelection {
     /// Judge a core scan and its independently verified descriptor evidence.
     ///
-    /// Supply a scan over this exact selected dataset, audience and requested
+    /// Supply a native quad scan over this selected dataset, audience and requested
     /// extent. For a count, each row must represent one distinct covered quad.
     /// The reader authenticates each payload before passing it to the
     /// inspection callback. Check the grammar, selected binding and
@@ -322,10 +339,10 @@ impl SnapshotSelection {
     /// Missing deciding evidence and unsupported claims are query outcomes.
     /// This policy recognizes revision 1 of kinds 1 through 4. A client
     /// lacking any of those grammars must return an unsupported inspection.
-    pub fn judge_descriptors<R: SnapshotRangeInput, T>(
+    pub fn judge_descriptors<R: SnapshotRangeInput>(
         &self,
         reader: &mut SnapshotReader<R>,
-        core: &NativeAnswer<T>,
+        core: &NativeAnswer<[u64; 4]>,
         query: DescriptorQuery<'_>,
         mut inspect: impl FnMut(
             &mut SnapshotReader<R>,
@@ -337,8 +354,16 @@ impl SnapshotSelection {
         if core.evidence.verified.first() != Some(&self.binding().manifest.digest) {
             return Err(SnapshotError::Selector);
         }
-        let mut decision = Decision::new(query.class, core);
+        // A quad scan hits its output limit only on the first verified match
+        // it cannot retain. The vector of four-rank rows fits in isize bytes,
+        // so this extra match cannot overflow a u64.
+        let matches = core.rows.len() as u64 + u64::from(core.evidence.output_limited);
+        let mut decision = Decision::new(query.class, core.grade, matches);
+        let required = matches!(query.invocation, DescriptorInvocation::Required { .. });
         let mut apply = |reader: &mut SnapshotReader<R>, entry: DescriptorEntry| {
+            if !Decision::selects(required, entry.requirement) {
+                return Ok(());
+            }
             let descriptor = entry.descriptor;
             let effect = decision.consider(
                 entry,
@@ -355,9 +380,7 @@ impl SnapshotSelection {
             DescriptorInvocation::CoreOnly => {}
             DescriptorInvocation::Accelerator(entries) => {
                 for &entry in entries {
-                    if entry.requirement != 1 {
-                        apply(reader, entry)?;
-                    }
+                    apply(reader, entry)?;
                 }
             }
             DescriptorInvocation::Required {
@@ -416,5 +439,73 @@ impl SnapshotSelection {
             }
         }
         Ok(decision.finish())
+    }
+}
+
+/// A blocked count still rejects contradictory evidence in either order.
+#[test]
+fn exclusion_survives_a_missing_obligation() {
+    use crate::v2::snapshot::ProjectionVariant;
+    let claim = |kind, coverage| {
+        let descriptor = DescriptorRef {
+            kind,
+            revision: 1,
+            coverage,
+            payload: SnapshotLocation {
+                start: 0,
+                encoded: 1,
+                decoded: 1,
+                digest: [kind; 32],
+            },
+        };
+        let entry = DescriptorEntry {
+            descriptor,
+            requirement: 1,
+            classes: QueryClass::Count.mask(),
+        };
+        let scope = DescriptorScope {
+            state: [5; 32],
+            variant: ProjectionVariant::Visible,
+            audience: 1,
+            dataset: [6; 32],
+            manifest: [7; 32],
+            kind,
+            revision: 1,
+            payload: descriptor.payload.digest,
+            coverage,
+        };
+        (entry, scope)
+    };
+    let (index, exclusion) = claim(1, 1);
+    let (summary, bound) = claim(4, 4);
+    let (missing, _) = claim(2, 2);
+    for lower in [0, 1] {
+        let absent = (index, DescriptorInspection::Exclusion(exclusion));
+        let count = (
+            summary,
+            DescriptorInspection::CountInterval(bound, lower, 1),
+        );
+        let withheld = (
+            missing,
+            DescriptorInspection::Withheld(missing.descriptor.payload),
+        );
+        for order in [
+            [withheld, absent, count],
+            [withheld, count, absent],
+            [count, absent, withheld],
+        ] {
+            let mut result = Decision::new(QueryClass::Count, NativeAnswerGrade::Incomplete, 0);
+            for (entry, evidence) in order {
+                result.consider(entry, || Ok(evidence), |_| true).unwrap();
+            }
+            assert_eq!(
+                result.finish().outcome,
+                if lower == 0 {
+                    DescriptorOutcome::Incomplete
+                } else {
+                    DescriptorOutcome::Failed
+                }
+            );
+        }
     }
 }

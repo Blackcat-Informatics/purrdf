@@ -7,8 +7,7 @@ use super::{Json, Sha256, array, text, uint};
 use crate::v2::snapshot::{
     Decision, DescriptorEffect, DescriptorEntry, DescriptorFinding, DescriptorInspection,
     DescriptorOutcome, DescriptorRef, DescriptorScope, ProjectionVariant, QueryClass,
-    SnapshotBinding, SnapshotLocation,
-    native::{NativeAnswer, NativeAnswerGrade, ScanEvidence},
+    SnapshotBinding, SnapshotLocation, native::NativeAnswerGrade,
 };
 
 pub(super) const ENTRY: &str = "P10/snapshot-descriptors/cases.json";
@@ -101,6 +100,7 @@ fn finding(value: DescriptorFinding) -> Json {
         DescriptorFinding::Binding => "binding",
         DescriptorFinding::Unsupported => "unsupported",
         DescriptorFinding::Withheld(_) => "withheld",
+        DescriptorFinding::Capacity(_) => "capacity",
         DescriptorFinding::Certification(_) => "certification",
         DescriptorFinding::Payload => "payload",
         DescriptorFinding::Unverified => "unverified",
@@ -116,17 +116,13 @@ pub(super) fn observe(case: &Json, document: &Json) -> Json {
         other => panic!("class {other}"),
     };
     let rows = array(&case["core_rows"]);
-    let core = NativeAnswer {
-        grade: match text(&case["core"]) {
-            "complete" if rows.is_empty() => NativeAnswerGrade::Absent,
-            "complete" => NativeAnswerGrade::Exact,
-            "partial" => NativeAnswerGrade::Incomplete,
-            other => panic!("core {other}"),
-        },
-        rows: rows.to_vec(),
-        evidence: ScanEvidence::default(),
+    let grade = match text(&case["core"]) {
+        "complete" if rows.is_empty() => NativeAnswerGrade::Absent,
+        "complete" => NativeAnswerGrade::Exact,
+        "partial" => NativeAnswerGrade::Incomplete,
+        other => panic!("core {other}"),
     };
-    let mut decision = Decision::new(class, &core);
+    let mut decision = Decision::new(class, grade, rows.len() as u64);
     let mut used = Vec::new();
     let mut findings = Vec::new();
     let mode = text(&case["invocation"]);
@@ -145,7 +141,7 @@ pub(super) fn observe(case: &Json, document: &Json) -> Json {
         } else {
             for row in array(&card.unwrap_or(case)["descriptors"]) {
                 if array(&case["disabled"]).contains(&row["id"])
-                    || (!required && uint(&row["requirement"]) == 1)
+                    || !Decision::selects(required, uint(&row["requirement"]))
                 {
                     continue;
                 }
@@ -199,7 +195,7 @@ pub(super) fn observe(case: &Json, document: &Json) -> Json {
                 && !required
                 && class != QueryClass::Count))
     {
-        Json::array(core.rows)
+        Json::array(rows.to_vec())
     } else {
         Json::Null
     };

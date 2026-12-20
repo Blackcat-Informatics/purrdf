@@ -286,9 +286,13 @@ skips required entries. Required mode discovers deciding entries for
 the selected class and preserves missing evidence. The reader checks
 the root payload pin. Supply the grammar and coverage checks for the
 query through the inspection callback. A certified exclusion can prove
-absence across the entire extent. A witness alone cannot decide a
-partial scan. Keep the verified row count separate from any certified
-interval. Contradictory evidence fails the decision.
+absence across the entire extent. A verified core match proves
+existence even on a partial scan. A descriptor witness alone cannot.
+The count includes the first verified row beyond the output limit in
+its lower bound, even when discovery is incomplete. Keep that bound
+separate from any certified interval. Contradictory evidence fails the
+decision. The findings distinguish a withheld payload from a refusal
+under the caller's limits.
 
 A whole generation-two read records each verified catalog and its immutable
 prefix length in `RdfGraph::snapshot_publications`. An incremental read emits

@@ -73,8 +73,11 @@ controls. A prefix scan alone cannot establish required discovery.
 
 The abstract descriptor cases supply symbolic bindings, core rows
 and verification or attestation results. Apply the same decision rules
-as the native scanner. These cases check the effect of each claim.
-They supply no evidence for a physical payload or signature.
+as the native scanner. Required mode selects required claims only.
+Accelerator mode skips those claims. The abstract input can include
+a finding for a class outside the query. Only a serving class can
+block the decision. The native tests check catalog discovery separately.
+The abstract cases supply no evidence for a physical payload or signature.
 
 Validate the opener of every generation 2 segment before using selection
 evidence. A registry 3 reader declaration alone does not qualify a file.

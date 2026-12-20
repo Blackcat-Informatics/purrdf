@@ -152,6 +152,23 @@ fn withheld_descriptor_catalog_allows_certified_core_rows() {
     assert_eq!(result.grade, NativeAnswerGrade::Exact);
     assert_eq!(result.rows.len(), 4);
     check_descriptor_evidence(&file, &selection, address, &result);
+
+    // At zero output the scan has already verified the first matching
+    // quad. With one row retained, it verifies a second before stopping.
+    for limit in [0, 1] {
+        let limited = manifest
+            .scan(
+                &mut reader,
+                &evidence.accepted().unwrap(),
+                QuadOrder::Spog,
+                NativePattern::default(),
+                limit,
+            )
+            .unwrap();
+        assert!(limited.evidence.output_limited);
+        assert_eq!(limited.rows.len(), limit);
+        check_limited_scan(&file, &selection, &limited, limit as u64 + 1);
+    }
 }
 
 fn check_descriptor_evidence(
@@ -161,8 +178,8 @@ fn check_descriptor_evidence(
     result: &purrdf_gts::v2::snapshot::native::NativeAnswer<[u64; 4]>,
 ) {
     use purrdf_gts::v2::snapshot::{
-        DescriptorEffect, DescriptorFinding, DescriptorInspection, DescriptorInvocation,
-        DescriptorLimits, DescriptorOutcome, DescriptorQuery, DescriptorScope, QueryClass,
+        DescriptorEffect, DescriptorFinding, DescriptorInvocation, DescriptorLimits,
+        DescriptorOutcome, DescriptorQuery, QueryClass,
     };
     // The same withheld catalog matters only when required discovery has
     // no certificate for the selected manifest and catalog.
@@ -217,6 +234,10 @@ fn check_descriptor_evidence(
             .unwrap();
         assert_eq!(denied.traffic().requests, u64::from(missing.is_some()));
         assert_eq!(
+            decision.lower_bound,
+            (missing == Some(address)).then_some(4)
+        );
+        assert_eq!(
             decision.outcome,
             if missing == Some(address) {
                 DescriptorOutcome::Incomplete
@@ -231,6 +252,70 @@ fn check_descriptor_evidence(
                 .as_slice()
         );
     }
+    let mut refused = bounded_range(
+        file,
+        SnapshotBounds {
+            blocks: 0,
+            ..BOUNDS
+        },
+        None,
+        |_| {},
+    );
+    let mut findings = Vec::new();
+    let fallback = selection
+        .judge_descriptors(
+            &mut refused,
+            result,
+            DescriptorQuery {
+                class: QueryClass::Count,
+                audience: 1,
+                invocation: DescriptorInvocation::Accelerator(&advisory),
+            },
+            |_, _, _| panic!("the block was refused before reading"),
+            |_, effect| findings.push(effect),
+        )
+        .unwrap();
+    assert_eq!(refused.traffic().requests, 0);
+    assert_eq!(fallback.outcome, DescriptorOutcome::Exact);
+    assert_eq!(
+        findings,
+        [DescriptorEffect::Finding(DescriptorFinding::Capacity(
+            summary.descriptor.payload
+        ))]
+    );
+}
+
+fn check_limited_scan(
+    file: &[u8],
+    selection: &purrdf_gts::v2::snapshot::SnapshotSelection,
+    result: &purrdf_gts::v2::snapshot::native::NativeAnswer<[u64; 4]>,
+    minimum: u64,
+) {
+    use purrdf_gts::v2::snapshot::{
+        DescriptorEffect, DescriptorFinding, DescriptorInspection, DescriptorInvocation,
+        DescriptorOutcome, DescriptorQuery, DescriptorScope, QueryClass,
+    };
+    let mut available = range(file, None);
+    let exists = selection
+        .judge_descriptors(
+            &mut available,
+            result,
+            DescriptorQuery {
+                class: QueryClass::Exists,
+                audience: 1,
+                invocation: DescriptorInvocation::CoreOnly,
+            },
+            |_, _, _| panic!("core-only query"),
+            |_, _| panic!("core-only query"),
+        )
+        .unwrap();
+    assert_eq!(exists.outcome, DescriptorOutcome::Exact);
+
+    let summary = selection
+        .lookup_descriptor(&mut available, 4, 1)
+        .unwrap()
+        .unwrap();
+    let advisory = [summary];
     let binding = selection.binding();
     let descriptor = summary.descriptor;
     let scope = DescriptorScope {
@@ -246,9 +331,9 @@ fn check_descriptor_evidence(
     };
     // A bound incompatible with verified rows fails only under its own binding.
     for (audience, upper, outcome) in [
-        (1, 4, DescriptorOutcome::Exact),
-        (1, 3, DescriptorOutcome::Failed),
-        (2, 3, DescriptorOutcome::Exact),
+        (1, minimum, DescriptorOutcome::Incomplete),
+        (1, minimum - 1, DescriptorOutcome::Failed),
+        (2, minimum - 1, DescriptorOutcome::Incomplete),
     ] {
         let query = DescriptorQuery {
             class: QueryClass::Count,
@@ -274,6 +359,10 @@ fn check_descriptor_evidence(
             )
             .unwrap();
         assert_eq!(decision.outcome, outcome);
+        if outcome == DescriptorOutcome::Incomplete {
+            assert_eq!(decision.lower_bound, Some(minimum));
+            assert_eq!(decision.upper_bound, (audience == 1).then_some(upper));
+        }
     }
 }
 
