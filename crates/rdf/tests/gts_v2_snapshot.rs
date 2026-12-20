@@ -3,7 +3,8 @@
 
 //! Compare named public states with the upstream bytewise projection and RDF admission cases.
 
-use std::path::Path;
+#[path = "support/snapshot_fidelity.rs"]
+mod snapshot_fidelity;
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_core::{LossDetail, LossSite, LossSubject, LossTerm};
@@ -166,35 +167,16 @@ fn check_strict(projection: &SnapshotProjection, expected: &Value) {
 
 #[test]
 fn selected_state_projection_matches_the_independent_fidelity_corpus() {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../gts/tests/fixtures/v2/proposals/snapshot-projection-fidelity");
-    let entries =
-        purrdf_lex::json::read(&std::fs::read_to_string(base.join("cases.json")).unwrap()).unwrap();
+    let entries = snapshot_fidelity::cases("cases.json");
     let cases = entries["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 10);
     for case in cases {
         let filename = case["input_file"].as_str().unwrap();
-        let input = std::fs::read(base.join(filename)).unwrap();
-        let ReadGraph::Second(graph) = read(&input, ReadCapacity::default()).unwrap() else {
-            panic!("expected GTS v2")
-        };
-        let selector = purrdf_hash::hex::decode_32(case["state"].as_str().unwrap()).unwrap();
         for (key, variant) in [
             ("visible", ProjectionVariant::Visible),
             ("whole", ProjectionVariant::Whole),
         ] {
-            let capacity = &case["capacity"];
-            let projection = graph
-                .snapshot_projection(
-                    selector,
-                    variant,
-                    Limit::new(capacity["labelling_units"].as_u64().unwrap()),
-                    &mut LabellingCapacity::new(
-                        capacity["labelled_lines"].as_u64().unwrap(),
-                        capacity["labelled_bytes_per_read"].as_u64().unwrap(),
-                    ),
-                )
-                .unwrap();
+            let projection = snapshot_fidelity::project(case, variant);
             let expected = &case[key];
             assert_eq!(
                 purrdf_hash::hex::encode(projection.dataset_digest()),
@@ -227,24 +209,10 @@ fn selected_state_projection_matches_the_independent_fidelity_corpus() {
 /// the source identifiers determine which physical blank gets each canonical position.
 #[test]
 fn symmetric_blank_positions_follow_scoped_source_identifiers() {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../gts/tests/fixtures/v2/proposals/snapshot-projection-fidelity");
-    let cases =
-        purrdf_lex::json::read(&std::fs::read_to_string(base.join("twins.json")).unwrap()).unwrap();
+    let cases = snapshot_fidelity::cases("twins.json");
+    assert_eq!(cases["cases"].as_array().unwrap().len(), 2);
     for case in cases["cases"].as_array().unwrap() {
-        let bytes = std::fs::read(base.join(case["input_file"].as_str().unwrap())).unwrap();
-        let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
-            panic!("expected GTS v2")
-        };
-        let selector = purrdf_hash::hex::decode_32(case["state"].as_str().unwrap()).unwrap();
-        let projection = graph
-            .snapshot_projection(
-                selector,
-                ProjectionVariant::Whole,
-                Limit::new(1_000_000),
-                &mut LabellingCapacity::new(2, 4096),
-            )
-            .unwrap();
+        let projection = snapshot_fidelity::project(case, ProjectionVariant::Whole);
         assert_eq!(
             purrdf_hash::hex::encode(projection.dataset_digest()),
             case["dataset_digest"].as_str().unwrap()

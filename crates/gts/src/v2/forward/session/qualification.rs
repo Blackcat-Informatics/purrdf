@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Native P7 observations for authenticated supplier jobs.
+//! Native GTS observations for authenticated supplier jobs.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
@@ -20,6 +20,7 @@ use crate::v2::forward::{
     SegmentProgress, SegmentProgressChange, SegmentRecoveryRefusal, StorageFinding,
     UncommittedFrameTail,
 };
+use crate::v2::parity::qualification as parity;
 use crate::v2::{
     HeldKey, PayloadCapacity, ProfileViolation, ReadCapacity, ReadLabellingLimits, ReadStopped,
     ReadWork, SignatureInputs,
@@ -604,13 +605,14 @@ fn observe_result(root: &Path, entry: &str, job: &Json, case: &Json, bytes: &[u8
 }
 
 fn observe_job(
-    root: &Path,
+    frozen: &Frozen,
     job: &Json,
     suite: &str,
     case: &Json,
     inputs: Option<&cbor::Value>,
     document: &Json,
 ) -> Json {
+    let root = frozen.root.as_path();
     let id = text(&job["id"]);
     let (entry, _) = id.rsplit_once('#').expect("case entry and row");
     assert_eq!(text(&job["scope"]), "current");
@@ -629,6 +631,40 @@ fn observe_job(
     assert_eq!(measured, text(&job["input_sha256"]), "{id}");
     if admission::JOBS.contains(&id) {
         return admission::observe(root, job, suite, case, &input, &measured);
+    }
+    if matches!(entry, crate::v2::snapshot::shapes::ENTRY | decisions::ENTRY) {
+        assert_eq!(access, "operation");
+        assert_eq!(array(&job["fields"]), &[Json::from("expected")]);
+        let result = if entry == decisions::ENTRY {
+            decisions::observe(case, document)
+        } else {
+            Json::from(crate::v2::snapshot::shapes::observe(
+                case,
+                descriptors::BOUNDS,
+            ))
+        };
+        return Json::object([
+            ("id", job["id"].clone()),
+            ("suite_sha256", Json::from(suite)),
+            ("input_sha256", Json::from(measured)),
+            ("expected", result),
+        ]);
+    }
+    if entry == descriptors::ENTRY {
+        return descriptors::observe(frozen, job, case, suite, &measured);
+    }
+    if parity::ENTRIES.contains(&entry) {
+        assert_eq!(array(&job["fields"]), &[Json::from("result")]);
+        return Json::object([
+            ("id", job["id"].clone()),
+            ("suite_sha256", Json::from(suite)),
+            ("input_sha256", Json::String(measured)),
+            ("result", parity::observe(entry, case)),
+        ]);
+    }
+    if proofs::ENTRIES.contains(&entry) {
+        assert_eq!(access, "operation");
+        return proofs::observe(frozen, entry, job, case, suite, &measured);
     }
     if entry == locator::ENTRY {
         return locator::observe(root, job, suite, document, case, &input, &measured);
@@ -787,7 +823,6 @@ enum Selection<'a> {
     DirectForward,
     Whole,
     Sparse,
-
     Indexed,
     AdmissionAndCollection,
 }
@@ -796,14 +831,39 @@ fn settings(key: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("set {key}")))
 }
 
-fn vectors() -> (PathBuf, String) {
+struct Frozen {
+    root: PathBuf,
+    manifest: String,
+}
+
+impl Frozen {
+    fn bytes(&self, relative: &str) -> Vec<u8> {
+        let pin = self
+            .manifest
+            .lines()
+            .filter_map(|line| line.split_once("  "))
+            .find_map(|(pin, name)| (name == relative).then_some(pin))
+            .expect("companion input has a suite digest");
+        let bytes = fs::read(self.root.join(relative)).expect("frozen companion input");
+        assert_eq!(digest(&bytes), pin, "{relative}");
+        bytes
+    }
+
+    fn description(&self, name: &str) -> Json {
+        json::read_slice(&self.bytes(name), json::Limits::DEFAULT)
+            .expect("pinned suite description")
+    }
+}
+
+fn vectors() -> (Frozen, String) {
     let root = settings("PURRDF_GTS_QUALIFICATION_VECTORS");
-    let suite = digest(&fs::read(root.join("SHA256SUMS")).expect("suite manifest"));
+    let manifest = fs::read_to_string(root.join("SHA256SUMS")).expect("suite manifest");
+    let suite = digest(manifest.as_bytes());
     assert_eq!(
         suite, "e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13",
         "GTS suite manifest"
     );
-    (root, suite)
+    (Frozen { root, manifest }, suite)
 }
 
 const CURRENT: &str = "1299ac18eb816ab5c1cfb764b701a7252f43841cf34ad82626233457e2ea91d2";
@@ -839,13 +899,15 @@ fn registry_three_admission_and_collection_observations() {
     run_selection(Selection::AdmissionAndCollection);
 }
 
+const INDEXED_JOBS: usize = 262;
+
 fn run_selection(selection: Selection<'_>) {
-    let (root, suite) = vectors();
+    let (frozen, suite) = vectors();
     let jobs = schedule(
         "PURRDF_GTS_QUALIFICATION_JOBS",
         match selection {
             Selection::Indexed => {
-                Some("0d741c6f5aa27afa037cdcbd131f717b944112427c54d250a9676dd2aeed529b")
+                Some("010bcf77da1d430e3e0e6c6d6a0d26279c48d907d8665dcdee6b18945f99c8eb")
             }
             Selection::Forward(_) => None,
             _ => Some(CURRENT),
@@ -859,7 +921,7 @@ fn run_selection(selection: Selection<'_>) {
         assert_eq!(
             jobs.len(),
             if matches!(selection, Selection::Indexed) {
-                92
+                INDEXED_JOBS
             } else {
                 4_397
             },
@@ -892,7 +954,7 @@ fn run_selection(selection: Selection<'_>) {
         };
         let row = row.parse::<usize>().expect("numeric row");
         if !matches!(description, Some((name, _)) if name == entry) {
-            description = Some((entry, load_json(&root.join(entry))));
+            description = Some((entry, frozen.description(entry)));
         }
         let (_, document) = description.as_ref().expect("loaded case description");
         let case = &array(&document["cases"])[row];
@@ -919,7 +981,7 @@ fn run_selection(selection: Selection<'_>) {
             }
             _ => None,
         };
-        let observed = observe_job(&root, job, &suite, case, inputs.as_ref(), document);
+        let observed = observe_job(&frozen, job, &suite, case, inputs.as_ref(), document);
         writeln!(writer, "{}", json::write_compact(&observed)).expect("write observation");
         count += 1;
     }
@@ -930,9 +992,8 @@ fn run_selection(selection: Selection<'_>) {
             Selection::Whole => 2_429,
             Selection::DirectForward => 89,
             Selection::Sparse => 100,
-
             Selection::AdmissionAndCollection => admission::JOBS.len() + 9,
-            Selection::Indexed => 92,
+            Selection::Indexed => INDEXED_JOBS,
         },
         "selected observation count"
     );
@@ -951,10 +1012,13 @@ fn registry_three_forward_work_observations() {
 
 mod admission;
 mod collection;
+mod decisions;
+mod descriptors;
 mod indexes;
 mod locator;
 mod payload;
 mod prefix;
+mod proofs;
 mod sources;
 mod sparse;
 mod strings;

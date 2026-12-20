@@ -35,8 +35,8 @@ const BOUNDS: SnapshotBounds = SnapshotBounds {
 
 fn source() -> SnapshotProjection {
     visible_snapshot_projection(
-        include_bytes!("fixtures/v2/P10/snapshot-native-layout/source.bin"),
-        "6bd587a6419d08be6fe2f864f2a8940def3291be63791d4984a24a5341e79571",
+        include_bytes!("golden/snapshot/layout-source.bin"),
+        "69fedf84769c3f157be56b95bb0004d0546cb406071bb81da942f95794275c5b",
     )
 }
 
@@ -85,8 +85,8 @@ fn close(data: &[u8], p: &SnapshotProjection, loc: SnapshotLocation) -> (Vec<u8>
 #[test]
 fn withheld_descriptor_catalog_allows_certified_core_rows() {
     let source = visible_snapshot_projection(
-        include_bytes!("fixtures/v2/P10/snapshot-descriptors/counts-source.bin"),
-        "f8a40224e412e194225fca3a2be7c51796049bf3ec74353b8731ca4098ea4f36",
+        include_bytes!("golden/snapshot/counts-source.bin"),
+        "6c1ac2a0f3833d1e8201bd88ee126204b9a95270b12ac75659a100508185da91",
     );
     let layout = include_bytes!("fixtures/v2/P10/snapshot-descriptors/scoped-counts.bin");
     let loc = SnapshotLocation {
@@ -151,13 +151,226 @@ fn withheld_descriptor_catalog_allows_certified_core_rows() {
         .unwrap();
     assert_eq!(result.grade, NativeAnswerGrade::Exact);
     assert_eq!(result.rows.len(), 4);
+    check_descriptor_evidence(&file, &selection, address, &result);
+
+    // At zero output the scan has already verified the first matching
+    // quad. With one row retained, it verifies a second before stopping.
+    for limit in [0, 1] {
+        let limited = manifest
+            .scan(
+                &mut reader,
+                &evidence.accepted().unwrap(),
+                QuadOrder::Spog,
+                NativePattern::default(),
+                limit,
+            )
+            .unwrap();
+        assert!(limited.evidence.output_limited);
+        assert_eq!(limited.rows.len(), limit);
+        check_limited_scan(&file, &selection, &limited, limit as u64 + 1);
+    }
+}
+
+fn check_descriptor_evidence(
+    file: &[u8],
+    selection: &purrdf_gts::v2::snapshot::SnapshotSelection,
+    address: SnapshotLocation,
+    result: &purrdf_gts::v2::snapshot::native::NativeAnswer<[u64; 4]>,
+) {
+    use purrdf_gts::v2::snapshot::{
+        DescriptorEffect, DescriptorFinding, DescriptorInvocation, DescriptorLimits,
+        DescriptorOutcome, DescriptorQuery, QueryClass,
+    };
+    // The same withheld catalog matters only when required discovery has
+    // no certificate for the selected manifest and catalog.
+    let limits = DescriptorLimits {
+        primaries: 0,
+        matches: 0,
+    };
+    let mut available = range(file, None);
+    let proof = selection
+        .required_descriptors(&mut available, 4, limits, None)
+        .unwrap();
+    let summary = selection
+        .lookup_descriptor(&mut available, 4, 1)
+        .unwrap()
+        .unwrap();
+    let advisory = [summary];
+    for (invocation, missing) in [
+        (DescriptorInvocation::CoreOnly, None),
+        (
+            DescriptorInvocation::Required {
+                limits,
+                certificate: None,
+            },
+            Some(address),
+        ),
+        (
+            DescriptorInvocation::Required {
+                limits,
+                certificate: proof.certificate.as_ref(),
+            },
+            None,
+        ),
+        (
+            DescriptorInvocation::Accelerator(&advisory),
+            Some(summary.descriptor.payload),
+        ),
+    ] {
+        let mut denied = range(file, missing.map(|loc| loc.start));
+        let mut findings = Vec::new();
+        let decision = selection
+            .judge_descriptors(
+                &mut denied,
+                result,
+                DescriptorQuery {
+                    class: QueryClass::Count,
+                    audience: 1,
+                    invocation,
+                },
+                |_, _, _| panic!("no payload is available"),
+                |_, effect| findings.push(effect),
+            )
+            .unwrap();
+        assert_eq!(denied.traffic().requests, u64::from(missing.is_some()));
+        assert_eq!(
+            decision.lower_bound,
+            (missing == Some(address)).then_some(4)
+        );
+        assert_eq!(
+            decision.outcome,
+            if missing == Some(address) {
+                DescriptorOutcome::Incomplete
+            } else {
+                DescriptorOutcome::Exact
+            }
+        );
+        assert_eq!(
+            findings,
+            missing
+                .map(|loc| DescriptorEffect::Finding(DescriptorFinding::Withheld(loc)))
+                .as_slice()
+        );
+    }
+    let mut refused = bounded_range(
+        file,
+        SnapshotBounds {
+            blocks: 0,
+            ..BOUNDS
+        },
+        None,
+        |_| {},
+    );
+    let mut findings = Vec::new();
+    let fallback = selection
+        .judge_descriptors(
+            &mut refused,
+            result,
+            DescriptorQuery {
+                class: QueryClass::Count,
+                audience: 1,
+                invocation: DescriptorInvocation::Accelerator(&advisory),
+            },
+            |_, _, _| panic!("the block was refused before reading"),
+            |_, effect| findings.push(effect),
+        )
+        .unwrap();
+    assert_eq!(refused.traffic().requests, 0);
+    assert_eq!(fallback.outcome, DescriptorOutcome::Exact);
+    assert_eq!(
+        findings,
+        [DescriptorEffect::Finding(DescriptorFinding::Capacity(
+            summary.descriptor.payload
+        ))]
+    );
+}
+
+fn check_limited_scan(
+    file: &[u8],
+    selection: &purrdf_gts::v2::snapshot::SnapshotSelection,
+    result: &purrdf_gts::v2::snapshot::native::NativeAnswer<[u64; 4]>,
+    minimum: u64,
+) {
+    use purrdf_gts::v2::snapshot::{
+        DescriptorEffect, DescriptorFinding, DescriptorInspection, DescriptorInvocation,
+        DescriptorOutcome, DescriptorQuery, DescriptorScope, QueryClass,
+    };
+    let mut available = range(file, None);
+    let exists = selection
+        .judge_descriptors(
+            &mut available,
+            result,
+            DescriptorQuery {
+                class: QueryClass::Exists,
+                audience: 1,
+                invocation: DescriptorInvocation::CoreOnly,
+            },
+            |_, _, _| panic!("core-only query"),
+            |_, _| panic!("core-only query"),
+        )
+        .unwrap();
+    assert_eq!(exists.outcome, DescriptorOutcome::Exact);
+
+    let summary = selection
+        .lookup_descriptor(&mut available, 4, 1)
+        .unwrap()
+        .unwrap();
+    let advisory = [summary];
+    let binding = selection.binding();
+    let descriptor = summary.descriptor;
+    let scope = DescriptorScope {
+        state: binding.state,
+        variant: binding.variant,
+        audience: 1,
+        dataset: selection.dataset(),
+        manifest: binding.manifest.digest,
+        kind: descriptor.kind,
+        revision: descriptor.revision,
+        payload: descriptor.payload.digest,
+        coverage: descriptor.coverage,
+    };
+    // A bound incompatible with verified rows fails only under its own binding.
+    for (audience, upper, outcome) in [
+        (1, minimum, DescriptorOutcome::Incomplete),
+        (1, minimum - 1, DescriptorOutcome::Failed),
+        (2, minimum - 1, DescriptorOutcome::Incomplete),
+    ] {
+        let query = DescriptorQuery {
+            class: QueryClass::Count,
+            audience,
+            invocation: DescriptorInvocation::Accelerator(&advisory),
+        };
+        let decision = selection
+            .judge_descriptors(
+                &mut available,
+                result,
+                query,
+                |_, _, _| Ok(DescriptorInspection::CountInterval(scope, 0, upper)),
+                |_, effect| {
+                    assert_eq!(
+                        effect,
+                        if audience == 1 {
+                            DescriptorEffect::Bound
+                        } else {
+                            DescriptorEffect::Finding(DescriptorFinding::Unverified)
+                        }
+                    );
+                },
+            )
+            .unwrap();
+        assert_eq!(decision.outcome, outcome);
+        if outcome == DescriptorOutcome::Incomplete {
+            assert_eq!(decision.lower_bound, Some(minimum));
+            assert_eq!(decision.upper_bound, (audience == 1).then_some(upper));
+        }
+    }
 }
 
 #[test]
 fn forward_writer_reproduces_inline_and_located_single_page_families() {
     let p = visible_snapshot_projection(
-        include_bytes!("fixtures/v2/P10/snapshot-native-layout/tiny-source.bin"),
-        "5bb6782fbb1214d82f7b7b4dd934e226dda3c10393d5885382bc66f0227723c8",
+        include_bytes!("golden/snapshot/tiny-source.bin"),
+        "e8ad330592f8044c0d4fd7901efa79c90853881fb265ab8fae0730b93308cd59",
     );
     for (inline, expected) in [
         (

@@ -145,6 +145,14 @@ pub enum SnapshotError {
     NotPublished,
     /// The manifest declares a layout revision the reader does not implement.
     UnsupportedLayout(u64),
+    /// Unknown descriptor requirement prevents deciding which projections are mandatory.
+    UnsupportedRequirement(u64),
+    /// The descriptor catalog contradicts its routing, coverage or manifest.
+    Catalog(super::CatalogProblem),
+    /// A descriptor page or payload was withheld at this location.
+    DescriptorWithheld(SnapshotLocation),
+    /// The caller's limits prevent certification or use of this descriptor block.
+    DescriptorCapacity(SnapshotLocation),
     /// A range is outside its object, overlaps a parent or exceeds a wire bound.
     Extent,
     /// Caller resource limits refused the next range or decode.
@@ -198,6 +206,21 @@ impl fmt::Display for SnapshotError {
             Self::UnsupportedLayout(revision) => {
                 write!(f, "unsupported snapshot layout revision {revision}")
             }
+            Self::UnsupportedRequirement(code) => {
+                write!(f, "unknown descriptor requirement {code}")
+            }
+            Self::Catalog(problem) => write!(
+                f,
+                "snapshot descriptor catalog failed the {problem:?} check"
+            ),
+            Self::DescriptorWithheld(loc) => {
+                write!(f, "descriptor block withheld at byte {}", loc.start)
+            }
+            Self::DescriptorCapacity(loc) => write!(
+                f,
+                "insufficient capacity for the descriptor block at byte {}",
+                loc.start
+            ),
             Self::Extent => f.write_str("snapshot frame extent is invalid"),
             Self::Capacity => f.write_str("snapshot operation exceeded the caller's capacity"),
             Self::Withheld => f.write_str("the requested snapshot range was withheld"),
@@ -238,6 +261,10 @@ impl purrdf_hash::error::StructuredError for SnapshotError {
         Storage(e) => "gts-snapshot-storage" { "cause" => Cause(e) },
         NotPublished => "gts-snapshot-not-published" {},
         UnsupportedLayout(revision) => "gts-snapshot-unsupported-layout" { "revision" => Unsigned(u128::from(*revision)) },
+        UnsupportedRequirement(code) => "gts-snapshot-requirement" { "code" => Unsigned(u128::from(*code)) },
+        Catalog(problem) => "gts-snapshot-catalog" { "problem" => Record(problem) },
+        DescriptorWithheld(block) => "gts-descriptor-withheld" { "block" => Record(block) },
+        DescriptorCapacity(block) => "gts-descriptor-capacity" { "block" => Record(block) },
         Extent => "gts-snapshot-extent" {},
         Capacity => "gts-snapshot-capacity" {},
         Withheld => "gts-snapshot-withheld" {},

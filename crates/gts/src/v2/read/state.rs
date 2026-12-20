@@ -208,6 +208,8 @@ impl<'a> RdfGraph<'a> {
     ///
     /// Replays the run through the commit using the capacities left at the
     /// run's opener. Its blank nodes retain their original segment ordinals.
+    /// This describes the selected run alone. Use [`Self::require_current_registry`]
+    /// to check the file and [`Self::snapshot_projection`] for a snapshot source.
     /// A missing identifier or an unavailable state yields `None`.
     /// Rejected reference entries in otherwise folded frames remain visible
     /// in the returned state's findings.

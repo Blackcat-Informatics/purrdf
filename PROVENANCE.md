@@ -252,11 +252,16 @@ and [P7 section 2.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/d2f2
 The eleven work cases and the seven bundle cases derived from the text come
 unchanged from the [corrected Bundle corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d2f278cc3df3d40a0b0d78a4b3a802fe1c3e6b08/vectors/v2/PF-bundle).
 Named-state snapshots project the selected run under P3 section 10a. The
-dataset digest labels the resulting import. The ten projection cases and
-their source files come from the
+dataset digest labels the resulting import. The ten projection cases use the
+digests, loss counts and capacity limits from the
 [snapshot fidelity corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/be9b027603f28a2a07c934d566ec6eb0514fbb77/vectors/v2/proposals/snapshot-projection-fidelity).
 The [symmetric blank-node cases](https://github.com/Blackcat-Informatics/gmeow-gts/blob/5dcaf8c940211bf83cba15530a82a622f417a73f/vectors/v2/proposals/snapshot-projection-fidelity/twins.json)
 use the projected source identifiers when L1 assigns positions within an orbit.
+The registry 3 inputs under `crates/gts/tests/golden/snapshot/fidelity`
+encode the case rows, blobs and reference records with the segment writer.
+The two symmetric cases keep their original blank labels and dictionary order.
+The appended case concatenates the directed and empty-graph segments and
+selects the first commit. Each selector names a local commit.
 Chunked writing uses the fixed gear table and cut rule of P4, and recipe
 and value reconstruction use its unit scope.
 The graph reader takes the file capacity limits from [P7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P7.md)
@@ -374,6 +379,21 @@ Native snapshot dictionary, graph and permutation fixtures are byte copies of th
 [P10 revision-one layout corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/9c28b9fdabe78db9ba66b167358917deebaa0b0b/vectors/v2/P10/snapshot-native-layout).
 The independent member publications and their global blank mappings come from the
 [P10 revision-two shard corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/9c28b9fdabe78db9ba66b167358917deebaa0b0b/vectors/v2/P10/snapshot-shards).
+
+The local registry 3 files under `crates/gts/tests/golden/snapshot`
+use the RDF rows from the publication, native layout, descriptor counts
+and shard corpora. The segment writer encodes each source and names its
+commit. The snapshot writer binds the unchanged layout blocks to the new
+source identifiers. The shard set binds both new member publications.
+The invalid set exchanges the two global blank positions of its second
+member and recomputes the dependent block digests and commit. This
+isolates the mapping error from a stale member or a damaged frame.
+
+The four local `object-*.bin` files wrap the same publication in an
+inline object, pack, recipe or external reference. Each uses a registry 3
+opener and a new chain of frame identifiers over the supplied bodies.
+The competing offer test relocates only the two complete registry 3
+publication segments from the publication corpus.
 
 Extraction policy:
 

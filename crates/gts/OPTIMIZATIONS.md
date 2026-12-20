@@ -66,6 +66,19 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   benchmark measures a fresh reader at default capacity with 4 KiB feeds.
   It covers repeated one-byte items, repeated initial bytes of longer items,
   a committed segment before repeated zero bytes, and deterministic noise.
+- **Snapshot descriptor discovery.** A primary lookup visits one page
+  at each level. Local certification visits every catalog page once and
+  retains one record per required primary entry, clearing its served bits
+  as matching secondary entries arrive. `DescriptorLimits` bounds these
+  records separately from the returned matches. The traversal stack holds at most
+  15 pending siblings per level across at most 64 levels. With a matching
+  local certificate, a clear class bit costs no catalog requests. A set
+  bit visits the pages whose fences overlap that class, including the page
+  immediately below its first key when the prefix crosses that fence.
+  A 64-bit mask in the certificate records required classes affected by
+  unsupported policy codes. A prefix scan therefore needs no primary
+  reread to recover this information. Descriptor decisions borrow the
+  native rows and report each finding without accumulating a second row set.
 - **Summary comparison from retained facts.** A registry 3 whole or forward
   read keeps one fact per ordinary frame of a segment, recording its kind and
   whether the frame folded. The read retains the decoded rows of clear row

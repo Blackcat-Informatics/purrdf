@@ -576,7 +576,7 @@ miri: ## Check SmallVec storage and BLAKE3 streaming under Miri (own lane, NOT p
 
 # The supplier checker authenticates every input of each selected entry.
 .PHONY: gts-v2-forward
-gts-v2-forward: ## Compare the pinned forward, index, reference and locator jobs.
+gts-v2-forward: ## Compare the pinned forward, index, reference, locator, catalog and proof jobs.
 	@set -eu; \
 	: "$${GTS:?set GTS to the pinned supplier checkout}" "$${OUT:?set OUT to a new output directory}"; \
 	mkdir "$$OUT"; \
@@ -586,7 +586,7 @@ gts-v2-forward: ## Compare the pinned forward, index, reference and locator jobs
 		case "$$group" in \
 			work) entries="P7/stream-budget-fragmentation P7/stream-pending-signature-budget"; observer=qualification::registry_three_forward_work_observations ;; \
 			prefix) entries="P7/stream-chunking P7/stream-end-declared P7/stream-every-prefix P7/stream-prefix-guarantee"; observer=tests::registry_three_forward_prefix_observations ;; \
-			indexed) entries="P1/payload-reference P5/segment-summary P5/string-index P5/source-index P10/snapshot-publication/locator"; observer=qualification::registry_three_indexed_observations ;; \
+			indexed) entries="P1/payload-reference P5/segment-summary P5/string-index P5/source-index P10/snapshot-publication/locator P10/snapshot-descriptors/physical/cases P10/snapshot-descriptors/shapes P5/range-roots-1-17 P5/proof-inclusion-all P5/proof-inclusion-negative P5/proof-consistency-all P5/proof-consistency-negative P5/proof-range P5/gf-tables P5/gf-toy P5/parity-matrix P10/snapshot-descriptors/cases"; observer=qualification::registry_three_indexed_observations ;; \
 		esac; \
 		export PURRDF_GTS_QUALIFICATION_JOBS="$$OUT/$$group.jobs.jsonl"; \
 		export PURRDF_GTS_QUALIFICATION_OUTPUT="$$OUT/$$group.observed.jsonl"; \
@@ -597,7 +597,7 @@ gts-v2-forward: ## Compare the pinned forward, index, reference and locator jobs
 			"v2::forward::session::$$observer"; \
 		for name in $$entries; do \
 			entry="$$name.json"; \
-			rows="$$OUT/$${name##*/}.jsonl"; \
+			rows="$$OUT/$$name.jsonl"; mkdir -p "$${rows%/*}"; \
 			jq -ec --arg prefix "$$entry#" 'select(.id | startswith($$prefix))' "$$PURRDF_GTS_QUALIFICATION_OUTPUT" > "$$rows"; \
 			python3 -B "$$checker" --scope current --entry "$$entry" --compare "$$rows"; \
 		done; \

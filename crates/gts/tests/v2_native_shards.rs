@@ -20,7 +20,7 @@ use std::io;
 
 macro_rules! bytes {
     ($name:literal) => {
-        include_bytes!(concat!("fixtures/v2/P10/snapshot-shards/", $name, ".bin")).as_slice()
+        include_bytes!(concat!("golden/snapshot/", $name, ".bin")).as_slice()
     };
 }
 const BOUNDS: SnapshotBounds = SnapshotBounds {
@@ -118,15 +118,15 @@ fn shard_set_open_admits_only_bounded_backward_descriptor_claims() {
 fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
     let source = visible_snapshot_projection(
         bytes!("source"),
-        "6c52de74c3d521f609ed1fe22758605448ce8769f32d6356b57162c1cdb846ae",
+        "9d48e70edd10babe11cd8a421fa810f636236aeb6a2a1f67bbf51b5dc8716d65",
     );
     let left = visible_snapshot_projection(
         bytes!("left-source"),
-        "912ba0edebc151cf94294759201c86f16c4496a819e69f6c0cfd0794ffaacb4c",
+        "d70ee6755269e5085541181c6ef91db4bac677f16156598818cdff6694a6c0af",
     );
     let right = visible_snapshot_projection(
         bytes!("right-source"),
-        "4e6b2c6560c2d6103f4e58628d9100741068a04e04851a4234bc7f0255212bce",
+        "fa5165950af4f1e14a18483765b6f40658e6be308135619164d0b9b83e1c072e",
     );
     let a = selection(bytes!("left"));
     let b = selection(bytes!("right"));
@@ -379,11 +379,14 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
         Ok(Some(object(if m.state == *left.state() {
             bytes!("left")
         } else {
-            bytes!("stale")
+            include_bytes!("fixtures/v2/P10/snapshot-shards/stale.bin").as_slice()
         })))
     });
     assert!(matches!(stale, Err(SnapshotError::Identity)));
-    for file in [bytes!("set-gap"), bytes!("set-overlap")] {
+    for file in [
+        include_bytes!("fixtures/v2/P10/snapshot-shards/set-gap.bin").as_slice(),
+        include_bytes!("fixtures/v2/P10/snapshot-shards/set-overlap.bin").as_slice(),
+    ] {
         let mut src = reader(file);
         let invalid = set(&mut src);
         assert!(matches!(

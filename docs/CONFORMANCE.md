@@ -38,7 +38,7 @@ directory `INPUTS` that contains `vectors/v2`.
 
 Run `make gts-v2-forward GTS="$GTS" OUT="$OUT"` with Python 3.11 or later,
 `zstd` and `jq`. This is the native CI comparison. It runs the pinned
-supplier checker on 105 current jobs from eleven descriptions. The P7
+supplier checker on 275 current jobs from 23 descriptions. The P7
 entries cover three work-credit jobs and ten prefix jobs. The indexed
 selection authenticates its own job list and measures every input digest.
 The comparison rejects duplicate identities and missing fields.
@@ -49,7 +49,35 @@ The comparison rejects duplicate identities and missing fields.
 | P5 segment summaries | 18 | Claims, written term IDs and range selection |
 | P5 string indexes | 26 | Twenty reads across both access modes and six key sets |
 | P5 source indexes | 16 | All six families, checked locations, counts, trust and limits |
+| P5 range roots and proofs | 55 | Every prefix root, inclusion and consistency proof bytes, detached verification and findings |
+| P5 parity | 3 | Field tables, matrix coefficients and two erased data shards |
 | P10 snapshot locators | 18 | Whole and forward reads of the specified prefixes and suffixes |
+| P10 descriptor catalogs | 33 | Physical lookups, class discovery, scope checks, withheld blocks and request counts |
+| P10 descriptor shapes | 43 | Page grammar, manifest fields, reference depth and admission |
+| P10 descriptor decisions | 36 | Core results, advisory and required claims, binding, withheld evidence and count limits |
+
+For P5, build every inclusion proof and every nonempty prefix consistency
+proof from the supplied identifiers. Derive the old roots independently
+of the expected proof array. Verify every constructed proof against the
+given commitment. Authenticate detached inputs against the same suite
+manifest and compare both the finding bytes and the named result.
+The parity example uses the leading bytes of each zero-padded native
+shard. Encode the parity, erase both specified columns and verify the
+reconstructed data against the original shard digests.
+
+The physical catalog cases supply layout segments. Authenticate their
+digests in the suite manifest and append a local publication suffix to
+a private copy. Count requests from the selected manifest onward.
+Measure prefix-only results on a separate reader for the two omission
+controls. A prefix scan alone cannot establish required discovery.
+
+The abstract descriptor cases supply symbolic bindings, core rows
+and verification or attestation results. Apply the same decision rules
+as the native scanner. Required mode selects required claims only.
+Accelerator mode skips those claims. The abstract input can include
+a finding for a class outside the query. Only a serving class can
+block the decision. The native tests check catalog discovery separately.
+The abstract cases supply no evidence for a physical payload or signature.
 
 Validate the opener of every generation 2 segment before using selection
 evidence. A registry 3 reader declaration alone does not qualify a file.

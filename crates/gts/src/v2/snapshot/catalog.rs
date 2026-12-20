@@ -234,12 +234,32 @@ fn parse_root(
     Ok((default, directory))
 }
 
-fn parse_page_location(f: &mut Fields<'_>, parent: u64) -> Result<SnapshotLocation, SnapshotError> {
+pub(super) fn parse_page_location(
+    f: &mut Fields<'_>,
+    parent: u64,
+) -> Result<SnapshotLocation, SnapshotError> {
     let page = SnapshotLocation::parse(f, parent)?;
-    if page.encoded > PAGE || page.decoded > PAGE {
+    check_page_size(page.encoded, page.decoded)?;
+    Ok(page)
+}
+
+pub(super) fn check_page_size(encoded: u64, decoded: u64) -> Result<(), SnapshotError> {
+    if encoded > PAGE || decoded > PAGE {
         return Err(SnapshotError::Structure);
     }
-    Ok(page)
+    Ok(())
+}
+
+pub(super) fn manifest_form(revision: u64, width: u64) -> Result<bool, SnapshotError> {
+    let sharded = match revision {
+        1 => false,
+        2 => true,
+        _ => return Err(SnapshotError::UnsupportedLayout(revision)),
+    };
+    match width {
+        7 | 8 => Ok(sharded),
+        _ => Err(SnapshotError::Structure),
+    }
 }
 
 /// Publication evidence acquired from successive top-level items. A later item in
@@ -516,14 +536,7 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             return Err(SnapshotError::Structure);
         }
         let revision = f.uint()?;
-        let sharded = match revision {
-            1 => false,
-            2 => true,
-            _ => return Err(SnapshotError::UnsupportedLayout(revision)),
-        };
-        if !matches!(width, 7 | 8) {
-            return Err(SnapshotError::Structure);
-        }
+        let sharded = manifest_form(revision, width)?;
         let dataset = *f.fixed_bytes()?;
         let counts = [f.uint()?, f.uint()?, f.uint()?];
         let start = f.offset();
