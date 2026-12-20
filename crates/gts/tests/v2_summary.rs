@@ -3285,6 +3285,35 @@ fn source_findings(file: &[u8]) -> Vec<(usize, bool, FrameFold)> {
 /// family.
 #[test]
 fn each_source_index_family_is_derived_and_compared() {
+    use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+    use purrdf_gts::v2::{CompactionOutcome, compact};
+
+    // The first commit precedes the indexes. The second covers them, yet
+    // the canonical bytes must be identical to those of the first prefix.
+    let canonical = |bytes: &[u8]| {
+        let ReadGraph::Second(graph) = read(bytes, ReadCapacity::default()).unwrap() else {
+            panic!("expected a generation 2 file");
+        };
+        graph.require_current_registry().unwrap();
+        let result = compact(
+            &graph,
+            None,
+            Limit::new(1 << 24),
+            &mut LabellingCapacity::new(1 << 24, 1 << 26),
+            Vec::new(),
+        )
+        .unwrap();
+        let CompactionOutcome::Written(bytes) = result.outcome else {
+            panic!("the committed content compacts");
+        };
+        bytes
+    };
+    let prefix = &SOURCE_ALL[..offset_of_frame(SOURCE_ALL, SOURCE_INDEX)];
+    let bytes = canonical(prefix);
+    assert_eq!(canonical(SOURCE_ALL), bytes);
+    assert_eq!(canonical(SOURCE_OMITTED), bytes);
+    assert_eq!(source_findings(&bytes).as_slice(), []);
+
     let matching = source_findings(SOURCE_ALL);
     assert_eq!(matching.len(), 6);
     assert!(

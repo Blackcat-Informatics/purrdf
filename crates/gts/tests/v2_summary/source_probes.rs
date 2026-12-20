@@ -1668,6 +1668,7 @@ fn suppression_source_probes_select_the_frozen_entries() {
         audience,
     )
     .unwrap();
+    check_suppression_append(&inputs());
     let signed_plans = case["result"]["plans"]
         .as_array()
         .unwrap()
@@ -1795,6 +1796,143 @@ fn suppression_source_probes_select_the_frozen_entries() {
         .select(contradicted, audience, &fold, exact, u64::MAX, 1)
         .unwrap();
     assert_eq!(scan.decision, SourceDecision::Scan);
+}
+
+/// A signed miss applies only to the old interval. Appended claims can hide
+/// its rows, and an unmatched claim can start hiding a later declaration.
+fn check_suppression_append(keys: &purrdf_gts::v2::SignatureInputs<'_>) {
+    use core::num::NonZeroU64;
+    use purrdf_gts::v2::{
+        Line, RdfFold, ReferenceFold, ResolvedLeaf, SourceDecision, StatementPattern,
+        StatementQuery, StatementQueryRead, Suppression, SuppressionKind, SuppressionSourceRead,
+        Term, ValueName, Visibility, read_with_limits_and_signature_inputs,
+    };
+
+    let mut fold = RdfFold::default();
+    let [s, p, o, gone, empty] = ["urn:s", "urn:appended", "urn:o", "urn:gone", "urn:empty"]
+        .map(|iri| fold.intern_term(Term::Iri(iri.into())).unwrap());
+    let triple = [s, p, o];
+    let target = fold.intern_term(Term::Triple(triple)).unwrap();
+    for line in [
+        Line::Quad(triple, None),
+        Line::ReifierBinding([s, target], None),
+        Line::Annotation(triple, NonZeroU64::MIN, None),
+        Line::Quad(triple, Some(gone)),
+        Line::EmptyGraph(empty),
+    ] {
+        fold.add_line(line).unwrap();
+    }
+    let bytes = b"declared after suppression";
+    let name = ValueName::of(bytes);
+    let mut early = ReferenceFold::default();
+    early
+        .add_suppression(Suppression::Blob(name.digest))
+        .unwrap();
+    let mut writer = SegmentWriter::new(SOURCE_ALL.to_vec()).unwrap();
+    writer.add_rdf_with_references(&fold, &early).unwrap();
+    writer.add_commit().unwrap();
+    let before = writer.into_inner();
+
+    let mut late = ReferenceFold::default();
+    late.add_suppression(Suppression::Reifier(ResolvedLeaf::Named(s)))
+        .unwrap();
+    late.add_suppression(Suppression::Graph(ResolvedLeaf::Named(gone)))
+        .unwrap();
+    let mut writer = SegmentWriter::new(before.clone()).unwrap();
+    writer.add_blob(bytes, None).unwrap();
+    writer.add_rdf_with_references(&fold, &late).unwrap();
+    writer.add_commit().unwrap();
+    let after = writer.into_inner();
+
+    let mut limits = ReadLimits::default();
+    limits.labelling = Some(purrdf_gts::v2::ReadLabellingLimits::default());
+    let audience = b"example";
+    for (image, appended) in [(&before, false), (&after, true)] {
+        let source = SuppressionSourceRead::read(image, limits, keys, None, audience).unwrap();
+        let index = source.indexes(audience).next().unwrap();
+        let miss = source
+            .select(index, audience, &fold, Suppression::Reifier(s), u64::MAX, 0)
+            .unwrap();
+        assert_eq!(miss.decision, SourceDecision::Restrict);
+        assert_eq!(miss.locations, [] as [[u64; 2]; 0]);
+        assert_eq!(
+            (index.segment, miss.first_frame, miss.frame_count),
+            (0, 0, 7)
+        );
+        assert_eq!(source.indexes(b"another audience").count(), 0);
+
+        let statements = StatementQueryRead::read(image, limits, keys, None, audience)
+            .unwrap()
+            .unwrap();
+        let query = StatementQuery {
+            operands: &fold,
+            pattern: StatementPattern {
+                annotation_predicate: Some(p),
+                ..StatementPattern::default()
+            },
+            include_hidden: false,
+            payload_limit: u64::MAX,
+            location_limit: 16,
+        };
+        let indexed = statements.select(query).unwrap();
+        let exhaustive = statements
+            .select(StatementQuery {
+                payload_limit: 0,
+                ..query
+            })
+            .unwrap();
+        assert_eq!(indexed.rows(), exhaustive.rows());
+        assert_eq!(indexed.rows().len(), if appended { 0 } else { 2 });
+
+        let ReadGraph::Second(graph) =
+            read_with_limits_and_signature_inputs(image, limits, keys).unwrap()
+        else {
+            panic!("expected a generation 2 file");
+        };
+        graph.require_current_registry().unwrap();
+        let content = graph.ordered_content().unwrap().unwrap();
+        assert_eq!(
+            content.visibility(),
+            Visibility::Complete {
+                unauthenticated_suppress: if appended { 2 } else { 1 }
+            }
+        );
+        let unmatched = &graph.references.visible.unmatched;
+        if appended {
+            assert_eq!(unmatched.as_slice(), []);
+            assert!(content.blobs().iter().any(|blob| blob.name == name));
+            assert!(!content.visible_blobs().any(|blob| blob.name == name));
+        } else {
+            assert_eq!(unmatched.len(), 1);
+            assert_eq!(unmatched[0].kind, SuppressionKind::Blob);
+        }
+        let named =
+            |id, iri: &str| matches!(content.term(id), Some(Term::Iri(text)) if text == iri);
+        let carried = |iri| {
+            content
+                .visible_graphs()
+                .iter()
+                .flatten()
+                .any(|&id| named(id, iri))
+        };
+        assert_eq!(carried("urn:gone"), !appended);
+        assert!(carried("urn:empty"));
+        let Some(annotation @ Line::Annotation(terms, count, None)) = content.lines().iter().copied().find(|line| {
+            matches!(line, Line::Annotation([_, p, _], _, None) if named(*p, "urn:appended"))
+        }) else {
+            panic!("the appended annotation stays in the fold");
+        };
+        assert_eq!(count.get(), if appended { 2 } else { 1 });
+        assert_eq!(
+            content.visible_lines().any(|line| line == annotation),
+            !appended
+        );
+        assert!(
+            content
+                .visible_lines()
+                .any(|line| line == Line::Quad(terms, None))
+        );
+    }
 }
 
 /// Every use of a shared external subtree fits the probe nesting limit.
