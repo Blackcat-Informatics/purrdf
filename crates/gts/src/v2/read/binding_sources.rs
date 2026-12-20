@@ -18,7 +18,8 @@ use crate::v2::summary::{
 };
 use crate::v2::{
     DIGEST_LENGTH, RdfFold, ReadError, ReadFailure, ReadGraph, ReadLimits, Referent,
-    SignatureInputs, SourceIndexFamily, SummaryLaw, TermId, TermKey, blob_declaration_key,
+    SignatureInputs, SourceIndexFamily, SummaryClaim, SummaryLaw, TermId, TermKey,
+    blob_declaration_key,
 };
 
 type Digest = [u8; DIGEST_LENGTH];
@@ -41,6 +42,8 @@ pub struct SourceIndexEntry {
     pub revision: u64,
     /// Authority the index claims.
     pub law: SummaryLaw,
+    /// Settled comparison against the covered source occurrences.
+    pub comparison: SummaryClaim,
     /// Effective frame identifier of the index.
     pub identifier: Digest,
 }
@@ -434,6 +437,7 @@ impl SourceIndexEntry {
         family: SourceIndexFamily,
         mut content: Fields<'_>,
         (first_frame, end): (u64, u64),
+        comparison: SummaryClaim,
     ) -> Option<Self> {
         content.record(5).ok()?;
         content.uint().ok()?;
@@ -451,6 +455,7 @@ impl SourceIndexEntry {
             family,
             revision,
             law,
+            comparison,
             identifier,
         })
     }

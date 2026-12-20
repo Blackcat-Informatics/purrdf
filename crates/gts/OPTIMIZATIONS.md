@@ -128,7 +128,9 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
   Incomplete forward framing or a read-wide decoded or formed capacity
   refusal withholds the directory. A caller nesting limit below the wire
   limit is a typed read failure. Probes use retained evidence without
-  reading source frame bodies or checking signatures again.
+  reading source frame bodies or checking signatures again. Each entry
+  keeps its comparison verdict so a scan can report a contradiction
+  without a second read or a copy of the postings.
   External term probes admit each reachable definition once against the
   decoded size limit. Cached subtree heights check the nesting limit at
   each occurrence, including terms shared across query fields. The digest walk

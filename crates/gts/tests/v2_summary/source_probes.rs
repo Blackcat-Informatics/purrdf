@@ -211,14 +211,42 @@ fn binding_source_plans_require_complete_and_authorized_evidence() {
         scan
     );
 
-    let omitted = forward(SOURCE_OMITTED, limits, trust(vec![key_id]));
-    let contradicted = omitted.indexes(audience).next().unwrap();
-    assert_eq!(
-        omitted
-            .select(contradicted, audience, test, u64::MAX, 2)
-            .unwrap(),
-        scan
-    );
+    // The final signature covers the postings. Replacing only its last
+    // byte preserves the compared interval, but removes exclusion authority.
+    let mut changed = SOURCE_ALL.to_vec();
+    *changed.last_mut().unwrap() ^= 1;
+    for (file, authentic) in [(&changed[..], false), (SOURCE_OMITTED, true)] {
+        let keys = trust(vec![key_id]);
+        let ReadGraph::Second(graph) =
+            purrdf_gts::v2::read_with_limits_and_signature_inputs(file, limits, &keys).unwrap()
+        else {
+            panic!("generation 2")
+        };
+        graph.require_current_registry().unwrap();
+        let signature = graph.signatures.last().unwrap().checks.last().unwrap();
+        assert_eq!(signature.authenticated, authentic);
+        if !authentic {
+            assert!(matches!(
+                signature.status,
+                purrdf_gts::v2::SignatureStatus::Invalid(_)
+            ));
+        }
+        let whole = BindingSourceRead::read(file, limits, &keys, None, audience).unwrap();
+        let fragmented = forward(file, limits, keys);
+        for source in [&whole, &fragmented] {
+            let entry = source.indexes(audience).next().unwrap();
+            let result = source
+                .select(entry, audience, test, payload_bytes, 2)
+                .unwrap();
+            if authentic {
+                assert_eq!(entry.comparison, SummaryClaim::Contradicted);
+                assert_eq!(result, scan);
+            } else {
+                assert_eq!(entry, index);
+                assert_eq!(result, order);
+            }
+        }
+    }
     let torn = forward(
         &SOURCE_ALL[..SOURCE_ALL.len() - 1],
         limits,
@@ -1640,6 +1668,7 @@ fn suppression_source_probes_select_the_frozen_entries() {
         audience,
     )
     .unwrap();
+    check_suppression_append(&inputs());
     let signed_plans = case["result"]["plans"]
         .as_array()
         .unwrap()
@@ -1767,6 +1796,143 @@ fn suppression_source_probes_select_the_frozen_entries() {
         .select(contradicted, audience, &fold, exact, u64::MAX, 1)
         .unwrap();
     assert_eq!(scan.decision, SourceDecision::Scan);
+}
+
+/// A signed miss applies only to the old interval. Appended claims can hide
+/// its rows, and an unmatched claim can start hiding a later declaration.
+fn check_suppression_append(keys: &purrdf_gts::v2::SignatureInputs<'_>) {
+    use core::num::NonZeroU64;
+    use purrdf_gts::v2::{
+        Line, RdfFold, ReferenceFold, ResolvedLeaf, SourceDecision, StatementPattern,
+        StatementQuery, StatementQueryRead, Suppression, SuppressionKind, SuppressionSourceRead,
+        Term, ValueName, Visibility, read_with_limits_and_signature_inputs,
+    };
+
+    let mut fold = RdfFold::default();
+    let [s, p, o, gone, empty] = ["urn:s", "urn:appended", "urn:o", "urn:gone", "urn:empty"]
+        .map(|iri| fold.intern_term(Term::Iri(iri.into())).unwrap());
+    let triple = [s, p, o];
+    let target = fold.intern_term(Term::Triple(triple)).unwrap();
+    for line in [
+        Line::Quad(triple, None),
+        Line::ReifierBinding([s, target], None),
+        Line::Annotation(triple, NonZeroU64::MIN, None),
+        Line::Quad(triple, Some(gone)),
+        Line::EmptyGraph(empty),
+    ] {
+        fold.add_line(line).unwrap();
+    }
+    let bytes = b"declared after suppression";
+    let name = ValueName::of(bytes);
+    let mut early = ReferenceFold::default();
+    early
+        .add_suppression(Suppression::Blob(name.digest))
+        .unwrap();
+    let mut writer = SegmentWriter::new(SOURCE_ALL.to_vec()).unwrap();
+    writer.add_rdf_with_references(&fold, &early).unwrap();
+    writer.add_commit().unwrap();
+    let before = writer.into_inner();
+
+    let mut late = ReferenceFold::default();
+    late.add_suppression(Suppression::Reifier(ResolvedLeaf::Named(s)))
+        .unwrap();
+    late.add_suppression(Suppression::Graph(ResolvedLeaf::Named(gone)))
+        .unwrap();
+    let mut writer = SegmentWriter::new(before.clone()).unwrap();
+    writer.add_blob(bytes, None).unwrap();
+    writer.add_rdf_with_references(&fold, &late).unwrap();
+    writer.add_commit().unwrap();
+    let after = writer.into_inner();
+
+    let mut limits = ReadLimits::default();
+    limits.labelling = Some(purrdf_gts::v2::ReadLabellingLimits::default());
+    let audience = b"example";
+    for (image, appended) in [(&before, false), (&after, true)] {
+        let source = SuppressionSourceRead::read(image, limits, keys, None, audience).unwrap();
+        let index = source.indexes(audience).next().unwrap();
+        let miss = source
+            .select(index, audience, &fold, Suppression::Reifier(s), u64::MAX, 0)
+            .unwrap();
+        assert_eq!(miss.decision, SourceDecision::Restrict);
+        assert_eq!(miss.locations, [] as [[u64; 2]; 0]);
+        assert_eq!(
+            (index.segment, miss.first_frame, miss.frame_count),
+            (0, 0, 7)
+        );
+        assert_eq!(source.indexes(b"another audience").count(), 0);
+
+        let statements = StatementQueryRead::read(image, limits, keys, None, audience)
+            .unwrap()
+            .unwrap();
+        let query = StatementQuery {
+            operands: &fold,
+            pattern: StatementPattern {
+                annotation_predicate: Some(p),
+                ..StatementPattern::default()
+            },
+            include_hidden: false,
+            payload_limit: u64::MAX,
+            location_limit: 16,
+        };
+        let indexed = statements.select(query).unwrap();
+        let exhaustive = statements
+            .select(StatementQuery {
+                payload_limit: 0,
+                ..query
+            })
+            .unwrap();
+        assert_eq!(indexed.rows(), exhaustive.rows());
+        assert_eq!(indexed.rows().len(), if appended { 0 } else { 2 });
+
+        let ReadGraph::Second(graph) =
+            read_with_limits_and_signature_inputs(image, limits, keys).unwrap()
+        else {
+            panic!("expected a generation 2 file");
+        };
+        graph.require_current_registry().unwrap();
+        let content = graph.ordered_content().unwrap().unwrap();
+        assert_eq!(
+            content.visibility(),
+            Visibility::Complete {
+                unauthenticated_suppress: if appended { 2 } else { 1 }
+            }
+        );
+        let unmatched = &graph.references.visible.unmatched;
+        if appended {
+            assert_eq!(unmatched.as_slice(), []);
+            assert!(content.blobs().iter().any(|blob| blob.name == name));
+            assert!(!content.visible_blobs().any(|blob| blob.name == name));
+        } else {
+            assert_eq!(unmatched.len(), 1);
+            assert_eq!(unmatched[0].kind, SuppressionKind::Blob);
+        }
+        let named =
+            |id, iri: &str| matches!(content.term(id), Some(Term::Iri(text)) if text == iri);
+        let carried = |iri| {
+            content
+                .visible_graphs()
+                .iter()
+                .flatten()
+                .any(|&id| named(id, iri))
+        };
+        assert_eq!(carried("urn:gone"), !appended);
+        assert!(carried("urn:empty"));
+        let Some(annotation @ Line::Annotation(terms, count, None)) = content.lines().iter().copied().find(|line| {
+            matches!(line, Line::Annotation([_, p, _], _, None) if named(*p, "urn:appended"))
+        }) else {
+            panic!("the appended annotation stays in the fold");
+        };
+        assert_eq!(count.get(), if appended { 2 } else { 1 });
+        assert_eq!(
+            content.visible_lines().any(|line| line == annotation),
+            !appended
+        );
+        assert!(
+            content
+                .visible_lines()
+                .any(|line| line == Line::Quad(terms, None))
+        );
+    }
 }
 
 /// Every use of a shared external subtree fits the probe nesting limit.
@@ -2538,6 +2704,82 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
             .unwrap(),
         different
     );
+}
+
+/// Both a referenced spelling and referenced octets survive a dictionary
+/// miss. Neither can prove that an enclosing triple is absent.
+#[test]
+fn dictionary_residuals_keep_referenced_values_on_both_reads() {
+    use super::{Data, Raw, chain, groups, posting, raw_source_index};
+    use purrdf_gts::v2::{
+        DictionarySourceProbe, DictionarySourceRead, RdfFold, SignatureInputs, SourceDecision,
+        Term, TripleComponent,
+    };
+    use purrdf_hash::sha2::Sha256;
+
+    let mut out = SegmentWriter::new(Vec::new()).unwrap();
+    let name = out.add_value(b"cat").unwrap();
+    let value = out.into_inner();
+    // P3 section 2.2. The language literal and octets share the same value.
+    let mut payload = vec![0x82, 0x82, 0x86, 5, 0x81];
+    head::write_bytes(&mut payload, &name.digest).unwrap();
+    payload.extend([0x81, 3, 0x81, 2, 0x80, 0x81, 0, 0x83, 7, 0x81]);
+    head::write_bytes(&mut payload, &name.digest).unwrap();
+    payload.extend([0x81, 3, 0x81, 0x62, b'e', b'n']);
+    let content = [0x84, 0, 0x82, 0x82, 5, 1, 0x82, 7, 1, 1, 1];
+    let terms = Raw {
+        code: FrameType::Terms as u64,
+        content: cbor::decode_deterministic(&content, cbor::Limits::default()).unwrap(),
+        payload,
+        broken_link: false,
+        bad_signatures: false,
+    };
+    let residual = posting(&Sha256::digest(&[0x80]), 2, 0, &Data::List(vec![1]));
+    let file = chain(&[
+        fixture_frame(&value, FrameType::Chunk),
+        fixture_frame(&value, FrameType::Value),
+        terms,
+        raw_source_index(5, 2, 1, groups(&[residual])),
+    ]);
+    let mut fold = RdfFold::default();
+    let literal = fold
+        .intern_term(Term::Language {
+            lexical: "cat".into(),
+            language: "en".into(),
+            direction: None,
+        })
+        .unwrap();
+    let other = fold.intern_term(Term::Iri("urn:unrelated".into())).unwrap();
+    let limits = ReadLimits::default();
+    let audience = b"example";
+    let keys = SignatureInputs::default();
+    let whole = DictionarySourceRead::read(&file, limits, &keys, None, audience).unwrap();
+    let forward =
+        DictionarySourceRead::read_forward(&file, NonZeroUsize::MIN, limits, keys, None, audience)
+            .unwrap();
+    for source in [&whole, &forward] {
+        let index = source.indexes(audience).next().unwrap();
+        assert_eq!(index.comparison, SummaryClaim::Verified);
+        for term in [literal, other] {
+            let probe = DictionarySourceProbe::Definition(term);
+            let plan = source
+                .select(index, audience, &fold, probe, u64::MAX, 2)
+                .unwrap();
+            assert_eq!(plan.decision, SourceDecision::Order);
+            assert_eq!(plan.locations, [[2, 0], [2, 1]]);
+        }
+        let walk = source
+            .select_ancestors(
+                index,
+                audience,
+                &fold,
+                (TripleComponent::Object, literal),
+                u64::MAX,
+                2,
+            )
+            .unwrap();
+        assert_eq!(walk.decision, SourceDecision::Scan);
+    }
 }
 
 /// A sealed prefix withholds source-index authority, and a recognized sealed

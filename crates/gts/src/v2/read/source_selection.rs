@@ -3,13 +3,13 @@
 
 //! Selection of a source index at exact coordinates in a whole input.
 
-use super::binding_sources::{BindingSourceProbe, SourcePlan};
+use super::binding_sources::{BindingSourceProbe, SourceIndexRead, SourcePlan};
 use crate::v2::sealing::SealingInputs;
 use crate::v2::{
     AdjacencySourceProbe, AdjacencySourceRead, BindingSourceRead, DictionarySourceProbe,
     DictionarySourceRead, RdfFold, ReadError, ReadLimits, SignatureInputs, SourceIndexEntry,
-    SourceIndexFamily, StatementSourceProbe, StatementSourceRead, Suppression,
-    SuppressionSourceRead, TermId, TripleComponent, TypedValue, TypedValueSourceRead,
+    SourceIndexFamily, SourceQueryTerms, StatementSourceProbe, StatementSourceRead, SummaryClaim,
+    Suppression, SuppressionSourceRead, TermId, TripleComponent, TypedValue, TypedValueSourceRead,
 };
 
 /// A source test over exact caller operands.
@@ -32,6 +32,111 @@ pub enum SourceSelectionProbe<'a> {
     TypedValue([TypedValue<'a>; 2]),
     /// An unbound host operand with a known source family. Returns a full scan.
     Unbound(SourceIndexFamily),
+}
+
+/// An exact term test that can be retained independently of its arena borrow.
+/// Resolve numeric handles once when constructing the test.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum SourceTermProbe<T> {
+    /// Select the exact binding term, including literals and nested triples.
+    Binding(T),
+    /// Select statement occurrences.
+    Statement(StatementSourceProbe<T>),
+    /// Select suppression entries, including unmatched entries.
+    Suppression(Suppression<T>),
+    /// Select projected edges or empty graph declarations.
+    Adjacency(AdjacencySourceProbe<T>),
+    /// Select definitions or immediate parents.
+    Dictionary(DictionarySourceProbe<T>),
+    /// Follow the given component through enclosing triple definitions.
+    DictionaryAncestors(TripleComponent, T),
+}
+
+impl SourceTermProbe<u64> {
+    /// Resolve every handle against the same append-only arena.
+    ///
+    /// # Errors
+    /// Returns the family requiring a full scan if any handle is unbound.
+    /// A later insertion cannot supply a missing operand retroactively.
+    pub fn resolve(
+        self,
+        terms: &SourceQueryTerms,
+    ) -> Result<SourceTermProbe<TermId>, SourceIndexFamily> {
+        use AdjacencySourceProbe as Edge;
+        use DictionarySourceProbe as Dict;
+        use SourceIndexFamily as Family;
+
+        let handle = |number| terms.handle(number);
+        let edge = |number| handle(number).map_err(|_| Family::Adjacency);
+        let definition = |number| handle(number).map_err(|_| Family::Dictionary);
+        Ok(match self {
+            Self::Binding(term) => {
+                SourceTermProbe::Binding(handle(term).map_err(|_| Family::Binding)?)
+            }
+            Self::Statement(probe) => {
+                SourceTermProbe::Statement(probe.try_map(handle).map_err(|_| Family::Statement)?)
+            }
+            Self::Suppression(probe) => SourceTermProbe::Suppression(
+                probe.try_map(handle).map_err(|_| Family::Suppression)?,
+            ),
+            Self::Adjacency(probe) => SourceTermProbe::Adjacency(match probe {
+                Edge::Outgoing {
+                    graph,
+                    predicate,
+                    subject,
+                } => Edge::Outgoing {
+                    graph: graph.map(edge).transpose()?,
+                    predicate: edge(predicate)?,
+                    subject: edge(subject)?,
+                },
+                Edge::Incoming {
+                    graph,
+                    predicate,
+                    object,
+                } => Edge::Incoming {
+                    graph: graph.map(edge).transpose()?,
+                    predicate: edge(predicate)?,
+                    object: edge(object)?,
+                },
+                Edge::Predicate { graph, predicate } => Edge::Predicate {
+                    graph: graph.map(edge).transpose()?,
+                    predicate: edge(predicate)?,
+                },
+                Edge::EmptyGraph(graph) => Edge::EmptyGraph(edge(graph)?),
+            }),
+            Self::Dictionary(probe) => SourceTermProbe::Dictionary(match probe {
+                Dict::Definition(term) => Dict::Definition(definition(term)?),
+                Dict::ParentComponent { slot, term } => Dict::ParentComponent {
+                    slot,
+                    term: definition(term)?,
+                },
+            }),
+            Self::DictionaryAncestors(slot, term) => {
+                SourceTermProbe::DictionaryAncestors(slot, definition(term)?)
+            }
+        })
+    }
+}
+
+impl SourceTermProbe<TermId> {
+    /// Borrow the same arena used to resolve this probe for one selection.
+    #[must_use]
+    pub const fn bind(self, terms: &SourceQueryTerms) -> SourceSelectionProbe<'_> {
+        let fold = terms.fold();
+        match self {
+            Self::Binding(term) => {
+                SourceSelectionProbe::Binding(BindingSourceProbe::Term { fold, term })
+            }
+            Self::Statement(probe) => SourceSelectionProbe::Statement(fold, probe),
+            Self::Suppression(probe) => SourceSelectionProbe::Suppression(fold, probe),
+            Self::Adjacency(probe) => SourceSelectionProbe::Adjacency(fold, probe),
+            Self::Dictionary(probe) => SourceSelectionProbe::Dictionary(fold, probe),
+            Self::DictionaryAncestors(slot, term) => {
+                SourceSelectionProbe::DictionaryAncestors(fold, slot, term)
+            }
+        }
+    }
 }
 
 /// A source test at one index position in one immutable input.
@@ -59,8 +164,22 @@ pub struct SourceSelection {
     pub position: u64,
     /// Requested source family.
     pub family: SourceIndexFamily,
+    /// Comparison of the indicated entry, if admitted and consulted.
+    pub comparison: Option<SummaryClaim>,
     /// Native selection, including physical locations and signer evidence.
     pub plan: SourcePlan,
+}
+
+impl SourceSelection {
+    /// Return the P7 finding code and reason for a contradicted source index.
+    /// Absent evidence or a probe limit alone produces no finding.
+    #[must_use]
+    pub const fn finding(&self) -> Option<(u64, u64)> {
+        match self.comparison {
+            Some(SummaryClaim::Contradicted) => Some(super::report_frame::SOURCE_INDEX_FINDING),
+            _ => None,
+        }
+    }
 }
 
 impl SourceIndexRequest<'_> {
@@ -69,11 +188,11 @@ impl SourceIndexRequest<'_> {
         &self,
         mut indexes: impl Iterator<Item = SourceIndexEntry>,
         select: impl FnOnce(SourceIndexEntry) -> Result<SourcePlan, ReadError>,
-    ) -> Result<SourcePlan, ReadError> {
+    ) -> Result<(SourcePlan, Option<SummaryClaim>), ReadError> {
         match indexes.find(|index| index.segment == self.segment && index.position == self.position)
         {
-            Some(index) => select(index),
-            None => Ok(SourcePlan::FULL_SCAN),
+            Some(index) => Ok((select(index)?, Some(index.comparison))),
+            None => Ok((SourcePlan::FULL_SCAN, None)),
         }
     }
 }
@@ -98,7 +217,7 @@ pub fn select_source_index(
 ) -> Result<SourceSelection, ReadError> {
     let payload = request.payload_limit;
     let locations = request.location_limit;
-    let (family, plan) = match request.probe {
+    let (family, (plan, comparison)) = match request.probe {
         SourceSelectionProbe::Binding(probe) => {
             let source = BindingSourceRead::read(bytes, limits, signatures, sealing, audience)?;
             let plan = request.select(source.indexes(audience), |entry| {
@@ -148,12 +267,20 @@ pub fn select_source_index(
             })?;
             (SourceIndexFamily::TypedValue, plan)
         }
-        SourceSelectionProbe::Unbound(family) => (family, SourcePlan::FULL_SCAN),
+        SourceSelectionProbe::Unbound(family) => {
+            // The test cannot narrow the scan, but the requested read still
+            // determines admission, comparison findings and capacity errors.
+            let source =
+                SourceIndexRead::read(bytes, limits, signatures, sealing, audience, family)?;
+            let plan = request.select(source.indexes(audience), |_| Ok(SourcePlan::FULL_SCAN))?;
+            (family, plan)
+        }
     };
     Ok(SourceSelection {
         segment: request.segment,
         position: request.position,
         family,
+        comparison,
         plan,
     })
 }

@@ -21,15 +21,15 @@ use parents::{ParentTerms, ParentWalk};
 /// One revision one dictionary test over handles from the supplied term fold.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
-pub enum DictionarySourceProbe {
+pub enum DictionarySourceProbe<T = TermId> {
     /// Physical definitions of the supplied exact term.
-    Definition(TermId),
+    Definition(T),
     /// Triple definitions with the supplied term in the indicated immediate slot.
     ParentComponent {
         /// The slot of the parent triple to test.
         slot: TripleComponent,
         /// The component term in the caller's fold.
-        term: TermId,
+        term: T,
     },
 }
 

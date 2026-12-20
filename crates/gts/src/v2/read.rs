@@ -4567,6 +4567,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 *captured_family,
                 content,
                 interval,
+                claim,
             ) {
                 let verified = (claim == super::summary::SummaryClaim::Verified)
                     .then_some(Cow::Borrowed(bytes));

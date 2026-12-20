@@ -8,9 +8,10 @@ use core::cell::RefCell;
 use purrdf::gts::authenticated_gts_read_limits_v1;
 use purrdf::gts::reader::{GtsReadLimitError, GtsReadLimits as NativeReadLimits};
 use purrdf::gts::v2::{
-    BindingSourceProbe, Referent, SourceIndexFamily, SourceIndexRequest, SourceQueryTerms,
-    SourceSelection, SourceSelectionProbe, StatementSourceProbe, TripleComponent, TypedValue,
-    select_source_index,
+    AdjacencySourceProbe as Edge, Binding, BindingSourceProbe, DictionarySourceProbe as Dictionary,
+    Referent, SourceIndexFamily, SourceIndexRequest, SourceQueryTerms, SourceSelection,
+    SourceSelectionProbe, SourceTermProbe as Test, StatementSourceProbe, Suppression, TermId,
+    TripleComponent, TypedValue, select_source_index,
 };
 use purrdf_lex::allocation::{Memory, Resident, Shared, StorageError, string_with_reserve};
 use wasm_bindgen::prelude::*;
@@ -33,7 +34,7 @@ enum Probe {
     Declaration([u8; 32]),
     ScalarRange([TypedValue<'static>; 2]),
     OctetRange([Vec<u8>; 2]),
-    Statement(Shared<RefCell<SourceQueryTerms>>, StatementSourceProbe),
+    Terms(Shared<RefCell<SourceQueryTerms>>, Test<TermId>),
     Unbound(SourceIndexFamily),
 }
 
@@ -53,6 +54,18 @@ impl GtsSourceProbe {
         Self {
             inner: Probe::Iri(iri),
         }
+    }
+
+    /// Test for a binding of any term in the arena, including a literal or triple.
+    ///
+    /// # Errors
+    /// Throws for an invalid handle representation or unavailable arena.
+    #[wasm_bindgen(js_name = bindingTerm)]
+    pub fn binding_term(
+        terms: &GtsSourceTerms,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] term: &JsValue,
+    ) -> Result<Self, JsValue> {
+        Self::terms(terms, Test::Binding(bigint(term)?))
     }
 
     /// Test for a binding of an opaque blank label in one segment.
@@ -78,15 +91,11 @@ impl GtsSourceProbe {
     /// Throws for an unknown kind or a digest of a length other than 32.
     #[wasm_bindgen(js_name = bindingTarget)]
     pub fn binding_target(kind: &str, identifier: &[u8]) -> Result<Self, JsValue> {
-        let id = identifier
-            .try_into()
-            .map_err(|_| JsError::new("a source identifier must contain 32 bytes"))?;
-        let inner = match kind {
-            "blob" => Probe::Referent(Referent::Blob(id)),
-            "frame" => Probe::Referent(Referent::Frame(id)),
-            "state" => Probe::Referent(Referent::State(id)),
-            "declaration" => Probe::Declaration(id),
-            _ => return Err(JsError::new("unknown source target kind").into()),
+        let id = identifier32(identifier)?;
+        let inner = if kind == "declaration" {
+            Probe::Declaration(id)
+        } else {
+            Probe::Referent(referent(kind, id)?)
         };
         Ok(Self { inner })
     }
@@ -197,8 +206,7 @@ impl GtsSourceProbe {
         #[wasm_bindgen(unchecked_param_type = "bigint")] slot: &JsValue,
         #[wasm_bindgen(unchecked_param_type = "bigint")] term: &JsValue,
     ) -> Result<Self, JsValue> {
-        let slot = TripleComponent::from_slot(bigint(slot)?)
-            .ok_or_else(|| JsError::new("statement component slot must be 0, 1 or 2"))?;
+        let slot = component(slot)?;
         Self::statement(
             terms,
             StatementSourceProbe::Component {
@@ -234,6 +242,217 @@ impl GtsSourceProbe {
     ) -> Result<Self, JsValue> {
         Self::statement(terms, StatementSourceProbe::AnnotationObject(bigint(term)?))
     }
+
+    /// Select a term, graph or reifier suppression.
+    ///
+    /// # Errors
+    /// Throws for an unknown kind, invalid handle representation or unavailable arena.
+    #[wasm_bindgen(js_name = hideTerm)]
+    pub fn hide_term(
+        terms: &GtsSourceTerms,
+        kind: &str,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] term: &JsValue,
+    ) -> Result<Self, JsValue> {
+        let term = bigint(term)?;
+        let target = match kind {
+            "term" => Suppression::Term(term),
+            "graph" => Suppression::Graph(term),
+            "reifier" => Suppression::Reifier(term),
+            _ => return Err(JsError::new("expected term, graph or reifier").into()),
+        };
+        Self::terms(terms, Test::Suppression(target))
+    }
+
+    /// Select a quad or annotation suppression. Omit the graph for the default graph.
+    ///
+    /// # Errors
+    /// Throws for an unknown kind, invalid handle representation or unavailable arena.
+    #[wasm_bindgen(js_name = hideLine)]
+    pub fn hide_line(
+        terms: &GtsSourceTerms,
+        kind: &str,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] subject: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] predicate: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] object: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] graph: Option<JsValue>,
+    ) -> Result<Self, JsValue> {
+        let triple = [bigint(subject)?, bigint(predicate)?, bigint(object)?];
+        let graph = graph.map(|value| bigint(&value)).transpose()?;
+        let target = match kind {
+            "quad" => Suppression::Quad(triple, graph),
+            "annotation" => Suppression::Annotation(triple, graph),
+            _ => return Err(JsError::new("expected quad or annotation").into()),
+        };
+        Self::terms(terms, Test::Suppression(target))
+    }
+
+    /// Select an exact reifier binding suppression in the named or default graph.
+    ///
+    /// # Errors
+    /// Throws for an invalid handle representation or unavailable arena.
+    #[wasm_bindgen(js_name = hideReifierBinding)]
+    pub fn hide_reifier_binding(
+        terms: &GtsSourceTerms,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] reifier: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] triple: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] graph: Option<JsValue>,
+    ) -> Result<Self, JsValue> {
+        Self::terms(
+            terms,
+            Test::Suppression(Suppression::ReifierBinding(
+                [bigint(reifier)?, bigint(triple)?],
+                graph.map(|value| bigint(&value)).transpose()?,
+            )),
+        )
+    }
+
+    /// Select suppression of a blob declaration.
+    ///
+    /// # Errors
+    /// Throws for an invalid digest length or unavailable arena.
+    #[wasm_bindgen(js_name = hideBlob)]
+    pub fn hide_blob(terms: &GtsSourceTerms, identifier: &[u8]) -> Result<Self, JsValue> {
+        Self::terms(
+            terms,
+            Test::Suppression(Suppression::Blob(identifier32(identifier)?)),
+        )
+    }
+
+    /// Select suppression of a term binding to a blob, frame or state.
+    ///
+    /// # Errors
+    /// Throws for an invalid handle, kind, digest length or unavailable arena.
+    #[wasm_bindgen(js_name = hideBinding)]
+    pub fn hide_binding(
+        terms: &GtsSourceTerms,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] term: &JsValue,
+        kind: &str,
+        identifier: &[u8],
+    ) -> Result<Self, JsValue> {
+        let binding = Binding {
+            term: bigint(term)?,
+            referent: referent(kind, identifier32(identifier)?)?,
+        };
+        Self::terms(terms, Test::Suppression(Suppression::Binding(binding)))
+    }
+
+    /// Select outgoing edges by subject or incoming edges by object.
+    ///
+    /// # Errors
+    /// Throws for an unknown direction, invalid handle representation or unavailable arena.
+    #[wasm_bindgen]
+    pub fn adjacency(
+        terms: &GtsSourceTerms,
+        direction: &str,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] predicate: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] endpoint: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] graph: Option<JsValue>,
+    ) -> Result<Self, JsValue> {
+        let graph = graph.map(|value| bigint(&value)).transpose()?;
+        let predicate = bigint(predicate)?;
+        let endpoint = bigint(endpoint)?;
+        let probe = match direction {
+            "outgoing" => Edge::Outgoing {
+                graph,
+                predicate,
+                subject: endpoint,
+            },
+            "incoming" => Edge::Incoming {
+                graph,
+                predicate,
+                object: endpoint,
+            },
+            _ => return Err(JsError::new("expected outgoing or incoming").into()),
+        };
+        Self::terms(terms, Test::Adjacency(probe))
+    }
+
+    /// Select edges by predicate in a named or default graph.
+    ///
+    /// # Errors
+    /// Throws for an invalid handle representation or unavailable arena.
+    #[wasm_bindgen]
+    pub fn predicate(
+        terms: &GtsSourceTerms,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] predicate: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] graph: Option<JsValue>,
+    ) -> Result<Self, JsValue> {
+        Self::terms(
+            terms,
+            Test::Adjacency(Edge::Predicate {
+                graph: graph.map(|value| bigint(&value)).transpose()?,
+                predicate: bigint(predicate)?,
+            }),
+        )
+    }
+
+    /// Select explicit empty graph declarations.
+    ///
+    /// # Errors
+    /// Throws for an invalid handle representation or unavailable arena.
+    #[wasm_bindgen(js_name = emptyGraph)]
+    pub fn empty_graph(
+        terms: &GtsSourceTerms,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] graph: &JsValue,
+    ) -> Result<Self, JsValue> {
+        Self::terms(terms, Test::Adjacency(Edge::EmptyGraph(bigint(graph)?)))
+    }
+
+    /// Select all physical definitions of an exact term.
+    ///
+    /// # Errors
+    /// Throws for an invalid handle representation or unavailable arena.
+    #[wasm_bindgen]
+    pub fn definition(
+        terms: &GtsSourceTerms,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] term: &JsValue,
+    ) -> Result<Self, JsValue> {
+        Self::terms(
+            terms,
+            Test::Dictionary(Dictionary::Definition(bigint(term)?)),
+        )
+    }
+
+    /// Select immediate parent triples or trace nested ancestors from a component.
+    ///
+    /// # Errors
+    /// Throws for an unknown traversal, invalid slot, invalid handle representation or unavailable arena.
+    #[wasm_bindgen(js_name = dictionaryComponent)]
+    pub fn dictionary_component(
+        terms: &GtsSourceTerms,
+        traversal: &str,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] slot: &JsValue,
+        #[wasm_bindgen(unchecked_param_type = "bigint")] term: &JsValue,
+    ) -> Result<Self, JsValue> {
+        let slot = component(slot)?;
+        let term = bigint(term)?;
+        let probe = match traversal {
+            "parent" => Test::Dictionary(Dictionary::ParentComponent { slot, term }),
+            "ancestors" => Test::DictionaryAncestors(slot, term),
+            _ => return Err(JsError::new("expected parent or ancestors").into()),
+        };
+        Self::terms(terms, probe)
+    }
+}
+
+fn identifier32(identifier: &[u8]) -> Result<[u8; 32], JsValue> {
+    identifier
+        .try_into()
+        .map_err(|_| JsError::new("a source identifier must contain 32 bytes").into())
+}
+
+fn referent(kind: &str, id: [u8; 32]) -> Result<Referent, JsValue> {
+    match kind {
+        "blob" => Ok(Referent::Blob(id)),
+        "frame" => Ok(Referent::Frame(id)),
+        "state" => Ok(Referent::State(id)),
+        _ => Err(JsError::new("unknown source target kind").into()),
+    }
+}
+
+fn component(slot: &JsValue) -> Result<TripleComponent, JsValue> {
+    TripleComponent::from_slot(bigint(slot)?)
+        .ok_or_else(|| JsError::new("component slot must be 0, 1 or 2").into())
 }
 
 fn bigint<T: TryFrom<JsValue>>(value: &JsValue) -> Result<T, JsValue> {
@@ -252,13 +471,17 @@ impl GtsSourceProbe {
         terms: &GtsSourceTerms,
         probe: StatementSourceProbe<u64>,
     ) -> Result<Self, JsValue> {
+        Self::terms(terms, Test::Statement(probe))
+    }
+
+    fn terms(terms: &GtsSourceTerms, probe: Test<u64>) -> Result<Self, JsValue> {
         let resolved = {
             let arena = terms.inner.try_borrow().map_err(|_| terms::busy())?;
-            probe.try_map(|id| arena.handle(id))
+            probe.resolve(&arena)
         };
         let inner = match resolved {
-            Ok(probe) => Probe::Statement(terms.inner.try_clone().map_err(gts_error_to_js)?, probe),
-            Err(_) => Probe::Unbound(SourceIndexFamily::Statement),
+            Ok(probe) => Probe::Terms(terms.inner.try_clone().map_err(gts_error_to_js)?, probe),
+            Err(family) => Probe::Unbound(family),
         };
         Ok(Self { inner })
     }
@@ -282,9 +505,9 @@ impl GtsSourceProbe {
                     TypedValue::Octets(upper),
                 ]));
             }
-            Probe::Statement(terms, probe) => {
+            Probe::Terms(terms, probe) => {
                 let terms = terms.try_borrow().map_err(|_| terms::busy())?;
-                return select(SourceSelectionProbe::Statement(terms.fold(), *probe));
+                return select(probe.bind(&terms));
             }
             Probe::Unbound(family) => return select(SourceSelectionProbe::Unbound(*family)),
         };
@@ -320,6 +543,20 @@ impl GtsSourceIndexPlan {
     #[must_use]
     pub fn family(&self) -> u32 {
         self.selection.family as u32
+    }
+
+    /// P7 finding code when comparison contradicts the selected index.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn finding(&self) -> Option<u64> {
+        self.selection.finding().map(|(code, _)| code)
+    }
+
+    /// P7 finding reason when comparison contradicts the selected index.
+    #[wasm_bindgen(getter)]
+    #[must_use]
+    pub fn reason(&self) -> Option<u64> {
+        self.selection.finding().map(|(_, reason)| reason)
     }
 
     /// Native scan, order or restrict decision.

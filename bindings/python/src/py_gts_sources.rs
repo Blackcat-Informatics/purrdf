@@ -5,9 +5,10 @@ use purrdf::RdfTextDirection;
 use purrdf::gts::authenticated_gts_read_limits_v1;
 use purrdf_gts::reader::GtsReadLimitError;
 use purrdf_gts::v2::{
-    BindingSourceProbe, LiteralDirection, Referent, SourceIndexFamily, SourceIndexRequest,
-    SourceQueryTerms, SourceSelection, SourceSelectionProbe, StatementQuery, StatementQueryRead,
-    StatementSourceProbe, TripleComponent, TypedValue, select_source_index,
+    AdjacencySourceProbe as Edge, Binding, BindingSourceProbe, DictionarySourceProbe as Dictionary,
+    LiteralDirection, Referent, SourceIndexRequest, SourceQueryTerms, SourceSelection,
+    SourceSelectionProbe, SourceTermProbe as Test, StatementQuery, StatementQueryRead,
+    StatementSourceProbe, Suppression, TripleComponent, TypedValue, select_source_index,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -113,7 +114,78 @@ enum Probe<'py> {
     Referent(Referent),
     Declaration([u8; 32]),
     Range([Endpoint<'py>; 2]),
-    Statement(PyRef<'py, PyGtsSourceTerms>, StatementSourceProbe<u64>),
+    Terms(PyRef<'py, PyGtsSourceTerms>, Test<u64>),
+}
+
+fn referent(kind: &str, id: [u8; 32]) -> PyResult<Referent> {
+    match kind {
+        "blob" => Ok(Referent::Blob(id)),
+        "frame" => Ok(Referent::Frame(id)),
+        "state" => Ok(Referent::State(id)),
+        _ => Err(PyValueError::new_err(
+            "a referent must be a blob, frame or state",
+        )),
+    }
+}
+
+fn suppression<'py>(kind: &str, test: &Bound<'py, PyTuple>) -> PyResult<Probe<'py>> {
+    let (terms, suppression) = match kind {
+        "hide-term" | "hide-graph" | "hide-reifier" => {
+            let (_, terms, term): (Bound<'py, PyString>, _, _) = test.extract()?;
+            (
+                terms,
+                match kind {
+                    "hide-term" => Suppression::Term(term),
+                    "hide-graph" => Suppression::Graph(term),
+                    _ => Suppression::Reifier(term),
+                },
+            )
+        }
+        "hide-quad" | "hide-annotation" => {
+            let (_, terms, s, p, o, graph): (Bound<'py, PyString>, _, _, _, _, _) =
+                test.extract()?;
+            (
+                terms,
+                if kind == "hide-quad" {
+                    Suppression::Quad([s, p, o], graph)
+                } else {
+                    Suppression::Annotation([s, p, o], graph)
+                },
+            )
+        }
+        "hide-reifier-binding" => {
+            let (_, terms, r, t, graph): (Bound<'py, PyString>, _, _, _, _) = test.extract()?;
+            (terms, Suppression::ReifierBinding([r, t], graph))
+        }
+        "hide-blob" => {
+            let (_, terms, identifier): (Bound<'py, PyString>, _, Bound<'py, PyBytes>) =
+                test.extract()?;
+            (
+                terms,
+                Suppression::Blob(digest(identifier.as_bytes(), "a blob identifier")?),
+            )
+        }
+        "hide-binding" => {
+            let (_, terms, term, target, identifier): (
+                Bound<'py, PyString>,
+                _,
+                _,
+                Bound<'py, PyString>,
+                Bound<'py, PyBytes>,
+            ) = test.extract()?;
+            let referent = referent(
+                target.to_str()?,
+                digest(identifier.as_bytes(), "a binding identifier")?,
+            )?;
+            (terms, Suppression::Binding(Binding { term, referent }))
+        }
+        _ => {
+            return Err(PyValueError::new_err(format!(
+                "unknown suppression test {kind:?}"
+            )));
+        }
+    };
+    Ok(Probe::Terms(terms, Test::Suppression(suppression)))
 }
 
 impl<'py> Probe<'py> {
@@ -133,11 +205,10 @@ impl<'py> Probe<'py> {
                 let (_, identifier): (Bound<'py, PyString>, Bound<'py, PyBytes>) =
                     test.extract()?;
                 let id = digest(identifier.as_bytes(), "a source identifier")?;
-                match kind {
-                    "blob" => Self::Referent(Referent::Blob(id)),
-                    "frame" => Self::Referent(Referent::Frame(id)),
-                    "state" => Self::Referent(Referent::State(id)),
-                    _ => Self::Declaration(id),
+                if kind == "declaration" {
+                    Self::Declaration(id)
+                } else {
+                    Self::Referent(referent(kind, id)?)
                 }
             }
             "range" => {
@@ -148,16 +219,62 @@ impl<'py> Probe<'py> {
                 ) = test.extract()?;
                 Self::Range([Endpoint::parse(&lower)?, Endpoint::parse(&upper)?])
             }
+            name if name.starts_with("hide-") => return suppression(name, test),
+            "outgoing" | "incoming" => {
+                let (_, terms, predicate, endpoint, graph): (Bound<'py, PyString>, _, _, _, _) =
+                    test.extract()?;
+                let edge = if kind == "outgoing" {
+                    Edge::Outgoing {
+                        graph,
+                        predicate,
+                        subject: endpoint,
+                    }
+                } else {
+                    Edge::Incoming {
+                        graph,
+                        predicate,
+                        object: endpoint,
+                    }
+                };
+                Self::Terms(terms, Test::Adjacency(edge))
+            }
+            "predicate" => {
+                let (_, terms, predicate, graph): (Bound<'py, PyString>, _, _, _) =
+                    test.extract()?;
+                Self::Terms(terms, Test::Adjacency(Edge::Predicate { graph, predicate }))
+            }
+            "binding-term" | "empty-graph" | "definition" => {
+                let (_, terms, term): (Bound<'py, PyString>, _, _) = test.extract()?;
+                Self::Terms(
+                    terms,
+                    match kind {
+                        "binding-term" => Test::Binding(term),
+                        "empty-graph" => Test::Adjacency(Edge::EmptyGraph(term)),
+                        _ => Test::Dictionary(Dictionary::Definition(term)),
+                    },
+                )
+            }
             "statement-reifier" => {
                 let (_, terms, reifier, graph): (Bound<'py, PyString>, _, _, _) = test.extract()?;
-                Self::Statement(terms, StatementSourceProbe::Reifier { reifier, graph })
+                Self::Terms(
+                    terms,
+                    Test::Statement(StatementSourceProbe::Reifier { reifier, graph }),
+                )
             }
-            "statement-component" => {
+            "statement-component" | "parent-component" | "ancestors" => {
                 let (_, terms, slot, term): (Bound<'py, PyString>, _, _, _) = test.extract()?;
-                let slot = TripleComponent::from_slot(slot).ok_or_else(|| {
-                    PyValueError::new_err("statement component slot must be 0, 1 or 2")
-                })?;
-                Self::Statement(terms, StatementSourceProbe::Component { slot, term })
+                let slot = TripleComponent::from_slot(slot)
+                    .ok_or_else(|| PyValueError::new_err("component slot must be 0, 1 or 2"))?;
+                Self::Terms(
+                    terms,
+                    match kind {
+                        "parent-component" => {
+                            Test::Dictionary(Dictionary::ParentComponent { slot, term })
+                        }
+                        "ancestors" => Test::DictionaryAncestors(slot, term),
+                        _ => Test::Statement(StatementSourceProbe::Component { slot, term }),
+                    },
+                )
             }
             "statement-target" | "annotation-predicate" | "annotation-object" => {
                 let (_, terms, term): (Bound<'py, PyString>, _, _) = test.extract()?;
@@ -166,7 +283,7 @@ impl<'py> Probe<'py> {
                     "annotation-predicate" => StatementSourceProbe::AnnotationPredicate(term),
                     _ => StatementSourceProbe::AnnotationObject(term),
                 };
-                Self::Statement(terms, probe)
+                Self::Terms(terms, Test::Statement(probe))
             }
             kind => {
                 return Err(PyValueError::new_err(format!(
@@ -191,11 +308,11 @@ impl<'py> Probe<'py> {
                     upper.value(),
                 ]));
             }
-            Self::Statement(terms, probe) => {
-                return Ok(probe.try_map(|id| terms.0.handle(id)).map_or(
-                    SourceSelectionProbe::Unbound(SourceIndexFamily::Statement),
-                    |probe| SourceSelectionProbe::Statement(terms.0.fold(), probe),
-                ));
+            Self::Terms(terms, probe) => {
+                return Ok(match probe.resolve(&terms.0) {
+                    Ok(probe) => probe.bind(&terms.0),
+                    Err(family) => SourceSelectionProbe::Unbound(family),
+                });
             }
         };
         Ok(SourceSelectionProbe::Binding(binding))
@@ -204,6 +321,9 @@ impl<'py> Probe<'py> {
 
 fn result_dict(py: Python<'_>, result: SourceSelection) -> PyResult<Bound<'_, PyDict>> {
     let out = PyDict::new(py);
+    if let Some(finding) = result.finding() {
+        out.set_item("finding", finding)?;
+    }
     let plan = result.plan;
     out.set_item("segment", result.segment)?;
     out.set_item("position", result.position)?;
@@ -228,8 +348,10 @@ fn result_dict(py: Python<'_>, result: SourceSelection) -> PyResult<Bound<'_, Py
 /// Each endpoint is a pair of a kind and a value. Kinds are `"boolean"`,
 /// `"unsigned"`, `"integer"`, `"time"` and `"octets"`. A time value is a
 /// pair of seconds and nanoseconds. Octets and labels are bytes. All digests
-/// are 32 bytes. Statement tests take a `GtsSourceTerms` arena followed by
-/// the test's term handles. Component slots are 0 for subject, 1 for
+/// are 32 bytes. Use `("binding-term", terms, handle)` for any exact term.
+/// Statement, suppression, adjacency and dictionary tests
+/// take a `GtsSourceTerms` arena followed by their operands. Supply
+/// `None` for the default graph. Component slots are 0 for subject, 1 for
 /// predicate and 2 for object. The caller authenticates the audience and
 /// verifies surviving records. Missing evidence or an exceeded probe limit
 /// returns a full scan.
