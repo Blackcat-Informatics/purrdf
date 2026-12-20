@@ -202,8 +202,10 @@ function selectGtsStatements(...args) {
 
 // The generated argument conversions can run before the native poison gate.
 for (const name of [
-  "bindingIri", "bindingBlank", "bindingTarget", "scalarRange", "timeRange", "octetRange",
+  "bindingIri", "bindingTerm", "bindingBlank", "bindingTarget", "scalarRange", "timeRange", "octetRange",
   "statementReifier", "statementTarget", "statementComponent", "annotationPredicate", "annotationObject",
+  "hideTerm", "hideLine", "hideReifierBinding", "hideBlob", "hideBinding",
+  "adjacency", "predicate", "emptyGraph", "definition", "dictionaryComponent",
 ]) {
   const buildProbe = GtsSourceProbe[name];
   GtsSourceProbe[name] = (...args) => {

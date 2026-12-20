@@ -211,14 +211,42 @@ fn binding_source_plans_require_complete_and_authorized_evidence() {
         scan
     );
 
-    let omitted = forward(SOURCE_OMITTED, limits, trust(vec![key_id]));
-    let contradicted = omitted.indexes(audience).next().unwrap();
-    assert_eq!(
-        omitted
-            .select(contradicted, audience, test, u64::MAX, 2)
-            .unwrap(),
-        scan
-    );
+    // The final signature covers the postings. Replacing only its last
+    // byte preserves the compared interval, but removes exclusion authority.
+    let mut changed = SOURCE_ALL.to_vec();
+    *changed.last_mut().unwrap() ^= 1;
+    for (file, authentic) in [(&changed[..], false), (SOURCE_OMITTED, true)] {
+        let keys = trust(vec![key_id]);
+        let ReadGraph::Second(graph) =
+            purrdf_gts::v2::read_with_limits_and_signature_inputs(file, limits, &keys).unwrap()
+        else {
+            panic!("generation 2")
+        };
+        graph.require_current_registry().unwrap();
+        let signature = graph.signatures.last().unwrap().checks.last().unwrap();
+        assert_eq!(signature.authenticated, authentic);
+        if !authentic {
+            assert!(matches!(
+                signature.status,
+                purrdf_gts::v2::SignatureStatus::Invalid(_)
+            ));
+        }
+        let whole = BindingSourceRead::read(file, limits, &keys, None, audience).unwrap();
+        let fragmented = forward(file, limits, keys);
+        for source in [&whole, &fragmented] {
+            let entry = source.indexes(audience).next().unwrap();
+            let result = source
+                .select(entry, audience, test, payload_bytes, 2)
+                .unwrap();
+            if authentic {
+                assert_eq!(entry.comparison, SummaryClaim::Contradicted);
+                assert_eq!(result, scan);
+            } else {
+                assert_eq!(entry, index);
+                assert_eq!(result, order);
+            }
+        }
+    }
     let torn = forward(
         &SOURCE_ALL[..SOURCE_ALL.len() - 1],
         limits,
@@ -2538,6 +2566,82 @@ fn dictionary_source_probes_preserve_aliases_and_select_immediate_parents() {
             .unwrap(),
         different
     );
+}
+
+/// Both a referenced spelling and referenced octets survive a dictionary
+/// miss. Neither can prove that an enclosing triple is absent.
+#[test]
+fn dictionary_residuals_keep_referenced_values_on_both_reads() {
+    use super::{Data, Raw, chain, groups, posting, raw_source_index};
+    use purrdf_gts::v2::{
+        DictionarySourceProbe, DictionarySourceRead, RdfFold, SignatureInputs, SourceDecision,
+        Term, TripleComponent,
+    };
+    use purrdf_hash::sha2::Sha256;
+
+    let mut out = SegmentWriter::new(Vec::new()).unwrap();
+    let name = out.add_value(b"cat").unwrap();
+    let value = out.into_inner();
+    // P3 section 2.2. The language literal and octets share the same value.
+    let mut payload = vec![0x82, 0x82, 0x86, 5, 0x81];
+    head::write_bytes(&mut payload, &name.digest).unwrap();
+    payload.extend([0x81, 3, 0x81, 2, 0x80, 0x81, 0, 0x83, 7, 0x81]);
+    head::write_bytes(&mut payload, &name.digest).unwrap();
+    payload.extend([0x81, 3, 0x81, 0x62, b'e', b'n']);
+    let content = [0x84, 0, 0x82, 0x82, 5, 1, 0x82, 7, 1, 1, 1];
+    let terms = Raw {
+        code: FrameType::Terms as u64,
+        content: cbor::decode_deterministic(&content, cbor::Limits::default()).unwrap(),
+        payload,
+        broken_link: false,
+        bad_signatures: false,
+    };
+    let residual = posting(&Sha256::digest(&[0x80]), 2, 0, &Data::List(vec![1]));
+    let file = chain(&[
+        fixture_frame(&value, FrameType::Chunk),
+        fixture_frame(&value, FrameType::Value),
+        terms,
+        raw_source_index(5, 2, 1, groups(&[residual])),
+    ]);
+    let mut fold = RdfFold::default();
+    let literal = fold
+        .intern_term(Term::Language {
+            lexical: "cat".into(),
+            language: "en".into(),
+            direction: None,
+        })
+        .unwrap();
+    let other = fold.intern_term(Term::Iri("urn:unrelated".into())).unwrap();
+    let limits = ReadLimits::default();
+    let audience = b"example";
+    let keys = SignatureInputs::default();
+    let whole = DictionarySourceRead::read(&file, limits, &keys, None, audience).unwrap();
+    let forward =
+        DictionarySourceRead::read_forward(&file, NonZeroUsize::MIN, limits, keys, None, audience)
+            .unwrap();
+    for source in [&whole, &forward] {
+        let index = source.indexes(audience).next().unwrap();
+        assert_eq!(index.comparison, SummaryClaim::Verified);
+        for term in [literal, other] {
+            let probe = DictionarySourceProbe::Definition(term);
+            let plan = source
+                .select(index, audience, &fold, probe, u64::MAX, 2)
+                .unwrap();
+            assert_eq!(plan.decision, SourceDecision::Order);
+            assert_eq!(plan.locations, [[2, 0], [2, 1]]);
+        }
+        let walk = source
+            .select_ancestors(
+                index,
+                audience,
+                &fold,
+                (TripleComponent::Object, literal),
+                u64::MAX,
+                2,
+            )
+            .unwrap();
+        assert_eq!(walk.decision, SourceDecision::Scan);
+    }
 }
 
 /// A sealed prefix withholds source-index authority, and a recognized sealed

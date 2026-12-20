@@ -122,7 +122,7 @@ fn registry_three_certification_accepts_its_exact_checkpoint() {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"certified bytes", None).unwrap();
     writer.add_commit().unwrap();
-    let mut file = writer.into_inner();
+    let file = writer.into_inner();
     let mut stream = Stream::new(scope, LIMITS, &trust).unwrap();
     stream.feed(&file).unwrap();
     let prefix = stream.into_prefix().unwrap();
@@ -136,7 +136,38 @@ fn registry_three_certification_accepts_its_exact_checkpoint() {
         crls: &[],
     };
     let carrier = prefix.certify(roles, &evidence, LIMITS, &trust).unwrap();
-    file.extend_from_slice(&carrier);
+    let offset = file.len();
+    let purrdf_gts::v2::DedicatedAppend::Appended {
+        sink: file, end, ..
+    } = purrdf_gts::v2::append_dedicated_checked(
+        file.clone(),
+        file,
+        None,
+        purrdf_gts::v2::ReadLimits::default(),
+        &purrdf_gts::v2::SignatureInputs::default(),
+        None,
+        &carrier,
+        |sink, bytes| {
+            sink.extend_from_slice(bytes);
+            Ok(sink.len() as u64)
+        },
+    )
+    .unwrap()
+    else {
+        panic!("the signed carrier follows a complete release")
+    };
+    assert_eq!(end, file.len() as u64);
+    assert_eq!(&file[offset..], carrier);
+    let purrdf_gts::v2::ReadGraph::Second(graph) =
+        purrdf_gts::v2::read(&file, purrdf_gts::v2::ReadCapacity::default()).unwrap()
+    else {
+        panic!("expected a generation 2 file");
+    };
+    graph.require_current_registry().unwrap();
+    assert_eq!(
+        graph.lineage_findings,
+        [(offset, purrdf_gts::v2::LineageFinding::Begins)]
+    );
     let report = certification::verify(&file, scope, LIMITS, &trust).unwrap();
     assert_eq!(report.status, Status::Certified);
     let pin = report.head.unwrap();

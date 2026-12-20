@@ -3948,6 +3948,7 @@ export class GtsSourceProbe {
   private constructor();
   free(): void;
   static bindingIri(iri: string): GtsSourceProbe;
+  static bindingTerm(terms: GtsSourceTerms, term: bigint): GtsSourceProbe;
   static bindingBlank(segment: bigint, label: Uint8Array): GtsSourceProbe;
   static bindingTarget(
     kind: "blob" | "frame" | "state" | "declaration",
@@ -3968,6 +3969,25 @@ export class GtsSourceProbe {
   static statementComponent(terms: GtsSourceTerms, slot: 0n | 1n | 2n, term: bigint): GtsSourceProbe;
   static annotationPredicate(terms: GtsSourceTerms, term: bigint): GtsSourceProbe;
   static annotationObject(terms: GtsSourceTerms, term: bigint): GtsSourceProbe;
+  static hideTerm(terms: GtsSourceTerms, kind: "term" | "graph" | "reifier", term: bigint): GtsSourceProbe;
+  static hideLine(
+    terms: GtsSourceTerms, kind: "quad" | "annotation", subject: bigint,
+    predicate: bigint, object: bigint, graph?: bigint,
+  ): GtsSourceProbe;
+  static hideReifierBinding(terms: GtsSourceTerms, reifier: bigint, triple: bigint, graph?: bigint): GtsSourceProbe;
+  static hideBlob(terms: GtsSourceTerms, identifier: Uint8Array): GtsSourceProbe;
+  static hideBinding(
+    terms: GtsSourceTerms, term: bigint, kind: "blob" | "frame" | "state", identifier: Uint8Array,
+  ): GtsSourceProbe;
+  static adjacency(
+    terms: GtsSourceTerms, direction: "outgoing" | "incoming", predicate: bigint, endpoint: bigint, graph?: bigint,
+  ): GtsSourceProbe;
+  static predicate(terms: GtsSourceTerms, predicate: bigint, graph?: bigint): GtsSourceProbe;
+  static emptyGraph(terms: GtsSourceTerms, graph: bigint): GtsSourceProbe;
+  static definition(terms: GtsSourceTerms, term: bigint): GtsSourceProbe;
+  static dictionaryComponent(
+    terms: GtsSourceTerms, traversal: "parent" | "ancestors", slot: 0n | 1n | 2n, term: bigint,
+  ): GtsSourceProbe;
 }
 
 /** The requested source index coordinates and verified plan. */
@@ -3976,7 +3996,10 @@ export class GtsSourceIndexPlan {
   free(): void;
   readonly segment: bigint;
   readonly position: bigint;
-  readonly family: 1 | 2 | 6;
+  readonly family: 1 | 2 | 3 | 4 | 5 | 6;
+  /** A contradicted index forces a scan even when the signer is trusted. */
+  readonly finding: 18n | undefined;
+  readonly reason: 105n | undefined;
   readonly decision: "scan" | "order" | "restrict";
   readonly firstFrame: bigint;
   readonly frameCount: bigint;
@@ -3987,7 +4010,8 @@ export class GtsSourceIndexPlan {
 }
 
 /**
- * Select a binding, statement or typed value source index from one completed read.
+ * Select a source index from one completed read. Omit the graph for the default graph.
+ * A dictionary hit identifies a definition. Check row use separately.
  * Supply a byte view backed by a non-shared ArrayBuffer.
  * A probe is borrowed and can be reused. Free each plan after consuming it.
  * Use a plan only with its exact image, probe, audience, trust and limits.

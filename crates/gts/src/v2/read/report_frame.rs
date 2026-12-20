@@ -1450,6 +1450,8 @@ fn order_report_content(findings: &mut Vec<WireFinding>, start: usize) {
     }
 }
 
+pub(super) const SOURCE_INDEX_FINDING: (u64, u64) = (18, 105);
+
 type FindingFields = (u64, Option<u64>, Option<(u64, u64)>, bool, Option<u64>);
 
 const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
@@ -1570,7 +1572,13 @@ const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
         FrameRecordFinding::SummaryRange => (18, Some(101), None, false, None),
         FrameRecordFinding::SummaryMembership => (18, Some(102), None, false, None),
         FrameRecordFinding::StringIndex => (18, Some(104), None, false, None),
-        FrameRecordFinding::SourceIndex => (18, Some(105), None, false, None),
+        FrameRecordFinding::SourceIndex => (
+            SOURCE_INDEX_FINDING.0,
+            Some(SOURCE_INDEX_FINDING.1),
+            None,
+            false,
+            None,
+        ),
     }
 }
 

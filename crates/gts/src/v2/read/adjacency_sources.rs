@@ -18,34 +18,34 @@ use crate::v2::{
 /// One revision one adjacency test over term handles from the supplied fold.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
-pub enum AdjacencySourceProbe {
+pub enum AdjacencySourceProbe<T = TermId> {
     /// Edges whose projected subject and predicate match in one graph.
     Outgoing {
         /// The named graph or the default graph when absent.
-        graph: Option<TermId>,
+        graph: Option<T>,
         /// The predicate IRI.
-        predicate: TermId,
+        predicate: T,
         /// The subject IRI or scoped blank.
-        subject: TermId,
+        subject: T,
     },
     /// Edges whose projected predicate and object match in one graph.
     Incoming {
         /// The named graph or the default graph when absent.
-        graph: Option<TermId>,
+        graph: Option<T>,
         /// The predicate IRI.
-        predicate: TermId,
+        predicate: T,
         /// The object term.
-        object: TermId,
+        object: T,
     },
     /// Edges with the specified predicate in one graph.
     Predicate {
         /// The named graph or the default graph when absent.
-        graph: Option<TermId>,
+        graph: Option<T>,
         /// The predicate IRI.
-        predicate: TermId,
+        predicate: T,
     },
     /// Explicit declarations of the given empty named graph.
-    EmptyGraph(TermId),
+    EmptyGraph(T),
 }
 
 /// Adjacency index evidence bound to one immutable image and audience.

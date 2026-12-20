@@ -155,6 +155,21 @@ and any signatures and checkpoint required by the acceptance policy.
 order with a closing index, parity, item offsets, and a locator. It labels
 the fold under a caller-supplied capacity before writing the opener.
 
+Use `v2::select_source_index` for a binding, statement, suppression,
+adjacency, dictionary or typed value lookup. Python exposes
+`select_gts_source_index` and JavaScript exposes `selectGtsSourceIndex`.
+Build term operands in one `GtsSourceTerms` arena. Use `binding-term`
+in Python or `bindingTerm` in JavaScript for a literal or triple term.
+A missing handle requires a scan and preserves the read findings. An index that contradicts the covered records also
+requires a scan and reports finding 18 with reason 105. A valid signature
+cannot repair the omission.
+
+An order plan prioritizes occurrences. A restrict plan can exclude
+occurrences only for the selected family, test, interval and authenticated
+audience in the same immutable image. Scan uncovered intervals and
+check residuals. Dictionary hits identify definitions. Verify row use
+and visibility before returning a match or count.
+
 Use `v2::SegmentWriter::new_live` for the live stream profile. The writer
 emits parity after each item that completes a full span and commits after
 200 ordinary frames unless the caller commits sooner. Use

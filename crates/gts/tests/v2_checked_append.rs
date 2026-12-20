@@ -1146,18 +1146,23 @@ fn checked_append_writes_nothing_after_a_source_or_generation_refusal() {
     }
 }
 
-/// Protects P1 2.1a: a dedicated segment keeps its exact minimal opener and
-/// begins a fresh run, and the next ordinary append continues from its head
-/// with ordinal one, then two.
-#[test]
-fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
-    use purrdf_gts::v2::{CheckedAppendError, DedicatedAppend, append_dedicated_checked};
-    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
-    let offset = archive
-        .windows(MINIMAL.len())
-        .rposition(|window| window == MINIMAL)
-        .unwrap();
+const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
+
+/// Split a registry 3 publication at the dedicated opener named by its locator.
+fn publication() -> (Vec<u8>, usize) {
+    let writer = purrdf_gts::v2::snapshot::SnapshotWriter::new(Vec::new(), 0, 65_536).unwrap();
+    let (file, _) = writer.publish(&[]).unwrap();
+    let distance = u64::from_be_bytes(file[file.len() - 8..].try_into().unwrap());
+    let offset = file.len() - 11 - usize::try_from(distance).unwrap();
+    assert!(file[offset..].starts_with(&MINIMAL));
+    (file, offset)
+}
+
+/// The dedicated opener is byte-exact. Subsequent ordinary segments resume
+/// the run at its committing frame, including when a locator follows it.
+fn check_dedicated_run(archive: &[u8], offset: usize) {
+    use purrdf_gts::v2::{DedicatedAppend, append_dedicated_checked};
+
     let (prefix, carrier) = archive.split_at(offset);
     let keys = SignatureInputs::default();
     let limits = ReadLimits::default();
@@ -1179,7 +1184,7 @@ fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
         panic!("a prefix at an item boundary admits a dedicated segment");
     };
     assert_eq!(outcome, AppendOutcome::Appended);
-    assert_eq!((end, sink.as_slice()), (archive.len() as u64, &archive[..]));
+    assert_eq!((end, sink.as_slice()), (archive.len() as u64, archive));
     let WholeFileRead::Opened(read) =
         read_second_only_with_file_outcome(&sink, limits, &keys, None).unwrap()
     else {
@@ -1188,6 +1193,8 @@ fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
     let ReadGraph::Second(graph) = read.graph else {
         panic!("expected a generation 2 graph");
     };
+    graph.require_current_registry().unwrap();
+    assert_eq!(graph.frame_wire_findings, []);
     assert_eq!(
         graph.lineage_findings,
         [(offset, purrdf_gts::v2::LineageFinding::Begins)]
@@ -1225,7 +1232,37 @@ fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
             assert_eq!(lineage.previous_head, head.as_slice());
         }
     }
+}
 
+/// P1 section 2.1a applies to the QD-3 publication and the complete,
+/// independently signed QSA-1 assertion segment.
+#[test]
+fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
+    use purrdf_gts::v2::{CheckedAppendError, DedicatedAppend, append_dedicated_checked};
+
+    let (archive, offset) = publication();
+    check_dedicated_run(&archive, offset);
+    let (prefix, carrier) = archive.split_at(offset);
+    let material = purrdf_lex::json::read(include_str!(
+        "fixtures/v2/snapshot-authority/materials.json"
+    ))
+    .unwrap();
+    let assertion = purrdf_hash::hex::decode(
+        material["envelopes"]["base"]["signed_segment"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let mut asserted = prefix.to_vec();
+    asserted.extend_from_slice(&assertion);
+    check_dedicated_run(&asserted, offset);
+
+    let keys = SignatureInputs::default();
+    let limits = ReadLimits::default();
+    let write = |file: &mut Vec<u8>, bytes: &[u8]| {
+        file.write_all(bytes)?;
+        Ok(file.len() as u64)
+    };
     // A prefix that needs recovery, and a segment without the minimal opener.
     let torn = &archive[..offset + 5];
     let DedicatedAppend::Refused { outcome, sink } = append_dedicated_checked(
@@ -1264,12 +1301,7 @@ fn a_dedicated_segment_starts_a_fresh_run_that_ordinary_appends_continue() {
 #[test]
 fn a_dedicated_segment_that_does_not_end_at_an_item_boundary_is_not_written() {
     use purrdf_gts::v2::{CheckedAppendError, DedicatedAppend, append_dedicated_checked};
-    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
-    let offset = archive
-        .windows(MINIMAL.len())
-        .rposition(|window| window == MINIMAL)
-        .unwrap();
+    let (archive, offset) = publication();
     let (prefix, carrier) = archive.split_at(offset);
     let keys = SignatureInputs::default();
     let limits = ReadLimits::default();
@@ -1319,12 +1351,7 @@ fn a_dedicated_segment_that_does_not_end_at_an_item_boundary_is_not_written() {
 #[test]
 fn a_dedicated_input_with_a_second_segment_is_not_written() {
     use purrdf_gts::v2::{CheckedAppendError, append_dedicated_checked};
-    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
-    let offset = archive
-        .windows(MINIMAL.len())
-        .rposition(|window| window == MINIMAL)
-        .unwrap();
+    let (archive, offset) = publication();
     let (prefix, carrier) = archive.split_at(offset);
     let mut doubled = carrier.to_vec();
     doubled.extend_from_slice(&MINIMAL);
@@ -1351,12 +1378,7 @@ fn a_dedicated_input_with_a_second_segment_is_not_written() {
 #[test]
 fn a_dedicated_segment_needs_the_whole_read_to_reach_the_prefix_end() {
     use purrdf_gts::v2::{DedicatedAppend, append_dedicated_checked};
-    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
-    let offset = archive
-        .windows(MINIMAL.len())
-        .rposition(|window| window == MINIMAL)
-        .unwrap();
+    let (archive, offset) = publication();
     let (prefix, carrier) = archive.split_at(offset);
     let keys = SignatureInputs::default();
     let attempt = |items: u64| {
@@ -1395,12 +1417,7 @@ fn a_dedicated_segment_needs_the_whole_read_to_reach_the_prefix_end() {
 #[test]
 fn a_dedicated_segment_follows_a_verified_recovery_but_not_an_unresolved_tail() {
     use purrdf_gts::v2::{DedicatedAppend, append_dedicated_checked};
-    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
-    let offset = archive
-        .windows(MINIMAL.len())
-        .rposition(|window| window == MINIMAL)
-        .unwrap();
+    let (archive, offset) = publication();
     let carrier = &archive[offset..];
     let recovered = include_bytes!("fixtures/v2/P1/append-check-recovery-resumed.bin");
     let keys = SignatureInputs::default();
@@ -1576,12 +1593,7 @@ fn checked_append_continues_the_lineage_ordinal_from_the_frozen_rows() {
 #[test]
 fn a_dedicated_segment_deeper_than_the_format_admits_is_refused_before_writing() {
     use purrdf_gts::v2::{CheckedAppendError, DedicatedAppend, append_dedicated_checked};
-    const MINIMAL: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
-    let archive = include_bytes!("fixtures/v2/P11/archival-1.gts");
-    let offset = archive
-        .windows(MINIMAL.len())
-        .rposition(|window| window == MINIMAL)
-        .unwrap();
+    let (archive, offset) = publication();
     let (prefix, carrier) = archive.split_at(offset);
     let keys = SignatureInputs::default();
     let limits = ReadLimits::default();

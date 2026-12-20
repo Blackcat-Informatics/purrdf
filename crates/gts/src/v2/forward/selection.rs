@@ -89,23 +89,17 @@ impl Capture {
         let Some((family, interval)) = source_claim(content) else {
             return Ok((None, None));
         };
-        let admitted = if let (Self::SourceIndex(requested, bytes), Some(identifier)) =
+        let requested = if let (Self::SourceIndex(requested, bytes), Some(identifier)) =
             (self, identifier)
             && requested as u64 == family
         {
-            SourceIndexEntry::admitted(
-                (segment, position, identifier),
-                requested,
-                content,
-                interval,
-            )
-            .map(|entry| (entry, bytes))
+            Some((requested, bytes, identifier))
         } else {
             None
         };
-        let mut parents = admitted
-            .filter(|(entry, _)| entry.family == SourceIndexFamily::Dictionary)
-            .map(|(_, bytes)| ParentCapture::new(bytes));
+        let mut parents = requested
+            .filter(|(family, _, _)| *family == SourceIndexFamily::Dictionary)
+            .map(|(_, bytes, _)| ParentCapture::new(bytes));
         let claim = compare_source_index_with_parents(
             store,
             family,
@@ -115,7 +109,14 @@ impl Capture {
             context,
             (targets, parents.as_mut()),
         )?;
-        let evidence = if let Some((entry, bytes)) = admitted {
+        let evidence = if let Some((requested, bytes, identifier)) = requested
+            && let Some(entry) = SourceIndexEntry::admitted(
+                (segment, position, identifier),
+                requested,
+                content,
+                interval,
+                claim,
+            ) {
             // Keep the payload checked at settlement, including after link
             // healing or a replay.
             let verified = (claim == SummaryClaim::Verified)

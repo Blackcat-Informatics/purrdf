@@ -14,7 +14,7 @@ from __future__ import annotations
 import builtins
 from collections.abc import Iterator, Mapping, Sequence
 from types import CapsuleType
-from typing import IO, Any, Callable, Required, TypeAlias, TypedDict, overload
+from typing import IO, Any, Callable, NotRequired, Required, TypeAlias, TypedDict, overload
 
 # `Literal` is aliased because this package DEFINES an RDF `Literal` class below.
 # Importing typing's under its own name shadows it, and mypy then resolves the RDF
@@ -1331,14 +1331,21 @@ _GtsSourceTest = (
     | tuple[TypingLiteral["blob", "frame", "state", "declaration"], bytes]
     | tuple[TypingLiteral["range"], _GtsSourceEndpoint, _GtsSourceEndpoint]
     | tuple[TypingLiteral["statement-reifier"], GtsSourceTerms, int, int | None]
-    | tuple[TypingLiteral["statement-component"], GtsSourceTerms, TypingLiteral[0, 1, 2], int]
+    | tuple[TypingLiteral["binding-term", "definition", "empty-graph", "hide-term", "hide-reifier", "hide-graph"], GtsSourceTerms, int]
+    | tuple[TypingLiteral["hide-blob"], GtsSourceTerms, bytes]
+    | tuple[TypingLiteral["hide-binding"], GtsSourceTerms, int, TypingLiteral["blob", "frame", "state"], bytes]
+    | tuple[TypingLiteral["hide-quad", "hide-annotation"], GtsSourceTerms, int, int, int, int | None]
+    | tuple[TypingLiteral["hide-reifier-binding", "outgoing", "incoming"], GtsSourceTerms, int, int, int | None]
+    | tuple[TypingLiteral["predicate"], GtsSourceTerms, int, int | None]
+    | tuple[TypingLiteral["statement-component", "parent-component", "ancestors"], GtsSourceTerms, TypingLiteral[0, 1, 2], int]
     | tuple[TypingLiteral["statement-target", "annotation-predicate", "annotation-object"], GtsSourceTerms, int]
 )
 
 class _GtsSourcePlan(TypedDict):
     segment: int
     position: int
-    family: TypingLiteral[1, 2, 6]
+    family: TypingLiteral[1, 2, 3, 4, 5, 6]
+    finding: NotRequired[tuple[TypingLiteral[18], TypingLiteral[105]]]
     decision: TypingLiteral["scan", "order", "restrict"]
     first_frame: int
     frame_count: int
@@ -1363,6 +1370,10 @@ def select_gts_source_index(
     The target is a file-relative segment and ordinary index position.
     Physical locations give an ordinary frame position and record ordinal.
     Component slots are 0 for subject, 1 for predicate and 2 for object.
+    A contradicted posting returns a scan with finding (18, 105).
+    For edges supply predicate, endpoint, then graph. Supply the graph last
+    for lines and use None for the default graph. A definition or ancestor
+    identifies a physical dictionary entry. Verify its use in a row separately.
     For ``order``, prioritize those locations and scan the other occurrences.
     For ``restrict``, check the listed locations within the interval and scan
     outside that interval. Check every surviving matching or residual record.
